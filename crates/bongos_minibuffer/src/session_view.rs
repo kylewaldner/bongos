@@ -10,7 +10,7 @@ use gpui::{
     Action, AnyElement, App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     KeyContext, SharedString, Subscription, Task, prelude::*,
 };
-use picker::{Direction, Picker, PickerAction, PickerDelegate};
+use picker::{Direction, MinibufferHint, Picker, PickerAction, PickerDelegate};
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
 
@@ -217,7 +217,10 @@ impl Render for SessionView {
         let status = self.core.status.borrow().clone();
         let status =
             (!status.is_empty()).then(|| Label::new(status).color(Color::Muted).single_line());
-        let body: AnyElement = if self.host == Some(MinibufferHost::Strip) {
+        let body: AnyElement = if self.host == Some(MinibufferHost::Dialog) {
+            // The dialog's footer draws the status (`PickerDelegate::minibuffer_status`).
+            div().w_full().child(self.picker.clone()).into_any_element()
+        } else if self.host == Some(MinibufferHost::Strip) {
             h_flex()
                 .w_full()
                 .items_center()
@@ -399,7 +402,8 @@ impl SessionDelegate {
         };
     }
 
-    /// Tells the preview handler which candidate is selected, when that changed.
+    /// Tells the preview handler which candidate is selected, when that changed, and that none
+    /// is when the list went from some rows to none.
     pub(crate) fn highlight(&mut self, window: &mut Window, cx: &mut App) {
         let Some(on_preview) = self.core.on_preview.clone() else {
             return;
@@ -414,13 +418,14 @@ impl SessionDelegate {
             return;
         }
         self.last_highlight = value.clone();
-        let Some(value) = value else {
-            return;
+        let event = match value {
+            Some(value) => Preview::Highlight(value),
+            None => Preview::NoCandidate,
         };
         let core = self.core.clone();
         window.defer(cx, move |window, cx| {
             if !core.done.get() {
-                on_preview(Preview::Highlight(value), window, cx);
+                on_preview(event, window, cx);
             }
         });
     }
@@ -487,6 +492,22 @@ impl PickerDelegate for SessionDelegate {
 
     fn prompt_label(&self, _: &App) -> Option<SharedString> {
         Some(self.core.prompt.borrow().clone())
+    }
+
+    fn minibuffer_hints(&self, _: &App) -> Vec<MinibufferHint> {
+        self.core
+            .hints
+            .iter()
+            .map(|hint| MinibufferHint {
+                action: hint.action.boxed_clone(),
+                label: hint.label.clone(),
+            })
+            .collect()
+    }
+
+    fn minibuffer_status(&self, _: &App) -> Option<SharedString> {
+        let status = self.core.status.borrow();
+        (!status.is_empty()).then(|| status.clone())
     }
 
     fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {

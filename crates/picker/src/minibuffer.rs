@@ -1,12 +1,15 @@
 //! The minibuffer presentation of a picker: no container of its own, a one-line input row
-//! (`[count] [prompt] [editor]`) and a candidate list drawn upward above that row.
+//! (`[count] [prompt] [editor]`) and a candidate list drawn upward above that row. The same
+//! parts also fill the body of a centered dialog (`modal_host`).
+
+mod modal_host;
 
 use std::{cell::Cell, rc::Rc};
 
-use bongos_minibuffer_model::{common_prefix, count_text};
+use bongos_minibuffer_model::{common_prefix, count_text, hint_keys};
 use gpui::{
-    Action, AnyElement, Bounds, KeyDownEvent, MouseDownEvent, Pixels, canvas, deferred, prelude::*,
-    uniform_list,
+    Action, AnyElement, Bounds, Div, Focusable as _, KeyDownEvent, MouseDownEvent, Pixels, canvas,
+    deferred, prelude::*, uniform_list,
 };
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use workspace::{MinibufferHost, MinibufferMessageKind, MinibufferRouting, PromptPlacement};
@@ -27,6 +30,36 @@ pub(crate) struct MenuEntry {
     pub(crate) key: char,
     label: SharedString,
     action: Box<dyn Action>,
+}
+
+/// What the minibuffer shows, split from where it is drawn: the strip draws it today, and any
+/// other host takes the same parts.
+pub struct MinibufferParts {
+    /// The position over the matches ("3/10"), when the count is shown.
+    pub count: Option<SharedString>,
+    /// The text before the input.
+    pub prompt: SharedString,
+    /// The input editor.
+    pub editor: AnyElement,
+    /// The delegate's `minibuffer_status`; the host draws it, the parts only carry it.
+    pub status: Option<SharedString>,
+    /// Each hint as `keys label`, already formatted; hints whose action is unbound are absent.
+    pub hints: Vec<SharedString>,
+    /// The rows, the M-o menu or "no match", undecorated.
+    pub list: Option<AnyElement>,
+    /// The delegate's `render_detail`; `None` while the menu shows.
+    pub detail: Option<AnyElement>,
+}
+
+/// Converts a gpui keystroke to the model's.
+pub fn model_keystroke(keystroke: &gpui::Keystroke) -> bongos_minibuffer_model::Keystroke {
+    bongos_minibuffer_model::Keystroke {
+        key: keystroke.key.clone(),
+        control: keystroke.modifiers.control,
+        alt: keystroke.modifiers.alt,
+        shift: keystroke.modifiers.shift,
+        platform: keystroke.modifiers.platform,
+    }
 }
 
 /// The state that only the minibuffer presentation uses.
@@ -382,17 +415,11 @@ impl<D: PickerDelegate> Picker<D> {
         }
     }
 
-    pub(crate) fn render_minibuffer(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// What the minibuffer shows, as data that does not know where it is drawn.
+    pub fn minibuffer_parts(&self, window: &mut Window, cx: &mut Context<Self>) -> MinibufferParts {
         let (max_rows, _) = Self::minibuffer_display(cx);
         let line_height = window.line_height();
-        let colors = cx.theme().colors().clone();
-        let count = self
-            .minibuffer_count(cx)
-            .map(|text| Label::new(text).color(Color::Muted));
+        let count = self.minibuffer_count(cx).map(SharedString::from);
         let prompt = self.delegate.prompt_label(cx).unwrap_or_else(|| {
             self.delegate
                 .placeholder_text(window, cx)
@@ -403,6 +430,128 @@ impl<D: PickerDelegate> Picker<D> {
             Head::Editor(editor) => editor.render(window, cx),
             Head::Empty(head) => div().child(head.clone()).into_any_element(),
         };
+        let list = self.render_minibuffer_list(max_rows, line_height, window, cx);
+        let detail = match self.minibuffer.menu {
+            Some(_) => None,
+            None => self.delegate.render_detail(window, cx),
+        };
+        MinibufferParts {
+            count,
+            prompt,
+            editor,
+            status: self.delegate.minibuffer_status(cx),
+            hints: self.minibuffer_hint_texts(window, cx),
+            list,
+            detail,
+        }
+    }
+
+    /// The count and the hints of [`Self::minibuffer_parts`], without building its elements
+    /// (built outside a draw, they would live until the thread ends).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minibuffer_count_and_hints(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> (Option<SharedString>, Vec<SharedString>) {
+        (
+            self.minibuffer_count(cx).map(SharedString::from),
+            self.minibuffer_hint_texts(window, cx),
+        )
+    }
+
+    /// Each hint of the delegate as `keys label`, with the keys of the highest-precedence
+    /// binding of its action in the editor's focus context; a hint whose action is unbound is
+    /// dropped.
+    fn minibuffer_hint_texts(&self, window: &Window, cx: &App) -> Vec<SharedString> {
+        self.minibuffer_hint_entries(window, cx)
+            .into_iter()
+            .map(|(keys, label)| SharedString::from(format!("{keys} {label}")))
+            .collect()
+    }
+
+    /// The hints of [`Self::minibuffer_hint_texts`] as their keys and label apart, for a host
+    /// that draws the two in different styles.
+    pub(crate) fn minibuffer_hint_entries(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(SharedString, SharedString)> {
+        let hints = self.delegate.minibuffer_hints(cx);
+        if hints.is_empty() {
+            return Vec::new();
+        }
+        let focus = match &self.head {
+            Head::Editor(editor) => editor.focus_handle(cx),
+            Head::Empty(head) => head.focus_handle(cx),
+        };
+        hints
+            .into_iter()
+            .filter_map(|hint| {
+                let binding = window
+                    .highest_precedence_binding_for_action_in(hint.action.as_ref(), &focus)
+                    .or_else(|| {
+                        window.highest_precedence_binding_for_action(hint.action.as_ref())
+                    })?;
+                let keys: Vec<_> = binding
+                    .keystrokes()
+                    .iter()
+                    .map(|keystroke| model_keystroke(keystroke.inner()))
+                    .collect();
+                Some((SharedString::from(hint_keys(&keys)), hint.label))
+            })
+            .collect()
+    }
+
+    /// Registers every action the minibuffer answers on `element`, with the `Picker` key
+    /// context. The strip and the dialog both draw through this one list, so the keys of the two
+    /// hosts cannot drift apart.
+    pub(crate) fn with_minibuffer_actions(&self, element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .key_context("Picker")
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::editor_move_down))
+            .on_action(cx.listener(Self::editor_move_up))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::secondary_confirm))
+            .on_action(cx.listener(Self::confirm_completion))
+            .on_action(cx.listener(Self::confirm_input))
+            .on_action(cx.listener(Self::minibuffer_select_next))
+            .on_action(cx.listener(Self::minibuffer_select_prev))
+            .on_action(cx.listener(Self::minibuffer_page_down))
+            .on_action(cx.listener(Self::minibuffer_page_up))
+            .on_action(cx.listener(Self::minibuffer_confirm))
+            .on_action(cx.listener(Self::minibuffer_confirm_input))
+            .on_action(cx.listener(Self::minibuffer_complete_common_prefix))
+            .on_action(cx.listener(Self::minibuffer_history_prev))
+            .on_action(cx.listener(Self::minibuffer_history_next))
+            .on_action(cx.listener(Self::minibuffer_actions))
+            .on_action(cx.listener(Self::minibuffer_cancel))
+            .when(self.minibuffer.menu.is_some(), |this| {
+                this.capture_key_down(cx.listener(Self::minibuffer_key_down))
+            })
+    }
+
+    pub(crate) fn render_minibuffer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let line_height = window.line_height();
+        let colors = cx.theme().colors().clone();
+        let MinibufferParts {
+            count,
+            prompt,
+            editor,
+            list,
+            detail,
+            ..
+        } = self.minibuffer_parts(window, cx);
+        let count = count.map(|text| Label::new(text).color(Color::Muted));
         // The editor comes after the list and after the prompt: the list is a deferred box
         // above this row, so the row is the last in-flow child.
         let input_row = h_flex()
@@ -422,11 +571,6 @@ impl<D: PickerDelegate> Picker<D> {
             )
             .child(div().flex_1().min_w_0().child(editor));
 
-        let list = self.render_minibuffer_list(max_rows, line_height, window, cx);
-        let detail = match self.minibuffer.menu {
-            Some(_) => None,
-            None => self.delegate.render_detail(window, cx),
-        };
         let list_bounds = self.minibuffer.list_bounds.clone();
         let list_box = match list {
             Some(list) => Some(deferred(
@@ -461,35 +605,9 @@ impl<D: PickerDelegate> Picker<D> {
         };
 
         let list_bounds = self.minibuffer.list_bounds.clone();
-        v_flex()
-            .key_context("Picker")
+        self.with_minibuffer_actions(v_flex(), cx)
             .relative()
             .w_full()
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
-            .on_action(cx.listener(Self::editor_move_down))
-            .on_action(cx.listener(Self::editor_move_up))
-            .on_action(cx.listener(Self::select_first))
-            .on_action(cx.listener(Self::select_last))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::secondary_confirm))
-            .on_action(cx.listener(Self::confirm_completion))
-            .on_action(cx.listener(Self::confirm_input))
-            .on_action(cx.listener(Self::minibuffer_select_next))
-            .on_action(cx.listener(Self::minibuffer_select_prev))
-            .on_action(cx.listener(Self::minibuffer_page_down))
-            .on_action(cx.listener(Self::minibuffer_page_up))
-            .on_action(cx.listener(Self::minibuffer_confirm))
-            .on_action(cx.listener(Self::minibuffer_confirm_input))
-            .on_action(cx.listener(Self::minibuffer_complete_common_prefix))
-            .on_action(cx.listener(Self::minibuffer_history_prev))
-            .on_action(cx.listener(Self::minibuffer_history_next))
-            .on_action(cx.listener(Self::minibuffer_actions))
-            .on_action(cx.listener(Self::minibuffer_cancel))
-            .when(self.minibuffer.menu.is_some(), |this| {
-                this.capture_key_down(cx.listener(Self::minibuffer_key_down))
-            })
             // A click outside both this row and the list cancels the session. The list is
             // not a child of this box as far as bounds go (it is drawn above it), so the
             // element's own outside test is not enough.
@@ -524,6 +642,7 @@ impl<D: PickerDelegate> Picker<D> {
             return Some(
                 v_flex()
                     .id("minibuffer-menu")
+                    .debug_selector(|| "minibuffer-menu".into())
                     .max_h(line_height * max_rows as f32)
                     .overflow_y_scroll()
                     .children(menu.iter().enumerate().map(|(ix, entry)| {

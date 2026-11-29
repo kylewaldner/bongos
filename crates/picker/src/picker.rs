@@ -33,6 +33,7 @@ use crate::shape::RelativeHeight;
 use crate::shape::RelativeWidth;
 pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
+pub use minibuffer::{MinibufferParts, model_keystroke};
 pub use preview::MatchLocation;
 pub use preview::Preview;
 pub use preview::PreviewSource;
@@ -107,7 +108,9 @@ enum Presentation {
     /// Drawn in the minibuffer strip: an input row with the candidate list above it, no
     /// container of its own, and no resizing, preview or footer.
     Minibuffer,
-    /// A routed prompt drawn in a centered dialog. Drawn like `Modal` for now.
+    /// A routed prompt drawn in a centered dialog: the workspace draws the frame, the picker
+    /// draws the input row, the list and the key footer inside it, from the same parts as the
+    /// strip. A click selects a row and a double click confirms it.
     Dialog { resizable: bool },
 }
 
@@ -156,6 +159,13 @@ pub enum PickerEditorPosition {
     Start,
     /// Render the editor at the end of the picker. Usually the bottom
     End,
+}
+
+/// A key hint of the minibuffer: an action and what it does. The keys shown come from the
+/// keymap, so a rebinding shows and an unbound action is not shown.
+pub struct MinibufferHint {
+    pub action: Box<dyn Action>,
+    pub label: SharedString,
 }
 
 pub trait PickerDelegate: Sized + 'static {
@@ -271,6 +281,18 @@ pub trait PickerDelegate: Sized + 'static {
     /// The text before the input in the minibuffer presentation. Defaults to the placeholder
     /// text.
     fn prompt_label(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    /// The key hints of the minibuffer: each is an action and its label, shown with the keys
+    /// the action is bound to in the picker's editor, and dropped when it is bound to none.
+    fn minibuffer_hints(&self, _cx: &App) -> Vec<MinibufferHint> {
+        Vec::new()
+    }
+
+    /// A message the minibuffer carries beside the input. The host that draws the picker draws
+    /// it; the parts only carry it.
+    fn minibuffer_status(&self, _cx: &App) -> Option<SharedString> {
         None
     }
 
@@ -684,12 +706,12 @@ impl<D: PickerDelegate> Picker<D> {
         )
     }
 
-    /// Whether the picker draws its own elevated background (modals, dialogs and popovers,
-    /// but not embedded pickers).
+    /// Whether the picker draws its own elevated background (modals and popovers, but not
+    /// embedded pickers, nor dialogs, whose frame the workspace draws).
     fn draws_own_container(&self) -> bool {
         matches!(
             self.presentation,
-            Presentation::Modal { .. } | Presentation::Dialog { .. } | Presentation::Popover
+            Presentation::Modal { .. } | Presentation::Popover
         )
     }
 
@@ -985,6 +1007,17 @@ impl<D: PickerDelegate> Picker<D> {
         self.do_confirm(secondary, window, cx)
     }
 
+    /// A click that selects the row `ix` without confirming it.
+    fn select_on_click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.prevent_default();
+        if !self.delegate.can_select(ix, window, cx) {
+            return;
+        }
+        self.set_selected_index(ix, None, false, window, cx);
+        cx.notify();
+    }
+
     fn do_confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(update_query) = self.delegate.confirm_update_query(window, cx) {
             self.set_query(&update_query, window, cx);
@@ -1214,7 +1247,12 @@ impl<D: PickerDelegate> Picker<D> {
                 })
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.handle_click(ix, event.modifiers().secondary(), window, cx)
+                // In a dialog one click selects the row and a double click confirms it.
+                if this.is_dialog() && event.click_count() < 2 {
+                    this.select_on_click(ix, window, cx);
+                } else {
+                    this.handle_click(ix, event.modifiers().secondary(), window, cx)
+                }
             }))
             // As of this writing, GPUI intercepts `ctrl-[mouse-event]`s on macOS
             // and produces right mouse button events. This matches platforms norms

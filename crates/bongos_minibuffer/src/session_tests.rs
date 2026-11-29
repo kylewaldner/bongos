@@ -358,6 +358,7 @@ async fn minibuffer_preview_gets_highlight_then_cancelled(cx: &mut TestAppContex
         session(&log, fixed(&["a", "b", "c"])).on_preview(move |event, _, _| {
             previews.borrow_mut().previews.push(match event {
                 Preview::Highlight(value) => format!("highlight:{}", text_of(&value)),
+                Preview::NoCandidate => "none".to_string(),
                 Preview::Confirmed => "confirmed".to_string(),
                 Preview::Cancelled => "cancelled".to_string(),
             })
@@ -372,6 +373,32 @@ async fn minibuffer_preview_gets_highlight_then_cancelled(cx: &mut TestAppContex
         ["highlight:a", "highlight:b", "cancelled"]
     );
     assert_eq!(log.borrow().cancelled, 1);
+}
+
+#[gpui::test]
+async fn minibuffer_preview_is_told_when_the_list_empties(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Shared::default();
+    let cx = &mut cx;
+    let previews = log.clone();
+    open_session(
+        &workspace,
+        cx,
+        session(&log, fixed(&["alpha", "beta"])).on_preview(move |event, _, _| {
+            previews.borrow_mut().previews.push(match event {
+                Preview::Highlight(value) => format!("highlight:{}", text_of(&value)),
+                Preview::NoCandidate => "none".to_string(),
+                Preview::Confirmed => "confirmed".to_string(),
+                Preview::Cancelled => "cancelled".to_string(),
+            })
+        }),
+    );
+    cx.simulate_input("zzz");
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), Vec::<String>::new());
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(log.borrow().previews, ["highlight:alpha", "none"]);
 }
 
 #[gpui::test]
