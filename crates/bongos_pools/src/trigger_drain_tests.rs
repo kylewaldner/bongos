@@ -146,7 +146,11 @@ fn a_firing_in_its_preflight_is_handed_back_and_the_host_fires_it_once(cx: &mut 
     assert!(bench.triggers.starts().is_empty());
     let record = bench.record("nightly");
     assert_eq!(record.firing, None);
-    assert_ne!(record.last_slot, stamp_of(hours(3)), "the slot is given back");
+    assert_ne!(
+        record.last_slot,
+        stamp_of(hours(3)),
+        "the slot is given back"
+    );
     assert_eq!(record.last_run, None);
     assert!(
         record
@@ -198,7 +202,7 @@ fn a_start_in_flight_is_awaited_and_gives_one_run(cx: &mut TestAppContext) {
         Some(FiringResult::Started { run: run.clone() })
     );
     assert_eq!(record.last_slot, stamp_of(hours(3)));
-    assert_eq!(fired_runs(&bench.events()), [run.clone()]);
+    assert_eq!(fired_runs(&bench.events()), std::slice::from_ref(&run));
 
     bench.at(hours(3) + minutes(5));
     let host = next_writer(&bench, cx);
@@ -279,7 +283,7 @@ fn a_start_that_hangs_past_the_bound_keeps_its_marker_for_step_0(cx: &mut TestAp
     assert_eq!(record.firing, None);
     assert_eq!(
         record.last_result,
-        Some(FiringResult::Started { run: run.clone() }),
+        Some(FiringResult::Started { run }),
         "its run has a record: started"
     );
     assert_eq!(bench.engine.requests().len(), 1, "no refire");
@@ -294,7 +298,10 @@ fn with_no_firing_in_flight_the_drain_only_stops_the_timers(cx: &mut TestAppCont
     let before = bench.record("nightly");
     let mut changes = bench.writer.subscribe();
     assert!(book.stop("p"));
-    assert!(cx.update(|cx| bench.triggers.drain_firings(BOUND, cx)).is_none());
+    assert!(
+        cx.update(|cx| bench.triggers.drain_firings(BOUND, cx))
+            .is_none()
+    );
     cx.run_until_parked();
     assert!(changes.try_recv().is_err(), "no transaction");
     assert_eq!(bench.record("nightly"), before);
@@ -318,7 +325,10 @@ fn a_drain_cancelled_while_it_waits_puts_the_start_back(cx: &mut TestAppContext)
     drop(drained);
     // The cancelled drain's future is dropped when the executor next runs it.
     cx.run_until_parked();
-    assert_eq!(bench.triggers.starts().runs(), [("nightly".to_string(), run.clone())]);
+    assert_eq!(
+        bench.triggers.starts().runs(),
+        [("nightly".to_string(), run.clone())]
+    );
     cx.executor().advance_clock(BOUND * 2);
     cx.run_until_parked();
     assert!(bench.record("nightly").firing.is_some(), "still going");
@@ -359,7 +369,10 @@ fn the_drains_of_several_projects_are_their_own(cx: &mut TestAppContext) {
     assert!(p.record("nightly").firing.is_some());
     end.send(None).unwrap();
     cx.run_until_parked();
-    assert_eq!(p_settled.borrow_mut().take(), Some(SettledMarkers::default()));
+    assert_eq!(
+        p_settled.borrow_mut().take(),
+        Some(SettledMarkers::default())
+    );
     let run = p.last_run("nightly");
     assert_eq!(
         p.record("nightly").last_result,
@@ -375,7 +388,9 @@ fn a_result_that_was_not_recorded_is_not_told(cx: &mut TestAppContext) {
     let mut bench = Bench::new("p", &file(&[nightly("")]), cx);
     bench.at(hours(3));
     let outcome = cx.update(|cx| {
-        let outcome = bench.triggers.fire("nightly", crate::triggers_tests::manual(), cx);
+        let outcome = bench
+            .triggers
+            .fire("nightly", crate::triggers_tests::manual(), cx);
         // Before the start runs, the record turns into something that does not read.
         bench
             .writer
@@ -477,7 +492,11 @@ fn random_drains_never_run_a_slot_twice(cx: &mut TestAppContext) {
             match state {
                 State::CallEndsStarted => end.send(None).ok(),
                 State::CallEndsFailed => end
-                    .send(Some(Refusal::new(RefusalKind::NoTaskWorktree, "no worktree", "")))
+                    .send(Some(Refusal::new(
+                        RefusalKind::NoTaskWorktree,
+                        "no worktree",
+                        "",
+                    )))
                     .ok(),
                 _ => {
                     kept.push(end);
@@ -508,7 +527,11 @@ fn random_drains_never_run_a_slot_twice(cx: &mut TestAppContext) {
             let asked = requests
                 .iter()
                 .filter(|request| {
-                    request.origin.as_ref().map(|origin| origin.trigger.as_str()) == Some(name)
+                    request
+                        .origin
+                        .as_ref()
+                        .map(|origin| origin.trigger.as_str())
+                        == Some(name)
                 })
                 .count();
             assert_eq!(asked, 1, "{at}: the slot reached the engine once");
@@ -524,7 +547,11 @@ fn random_drains_never_run_a_slot_twice(cx: &mut TestAppContext) {
             assert_eq!(record.last_result, Some(expected), "{at}");
         }
         let unique: BTreeSet<_> = requests.iter().map(|request| &request.run_id).collect();
-        assert_eq!(unique.len(), requests.len(), "seed {seed}: a run started twice");
+        assert_eq!(
+            unique.len(),
+            requests.len(),
+            "seed {seed}: a run started twice"
+        );
         assert_eq!(
             fired_runs(&bench.events()).len(),
             states

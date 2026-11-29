@@ -1426,14 +1426,9 @@ impl Triggers {
                 Some(failed) => failed,
                 None => {
                     let call = async_cx.update(|cx| {
-                        let mut request = workflow_request(
-                            &settler.project,
-                            &decl,
-                            &reserved,
-                            host.as_ref(),
-                            cx,
-                        )
-                        .map_err(|why| FiringResult::Failed { why })?;
+                        let mut request =
+                            workflow_request(&settler.project, &decl, &reserved, host.as_ref(), cx)
+                                .map_err(|why| FiringResult::Failed { why })?;
                         request.env = profile
                             .as_ref()
                             .map(|profile| profile.trigger_env(&settler.project, &decl.name))
