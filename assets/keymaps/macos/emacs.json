@@ -400,6 +400,24 @@
       "ctrl-c M p": "markdown::MoveBlockUp", // move the block up
       "ctrl-c M n": "markdown::MoveBlockDown", // move the block down
       "ctrl-c M x": "markdown::ToggleCheckbox", // check or uncheck the task
+      "ctrl-c i": "inbox::Open",
+    },
+  },
+  {
+    // Inbox view: move with the Emacs keys; C-f and C-b move between the list and the item.
+    "context": "InboxView",
+    "bindings": {
+      "ctrl-n": "inbox::Next",
+      "ctrl-p": "inbox::Previous",
+      "ctrl-f": "inbox::FocusItem",
+      "ctrl-b": "inbox::FocusList",
+    },
+  },
+  {
+    "context": "InboxItemModal",
+    "bindings": {
+      "ctrl-n": "inbox::Next",
+      "ctrl-p": "inbox::Previous",
     },
   },
   {
