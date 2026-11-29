@@ -372,6 +372,93 @@ pub(crate) fn refuse_trigger_claim(
     Ok(true)
 }
 
+/// The `ended.why` of an item a trigger's firing that reserved `run` consumed with no run of its
+/// own (a `push` or `dispatcher` action): it names the run, so a later rewrite of that firing's
+/// result to failed finds the item again ([`unconsume_trigger_item`]).
+fn consumed_why(run: &str) -> String {
+    format!("consumed by the firing that reserved run {run}")
+}
+
+/// Ends in `tx`, as `Done`, the item `item` (its id) that a trigger claimed for run `run`, when
+/// the firing did its action with no run (a `push` or `dispatcher` action): that action consumed
+/// it. Whether it was ended; an item no longer claimed by that run is left alone.
+pub(crate) fn consume_trigger_claim(
+    tx: &mut StateTx,
+    item: &str,
+    run: &str,
+    now: &str,
+) -> Result<bool> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.id == item
+            && candidate.is_claimed()
+            && candidate
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(false);
+    };
+    let by = match item.claim.as_ref().map(|claim| &claim.by) {
+        Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        _ => "queues".to_string(),
+    };
+    item.state = ItemState::Done;
+    item.claim = None;
+    item.ended = Some(Ended {
+        by,
+        at: now.to_string(),
+        why: consumed_why(run),
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} consumed by the firing of run {}",
+        item.seq,
+        item.queue,
+        short_run(run)
+    );
+    Ok(true)
+}
+
+/// Reopens in `tx`, with `refused` set for `reason` and no attempt, the item that trigger
+/// `trigger`'s firing that reserved `run` consumed ([`consume_trigger_claim`]), when that
+/// firing's result is rewritten to failed (a `dispatcher` whose lanes did not start). Its sequence
+/// number; `None` when no item was consumed by that firing.
+pub(crate) fn unconsume_trigger_item(
+    tx: &mut StateTx,
+    trigger: &str,
+    run: &str,
+    reason: &str,
+    now: &str,
+) -> Result<Option<u64>> {
+    let by = format!("trigger {trigger}");
+    let why = consumed_why(run);
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.state == ItemState::Done
+            && candidate
+                .ended
+                .as_ref()
+                .is_some_and(|ended| ended.by == by && ended.why == why)
+    }) else {
+        return Ok(None);
+    };
+    item.state = ItemState::Open;
+    item.ended = None;
+    item.refused = Some(ItemRefusal {
+        reason: reason.to_string(),
+        at: now.to_string(),
+        workflow: None,
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} reopened, the firing that consumed it failed: {reason}",
+        item.seq,
+        item.queue
+    );
+    Ok(Some(item.seq))
+}
+
 /// The tasks of the claimed items of `items`, with the claim's text, by task.
 fn claimed_tasks(items: &[Item], queues: &[QueueDecl]) -> BTreeMap<String, String> {
     items

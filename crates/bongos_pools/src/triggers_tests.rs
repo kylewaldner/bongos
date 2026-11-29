@@ -83,6 +83,8 @@ pub(crate) struct RunEngine {
     pub(crate) limits: RefCell<BTreeMap<String, u32>>,
     /// The next start is refused with this.
     pub(crate) refuse: RefCell<Option<Refusal>>,
+    /// The next cancel fails with this, leaving the run as it is.
+    pub(crate) refuse_cancel: RefCell<Option<String>>,
     /// How the next starts return, in order ([`RunEngine::hold_next_start`]): held, or at once
     /// (`None`). With none left a start returns at once.
     held: RefCell<std::collections::VecDeque<Option<oneshot::Receiver<Option<Refusal>>>>>,
@@ -256,6 +258,9 @@ impl JobEngine for RunEngine {
     fn end_dispatcher(&self, _run: &str, _end: RunEnd, _note: &str, _cx: &mut App) {}
 
     fn cancel_run(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        if let Some(error) = self.refuse_cancel.borrow_mut().take() {
+            return Err(error);
+        }
         self.set(run, RunStatus::Cancelled);
         Ok(())
     }

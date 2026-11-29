@@ -1173,8 +1173,16 @@ impl Settler {
 
     /// Records `result` for the firing of `name` that reserved `run`, in place of the result it
     /// recorded (a `dispatcher` whose lanes did not start after all), in one transaction of the
-    /// writer this process holds. `Ok(false)` when the record names no such firing.
-    fn rewrite(&self, name: &str, run: &str, result: &FiringResult) -> Result<bool> {
+    /// writer this process holds. A failed result reopens, with `refused` set, the queue item the
+    /// firing consumed (stamped `now`, when this process keeps queues). `Ok(false)` when the
+    /// record names no such firing.
+    fn rewrite(
+        &self,
+        name: &str,
+        run: &str,
+        result: &FiringResult,
+        now: Option<&str>,
+    ) -> Result<bool> {
         let writer = self
             .writer
             .upgrade()
@@ -1194,6 +1202,9 @@ impl Settler {
             }
             set_result(&mut record, run, result);
             put_record(tx, name, &record)?;
+            if let (FiringResult::Failed { why }, Some(now)) = (result, now) {
+                crate::queues::unconsume_trigger_item(tx, name, run, why, now)?;
+            }
             Ok(true)
         })?;
         if rewritten {
@@ -1428,7 +1439,8 @@ impl Triggers {
     /// writer over from sends it when the lanes did not start). `Ok(false)` when the record names
     /// no such firing.
     pub fn record_result(&self, name: &str, run: &str, result: &FiringResult) -> Result<bool> {
-        self.settler().rewrite(name, run, result)
+        let now = self.queues().map(|queues| (queues.now)());
+        self.settler().rewrite(name, run, result, now.as_deref())
     }
 
     /// The writer start's settle of the `firing` markers a dead writer left (D13 step 0), run
@@ -1671,11 +1683,21 @@ impl Triggers {
         writer.transact(|tx| {
             let mut record = get_record(tx, name)?.unwrap_or_default();
             if let Some(take) = &with.take {
-                let busy = record.firing.is_some()
-                    || record
-                        .last_run
-                        .as_deref()
-                        .is_some_and(|run| engine.run_status(run).is_some_and(blocks_firing));
+                // A failed last run that still holds its item may be retried: the consumer
+                // waits until that run is closed and the item settled.
+                let busy = match record.last_run.as_deref() {
+                    _ if record.firing.is_some() => true,
+                    None => false,
+                    Some(run) => match engine.run_status(run) {
+                        None => false,
+                        Some(RunStatus::Failed) => {
+                            crate::queues::trigger_claim_runs(&tx.as_read())?
+                                .iter()
+                                .any(|claimed| claimed == run)
+                        }
+                        Some(status) => blocks_firing(status),
+                    },
+                };
                 return self.claim_item(tx, name, record, take, busy, &now, limit, writer);
             }
             let duplicate = match firing {
@@ -1870,8 +1892,10 @@ impl Triggers {
     ///   marker. A consumer's item whose start is refused (or skipped, or failed before the call)
     ///   reopens there with `refused` set and no attempt.
     /// - `push`: the item is pushed in the transaction that records the firing, so it is pushed
-    ///   exactly once; a push the queue refuses is recorded failed.
-    /// - `dispatcher`: `StartedDispatcher` is recorded and the marker cleared, and the start taken
+    ///   exactly once; a push the queue refuses is recorded failed. A consumer's item is `Done` in
+    ///   the transaction of the push, or reopens with `refused` set when the push failed.
+    /// - `dispatcher`: `StartedDispatcher` is recorded, a consumer's item made `Done` (reopened
+    ///   with `refused` set by the rewrite to `Failed`), and the marker cleared, and the start taken
     ///   off the starts in flight, before the lanes are asked to start: in a window that hands
     ///   its writer to an engine host, the handover drain finds no firing in flight. When the
     ///   start fails, the record is rewritten `Failed` by the writer of the moment: here while
@@ -1915,8 +1939,10 @@ impl Triggers {
                 .filter(|fired| fired.consumed)
                 .map(|fired| fired.item.id.clone());
             let now = queues.as_ref().map(|queues| (queues.now)());
-            // A consumer's item goes back to the queue, with the refusal, when the firing ends
-            // with no run.
+            // A consumer's item, in the transaction that records the firing: it stays with a
+            // started run (whose end settles it), is consumed by an action done with no run
+            // (`push`, `dispatcher`), and goes back to the queue, with the refusal, when the
+            // firing ends with nothing done.
             let reopen = |tx: &mut StateTx, result: &FiringResult| -> Result<()> {
                 let (Some(item), Some(now)) = (&consumed, &now) else {
                     return Ok(());
@@ -1925,7 +1951,8 @@ impl Triggers {
                     FiringResult::Started { .. } => return Ok(()),
                     FiringResult::Skipped { why } | FiringResult::Failed { why } => why.clone(),
                     FiringResult::Pushed { .. } | FiringResult::StartedDispatcher => {
-                        return Ok(());
+                        return crate::queues::consume_trigger_claim(tx, item, &reserved, now)
+                            .map(|_| ());
                     }
                 };
                 let workflow = match &decl.action {
@@ -1998,36 +2025,42 @@ impl Triggers {
                             .map_err(|refused| refused.to_string())?;
                         Ok::<_, String>((fields, (queues.now)()))
                     });
+                    let fail = |why: String| {
+                        let failed = FiringResult::Failed { why };
+                        settler.settle_with(&decl.name, &reserved, |tx| {
+                            reopen(tx, &failed)?;
+                            Ok(failed)
+                        });
+                    };
                     match checked {
-                        Err(why) => {
-                            settler.settle(&decl.name, &reserved, &FiringResult::Failed { why });
-                        }
+                        Err(why) => fail(why),
                         Ok((fields, at)) => {
                             let pushed = settler.settle_with(&decl.name, &reserved, |tx| {
                                 let item =
                                     crate::queues::push_in(tx, queue, fields, None, &by, at)?;
-                                Ok(FiringResult::Pushed {
+                                let pushed = FiringResult::Pushed {
                                     queue: queue.clone(),
                                     item: item.seq,
-                                })
+                                };
+                                reopen(tx, &pushed)?;
+                                Ok(pushed)
                             });
                             if pushed.is_none() {
                                 // The push's transaction failed: nothing was written; the
                                 // firing is recorded failed, once.
-                                settler.settle(
-                                    &decl.name,
-                                    &reserved,
-                                    &FiringResult::Failed {
-                                        why: format!("pushing onto {queue} failed"),
-                                    },
-                                );
+                                fail(format!("pushing onto {queue} failed"));
                             }
                         }
                     }
                 }
                 Action::Dispatcher => {
-                    let recorded =
-                        settler.settle(&decl.name, &reserved, &FiringResult::StartedDispatcher);
+                    let recorded = settler
+                        .settle_with(&decl.name, &reserved, |tx| {
+                            let started = FiringResult::StartedDispatcher;
+                            reopen(tx, &started)?;
+                            Ok(started)
+                        })
+                        .is_some();
                     // Off the starts in flight before the start, which may hand the writer
                     // over: the drain neither waits for this task nor finds its marker.
                     finish();
@@ -2041,7 +2074,7 @@ impl Triggers {
                         return;
                     };
                     let failed = FiringResult::Failed { why };
-                    match settler.rewrite(&decl.name, &reserved, &failed) {
+                    match settler.rewrite(&decl.name, &reserved, &failed, now.as_deref()) {
                         Ok(_) => {}
                         Err(_) => {
                             let command = TriggersCommand::RecordResult(RecordResult {

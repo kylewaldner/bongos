@@ -4,6 +4,7 @@
 //! writer is started through the book (its watch and its run observer); nothing sleeps.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_lanes::JobEngine as _;
@@ -13,11 +14,11 @@ use bongos_workflow::{Refusal, RunStatus, StartSubject};
 use bongos_workflow_model::{InputValue, UnattendedChoice, UnattendedSource};
 use gpui::TestAppContext;
 
-use crate::queues::{QueueBook, Queues, QueuesParts, push_in, read_all_items};
+use crate::queues::{QueueBook, QueueLimits, Queues, QueuesParts, push_in, read_all_items};
 use crate::trigger_actions_tests::with_fixes;
 use crate::trigger_settle_tests::start_writer;
 use crate::triggers_tests::{Bench, entry, file};
-use crate::{FiringResult, TriggerBook};
+use crate::{FiringResult, TriggerBook, TriggerQueues};
 
 fn consumer(extra: &str) -> String {
     file(&[entry(
@@ -26,6 +27,31 @@ fn consumer(extra: &str) -> String {
         "{ workflow = \"fix\", inputs = { failing = \"item.test\", mode = \"literal:quick\" } }",
         extra,
     )])
+}
+
+/// A consumer of `fixes` whose action is `action` (no run of its own).
+fn acting_consumer(action: &str) -> String {
+    file(&[entry(
+        "fixer",
+        "{ queue = \"fixes\", consume = true }",
+        action,
+        "",
+    )])
+}
+
+/// Gives `bench`'s triggers the queues `fixes` and `reports`.
+fn with_fixes_and_reports(bench: &Bench) {
+    let book = QueueBook::default();
+    book.set_text(
+        bench.triggers.project(),
+        "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" } }\n\
+         [[queue]]\nname = \"reports\"\nitem = { test = { type = \"text\" } }\n",
+    );
+    bench.triggers.set_queues(TriggerQueues {
+        book,
+        limits: Rc::new(QueueLimits::default),
+        now: Arc::new(|| "2026-03-01T00:00:00Z".to_string()),
+    });
 }
 
 fn copier() -> String {
@@ -358,4 +384,183 @@ fn a_run_ended_trigger_fires_once_per_run(cx: &mut TestAppContext) {
         .filter_map(|entry| entry.key.clone())
         .collect();
     assert_eq!(keys, [format!("run {run}")]);
+}
+
+fn items_of(bench: &Bench, queue: &str) -> Vec<Item> {
+    items(bench)
+        .into_iter()
+        .filter(|item| item.queue == queue)
+        .collect()
+}
+
+// A consumer whose action is a push consumes each item in the transaction of the push: the item
+// is done (not left claimed by a run that never exists), and the next item is taken.
+#[gpui::test]
+fn a_pushing_consumer_ends_each_item_done(cx: &mut TestAppContext) {
+    let bench = Bench::new(
+        "p",
+        &acting_consumer("{ push = { queue = \"reports\", fields = { test = \"item.test\" } } }"),
+        cx,
+    );
+    with_fixes_and_reports(&bench);
+    let _book = start(&bench, cx);
+    push(&bench, "parser::nested");
+    push(&bench, "lexer::unicode");
+    cx.run_until_parked();
+
+    let fixes = items_of(&bench, "fixes");
+    assert_eq!(fixes.len(), 2);
+    for item in &fixes {
+        assert_eq!(item.state, ItemState::Done, "{item:?}");
+        assert_eq!(item.claim, None);
+        assert_eq!(item.refused, None);
+        assert_eq!(
+            item.ended.as_ref().map(|ended| ended.by.as_str()),
+            Some("trigger fixer")
+        );
+    }
+    let reports: Vec<_> = items_of(&bench, "reports")
+        .into_iter()
+        .map(|item| item.fields.get("test").cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(reports, ["parser::nested", "lexer::unicode"]);
+    assert!(matches!(
+        bench.record("fixer").last_result,
+        Some(FiringResult::Pushed { .. })
+    ));
+    assert!(bench.engine.requests().is_empty(), "no run of its own");
+}
+
+// A consumer whose push fails reopens the item with the failure recorded as its refusal and no
+// attempt, and takes the next item, not the refused one.
+#[gpui::test]
+fn a_consumer_whose_push_fails_reopens_the_item_refused(cx: &mut TestAppContext) {
+    let bench = Bench::new(
+        "p",
+        &acting_consumer("{ push = { queue = \"reports\", fields = { nope = \"literal:x\" } } }"),
+        cx,
+    );
+    with_fixes_and_reports(&bench);
+    let _book = start(&bench, cx);
+    push(&bench, "parser::nested");
+    cx.run_until_parked();
+
+    let first = &items_of(&bench, "fixes")[0];
+    assert_eq!(first.state, ItemState::Open);
+    assert_eq!(first.claim, None);
+    assert_eq!(first.attempts, 0);
+    assert!(first.refused.is_some(), "the failure is recorded");
+    assert!(items_of(&bench, "reports").is_empty());
+    assert!(matches!(
+        bench.record("fixer").last_result,
+        Some(FiringResult::Failed { .. })
+    ));
+
+    push(&bench, "lexer::unicode");
+    cx.run_until_parked();
+    let fixes = items_of(&bench, "fixes");
+    assert!(
+        fixes
+            .iter()
+            .all(|item| item.state == ItemState::Open && item.refused.is_some()),
+        "the second is taken and refused too; neither stays claimed: {fixes:?}"
+    );
+    let notes: Vec<_> = bench
+        .record("fixer")
+        .history
+        .iter()
+        .filter_map(|entry| entry.note.clone())
+        .collect();
+    assert_eq!(notes, ["item 1 of fixes", "item 2 of fixes"], "each taken once");
+}
+
+// A consumer whose action starts the lanes consumes each item: done once the lanes are asked to
+// start, and the next item is taken.
+#[gpui::test]
+fn a_dispatcher_consumer_ends_each_item_done(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &acting_consumer("{ dispatcher = {} }"), cx);
+    with_fixes(&bench);
+    let _book = start(&bench, cx);
+    push(&bench, "parser::nested");
+    push(&bench, "lexer::unicode");
+    cx.run_until_parked();
+
+    let fixes = items_of(&bench, "fixes");
+    assert!(
+        fixes
+            .iter()
+            .all(|item| item.state == ItemState::Done && item.claim.is_none()),
+        "{fixes:?}"
+    );
+    assert_eq!(bench.host.lanes_started.borrow().len(), 2);
+    assert_eq!(
+        bench.record("fixer").last_result,
+        Some(FiringResult::StartedDispatcher)
+    );
+}
+
+// A consumer whose lanes do not start has its record rewritten failed, and that rewrite reopens
+// the item it consumed with the reason as its refusal; the next item is taken.
+#[gpui::test]
+fn a_dispatcher_consumer_whose_lanes_fail_reopens_the_item_refused(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &acting_consumer("{ dispatcher = {} }"), cx);
+    with_fixes(&bench);
+    let off = bongos_lanes::OFF_MESSAGE.to_string();
+    *bench.host.lanes_refusal.borrow_mut() = Some(off.clone());
+    let _book = start(&bench, cx);
+    push(&bench, "parser::nested");
+    cx.run_until_parked();
+
+    let first = &items_of(&bench, "fixes")[0];
+    assert_eq!(first.state, ItemState::Open);
+    assert_eq!(first.claim, None);
+    assert_eq!(first.ended, None);
+    assert_eq!(first.attempts, 0);
+    assert_eq!(
+        first.refused.as_ref().map(|refused| refused.reason.as_str()),
+        Some(off.as_str())
+    );
+    assert_eq!(
+        bench.record("fixer").last_result,
+        Some(FiringResult::Failed { why: off.clone() })
+    );
+
+    *bench.host.lanes_refusal.borrow_mut() = None;
+    push(&bench, "lexer::unicode");
+    cx.run_until_parked();
+    let fixes = items_of(&bench, "fixes");
+    assert_eq!(fixes[0].state, ItemState::Open, "the refused item waits");
+    assert_eq!(fixes[1].state, ItemState::Done);
+    assert_eq!(bench.host.lanes_started.borrow().len(), 2);
+}
+
+// A failed run whose close fails keeps its item, and the consumer does not take the next item
+// while that run may still be retried: one item at a time. Its close later settles the item.
+#[gpui::test]
+fn a_consumer_waits_while_its_failed_run_still_holds_the_item(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &consumer(""), cx);
+    with_fixes(&bench);
+    let _book = start(&bench, cx);
+    push(&bench, "parser::nested");
+    push(&bench, "lexer::unicode");
+    cx.run_until_parked();
+    let run = bench.engine.requests()[0].run_id.clone().unwrap();
+
+    *bench.engine.refuse_cancel.borrow_mut() = Some("the run is busy".to_string());
+    change(&bench, &run, RunStatus::Failed, cx);
+    assert_eq!(bench.engine.run_status(&run), Some(RunStatus::Failed));
+    assert_eq!(items(&bench)[0].state, ItemState::Claimed);
+    cx.update(|cx| bench.triggers.evaluate_queues(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        failing_inputs(&bench),
+        ["parser::nested"],
+        "the next item waits for the failed run"
+    );
+    assert_eq!(items(&bench)[1].state, ItemState::Open);
+
+    // Closed by hand: the attempt is counted and the oldest item is taken again.
+    change(&bench, &run, RunStatus::Cancelled, cx);
+    assert_eq!(items(&bench)[0].attempts, 1);
+    assert_eq!(failing_inputs(&bench), ["parser::nested", "parser::nested"]);
 }
