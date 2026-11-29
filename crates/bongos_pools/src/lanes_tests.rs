@@ -748,7 +748,7 @@ async fn a_refused_start_releases_the_job_hold(cx: &mut TestAppContext) {
     ));
     let _started = bench.start(cx).await;
     let run = reserved_run(&bench);
-    assert_eq!(jobs_rows(&project).0, [run.clone()]);
+    assert_eq!(jobs_rows(&project).0, std::slice::from_ref(&run));
     let writer = watch(cx, project.broker.acquire(release_check()));
     cx.run_until_parked();
     assert!(writer.borrow().is_none());
@@ -760,7 +760,7 @@ async fn a_refused_start_releases_the_job_hold(cx: &mut TestAppContext) {
     assert_eq!(
         gate.ends(),
         [(
-            run.clone(),
+            run,
             JobEnd::Refused {
                 reason: "Only 1 GB is free. Free some space.".to_string()
             }
@@ -930,7 +930,7 @@ async fn after_job_twice_or_for_nothing_is_harmless(cx: &mut TestAppContext) {
     let lane = LaneId::new("build", 1);
     jobs.after_job(&lane, &job, &JobEnd::StoppedBeforeStart);
     jobs.after_job(&lane, &job, &JobEnd::StoppedBeforeStart);
-    let mut stranger = job.clone();
+    let mut stranger = job;
     stranger.run_id = "never-asked".to_string();
     jobs.after_job(&lane, &stranger, &JobEnd::StoppedBeforeStart);
     cx.run_until_parked();

@@ -99,13 +99,6 @@ fn need_mode(pool: &PoolState, need: &Need) -> Option<NeedMode> {
     (pool.kind == PoolKind::Rw).then(|| need.mode.unwrap_or(NeedMode::Shared))
 }
 
-fn mode_word(mode: NeedMode) -> &'static str {
-    match mode {
-        NeedMode::Shared => "shared",
-        NeedMode::Exclusive => "exclusive",
-    }
-}
-
 /// What holds a waiting request up, as the lane's wait shows it: an exclusive holder, else the
 /// oldest exclusive request queued ahead of it (the writer a turnstile waits behind: "release
 /// check holds it exclusive, queued 03:00"), else the request ahead or the holders that leave no
