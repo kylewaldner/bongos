@@ -16,6 +16,8 @@ use crate::{
     FALLBACK_SCREEN_ROWS, MarkdownCodeBlock, Mode, ParseStats, Style, fresh_index, parse_stats,
     set_mode,
 };
+use editor::Bias;
+use language::Point;
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -413,4 +415,116 @@ async fn moving_down_and_up_from_a_line_with_a_code_span_keeps_the_goal_column(
         editor.move_up(&MoveUp, window, cx)
     });
     assert_eq!(cursor(&editor, vcx), column);
+}
+
+const HEADINGS: &str = "# One\nbody\n## Two\n### Three\n#### Four\n##### Five\n###### Six\nend\n";
+
+/// The text scale of each buffer row of `editor`.
+fn row_scales(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<f32> {
+    editor.update(cx, |editor, cx| {
+        let display = editor.display_snapshot(cx);
+        let rows = display.buffer_snapshot().max_point().row;
+        (0..=rows)
+            .map(|row| {
+                let at = display.point_to_display_point(Point::new(row, 0), Bias::Left);
+                display.row_text_scale(at.row())
+            })
+            .collect()
+    })
+}
+
+/// The display rows above each buffer row of `editor` that hold no buffer row: its blocks above.
+fn rows_above(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<u32> {
+    editor.update(cx, |editor, cx| {
+        let display = editor.display_snapshot(cx);
+        let rows = display.buffer_snapshot().max_point().row;
+        let mut previous = None;
+        (0..=rows)
+            .map(|row| {
+                let at = display
+                    .point_to_display_point(Point::new(row, 0), Bias::Left)
+                    .row()
+                    .0;
+                let above = previous.map_or(at, |previous: u32| at - previous - 1);
+                previous = Some(at);
+                above
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn headings_of_levels_one_to_three_are_scaled(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, editor, vcx) = live_editor(HEADINGS, cx);
+    assert_eq!(
+        row_scales(&editor, vcx),
+        vec![1.875, 1.0, 1.5, 1.25, 1.0, 1.0, 1.0, 1.0, 1.0]
+    );
+}
+
+#[gpui::test]
+async fn headings_of_levels_one_and_two_get_a_spacer_above(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, editor, vcx) = live_editor(HEADINGS, cx);
+    assert_eq!(rows_above(&editor, vcx), vec![1, 0, 1, 0, 0, 0, 0, 0, 0]);
+}
+
+#[gpui::test]
+async fn an_edited_heading_level_moves_its_scale_and_spacer(cx: &mut TestAppContext) {
+    init(cx);
+    let (buffer, editor, vcx) = live_editor(HEADINGS, cx);
+    // `### Three` becomes `# Three`, and `# One` becomes `#### One`.
+    let three = HEADINGS.find("### Three").unwrap();
+    edit(&buffer, three..three + 2, "", vcx);
+    edit(&buffer, 0..0, "###", vcx);
+    vcx.run_until_parked();
+    assert_eq!(
+        row_scales(&editor, vcx),
+        vec![1.0, 1.0, 1.5, 1.875, 1.0, 1.0, 1.0, 1.0, 1.0]
+    );
+    assert_eq!(rows_above(&editor, vcx), vec![0, 0, 1, 1, 0, 0, 0, 0, 0]);
+}
+
+#[gpui::test]
+async fn scrolling_to_a_far_heading_scales_it(cx: &mut TestAppContext) {
+    init(cx);
+    let far = 300usize;
+    let text: String = (0..400)
+        .map(|row| {
+            if row == far {
+                "# Far\n".to_string()
+            } else {
+                format!("line {row}\n")
+            }
+        })
+        .collect();
+    let (_, editor, vcx) = live_editor(&text, cx);
+    assert_eq!(row_scales(&editor, vcx)[far], 1.0, "outside the window");
+
+    editor.update_in(vcx, |editor, window, cx| {
+        editor.set_scroll_position(point(0.0, 295.0), window, cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(row_scales(&editor, vcx)[far], 1.875);
+    assert_eq!(rows_above(&editor, vcx)[far], 1);
+}
+
+#[gpui::test]
+async fn source_mode_clears_heading_scales_and_spacers(cx: &mut TestAppContext) {
+    init(cx);
+    let (buffer, editor, vcx) = live_editor(HEADINGS, cx);
+    let live_scales = row_scales(&editor, vcx);
+    let live_spacers = rows_above(&editor, vcx);
+    assert_eq!(live_scales[0], 1.875);
+
+    vcx.update(|_, cx| set_mode(&buffer, Mode::Source, cx));
+    vcx.run_until_parked();
+    assert!(row_scales(&editor, vcx).iter().all(|scale| *scale == 1.0));
+    assert!(rows_above(&editor, vcx).iter().all(|rows| *rows == 0));
+
+    vcx.update(|_, cx| set_mode(&buffer, Mode::Live, cx));
+    vcx.run_until_parked();
+    assert_eq!(row_scales(&editor, vcx), live_scales);
+    assert_eq!(rows_above(&editor, vcx), live_spacers);
 }

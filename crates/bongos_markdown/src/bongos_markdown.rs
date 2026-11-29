@@ -1,7 +1,8 @@
 //! The app side of the bongos markdown editor: the `markdown` settings, the per-buffer mode
 //! (live view or source), the addon that carries it on markdown editors and gives them the live
 //! typography, the background parse of the buffer's index, the live layers (inline styles and
-//! hidden markup with reveal at point, images below their links, tables as grids), and the `markdown` actions (the
+//! hidden markup with reveal at point, larger headings with spacers above, images below their
+//! links, tables as grids), and the `markdown` actions (the
 //! live view toggle, block moves, insert block, checkbox toggle and table cell moves), hidden from
 //! the command palette for now.
 //! The pure parsing and block logic lives in `bongos_markdown_model`.
@@ -9,6 +10,7 @@
 mod actions;
 mod commands;
 mod conceals;
+mod headings;
 mod images;
 mod index;
 mod layers;
@@ -26,6 +28,7 @@ pub use commands::{
     END_OF_TABLE, HOST, INSERT_PROMPT, NO_BLOCK_ABOVE, NO_BLOCK_BELOW, NOT_A_TASK, NOT_MARKDOWN,
 };
 pub use conceals::{ConcealLayer, LoadedImages, MarkdownConceal, conceal_tag};
+pub use headings::{HEADING_SCALE_KEY, HeadingLayer, has_spacer, heading_scale};
 pub use images::{ImageLayer, ImageSize, MAX_IMAGE_ROWS, image_rows, resolve_image_path};
 pub use index::{IndexState, ParseStats};
 pub use layers::{FALLBACK_SCREEN_ROWS, LiveContext, LiveLayer, default_layers, held_text, window};

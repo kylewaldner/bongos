@@ -2133,7 +2133,7 @@ impl DisplaySnapshot {
     }
 
     /// The text scale of `row` (see the `row_text_scales` module); 1 for a row that is not scaled.
-    pub(crate) fn row_text_scale(&self, row: DisplayRow) -> f32 {
+    pub fn row_text_scale(&self, row: DisplayRow) -> f32 {
         self.row_text_scales(row..row.next_row())
             .first()
             .copied()

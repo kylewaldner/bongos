@@ -1,5 +1,5 @@
 //! Tests of images below their links: the block under a local image's link, its height in rows,
-//! the line moves across it, and the cases that get no block.
+//! the line moves across it and across a heading's spacer, and the cases that get no block.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -221,6 +221,42 @@ async fn line_moves_cross_the_block_in_one_press(cx: &mut TestAppContext) {
     assert_eq!(head_row(&editor, cx), 1, "C-p returns to the link line");
     keys("ctrl-p", cx);
     assert_eq!(head_row(&editor, cx), 0);
+}
+
+/// The display rows between buffer row `row` and the one before it: the blocks above it.
+fn rows_above(editor: &Entity<Editor>, row: u32, cx: &mut VisualTestContext) -> u32 {
+    editor.update(cx, |editor, cx| {
+        let display = editor.display_snapshot(cx);
+        let here = display.point_to_display_point(Point::new(row, 0), Bias::Left);
+        let before = display.point_to_display_point(Point::new(row - 1, 0), Bias::Left);
+        here.row().0 - before.row().0 - 1
+    })
+}
+
+#[gpui::test]
+async fn line_moves_cross_a_heading_spacer_in_one_press(cx: &mut TestAppContext) {
+    let text = "intro\n## Two\nafter\n# One\n";
+    let (_, editor, mut cx) = live(text, cx).await;
+    let cx = &mut cx;
+    assert_eq!(rows_above(&editor, 1, cx), 1);
+    assert_eq!(rows_above(&editor, 3, cx), 1);
+
+    keys("ctrl-n", cx);
+    assert_eq!(head_row(&editor, cx), 1, "C-n crosses the spacer");
+    keys("ctrl-n", cx);
+    assert_eq!(head_row(&editor, cx), 2);
+    keys("ctrl-n", cx);
+    assert_eq!(head_row(&editor, cx), 3, "C-n crosses the second spacer");
+    keys("ctrl-p", cx);
+    assert_eq!(head_row(&editor, cx), 2, "C-p crosses it back");
+    keys("ctrl-p", cx);
+    assert_eq!(head_row(&editor, cx), 1);
+    keys("ctrl-p", cx);
+    assert_eq!(
+        head_row(&editor, cx),
+        0,
+        "C-p crosses the first spacer back"
+    );
 }
 
 #[gpui::test]
