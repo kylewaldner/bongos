@@ -856,6 +856,8 @@ mod tests {
     fn layer_window(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<ModalLayer>, gpui::VisualTestContext) {
+        // A dialog draws its frame from the theme.
+        crate::tests::init_test(cx);
         let window = cx.add_window(|_, _| ModalLayer::new());
         let layer = window.root(cx).unwrap();
         (
