@@ -1,5 +1,5 @@
 use super::{
-    Highlights,
+    Highlights, TextHighlights,
     dimensions::RowDelta,
     fold_map::{Chunk, FoldRows},
     row_text_scales::{RowTextScales, ScaledRows, scale_at},
@@ -7,7 +7,9 @@ use super::{
 };
 
 use futures_lite::future::yield_now;
-use gpui::{App, AppContext as _, Context, Entity, Font, LineWrapper, Pixels, Task};
+use gpui::{
+    App, AppContext as _, Context, Entity, Font, LineWrapper, LineWrapperHandle, Pixels, Task,
+};
 use language::{LanguageAwareStyling, Point};
 use multi_buffer::RowInfo;
 use std::{cmp, collections::VecDeque, mem, ops::Range, sync::LazyLock, time::Duration};
@@ -39,6 +41,16 @@ pub struct WrapMap {
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
     row_text_scales: RowTextScales,
+    /// The font that monospace-highlighted text is drawn in, when it differs from the text font.
+    code_font: Option<Font>,
+    /// The text highlights whose style is monospace, when there are any.
+    monospace_highlights: Option<TextHighlights>,
+}
+
+/// Measures the chunks highlighted as monospace with the code font while wrapping.
+struct CodeFontWrap {
+    line_wrapper: LineWrapperHandle,
+    highlights: TextHighlights,
 }
 
 #[derive(Clone)]
@@ -131,6 +143,8 @@ impl WrapMap {
                 snapshot: WrapSnapshot::new(tab_snapshot),
                 background_task: None,
                 row_text_scales: RowTextScales::default(),
+                code_font: None,
+                monospace_highlights: None,
             };
             this.set_wrap_width(wrap_width, cx);
             mem::take(&mut this.edits_since_sync);
@@ -208,6 +222,61 @@ impl WrapMap {
         cx: &mut Context<Self>,
     ) {
         self.row_text_scales = row_text_scales;
+        self.rewrap_buffer_rows(changed_rows, cx);
+    }
+
+    /// Sets the font monospace-highlighted text is drawn in (`None` when it is the text font),
+    /// rewrapping when there is monospace text.
+    #[ztracing::instrument(skip_all)]
+    pub(crate) fn set_code_font(&mut self, code_font: Option<Font>, cx: &mut Context<Self>) {
+        if code_font == self.code_font {
+            return;
+        }
+        self.code_font = code_font;
+        if self.monospace_highlights.is_some() {
+            self.rewrap(cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn code_font(&self) -> Option<&Font> {
+        self.code_font.as_ref()
+    }
+
+    pub(crate) fn monospace_highlights(&self) -> Option<&TextHighlights> {
+        self.monospace_highlights.as_ref()
+    }
+
+    /// Replaces the monospace text highlights and, when a code font is set, rewraps
+    /// `changed_rows`, the buffer rows whose monospace text changed.
+    #[ztracing::instrument(skip_all)]
+    pub(crate) fn set_monospace_highlights(
+        &mut self,
+        monospace_highlights: Option<TextHighlights>,
+        changed_rows: Vec<Range<u32>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.monospace_highlights = monospace_highlights;
+        if self.code_font.is_some() {
+            self.rewrap_buffer_rows(changed_rows, cx);
+        }
+    }
+
+    /// The code font wrapper and highlights to wrap with, when monospace text is measured
+    /// with a code font.
+    fn code_font_wrap(&self, cx: &App) -> Option<CodeFontWrap> {
+        let code_font = self.code_font.clone()?;
+        let highlights = self.monospace_highlights.clone()?;
+        Some(CodeFontWrap {
+            line_wrapper: cx
+                .text_system()
+                .line_wrapper(code_font, self.font_with_size.1),
+            highlights,
+        })
+    }
+
+    /// Rewraps the buffer rows `changed_rows` (resolved against this map's buffer snapshot).
+    fn rewrap_buffer_rows(&mut self, changed_rows: Vec<Range<u32>>, cx: &mut Context<Self>) {
         let Some(wrap_width) = self.wrap_width else {
             return;
         };
@@ -255,6 +324,7 @@ impl WrapMap {
             .collect();
         let (font, font_size) = self.font_with_size.clone();
         let mut line_wrapper = cx.text_system().line_wrapper(font, font_size);
+        let mut code_font_wrap = self.code_font_wrap(cx);
         let mut snapshot = self.snapshot.clone();
         let edits = gpui::block_on(snapshot.update(
             tab_snapshot,
@@ -262,6 +332,7 @@ impl WrapMap {
             wrap_width,
             &mut line_wrapper,
             &self.row_text_scales,
+            code_font_wrap.as_mut(),
         ));
         self.snapshot = snapshot;
         self.edits_since_sync = self.edits_since_sync.compose(&edits);
@@ -280,6 +351,7 @@ impl WrapMap {
             let (font, font_size) = self.font_with_size.clone();
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
             let row_text_scales = self.row_text_scales.clone();
+            let mut code_font_wrap = self.code_font_wrap(cx);
             let tab_snapshot = new_snapshot.tab_snapshot.clone();
             let total_rows = tab_snapshot.max_point().row() as usize + 1;
             let range = TabPoint::zero()..tab_snapshot.max_point();
@@ -295,6 +367,7 @@ impl WrapMap {
                     wrap_width,
                     &mut line_wrapper,
                     &row_text_scales,
+                    code_font_wrap.as_mut(),
                 ));
                 self.snapshot = new_snapshot;
                 self.edits_since_sync = self.edits_since_sync.compose(&edits);
@@ -307,6 +380,7 @@ impl WrapMap {
                             wrap_width,
                             &mut line_wrapper,
                             &row_text_scales,
+                            code_font_wrap.as_mut(),
                         )
                         .await;
                     (new_snapshot, edits)
@@ -383,6 +457,7 @@ impl WrapMap {
             let (font, font_size) = self.font_with_size.clone();
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
             let row_text_scales = self.row_text_scales.clone();
+            let mut code_font_wrap = self.code_font_wrap(cx);
 
             if pending_edits.len() == 1
                 && let Some((_, tab_edits)) = pending_edits.back()
@@ -397,6 +472,7 @@ impl WrapMap {
                     wrap_width,
                     &mut line_wrapper,
                     &row_text_scales,
+                    code_font_wrap.as_mut(),
                 ));
                 self.snapshot = snapshot;
                 self.edits_since_sync = self.edits_since_sync.compose(&wrap_edits);
@@ -411,6 +487,7 @@ impl WrapMap {
                                 wrap_width,
                                 &mut line_wrapper,
                                 &row_text_scales,
+                                code_font_wrap.as_mut(),
                             )
                             .await;
                         edits = edits.compose(&wrap_edits);
@@ -558,7 +635,15 @@ impl WrapSnapshot {
         wrap_width: Pixels,
         line_wrapper: &mut LineWrapper,
         row_text_scales: &RowTextScales,
+        code_font_wrap: Option<&mut CodeFontWrap>,
     ) -> WrapPatch {
+        let (mut code_line_wrapper, code_highlights) = match code_font_wrap {
+            Some(CodeFontWrap {
+                line_wrapper,
+                highlights,
+            }) => (Some(&mut **line_wrapper), Some(&*highlights)),
+            None => (None, None),
+        };
         #[derive(Debug)]
         struct RowEdit {
             old_rows: Range<u32>,
@@ -618,7 +703,10 @@ impl WrapSnapshot {
                         tree_sitter: false,
                         diagnostics: false,
                     },
-                    Highlights::default(),
+                    Highlights {
+                        text_highlights: code_highlights,
+                        ..Highlights::default()
+                    },
                 );
                 let mut edit_transforms = Vec::<Transform>::new();
                 let scaled_rows = if row_text_scales.is_empty() {
@@ -628,9 +716,14 @@ impl WrapSnapshot {
                 };
                 for (i, row) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
+                        let code = code_highlights.is_some() && is_monospace(&chunk);
                         if let Some(ix) = chunk.text.find('\n') {
                             let (prefix, suffix) = chunk.text.split_at(ix + 1);
-                            line_fragments.push(gpui::LineFragment::text(prefix));
+                            line_fragments.push(if code {
+                                gpui::LineFragment::alternate_text(prefix)
+                            } else {
+                                gpui::LineFragment::text(prefix)
+                            });
                             line.push_str(prefix);
                             remaining = Some(Chunk {
                                 text: suffix,
@@ -643,6 +736,8 @@ impl WrapSnapshot {
                             {
                                 line_fragments
                                     .push(gpui::LineFragment::element(width, chunk.text.len()));
+                            } else if code {
+                                line_fragments.push(gpui::LineFragment::alternate_text(chunk.text));
                             } else {
                                 line_fragments.push(gpui::LineFragment::text(chunk.text));
                             }
@@ -662,11 +757,24 @@ impl WrapSnapshot {
                         wrap_width / scale_at(&scaled_rows, row)
                     };
                     let mut prev_boundary_ix = 0;
-                    for boundary in line_wrapper.wrap_line(&line_fragments, row_wrap_width) {
+                    let mut push_boundary = |boundary: gpui::Boundary| {
                         let wrapped = &line[prev_boundary_ix..boundary.ix];
                         push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
                         edit_transforms.push(Transform::wrap(boundary.next_indent));
                         prev_boundary_ix = boundary.ix;
+                    };
+                    if let Some(code_line_wrapper) = code_line_wrapper.as_deref_mut() {
+                        line_wrapper
+                            .wrap_line_with_alternate(
+                                &line_fragments,
+                                row_wrap_width,
+                                Some(code_line_wrapper),
+                            )
+                            .for_each(&mut push_boundary);
+                    } else {
+                        line_wrapper
+                            .wrap_line(&line_fragments, row_wrap_width)
+                            .for_each(&mut push_boundary);
                     }
 
                     if prev_boundary_ix < line.len() {
@@ -1370,6 +1478,12 @@ fn scaled_tab_rows(
         .collect()
 }
 
+fn is_monospace(chunk: &Chunk) -> bool {
+    chunk
+        .highlight_style
+        .is_some_and(|style| style.monospace == Some(true))
+}
+
 fn push_isomorphic(transforms: &mut Vec<Transform>, summary: TextSummary) {
     if let Some(last_transform) = transforms.last_mut()
         && last_transform.is_isomorphic()
@@ -1499,13 +1613,17 @@ mod tests {
     use super::*;
     use crate::{
         MultiBuffer,
-        display_map::{fold_map::FoldMap, inlay_map::InlayMap, tab_map::TabMap},
+        display_map::{HighlightKey, fold_map::FoldMap, inlay_map::InlayMap, tab_map::TabMap},
         test::test_font,
     };
+    use collections::HashMap;
     use futures::stream::StreamExt;
+    use gpui::HighlightStyle;
     use gpui::{LineFragment, px, test::observe};
+    use multi_buffer::MultiBufferOffset;
     use rand::prelude::*;
     use settings::SettingsStore;
+    use std::sync::Arc;
     use std::{cmp, env, num::NonZeroU32};
     use text::Rope;
     use theme::LoadThemes;
@@ -1809,6 +1927,121 @@ mod tests {
             }
         }
         wrap_map.read_with(cx, |map, _| assert!(map.pending_edits.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn test_monospace_chunks_are_measured_with_the_code_font_wrapper(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let text_system = cx.read(|cx| cx.text_system().clone());
+        let font = test_font();
+        let font_id = text_system.resolve_font(&font);
+        let font_size = px(14.);
+        let char_width = text_system.layout_width(font_id, font_size, 'a');
+        assert_eq!(
+            text_system.layout_width(font_id, font_size, ' '),
+            char_width
+        );
+        // Room for 13 characters of the text font: "aa bb cc dd" fits in it.
+        let wrap_width = char_width * 13.;
+
+        let buffer = cx.update(|cx| MultiBuffer::build_simple("aa bb cc dd", cx));
+        let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+        let code = buffer_snapshot.anchor_after(MultiBufferOffset(6))
+            ..buffer_snapshot.anchor_before(MultiBufferOffset(11));
+        let style = HighlightStyle {
+            monospace: Some(true),
+            ..HighlightStyle::default()
+        };
+        let highlights: TextHighlights = Arc::new(HashMap::from_iter([(
+            HighlightKey::MarkdownLive(0),
+            Arc::new((style, vec![code])),
+        )]));
+        let (_inlay_map, inlay_snapshot) = InlayMap::new(buffer_snapshot);
+        let (_fold_map, fold_snapshot) = FoldMap::new(inlay_snapshot);
+        let (_tab_map, tab_snapshot) = TabMap::new(fold_snapshot, 4.try_into().unwrap());
+        let (_wrap_map, wrap_snapshot) =
+            cx.update(|cx| WrapMap::new(tab_snapshot.clone(), font.clone(), font_size, None, cx));
+
+        let range = TabPoint::zero()..tab_snapshot.max_point();
+        let edits = [TabEdit {
+            old: range.clone(),
+            new: range,
+        }];
+        let wrap = async |code_font_wrap: Option<&mut CodeFontWrap>| {
+            let mut line_wrapper = text_system.line_wrapper(font.clone(), font_size);
+            let mut snapshot = wrap_snapshot.clone();
+            snapshot
+                .update(
+                    tab_snapshot.clone(),
+                    &edits,
+                    wrap_width,
+                    &mut line_wrapper,
+                    &RowTextScales::default(),
+                    code_font_wrap,
+                )
+                .await;
+            snapshot.text()
+        };
+
+        assert_eq!(wrap(None).await, "aa bb cc dd");
+        // The test text system measures every font alike, so the code font wrapper here differs
+        // by size: its characters are twice as wide, which wraps the line before "dd".
+        let mut code_font_wrap = CodeFontWrap {
+            line_wrapper: text_system.line_wrapper(font.clone(), font_size * 2.),
+            highlights: highlights.clone(),
+        };
+        assert_eq!(wrap(Some(&mut code_font_wrap)).await, "aa bb cc \ndd");
+        // Text outside the monospace highlights keeps the text font.
+        let mut code_font_wrap = CodeFontWrap {
+            line_wrapper: text_system.line_wrapper(font.clone(), font_size * 2.),
+            highlights: Arc::new(HashMap::default()),
+        };
+        assert_eq!(wrap(Some(&mut code_font_wrap)).await, "aa bb cc dd");
+    }
+
+    #[gpui::test]
+    fn test_the_wrap_map_gets_the_code_font_and_monospace_highlights(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let font = test_font();
+        let code_font = Font {
+            family: "Code Family".into(),
+            ..font.clone()
+        };
+        let buffer = cx.update(|cx| MultiBuffer::build_simple("aa `cc dd`", cx));
+        let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+        let (_inlay_map, inlay_snapshot) = InlayMap::new(buffer_snapshot.clone());
+        let (_fold_map, fold_snapshot) = FoldMap::new(inlay_snapshot);
+        let (_tab_map, tab_snapshot) = TabMap::new(fold_snapshot, 4.try_into().unwrap());
+        let (wrap_map, _) =
+            cx.update(|cx| WrapMap::new(tab_snapshot, font, px(14.), Some(px(500.)), cx));
+
+        let code = buffer_snapshot.anchor_after(MultiBufferOffset(4))
+            ..buffer_snapshot.anchor_before(MultiBufferOffset(9));
+        let style = HighlightStyle {
+            monospace: Some(true),
+            ..HighlightStyle::default()
+        };
+        let highlights: TextHighlights = Arc::new(HashMap::from_iter([(
+            HighlightKey::MarkdownLive(0),
+            Arc::new((style, vec![code])),
+        )]));
+        wrap_map.update(cx, |map, cx| {
+            assert!(map.code_font_wrap(cx).is_none());
+            map.set_monospace_highlights(Some(highlights.clone()), vec![0..1], cx);
+            assert!(map.code_font_wrap(cx).is_none(), "no code font yet");
+            map.set_code_font(Some(code_font.clone()), cx);
+            assert_eq!(map.code_font.as_ref(), Some(&code_font));
+            let code_font_wrap = map
+                .code_font_wrap(cx)
+                .expect("monospace text and a code font");
+            assert!(Arc::ptr_eq(&code_font_wrap.highlights, &highlights));
+            map.set_code_font(None, cx);
+            assert!(map.code_font_wrap(cx).is_none());
+        });
     }
 
     fn init_test(cx: &mut gpui::TestAppContext) {
