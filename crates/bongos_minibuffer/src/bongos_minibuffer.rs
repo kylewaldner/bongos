@@ -216,7 +216,7 @@ fn register_actions(cx: &mut App) {
         HistoryNext => |_| false,
         Actions => |_| false,
         Open => open_palette,
-        SetStyle => style_command::open_from_action,
+        SetStyle => style_command::open_for_action,
         ShowMessages => echo::show_messages,
     );
 }
