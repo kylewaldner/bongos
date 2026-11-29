@@ -184,9 +184,7 @@ fn an_item_runs_on_the_task_its_task_field_names() {
 fn pulls_entries_parse_with_their_priority_and_inputs() {
     let value: toml::Value = toml::from_str::<toml::Table>(
         r#"pulls = [
-            { queue = "fixes", priority = "before_picker", workflow = "fix release",
-              inputs = { failing = "item.test", note = "item.note" }, unattended = true,
-              repo = "app", base = "main", merge_into = "queue/fixes" },
+            { queue = "fixes", priority = "before_picker", workflow = "fix release", inputs = { failing = "item.test", note = "item.note" }, unattended = true, repo = "app", base = "main", merge_into = "queue/fixes" },
             { queue = "chores", priority = "after_picker", workflow = "chore" },
             { queue = "x", workflow = "w" },
             { queue = "x", workflow = "w", priority = "first" },
