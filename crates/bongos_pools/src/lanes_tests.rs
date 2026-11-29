@@ -130,6 +130,10 @@ pub(crate) struct FakeEngine {
     /// The failure each failed run recorded.
     failures: RefCell<BTreeMap<String, String>>,
     observers: RefCell<Vec<Rc<Observer>>>,
+    /// While set, every cancel is refused.
+    pub(crate) refuse_cancel: std::cell::Cell<bool>,
+    /// How many cancels were asked for, refused ones too.
+    pub(crate) cancels: std::cell::Cell<usize>,
 }
 
 impl JobEngine for FakeEngine {
@@ -185,6 +189,10 @@ impl JobEngine for FakeEngine {
     fn end_dispatcher(&self, _run: &str, _end: RunEnd, _note: &str, _cx: &mut App) {}
 
     fn cancel_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        self.cancels.set(self.cancels.get() + 1);
+        if self.refuse_cancel.get() {
+            return Err(format!("run {run} cannot be cancelled now"));
+        }
         self.set(run, RunStatus::Cancelled, cx);
         Ok(())
     }
@@ -222,6 +230,19 @@ impl FakeEngine {
             .borrow_mut()
             .insert(run.to_string(), failure.to_string());
         self.set(run, RunStatus::Failed, cx);
+    }
+
+    /// A run recorded with `status` (and `failure`, when it failed) while nothing watched: no
+    /// observer hears of it.
+    pub(crate) fn record(&self, run: &str, status: RunStatus, failure: Option<&str>) {
+        self.status
+            .borrow_mut()
+            .insert(run.to_string(), ("fix".to_string(), status));
+        if let Some(failure) = failure {
+            self.failures
+                .borrow_mut()
+                .insert(run.to_string(), failure.to_string());
+        }
     }
 
     /// Every job start asked for, in order.
