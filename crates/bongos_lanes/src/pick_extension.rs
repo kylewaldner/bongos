@@ -103,9 +103,9 @@ pub trait PickExtension {
     }
 
     /// Lines the dry run adds to its buffer for this extension (for example the pool or queue
-    /// that would hold a lane), of project `project`, whose lanes `state` holds. Reads `state`
-    /// only and writes nothing.
-    fn explain(&self, _project: &str, _state: &LanesState) -> Vec<String> {
+    /// that would hold a lane), of project `project`, whose lanes `state` holds and run with
+    /// `table`. Reads them only and writes nothing.
+    fn explain(&self, _project: &str, _state: &LanesState, _table: &LaneTable) -> Vec<String> {
         Vec::new()
     }
 }

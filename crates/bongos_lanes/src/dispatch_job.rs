@@ -718,6 +718,7 @@ impl Dispatcher {
     /// owners; then the lanes are evaluated, since a run's end may free an instance.
     pub fn on_workflow_event(&self, event: &WorkflowEvent, cx: &mut App) {
         let WorkflowEvent::Changed { run, state, .. } = event;
+        self.retry_owed_closes(cx);
         self.note_lifecycle(run, *state);
         if *state == RunStatus::Succeeded && self.is_ahead_job(run) {
             self.await_ahead_landing(run, cx);
@@ -795,6 +796,63 @@ impl Dispatcher {
         self.0.ahead_landings.borrow_mut().insert(key, wait);
     }
 
+    /// Cancels `run`, which an extension asked to close ([`LaneAfterJob::CloseRun`]). The run
+    /// engine's cancel takes no note, so `note` is only logged. A cancel that fails is owed: it is
+    /// tried again at the next run change this dispatcher hears, and a dispatcher that starts
+    /// closes every failed extension run its lanes still hold
+    /// ([`Dispatcher::close_failed_extension_runs`]).
+    pub(crate) fn close_run(&self, run: &str, note: String, cx: &mut App) {
+        log::info!("lanes: cancelling run {run}: {note}");
+        let engine = self.parts().engine.clone();
+        match engine.cancel_run(run, cx) {
+            Ok(()) => {
+                self.0.owed_closes.borrow_mut().remove(run);
+            }
+            Err(error) => {
+                log::error!("lanes: cancelling run {run} ({note}): {error}; tried again later");
+                self.0
+                    .owed_closes
+                    .borrow_mut()
+                    .insert(run.to_string(), note);
+            }
+        }
+    }
+
+    /// Tries again every close that failed, of a run that is still failed.
+    fn retry_owed_closes(&self, cx: &mut App) {
+        let owed = std::mem::take(&mut *self.0.owed_closes.borrow_mut());
+        for (run, note) in owed {
+            if self.parts().engine.run_status(&run) == Some(RunStatus::Failed) {
+                self.close_run(&run, note, cx);
+            }
+        }
+    }
+
+    /// Applies the failure of every failed run that a running lane's extension job still holds,
+    /// so its extension closes it (a close that failed, or one a crash cut off). A dispatcher
+    /// that starts hears no event of a failure that came before it.
+    pub(crate) fn close_failed_extension_runs(&self, cx: &mut App) {
+        let runs: Vec<String> = match self.parts().writer.read(read_state) {
+            Ok(state) => state
+                .lanes
+                .values()
+                .filter(|lane| lane.state == LaneState::Running)
+                .filter_map(|lane| lane.job.as_ref())
+                .filter(|job| job.extension.is_some())
+                .map(|job| job.run_id.clone())
+                .collect(),
+            Err(error) => {
+                log::error!("lanes: reading the failed extension jobs to close: {error:#}");
+                return;
+            }
+        };
+        for run in runs {
+            if self.parts().engine.run_status(&run) == Some(RunStatus::Failed) {
+                self.apply_job_change(&run, RunStatus::Failed, None, cx);
+            }
+        }
+    }
+
     /// Applies `run`'s status change to its lane and owner, then evaluates. `landing` is what an
     /// ahead job's landings came to; `None` for any other change.
     fn apply_job_change(
@@ -827,12 +885,11 @@ impl Dispatcher {
             && let Some(note) = close.into_inner()
         {
             // After this change is applied, so the cancel's own change comes as a new one.
-            let engine = self.parts().engine.clone();
+            let weak = self.downgrade();
             let run = run.to_string();
             cx.defer(move |cx| {
-                log::info!("lanes: cancelling run {run}: {note}");
-                if let Err(error) = engine.cancel_run(&run, cx) {
-                    log::error!("lanes: cancelling run {run} ({note}): {error}");
+                if let Some(inner) = weak.upgrade() {
+                    Dispatcher(inner).close_run(&run, note, cx);
                 }
             });
         }

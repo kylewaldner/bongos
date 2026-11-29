@@ -32,6 +32,7 @@ pub mod nodes;
 mod participant;
 mod project_store;
 pub mod queues;
+mod queues_exporter;
 mod references;
 mod settings;
 mod store;
@@ -83,16 +84,20 @@ pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
 };
 pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
-pub use participant::{PoolsParticipant, keeps_broker_on_start, pool_configs};
+pub use participant::{
+    Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs,
+};
 pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
 };
 pub use queues::{
-    CLAIMS_SOURCE, Clock, PushRefused, QUEUE_WORK, QueueBook, QueueClaims, QueueClaimsSource,
-    QueueLimits, QueuePulls, Queues, QueuesParts, clear_refused, clear_refused_in, item_unattended,
-    read_all_items, read_items, system_clock, unattended_source,
+    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, PushRefused, QUEUE_WORK, QueueBook, QueueClaims,
+    QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts,
+    RECONCILE_KEY, Reconciled, clear_refused, clear_refused_in, exhausted_text, item_unattended,
+    read_all_items, read_items, system_clock, take_exhausted_notices, unattended_source,
 };
+pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
     LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER,
     ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText, items_may_lack_task,
@@ -176,16 +181,20 @@ fn sync_registration(cx: &mut App) {
     });
     let book = QueueBook::default();
     let claims = QueueClaims::default();
+    let pulls = Arc::new(QueuePulls::new(book.clone(), system_clock()).with_claims(claims.clone()));
+    let queue_events = QueueEvents::default();
+    cx.set_global(queue_events.clone());
     WriterParticipants::register(
         Rc::new(
             PoolsParticipant::new(checks.clone())
                 .with_goals(goals.clone())
                 .with_hooks(hooks.clone())
-                .with_queues(book.clone(), claims.clone()),
+                .with_queues(book.clone(), claims.clone())
+                .with_queue_pulls(pulls.clone(), queue_events),
         ),
         cx,
     );
-    let pulls = Arc::new(QueuePulls::new(book.clone(), system_clock()).with_claims(claims.clone()));
+    QueuesExporter::register();
     sync_queue_limits(&pulls, cx);
     let limits = pulls.clone();
     cx.observe_global::<SettingsStore>(move |cx| sync_queue_limits(&limits, cx))
@@ -448,6 +457,8 @@ mod pools_tests;
 mod project_store_tests;
 #[cfg(test)]
 mod queue_ends_tests;
+#[cfg(test)]
+mod queue_recovery_tests;
 #[cfg(test)]
 mod queues_tests;
 #[cfg(test)]

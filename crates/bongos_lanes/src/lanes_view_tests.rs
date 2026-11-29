@@ -167,7 +167,12 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 struct Lines;
 
 impl PickExtension for Lines {
-    fn explain(&self, _project: &str, _state: &LanesState) -> Vec<String> {
+    fn explain(
+        &self,
+        _project: &str,
+        _state: &LanesState,
+        _table: &bongos_lanes_model::LaneTable,
+    ) -> Vec<String> {
         vec!["pool gpu: 1 of 1 in use".to_string()]
     }
 }

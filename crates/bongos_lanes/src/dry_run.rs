@@ -35,7 +35,7 @@ pub fn dry_run_buffer(
     let dry = explain(inputs.graph, inputs.state, inputs.table, inputs.options);
     let extension_lines: Vec<String> = extensions
         .iter()
-        .flat_map(|extension| extension.explain(inputs.project, inputs.state))
+        .flat_map(|extension| extension.explain(inputs.project, inputs.state, inputs.table))
         .collect();
     dry_run_text(inputs.graph, &dry, &extension_lines, wait_text)
 }

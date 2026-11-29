@@ -26,15 +26,25 @@ use crate::queues_tests::{
 };
 
 /// Registers the queue pulls of `book`, noting claims in `claims`.
-fn register(cx: &mut TestAppContext, book: &QueueBook, claims: &QueueClaims) -> Arc<QueuePulls> {
+pub(crate) fn register(
+    cx: &mut TestAppContext,
+    book: &QueueBook,
+    claims: &QueueClaims,
+) -> Arc<QueuePulls> {
     let pulls = Arc::new(QueuePulls::new(book.clone(), clock()).with_claims(claims.clone()));
     let registered = pulls.clone();
     cx.update(|cx| PickExtensions::register(registered, cx));
     pulls
 }
 
+/// The lane table of `count` build lanes pulling `fixes` with `priority`.
+pub(crate) fn lane_table(count: u32, priority: &str) -> bongos_lanes_model::LaneTable {
+    bongos_lanes_model::parse_accepting(&pulls_table(count, priority, ""), &crate::LANE_TABLE_KEYS)
+        .unwrap()
+}
+
 /// The run of lane `build-<index>`'s job.
-fn job_run(bench: &LaneBench, index: u32) -> String {
+pub(crate) fn job_run(bench: &LaneBench, index: u32) -> String {
     bench
         .lane(index)
         .job
@@ -42,22 +52,22 @@ fn job_run(bench: &LaneBench, index: u32) -> String {
         .run_id
 }
 
-fn set(bench: &LaneBench, run: &str, status: RunStatus, cx: &mut TestAppContext) {
+pub(crate) fn set(bench: &LaneBench, run: &str, status: RunStatus, cx: &mut TestAppContext) {
     cx.update(|cx| bench.engine.set(run, status, cx));
     cx.run_until_parked();
 }
 
-fn fail(bench: &LaneBench, run: &str, failure: &str, cx: &mut TestAppContext) {
+pub(crate) fn fail(bench: &LaneBench, run: &str, failure: &str, cx: &mut TestAppContext) {
     cx.update(|cx| bench.engine.fail(run, failure, cx));
     cx.run_until_parked();
 }
 
-fn pick_now(dispatcher: &Dispatcher, cx: &mut TestAppContext) {
+pub(crate) fn pick_now(dispatcher: &Dispatcher, cx: &mut TestAppContext) {
     cx.update(|cx| dispatcher.pick_now(cx));
     cx.run_until_parked();
 }
 
-fn item(bench: &LaneBench) -> bongos_pools_model::Item {
+pub(crate) fn item(bench: &LaneBench) -> bongos_pools_model::Item {
     items(&bench.writer).remove(0)
 }
 
@@ -371,6 +381,11 @@ async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(cx: &mut
         book: book.clone(),
         claims,
         wake: Rc::new(move |_project: &str, cx: &mut App| dispatcher.pick_now(cx)),
+        pulls: None,
+        engine: None,
+        events: crate::queues::QueueEvents::default(),
+        notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     cx.update(|cx| watch.commit(FIXES, false, cx));
     cx.run_until_parked();
@@ -561,6 +576,11 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
         book,
         claims: QueueClaims::default(),
         wake: Rc::new(move |_project: &str, cx: &mut App| dispatcher.pick_now(cx)),
+        pulls: None,
+        engine: None,
+        events: crate::queues::QueueEvents::default(),
+        notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     cx.update(|cx| watch_queues(watch, cx));
     let set_lane = |state: LaneState| {
@@ -600,6 +620,11 @@ async fn a_push_wakes_the_idle_lanes(cx: &mut TestAppContext) {
         book: book.clone(),
         claims,
         wake: Rc::new(move |_project: &str, cx: &mut App| dispatcher.pick_now(cx)),
+        pulls: None,
+        engine: None,
+        events: crate::queues::QueueEvents::default(),
+        notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     cx.update(|cx| watch_queues(watch, cx));
     assert_eq!(bench.lane(1).state, LaneState::Idle);
@@ -807,7 +832,7 @@ async fn the_dry_run_names_queue_jobs_and_waiting_items(cx: &mut TestAppContext)
         .unwrap();
 
     assert_eq!(
-        pulls.explain("p", &bench.state()),
+        pulls.explain("p", &bench.state(), &lane_table(1, "before_picker")),
         [
             "build-1 runs queue fixes item 1 claimed by lane build-1",
             "queue fixes: 1 open, 0 refused until a change, 0 exhausted",
@@ -839,11 +864,11 @@ async fn the_dry_run_of_a_project_names_only_its_own_queues(cx: &mut TestAppCont
     }
 
     assert_eq!(
-        pulls.explain("p1", &first.state()),
+        pulls.explain("p1", &first.state(), &lane_table(1, "before_picker")),
         ["build-1 runs queue fixes item 1 claimed by lane build-1"]
     );
     assert_eq!(
-        pulls.explain("p2", &second.state()),
+        pulls.explain("p2", &second.state(), &lane_table(1, "before_picker")),
         [
             "build-1 runs queue fixes item 1 claimed by lane build-1",
             "queue fixes: 2 open, 0 refused until a change, 0 exhausted",

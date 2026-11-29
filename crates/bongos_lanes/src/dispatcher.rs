@@ -742,6 +742,7 @@ fn start_verified(
     });
     dispatcher.run(cx);
     dispatcher.resume_ahead_landings(cx);
+    dispatcher.close_failed_extension_runs(cx);
     dispatcher.evaluate(true, cx);
     Ok(LanesStarted {
         run_id,
@@ -1024,6 +1025,8 @@ pub(crate) struct Inner {
     /// The ahead jobs whose run succeeded, by run, waiting for the landings it asked for.
     /// Dropping the dispatcher drops the waits; the next one waits again on its start.
     pub(crate) ahead_landings: RefCell<BTreeMap<String, Task<()>>>,
+    /// The closes of failed runs an extension asked for whose cancel failed, by run, with why.
+    pub(crate) owed_closes: RefCell<BTreeMap<String, String>>,
     /// The questions to the lane wait handlers and the rechecks they asked for.
     pub(crate) waits: RefCell<WaitTracking>,
 }
@@ -1079,6 +1082,7 @@ impl Dispatcher {
             subscriptions: RefCell::new(Vec::new()),
             hooked: RefCell::new(BTreeMap::new()),
             ahead_landings: RefCell::new(BTreeMap::new()),
+            owed_closes: RefCell::new(BTreeMap::new()),
             waits: RefCell::new(WaitTracking::default()),
         }))
     }
