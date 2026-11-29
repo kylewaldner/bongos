@@ -206,10 +206,10 @@ pub fn check_fields(
 }
 
 /// The first field (by name) whose text `is_secret` matches.
-pub fn secret_field<'a>(
-    fields: &'a BTreeMap<String, String>,
+pub fn secret_field(
+    fields: &BTreeMap<String, String>,
     is_secret: impl Fn(&str) -> bool,
-) -> Option<&'a str> {
+) -> Option<&str> {
     fields
         .iter()
         .find(|(_, text)| is_secret(text))

@@ -152,7 +152,7 @@ async fn a_push_is_in_the_store_at_once_and_makes_no_working_copy(_cx: &mut Test
     assert_eq!(item.state, ItemState::Open);
     assert_eq!(item.pushed.at, NOW);
     assert_eq!(item.unattended, Some(false));
-    assert_eq!(items(&bench.writer), vec![item.clone()]);
+    assert_eq!(items(&bench.writer), vec![item]);
     let Ok(StateEvent::Changed { namespaces, .. }) = events.try_recv() else {
         panic!("the push sent no event");
     };
@@ -277,12 +277,12 @@ async fn a_before_picker_item_is_taken_before_a_ready_leaf(cx: &mut TestAppConte
         Some(&InputValue::Text("crates/a::b".to_string()))
     );
     let lane = bench.lane(1);
-    let record = lane.job.clone().unwrap();
+    let record = lane.job.unwrap();
     assert_eq!(record.extension.as_deref(), Some(QUEUE_WORK));
     assert_eq!(job.run_id.as_ref(), Some(&record.run_id));
     assert_eq!(
         claimed(&bench.writer),
-        vec![(1, "build-1".to_string(), record.run_id.clone())]
+        vec![(1, "build-1".to_string(), record.run_id)]
     );
     let item = &items(&bench.writer)[0];
     assert_eq!(item.claim.as_ref().unwrap().since, NOW);
@@ -387,7 +387,7 @@ async fn an_item_on_a_busy_or_missing_task_is_not_taken(cx: &mut TestAppContext)
 
     put_item(&bench.writer, 1, &[("test", "t"), ("task", "gone")]);
     put_item(&bench.writer, 2, &[("test", "t"), ("task", "a")]);
-    let dispatcher = started.dispatcher.clone().unwrap();
+    let dispatcher = started.dispatcher.unwrap();
     cx.update(|cx| dispatcher.pick_now(cx));
     cx.run_until_parked();
     assert!(claimed(&bench.writer).is_empty(), "a lane job is on task a");
