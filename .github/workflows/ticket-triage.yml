@@ -6,7 +6,8 @@
 #
 # Started by: workflow_dispatch (the final step of every other workflow runs `gh workflow run ticket-triage.yml --ref
 # main`, no inputs); repository_dispatch of type `triage`, sent only by the trigger workflow of the coordination
-# repository on a push that changes a claim or a queue file; a schedule every 10 minutes, at minutes 3, 13, 23, 33, 43 and 53 (off the busy :00 and :30 marks).
+# repository on a push that changes a claim or a queue file; the triage heartbeat (triage-heartbeat.yml, about every 10
+# minutes; the revive-heartbeat job below restarts it when none is live); a schedule every 10 minutes, at minutes 3, 13, 23, 33, 43 and 53 (off the busy :00 and :30 marks).
 # `schedule` and `repository_dispatch` run only from the default branch, so until this file reaches main nothing starts it: that is intended (the workflow files reach main with every switch off: nothing dispatches or writes until the owner turns the switches on).
 #
 # Concurrency: one run at a time, a waiting run is replaced by the newest one, and a running one is never cancelled.
@@ -169,3 +170,31 @@ jobs:
             args+=(--cancel "$IN_CANCEL")   # the mode step above already limited this run to main or a test ref
           fi
           python3 "$coord/autopilot/runner/triage.py" "${args[@]}"
+
+  # Revives the triage heartbeat (triage-heartbeat.yml) when no heartbeat run is queued, waiting, pending or in progress.
+  # Production runs only (from main with no redirect input), never a test run. A job of its own with continue-on-error:
+  # its failure never fails the triage job above.
+  revive-heartbeat:
+    if: >-
+      github.ref == 'refs/heads/main' && (inputs.state_prefix || '') == '' && (inputs.coord_ref || 'main') == 'main'
+      && (inputs.coord_base || 'main') == 'main' && (inputs.app_base || 'main') == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Start a heartbeat when none is live
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          live=$(gh run list --repo "$REPO" --workflow triage-heartbeat.yml --limit 20 --json status \
+            --jq '[.[] | select(.status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested" or .status == "in_progress")] | length')
+          if [ "$live" != 0 ]; then
+            echo "a heartbeat is live ($live run(s)): nothing to do"
+            exit 0
+          fi
+          gh workflow run triage-heartbeat.yml --repo "$REPO" --ref main
+          echo "started a heartbeat"
