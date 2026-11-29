@@ -106,8 +106,10 @@ fn mode_word(mode: NeedMode) -> &'static str {
     }
 }
 
-/// What holds a waiting request up, as the lane's wait shows it: the request ahead with its mode
-/// and when it queued, the holders that leave no room, or the broker's own reason.
+/// What holds a waiting request up, as the lane's wait shows it: an exclusive holder, else the
+/// oldest exclusive request queued ahead of it (the writer a turnstile waits behind: "release
+/// check holds it exclusive, queued 03:00"), else the request ahead or the holders that leave no
+/// room, else the broker's own reason.
 pub fn wait_detail(status: &WaitStatus51, project: &PoolTable, machine: &PoolTable) -> String {
     let pool = project
         .pools
@@ -125,36 +127,50 @@ pub fn wait_detail(status: &WaitStatus51, project: &PoolTable, machine: &PoolTab
     let Some(pool) = pool else {
         return fallback();
     };
+    let exclusive_hold = pool
+        .holds
+        .iter()
+        .find(|hold| need_mode(pool, &hold.need) == Some(NeedMode::Exclusive));
+    let held_exclusive = |hold: &bongos_pools_model::Hold| {
+        format!(
+            "{} holds it exclusive, since {}",
+            hold.holder.label.0,
+            clock_text(hold.since)
+        )
+    };
     match &status.blocked {
         Some(Blocked::Behind { ticket, .. }) => {
-            let Some(ahead) = pool.waiters.iter().find(|waiter| waiter.ticket == *ticket) else {
-                return fallback();
-            };
-            match need_mode(pool, &ahead.need) {
-                Some(mode) => format!(
-                    "{} holds it {}, queued {}",
-                    ahead.holder.label.0,
-                    mode_word(mode),
-                    clock_text(ahead.since)
-                ),
-                None => format!(
+            if let Some(hold) = exclusive_hold {
+                return held_exclusive(hold);
+            }
+            let mut ahead: Vec<&bongos_pools_model::Waiter> = pool
+                .waiters
+                .iter()
+                .filter(|waiter| waiter.ticket <= *ticket)
+                .collect();
+            ahead.sort_by_key(|waiter| waiter.ticket);
+            if let Some(writer) = ahead
+                .iter()
+                .find(|waiter| need_mode(pool, &waiter.need) == Some(NeedMode::Exclusive))
+            {
+                return format!(
+                    "{} holds it exclusive, queued {}",
+                    writer.holder.label.0,
+                    clock_text(writer.since)
+                );
+            }
+            match ahead.iter().find(|waiter| waiter.ticket == *ticket) {
+                Some(waiter) => format!(
                     "{} is ahead, queued {}",
-                    ahead.holder.label.0,
-                    clock_text(ahead.since)
+                    waiter.holder.label.0,
+                    clock_text(waiter.since)
                 ),
+                None => fallback(),
             }
         }
         Some(Blocked::Busy { .. }) if !pool.holds.is_empty() => {
-            if let Some(exclusive) = pool
-                .holds
-                .iter()
-                .find(|hold| need_mode(pool, &hold.need) == Some(NeedMode::Exclusive))
-            {
-                return format!(
-                    "{} holds it exclusive, since {}",
-                    exclusive.holder.label.0,
-                    clock_text(exclusive.since)
-                );
+            if let Some(hold) = exclusive_hold {
+                return held_exclusive(hold);
             }
             let labels: Vec<&str> = pool
                 .holds
