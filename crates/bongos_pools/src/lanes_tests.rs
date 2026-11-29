@@ -298,7 +298,7 @@ impl LaneBench {
             .lanes
             .values()
             .filter_map(|lane| lane.job.as_ref())
-            .find(|job| job.subject == bongos_lanes_model::RunSubject::Task(task.into()))
+            .find(|job| job.subject == bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new(task)))
             .map(|job| job.run_id.clone())
             .unwrap_or_else(|| panic!("no lane works on {task}"))
     }
@@ -309,7 +309,7 @@ impl LaneBench {
             .iter()
             .find(|(_, lane)| {
                 lane.job.as_ref().is_some_and(|job| {
-                    job.subject == bongos_lanes_model::RunSubject::Task(task.into())
+                    job.subject == bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new(task))
                 })
             })
             .map(|(id, _)| id.index)
