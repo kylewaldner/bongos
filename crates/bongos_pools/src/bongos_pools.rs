@@ -14,7 +14,9 @@
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
 //! validator of a node's `needs` and the status source of its waiting keys), and the lane jobs'
 //! binding `pools` ([`JobPools`], a job hook, with the text of a lane waiting on a pool). The
-//! binding's `hooks` run through [`hooks::Hooks`], plugged into the same job hook.
+//! binding's `hooks` run through [`hooks::Hooks`], plugged into the same job hook. Queue items are
+//! pushed with [`Queues::push`] and claimed by lanes in their picks through [`QueuePulls`], a pick
+//! extension; [`QueueClaims`] makes a claimed item's task started for the landings.
 
 pub mod broker;
 pub mod checks;
@@ -29,6 +31,7 @@ mod mixed;
 pub mod nodes;
 mod participant;
 mod project_store;
+pub mod queues;
 mod references;
 mod settings;
 mod store;
@@ -41,9 +44,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ::settings::{Settings as _, SettingsStore};
 use bongos_checks::CheckPoolsRegistry;
 use bongos_engine_host::WriterParticipants;
-use bongos_lanes::WaitTextFormatters;
+use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
+    LiveSources,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
@@ -81,6 +85,11 @@ pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
 };
+pub use queues::{
+    CLAIMS_SOURCE, Clock, PushRefused, QUEUE_WORK, QueueBook, QueueClaims, QueueClaimsSource,
+    QueuePulls, Queues, QueuesParts, item_unattended, read_all_items, read_items, system_clock,
+    unattended_source,
+};
 pub use references::{
     LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER,
     ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText, items_may_lack_task,
@@ -114,6 +123,8 @@ struct Registration {
     jobs: Option<JobPools>,
     /// The lane jobs' maintenance hooks.
     hooks: Option<Hooks>,
+    /// The queues of each project this process is the writer of.
+    queues: Option<QueueBook>,
 }
 
 impl Global for Registration {}
@@ -160,14 +171,22 @@ fn sync_registration(cx: &mut App) {
         brokers: checks.clone(),
         background: cx.background_executor().clone(),
     });
+    let book = QueueBook::default();
+    let claims = QueueClaims::default();
     WriterParticipants::register(
         Rc::new(
             PoolsParticipant::new(checks.clone())
                 .with_goals(goals.clone())
-                .with_hooks(hooks.clone()),
+                .with_hooks(hooks.clone())
+                .with_queues(book.clone(), claims.clone()),
         ),
         cx,
     );
+    PickExtensions::register(
+        Arc::new(QueuePulls::new(book.clone(), system_clock())),
+        cx,
+    );
+    LiveSources::register(Arc::new(claims.source()), cx);
     NodeNeeds::set(validate_node_needs);
     let nodes = register_nodes(checks.clone(), cx);
     let jobs = JobPools::new(
@@ -180,6 +199,7 @@ fn sync_registration(cx: &mut App) {
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
     let registration = cx.default_global::<Registration>();
+    registration.queues = Some(book);
     registration.checks = Some(checks);
     registration.nodes = Some(nodes);
     registration.jobs = Some(jobs);
@@ -190,6 +210,13 @@ fn sync_registration(cx: &mut App) {
 pub fn hooks(cx: &App) -> Option<Hooks> {
     cx.try_global::<Registration>()
         .and_then(|registration| registration.hooks.clone())
+}
+
+/// The queues of each project this process is the writer of, once `pools.enabled` registered
+/// them.
+pub fn queue_book(cx: &App) -> Option<QueueBook> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.queues.clone())
 }
 
 /// The lane jobs' side of the pools, once `pools.enabled` registered it.

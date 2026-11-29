@@ -137,7 +137,8 @@ pub use locations::{
     binding_of, check_lanes, check_overlap, resolve_lane, table_lane_ids, tree_name, tree_slug,
 };
 pub use pick_extension::{
-    ExtensionPick, JobChange, LaneAfterJob, PickExtension, PickExtensions, instance_room,
+    ExtensionPick, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
+    instance_room, pick_context, task_active_run, with_pick_context,
 };
 pub use prepare::{
     FreeSpace, MakeTree, PrepareRequest, PreparedLane, TreeRequest, check_floors, prepare_lane,

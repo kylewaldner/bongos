@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_lanes_model::{
-    Assignment, Author, InstanceUse, JobRecord, LaneId, LaneState, LanesState, OwnerState,
-    WaitReason, stop_at_job_boundary,
+    Assignment, Author, InstanceUse, JobRecord, LaneId, LaneState, LaneTable, LanesState,
+    OwnerState, PickGraph, WaitReason, stop_at_job_boundary,
 };
 use bongos_project_repo::StateTx;
 use bongos_workflow::RunStatus;
@@ -170,6 +170,48 @@ pub(crate) fn extension_job_changed(
 thread_local! {
     /// The engines of the dispatcher transactions running now, innermost last.
     static ENGINES: RefCell<Vec<Rc<dyn JobEngine>>> = const { RefCell::new(Vec::new()) };
+    /// The picks being made now, innermost last.
+    static PICKS: RefCell<Vec<PickContext>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What a pick extension may read about the pick it is asked in, besides the transaction: the
+/// project, the lane table the lanes run with, the task graph of the pick, and the definition
+/// commit the lane's job would use.
+#[derive(Clone)]
+pub struct PickContext {
+    pub project: String,
+    pub table: Arc<LaneTable>,
+    pub graph: Arc<PickGraph>,
+    pub commit: Option<String>,
+}
+
+/// The pick being made now, inside [`PickExtension::before_pick`] or
+/// [`PickExtension::after_pick`]; `None` anywhere else.
+pub fn pick_context() -> Option<PickContext> {
+    PICKS.with(|picks| picks.borrow().last().cloned())
+}
+
+/// Runs `f` with `context` as the pick [`pick_context`] answers. The dispatcher sets it around
+/// each lane's pick; a test of an extension sets it around its own calls.
+pub fn with_pick_context<R>(context: PickContext, f: impl FnOnce() -> R) -> R {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            PICKS.with(|picks| picks.borrow_mut().pop());
+        }
+    }
+    PICKS.with(|picks| picks.borrow_mut().push(context));
+    let _pop = Pop;
+    f()
+}
+
+/// The active run of task `task`, which keeps a second run off it (one active workflow per
+/// task), as the run engine of the dispatcher transaction running now knows it. `None` outside
+/// one.
+pub fn task_active_run(task: &str) -> Option<String> {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .and_then(|engine| engine.active_run_of_task(task))
 }
 
 /// Runs `f` with `engine` as the one [`instance_room`] asks about its runs.

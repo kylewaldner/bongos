@@ -7,7 +7,9 @@
 //! over the store as the host left it. Each new verified commit declares its pools again, so a
 //! pool that lands is known to the broker before a lane job of that commit asks for it. With
 //! hooks installed, the work directories of lanes that no longer exist are swept when the writer
-//! starts and whenever a verified commit changes the lane table.
+//! starts and whenever a verified commit changes the lane table. With queues installed, each
+//! verified commit's `queues/queues.toml` sets the project's queues, and the claimed items' tasks
+//! are read again after every write of the `queues` namespace.
 
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -15,8 +17,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bongos_engine_host::WriterParticipant;
 use bongos_lanes::{LANES_FILE, LANES_FOLDER};
-use bongos_pools_model::{PoolScope, parse_pools};
-use bongos_project_repo::{ProjectRepo, RepoEvent};
+use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
+use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work::OpenProjectRepos;
 use futures::future::LocalBoxFuture;
@@ -29,8 +31,10 @@ use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
 use crate::hooks::Hooks;
+use crate::queues::{QueueBook, QueueClaims};
 use crate::{
-    DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, StoreContext,
+    DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
+    StoreContext,
 };
 
 /// Opens, drains and restarts the broker of each project this process holds the writer of.
@@ -38,6 +42,7 @@ pub struct PoolsParticipant {
     checks: Rc<PoolsForChecks>,
     goals: Option<TaskGoals>,
     hooks: Option<Hooks>,
+    queues: Option<(QueueBook, QueueClaims)>,
 }
 
 impl PoolsParticipant {
@@ -46,7 +51,15 @@ impl PoolsParticipant {
             checks,
             goals: None,
             hooks: None,
+            queues: None,
         }
+    }
+
+    /// Keeps `book` set to the queues of each verified commit, and `claims` to the claimed items
+    /// of the store, from each start on.
+    pub fn with_queues(mut self, book: QueueBook, claims: QueueClaims) -> PoolsParticipant {
+        self.queues = Some((book, claims));
+        self
     }
 
     /// Sweeps the hooks' work directories of lanes that are gone, at each start and each change of
@@ -111,10 +124,19 @@ impl WriterParticipant for PoolsParticipant {
         // Subscribed before the broker opens, so a commit that lands meanwhile is not missed.
         let events = repo.repo_events();
         let project = project.to_string();
+        let writer = repo
+            .state()
+            .and_then(|state| state.writer())
+            .cloned();
+        if let (Some((book, claims)), Some(writer)) = (&self.queues, &writer) {
+            watch_claims(&project, writer, book.clone(), claims.clone(), cx);
+        }
+        let queues = self.queues.clone().zip(writer);
         cx.foreground_executor()
             .spawn(async move {
                 let read = read_commit(repo.clone(), background.clone());
                 let changed = sweep_on_change(project.clone(), hooks, async_cx);
+                let changed = keep_queues(project.clone(), queues, changed);
                 match open_broker(repo.clone(), settings.clone(), foreground, background).await {
                     Ok(broker) => {
                         redeclare_on_new_commits(
@@ -225,6 +247,8 @@ pub struct CommitTexts {
     pub pools: String,
     /// `lanes/lanes.toml`; `None` when the commit has none.
     pub lanes: Option<String>,
+    /// `queues/queues.toml`; empty when the commit has none.
+    pub queues: String,
 }
 
 /// Reads [`CommitTexts`] of a commit.
@@ -253,6 +277,8 @@ fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit 
                             definitions.join(LANES_FOLDER).join(LANES_FILE),
                         )
                         .ok(),
+                        queues: std::fs::read_to_string(definitions.join(QUEUES_FILE))
+                            .unwrap_or_default(),
                     }
                 })
                 .await;
@@ -278,6 +304,59 @@ fn sweep_on_change(project: String, hooks: Option<Hooks>, cx: AsyncApp) -> OnCom
         let sweeping = cx.update(|cx| hooks.sweep(&project, texts.lanes.as_deref(), cx));
         sweeping.detach();
     })
+}
+
+/// `changed`, after setting the queues of `project` in the book to each commit's, and reading the
+/// claims again with them.
+fn keep_queues(
+    project: String,
+    queues: Option<((QueueBook, QueueClaims), Arc<StateWriter>)>,
+    changed: OnCommit,
+) -> OnCommit {
+    let Some(((book, claims), writer)) = queues else {
+        return changed;
+    };
+    Rc::new(move |texts| {
+        book.set_text(&project, &texts.queues);
+        refresh_claims(&project, &writer, &book, &claims);
+        changed(texts);
+    })
+}
+
+fn refresh_claims(project: &str, writer: &StateWriter, book: &QueueBook, claims: &QueueClaims) {
+    if let Err(error) = writer.read(|read| claims.refresh(project, read, book)) {
+        log::error!("queues: reading the claims of {project}: {error:#}");
+    }
+}
+
+/// Reads the claims of `project` now and after every write of the `queues` namespace, while the
+/// writer lives.
+fn watch_claims(
+    project: &str,
+    writer: &Arc<StateWriter>,
+    book: QueueBook,
+    claims: QueueClaims,
+    cx: &mut App,
+) {
+    refresh_claims(project, writer, &book, &claims);
+    let mut events = writer.subscribe();
+    let weak = Arc::downgrade(writer);
+    let project = project.to_string();
+    cx.foreground_executor()
+        .spawn(async move {
+            while let Some(event) = events.next().await {
+                let StateEvent::Changed { namespaces, .. } = event;
+                if !namespaces.iter().any(|namespace| namespace == QUEUES_NAMESPACE) {
+                    continue;
+                }
+                let Some(writer) = weak.upgrade() else {
+                    break;
+                };
+                refresh_claims(&project, &writer, &book, &claims);
+            }
+            claims.forget(&project);
+        })
+        .detach();
 }
 
 /// Declares the pools of every new verified commit of `events` with `broker`, while it lives.
