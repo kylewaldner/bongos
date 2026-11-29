@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use db::kvp::KeyValueStore;
 use gpui::{
-    BorrowAppContext as _, Bounds, Entity, Focusable as _, KeyBinding, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, SharedString, TestAppContext, VisualTestContext, WindowHandle, px,
+    BorrowAppContext as _, Bounds, Entity, Focusable as _, KeyBinding, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, SharedString, TestAppContext, VisualTestContext,
+    WindowHandle, px,
 };
 use picker::PickerDelegate as _;
 use project::Project;
@@ -17,9 +18,7 @@ use settings::{MinibufferStyleContent, SettingsStore};
 use workspace::{AppState, MinibufferHost, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
-use crate::{
-    Candidate, HistoryStore, Outcome, Session, SessionHandle, SessionView, Source, open,
-};
+use crate::{Candidate, HistoryStore, Outcome, Session, SessionHandle, SessionView, Source, open};
 
 const HOST: &str = "test_host";
 
@@ -295,7 +294,10 @@ async fn minibuffer_dialog_draws_at_most_max_rows_and_scrolls(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(selected(&handle, cx), Some(20));
     let drawn = drawn_rows(40, cx);
-    assert!(drawn.contains(&20), "the selected row is scrolled in: {drawn:?}");
+    assert!(
+        drawn.contains(&20),
+        "the selected row is scrolled in: {drawn:?}"
+    );
     assert!(!drawn.contains(&0), "the first row scrolled out: {drawn:?}");
     assert!(drawn.len() <= 5, "{drawn:?}");
     assert_eq!(
@@ -306,9 +308,7 @@ async fn minibuffer_dialog_draws_at_most_max_rows_and_scrolls(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn minibuffer_dialog_input_row_is_44_px_with_the_count_on_the_right(
-    cx: &mut TestAppContext,
-) {
+async fn minibuffer_dialog_input_row_is_44_px_with_the_count_on_the_right(cx: &mut TestAppContext) {
     let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
     let cx = &mut cx;
     open_session(
@@ -349,10 +349,20 @@ async fn minibuffer_dialog_arrows_and_emacs_keys_move_and_enter_confirms_once(
     let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
     let cx = &mut cx;
     let log = Shared::default();
-    let handle = open_session(&workspace, cx, session(&log, &["one", "two", "three", "four"]));
+    let handle = open_session(
+        &workspace,
+        cx,
+        session(&log, &["one", "two", "three", "four"]),
+    );
     assert_eq!(selected(&handle, cx), Some(0));
 
-    for (keys, expected) in [("down", 1), ("ctrl-n", 2), ("ctrl-p", 1), ("up", 0), ("down", 1)] {
+    for (keys, expected) in [
+        ("down", 1),
+        ("ctrl-n", 2),
+        ("ctrl-p", 1),
+        ("up", 0),
+        ("down", 1),
+    ] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert_eq!(selected(&handle, cx), Some(expected), "after {keys}");
@@ -378,19 +388,24 @@ async fn minibuffer_dialog_click_selects_and_double_click_confirms(cx: &mut Test
     cx.simulate_click(third, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(selected(&handle, cx), Some(2), "one click selects");
-    assert!(log.borrow().confirmed.is_empty(), "one click does not confirm");
+    assert!(
+        log.borrow().confirmed.is_empty(),
+        "one click does not confirm"
+    );
     assert!(view(&workspace, cx).is_some());
 
     let second = row_bounds(1, cx).expect("the second row is drawn").center();
     double_click(second, cx);
-    assert_eq!(log.borrow().confirmed, ["two"], "a double click confirms once");
+    assert_eq!(
+        log.borrow().confirmed,
+        ["two"],
+        "a double click confirms once"
+    );
     assert!(view(&workspace, cx).is_none(), "the dialog closed");
 }
 
 #[gpui::test]
-async fn minibuffer_dialog_menu_opens_in_place_and_its_key_runs_the_entry(
-    cx: &mut TestAppContext,
-) {
+async fn minibuffer_dialog_menu_opens_in_place_and_its_key_runs_the_entry(cx: &mut TestAppContext) {
     let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
     let cx = &mut cx;
     let log = Shared::default();
@@ -415,7 +430,10 @@ async fn minibuffer_dialog_menu_opens_in_place_and_its_key_runs_the_entry(
         menu.top() >= input_row.bottom() - px(1.) && list.contains(&menu.center()),
         "the menu replaces the list below the input row: {menu:?} {list:?}"
     );
-    assert!(dialog.contains(&menu.center()), "the menu is inside the dialog");
+    assert!(
+        dialog.contains(&menu.center()),
+        "the menu is inside the dialog"
+    );
     assert!(row_bounds(0, cx).is_none(), "the rows give way to the menu");
 
     cx.simulate_keystrokes("s");
