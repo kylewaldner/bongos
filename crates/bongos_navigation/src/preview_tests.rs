@@ -765,7 +765,10 @@ fn cursor_row(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> u32 {
 /// The snapshot a picker must leave as it found it; a pane that takes the focus back when the
 /// picker closes stamps its active item again, so the stamps are dropped.
 fn stable_snapshot(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> WorldSnapshot {
-    let mut snapshot = snapshot(workspace, cx);
+    without_stamps(snapshot(workspace, cx))
+}
+
+fn without_stamps(mut snapshot: WorldSnapshot) -> WorldSnapshot {
     for pane in &mut snapshot.panes {
         for (_, stamp) in &mut pane.activation_history {
             *stamp = 0;
@@ -864,7 +867,7 @@ async fn in_a_dialog_an_open_editor_item_previews_through_a_second_editor(cx: &m
     });
     cx.run_until_parked();
     open_dialog_stand_in(&workspace, cx);
-    let before = stable_snapshot(&workspace, cx);
+    let before = snapshot(&workspace, cx);
     let session = new_session(&workspace, cx);
 
     send(
@@ -890,14 +893,14 @@ async fn in_a_dialog_an_open_editor_item_previews_through_a_second_editor(cx: &m
     assert_eq!(cursor_row(&preview, cx), 7, "at the item's cursor row");
     assert_eq!(column_header(&workspace, cx).as_deref(), Some("Alpha.kt"));
     assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
-    assert_eq!(stable_snapshot(&workspace, cx), before);
+    assert_eq!(snapshot(&workspace, cx), before);
 
     // An item that is not an editor shows its tab title.
     send(
         &session,
         Preview::Highlight(PreviewTarget::Item {
-            pane: pane.clone(),
-            item: Box::new(other.clone()),
+            pane: pane,
+            item: Box::new(other),
         }),
         cx,
     );
@@ -907,7 +910,7 @@ async fn in_a_dialog_an_open_editor_item_previews_through_a_second_editor(cx: &m
         Some("Build output")
     );
     assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
-    assert_eq!(stable_snapshot(&workspace, cx), before);
+    assert_eq!(snapshot(&workspace, cx), before);
 }
 
 #[gpui::test]
@@ -926,20 +929,20 @@ async fn in_modal_style_escape_leaves_the_workspace_as_it_was(cx: &mut TestAppCo
         })
     });
     cx.run_until_parked();
-    let before = stable_snapshot(&workspace, cx);
+    let before = snapshot(&workspace, cx);
 
     let handle = open_goto_file(&workspace, cx);
     type_input(&handle, "kt", cx);
     select_next(cx);
     select_next(cx);
     assert!(column_editor(&workspace, cx).is_some());
-    assert_eq!(stable_snapshot(&workspace, cx), before);
+    assert_eq!(snapshot(&workspace, cx), before);
 
     cx.dispatch_action(minibuffer::Cancel);
     cx.run_until_parked();
     assert_eq!(dialog_size(&workspace, cx), None, "the dialog is closed");
     assert!(column(&workspace, cx).is_none());
-    assert_eq!(stable_snapshot(&workspace, cx), before);
+    assert_eq!(stable_snapshot(&workspace, cx), without_stamps(before));
 }
 
 #[gpui::test]
@@ -950,7 +953,7 @@ async fn in_a_dialog_a_failed_load_shows_no_preview_in_the_column(cx: &mut TestA
     open(&workspace, "Alpha.kt", cx).await;
     let pane = active_pane(&workspace, cx);
     open_dialog_stand_in(&workspace, cx);
-    let before = stable_snapshot(&workspace, cx);
+    let before = snapshot(&workspace, cx);
     let session = new_session(&workspace, cx);
     session.update(cx, |session, _| {
         session.set_load_buffer(Rc::new(|_, _, _| {
@@ -968,13 +971,13 @@ async fn in_a_dialog_a_failed_load_shows_no_preview_in_the_column(cx: &mut TestA
     assert_eq!(column_header(&workspace, cx).as_deref(), Some("Gamma.kt"));
     assert_eq!(cx.read(|cx| session.read(cx).path_editor()), None);
     assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
-    assert_eq!(stable_snapshot(&workspace, cx), before);
+    assert_eq!(snapshot(&workspace, cx), before);
 
     // No candidate empties the column.
     send(&session, Preview::NoCandidate, cx);
     cx.run_until_parked();
     assert!(column(&workspace, cx).is_none());
-    assert_eq!(stable_snapshot(&workspace, cx), before);
+    assert_eq!(snapshot(&workspace, cx), before);
 }
 
 #[gpui::test]

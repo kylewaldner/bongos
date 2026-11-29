@@ -238,6 +238,7 @@ impl PreviewSession {
                 .row;
             Some((buffer, row))
         });
+        // An item that is not an editor, or a multi-buffer editor, shows its tab title.
         let Some((buffer, row)) = buffer_and_row else {
             self.item_editor = None;
             let message = cx.new(|_| PreviewMessage { text: title });
