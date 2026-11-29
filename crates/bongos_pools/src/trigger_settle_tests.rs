@@ -55,7 +55,7 @@ fn claim_and_die(bench: &Bench, name: &str, firing: Firing, cx: &mut TestAppCont
 
 /// The triggers of the next writer of `bench`'s store: the same store, engine, clock and
 /// declarations, with a list of starts in flight of its own.
-fn next_writer(bench: &Bench, cx: &mut TestAppContext) -> Triggers {
+pub(crate) fn next_writer(bench: &Bench, cx: &mut TestAppContext) -> Triggers {
     let clock = bench.now.clone();
     let triggers = cx.update(|cx| {
         Triggers::new(TriggersParts {
@@ -78,7 +78,7 @@ fn next_writer(bench: &Bench, cx: &mut TestAppContext) -> Triggers {
 }
 
 /// Starts `triggers` as a writer start does, and lets the first sweep's starts finish.
-fn start_writer(triggers: &Triggers, cx: &mut TestAppContext) -> TriggerBook {
+pub(crate) fn start_writer(triggers: &Triggers, cx: &mut TestAppContext) -> TriggerBook {
     let book = TriggerBook::default();
     cx.update(|cx| book.start(triggers.clone(), cx));
     cx.run_until_parked();
