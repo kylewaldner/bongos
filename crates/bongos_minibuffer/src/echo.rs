@@ -148,7 +148,7 @@ impl Minibuffer {
         self.echo.generation += 1;
         let generation = self.echo.generation;
         if is_modal(cx) {
-            self.post_toast(&line, cx);
+            self.post_toast(&line, generation, cx);
         }
         match line.kind {
             MinibufferMessageKind::Message => {
@@ -184,24 +184,42 @@ impl Minibuffer {
         }
     }
 
-    /// Shows `line` as a toast of the workspace the message came through (the `modal` style).
-    fn post_toast(&mut self, line: &EchoLine, cx: &mut Context<Self>) {
-        let Some(workspace) = self.echo.workspace.as_ref().and_then(WeakEntity::upgrade) else {
+    /// Shows `line` as a toast of the workspace the message came through (the `modal` style). The
+    /// post is deferred, because the message may be sent from inside an update of that workspace;
+    /// a newer line posted meanwhile makes this one stale.
+    fn post_toast(&mut self, line: &EchoLine, generation: u64, cx: &mut Context<Self>) {
+        let Some(workspace) = self.echo.workspace.clone() else {
             return;
         };
         self.echo.toast_posted = true;
-        let toast = Toast::new(echo_toast_id(), line.text.to_string());
-        workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+        let text = line.text.to_string();
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let current = this
+                .read_with(cx, |this, _| this.echo.generation == generation)
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            if let Some(workspace) = workspace.upgrade() {
+                let toast = Toast::new(echo_toast_id(), text);
+                workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+            }
+        });
     }
 
-    /// Takes the echo toast down, if it is on show.
+    /// Takes the echo toast down, if it is on show. Deferred like the post, and in order with it.
     fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.echo.toast_posted) {
             return;
         }
-        if let Some(workspace) = self.echo.workspace.as_ref().and_then(WeakEntity::upgrade) {
-            workspace.update(cx, |workspace, cx| {
-                workspace.dismiss_toast(&echo_toast_id(), cx)
+        if let Some(workspace) = self.echo.workspace.clone() {
+            cx.defer(move |cx| {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.dismiss_toast(&echo_toast_id(), cx)
+                    });
+                }
             });
         }
     }

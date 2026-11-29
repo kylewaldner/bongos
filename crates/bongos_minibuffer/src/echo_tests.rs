@@ -427,6 +427,30 @@ async fn modal_message_is_a_toast_that_its_own_timer_dismisses(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn modal_message_from_inside_a_workspace_update_does_not_panic(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = modal_window(cx, &["messages"]).await;
+    // An action handler runs with its workspace leased; the toast must not update it nested.
+    workspace.update_in(&mut cx, |_, window, cx| message(window, cx, "inside"));
+    cx.run_until_parked();
+    assert!(echo_toast_shown(&workspace, &mut cx));
+
+    // A second message replaces the first, again from inside the update.
+    workspace.update_in(&mut cx, |_, window, cx| message(window, cx, "again"));
+    cx.run_until_parked();
+    assert!(echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(notifications(&workspace, &mut cx), 1);
+
+    // An error is taken down by a keystroke, which dismisses from inside the strip's update.
+    workspace.update_in(&mut cx, |_, window, cx| error(window, cx, "boom"));
+    cx.run_until_parked();
+    assert!(echo_toast_shown(&workspace, &mut cx));
+    cx.simulate_keystrokes("f9");
+    cx.run_until_parked();
+    assert!(!echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(texts(&mut cx), ["boom", "again", "inside"]);
+}
+
+#[gpui::test]
 async fn modal_error_toast_stays_until_a_keystroke(cx: &mut TestAppContext) {
     let (workspace, mut cx) = modal_window(cx, &["messages"]).await;
     fail(&mut cx, "boom");
