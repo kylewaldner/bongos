@@ -111,11 +111,43 @@ struct Slot {
 struct Slots {
     next: u64,
     by_key: BTreeMap<(String, NodeKey), Slot>,
+    /// The key of each slot by its request id, so a lookup by id does not scan every slot.
+    keys: BTreeMap<u64, (String, NodeKey)>,
 }
 
 impl Slots {
     fn by_id(&mut self, id: u64) -> Option<&mut Slot> {
-        self.by_key.values_mut().find(|slot| slot.id == id)
+        let key = self.keys.get(&id)?;
+        self.by_key.get_mut(key)
+    }
+
+    fn insert(&mut self, key: (String, NodeKey), slot: Slot) {
+        self.keys.insert(slot.id, key.clone());
+        if let Some(old) = self.by_key.insert(key, slot) {
+            self.keys.remove(&old.id);
+        }
+    }
+
+    fn remove(&mut self, key: &(String, NodeKey)) -> Option<Slot> {
+        let slot = self.by_key.remove(key)?;
+        self.keys.remove(&slot.id);
+        Some(slot)
+    }
+
+    /// Keeps the slots `keep` answers true for; returns the ids of the others.
+    fn retain(&mut self, mut keep: impl FnMut(&(String, NodeKey), &Slot) -> bool) -> Vec<u64> {
+        let mut dropped = Vec::new();
+        self.by_key.retain(|key, slot| {
+            let kept = keep(key, slot);
+            if !kept {
+                dropped.push(slot.id);
+            }
+            kept
+        });
+        for id in &dropped {
+            self.keys.remove(id);
+        }
+        dropped
     }
 
     /// Sets the state of the slot of request `id`, when it is still that request's.
@@ -203,7 +235,7 @@ impl NodeAdmission for PoolsNodeAdmission {
         let wait = NodeWait {
             text: format!("waiting for pool {}", needs[0].pool),
         };
-        slots.by_key.insert(
+        slots.insert(
             (run.to_string(), key.clone()),
             Slot {
                 id,
@@ -238,7 +270,7 @@ impl NodeAdmission for PoolsNodeAdmission {
     }
 
     fn finished(&mut self, run: &str, key: &NodeKey) {
-        let Some(slot) = self.slots().by_key.remove(&(run.to_string(), key.clone())) else {
+        let Some(slot) = self.slots().remove(&(run.to_string(), key.clone())) else {
             return;
         };
         self.send(Message::Finished {
@@ -248,13 +280,8 @@ impl NodeAdmission for PoolsNodeAdmission {
     }
 
     fn run_waiting(&mut self, run: &str) {
-        let mut ids = Vec::new();
-        self.slots().by_key.retain(|(slot_run, _), slot| {
-            let drop = slot_run == run && slot.state != SlotState::Started;
-            if drop {
-                ids.push(slot.id);
-            }
-            !drop
+        let ids = self.slots().retain(|(slot_run, _), slot| {
+            slot_run != run || slot.state == SlotState::Started
         });
         if !ids.is_empty() {
             self.send(Message::Drop { ids });
@@ -262,13 +289,7 @@ impl NodeAdmission for PoolsNodeAdmission {
     }
 
     fn run_ended(&mut self, run: &str) {
-        let mut ids = Vec::new();
-        self.slots().by_key.retain(|(slot_run, _), slot| {
-            if slot_run == run {
-                ids.push(slot.id);
-            }
-            slot_run != run
-        });
+        let ids = self.slots().retain(|(slot_run, _), _| slot_run != run);
         if !ids.is_empty() {
             self.send(Message::Drop { ids });
         }
@@ -319,6 +340,11 @@ struct Worker {
     parked: BTreeMap<u64, Parked>,
     /// The holds each run keeps until it ends (`hold_while_waiting`).
     run_holds: BTreeMap<String, Vec<Lease>>,
+    /// The run holds a drain gave up before their node finished, to ask again (at `Level::Run`)
+    /// once their broker is open and not draining.
+    run_parked: Vec<(String, Vec<Need>)>,
+    /// The waits of those asks, by run; dropped when the run ends.
+    run_waits: BTreeMap<String, Vec<Task<()>>>,
     /// How many store failures were logged as warnings.
     store_warnings: usize,
 }
@@ -370,6 +396,8 @@ impl PoolsNodes {
                 entries: BTreeMap::new(),
                 parked: BTreeMap::new(),
                 run_holds: BTreeMap::new(),
+                run_parked: Vec::new(),
+                run_waits: BTreeMap::new(),
                 store_warnings: 0,
             })
         });
@@ -547,16 +575,34 @@ impl Worker {
                     return;
                 };
                 let Entry {
-                    run, keep, lease, ..
+                    run,
+                    keep,
+                    lease,
+                    needs,
+                    broker,
+                    ..
                 } = entry;
                 drop(lease);
-                if let Some(keep) = keep
-                    && ran
-                {
-                    let label = HolderLabel(format!("run {run}"));
-                    let held = keep.into_level(Level::Run, label);
-                    worker.run_holds.entry(run).or_default().push(held);
+                let Some(keep) = keep.filter(|_| ran) else {
+                    return;
+                };
+                if keep.is_given_up() {
+                    // A drain removed the kept holds and the broker has not granted them again:
+                    // the run asks for them itself once its broker accepts requests.
+                    drop(keep);
+                    let kept: Vec<Need> = needs
+                        .into_iter()
+                        .filter(|need| broker.holds_while_waiting(&need.pool))
+                        .collect();
+                    worker.run_parked.push((run, kept));
+                    let poke = worker.poke.clone();
+                    drop(worker);
+                    poke();
+                    return;
                 }
+                let label = HolderLabel(format!("run {run}"));
+                let held = keep.into_level(Level::Run, label);
+                worker.run_holds.entry(run).or_default().push(held);
             }
             Message::Drop { ids } => {
                 let dropped: Vec<Entry> = {
@@ -571,8 +617,16 @@ impl Worker {
                 drop(dropped);
             }
             Message::RunEnded { run } => {
-                let held = this.borrow_mut().run_holds.remove(&run);
+                let (held, waits) = {
+                    let mut worker = this.borrow_mut();
+                    worker.run_parked.retain(|(parked, _)| *parked != run);
+                    (
+                        worker.run_holds.remove(&run),
+                        worker.run_waits.remove(&run),
+                    )
+                };
                 drop(held);
+                drop(waits);
             }
         }
     }
@@ -738,6 +792,65 @@ impl Worker {
                 Self::ask(this, id, parked.run, parked.key, parked.needs);
             }
         }
+        let asks: Vec<(Rc<PoolBroker>, String, Vec<Need>)> = {
+            let mut guard = this.borrow_mut();
+            let worker = &mut *guard;
+            let mut ready = Vec::new();
+            let mut kept = Vec::new();
+            for (run, needs) in std::mem::take(&mut worker.run_parked) {
+                match worker.broker_of(&run) {
+                    Some(broker) if !broker.is_draining() => ready.push((broker, run, needs)),
+                    _ => kept.push((run, needs)),
+                }
+            }
+            worker.run_parked = kept;
+            ready
+        };
+        for (broker, run, needs) in asks {
+            Self::ask_run_hold(this, &broker, run, needs);
+        }
+    }
+
+    /// Asks `broker` for the run's own hold of `needs` (`Level::Run`), kept until the run ends.
+    /// A broker that drains or closes meanwhile parks the ask again.
+    fn ask_run_hold(this: &Rc<RefCell<Worker>>, broker: &Rc<PoolBroker>, run: String, needs: Vec<Need>) {
+        if needs.is_empty() {
+            return;
+        }
+        let holder = Holder {
+            // The broker sets its own project and host.
+            project: String::new(),
+            path: HolderPath {
+                owner: OwnerKey(run.clone()),
+                level: Level::Run,
+            },
+            label: HolderLabel(format!("run {run}")),
+            host: HostRef { pid: 0, start: 0 },
+            process: None,
+        };
+        let waiting = broker.acquire(Request {
+            needs: needs.clone(),
+            holder,
+        });
+        let weak = Rc::downgrade(this);
+        let for_run = run.clone();
+        let task = this.borrow().foreground.spawn(async move {
+            let answer = waiting.ready().await;
+            let Some(worker) = weak.upgrade() else {
+                return;
+            };
+            let mut worker = worker.borrow_mut();
+            match answer {
+                Ok(lease) => worker.run_holds.entry(for_run).or_default().push(lease),
+                Err(Refused::Draining | Refused::Closed) => {
+                    worker.run_parked.push((for_run, needs));
+                }
+                Err(refused) => {
+                    log::warn!("pools: run {for_run} could not keep its pools again: {refused}");
+                }
+            }
+        });
+        this.borrow_mut().run_waits.entry(run).or_default().push(task);
     }
 
     /// What a broker's writer change needs at once, before the engine can ask again: binds the
