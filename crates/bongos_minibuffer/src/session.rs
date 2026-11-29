@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bongos_minibuffer_model::Cancel;
 use futures::channel::mpsc;
-use gpui::{App, Context, KeyContext, SharedString, WeakEntity, Window};
+use gpui::{Action, App, Context, KeyContext, SharedString, WeakEntity, Window};
 use util::ResultExt as _;
 use workspace::{PromptPlacement, Workspace};
 
@@ -142,6 +142,12 @@ pub(crate) struct SessionAction {
     pub(crate) handler: ActionHandler,
 }
 
+/// A key hint of the session: an action and its label, shown with the keys it is bound to.
+pub(crate) struct SessionHint {
+    pub(crate) action: Box<dyn Action>,
+    pub(crate) label: SharedString,
+}
+
 /// A completing read, as the host describes it.
 pub struct Session {
     host: &'static str,
@@ -158,6 +164,7 @@ pub struct Session {
     keep_history: bool,
     key_context: Option<KeyContext>,
     actions: Vec<SessionAction>,
+    hints: Vec<SessionHint>,
     on_preview: Option<PreviewHandler>,
     detail: Option<DetailHandler>,
     on_input: Option<InputHandler>,
@@ -187,6 +194,7 @@ impl Session {
             keep_history: true,
             key_context: None,
             actions: Vec::new(),
+            hints: Vec::new(),
             on_preview: None,
             detail: None,
             on_input: None,
@@ -310,6 +318,16 @@ impl Session {
         self
     }
 
+    /// A key hint for the minibuffer: `label` is shown with the keys `action` is bound to in the
+    /// input's key context (`Enter open`), and not shown when it is bound to none.
+    pub fn hint(mut self, action: impl Action, label: impl Into<SharedString>) -> Self {
+        self.hints.push(SessionHint {
+            action: Box::new(action),
+            label: label.into(),
+        });
+        self
+    }
+
     pub fn on_preview(
         mut self,
         handler: impl Fn(Preview, &mut Window, &mut App) + 'static,
@@ -391,6 +409,7 @@ pub(crate) struct Core {
     pub(crate) keep_history: bool,
     pub(crate) history: HistoryStore,
     pub(crate) actions: Vec<SessionAction>,
+    pub(crate) hints: Vec<SessionHint>,
     pub(crate) on_preview: Option<PreviewHandler>,
     pub(crate) detail: Option<DetailHandler>,
     pub(crate) on_input: Option<InputHandler>,
@@ -606,6 +625,7 @@ pub fn open(
         keep_history,
         key_context,
         actions,
+        hints,
         on_preview,
         detail,
         on_input,
@@ -630,6 +650,7 @@ pub fn open(
         history_name: history,
         keep_history,
         actions,
+        hints,
         on_preview,
         detail,
         on_input,

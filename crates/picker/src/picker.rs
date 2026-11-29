@@ -33,6 +33,7 @@ use crate::shape::RelativeHeight;
 use crate::shape::RelativeWidth;
 pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
+pub use minibuffer::{MinibufferParts, model_keystroke};
 pub use preview::MatchLocation;
 pub use preview::Preview;
 pub use preview::PreviewSource;
@@ -158,6 +159,13 @@ pub enum PickerEditorPosition {
     End,
 }
 
+/// A key hint of the minibuffer: an action and what it does. The keys shown come from the
+/// keymap, so a rebinding shows and an unbound action is not shown.
+pub struct MinibufferHint {
+    pub action: Box<dyn Action>,
+    pub label: SharedString,
+}
+
 pub trait PickerDelegate: Sized + 'static {
     type ListItem: IntoElement;
 
@@ -271,6 +279,18 @@ pub trait PickerDelegate: Sized + 'static {
     /// The text before the input in the minibuffer presentation. Defaults to the placeholder
     /// text.
     fn prompt_label(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    /// The key hints of the minibuffer: each is an action and its label, shown with the keys
+    /// the action is bound to in the picker's editor, and dropped when it is bound to none.
+    fn minibuffer_hints(&self, _cx: &App) -> Vec<MinibufferHint> {
+        Vec::new()
+    }
+
+    /// A message the minibuffer carries beside the input. The host that draws the picker draws
+    /// it; the parts only carry it.
+    fn minibuffer_status(&self, _cx: &App) -> Option<SharedString> {
         None
     }
 

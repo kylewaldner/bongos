@@ -10,7 +10,7 @@ use gpui::{
     Action, AnyElement, App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     KeyContext, SharedString, Subscription, Task, prelude::*,
 };
-use picker::{Direction, Picker, PickerAction, PickerDelegate};
+use picker::{Direction, MinibufferHint, Picker, PickerAction, PickerDelegate};
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
 
@@ -487,6 +487,22 @@ impl PickerDelegate for SessionDelegate {
 
     fn prompt_label(&self, _: &App) -> Option<SharedString> {
         Some(self.core.prompt.borrow().clone())
+    }
+
+    fn minibuffer_hints(&self, _: &App) -> Vec<MinibufferHint> {
+        self.core
+            .hints
+            .iter()
+            .map(|hint| MinibufferHint {
+                action: hint.action.boxed_clone(),
+                label: hint.label.clone(),
+            })
+            .collect()
+    }
+
+    fn minibuffer_status(&self, _: &App) -> Option<SharedString> {
+        let status = self.core.status.borrow();
+        (!status.is_empty()).then(|| status.clone())
     }
 
     fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {
