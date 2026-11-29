@@ -85,6 +85,7 @@ fn an_item_round_trips_through_toml() {
     claimed.refused = Some(ItemRefusal {
         reason: "no".to_string(),
         at: "2026-03-01T10:06:00Z".to_string(),
+        workflow: Some("fix".to_string()),
     });
     let value = toml::Value::try_from(&claimed).unwrap();
     let back: Item = value.try_into().unwrap();
@@ -148,6 +149,7 @@ fn the_oldest_takeable_item_is_taken() {
     refused.refused = Some(ItemRefusal {
         reason: "no".to_string(),
         at: String::new(),
+        workflow: None,
     });
     let items = [
         item(0, ItemState::Claimed),

@@ -232,15 +232,27 @@ fn item_field(source: &str) -> Option<&str> {
     source.strip_prefix("item.")
 }
 
+/// Checks the inputs that read item fields against `queue`'s fields. With `only_items` (a lane
+/// kind's `pulls` entry) every input must read an item field.
 fn check_item_inputs<'a>(
     inputs: impl Iterator<Item = (&'a str, &'a str)>,
     queue: Option<&QueueDecl>,
+    only_items: bool,
     file: &str,
     line: usize,
     out: &mut Vec<Problem>,
 ) {
     for (input, source) in inputs {
         let Some(field) = item_field(source) else {
+            if only_items {
+                out.push(problem(
+                    file,
+                    line,
+                    format!(
+                        "input `{input}` of a pulls entry reads \"{source}\"; a pulls entry's inputs read item.<field> only"
+                    ),
+                ));
+            }
             continue;
         };
         match queue {
@@ -423,7 +435,7 @@ fn check_pulls_entry(
                 .collect()
         })
         .unwrap_or_default();
-    check_item_inputs(inputs.iter().copied(), queue, LANE_TABLE, line, out);
+    check_item_inputs(inputs.iter().copied(), queue, true, LANE_TABLE, line, out);
 
     let resolved =
         text_of(table, "workflow").map(|workflow| (workflow, workflows.resolve(workflow)));
@@ -534,6 +546,7 @@ fn check_trigger(
                         .iter()
                         .map(|(input, source)| (input.as_str(), source.as_str())),
                     Some(queue),
+                    false,
                     TRIGGERS_FILE,
                     action_line,
                     out,
