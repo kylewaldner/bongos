@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bongos_pools_model::{
-    Action, EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule,
-    missed_note, next_slot,
+    EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule, missed_note,
+    next_slot,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use gpui::{App, Task};
@@ -130,10 +130,10 @@ fn tail_window(schedule: &Schedule) -> chrono::Duration {
     }
 }
 
-/// The timer of a trigger the scheduler fires: a `workflow` action on a timer.
+/// The timer of a trigger the scheduler fires: any action on a timer.
 fn timer_of(decl: &TriggerDecl) -> Option<&Schedule> {
-    match (&decl.on, &decl.action) {
-        (On::Timer(schedule), Action::Workflow { .. }) => Some(schedule),
+    match &decl.on {
+        On::Timer(schedule) => Some(schedule),
         _ => None,
     }
 }
@@ -382,7 +382,8 @@ impl Triggers {
 
 struct Booked {
     triggers: Triggers,
-    scheduler: Option<Task<()>>,
+    /// The timers' scheduler and the watch of the queue triggers, while they run.
+    scheduler: Option<(Task<()>, Task<()>)>,
 }
 
 /// The triggers of each project this process is the writer of, each with its one scheduler.
@@ -409,7 +410,8 @@ impl TriggerBook {
             drop(earlier);
         }
         triggers.settle_markers(cx);
-        let scheduler = triggers.run_scheduler(cx);
+        triggers.observe_runs(cx);
+        let scheduler = (triggers.run_scheduler(cx), triggers.run_watch(cx));
         let earlier = self.0.borrow_mut().insert(
             project,
             Booked {
@@ -450,7 +452,7 @@ impl TriggerBook {
             return false;
         };
         triggers.set_drained(false);
-        let scheduler = triggers.run_scheduler(cx);
+        let scheduler = (triggers.run_scheduler(cx), triggers.run_watch(cx));
         let earlier = self
             .0
             .borrow_mut()
@@ -458,6 +460,22 @@ impl TriggerBook {
             .map(|booked| booked.scheduler.replace(scheduler));
         drop(earlier);
         true
+    }
+
+    /// A take-back of `project`'s writer after a drain: every `firing` marker the drain left (one
+    /// whose start was still going at the drain's bound, or one a cancelled drain never reached)
+    /// is settled as a writer start settles it ([`Triggers::settle_markers`]: started when its run
+    /// has a record, handed back when it has none), and then the firings and the scheduler run
+    /// again ([`TriggerBook::resume`]). So a marker never blocks a firing as "a firing is in
+    /// progress" until the next writer start. Settling writes only the triggers' records (and
+    /// reopens a queue item a handed-back firing consumed), so a halted lane keeps its job.
+    /// Whether the project has triggers.
+    pub fn take_back(&self, project: &str, cx: &mut App) -> bool {
+        let Some(triggers) = self.get(project) else {
+            return false;
+        };
+        triggers.settle_markers(cx);
+        self.resume(project, cx)
     }
 
     /// Whether the scheduler of `project` runs.

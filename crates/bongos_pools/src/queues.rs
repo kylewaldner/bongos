@@ -189,6 +189,276 @@ pub(crate) fn reopen_trigger_claims(
     Ok(reopened)
 }
 
+/// Claims in `tx`, for trigger `trigger` and its reserved run `run`, the oldest item of `queue`
+/// that is open with no claim and no refused start and whose task (when the queue sets
+/// `task_field`) is in `master` with no other claimed item on it. `None` when there is none:
+/// nothing is written. Lanes claim in their pick's transaction of the same writer, so the two
+/// never take one item.
+pub(crate) fn claim_for_trigger(
+    tx: &mut StateTx,
+    queue: &QueueDecl,
+    queues: &[QueueDecl],
+    master: &bongos_project_repo_model::DefinitionTree,
+    trigger: &str,
+    run: &str,
+    now: &str,
+) -> Result<Option<Item>> {
+    let kv_items = {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        (read_items(&kv, &queue.name)?, read_all_items(&kv)?)
+    };
+    let (items, all) = kv_items;
+    let claimed = claimed_tasks(&all, queues);
+    let Some(item) = oldest_takeable(&items, |item| match item.task(queue) {
+        None => true,
+        Some(task) => master.task(task).is_some() && !claimed.contains_key(task),
+    }) else {
+        return Ok(None);
+    };
+    let mut item = item.clone();
+    item.state = ItemState::Claimed;
+    item.claim = Some(Claim {
+        by: ClaimBy::Trigger(trigger.to_string()),
+        run: run.to_string(),
+        since: now.to_string(),
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: trigger {trigger} claims item {} of {}",
+        item.seq,
+        queue.name
+    );
+    Ok(Some(item))
+}
+
+/// How the run of an item a trigger claimed changed, for [`settle_trigger_claim`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TriggerRunEnd {
+    Succeeded,
+    /// Closed (cancelled), with the failure of its last end when it had failed.
+    Cancelled {
+        failure: Option<String>,
+    },
+}
+
+/// Settles in `tx` the item a trigger claimed for run `run`, as a lane job's end settles its
+/// item: a success makes it `Done`; a closed run that had failed counts an attempt with its
+/// failure and reopens the item, or exhausts it (the notice owed) once its attempts ran out; a
+/// closed run that had not failed reopens it with no attempt. The item settled, `None` when no
+/// item is claimed by that run (settled already), so each end settles it once.
+pub(crate) fn settle_trigger_claim(
+    tx: &mut StateTx,
+    run: &str,
+    end: &TriggerRunEnd,
+    limits: QueueLimits,
+    max_attempts: impl Fn(&str) -> u32,
+    now: &str,
+) -> Result<Option<Item>> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|item| {
+        item.is_claimed()
+            && item
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(None);
+    };
+    let by = match item.claim.as_ref().map(|claim| &claim.by) {
+        Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        _ => "queues".to_string(),
+    };
+    match end {
+        TriggerRunEnd::Succeeded => {
+            item.state = ItemState::Done;
+            item.claim = None;
+            item.ended = Some(Ended {
+                by,
+                at: now.to_string(),
+                why: format!("run {} succeeded", short_run(run)),
+            });
+        }
+        TriggerRunEnd::Cancelled {
+            failure: Some(reason),
+        } => {
+            let max = max_attempts(&item.queue);
+            count_failure(
+                &mut item,
+                run,
+                reason.clone(),
+                limits,
+                max,
+                by,
+                now.to_string(),
+            );
+            if item.state == ItemState::Exhausted {
+                owe_exhausted_notice(tx, &item)?;
+            }
+        }
+        TriggerRunEnd::Cancelled { failure: None } => {
+            item.state = ItemState::Open;
+            item.claim = None;
+        }
+    }
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} is {:?} after run {} ({end:?})",
+        item.seq,
+        item.queue,
+        item.state,
+        short_run(run)
+    );
+    Ok(Some(item))
+}
+
+/// The sequence number of the last item pushed onto `queue`; 0 before the first.
+pub(crate) fn last_seq(read: &StateRead, queue: &str) -> Result<u64> {
+    Ok(match read.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
+        Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// The runs that hold an item a trigger claimed.
+pub(crate) fn trigger_claim_runs(read: &StateRead) -> Result<Vec<String>> {
+    Ok(read_all_items(&read.kv(QUEUES_NAMESPACE))?
+        .into_iter()
+        .filter(Item::is_claimed)
+        .filter_map(|item| {
+            let claim = item.claim?;
+            matches!(claim.by, ClaimBy::Trigger(_)).then_some(claim.run)
+        })
+        .collect())
+}
+
+/// Reopens in `tx` the item `item` (its id) that a trigger claimed for run `run`, whose start was
+/// refused for `reason`: no attempt, the claim cleared and `refused` set, so no consumer or pull
+/// takes it again until something [`clear_refused`] names changes (a new verified commit, a run of
+/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). Whether it was reopened; an
+/// item no longer claimed by that run is left alone.
+pub(crate) fn refuse_trigger_claim(
+    tx: &mut StateTx,
+    item: &str,
+    run: &str,
+    reason: &str,
+    workflow: Option<String>,
+    now: &str,
+) -> Result<bool> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.id == item
+            && candidate.is_claimed()
+            && candidate
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(false);
+    };
+    item.state = ItemState::Open;
+    item.claim = None;
+    item.refused = Some(ItemRefusal {
+        reason: reason.to_string(),
+        at: now.to_string(),
+        workflow,
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} reopened, its start refused: {reason}",
+        item.seq,
+        item.queue
+    );
+    Ok(true)
+}
+
+/// The `ended.why` of an item a trigger's firing that reserved `run` consumed with no run of its
+/// own (a `push` or `dispatcher` action): it names the run, so a later rewrite of that firing's
+/// result to failed finds the item again ([`unconsume_trigger_item`]).
+fn consumed_why(run: &str) -> String {
+    format!("consumed by the firing that reserved run {run}")
+}
+
+/// Ends in `tx`, as `Done`, the item `item` (its id) that a trigger claimed for run `run`, when
+/// the firing did its action with no run (a `push` or `dispatcher` action): that action consumed
+/// it. Whether it was ended; an item no longer claimed by that run is left alone.
+pub(crate) fn consume_trigger_claim(
+    tx: &mut StateTx,
+    item: &str,
+    run: &str,
+    now: &str,
+) -> Result<bool> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.id == item
+            && candidate.is_claimed()
+            && candidate
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(false);
+    };
+    let by = match item.claim.as_ref().map(|claim| &claim.by) {
+        Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        _ => "queues".to_string(),
+    };
+    item.state = ItemState::Done;
+    item.claim = None;
+    item.ended = Some(Ended {
+        by,
+        at: now.to_string(),
+        why: consumed_why(run),
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} consumed by the firing of run {}",
+        item.seq,
+        item.queue,
+        short_run(run)
+    );
+    Ok(true)
+}
+
+/// Reopens in `tx`, with `refused` set for `reason` and no attempt, the item that trigger
+/// `trigger`'s firing that reserved `run` consumed ([`consume_trigger_claim`]), when that
+/// firing's result is rewritten to failed (a `dispatcher` whose lanes did not start). Its sequence
+/// number; `None` when no item was consumed by that firing.
+pub(crate) fn unconsume_trigger_item(
+    tx: &mut StateTx,
+    trigger: &str,
+    run: &str,
+    reason: &str,
+    now: &str,
+) -> Result<Option<u64>> {
+    let by = format!("trigger {trigger}");
+    let why = consumed_why(run);
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.state == ItemState::Done
+            && candidate
+                .ended
+                .as_ref()
+                .is_some_and(|ended| ended.by == by && ended.why == why)
+    }) else {
+        return Ok(None);
+    };
+    item.state = ItemState::Open;
+    item.ended = None;
+    item.refused = Some(ItemRefusal {
+        reason: reason.to_string(),
+        at: now.to_string(),
+        workflow: None,
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} reopened, the firing that consumed it failed: {reason}",
+        item.seq,
+        item.queue
+    );
+    Ok(Some(item.seq))
+}
+
 /// The tasks of the claimed items of `items`, with the claim's text, by task.
 fn claimed_tasks(items: &[Item], queues: &[QueueDecl]) -> BTreeMap<String, String> {
     items
@@ -344,6 +614,45 @@ fn count_failure(
     }
 }
 
+/// Writes, in `tx`, an open item with `fields` at the end of `queue`, pushed by `by` at `at`, and
+/// the queue's sequence number; the fields are not checked here ([`Queues::check_push`] does).
+pub(crate) fn push_in(
+    tx: &mut StateTx,
+    queue: &str,
+    fields: BTreeMap<String, String>,
+    unattended: Option<bool>,
+    by: &str,
+    at: String,
+) -> Result<Item> {
+    let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
+        Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
+        _ => 0,
+    };
+    let seq = last + 1;
+    let item = Item {
+        id: bongos_work_model::new_id(),
+        queue: queue.to_string(),
+        seq,
+        fields,
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: by.to_string(),
+            at,
+        },
+        ended: None,
+        unattended,
+        refused: None,
+    };
+    let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
+    tx.kv(QUEUES_NAMESPACE)
+        .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
+    put_item(tx, &item)?;
+    Ok(item)
+}
+
 /// Why a push was refused. A refused push writes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushRefused {
@@ -409,54 +718,11 @@ impl Queues {
         by: &str,
     ) -> Result<Item, PushRefused> {
         let parts = &self.parts;
-        let decl = parts
-            .book
-            .queue(&parts.project, queue)
-            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))?;
-        let master = parts.writer.definitions();
-        check_fields(&decl, &fields, |task| master.task(task).is_some())
-            .map_err(PushRefused::Fields)?;
-        let patterns =
-            compile_secret_patterns(&parts.secret_patterns).map_err(PushRefused::Patterns)?;
-        if let Some(field) = secret_field(&fields, |text| {
-            patterns.iter().any(|pattern| pattern.is_match(text))
-        }) {
-            return Err(PushRefused::Secret {
-                field: field.to_string(),
-            });
-        }
+        self.check_push(queue, &fields)?;
         let at = (parts.now)();
         let item = parts
             .writer
-            .transact(|tx| {
-                let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
-                    Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
-                    _ => 0,
-                };
-                let seq = last + 1;
-                let item = Item {
-                    id: bongos_work_model::new_id(),
-                    queue: queue.to_string(),
-                    seq,
-                    fields,
-                    state: ItemState::Open,
-                    attempts: 0,
-                    claim: None,
-                    failures: Vec::new(),
-                    pushed: Stamp {
-                        by: by.to_string(),
-                        at,
-                    },
-                    ended: None,
-                    unattended,
-                    refused: None,
-                };
-                let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
-                tx.kv(QUEUES_NAMESPACE)
-                    .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
-                put_item(tx, &item)?;
-                Ok(item)
-            })
+            .transact(|tx| push_in(tx, queue, fields, unattended, by, at))
             .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
         log::info!(
             "queues: {by} pushed item {} onto {queue} of {}",
@@ -466,11 +732,45 @@ impl Queues {
         Ok(item)
     }
 
+    /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
+    /// declaration and none holds a secret. Writes nothing.
+    pub fn check_push(
+        &self,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), PushRefused> {
+        let parts = &self.parts;
+        let decl = parts
+            .book
+            .queue(&parts.project, queue)
+            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))?;
+        let master = parts.writer.definitions();
+        check_fields(&decl, fields, |task| master.task(task).is_some())
+            .map_err(PushRefused::Fields)?;
+        let patterns =
+            compile_secret_patterns(&parts.secret_patterns).map_err(PushRefused::Patterns)?;
+        if let Some(field) = secret_field(fields, |text| {
+            patterns.iter().any(|pattern| pattern.is_match(text))
+        }) {
+            return Err(PushRefused::Secret {
+                field: field.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// `queue: requeue`: item `seq` of `queue`, exhausted or closed, is open again with no
     /// attempt. It keeps its failures and its place in push order, so the next pulling lane takes
-    /// it first, and a refused start it had is cleared.
+    /// it first, and a refused start it had is cleared. An open item whose start was refused is
+    /// requeued by clearing its refusal (and its attempts), so pulls and consumers take it again.
     pub fn requeue(&self, queue: &str, seq: u64, by: &str) -> Result<Item> {
         let item = self.change_item(queue, seq, |item| match item.state {
+            // An open item whose start was refused is requeued too: its refusal clears.
+            ItemState::Open if item.refused.is_some() => {
+                item.attempts = 0;
+                item.refused = None;
+                Ok(())
+            }
             ItemState::Exhausted | ItemState::Closed => {
                 item.state = ItemState::Open;
                 item.attempts = 0;
@@ -480,7 +780,7 @@ impl Queues {
                 Ok(())
             }
             state => anyhow::bail!(
-                "item {seq} of {queue} is {}; only an exhausted or closed item is requeued",
+                "item {seq} of {queue} is {}; only an exhausted or closed item, or an open one whose start was refused, is requeued",
                 state_name(state)
             ),
         })?;

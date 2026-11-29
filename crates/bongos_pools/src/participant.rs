@@ -48,7 +48,7 @@ use crate::queues::{
 use crate::trigger_scheduler::{TriggerBook, Zone};
 use crate::triggers::{
     AppTriggerHost, InFlightStarts, TriggerClock, TriggerEvents, TriggerHost, TriggerLimits,
-    Triggers, TriggersParts, system_trigger_clock,
+    TriggerQueues, Triggers, TriggersParts, system_trigger_clock,
 };
 use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
@@ -306,6 +306,9 @@ impl WriterParticipant for PoolsParticipant {
                                 Rc::new(move |texts: &CommitTexts| {
                                     changed(texts);
                                     triggers.set_text(&texts.triggers);
+                                    // A newly declared condition stores its value now, without
+                                    // firing.
+                                    triggers.evaluate_conditions();
                                 })
                             }
                             None => changed.clone(),
@@ -359,7 +362,7 @@ impl WriterParticipant for PoolsParticipant {
             broker.undrain();
         }
         if let Some(wiring) = &self.triggers {
-            wiring.book.resume(project, cx);
+            wiring.book.take_back(project, cx);
         }
         Ok(())
     }
@@ -411,8 +414,21 @@ impl PoolsParticipant {
         let foreground = cx.foreground_executor().clone();
         let background = cx.background_executor().clone();
         let book = wiring.book.clone();
+        let queues = self.queues.as_ref().map(|(queue_book, _)| {
+            let pulls = self.pulls.clone();
+            TriggerQueues {
+                book: queue_book.clone(),
+                limits: Rc::new(move || {
+                    pulls
+                        .as_ref()
+                        .map(|pulls| pulls.limits())
+                        .unwrap_or_default()
+                }),
+                now: crate::queues::system_clock(),
+            }
+        });
         let make: MakeTriggers = Box::new(move |starts| {
-            Triggers::new(TriggersParts {
+            let triggers = Triggers::new(TriggersParts {
                 project,
                 writer,
                 engine,
@@ -425,7 +441,12 @@ impl PoolsParticipant {
                 events: wiring.events,
                 foreground,
                 background,
-            })
+            });
+            if let Some(queues) = queues {
+                triggers.set_queues(queues);
+            }
+            triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
+            triggers
         });
         Some((book, make))
     }

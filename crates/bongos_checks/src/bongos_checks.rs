@@ -80,8 +80,8 @@ pub use landing::{
 pub use live::{HoldRow, LiveRow, clear_live, hold_key, live_rows, part_key};
 pub use output::{OutputSummary, cut_marker};
 pub use owed::{
-    CHECKS_OWED_HOOK, ChecksOwedHook, LastChild, LastRow, OwedMarker, last_row_in, marker_in,
-    put_last, put_marker,
+    CHECKS_OWED_HOOK, ChecksOwedHook, LastChild, LastRow, OwedMarker, done_looking, last_row_in,
+    marker_in, put_last, put_marker,
 };
 pub use pin::{Pin, PinPathError, master_definitions};
 pub use pools::{

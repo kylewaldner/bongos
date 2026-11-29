@@ -47,10 +47,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use bongos_engine_host::EngineAccesses;
 use bongos_lanes::{JobEngine, LocationInputs, PROJECT_UNATTENDED, Problem};
 use bongos_lanes_model::short_run;
-use bongos_pools_model::{Action, On, TriggerDecl, parse_triggers};
-use bongos_project_repo::{StateRead, StateTx, StateWriter};
+use bongos_pools_model::{Action, Item, On, QueueDecl, TriggerDecl, parse_triggers};
+use bongos_project_repo::{ProjectRepositorySettings, StateRead, StateTx, StateWriter};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunStatus, RunTree, StartRequest};
 use bongos_workflow_model::record::StartedBy;
@@ -59,10 +60,13 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::future::Either;
 use gpui::{App, BackgroundExecutor, ForegroundExecutor, Global, Task};
 use serde::{Deserialize, Serialize};
+use settings::Settings as _;
 
 use crate::hooks::PoolsProfileSource;
+use crate::queues::{Clock as QueueClock, QueueBook, QueueLimits};
 use crate::settings::TriggersSettings;
 use crate::trigger_scheduler::Zone;
+use bongos_pools_model::QUEUES_NAMESPACE;
 
 /// The namespace of the project state the trigger records are kept in, by trigger name.
 pub const TRIGGERS_NAMESPACE: &str = "triggers";
@@ -105,21 +109,58 @@ pub enum Firing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FiringResult {
-    Started { run: String },
-    Skipped { why: String },
-    Failed { why: String },
+    Started {
+        run: String,
+    },
+    /// A `push` action pushed item `item` (its sequence number) onto `queue`.
+    Pushed {
+        queue: String,
+        item: u64,
+    },
+    /// A `dispatcher` action asked for the lanes to start, recorded before it asked; a start
+    /// that then fails replaces it with `Failed`.
+    StartedDispatcher,
+    Skipped {
+        why: String,
+    },
+    Failed {
+        why: String,
+    },
 }
 
 impl FiringResult {
-    /// The result as a line of text: `started run 0193abcd`, `skipped: <why>`, `failed: <why>`.
+    /// The result as a line of text: `started run 0193abcd`, `pushed item 3 onto fixes`,
+    /// `started the lanes`, `skipped: <why>`, `failed: <why>`.
     pub fn text(&self) -> String {
         match self {
             FiringResult::Started { run } => format!("started run {}", short_run(run)),
+            FiringResult::Pushed { queue, item } => format!("pushed item {item} onto {queue}"),
+            FiringResult::StartedDispatcher => "started the lanes".to_string(),
             FiringResult::Skipped { why } => format!("skipped: {why}"),
             FiringResult::Failed { why } => format!("failed: {why}"),
         }
     }
 }
+
+/// `RecordResult { name, run, result }` of the `triggers` host commands: the result of trigger
+/// `name`'s firing that reserved `run`, recorded by the writer. A `dispatcher` firing whose lanes
+/// start failed after its window handed the writer over sends it from the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordResult {
+    pub name: String,
+    pub run: String,
+    pub result: FiringResult,
+}
+
+/// The commands of the `triggers` namespace of the host commands, as their payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum TriggersCommand {
+    RecordResult(RecordResult),
+}
+
+/// The namespace of the triggers' host commands.
+pub const TRIGGERS_COMMANDS: &str = "triggers";
 
 /// The kind of a history entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +210,14 @@ pub struct FiringMarker {
     /// The event key the claim recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The key of the pending condition row the firing fires (`pending/<name>/<generation>`),
+    /// deleted in the transaction that records its result; a handed-back firing leaves it, so the
+    /// condition fires again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<String>,
+    /// A copying queue trigger's `copied_through` before the claim, given back with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_copied: Option<u64>,
 }
 
 /// The record of one trigger. Times are [`stamp`]s.
@@ -197,6 +246,10 @@ pub struct TriggerRecord {
     /// its slots from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_evaluated: Option<String>,
+    /// The sequence number of the last item a copying queue trigger copied (at its first
+    /// evaluation, the queue's last item then): it copies only items pushed after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_through: Option<u64>,
 }
 
 impl TriggerRecord {
@@ -306,6 +359,13 @@ pub enum TriggerEvent {
         project: String,
         trigger: String,
         why: String,
+    },
+    /// The firing's action did what it says, with no run of its own: an item pushed, or the
+    /// lanes asked to start; `text` is its result's text.
+    Acted {
+        project: String,
+        trigger: String,
+        text: String,
     },
     /// A slot older than the tolerance was not fired and not caught up.
     Missed {
@@ -557,6 +617,49 @@ pub trait TriggerHost {
     fn project_unattended(&self, _cx: &App) -> bool {
         PROJECT_UNATTENDED.value
     }
+
+    /// The user setting `project_repository.secret_patterns`, which a pushed item's fields must
+    /// not match.
+    fn secret_patterns(&self, cx: &App) -> Vec<String> {
+        ProjectRepositorySettings::try_get(cx)
+            .map(|settings| settings.secret_patterns.clone())
+            .unwrap_or_default()
+    }
+
+    /// Starts the lanes of `project` with no bound and `unattended` as the start's override (a
+    /// `dispatcher` action), handing a window's writer to an engine host first; the reason when
+    /// the start fails.
+    fn start_lanes(
+        &self,
+        project: &str,
+        unattended: Option<bool>,
+        cx: &mut App,
+    ) -> Task<Result<(), String>>;
+
+    /// Sends `command` to the process that writes `project` now, when this one no longer does.
+    fn send_to_writer(
+        &self,
+        project: &str,
+        command: TriggersCommand,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let Some(access) = EngineAccesses::get(project, cx) else {
+            return Task::ready(Err(format!(
+                "project {project} is not reached from this process"
+            )));
+        };
+        let payload = match serde_json::to_value(&command) {
+            Ok(payload) => payload,
+            Err(error) => return Task::ready(Err(error.to_string())),
+        };
+        let sending = access.extension(TRIGGERS_COMMANDS, payload, cx);
+        cx.spawn(async move |_| {
+            sending
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
 }
 
 /// The app's project repositories as the project's locations name them.
@@ -578,6 +681,22 @@ impl TriggerHost for AppTriggerHost {
                 _ => None,
             },
         }
+    }
+
+    fn start_lanes(
+        &self,
+        project: &str,
+        unattended: Option<bool>,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let starting = bongos_lanes::start_lanes_headless(project, unattended, cx);
+        cx.spawn(async move |_| match starting.await {
+            Ok(answer) => {
+                log::info!("triggers: the lanes: {answer}");
+                Ok(())
+            }
+            Err(error) => Err(format!("{error:#}")),
+        })
     }
 }
 
@@ -640,8 +759,23 @@ pub(crate) struct Inner {
     pub(crate) parts: TriggersParts,
     decls: RefCell<Rc<Vec<TriggerDecl>>>,
     limits: Cell<TriggerLimits>,
+    /// The project's queues, which `push` actions and queue triggers use; none: no queue.
+    queues: RefCell<Option<TriggerQueues>>,
+    /// Where the condition triggers are kept for the state apply hooks; none: not kept.
+    pub(crate) conditions: RefCell<Option<crate::trigger_conditions::ConditionDecls>>,
     /// A drain moves the writer away: no firing claims anything until a take-back.
     drained: Cell<bool>,
+}
+
+/// What the triggers read of the project's queues.
+#[derive(Clone)]
+pub struct TriggerQueues {
+    /// The queues of the verified commit.
+    pub book: QueueBook,
+    /// The `queues` settings a consumer's job end reads.
+    pub limits: Rc<dyn Fn() -> QueueLimits>,
+    /// The time now, as the items keep it.
+    pub now: QueueClock,
 }
 
 /// The triggers of one project this process is the writer of. Cheap to clone.
@@ -652,9 +786,12 @@ pub struct Triggers(pub(crate) Rc<Inner>);
 /// comes later, in its record and as a [`TriggerEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FireOutcome {
-    /// Nothing was written: no such trigger, a scheduled firing of a trigger with no timer, or an
-    /// action this version does not fire.
+    /// Nothing was written: no such trigger, a scheduled firing of a trigger with no timer, or a
+    /// drained writer.
     Refused { why: String },
+    /// A queue trigger found nothing to take now (no open item without a refused start, no item
+    /// pushed since its last copy, or its last run still active); nothing was written.
+    NothingToTake,
     /// The slot or key was fired already; nothing was written.
     Duplicate,
     /// Recorded as skipped, for `why`.
@@ -665,10 +802,37 @@ pub enum FireOutcome {
     Failed { why: String },
 }
 
+/// What a firing of a queue trigger or a condition carries besides its [`Firing`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FireWith {
+    /// The queue item the firing is about.
+    pub(crate) item: Option<FiredItem>,
+    /// The pending condition row the firing consumes (its key in the triggers namespace).
+    pub(crate) pending: Option<String>,
+    /// The item a queue trigger takes in the claim's transaction.
+    pub(crate) take: Option<Take>,
+}
+
 enum Claim {
     Duplicate,
-    Skipped { why: String },
-    Claimed { run: String },
+    Skipped {
+        why: String,
+    },
+    Claimed {
+        run: String,
+        item: Option<FiredItem>,
+    },
+    /// A queue trigger took nothing: no write at all (or only its first evaluation's).
+    Nothing,
+}
+
+/// The item a queue trigger's firing takes in its claim.
+#[derive(Debug, Clone)]
+pub(crate) enum Take {
+    /// A consumer claims the oldest open item of the queue without a refused start.
+    Consume(QueueDecl),
+    /// A copying trigger takes the oldest item pushed after the last one it copied.
+    Copy(QueueDecl),
 }
 
 /// Whether a last run in `status` keeps its trigger from firing: every status but ended
@@ -722,34 +886,115 @@ pub fn refusal_result(refusal: &Refusal, engine: &dyn JobEngine, workflow: &str)
     }
 }
 
-/// The input values a trigger's `inputs` (input sources by input name) give its run: a
-/// `literal:<text>` source is the text. An `item.<field>` source reads the queue item a firing
-/// took, which a workflow action fired here has none of; any other source is left to the
-/// workflow's own.
+/// The queue item a firing of a queue trigger is about, with its queue's declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FiredItem {
+    pub item: Item,
+    /// `None` when the verified commit no longer declares the queue.
+    pub queue: Option<QueueDecl>,
+    /// Whether the firing claimed the item (a consumer) or works on a copy of its fields.
+    pub consumed: bool,
+}
+
+/// The text one source of a trigger's `inputs` or push `fields` gives: `literal:<text>` is the
+/// text and `item.<field>` the field of the item the firing took (`Ok(None)` when the item does
+/// not set that field). Any other source is refused: a trigger cannot set it, and the
+/// `pool-references` landing check refuses it too.
+pub fn source_text(
+    trigger: &str,
+    name: &str,
+    source: &str,
+    item: Option<&Item>,
+) -> Result<Option<String>, String> {
+    if let Some(text) = source.strip_prefix("literal:") {
+        return Ok(Some(text.to_string()));
+    }
+    if let Some(field) = source.strip_prefix("item.") {
+        return match item {
+            Some(item) => Ok(item.fields.get(field).cloned()),
+            None => Err(format!(
+                "trigger {trigger}: `{name}` reads {source}, but the firing took no queue item"
+            )),
+        };
+    }
+    log::warn!(
+        "triggers: {trigger}: `{name}` reads \"{source}\", which a trigger cannot set; the \
+         firing fails"
+    );
+    Err(format!(
+        "trigger {trigger}: `{name}` reads \"{source}\"; a trigger sets only literal:<text> and \
+         item.<field>"
+    ))
+}
+
+/// The input values a trigger's `inputs` (input sources by input name) give its run, read with
+/// [`source_text`]: an item field the item does not set is left to the workflow's own source.
 pub fn trigger_overrides(
     trigger: &str,
     inputs: &BTreeMap<String, String>,
-) -> BTreeMap<String, InputValue> {
-    inputs
-        .iter()
-        .filter_map(|(name, source)| match source.strip_prefix("literal:") {
-            Some(text) => Some((name.clone(), InputValue::Text(text.to_string()))),
-            None => {
-                log::debug!(
-                    "triggers: {trigger}: input `{name}` reads \"{source}\", which no firing \
-                     here sets"
-                );
-                None
-            }
-        })
-        .collect()
+    item: Option<&Item>,
+) -> Result<BTreeMap<String, InputValue>, String> {
+    let mut overrides = BTreeMap::new();
+    for (name, source) in inputs {
+        if let Some(text) = source_text(trigger, name, source, item)? {
+            overrides.insert(name.clone(), InputValue::Text(text));
+        }
+    }
+    Ok(overrides)
 }
 
-/// The start request of a `workflow` action's firing that reserved `run`.
+/// The fields a `push` action's `fields` (sources by field name) give the pushed item, read with
+/// [`source_text`]; a field whose item field is not set is left out.
+pub fn push_fields(
+    trigger: &str,
+    fields: &BTreeMap<String, String>,
+    item: Option<&Item>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (name, source) in fields {
+        if let Some(text) = source_text(trigger, name, source, item)? {
+            out.insert(name.clone(), text);
+        }
+    }
+    Ok(out)
+}
+
+/// The unattended choice of a consumer's run on an item: the item's, else the trigger's, else the
+/// queue's, else the project's default.
+pub fn consumer_unattended(
+    item: Option<bool>,
+    trigger: Option<bool>,
+    queue: Option<bool>,
+    project_default: bool,
+) -> UnattendedChoice {
+    match (item, trigger, queue) {
+        (Some(value), _, _) => UnattendedChoice {
+            value,
+            source: UnattendedSource::Queue,
+        },
+        (None, Some(value), _) => UnattendedChoice {
+            value,
+            source: UnattendedSource::Trigger,
+        },
+        (None, None, Some(value)) => UnattendedChoice {
+            value,
+            source: UnattendedSource::Queue,
+        },
+        (None, None, None) => UnattendedChoice {
+            value: project_default,
+            source: UnattendedSource::Project,
+        },
+    }
+}
+
+/// The start request of a `workflow` action's firing that reserved `run`. A consumer's run on
+/// an item with a task (its queue's `task_field`) runs on that task; every other run on the
+/// action's own task, or on the project.
 pub fn workflow_request(
     project: &str,
     decl: &TriggerDecl,
     run: &str,
+    fired: Option<&FiredItem>,
     host: &dyn TriggerHost,
     cx: &App,
 ) -> Result<StartRequest, String> {
@@ -764,7 +1009,11 @@ pub fn workflow_request(
     else {
         return Err(format!("trigger {} has no workflow action", decl.name));
     };
-    let mut request = match task {
+    let item_task = fired
+        .filter(|fired| fired.consumed)
+        .and_then(|fired| fired.item.task(fired.queue.as_ref()?))
+        .map(str::to_string);
+    let mut request = match item_task.as_ref().or(task.as_ref()) {
         Some(task) => StartRequest::new(task.clone()),
         None => {
             let mut request = StartRequest::project(project);
@@ -793,16 +1042,23 @@ pub fn workflow_request(
         }
     };
     request.workflow = Some(workflow.clone());
-    request.overrides = trigger_overrides(&decl.name, inputs);
+    request.overrides = trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item))?;
     request.started_by = StartedBy::Trigger;
     request.run_id = Some(run.to_string());
-    request.unattended = Some(trigger_unattended(
-        decl.unattended,
-        host.project_unattended(cx),
-    ));
+    request.unattended = Some(match fired.filter(|fired| fired.consumed) {
+        Some(fired) => consumer_unattended(
+            fired.item.unattended,
+            decl.unattended,
+            fired.queue.as_ref().and_then(|queue| queue.unattended),
+            host.project_unattended(cx),
+        ),
+        None => trigger_unattended(decl.unattended, host.project_unattended(cx)),
+    });
     request.origin = Some(RunOrigin {
         trigger: decl.name.clone(),
-        item: None,
+        item: fired
+            .filter(|fired| fired.consumed)
+            .map(|fired| fired.item.id.clone()),
     });
     // At the instance limit a trigger's start is refused and recorded skipped, never queued.
     request.queue = false;
@@ -823,6 +1079,19 @@ impl Settler {
     /// transaction; a marker that is no longer this firing's (another settled it) is left alone.
     /// Whether this call settled it.
     fn settle(&self, name: &str, run: &str, result: &FiringResult) -> bool {
+        let result = result.clone();
+        self.settle_with(name, run, |_| Ok(result)).is_some()
+    }
+
+    /// [`Settler::settle`] of the result `act` gives, run in the same transaction (a push writes
+    /// its item there, so the item is pushed exactly when the firing is recorded). An error of
+    /// `act` writes nothing. The result recorded, `None` when nothing was.
+    fn settle_with(
+        &self,
+        name: &str,
+        run: &str,
+        act: impl FnOnce(&mut StateTx) -> Result<FiringResult>,
+    ) -> Option<FiringResult> {
         let Some(writer) = self.writer.upgrade() else {
             log::warn!(
                 "triggers: {}: {name}: the writer is gone before the result of run {} was \
@@ -830,43 +1099,34 @@ impl Settler {
                 self.project,
                 short_run(run)
             );
-            return false;
+            return None;
         };
         let settled = writer.transact(|tx| {
             let Some(mut record) = get_record(tx, name)? else {
-                return Ok(false);
+                return Ok(None);
             };
-            if record
-                .firing
-                .as_ref()
-                .is_none_or(|marker| marker.run != run)
-            {
-                return Ok(false);
-            }
+            let Some(marker) = record.firing.clone().filter(|marker| marker.run == run) else {
+                return Ok(None);
+            };
+            let result = act(tx)?;
             record.firing = None;
-            if record.last_run.as_deref() == Some(run) {
-                record.last_result = Some(result.clone());
-            }
-            if let Some(entry) = record
-                .history
-                .iter_mut()
-                .rev()
-                .find(|entry| entry.run.as_deref() == Some(run))
-            {
-                entry.result = Some(result.clone());
-            }
+            set_result(&mut record, run, &result);
             put_record(tx, name, &record)?;
-            Ok(true)
+            // A condition's pending edge is consumed with the firing that started on it.
+            if let Some(pending) = &marker.pending {
+                tx.kv(TRIGGERS_NAMESPACE).delete(pending)?;
+            }
+            Ok(Some(result))
         });
-        match settled {
-            Ok(true) => {}
-            Ok(false) => {
+        let result = match settled {
+            Ok(Some(result)) => result,
+            Ok(None) => {
                 log::info!(
                     "triggers: {}: {name}: the firing of run {} was settled already",
                     self.project,
                     short_run(run)
                 );
-                return false;
+                return None;
             }
             // Nothing was recorded, so nothing is told.
             Err(error) => {
@@ -875,28 +1135,98 @@ impl Settler {
                     self.project,
                     short_run(run)
                 );
-                return false;
+                return None;
             }
-        }
+        };
+        self.tell(name, &result);
+        Some(result)
+    }
+
+    /// Logs `result` of trigger `name` and tells the listeners.
+    fn tell(&self, name: &str, result: &FiringResult) {
         log::info!("triggers: {}: {name}: {}", self.project, result.text());
+        let project = self.project.clone();
+        let trigger = name.to_string();
         self.events.emit(match result {
             FiringResult::Started { run } => TriggerEvent::Fired {
-                project: self.project.clone(),
-                trigger: name.to_string(),
+                project,
+                trigger,
                 run: run.clone(),
             },
+            FiringResult::Pushed { .. } | FiringResult::StartedDispatcher => TriggerEvent::Acted {
+                project,
+                trigger,
+                text: result.text(),
+            },
             FiringResult::Skipped { why } => TriggerEvent::Skipped {
-                project: self.project.clone(),
-                trigger: name.to_string(),
+                project,
+                trigger,
                 why: why.clone(),
             },
             FiringResult::Failed { why } => TriggerEvent::Failed {
-                project: self.project.clone(),
-                trigger: name.to_string(),
+                project,
+                trigger,
                 why: why.clone(),
             },
         });
-        true
+    }
+
+    /// Records `result` for the firing of `name` that reserved `run`, in place of the result it
+    /// recorded (a `dispatcher` whose lanes did not start after all), in one transaction of the
+    /// writer this process holds. A failed result reopens, with `refused` set, the queue item the
+    /// firing consumed (stamped `now`, when this process keeps queues). `Ok(false)` when the
+    /// record names no such firing.
+    fn rewrite(
+        &self,
+        name: &str,
+        run: &str,
+        result: &FiringResult,
+        now: Option<&str>,
+    ) -> Result<bool> {
+        let writer = self
+            .writer
+            .upgrade()
+            .filter(|writer| !writer.is_released())
+            .context("this process no longer writes the project")?;
+        let rewritten = writer.transact(|tx| {
+            let Some(mut record) = get_record(tx, name)? else {
+                return Ok(false);
+            };
+            if record.last_run.as_deref() != Some(run)
+                && !record
+                    .history
+                    .iter()
+                    .any(|entry| entry.run.as_deref() == Some(run))
+            {
+                return Ok(false);
+            }
+            set_result(&mut record, run, result);
+            put_record(tx, name, &record)?;
+            if let (FiringResult::Failed { why }, Some(now)) = (result, now) {
+                crate::queues::unconsume_trigger_item(tx, name, run, why, now)?;
+            }
+            Ok(true)
+        })?;
+        if rewritten {
+            self.tell(name, result);
+        }
+        Ok(rewritten)
+    }
+}
+
+/// Sets `result` as the result of the firing that reserved `run` in `record`: its `last_result`
+/// while it is the last run, and its history entry.
+fn set_result(record: &mut TriggerRecord, run: &str, result: &FiringResult) {
+    if record.last_run.as_deref() == Some(run) {
+        record.last_result = Some(result.clone());
+    }
+    if let Some(entry) = record
+        .history
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.run.as_deref() == Some(run))
+    {
+        entry.result = Some(result.clone());
     }
 }
 
@@ -973,6 +1303,9 @@ pub(crate) fn hand_back(record: &mut TriggerRecord, marker: &FiringMarker, zone:
             .rev()
             .find_map(|entry| entry.run.clone());
     }
+    if let Some(previous) = marker.previous_copied {
+        record.copied_through = Some(previous);
+    }
     record.firing = None;
     what
 }
@@ -984,8 +1317,19 @@ impl Triggers {
             parts,
             decls: RefCell::new(Rc::new(Vec::new())),
             limits: Cell::new(limits),
+            queues: RefCell::new(None),
+            conditions: RefCell::new(None),
             drained: Cell::new(false),
         }))
+    }
+
+    /// Pushes and takes items of `queues` from now on.
+    pub fn set_queues(&self, queues: TriggerQueues) {
+        *self.0.queues.borrow_mut() = Some(queues);
+    }
+
+    pub(crate) fn queues(&self) -> Option<TriggerQueues> {
+        self.0.queues.borrow().clone()
     }
 
     /// While `drained`, every firing is refused before its claim ("the engine is moving to the
@@ -1048,6 +1392,9 @@ impl Triggers {
     }
 
     pub fn set_decls(&self, decls: Vec<TriggerDecl>) {
+        if let Some(conditions) = self.0.conditions.borrow().as_ref() {
+            conditions.set(self.project(), &decls);
+        }
         *self.0.decls.borrow_mut() = Rc::new(decls);
     }
 
@@ -1085,6 +1432,15 @@ impl Triggers {
             writer: self.0.parts.writer.clone(),
             events: self.0.parts.events.clone(),
         }
+    }
+
+    /// `RecordResult`: records `result` for the firing of `name` that reserved `run`, in place of
+    /// the result it recorded, in one transaction (the window a `dispatcher` firing handed the
+    /// writer over from sends it when the lanes did not start). `Ok(false)` when the record names
+    /// no such firing.
+    pub fn record_result(&self, name: &str, run: &str, result: &FiringResult) -> Result<bool> {
+        let now = self.queues().map(|queues| (queues.now)());
+        self.settler().rewrite(name, run, result, now.as_deref())
     }
 
     /// The writer start's settle of the `firing` markers a dead writer left (D13 step 0), run
@@ -1252,6 +1608,18 @@ impl Triggers {
     /// Fires trigger `name`: the claim now, in one transaction, and for a claimed firing its
     /// start as a task in the starts in flight. See the module documentation.
     pub fn fire(&self, name: &str, firing: Firing, cx: &mut App) -> FireOutcome {
+        self.fire_with(name, firing, FireWith::default(), cx)
+    }
+
+    /// [`Triggers::fire`] with what a queue trigger or a condition adds: the item the firing is
+    /// about, and the pending condition row it consumes.
+    pub(crate) fn fire_with(
+        &self,
+        name: &str,
+        firing: Firing,
+        with: FireWith,
+        cx: &mut App,
+    ) -> FireOutcome {
         let project = self.project().to_string();
         let Some(decl) = self.decl(name) else {
             return FireOutcome::Refused {
@@ -1263,20 +1631,6 @@ impl Triggers {
                 why: format!("trigger {name} has no timer"),
             };
         }
-        // The `push` and `dispatcher` actions are fired by a later version; nothing is claimed.
-        match &decl.action {
-            Action::Workflow { .. } => {}
-            Action::Push { .. } => {
-                return FireOutcome::Refused {
-                    why: format!("trigger {name}: the push action is not supported yet"),
-                };
-            }
-            Action::Dispatcher => {
-                return FireOutcome::Refused {
-                    why: format!("trigger {name}: the dispatcher action is not supported yet"),
-                };
-            }
-        }
         if self.is_drained() {
             return FireOutcome::Refused {
                 why: DRAINING.to_string(),
@@ -1287,7 +1641,7 @@ impl Triggers {
                 why: "this process no longer writes the project".to_string(),
             };
         };
-        match self.claim(&writer, name, &firing) {
+        match self.claim(&writer, name, &firing, &with) {
             Err(error) => {
                 log::error!("triggers: {project}: claiming a firing of {name}: {error:#}");
                 FireOutcome::Failed {
@@ -1307,20 +1661,45 @@ impl Triggers {
                 });
                 FireOutcome::Skipped { why }
             }
-            Ok(Claim::Claimed { run }) => {
-                self.start(decl, run.clone(), cx);
+            Ok(Claim::Claimed { run, item }) => {
+                self.start(decl, run.clone(), item.or(with.item), cx);
                 FireOutcome::Claimed { run }
             }
+            Ok(Claim::Nothing) => FireOutcome::NothingToTake,
         }
     }
 
     /// The claim of a firing, in one transaction; see the module documentation.
-    fn claim(&self, writer: &StateWriter, name: &str, firing: &Firing) -> Result<Claim> {
+    fn claim(
+        &self,
+        writer: &StateWriter,
+        name: &str,
+        firing: &Firing,
+        with: &FireWith,
+    ) -> Result<Claim> {
         let now = stamp(&self.now());
         let limit = self.limits().history_limit;
         let engine = self.0.parts.engine.clone();
         writer.transact(|tx| {
             let mut record = get_record(tx, name)?.unwrap_or_default();
+            if let Some(take) = &with.take {
+                // A failed last run that still holds its item may be retried: the consumer
+                // waits until that run is closed and the item settled.
+                let busy = match record.last_run.as_deref() {
+                    _ if record.firing.is_some() => true,
+                    None => false,
+                    Some(run) => match engine.run_status(run) {
+                        None => false,
+                        Some(RunStatus::Failed) => {
+                            crate::queues::trigger_claim_runs(&tx.as_read())?
+                                .iter()
+                                .any(|claimed| claimed == run)
+                        }
+                        Some(status) => blocks_firing(status),
+                    },
+                };
+                return self.claim_item(tx, name, record, take, busy, &now, limit, writer);
+            }
             let duplicate = match firing {
                 Firing::Scheduled { slot } => record.last_slot().is_some_and(|last| *slot <= last),
                 Firing::Event { key } => record
@@ -1329,7 +1708,16 @@ impl Triggers {
                     .any(|entry| entry.key.as_deref() == Some(key.as_str())),
                 Firing::Manual { .. } => false,
             };
+            // A pending condition row whose firing is dealt with (fired already, or skipped
+            // below) is consumed in this transaction.
+            let consume_pending = |tx: &mut StateTx| -> Result<()> {
+                match &with.pending {
+                    Some(pending) => tx.kv(TRIGGERS_NAMESPACE).delete(pending),
+                    None => Ok(()),
+                }
+            };
             if duplicate {
+                consume_pending(tx)?;
                 return Ok(Claim::Duplicate);
             }
             let mut entry = HistoryEntry {
@@ -1372,6 +1760,7 @@ impl Triggers {
                 record.last_result = Some(result);
                 record.push_history(entry, limit);
                 put_record(tx, name, &record)?;
+                consume_pending(tx)?;
                 return Ok(Claim::Skipped { why });
             }
             let run = bongos_work_model::new_id();
@@ -1381,6 +1770,8 @@ impl Triggers {
                 previous_slot: record.last_slot.clone(),
                 previous_fired: record.last_fired.clone(),
                 key: entry.key.clone(),
+                pending: with.pending.clone(),
+                previous_copied: None,
             });
             if let Firing::Scheduled { slot } = firing {
                 record.last_slot = Some(stamp(slot));
@@ -1390,14 +1781,126 @@ impl Triggers {
             entry.run = Some(run.clone());
             record.push_history(entry, limit);
             put_record(tx, name, &record)?;
-            Ok(Claim::Claimed { run })
+            Ok(Claim::Claimed { run, item: None })
+        })
+    }
+
+    /// The claim of a queue trigger's firing, in the claim's transaction `tx`: nothing while
+    /// `busy` (a firing in progress, or the run it last started still active), so a consumer fires
+    /// only once that run is over and a copying trigger copies one item at a time; else the item
+    /// `take` names, the run id reserved and the marker set, as any claim. A consumer's item is
+    /// claimed for the reserved run in this transaction (no duplicate check: the item's own claim
+    /// keeps it from being taken twice, and a reopened item is taken again). A copying trigger's
+    /// key is the item id, and it moves `copied_through` to the item; its first evaluation only
+    /// records the queue's last item, so it copies the items pushed from then on.
+    #[allow(clippy::too_many_arguments)]
+    fn claim_item(
+        &self,
+        tx: &mut StateTx,
+        name: &str,
+        mut record: TriggerRecord,
+        take: &Take,
+        busy: bool,
+        now: &str,
+        limit: u32,
+        writer: &StateWriter,
+    ) -> Result<Claim> {
+        let mut entry = HistoryEntry {
+            at: now.to_string(),
+            firing: FiringKind::Event,
+            slot: None,
+            key: None,
+            by: None,
+            run: None,
+            result: None,
+            note: None,
+        };
+        let run = bongos_work_model::new_id();
+        let mut marker = FiringMarker {
+            run: run.clone(),
+            since: now.to_string(),
+            previous_slot: record.last_slot.clone(),
+            previous_fired: record.last_fired.clone(),
+            key: None,
+            pending: None,
+            previous_copied: None,
+        };
+        let fired = match take {
+            Take::Copy(queue) => {
+                let Some(through) = record.copied_through else {
+                    record.copied_through =
+                        Some(crate::queues::last_seq(&tx.as_read(), &queue.name)?);
+                    put_record(tx, name, &record)?;
+                    return Ok(Claim::Nothing);
+                };
+                if busy {
+                    return Ok(Claim::Nothing);
+                }
+                let items =
+                    crate::queues::read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &queue.name)?;
+                let Some(item) = items.into_iter().find(|item| item.seq > through) else {
+                    return Ok(Claim::Nothing);
+                };
+                entry.key = Some(item.id.clone());
+                marker.key = Some(item.id.clone());
+                marker.previous_copied = Some(through);
+                record.copied_through = Some(item.seq);
+                FiredItem {
+                    item,
+                    queue: Some(queue.clone()),
+                    consumed: false,
+                }
+            }
+            Take::Consume(queue) => {
+                if busy {
+                    return Ok(Claim::Nothing);
+                }
+                let queues = self
+                    .queues()
+                    .map(|queues| queues.book.queues(self.project()))
+                    .unwrap_or_default();
+                let master = writer.definitions();
+                let Some(item) =
+                    crate::queues::claim_for_trigger(tx, queue, &queues, &master, name, &run, now)?
+                else {
+                    return Ok(Claim::Nothing);
+                };
+                FiredItem {
+                    item,
+                    queue: Some(queue.clone()),
+                    consumed: true,
+                }
+            }
+        };
+        entry.note = Some(format!("item {} of {}", fired.item.seq, fired.item.queue));
+        entry.run = Some(run.clone());
+        record.firing = Some(marker);
+        record.last_run = Some(run.clone());
+        record.push_history(entry, limit);
+        put_record(tx, name, &record)?;
+        Ok(Claim::Claimed {
+            run,
+            item: Some(fired),
         })
     }
 
     /// Starts the claimed firing of `decl` that reserved `run`: one task in the starts in flight
-    /// that passes the preflight, calls the run engine once and records the result. A refused or
-    /// timed-out preflight is recorded failed with no run.
-    fn start(&self, decl: TriggerDecl, run: String, cx: &mut App) {
+    /// that passes the preflight, does the action and records the result. A refused or timed-out
+    /// preflight is recorded failed with nothing done.
+    ///
+    /// - `workflow`: one run engine call, its result recorded in the transaction that clears the
+    ///   marker. A consumer's item whose start is refused (or skipped, or failed before the call)
+    ///   reopens there with `refused` set and no attempt.
+    /// - `push`: the item is pushed in the transaction that records the firing, so it is pushed
+    ///   exactly once; a push the queue refuses is recorded failed. A consumer's item is `Done` in
+    ///   the transaction of the push, or reopens with `refused` set when the push failed.
+    /// - `dispatcher`: `StartedDispatcher` is recorded, a consumer's item made `Done` (reopened
+    ///   with `refused` set by the rewrite to `Failed`), and the marker cleared, and the start taken
+    ///   off the starts in flight, before the lanes are asked to start: in a window that hands
+    ///   its writer to an engine host, the handover drain finds no firing in flight. When the
+    ///   start fails, the record is rewritten `Failed` by the writer of the moment: here while
+    ///   this process still writes the project, else by sending `RecordResult` to the engine host.
+    fn start(&self, decl: TriggerDecl, run: String, fired: Option<FiredItem>, cx: &mut App) {
         let parts = &self.0.parts;
         let settler = Settler {
             project: parts.project.clone(),
@@ -1408,6 +1911,7 @@ impl Triggers {
         let host = parts.host.clone();
         let profile = parts.profile.clone();
         let background = parts.background.clone();
+        let queues = self.queues();
         let timeout = self.limits().preflight_timeout;
         let starts: Weak<RefCell<InFlight>> = Rc::downgrade(&parts.starts.0);
         let id = parts.starts.next_id();
@@ -1416,42 +1920,183 @@ impl Triggers {
         let phase = Rc::new(Cell::new(StartPhase::Preflight));
         let task_phase = phase.clone();
         let async_cx = cx.to_async();
+        let finish = move || {
+            task_phase.set(StartPhase::Done);
+            if let Some(starts) = starts.upgrade() {
+                InFlightStarts(starts).finish(id);
+            }
+        };
+        let calling = phase.clone();
         let task = parts.foreground.spawn(async move {
             // The preflight, between the claim and the start. It writes nothing: a writer that
             // dies here (or a drain that drops this task) leaves only the claim's marker.
             let checks =
                 async_cx.update(|cx| TriggerPreflight::start(&settler.project, &decl.name, cx));
             let refused = preflight(checks, timeout, &background).await;
-            let result = match refused {
-                Some(failed) => failed,
-                None => {
+            let item = fired.as_ref().map(|fired| &fired.item);
+            let consumed = fired
+                .as_ref()
+                .filter(|fired| fired.consumed)
+                .map(|fired| fired.item.id.clone());
+            let now = queues.as_ref().map(|queues| (queues.now)());
+            // A consumer's item, in the transaction that records the firing: it stays with a
+            // started run (whose end settles it), is consumed by an action done with no run
+            // (`push`, `dispatcher`), and goes back to the queue, with the refusal, when the
+            // firing ends with nothing done.
+            let reopen = |tx: &mut StateTx, result: &FiringResult| -> Result<()> {
+                let (Some(item), Some(now)) = (&consumed, &now) else {
+                    return Ok(());
+                };
+                let why = match result {
+                    FiringResult::Started { .. } => return Ok(()),
+                    FiringResult::Skipped { why } | FiringResult::Failed { why } => why.clone(),
+                    FiringResult::Pushed { .. } | FiringResult::StartedDispatcher => {
+                        return crate::queues::consume_trigger_claim(tx, item, &reserved, now)
+                            .map(|_| ());
+                    }
+                };
+                let workflow = match &decl.action {
+                    Action::Workflow { workflow, .. } => Some(workflow.clone()),
+                    _ => None,
+                };
+                crate::queues::refuse_trigger_claim(tx, item, &reserved, &why, workflow, now)
+                    .map(|_| ())
+            };
+            if let Some(failed) = refused {
+                settler.settle_with(&decl.name, &reserved, |tx| {
+                    reopen(tx, &failed)?;
+                    Ok(failed)
+                });
+                finish();
+                return;
+            }
+            match &decl.action {
+                Action::Workflow { .. } => {
                     let call = async_cx.update(|cx| {
-                        let mut request =
-                            workflow_request(&settler.project, &decl, &reserved, host.as_ref(), cx)
-                                .map_err(|why| FiringResult::Failed { why })?;
+                        let mut request = workflow_request(
+                            &settler.project,
+                            &decl,
+                            &reserved,
+                            fired.as_ref(),
+                            host.as_ref(),
+                            cx,
+                        )
+                        .map_err(|why| FiringResult::Failed { why })?;
                         request.env = profile
                             .as_ref()
                             .map(|profile| profile.trigger_env(&settler.project, &decl.name))
                             .unwrap_or_default();
                         let workflow = request.workflow.clone().unwrap_or_default();
                         // From here a drain awaits this start instead of dropping it.
-                        task_phase.set(StartPhase::Calling);
+                        calling.set(StartPhase::Calling);
                         Ok((engine.start_async(request, cx), workflow))
                     });
-                    match call {
+                    let result = match call {
                         Err(failed) => failed,
                         Ok((call, workflow)) => match call.await {
                             Ok(run) => FiringResult::Started { run },
                             Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
                         },
+                    };
+                    settler.settle_with(&decl.name, &reserved, |tx| {
+                        reopen(tx, &result)?;
+                        Ok(result)
+                    });
+                }
+                Action::Push { queue, fields } => {
+                    let by = format!("trigger {}", decl.name);
+                    let checked = async_cx.update(|cx| {
+                        let fields = push_fields(&decl.name, fields, item)?;
+                        let queues = queues
+                            .as_ref()
+                            .ok_or_else(|| "this process keeps no queues".to_string())?;
+                        let writer = settler.writer.upgrade().ok_or_else(|| {
+                            "this process no longer writes the project".to_string()
+                        })?;
+                        let check = crate::queues::Queues::new(crate::queues::QueuesParts {
+                            project: settler.project.clone(),
+                            writer,
+                            book: queues.book.clone(),
+                            secret_patterns: host.secret_patterns(cx),
+                            now: queues.now.clone(),
+                        });
+                        check
+                            .check_push(queue, &fields)
+                            .map_err(|refused| refused.to_string())?;
+                        Ok::<_, String>((fields, (queues.now)()))
+                    });
+                    let fail = |why: String| {
+                        let failed = FiringResult::Failed { why };
+                        settler.settle_with(&decl.name, &reserved, |tx| {
+                            reopen(tx, &failed)?;
+                            Ok(failed)
+                        });
+                    };
+                    match checked {
+                        Err(why) => fail(why),
+                        Ok((fields, at)) => {
+                            let pushed = settler.settle_with(&decl.name, &reserved, |tx| {
+                                let item =
+                                    crate::queues::push_in(tx, queue, fields, None, &by, at)?;
+                                let pushed = FiringResult::Pushed {
+                                    queue: queue.clone(),
+                                    item: item.seq,
+                                };
+                                reopen(tx, &pushed)?;
+                                Ok(pushed)
+                            });
+                            if pushed.is_none() {
+                                // The push's transaction failed: nothing was written; the
+                                // firing is recorded failed, once.
+                                fail(format!("pushing onto {queue} failed"));
+                            }
+                        }
                     }
                 }
-            };
-            settler.settle(&decl.name, &reserved, &result);
-            task_phase.set(StartPhase::Done);
-            if let Some(starts) = starts.upgrade() {
-                InFlightStarts(starts).finish(id);
+                Action::Dispatcher => {
+                    let recorded = settler
+                        .settle_with(&decl.name, &reserved, |tx| {
+                            let started = FiringResult::StartedDispatcher;
+                            reopen(tx, &started)?;
+                            Ok(started)
+                        })
+                        .is_some();
+                    // Off the starts in flight before the start, which may hand the writer
+                    // over: the drain neither waits for this task nor finds its marker.
+                    finish();
+                    if !recorded {
+                        return;
+                    }
+                    let project = settler.project.clone();
+                    let starting =
+                        async_cx.update(|cx| host.start_lanes(&project, decl.unattended, cx));
+                    let Err(why) = starting.await else {
+                        return;
+                    };
+                    let failed = FiringResult::Failed { why };
+                    match settler.rewrite(&decl.name, &reserved, &failed, now.as_deref()) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            let command = TriggersCommand::RecordResult(RecordResult {
+                                name: decl.name.clone(),
+                                run: reserved.clone(),
+                                result: failed,
+                            });
+                            let sending =
+                                async_cx.update(|cx| host.send_to_writer(&project, command, cx));
+                            if let Err(error) = sending.await {
+                                log::error!(
+                                    "triggers: {project}: {}: recording that the lanes did not \
+                                     start: {error}",
+                                    decl.name
+                                );
+                            }
+                        }
+                    }
+                    return;
+                }
             }
+            finish();
         });
         parts.starts.insert(
             id,

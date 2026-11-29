@@ -427,10 +427,7 @@ async fn a_writer_start_runs_the_scheduler(cx: &mut TestAppContext) {
         .with_trigger_world(
             Rc::new(move || clock.get()),
             utc_zone(),
-            Rc::new(TestTriggerHost {
-                repo: root.path().join("app"),
-                unattended: Cell::new(true),
-            }),
+            Rc::new(TestTriggerHost::new(root.path().join("app"))),
         );
 
     cx.update(|cx| participant.started("p", cx));
@@ -638,10 +635,7 @@ async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(cx: &mu
         .with_trigger_world(
             Rc::new(move || clock.get()),
             utc_zone(),
-            Rc::new(TestTriggerHost {
-                repo: root.path().join("app"),
-                unattended: Cell::new(true),
-            }),
+            Rc::new(TestTriggerHost::new(root.path().join("app"))),
         );
 
     cx.update(|cx| participant.started("p", cx));

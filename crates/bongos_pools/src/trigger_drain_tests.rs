@@ -289,6 +289,68 @@ fn a_start_that_hangs_past_the_bound_keeps_its_marker_for_step_0(cx: &mut TestAp
     assert_eq!(bench.engine.requests().len(), 1, "no refire");
 }
 
+// A take-back after a drain that left a marker at its bound settles the marker before the
+// firings run again, so the next firing is not skipped as "a firing is in progress"; settling
+// writes only the trigger's record, so a halted lane keeps its job (its after-job hook runs only
+// when the lane releases it).
+#[gpui::test]
+fn a_take_back_settles_a_marker_left_at_the_bound_and_keeps_a_halted_job(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let lane_id = bongos_lanes_model::LaneId::new("build", 1);
+    let mut lane =
+        bongos_lanes_model::LaneRecord::new(&lane_id, bongos_lanes_model::LaneState::Halted);
+    lane.job = Some(bongos_lanes_model::JobRecord {
+        run_id: "0193halt-0000-7000-8000-000000000000".to_string(),
+        subject: bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new("t1")),
+        workflow: "fix".to_string(),
+        started: stamp(&base()),
+        definition_commit: None,
+        extension: None,
+    });
+    bench
+        .writer
+        .transact(|tx| bongos_lanes::put_lane(tx, &lane))
+        .unwrap();
+    let _end = bench.engine.hold_next_start();
+    let book = claim_at_three(&bench, cx);
+    let run = bench.last_run("nightly");
+    let settled = drain(&bench, &book, cx);
+    cx.executor().advance_clock(BOUND);
+    cx.run_until_parked();
+    assert_eq!(settled.borrow_mut().take(), Some(SettledMarkers::default()));
+    assert!(
+        bench.record("nightly").firing.is_some(),
+        "left at the bound"
+    );
+
+    assert!(cx.update(|cx| book.take_back("p", cx)));
+    cx.run_until_parked();
+    let record = bench.record("nightly");
+    assert_eq!(record.firing, None);
+    assert_eq!(
+        record.last_result,
+        Some(FiringResult::Started { run: run.clone() })
+    );
+    assert!(book.is_scheduling("p"));
+    let state = bench.writer.read(bongos_lanes::read_state).unwrap();
+    assert_eq!(state.lanes[&lane_id], lane, "the halted lane keeps its job");
+
+    // The next firing is not blocked by the settled marker.
+    bench
+        .engine
+        .set(&run, bongos_workflow::RunStatus::Succeeded);
+    let outcome = cx.update(|cx| {
+        bench
+            .triggers
+            .fire("nightly", crate::triggers_tests::manual(), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        matches!(outcome, FireOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+}
+
 // With no firing in flight the drain only stops the timers: it writes nothing.
 #[gpui::test]
 fn with_no_firing_in_flight_the_drain_only_stops_the_timers(cx: &mut TestAppContext) {

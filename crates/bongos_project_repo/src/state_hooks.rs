@@ -109,6 +109,24 @@ impl StateApplyHooks {
         inner.hooks.push(hook);
     }
 
+    /// Adds `hook` just before the hook named `before`, so it sees each transaction before that
+    /// one writes (appended when no such hook is registered). Refused after the first writer
+    /// opened, as [`StateApplyHooks::register`] is.
+    pub fn register_before(&self, before: &str, hook: Arc<dyn StateApplyHook>) {
+        let mut inner = self.inner.lock();
+        if inner.sealed {
+            drop(inner);
+            self.register(hook);
+            return;
+        }
+        let at = inner
+            .hooks
+            .iter()
+            .position(|registered| registered.name() == before)
+            .unwrap_or(inner.hooks.len());
+        inner.hooks.insert(at, hook);
+    }
+
     pub(crate) fn seal(&self) -> Arc<[Arc<dyn StateApplyHook>]> {
         let mut inner = self.inner.lock();
         inner.sealed = true;
