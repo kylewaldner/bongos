@@ -412,7 +412,10 @@ mod tests {
     fn the_permit_follows_the_mode() {
         let launch = launch(false);
         let allowed = program_node(&launch, &Mode::Allow).unwrap();
-        assert!(matches!(allowed.permit, Permit::Allowed(AllowedBy::Setting)));
+        assert!(matches!(
+            allowed.permit,
+            Permit::Allowed(AllowedBy::Setting)
+        ));
         assert_eq!(allowed.mode, Mode::Allow);
         for mode in [Mode::Ask, Mode::Refuse] {
             let node = program_node(&launch, &mode).unwrap();

@@ -924,9 +924,12 @@ impl Inner {
             }
             None => {
                 let run = std::path::Path::new(&spec.decl.run);
-                let relative = run
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
+                let relative = run.components().all(|part| {
+                    matches!(
+                        part,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                });
                 if run.is_absolute() || !relative {
                     return Err(format!(
                         "hook run {} must be a relative path without `..`",
