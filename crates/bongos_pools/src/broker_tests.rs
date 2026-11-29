@@ -61,6 +61,8 @@ pub(crate) struct FakeReaders {
     /// When set, the next script run waits for it (its sender sent or dropped) before answering.
     pub script_gate: Mutex<Option<oneshot::Receiver<()>>>,
     pub script_runs: AtomicU64,
+    /// The folder each script run was asked to run in, in order.
+    pub script_dirs: Mutex<Vec<Option<PathBuf>>>,
     pub memory_reads: AtomicU64,
 }
 
@@ -77,10 +79,11 @@ impl GuardReaders for FakeReaders {
 
     fn run_script(
         &self,
-        _run: ScriptRun,
+        run: ScriptRun,
         _executor: gpui::BackgroundExecutor,
     ) -> BoxFuture<'static, Result<ScriptOutput, String>> {
         self.script_runs.fetch_add(1, Ordering::SeqCst);
+        self.script_dirs.lock().unwrap().push(run.dir.clone());
         let answer = self
             .script
             .lock()
@@ -1360,5 +1363,96 @@ fn a_dropped_broker_fails_its_waits_and_removes_their_rows(cx: &mut TestAppConte
     assert!(
         holds(&read(&a).0, "db").is_empty(),
         "and releases it when dropped"
+    );
+}
+
+// A pool an earlier declaration named and a new verified commit's does not: its live hold keeps
+// its row until released, a new request naming it is refused "no longer declared", and a commit
+// that declares it again accepts requests again.
+#[gpui::test]
+fn a_pool_no_longer_declared_keeps_its_hold_and_refuses_new_requests(cx: &mut TestAppContext) {
+    let world = World::new();
+    let a = world.project(
+        cx,
+        "a",
+        host(1),
+        vec![pool("db", PoolKind::Mutex, 1), pool("q", PoolKind::Mutex, 1)],
+        vec![],
+    );
+    let held = watch(cx, a.broker.acquire(ask("x", &[need("db")])));
+    cx.run_until_parked();
+    let held = lease(&held);
+
+    let declared = a.broker.declare(vec![pool("q", PoolKind::Mutex, 1)], vec![]);
+    cx.run_until_parked();
+    cx.foreground_executor().block_on(declared).unwrap();
+    assert_eq!(holds(&read(&a).0, "db"), ["x"], "the live hold keeps its row");
+    let refused = watch(cx, a.broker.acquire(ask("y", &[need("db")])));
+    cx.run_until_parked();
+    let refused = refused.borrow_mut().take().unwrap().unwrap_err();
+    assert_eq!(
+        refused,
+        Refused::NoLongerDeclared {
+            pool: "db".to_string()
+        }
+    );
+    assert_eq!(refused.to_string(), "pool `db` is no longer declared");
+    let unknown = watch(cx, a.broker.acquire(ask("y", &[need("zz")])));
+    cx.run_until_parked();
+    assert_eq!(
+        unknown.borrow_mut().take().unwrap().unwrap_err(),
+        Refused::Undeclared {
+            pool: "zz".to_string()
+        },
+        "a pool never declared is still undeclared"
+    );
+    drop(held);
+    cx.run_until_parked();
+    assert!(holds(&read(&a).0, "db").is_empty());
+
+    let declared = a.broker.declare(
+        vec![pool("db", PoolKind::Mutex, 1), pool("q", PoolKind::Mutex, 1)],
+        vec![],
+    );
+    cx.run_until_parked();
+    cx.foreground_executor().block_on(declared).unwrap();
+    let again = watch(cx, a.broker.acquire(ask("y", &[need("db")])));
+    cx.run_until_parked();
+    lease(&again);
+}
+
+// Guard scripts run from the definitions the broker was last given: those of the commit it
+// opened at, then each new verified commit's.
+#[gpui::test]
+fn guard_scripts_run_from_the_latest_commits_definitions(cx: &mut TestAppContext) {
+    let world = World::new();
+    let a = world.project(
+        cx,
+        "a",
+        host(1),
+        vec![guarded(
+            "gpu",
+            PoolKind::Mutex,
+            GuardCheck::Script("check.sh".to_string()),
+        )],
+        vec![],
+    );
+    *a.readers.script.lock().unwrap() = Some(Ok(ScriptOutput {
+        exit: 1,
+        first_line: String::new(),
+    }));
+    let first = watch(cx, a.broker.acquire(ask("x", &[need("gpu")])));
+    cx.run_until_parked();
+    assert!(first.borrow().is_none(), "the guard fails");
+    assert_eq!(a.readers.script_dirs.lock().unwrap().last(), Some(&None));
+
+    let pinned = a.root.path().join("pin-2/definitions");
+    a.broker.set_definitions(Some(pinned.clone()), None);
+    assert_eq!(a.broker.definitions(), Some(pinned.clone()));
+    world.advance(cx, Duration::from_secs(6));
+    assert_eq!(
+        a.readers.script_dirs.lock().unwrap().last(),
+        Some(&Some(pinned)),
+        "the next reading runs in the new commit's copy"
     );
 }
