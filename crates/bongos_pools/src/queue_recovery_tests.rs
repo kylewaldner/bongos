@@ -845,6 +845,31 @@ async fn exhaustion_and_reconcile_stay_within_their_project(cx: &mut TestAppCont
     );
 }
 
+// Retained claim: a run a person cancelled while nothing watched (it had not failed) reopens its
+// item with no attempt and no failure, and the run is not cancelled again.
+#[gpui::test]
+async fn a_cancelled_run_with_no_failure_reopens_its_item_with_no_attempt(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = QueuePulls::new(book("p", FIXES), clock());
+    put_claimed(&bench.writer, 1, "0190cancelled", 1);
+    bench
+        .engine
+        .record("0190cancelled", RunStatus::Cancelled, None);
+
+    let reconciled = reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(reconciled.reopened, [1]);
+    assert!(reconciled.counted.is_empty());
+    let item = stored(&bench.writer, 1);
+    assert_eq!(item.state, ItemState::Open);
+    assert!(item.claim.is_none());
+    assert_eq!(item.attempts, 1, "no attempt is counted");
+    assert!(item.failures.is_empty());
+    assert_eq!(bench.engine.cancels.get(), 0);
+}
+
 /// A project repository `p` in `root` whose committed definitions hold `queues` as
 /// `queues/queues.toml`, that commit verified in its open state store.
 async fn queue_project(root: &std::path::Path, queues: &str) -> ProjectRepo {
