@@ -17,6 +17,9 @@
 //!   with no failure reopens it with no attempt; while the run is halted or waits on a person the
 //!   claim stays. A start that was refused reopened the item with `refused` set in the transaction
 //!   that recorded the refusal, so the consumer does not take it again until the refusal clears.
+//!   A consumer whose action has no run (`push`, `dispatcher`) makes the item `Done` in the
+//!   transaction that records the action, and a failure of it reopens the item that way. A failed
+//!   run that still holds its item (its close failed) keeps the consumer from taking the next.
 //! - A `run_ended` trigger fires once per run of its workflow that ends with its result, keyed
 //!   `run <run id>` in its history, so an event told again does not fire it again.
 

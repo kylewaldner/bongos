@@ -471,7 +471,11 @@ fn a_consumer_whose_push_fails_reopens_the_item_refused(cx: &mut TestAppContext)
         .iter()
         .filter_map(|entry| entry.note.clone())
         .collect();
-    assert_eq!(notes, ["item 1 of fixes", "item 2 of fixes"], "each taken once");
+    assert_eq!(
+        notes,
+        ["item 1 of fixes", "item 2 of fixes"],
+        "each taken once"
+    );
 }
 
 // A consumer whose action starts the lanes consumes each item: done once the lanes are asked to
@@ -517,12 +521,15 @@ fn a_dispatcher_consumer_whose_lanes_fail_reopens_the_item_refused(cx: &mut Test
     assert_eq!(first.ended, None);
     assert_eq!(first.attempts, 0);
     assert_eq!(
-        first.refused.as_ref().map(|refused| refused.reason.as_str()),
+        first
+            .refused
+            .as_ref()
+            .map(|refused| refused.reason.as_str()),
         Some(off.as_str())
     );
     assert_eq!(
         bench.record("fixer").last_result,
-        Some(FiringResult::Failed { why: off.clone() })
+        Some(FiringResult::Failed { why: off })
     );
 
     *bench.host.lanes_refusal.borrow_mut() = None;
