@@ -2,7 +2,7 @@
 //! real brokers and stores in temporary directories. The liveness of every process and the clock
 //! are the test's; nothing sleeps.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -882,6 +882,94 @@ fn a_grant_emptied_by_a_drain_undrained_at_once_is_taken_back(cx: &mut TestAppCo
     assert!(stranger.borrow().is_none(), "the stranger still waits");
     assert_eq!(bench.started(1, "work"), 1);
     assert_eq!(bench.holders("m"), [(run_id(1), step("work"))]);
+}
+
+#[gpui::test]
+fn an_engine_tick_while_a_drain_writes_the_stores_does_not_start_an_emptied_grant(
+    cx: &mut TestAppContext,
+) {
+    let mut bench = Bench::new(cx, vec![pool("m", PoolKind::Mutex, 1)]);
+    let holder = watch(cx, bench.project.broker.acquire(ask("x", &[need("m")])));
+    cx.run_until_parked();
+    let holder = lease(&holder);
+    bench.add(1, SINGLE);
+    bench.settle(cx);
+    drop(holder);
+    cx.run_until_parked();
+    assert_eq!(bench.holders("m"), [(run_id(1), step("work"))]);
+    assert_eq!(bench.started(1, "work"), 0);
+
+    // The engine ticks once the drain has given up the key's holds and before its store write
+    // lands: the hold row is still in the store then.
+    let runtime = Rc::new(RefCell::new(Some(std::mem::replace(
+        &mut bench.runtime,
+        Runtime::new(Limits::default(), LiveRunner::default()),
+    ))));
+    let ticked = Rc::new(Cell::new(false));
+    let still_held = Rc::new(Cell::new(false));
+    let broker = Rc::downgrade(&bench.project.broker);
+    let store = bench.project.project_store.clone();
+    bench.project.broker.on_writer({
+        let runtime = runtime.clone();
+        let ticked = ticked.clone();
+        let still_held = still_held.clone();
+        move || {
+            let gave_up = broker
+                .upgrade()
+                .is_some_and(|broker| broker.given_up().iter().any(|given| given.held));
+            if gave_up && !ticked.replace(true) {
+                still_held.set(!store.read().unwrap().pools["m"].holds.is_empty());
+                if let Some(runtime) = runtime.borrow_mut().as_mut() {
+                    runtime.tick();
+                }
+            }
+        }
+    });
+    let drained = bench.project.broker.drain();
+    cx.run_until_parked();
+    cx.foreground_executor().block_on(drained);
+    assert!(ticked.get(), "the engine ticked inside the drain");
+    assert!(still_held.get(), "before the drain wrote the stores");
+    bench.runtime = runtime.borrow_mut().take().unwrap();
+    assert_eq!(
+        bench.started(1, "work"),
+        0,
+        "the key waits again: no start without its hold"
+    );
+    assert!(bench.holders("m").is_empty(), "the drain removed the hold");
+
+    bench.project.broker.undrain();
+    bench.project.broker.started();
+    bench.settle(cx);
+    assert_eq!(bench.started(1, "work"), 1);
+    assert_eq!(bench.holders("m"), [(run_id(1), step("work"))]);
+}
+
+#[gpui::test]
+fn a_drain_right_after_a_start_keeps_the_hold_of_the_started_process(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx, vec![pool("m", PoolKind::Mutex, 1)]);
+    let holder = watch(cx, bench.project.broker.acquire(ask("x", &[need("m")])));
+    cx.run_until_parked();
+    let holder = lease(&holder);
+    bench.add(1, SINGLE);
+    bench.settle(cx);
+    drop(holder);
+    cx.run_until_parked();
+    // The key starts and the writer starts moving before the nodes' side hears of the start.
+    bench.runtime.tick();
+    assert_eq!(bench.started(1, "work"), 1);
+    let drained = bench.project.broker.drain();
+    cx.run_until_parked();
+    cx.foreground_executor().block_on(drained);
+    let table = bench.table();
+    let holds = &table.pools["m"].holds;
+    assert_eq!(holds.len(), 1, "the drain kept the hold of the live process");
+    assert_eq!(holds[0].holder.path.owner.0, run_id(1));
+    assert!(holds[0].holder.process.is_some(), "bound to the process");
+    assert!(
+        bench.project.broker.given_up().is_empty(),
+        "nothing of the key's given up"
+    );
 }
 
 #[gpui::test]

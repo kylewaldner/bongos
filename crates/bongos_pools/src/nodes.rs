@@ -103,6 +103,8 @@ struct Slot {
     retry: bool,
     /// Its store's failure was logged; logged again only after an answer of another kind.
     store_warned: bool,
+    /// The process of the key's try, once it started.
+    process: Option<ProcessRecord>,
 }
 
 #[derive(Default)]
@@ -209,6 +211,7 @@ impl NodeAdmission for PoolsNodeAdmission {
                 wait: wait.clone(),
                 retry: false,
                 store_warned: false,
+                process: None,
             },
         );
         drop(slots);
@@ -228,6 +231,7 @@ impl NodeAdmission for PoolsNodeAdmission {
                 return;
             };
             slot.state = SlotState::Started;
+            slot.process = Some(process);
             slot.id
         };
         self.send(Message::Started { id, process });
@@ -286,6 +290,8 @@ struct Entry {
     waiting: Option<Task<()>>,
     /// The granted holds the node's process holds.
     lease: Option<Lease>,
+    /// The lease is bound to the node's process.
+    bound: bool,
     /// The granted holds of `hold_while_waiting` pools, which go to the run at the finish.
     keep: Option<Lease>,
 }
@@ -368,11 +374,22 @@ impl PoolsNodes {
             })
         });
         // A broker opened, drained, undrained or started: the keys waiting with no request may be
-        // asked now, and a drain takes back what granted keys not started yet held.
+        // asked now, and a drain takes back what granted keys not started yet held. The take-back
+        // is at once, not at the resync: the engine may ask before the resync runs.
         let poke = worker.borrow().poke.clone();
+        let weak = Rc::downgrade(&worker);
         brokers.on_insert(move |broker| {
             let on_writer = poke.clone();
-            broker.on_writer(move || on_writer());
+            let weak = weak.clone();
+            broker.on_writer(move || {
+                // Busy only when a handler of the worker drains: the resync settles then.
+                if let Some(worker) = weak.upgrade()
+                    && let Ok(mut worker) = worker.try_borrow_mut()
+                {
+                    worker.settle();
+                }
+                on_writer();
+            });
             poke();
         });
         let weak = Rc::downgrade(&worker);
@@ -519,15 +536,8 @@ impl Worker {
                 }
             }
             Message::Started { id, process } => {
-                let worker = this.borrow();
-                // A built-in has no process of its own: its holds stay with the host.
-                if process.pid != 0
-                    && let Some(lease) = worker
-                        .entries
-                        .get(&id)
-                        .and_then(|entry| entry.lease.as_ref())
-                {
-                    lease.bind_process(process);
+                if let Some(entry) = this.borrow_mut().entries.get_mut(&id) {
+                    entry.bind(process);
                 }
             }
             Message::Finished { id, ran } => {
@@ -613,6 +623,7 @@ impl Worker {
                 status: Some(status),
                 waiting: Some(task),
                 lease: None,
+                bound: false,
                 keep: None,
             },
         );
@@ -710,8 +721,37 @@ impl Worker {
         let parked = {
             let mut guard = this.borrow_mut();
             let worker = &mut *guard;
-            let mut slots = worker.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let drained: Vec<u64> = worker
+            worker.settle();
+            let slots = worker.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let parked: Vec<u64> = worker
+                .parked
+                .iter()
+                .filter(|(id, _)| slots.by_id(**id).is_some())
+                .map(|(id, _)| *id)
+                .collect();
+            drop(slots);
+            parked
+        };
+        for id in parked {
+            let parked = this.borrow_mut().parked.remove(&id);
+            if let Some(parked) = parked {
+                Self::ask(this, id, parked.run, parked.key, parked.needs);
+            }
+        }
+    }
+
+    /// What a broker's writer change needs at once, before the engine can ask again: binds the
+    /// leases of the keys started since (so a drain keeps their holds), and takes back the
+    /// granted keys not started yet whose broker drains or whose holds a drain gave up, so the
+    /// next start of the key waits.
+    fn settle(&mut self) {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        for (id, entry) in &mut self.entries {
+            if let Some(process) = slots.by_id(*id).and_then(|slot| slot.process) {
+                entry.bind(process);
+            }
+        }
+        let drained: Vec<u64> = self
                 .entries
                 .iter()
                 .filter(|(id, entry)| {
@@ -728,27 +768,27 @@ impl Worker {
                 })
                 .map(|(id, _)| *id)
                 .collect();
-            for id in drained {
-                if let Some(entry) = worker.entries.remove(&id) {
-                    slots.set(id, SlotState::Asked);
-                    // The drain removes its holds anyway; its lease goes with it.
-                    worker.parked.insert(id, Parked::of(entry));
-                }
+        for id in drained {
+            if let Some(entry) = self.entries.remove(&id) {
+                slots.set(id, SlotState::Asked);
+                // The drain removes its holds anyway (releasing a removed row does nothing); its
+                // lease goes with it.
+                self.parked.insert(id, Parked::of(entry));
             }
-            let parked: Vec<u64> = worker
-                .parked
-                .iter()
-                .filter(|(id, _)| slots.by_id(**id).is_some())
-                .map(|(id, _)| *id)
-                .collect();
-            drop(slots);
-            parked
-        };
-        for id in parked {
-            let parked = this.borrow_mut().parked.remove(&id);
-            if let Some(parked) = parked {
-                Self::ask(this, id, parked.run, parked.key, parked.needs);
-            }
+        }
+    }
+}
+
+impl Entry {
+    /// Binds the lease to the try's `process`, once. A built-in has no process of its own: its
+    /// holds stay with the host.
+    fn bind(&mut self, process: ProcessRecord) {
+        if self.bound || process.pid == 0 {
+            return;
+        }
+        if let Some(lease) = &self.lease {
+            lease.bind_process(process);
+            self.bound = true;
         }
     }
 }
