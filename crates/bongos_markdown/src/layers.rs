@@ -1,5 +1,5 @@
 //! The live view's layers and the window they work on (design D8). A layer draws one kind of
-//! decoration (styles, images, table grids and conceals) from the index over the window: the
+//! decoration (styles, heading sizes and spacers, images, table grids and conceals) from the index over the window: the
 //! buffer rows on screen plus one screen above and one below. The addon refreshes every layer on a
 //! scroll, a selection change, a new index and a resize, and clears every layer in source mode and
 //! on detach.
@@ -13,6 +13,7 @@ use gpui::Context;
 use language::Point;
 
 use crate::conceals::{ConcealLayer, LoadedImages};
+use crate::headings::HeadingLayer;
 use crate::images::ImageLayer;
 use crate::styles::StyleLayer;
 use crate::tables::{TableLayer, TablePads};
@@ -52,6 +53,7 @@ pub fn default_layers() -> Vec<Box<dyn LiveLayer>> {
     let pads = TablePads::default();
     vec![
         Box::new(StyleLayer::default()),
+        Box::new(HeadingLayer::default()),
         Box::new(ImageLayer::new(images.clone())),
         Box::new(TableLayer::new(images.clone(), pads.clone())),
         Box::new(ConcealLayer::new(images, pads)),

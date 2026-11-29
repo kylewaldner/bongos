@@ -63,7 +63,22 @@ impl Editor {
                 .filter(|_| self.is_empty(cx))
                 .unwrap_or(&self.display_map);
 
-            display_map.update(cx, |map, cx| map.set_font(font, font_size, cx));
+            // Monospace highlights are drawn in the code font (see `EditorStyle::run_font`), so
+            // the wrap map measures them in it too, when it differs from the text font.
+            let code_font = style
+                .code_font
+                .clone()
+                .map(|code_font| gpui::Font {
+                    weight: style.text.font_weight,
+                    style: style.text.font_style,
+                    ..code_font
+                })
+                .filter(|code_font| *code_font != font);
+
+            display_map.update(cx, |map, cx| {
+                map.set_font(font, font_size, cx);
+                map.set_code_font(code_font, cx);
+            });
         }
         self.style = Some(style);
     }
