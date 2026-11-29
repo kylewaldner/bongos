@@ -45,9 +45,14 @@ use crate::queues::{
     QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, clear_refused,
     clear_refused_of_queues, pulled_queues, take_exhausted_notices,
 };
+use crate::trigger_scheduler::{TriggerBook, Zone};
+use crate::triggers::{
+    AppTriggerHost, InFlightStarts, TriggerClock, TriggerEvents, TriggerHost, TriggerLimits,
+    Triggers, TriggersParts, system_trigger_clock,
+};
 use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
-    StoreContext,
+    StoreContext, TRIGGERS_FILE, TriggersSettings,
 };
 
 /// Opens, drains and restarts the broker of each project this process holds the writer of.
@@ -62,6 +67,18 @@ pub struct PoolsParticipant {
     wake: Wake,
     /// The run records the claims are reconciled with; none takes the app's workflow engine.
     engine: Option<Rc<dyn JobEngine>>,
+    triggers: Option<TriggerWiring>,
+}
+
+/// What the triggers of each project start with.
+#[derive(Clone)]
+struct TriggerWiring {
+    book: TriggerBook,
+    events: TriggerEvents,
+    clock: TriggerClock,
+    zone: Zone,
+    /// The app around the triggers; none is the app's own ([`AppTriggerHost`]).
+    host: Option<Rc<dyn TriggerHost>>,
 }
 
 /// Asks the idle lanes of a project to look for work now.
@@ -112,7 +129,39 @@ impl PoolsParticipant {
             notices: Rc::new(host_notice),
             wake: Rc::new(bongos_lanes::pick_now_in),
             engine: None,
+            triggers: None,
         }
+    }
+
+    /// Keeps the triggers of each project in `book` once its broker opened, with their
+    /// scheduler running while this process writes the project, and tells `events` of their
+    /// firings.
+    pub fn with_triggers(mut self, book: TriggerBook, events: TriggerEvents) -> PoolsParticipant {
+        self.triggers = Some(TriggerWiring {
+            book,
+            events,
+            clock: system_trigger_clock(),
+            zone: Zone::Local,
+            host: None,
+        });
+        self
+    }
+
+    /// Reads `clock` in `zone`, and asks `host`, in the triggers instead of the system's and the
+    /// app's.
+    #[cfg(test)]
+    pub(crate) fn with_trigger_world(
+        mut self,
+        clock: TriggerClock,
+        zone: Zone,
+        host: Rc<dyn TriggerHost>,
+    ) -> Self {
+        if let Some(wiring) = &mut self.triggers {
+            wiring.clock = clock;
+            wiring.zone = zone;
+            wiring.host = Some(host);
+        }
+        self
     }
 
     /// Reconciles the claims with the run records of `engine` instead of the app's workflow
@@ -183,6 +232,9 @@ impl WriterParticipant for PoolsParticipant {
         if let Some(broker) = self.checks.broker(project) {
             if keeps_broker_on_start(&broker) {
                 broker.started();
+                if let Some(wiring) = &self.triggers {
+                    wiring.book.resume(project, cx);
+                }
                 return;
             }
             log::info!("pools: {project} is written here again after a handover; fresh broker");
@@ -232,24 +284,43 @@ impl WriterParticipant for PoolsParticipant {
             watch_queues(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
+        let triggers = self.triggers_of(&project, writer.as_ref(), cx);
+        let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
                 let read = read_commit(repo.clone(), background.clone());
                 let changed = sweep_on_change(project.clone(), hooks, async_cx);
                 match open_broker(repo.clone(), settings.clone(), foreground, background).await {
                     Ok(broker) => {
+                        // The firings' starts are kept in the broker, which a drain awaits.
+                        let triggers = triggers.map(|(book, make)| (book, make(broker.starts())));
+                        let on_commit: OnCommit = match &triggers {
+                            Some((_, triggers)) => {
+                                let triggers = triggers.clone();
+                                let changed = changed.clone();
+                                Rc::new(move |texts: &CommitTexts| {
+                                    changed(texts);
+                                    triggers.set_text(&texts.triggers);
+                                })
+                            }
+                            None => changed.clone(),
+                        };
                         redeclare_on_new_commits(
                             &broker,
                             events,
                             settings,
                             read.clone(),
-                            changed.clone(),
+                            on_commit.clone(),
                         );
                         checks.insert(broker);
                         if let Ok(Some(verified)) = repo.verified_commit()
                             && let Ok(texts) = read(verified.0).await
                         {
-                            changed(&texts);
+                            on_commit(&texts);
+                        }
+                        // The scheduler's first sweep sees the verified commit's triggers.
+                        if let Some((book, triggers)) = triggers {
+                            start_cx.update(|cx| book.start(triggers, cx));
                         }
                     }
                     Err(error) => log::error!("pools: opening the pools of {project}: {error:#}"),
@@ -259,17 +330,80 @@ impl WriterParticipant for PoolsParticipant {
     }
 
     fn drain(&self, project: &str, _cx: &mut App) -> Task<()> {
+        // No new claim begins; the starts in flight stay in the broker's list.
+        if let Some(wiring) = &self.triggers {
+            wiring.book.stop(project);
+        }
         match self.checks.broker(project) {
             Some(broker) => broker.drain(),
             None => Task::ready(()),
         }
     }
 
-    fn undrain(&self, project: &str, _cx: &mut App) -> Result<()> {
+    fn undrain(&self, project: &str, cx: &mut App) -> Result<()> {
         if let Some(broker) = self.checks.broker(project) {
             broker.undrain();
         }
+        if let Some(wiring) = &self.triggers {
+            wiring.book.resume(project, cx);
+        }
         Ok(())
+    }
+}
+
+/// Makes a project's triggers over the broker's starts in flight.
+type MakeTriggers = Box<dyn FnOnce(InFlightStarts) -> Triggers>;
+
+impl PoolsParticipant {
+    /// What `project`'s triggers are made with once its broker opens, with the book they go in;
+    /// `None` when no triggers are installed, this process holds no writer or no run engine is
+    /// here.
+    fn triggers_of(
+        &self,
+        project: &str,
+        writer: Option<&Arc<StateWriter>>,
+        cx: &App,
+    ) -> Option<(TriggerBook, MakeTriggers)> {
+        let wiring = self.triggers.clone()?;
+        let writer = Arc::downgrade(writer?);
+        let Some(engine) = self.engine.clone().or_else(|| {
+            cx.try_global::<WorkflowEngine>()
+                .cloned()
+                .map(|engine| Rc::new(engine) as Rc<dyn JobEngine>)
+        }) else {
+            log::info!("triggers: no run engine here; the triggers of {project} do not fire");
+            return None;
+        };
+        let host = wiring.host.clone().unwrap_or_else(|| {
+            Rc::new(AppTriggerHost {
+                project: project.to_string(),
+            })
+        });
+        let limits = TriggersSettings::try_get(cx)
+            .map(TriggerLimits::from_settings)
+            .unwrap_or_default();
+        let profile = self.hooks.as_ref().and_then(Hooks::profile);
+        let project = project.to_string();
+        let foreground = cx.foreground_executor().clone();
+        let background = cx.background_executor().clone();
+        let book = wiring.book.clone();
+        let make: MakeTriggers = Box::new(move |starts| {
+            Triggers::new(TriggersParts {
+                project,
+                writer,
+                engine,
+                host,
+                profile,
+                clock: wiring.clock,
+                zone: wiring.zone,
+                limits,
+                starts,
+                events: wiring.events,
+                foreground,
+                background,
+            })
+        });
+        Some((book, make))
     }
 }
 
@@ -348,6 +482,8 @@ pub struct CommitTexts {
     pub lanes: Option<String>,
     /// `queues/queues.toml`; empty when the commit has none.
     pub queues: String,
+    /// `triggers/triggers.toml`; empty when the commit has none.
+    pub triggers: String,
 }
 
 /// Reads [`CommitTexts`] of a commit.
@@ -377,6 +513,8 @@ fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit 
                         )
                         .ok(),
                         queues: std::fs::read_to_string(definitions.join(QUEUES_FILE))
+                            .unwrap_or_default(),
+                        triggers: std::fs::read_to_string(definitions.join(TRIGGERS_FILE))
                             .unwrap_or_default(),
                     }
                 })
