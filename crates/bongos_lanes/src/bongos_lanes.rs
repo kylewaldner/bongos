@@ -112,7 +112,7 @@ pub use job_trees::{
 };
 pub use lane_control::{
     BOUND_REASON, DispatcherPhase, LaneEvent, LaneEvents, LaneStatus, LaneTarget, LanesStatus,
-    RunEnd, status_from_read,
+    RunEnd, status_from_read, stop_lanes_in,
 };
 pub use lane_tree::{
     Forbidden, LaneMerge, LaneMergeError, LaneMerged, LastEnd, LastRun, MergeTarget, ResetOutcome,
