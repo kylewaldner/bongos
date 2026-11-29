@@ -3055,6 +3055,7 @@ impl EditorElement {
                 diagnostics: true,
             };
             let chunks = snapshot.highlighted_chunks(rows.clone(), language_aware, style);
+            let row_text_scales = snapshot.row_text_scales(rows.clone());
             LineWithInvisibles::from_chunks(
                 chunks,
                 style,
@@ -3064,6 +3065,7 @@ impl EditorElement {
                 editor_width,
                 is_row_soft_wrapped,
                 bg_segments_per_row,
+                &row_text_scales,
                 window,
                 cx,
             )
@@ -7002,6 +7004,7 @@ impl LineWithInvisibles {
         text_width: Pixels,
         is_row_soft_wrapped: impl Copy + Fn(usize) -> bool,
         bg_segments_per_row: &[Vec<(Range<DisplayPoint>, Hsla)>],
+        row_text_scales: &[f32],
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Self> {
@@ -7020,7 +7023,12 @@ impl LineWithInvisibles {
         let mut non_whitespace_added = false;
         let mut row = 0;
         let mut line_exceeded_max_len = false;
-        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        // Each row is shaped at the font size times its scale in `row_text_scales` (1 for a row
+        // past its end, so an empty list shapes every row at the font size).
+        let base_font_size = text_style.font_size.to_pixels(window.rem_size());
+        let row_font_size =
+            |row: usize| base_font_size * row_text_scales.get(row).copied().unwrap_or(1.);
+        let mut font_size = row_font_size(0);
         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
 
         let ellipsis = SharedString::from("⋯");
@@ -7165,6 +7173,7 @@ impl LineWithInvisibles {
                         if row == max_line_count {
                             return layouts;
                         }
+                        font_size = row_font_size(row);
                     }
 
                     if !line_chunk.is_empty() && !line_exceeded_max_len {
@@ -10265,6 +10274,7 @@ pub fn layout_line(
         text_width,
         is_row_soft_wrapped,
         &[],
+        &snapshot.row_text_scales(row..row + DisplayRow(1)),
         window,
         cx,
     )
@@ -11914,6 +11924,211 @@ mod tests {
         );
     }
 
+    fn row_text_scales_editor(
+        text: &str,
+        soft_wrap: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, EditorStyle, VisualTestContext) {
+        init_test(cx, |_| {});
+        let text = text.to_string();
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple(&text, cx);
+            let mut editor = Editor::new(EditorMode::full(), buffer, None, window, cx);
+            if soft_wrap {
+                editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
+            }
+            editor
+        });
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let editor = window.root(&mut cx).unwrap();
+        let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        (editor, style, cx)
+    }
+
+    fn set_row_text_scales(
+        editor: &Entity<Editor>,
+        scales: &[(Range<usize>, f32)],
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            let scales = scales
+                .iter()
+                .map(|(range, scale)| {
+                    (
+                        buffer.anchor_after(MultiBufferOffset(range.start))
+                            ..buffer.anchor_before(MultiBufferOffset(range.end)),
+                        *scale,
+                    )
+                })
+                .collect();
+            editor.set_row_text_scales(HighlightKey::MarkdownLive(0), scales, cx);
+        });
+    }
+
+    fn draw_row_text_scales_editor(
+        editor: &Entity<Editor>,
+        style: &EditorStyle,
+        cx: &mut VisualTestContext,
+    ) -> EditorLayout {
+        cx.draw(Default::default(), size(px(500.), px(500.)), |_, _| {
+            EditorElement::new(editor, style.clone())
+        })
+        .1
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_shape_a_scaled_row_at_the_scaled_size(cx: &mut TestAppContext) {
+        let (editor, style, mut cx) = row_text_scales_editor("# Title\nbody\n# Title", false, cx);
+        let cx = &mut cx;
+        draw_row_text_scales_editor(&editor, &style, cx);
+        set_row_text_scales(&editor, &[(0..7, 2.)], cx);
+
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let layouts = &state.position_map.line_layouts;
+        let base = layouts[1].font_size;
+        assert_eq!(layouts[0].font_size, base * 2.);
+        assert_eq!(layouts[2].font_size, base);
+        assert_eq!(layouts[0].width, layouts[2].width * 2.);
+        let Some(LineFragment::Text(shaped)) = layouts[0].fragments.first() else {
+            panic!("the scaled row is shaped text");
+        };
+        assert_eq!(shaped.font_size, base * 2.);
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_row_text_scales(HighlightKey::MarkdownLive(0), cx)
+        });
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let layouts = &state.position_map.line_layouts;
+        assert_eq!(layouts[0].font_size, base);
+        assert_eq!(layouts[0].width, layouts[2].width);
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_keep_the_goal_column_by_x_across_a_scaled_row(cx: &mut TestAppContext) {
+        let (editor, style, mut cx) =
+            row_text_scales_editor("abcdefgh\nabcdefgh\nabcdefgh", false, cx);
+        let cx = &mut cx;
+        set_row_text_scales(&editor, &[(9..17, 2.)], cx);
+        draw_row_text_scales_editor(&editor, &style, cx);
+
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let details = editor.text_layout_details(window, cx);
+            let body_x =
+                snapshot.x_for_display_point(DisplayPoint::new(DisplayRow(0), 4), &details);
+            let scaled_x =
+                snapshot.x_for_display_point(DisplayPoint::new(DisplayRow(1), 2), &details);
+            assert_eq!(
+                scaled_x, body_x,
+                "two scaled characters are as wide as four"
+            );
+            assert_eq!(
+                snapshot.display_column_for_x(DisplayRow(1), body_x, &details),
+                2
+            );
+
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_display_ranges([
+                    DisplayPoint::new(DisplayRow(0), 4)..DisplayPoint::new(DisplayRow(0), 4)
+                ])
+            });
+            editor.move_down(&zed_actions::editor::MoveDown, window, cx);
+            assert_eq!(
+                editor
+                    .selections
+                    .display_ranges(&editor.display_snapshot(cx)),
+                [DisplayPoint::new(DisplayRow(1), 2)..DisplayPoint::new(DisplayRow(1), 2)]
+            );
+            editor.move_down(&zed_actions::editor::MoveDown, window, cx);
+            assert_eq!(
+                editor
+                    .selections
+                    .display_ranges(&editor.display_snapshot(cx)),
+                [DisplayPoint::new(DisplayRow(2), 4)..DisplayPoint::new(DisplayRow(2), 4)]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_click_lands_on_the_clicked_scaled_character(cx: &mut TestAppContext) {
+        let (editor, style, mut cx) =
+            row_text_scales_editor("abcdefgh\nabcdefgh\nabcdefgh", false, cx);
+        let cx = &mut cx;
+        set_row_text_scales(&editor, &[(9..17, 2.)], cx);
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let position_map = &state.position_map;
+        let layouts = &position_map.line_layouts;
+        let char_width = layouts[1].width / 8.;
+        assert_eq!(char_width, layouts[0].width / 8. * 2.);
+
+        let origin = position_map.text_hitbox.bounds.origin;
+        for column in [0u32, 3, 6] {
+            let position = origin
+                + gpui::point(
+                    char_width * (column as f32 + 0.25),
+                    position_map.line_height * 1.5,
+                );
+            let point = position_map.point_for_position(position);
+            assert_eq!(
+                point.nearest_valid,
+                DisplayPoint::new(DisplayRow(1), column),
+                "a click on scaled character {column}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_wrap_a_long_scaled_row_within_the_text_width(cx: &mut TestAppContext) {
+        let line = "word ".repeat(60);
+        let text = format!("{line}\n{line}");
+        let (editor, style, mut cx) = row_text_scales_editor(&text, true, cx);
+        let cx = &mut cx;
+        // The rows of each buffer line in the drawn snapshot (the snapshot wrapped at the drawn
+        // width).
+        let wrapped_rows = |state: &EditorLayout| {
+            let snapshot = &state.position_map.snapshot;
+            let second = snapshot
+                .point_to_display_point(Point::new(1, 0), Bias::Left)
+                .row()
+                .0;
+            (second, snapshot.max_point().row().0 + 1 - second)
+        };
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let (first_rows, second_rows) = wrapped_rows(&state);
+        assert_eq!(first_rows, second_rows);
+        assert!(second_rows > 1, "the line soft-wraps");
+
+        set_row_text_scales(&editor, &[(0..line.len(), 2.)], cx);
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let (scaled_rows, unscaled_rows) = wrapped_rows(&state);
+        assert_eq!(unscaled_rows, second_rows);
+        assert!(
+            scaled_rows >= 2 * unscaled_rows - 1,
+            "the scaled line wraps into about twice the rows: {scaled_rows} against {unscaled_rows}"
+        );
+        let position_map = &state.position_map;
+        assert_eq!(position_map.visible_row_range.start, DisplayRow(0));
+        let text_width = position_map.text_hitbox.size.width;
+        for (row, layout) in position_map.line_layouts.iter().enumerate() {
+            assert!(
+                layout.width <= text_width,
+                "row {row} of {:?} is wider than the text width {text_width:?}",
+                layout.width
+            );
+        }
+        let base = position_map.line_layouts[scaled_rows as usize].font_size;
+        for row in 0..scaled_rows as usize {
+            assert_eq!(position_map.line_layouts[row].font_size, base * 2.);
+        }
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_row_text_scales(HighlightKey::MarkdownLive(0), cx)
+        });
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        assert_eq!(wrapped_rows(&state), (second_rows, second_rows));
+    }
+
     #[gpui::test]
     fn test_replacement_chunks_are_clipped_to_max_line_len(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
@@ -11963,6 +12178,7 @@ mod tests {
                     &editor_mode,
                     px(500.),
                     |_| false,
+                    &[],
                     &[],
                     window,
                     cx,

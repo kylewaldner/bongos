@@ -2,6 +2,7 @@ use super::{
     Highlights,
     dimensions::RowDelta,
     fold_map::{Chunk, FoldRows},
+    row_text_scales::{RowTextScales, ScaledRows, scale_at},
     tab_map::{self, TabEdit, TabPoint, TabSnapshot},
 };
 
@@ -37,6 +38,7 @@ pub struct WrapMap {
     wrap_width: Option<Pixels>,
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
+    row_text_scales: RowTextScales,
 }
 
 #[derive(Clone)]
@@ -128,6 +130,7 @@ impl WrapMap {
                 edits_since_sync: Default::default(),
                 snapshot: WrapSnapshot::new(tab_snapshot),
                 background_task: None,
+                row_text_scales: RowTextScales::default(),
             };
             this.set_wrap_width(wrap_width, cx);
             mem::take(&mut this.edits_since_sync);
@@ -191,6 +194,79 @@ impl WrapMap {
         true
     }
 
+    pub(crate) fn row_text_scales(&self) -> &RowTextScales {
+        &self.row_text_scales
+    }
+
+    /// Replaces the row text scales and rewraps `changed_rows`, the buffer rows whose scale
+    /// changed (resolved against this map's buffer snapshot).
+    #[ztracing::instrument(skip_all)]
+    pub(crate) fn set_row_text_scales(
+        &mut self,
+        row_text_scales: RowTextScales,
+        changed_rows: Vec<Range<u32>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_text_scales = row_text_scales;
+        let Some(wrap_width) = self.wrap_width else {
+            return;
+        };
+        if changed_rows.is_empty() {
+            return;
+        }
+        if self.background_task.is_some()
+            || self.snapshot.interpolated
+            || !self.pending_edits.is_empty()
+        {
+            self.rewrap(cx);
+            return;
+        }
+
+        let tab_snapshot = self.snapshot.tab_snapshot.clone();
+        let mut tab_rows: Vec<Range<u32>> = changed_rows
+            .iter()
+            .map(|rows| tab_rows_of(&tab_snapshot, rows))
+            .collect();
+        tab_rows.sort_by_key(|rows| rows.start);
+        let mut merged: Vec<Range<u32>> = Vec::with_capacity(tab_rows.len());
+        for rows in tab_rows {
+            match merged.last_mut() {
+                Some(last) if rows.start <= last.end => last.end = last.end.max(rows.end),
+                _ => merged.push(rows),
+            }
+        }
+        let total_rows: u32 = merged.iter().map(|rows| rows.len() as u32).sum();
+        if total_rows as usize >= WRAP_YIELD_ROW_INTERVAL {
+            self.rewrap(cx);
+            return;
+        }
+
+        let tab_edits: Vec<TabEdit> = merged
+            .into_iter()
+            .map(|rows| {
+                let last = rows.end - 1;
+                let range =
+                    TabPoint::new(rows.start, 0)..TabPoint::new(last, tab_snapshot.line_len(last));
+                TabEdit {
+                    old: range.clone(),
+                    new: range,
+                }
+            })
+            .collect();
+        let (font, font_size) = self.font_with_size.clone();
+        let mut line_wrapper = cx.text_system().line_wrapper(font, font_size);
+        let mut snapshot = self.snapshot.clone();
+        let edits = gpui::block_on(snapshot.update(
+            tab_snapshot,
+            &tab_edits,
+            wrap_width,
+            &mut line_wrapper,
+            &self.row_text_scales,
+        ));
+        self.snapshot = snapshot;
+        self.edits_since_sync = self.edits_since_sync.compose(&edits);
+    }
+
     #[ztracing::instrument(skip_all)]
     fn rewrap(&mut self, cx: &mut Context<Self>) {
         self.background_task.take();
@@ -203,6 +279,7 @@ impl WrapMap {
             let text_system = cx.text_system();
             let (font, font_size) = self.font_with_size.clone();
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
+            let row_text_scales = self.row_text_scales.clone();
             let tab_snapshot = new_snapshot.tab_snapshot.clone();
             let total_rows = tab_snapshot.max_point().row() as usize + 1;
             let range = TabPoint::zero()..tab_snapshot.max_point();
@@ -217,13 +294,20 @@ impl WrapMap {
                     &tab_edits,
                     wrap_width,
                     &mut line_wrapper,
+                    &row_text_scales,
                 ));
                 self.snapshot = new_snapshot;
                 self.edits_since_sync = self.edits_since_sync.compose(&edits);
             } else {
                 let task = cx.background_spawn(async move {
                     let edits = new_snapshot
-                        .update(tab_snapshot, &tab_edits, wrap_width, &mut line_wrapper)
+                        .update(
+                            tab_snapshot,
+                            &tab_edits,
+                            wrap_width,
+                            &mut line_wrapper,
+                            &row_text_scales,
+                        )
                         .await;
                     (new_snapshot, edits)
                 });
@@ -298,6 +382,7 @@ impl WrapMap {
             let text_system = cx.text_system().clone();
             let (font, font_size) = self.font_with_size.clone();
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
+            let row_text_scales = self.row_text_scales.clone();
 
             if pending_edits.len() == 1
                 && let Some((_, tab_edits)) = pending_edits.back()
@@ -311,6 +396,7 @@ impl WrapMap {
                     &tab_edits,
                     wrap_width,
                     &mut line_wrapper,
+                    &row_text_scales,
                 ));
                 self.snapshot = snapshot;
                 self.edits_since_sync = self.edits_since_sync.compose(&wrap_edits);
@@ -319,7 +405,13 @@ impl WrapMap {
                     let mut edits = Patch::default();
                     for (tab_snapshot, tab_edits) in pending_edits {
                         let wrap_edits = snapshot
-                            .update(tab_snapshot, &tab_edits, wrap_width, &mut line_wrapper)
+                            .update(
+                                tab_snapshot,
+                                &tab_edits,
+                                wrap_width,
+                                &mut line_wrapper,
+                                &row_text_scales,
+                            )
                             .await;
                         edits = edits.compose(&wrap_edits);
                     }
@@ -465,6 +557,7 @@ impl WrapSnapshot {
         tab_edits: &[TabEdit],
         wrap_width: Pixels,
         line_wrapper: &mut LineWrapper,
+        row_text_scales: &RowTextScales,
     ) -> WrapPatch {
         #[derive(Debug)]
         struct RowEdit {
@@ -528,7 +621,12 @@ impl WrapSnapshot {
                     Highlights::default(),
                 );
                 let mut edit_transforms = Vec::<Transform>::new();
-                for (i, _) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
+                let scaled_rows = if row_text_scales.is_empty() {
+                    Vec::new()
+                } else {
+                    scaled_tab_rows(&new_tab_snapshot, edit.new_rows.clone(), row_text_scales)
+                };
+                for (i, row) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
                         if let Some(ix) = chunk.text.find('\n') {
                             let (prefix, suffix) = chunk.text.split_at(ix + 1);
@@ -556,8 +654,15 @@ impl WrapSnapshot {
                         break;
                     }
 
+                    // A row drawn at `scale` times the font size is that much wider, so it wraps
+                    // at the wrap width divided by its scale.
+                    let row_wrap_width = if scaled_rows.is_empty() {
+                        wrap_width
+                    } else {
+                        wrap_width / scale_at(&scaled_rows, row)
+                    };
                     let mut prev_boundary_ix = 0;
-                    for boundary in line_wrapper.wrap_line(&line_fragments, wrap_width) {
+                    for boundary in line_wrapper.wrap_line(&line_fragments, row_wrap_width) {
                         let wrapped = &line[prev_boundary_ix..boundary.ix];
                         push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
                         edit_transforms.push(Transform::wrap(boundary.next_indent));
@@ -1236,6 +1341,33 @@ impl sum_tree::Item for Transform {
     fn summary(&self, _cx: ()) -> Self::Summary {
         self.summary.clone()
     }
+}
+
+/// The tab rows of the buffer rows `rows`.
+fn tab_rows_of(tab_snapshot: &TabSnapshot, rows: &Range<u32>) -> Range<u32> {
+    let start = tab_snapshot.point_to_tab_point(Point::new(rows.start, 0), Bias::Left);
+    let last =
+        tab_snapshot.point_to_tab_point(Point::new(rows.end.saturating_sub(1), 0), Bias::Left);
+    start.row()..last.row().max(start.row()) + 1
+}
+
+/// The scaled rows touching the tab rows `rows`, in tab rows, sorted by start.
+fn scaled_tab_rows(
+    tab_snapshot: &TabSnapshot,
+    rows: Range<u32>,
+    row_text_scales: &RowTextScales,
+) -> Vec<ScaledRows> {
+    let last = rows.end.saturating_sub(1).max(rows.start);
+    let start = tab_snapshot.tab_point_to_point(TabPoint::new(rows.start, 0), Bias::Left);
+    let end = tab_snapshot.tab_point_to_point(
+        TabPoint::new(last, tab_snapshot.line_len(last)),
+        Bias::Right,
+    );
+    row_text_scales
+        .rows_in(start.row..end.row + 1, tab_snapshot.buffer_snapshot())
+        .into_iter()
+        .map(|(rows, scale)| (tab_rows_of(tab_snapshot, &rows), scale))
+        .collect()
 }
 
 fn push_isomorphic(transforms: &mut Vec<Transform>, summary: TextSummary) {

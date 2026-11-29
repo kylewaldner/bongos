@@ -30,7 +30,8 @@ perf-timing = { max-threads = 1 }
 #     and typing 100 characters in a 50,000-line live buffer within 1.2 times source mode, best of
 #     several runs.
 #   editor perf_tests: shaping lines with no monospace highlight must stay within 5 percent of the
-#     same shaping through the plain path, best of several runs.
+#     same shaping through the plain path, and shaping with row text scales within 5 percent of no
+#     scales, best of several runs.
 #   bongos_workflow: stopping a process group that ignores SIGTERM must take at least the 2 s grace
 #     and less than 5 s; the gate test asserts a 1 s budget.
 # Wall-clock budgets flake on a loaded machine; the retry waits 1 s first (an immediate retry would

@@ -9424,6 +9424,30 @@ impl Editor {
         cx.notify();
     }
 
+    /// Draws, measures and soft-wraps the text of the rows touched by each range at the editor
+    /// font size times the range's scale, replacing the scales set before under `key`; the line
+    /// height stays the same. A row takes the scale of every range from the row of its start to
+    /// the row of its end (an end at column 0 of a later row excluded), and the largest scale when
+    /// ranges of several keys touch it. The ranges of one key must not overlap.
+    pub fn set_row_text_scales(
+        &mut self,
+        key: HighlightKey,
+        scales: Vec<(Range<Anchor>, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .display_map
+            .update(cx, |map, cx| map.set_row_text_scales(key, scales, cx));
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Removes the row text scales set under `key`.
+    pub fn clear_row_text_scales(&mut self, key: HighlightKey, cx: &mut Context<Self>) {
+        self.set_row_text_scales(key, Vec::new(), cx);
+    }
+
     pub fn text_highlights<'a>(
         &'a self,
         key: HighlightKey,

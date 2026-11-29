@@ -75,6 +75,7 @@ mod custom_highlights;
 mod fold_map;
 mod inlay_map;
 mod invisibles;
+mod row_text_scales;
 mod tab_map;
 mod wrap_map;
 
@@ -136,6 +137,7 @@ use crate::{
 use block_map::{BlockPointCursor, BlockRow, BlockSnapshot};
 use fold_map::{FoldPointCursor, FoldSnapshot};
 use inlay_map::{BufferOffsetToInlayPointCursor, InlaySnapshot};
+use row_text_scales::RowTextScales;
 use tab_map::{TabPointCursor, TabSnapshot};
 use wrap_map::{WrapMap, WrapPatch, WrapPointCursor};
 
@@ -672,6 +674,7 @@ impl DisplayMap {
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
             conceal_tags: crate::fold::conceal_tags(cx),
+            row_text_scales: self.wrap_map.read(cx).row_text_scales().clone(),
         }
     }
 
@@ -697,6 +700,7 @@ impl DisplayMap {
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
             conceal_tags: crate::fold::conceal_tags(cx),
+            row_text_scales: self.wrap_map.read(cx).row_text_scales().clone(),
         }
     }
 
@@ -1272,6 +1276,48 @@ impl DisplayMap {
             .update(cx, |map, cx| map.set_wrap_width(width, cx))
     }
 
+    /// Draws, measures and soft-wraps the rows touched by `ranges` at the font size times each
+    /// range's scale, replacing the ranges set before under `key` (an empty list clears them).
+    /// See the `row_text_scales` module for which rows a range scales. Returns whether any row's scale
+    /// changed.
+    #[instrument(skip_all)]
+    pub fn set_row_text_scales(
+        &mut self,
+        key: HighlightKey,
+        ranges: Vec<(Range<Anchor>, f32)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let old = self.wrap_map.read(cx).row_text_scales().clone();
+        if old.is_empty() && ranges.is_empty() {
+            return false;
+        }
+        // Bring the wrap map up to date with the buffer the anchors belong to.
+        let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
+        self.block_map.read(wrap_snapshot, wrap_edits, None);
+
+        let buffer = self.buffer.read(cx).snapshot(cx);
+        let new = old.with(key, ranges, &buffer);
+        let old_rows = old.rows_of(key, &buffer);
+        let new_rows = new.rows_of(key, &buffer);
+        let same = |a: &(Range<u32>, f32), b: &(Range<u32>, f32)| {
+            a.0 == b.0 && a.1.to_bits() == b.1.to_bits()
+        };
+        let changed_rows: Vec<Range<u32>> = old_rows
+            .iter()
+            .filter(|old| !new_rows.iter().any(|new| same(old, new)))
+            .chain(
+                new_rows
+                    .iter()
+                    .filter(|new| !old_rows.iter().any(|old| same(old, new))),
+            )
+            .map(|(rows, _)| rows.clone())
+            .collect();
+        let changed = !changed_rows.is_empty();
+        self.wrap_map
+            .update(cx, |map, cx| map.set_row_text_scales(new, changed_rows, cx));
+        changed
+    }
+
     #[instrument(skip_all)]
     pub fn update_fold_widths(
         &mut self,
@@ -1558,6 +1604,8 @@ pub struct DisplaySnapshot {
     pub(crate) use_lsp_folding_ranges: bool,
     /// Fold type tags registered as conceals when this snapshot was taken.
     conceal_tags: Arc<HashSet<TypeId>>,
+    /// Rows drawn at a multiple of the font size (see the `row_text_scales` module).
+    row_text_scales: RowTextScales,
 }
 
 impl DisplaySnapshot {
@@ -2031,8 +2079,65 @@ impl DisplaySnapshot {
             }
         }
 
-        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+        let font_size =
+            editor_style.text.font_size.to_pixels(*rem_size) * self.row_text_scale(display_row);
         text_system.layout_line(&line, font_size, &runs, None)
+    }
+
+    /// The text scale of each display row in `rows` (see the `row_text_scales` module), or an
+    /// empty list when no row is scaled. Rows past the last display row are not scaled.
+    pub(crate) fn row_text_scales(&self, rows: Range<DisplayRow>) -> Vec<f32> {
+        if self.row_text_scales.is_empty() || rows.start >= rows.end {
+            return Vec::new();
+        }
+        let max_row = self.max_point().row();
+        if rows.start > max_row {
+            return Vec::new();
+        }
+        let first = self.display_point_to_point(DisplayPoint::new(rows.start, 0), Bias::Left);
+        let last_row = rows.end.previous_row().min(max_row);
+        let last = self.display_point_to_point(
+            DisplayPoint::new(last_row, self.line_len(last_row)),
+            Bias::Right,
+        );
+        let buffer = self.buffer_snapshot();
+        let scaled = self
+            .row_text_scales
+            .rows_in(first.row..last.row + 1, buffer);
+        if scaled.is_empty() {
+            return Vec::new();
+        }
+        let mut scales: Vec<Option<f32>> = vec![None; (rows.end.0 - rows.start.0) as usize];
+        for (buffer_rows, scale) in scaled {
+            let start = self
+                .point_to_display_point(Point::new(buffer_rows.start, 0), Bias::Left)
+                .row();
+            // Up to the display row of the next buffer row's start, so every soft-wrapped piece
+            // of the last row is included (the rows of a block between them have no text).
+            let end = if buffer_rows.end > buffer.max_point().row {
+                max_row.0 + 1
+            } else {
+                self.point_to_display_point(Point::new(buffer_rows.end, 0), Bias::Left)
+                    .row()
+                    .0
+            };
+            for row in start.0.max(rows.start.0)..end.min(rows.end.0) {
+                let slot = &mut scales[(row - rows.start.0) as usize];
+                *slot = Some(slot.map_or(scale, |current| current.max(scale)));
+            }
+        }
+        scales
+            .into_iter()
+            .map(|scale| scale.unwrap_or(1.))
+            .collect()
+    }
+
+    /// The text scale of `row` (see the `row_text_scales` module); 1 for a row that is not scaled.
+    pub(crate) fn row_text_scale(&self, row: DisplayRow) -> f32 {
+        self.row_text_scales(row..row.next_row())
+            .first()
+            .copied()
+            .unwrap_or(1.)
     }
 
     pub fn x_for_display_point(
