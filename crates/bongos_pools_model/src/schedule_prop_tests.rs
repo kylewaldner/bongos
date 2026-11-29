@@ -68,11 +68,19 @@ fn next_slot_is_after_and_deterministic() {
         let last = after.clone() - Span::minutes(rng.below(5000) as i64);
         let slot = next_slot(&schedule, &after, &last).expect("a slot exists");
         assert!(slot > after, "seed {seed}: {slot} not after {after}");
-        assert_eq!(next_slot(&schedule, &after, &last), Some(slot.clone()), "seed {seed}");
+        assert_eq!(
+            next_slot(&schedule, &after, &last),
+            Some(slot.clone()),
+            "seed {seed}"
+        );
         // No slot lies between `after` and the answer: asking from just before it gives it again.
         let just_before = slot.clone() - Span::minutes(1);
         if just_before >= after {
-            assert_eq!(next_slot(&schedule, &just_before, &last), Some(slot), "seed {seed}");
+            assert_eq!(
+                next_slot(&schedule, &just_before, &last),
+                Some(slot),
+                "seed {seed}"
+            );
         }
     }
 }
@@ -83,8 +91,14 @@ fn at_slots_have_listed_local_times_and_never_repeat() {
         let mut rng = Rng(seed);
         let schedule = Schedule::At {
             times: vec![
-                TimeOfDay { hour: rng.below(24) as u8, minute: rng.below(60) as u8 },
-                TimeOfDay { hour: rng.below(24) as u8, minute: rng.below(60) as u8 },
+                TimeOfDay {
+                    hour: rng.below(24) as u8,
+                    minute: rng.below(60) as u8,
+                },
+                TimeOfDay {
+                    hour: rng.below(24) as u8,
+                    minute: rng.below(60) as u8,
+                },
             ],
             days: None,
         };
@@ -118,14 +132,24 @@ fn decisions_never_move_last_slot_back_or_past_now() {
             assert!(*fire <= now && last.as_ref().is_none_or(|last| fire > last));
         }
         if let Some(new_last) = &decision.new_last_slot {
-            assert!(last.as_ref().is_none_or(|last| new_last >= last), "seed {seed}");
-            assert!(*new_last <= now || last.as_ref() == Some(new_last), "seed {seed}");
+            assert!(
+                last.as_ref().is_none_or(|last| new_last >= last),
+                "seed {seed}"
+            );
+            assert!(
+                *new_last <= now || last.as_ref() == Some(new_last),
+                "seed {seed}"
+            );
             if let Some(fire) = &decision.fire {
                 assert!(fire <= new_last);
             }
         }
         if !catch_up {
-            assert!(decision.fire.is_none_or(|fire| fire >= now.clone() - Span::minutes(i64::from(tolerance))));
+            assert!(
+                decision
+                    .fire
+                    .is_none_or(|fire| fire >= now.clone() - Span::minutes(i64::from(tolerance)))
+            );
         }
         let _ = Eastern.timestamp_opt(0, 0);
     }

@@ -37,30 +37,54 @@ fn replay(condition: &On, views: &[Vec<TaskFacts>]) -> usize {
 #[test]
 fn all_done_needs_every_matching_task_done() {
     let condition = all_done_kind("review");
-    assert!(!evaluate(&condition, &vec![task("a", "review", true), task("b", "review", false)]));
-    assert!(evaluate(&condition, &vec![task("a", "review", true), task("b", "review", true)]));
+    assert!(!evaluate(
+        &condition,
+        &vec![task("a", "review", true), task("b", "review", false)]
+    ));
+    assert!(evaluate(
+        &condition,
+        &vec![task("a", "review", true), task("b", "review", true)]
+    ));
     // Tasks of another kind do not count.
-    assert!(evaluate(&condition, &vec![task("a", "review", true), task("c", "build", false)]));
+    assert!(evaluate(
+        &condition,
+        &vec![task("a", "review", true), task("c", "build", false)]
+    ));
 }
 
 #[test]
 fn an_empty_match_set_is_false() {
-    assert!(!evaluate(&all_done_kind("review"), &vec![task("c", "build", true)]));
-    assert!(!evaluate(&all_done_kind("review"), &Vec::<TaskFacts>::new()));
-    assert!(!evaluate(&On::AllDone(AllDone::Under("other".into())), &vec![task("a", "x", true)]));
+    assert!(!evaluate(
+        &all_done_kind("review"),
+        &vec![task("c", "build", true)]
+    ));
+    assert!(!evaluate(
+        &all_done_kind("review"),
+        &Vec::<TaskFacts>::new()
+    ));
+    assert!(!evaluate(
+        &On::AllDone(AllDone::Under("other".into())),
+        &vec![task("a", "x", true)]
+    ));
 }
 
 #[test]
 fn all_done_under_matches_descendants() {
     let condition = On::AllDone(AllDone::Under("epic".into()));
     assert!(evaluate(&condition, &vec![task("a", "x", true)]));
-    assert!(!evaluate(&condition, &vec![task("a", "x", true), task("b", "y", false)]));
+    assert!(!evaluate(
+        &condition,
+        &vec![task("a", "x", true), task("b", "y", false)]
+    ));
 }
 
 #[test]
 fn task_done_is_that_tasks_done() {
     let condition = On::TaskDone("a".into());
-    assert!(evaluate(&condition, &vec![task("a", "x", true), task("b", "x", false)]));
+    assert!(evaluate(
+        &condition,
+        &vec![task("a", "x", true), task("b", "x", false)]
+    ));
     assert!(!evaluate(&condition, &vec![task("a", "x", false)]));
     assert!(!evaluate(&condition, &vec![task("b", "x", true)]));
 }

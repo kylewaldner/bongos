@@ -101,8 +101,5 @@ pub fn observe(stored: Option<bool>, before: bool, after: bool) -> Observation {
         Some(stored) => edge(stored, before, after),
         None => Edge::NoFire,
     };
-    Observation {
-        edge,
-        store: after,
-    }
+    Observation { edge, store: after }
 }

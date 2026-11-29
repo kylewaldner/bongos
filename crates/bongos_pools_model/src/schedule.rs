@@ -278,7 +278,8 @@ pub fn decide_slots<Tz: TimeZone>(
     pending.sort();
     pending.dedup();
     let new_last_slot = pending.last().cloned().or_else(|| last_slot.cloned());
-    let (mut missed, due): (Vec<_>, Vec<_>) = pending.into_iter().partition(|slot| *slot < oldest_due);
+    let (mut missed, due): (Vec<_>, Vec<_>) =
+        pending.into_iter().partition(|slot| *slot < oldest_due);
     let fire = match due.last() {
         Some(slot) => Some(slot.clone()),
         None if catch_up => missed.pop(),

@@ -146,7 +146,13 @@ fn a_slot_within_the_tolerance_is_due_not_missed() {
         assert!(decision.missed.is_empty());
         assert_eq!(decision.new_last_slot, Some(at(1, 8, 3, 0)));
     }
-    let late = decide_slots(&nightly_slots(), Some(&at(1, 7, 3, 0)), &at(1, 8, 3, 31), 30, false);
+    let late = decide_slots(
+        &nightly_slots(),
+        Some(&at(1, 7, 3, 0)),
+        &at(1, 8, 3, 31),
+        30,
+        false,
+    );
     assert_eq!(late.fire, None);
     assert_eq!(late.missed, vec![at(1, 8, 3, 0)]);
 }
@@ -161,7 +167,13 @@ fn old_slots_are_missed_and_the_due_one_fires() {
 
 #[test]
 fn slots_at_or_before_last_slot_and_in_the_future_are_ignored() {
-    let decision = decide_slots(&nightly_slots(), Some(&at(1, 8, 3, 0)), &at(1, 8, 3, 5), 30, true);
+    let decision = decide_slots(
+        &nightly_slots(),
+        Some(&at(1, 8, 3, 0)),
+        &at(1, 8, 3, 5),
+        30,
+        true,
+    );
     assert_eq!(decision.fire, None);
     assert!(decision.missed.is_empty());
     assert_eq!(decision.new_last_slot, Some(at(1, 8, 3, 0)));
