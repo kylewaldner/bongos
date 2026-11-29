@@ -54,8 +54,9 @@ use crate::lane_control::{BOUND_REASON, LaneEvents, RunEnd, paused_reason};
 use crate::lane_waits::{WaitTracking, ask_in};
 use crate::locations::table_lane_ids;
 use crate::pick_extension::{
-    ExtensionPick, JobChange, PickExtension, PickExtensions, PickPoint, extension_job_changed,
-    extension_pick, instance_use, lane_after_unstarted, with_engine,
+    ExtensionPick, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
+    extension_job_changed, extension_pick, instance_use, lane_after_unstarted, with_engine,
+    with_pick_context,
 };
 use crate::profile::LaneProfiles;
 use crate::staleness::{PinnedTree, Staleness, StalenessCheck};
@@ -349,6 +350,10 @@ pub trait JobEngine {
     fn active_runs_of(&self, workflow: &str) -> Vec<RunId>;
     /// The definition's `instances`; `None` is unlimited.
     fn instance_limit(&self, workflow: &str) -> Option<u32>;
+    /// The active run on task `task`, if one is. By default the engine knows of none.
+    fn active_run_of_task(&self, _task: &str) -> Option<RunId> {
+        None
+    }
     /// Calls `f` with every run status change from now on.
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App);
     /// Ends the dispatcher's own run: cancelled when every lane was stopped on request, succeeded
@@ -406,6 +411,15 @@ impl JobEngine for WorkflowEngine {
         )
         .ok()?;
         bongos_workflow_model::parse(&text).ok()?.instances
+    }
+
+    fn active_run_of_task(&self, task: &str) -> Option<RunId> {
+        let lifecycle = self.lifecycle();
+        lifecycle.active_runs().into_iter().find(|run| {
+            lifecycle
+                .record(run)
+                .is_some_and(|record| record.subject.task_id() == Some(task))
+        })
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {
@@ -1003,6 +1017,8 @@ pub(crate) struct PendingJob {
     pub(crate) inputs: Vec<(String, String)>,
     /// The staleness script runs before the job's run, on a prepared task's first job.
     pub(crate) refresh: Option<RefreshFirst>,
+    /// The unattended choice a pick extension stated for the job.
+    pub(crate) unattended: Option<UnattendedChoice>,
 }
 
 /// What a prepared task's first job checks before it starts (pick rule 8).
@@ -1387,21 +1403,38 @@ impl Dispatcher {
             let Some(graph) = parts.host.graph(cx) else {
                 return Ok(());
             };
+            let graph = Arc::new(graph);
             let now = parts.host.now();
-            let step = with_engine(&parts.engine, || {
-                parts.writer.transact(|tx| {
-                    self.lane_transaction(
-                        tx,
-                        lane,
-                        full,
-                        generation,
-                        &graph,
-                        &commit,
-                        &now,
-                        &extensions,
-                    )
+            let transact = || {
+                with_engine(&parts.engine, || {
+                    parts.writer.transact(|tx| {
+                        self.lane_transaction(
+                            tx,
+                            lane,
+                            full,
+                            generation,
+                            &graph,
+                            &commit,
+                            &now,
+                            &extensions,
+                        )
+                    })
                 })
-            })?;
+            };
+            let step = if extensions.is_empty() {
+                transact()
+            } else {
+                let context = PickContext {
+                    project: self.0.config.project.clone(),
+                    table: Arc::new(self.0.table.borrow().clone()),
+                    graph: graph.clone(),
+                    commit: match &commit {
+                        JobCommit::Use(commit) => Some(commit.clone()),
+                        JobCommit::Wait(_) | JobCommit::StopFirst(_) => None,
+                    },
+                };
+                with_pick_context(context, transact)
+            }?;
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => return Ok(()),
@@ -1856,6 +1889,7 @@ fn assign_job(
         work: assignment.work,
         inputs: assignment.inputs,
         refresh,
+        unattended: assignment.unattended,
     }))
 }
 

@@ -50,6 +50,7 @@ use crate::state::{
     short_run,
 };
 use crate::table::{DispatchRule, LaneKind, LaneTable, OwnerMode};
+use bongos_workflow_model::UnattendedChoice;
 
 /// The use of one workflow definition's instances in the project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -157,6 +158,11 @@ pub struct Assignment {
     /// sets it; `None` has the dispatcher reserve a new one. The picker never sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// The unattended choice of the job's run, which a pick extension may state (a queue item's
+    /// own). An override given to the start still wins; `None` has the dispatcher decide from
+    /// the lane kind and the project. The picker never sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unattended: Option<UnattendedChoice>,
 }
 
 /// What a stale prepared task runs first (rule 8): the rule's staleness script decides, and on
@@ -599,6 +605,7 @@ impl<'a> Picker<'a> {
                     refresh_first: best.value.refresh.is_some(),
                     refresh: best.value.refresh,
                     run_id: None,
+                    unattended: None,
                 })
             }
             None => PickOutcome::Nothing {

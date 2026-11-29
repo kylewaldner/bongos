@@ -624,7 +624,12 @@ impl Dispatcher {
                 id: config.project.clone(),
             },
         };
-        let unattended = self.job_unattended(&pending.lane);
+        // The start's override first, then what the extension stated (a queue item's choice),
+        // then the lane kind's and the project's.
+        let unattended = match (config.unattended, pending.unattended) {
+            (None, Some(stated)) => stated,
+            _ => self.job_unattended(&pending.lane),
+        };
         StartRequest {
             subject,
             workflow: Some(pending.job.workflow.clone()),
