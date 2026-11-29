@@ -1,11 +1,14 @@
 //! The minibuffer presentation of a picker: no container of its own, a one-line input row
-//! (`[count] [prompt] [editor]`) and a candidate list drawn upward above that row.
+//! (`[count] [prompt] [editor]`) and a candidate list drawn upward above that row. The same
+//! parts also fill the body of a centered dialog (`modal_host`).
+
+mod modal_host;
 
 use std::{cell::Cell, rc::Rc};
 
 use bongos_minibuffer_model::{common_prefix, count_text, hint_keys};
 use gpui::{
-    Action, AnyElement, Bounds, Focusable as _, KeyDownEvent, MouseDownEvent, Pixels, canvas,
+    Action, AnyElement, Bounds, Div, Focusable as _, KeyDownEvent, MouseDownEvent, Pixels, canvas,
     deferred, prelude::*, uniform_list,
 };
 use ui::{ListItem, ListItemSpacing, prelude::*};
@@ -443,10 +446,37 @@ impl<D: PickerDelegate> Picker<D> {
         }
     }
 
+    /// The count and the hints of [`Self::minibuffer_parts`], without building its elements
+    /// (built outside a draw, they would live until the thread ends).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minibuffer_count_and_hints(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> (Option<SharedString>, Vec<SharedString>) {
+        (
+            self.minibuffer_count(cx).map(SharedString::from),
+            self.minibuffer_hint_texts(window, cx),
+        )
+    }
+
     /// Each hint of the delegate as `keys label`, with the keys of the highest-precedence
     /// binding of its action in the editor's focus context; a hint whose action is unbound is
     /// dropped.
     fn minibuffer_hint_texts(&self, window: &Window, cx: &App) -> Vec<SharedString> {
+        self.minibuffer_hint_entries(window, cx)
+            .into_iter()
+            .map(|(keys, label)| SharedString::from(format!("{keys} {label}")))
+            .collect()
+    }
+
+    /// The hints of [`Self::minibuffer_hint_texts`] as their keys and label apart, for a host
+    /// that draws the two in different styles.
+    pub(crate) fn minibuffer_hint_entries(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(SharedString, SharedString)> {
         let hints = self.delegate.minibuffer_hints(cx);
         if hints.is_empty() {
             return Vec::new();
@@ -468,13 +498,42 @@ impl<D: PickerDelegate> Picker<D> {
                     .iter()
                     .map(|keystroke| model_keystroke(keystroke.inner()))
                     .collect();
-                Some(SharedString::from(format!(
-                    "{} {}",
-                    hint_keys(&keys),
-                    hint.label
-                )))
+                Some((SharedString::from(hint_keys(&keys)), hint.label))
             })
             .collect()
+    }
+
+    /// Registers every action the minibuffer answers on `element`, with the `Picker` key
+    /// context. The strip and the dialog both draw through this one list, so the keys of the two
+    /// hosts cannot drift apart.
+    pub(crate) fn with_minibuffer_actions(&self, element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .key_context("Picker")
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::editor_move_down))
+            .on_action(cx.listener(Self::editor_move_up))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::secondary_confirm))
+            .on_action(cx.listener(Self::confirm_completion))
+            .on_action(cx.listener(Self::confirm_input))
+            .on_action(cx.listener(Self::minibuffer_select_next))
+            .on_action(cx.listener(Self::minibuffer_select_prev))
+            .on_action(cx.listener(Self::minibuffer_page_down))
+            .on_action(cx.listener(Self::minibuffer_page_up))
+            .on_action(cx.listener(Self::minibuffer_confirm))
+            .on_action(cx.listener(Self::minibuffer_confirm_input))
+            .on_action(cx.listener(Self::minibuffer_complete_common_prefix))
+            .on_action(cx.listener(Self::minibuffer_history_prev))
+            .on_action(cx.listener(Self::minibuffer_history_next))
+            .on_action(cx.listener(Self::minibuffer_actions))
+            .on_action(cx.listener(Self::minibuffer_cancel))
+            .when(self.minibuffer.menu.is_some(), |this| {
+                this.capture_key_down(cx.listener(Self::minibuffer_key_down))
+            })
     }
 
     pub(crate) fn render_minibuffer(
@@ -546,35 +605,9 @@ impl<D: PickerDelegate> Picker<D> {
         };
 
         let list_bounds = self.minibuffer.list_bounds.clone();
-        v_flex()
-            .key_context("Picker")
+        self.with_minibuffer_actions(v_flex(), cx)
             .relative()
             .w_full()
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
-            .on_action(cx.listener(Self::editor_move_down))
-            .on_action(cx.listener(Self::editor_move_up))
-            .on_action(cx.listener(Self::select_first))
-            .on_action(cx.listener(Self::select_last))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::secondary_confirm))
-            .on_action(cx.listener(Self::confirm_completion))
-            .on_action(cx.listener(Self::confirm_input))
-            .on_action(cx.listener(Self::minibuffer_select_next))
-            .on_action(cx.listener(Self::minibuffer_select_prev))
-            .on_action(cx.listener(Self::minibuffer_page_down))
-            .on_action(cx.listener(Self::minibuffer_page_up))
-            .on_action(cx.listener(Self::minibuffer_confirm))
-            .on_action(cx.listener(Self::minibuffer_confirm_input))
-            .on_action(cx.listener(Self::minibuffer_complete_common_prefix))
-            .on_action(cx.listener(Self::minibuffer_history_prev))
-            .on_action(cx.listener(Self::minibuffer_history_next))
-            .on_action(cx.listener(Self::minibuffer_actions))
-            .on_action(cx.listener(Self::minibuffer_cancel))
-            .when(self.minibuffer.menu.is_some(), |this| {
-                this.capture_key_down(cx.listener(Self::minibuffer_key_down))
-            })
             // A click outside both this row and the list cancels the session. The list is
             // not a child of this box as far as bounds go (it is drawn above it), so the
             // element's own outside test is not enough.
@@ -609,6 +642,7 @@ impl<D: PickerDelegate> Picker<D> {
             return Some(
                 v_flex()
                     .id("minibuffer-menu")
+                    .debug_selector(|| "minibuffer-menu".into())
                     .max_h(line_height * max_rows as f32)
                     .overflow_y_scroll()
                     .children(menu.iter().enumerate().map(|(ix, entry)| {

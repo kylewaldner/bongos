@@ -108,7 +108,9 @@ enum Presentation {
     /// Drawn in the minibuffer strip: an input row with the candidate list above it, no
     /// container of its own, and no resizing, preview or footer.
     Minibuffer,
-    /// A routed prompt drawn in a centered dialog. Drawn like `Modal` for now.
+    /// A routed prompt drawn in a centered dialog: the workspace draws the frame, the picker
+    /// draws the input row, the list and the key footer inside it, from the same parts as the
+    /// strip. A click selects a row and a double click confirms it.
     Dialog { resizable: bool },
 }
 
@@ -704,12 +706,12 @@ impl<D: PickerDelegate> Picker<D> {
         )
     }
 
-    /// Whether the picker draws its own elevated background (modals, dialogs and popovers,
-    /// but not embedded pickers).
+    /// Whether the picker draws its own elevated background (modals and popovers, but not
+    /// embedded pickers, nor dialogs, whose frame the workspace draws).
     fn draws_own_container(&self) -> bool {
         matches!(
             self.presentation,
-            Presentation::Modal { .. } | Presentation::Dialog { .. } | Presentation::Popover
+            Presentation::Modal { .. } | Presentation::Popover
         )
     }
 
@@ -1005,6 +1007,17 @@ impl<D: PickerDelegate> Picker<D> {
         self.do_confirm(secondary, window, cx)
     }
 
+    /// A click that selects the row `ix` without confirming it.
+    fn select_on_click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.prevent_default();
+        if !self.delegate.can_select(ix, window, cx) {
+            return;
+        }
+        self.set_selected_index(ix, None, false, window, cx);
+        cx.notify();
+    }
+
     fn do_confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(update_query) = self.delegate.confirm_update_query(window, cx) {
             self.set_query(&update_query, window, cx);
@@ -1234,7 +1247,12 @@ impl<D: PickerDelegate> Picker<D> {
                 })
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.handle_click(ix, event.modifiers().secondary(), window, cx)
+                // In a dialog one click selects the row and a double click confirms it.
+                if this.is_dialog() && event.click_count() < 2 {
+                    this.select_on_click(ix, window, cx);
+                } else {
+                    this.handle_click(ix, event.modifiers().secondary(), window, cx)
+                }
             }))
             // As of this writing, GPUI intercepts `ctrl-[mouse-event]`s on macOS
             // and produces right mouse button events. This matches platforms norms
