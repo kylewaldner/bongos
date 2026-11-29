@@ -89,14 +89,18 @@ cp "$SETTINGS_FILE" "$RUN/config-backup/settings-05.json"
 cp "$GLOBAL_FILE" "$RUN/config-backup/global-05.json"
 # The default style is modal; the strip is under test, so pin it.
 sed -i '1s/^{$/{\n  "minibuffer": { "style": "minibuffer" },/' "$GLOBAL_FILE"
+grep -q '"style": "minibuffer"' "$GLOBAL_FILE" || {
+  echo "smoke: the strip style pin is missing from $GLOBAL_FILE (its first line is not a bare {)" >&2
+  exit 1
+}
 write_settings "One Light"
 
 launch
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
 wait_for_settled
-# Put the focus in the editor first: when it starts elsewhere, C-g returns it there and the status
-# bar gains the cursor position, so the bottom rows would differ for a reason unrelated to the strip.
+# Click the editor first: C-g gives focus to the editor when focus started elsewhere, which adds the
+# cursor-position item to the status bar and changes the bottom rows.
 xdo mousemove 300 200 click 1
 wait_for_settled
 
