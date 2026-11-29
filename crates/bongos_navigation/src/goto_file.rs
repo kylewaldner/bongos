@@ -24,6 +24,7 @@ use bongos_navigation_model::path_rank;
 use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 use project::ProjectPath;
+use ui::IconName;
 use util::paths::home_dir;
 use workspace::Workspace;
 
@@ -151,12 +152,20 @@ impl PathIndex {
         let name = &entry.text[entry.name_start..];
         let directory = entry.text[..entry.name_start].trim_end_matches('/');
         let mut row = Candidate::new(name, FileTarget::Project(entry.path.clone()))
-            .highlights(name_highlights(name, terms));
+            .highlights(name_highlights(name, terms))
+            .leading_icon(IconName::ChevronDown)
+            .secondary_right_aligned();
         if !directory.is_empty() {
             row = row.secondary(directory);
         }
         row
     }
+}
+
+/// The row for a path typed in full: its text, with neither the icon nor the right aligned
+/// directory of a listed file.
+pub(crate) fn typed_row(query: String, target: FileTarget) -> Candidate {
+    Candidate::new(query, target)
 }
 
 /// The byte ranges of `name` that the terms match: a contiguous match, else the scattered
@@ -286,7 +295,7 @@ pub(crate) fn start(
                                 Some(path) => FileTarget::Project(path),
                                 None => FileTarget::Abs(abs_path),
                             };
-                            vec![Candidate::new(query, target)]
+                            vec![typed_row(query, target)]
                         }
                         _ => Vec::new(),
                     };

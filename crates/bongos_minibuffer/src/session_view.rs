@@ -11,6 +11,7 @@ use gpui::{
     KeyContext, SharedString, Subscription, Task, prelude::*,
 };
 use picker::{Direction, MinibufferHint, Picker, PickerAction, PickerDelegate};
+use theme::ActiveTheme as _;
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
 
@@ -738,10 +739,34 @@ impl PickerDelegate for SessionDelegate {
         ix: usize,
         selected: bool,
         _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let candidate = self.candidate(ix)?;
         let (highlights, color) = primary_style(candidate);
+        let in_dialog = workspace::minibuffer_host(self.core.host, self.core.placement, cx)
+            == Some(MinibufferHost::Dialog);
+        let icon = candidate.leading_icon.filter(|_| in_dialog).map(|name| {
+            Icon::new(name)
+                .size(IconSize::XSmall)
+                .color(Color::Custom(cx.theme().colors().icon_muted))
+        });
+        let right_aligned = in_dialog && candidate.secondary_right_aligned;
+        let secondary = candidate.secondary.clone().map(|secondary| {
+            let label = Label::new(secondary)
+                .color(Color::Muted)
+                .size(LabelSize::Small);
+            if right_aligned {
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .debug_selector(|| format!("minibuffer-secondary-{ix}"))
+                    .child(label.truncate_start())
+                    .into_any_element()
+            } else {
+                label.into_any_element()
+            }
+        });
         Some(
             ListItem::new(ix)
                 .inset(true)
@@ -750,15 +775,17 @@ impl PickerDelegate for SessionDelegate {
                 .child(
                     h_flex()
                         .gap_2()
+                        .when(right_aligned, |row| row.w_full())
+                        .children(icon.map(|icon| {
+                            div()
+                                .debug_selector(|| format!("minibuffer-icon-{ix}"))
+                                .child(icon)
+                        }))
                         .child(
                             HighlightedLabel::new(candidate.primary.clone(), highlights)
                                 .color(color),
                         )
-                        .children(candidate.secondary.clone().map(|secondary| {
-                            Label::new(secondary)
-                                .color(Color::Muted)
-                                .size(LabelSize::Small)
-                        }))
+                        .children(secondary)
                         .children(candidate.kind.clone().map(|kind| {
                             Label::new(kind).color(Color::Muted).size(LabelSize::Small)
                         })),
