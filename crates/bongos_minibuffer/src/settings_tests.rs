@@ -38,6 +38,7 @@ const DEFAULT_ROUTES: [&str; 22] = [
     "find_in_files",
     "search_buffer_lines",
     "find_directory",
+    "set_style",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {

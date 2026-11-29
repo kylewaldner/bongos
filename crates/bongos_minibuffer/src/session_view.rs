@@ -342,6 +342,15 @@ impl SessionDelegate {
             .collect()
     }
 
+    /// The kind label of every candidate that is shown, in order.
+    #[cfg(test)]
+    pub(crate) fn shown_kinds(&self) -> Vec<Option<String>> {
+        (0..self.len())
+            .filter_map(|ix| self.candidate(ix))
+            .map(|candidate| candidate.kind.as_ref().map(ToString::to_string))
+            .collect()
+    }
+
     /// The text of the detail panel for the selected candidate.
     pub(crate) fn detail_text(&self, cx: &App) -> Option<SharedString> {
         let detail = self.core.detail.as_ref()?;
