@@ -237,6 +237,8 @@ pub struct DisplayMap {
     block_map: BlockMap,
     /// Regions of text that should be highlighted.
     text_highlights: TextHighlights,
+    /// Whether a monospace text highlight changed since the wrap map last got them.
+    monospace_highlights_changed: bool,
     /// Regions of inlays that should be highlighted.
     inlay_highlights: InlayHighlights,
     /// The semantic tokens from the language server.
@@ -413,6 +415,7 @@ impl DisplayMap {
             fold_placeholder,
             diagnostics_max_severity,
             text_highlights: Default::default(),
+            monospace_highlights_changed: false,
             inlay_highlights: Default::default(),
             semantic_token_highlights: Default::default(),
             clip_at_line_ends: false,
@@ -572,8 +575,37 @@ impl DisplayMap {
         let (snapshot, edits) = self.inlay_map.sync(buffer_snapshot, edits);
         let (snapshot, edits) = self.fold_map.read(snapshot, edits);
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
-        self.wrap_map
-            .update(cx, |map, cx| map.sync(snapshot, edits, cx))
+        if !self.monospace_highlights_changed {
+            return self
+                .wrap_map
+                .update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        }
+
+        // Hand the wrap map the monospace highlights, so it measures their text in the code
+        // font, and rewrap the rows whose monospace text changed.
+        self.monospace_highlights_changed = false;
+        let tab_snapshot = snapshot.clone();
+        let (_, wrap_edits) = self
+            .wrap_map
+            .update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        let new: HashMap<_, _> = self
+            .text_highlights
+            .iter()
+            .filter(|(_, highlights)| highlights.0.monospace == Some(true))
+            .map(|(key, highlights)| (*key, highlights.clone()))
+            .collect();
+        let new = (!new.is_empty()).then(|| Arc::new(new));
+        let old = self.wrap_map.read(cx).monospace_highlights().cloned();
+        let changed_rows = changed_highlight_rows(
+            old.as_ref(),
+            new.as_ref(),
+            tab_snapshot.buffer_snapshot(),
+        );
+        self.wrap_map.update(cx, |map, cx| {
+            map.set_monospace_highlights(new, changed_rows, cx);
+            let (wrap_snapshot, more_edits) = map.sync(tab_snapshot, Vec::new(), cx);
+            (wrap_snapshot, wrap_edits.compose(more_edits))
+        })
     }
 
     fn with_synced_companion_mut<R>(
@@ -1172,6 +1204,14 @@ impl DisplayMap {
         cx: &App,
     ) {
         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        if style.monospace == Some(true)
+            || self
+                .text_highlights
+                .get(&key)
+                .is_some_and(|highlights| highlights.0.monospace == Some(true))
+        {
+            self.monospace_highlights_changed = true;
+        }
         match Arc::make_mut(&mut self.text_highlights).entry(key) {
             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
                 Some((_, previous_ranges)) if merge => {
@@ -1244,20 +1284,28 @@ impl DisplayMap {
     }
 
     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
-        let mut cleared = Arc::make_mut(&mut self.text_highlights)
-            .remove(&key)
-            .is_some();
+        let removed = Arc::make_mut(&mut self.text_highlights).remove(&key);
+        if removed
+            .as_ref()
+            .is_some_and(|highlights| highlights.0.monospace == Some(true))
+        {
+            self.monospace_highlights_changed = true;
+        }
+        let mut cleared = removed.is_some();
         cleared |= self.inlay_highlights.remove(&key).is_some();
         cleared
     }
 
     pub fn clear_highlights_with(&mut self, f: &mut dyn FnMut(&HighlightKey) -> bool) -> bool {
         let mut cleared = false;
-        Arc::make_mut(&mut self.text_highlights).retain(|k, _| {
+        let mut monospace_cleared = false;
+        Arc::make_mut(&mut self.text_highlights).retain(|k, highlights| {
             let b = !f(k);
             cleared |= b;
+            monospace_cleared |= !b && highlights.0.monospace == Some(true);
             b
         });
+        self.monospace_highlights_changed |= monospace_cleared;
         self.inlay_highlights.retain(|k, _| {
             let b = !f(k);
             cleared |= b;
@@ -1269,6 +1317,27 @@ impl DisplayMap {
     pub fn set_font(&self, font: Font, font_size: Pixels, cx: &mut Context<Self>) -> bool {
         self.wrap_map
             .update(cx, |map, cx| map.set_font_with_size(font, font_size, cx))
+    }
+
+    /// Sets the font that text highlighted as monospace is measured in when soft wrapping;
+    /// `None` when it is the text font.
+    pub(crate) fn set_code_font(&self, code_font: Option<Font>, cx: &mut Context<Self>) {
+        self.wrap_map
+            .update(cx, |map, cx| map.set_code_font(code_font, cx));
+    }
+
+    /// The code font the wrap map measures monospace text in, and the keys of the monospace
+    /// highlights it has.
+    #[cfg(test)]
+    pub(crate) fn wrap_code_font(&self, cx: &App) -> (Option<Font>, Vec<HighlightKey>) {
+        let wrap_map = self.wrap_map.read(cx);
+        (
+            wrap_map.code_font().cloned(),
+            wrap_map
+                .monospace_highlights()
+                .map(|highlights| highlights.keys().copied().collect())
+                .unwrap_or_default(),
+        )
     }
 
     pub fn set_wrap_width(&self, width: Option<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -1449,6 +1518,51 @@ impl DisplayMap {
     pub fn invalidate_semantic_highlights(&mut self, buffer_id: BufferId) {
         Arc::make_mut(&mut self.semantic_token_highlights).remove(&buffer_id);
     }
+}
+
+/// The buffer rows of the ranges that are in `old` or `new` but not in both, for the keys whose
+/// highlights changed.
+fn changed_highlight_rows(
+    old: Option<&TextHighlights>,
+    new: Option<&TextHighlights>,
+    buffer: &MultiBufferSnapshot,
+) -> Vec<Range<u32>> {
+    let points = |highlights: Option<&Arc<(HighlightStyle, Vec<Range<Anchor>>)>>| {
+        let mut points: Vec<(Point, Point)> = highlights
+            .into_iter()
+            .flat_map(|highlights| highlights.1.iter())
+            .map(|range| (range.start.to_point(buffer), range.end.to_point(buffer)))
+            .collect();
+        points.sort_unstable();
+        points
+    };
+    let mut rows = Vec::new();
+    let keys = old
+        .into_iter()
+        .chain(new)
+        .flat_map(|highlights| highlights.keys())
+        .collect::<HashSet<_>>();
+    for key in keys {
+        let old = old.and_then(|highlights| highlights.get(key));
+        let new = new.and_then(|highlights| highlights.get(key));
+        if let (Some(old), Some(new)) = (old, new)
+            && Arc::ptr_eq(old, new)
+        {
+            continue;
+        }
+        let old = points(old);
+        let new = points(new);
+        let only_in = |these: &[(Point, Point)], those: &[(Point, Point)]| {
+            these
+                .iter()
+                .filter(|range| those.binary_search(range).is_err())
+                .map(|(start, end)| start.row..end.row + 1)
+                .collect::<Vec<_>>()
+        };
+        rows.extend(only_in(&old, &new));
+        rows.extend(only_in(&new, &old));
+    }
+    rows
 }
 
 #[derive(Debug, Default)]

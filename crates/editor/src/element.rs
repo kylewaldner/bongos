@@ -11924,6 +11924,62 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn test_the_wrap_map_measures_monospace_text_in_a_differing_code_font(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple("ab `code` cd", cx);
+            let mut editor = Editor::new(EditorMode::full(), buffer, None, window, cx);
+            editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
+            editor
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let wrap_code_font = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor.display_map.update(cx, |map, cx| {
+                    map.snapshot(cx);
+                    map.wrap_code_font(cx)
+                })
+            })
+        };
+        let default_style =
+            cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        let mut style = default_style.clone();
+        style.text.font_family = "Text Family".into();
+        style.text.font_weight = FontWeight::BOLD;
+        style.code_font = Some(Font {
+            family: "Code Family".into(),
+            ..Font::default()
+        });
+
+        // The code font is the text font by default, so the wrap map measures nothing apart.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_style(default_style.clone(), window, cx)
+        });
+        highlight_monospace(&editor, 4..8, cx);
+        let (code_font, keys) = wrap_code_font(&editor, cx);
+        assert_eq!(code_font, None);
+        assert_eq!(keys, [HighlightKey::MarkdownLive(0)]);
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_style(style.clone(), window, cx)
+        });
+        let (code_font, _) = wrap_code_font(&editor, cx);
+        let code_font = code_font.expect("the code font differs from the text font");
+        assert_eq!(code_font.family, "Code Family");
+        assert_eq!(code_font.weight, FontWeight::BOLD);
+        assert_eq!(code_font, style.run_font(&style.text, Some(&monospace())));
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_highlights(HighlightKey::MarkdownLive(0), cx)
+        });
+        let (_, keys) = wrap_code_font(&editor, cx);
+        assert!(keys.is_empty());
+    }
+
     fn row_text_scales_editor(
         text: &str,
         soft_wrap: bool,
