@@ -2,7 +2,8 @@
 //! numbers (an unknown key is an error), the grammar of a `needs` entry, schedule parsing, and the
 //! per-folder validation that names file and line; the grant rule over a table of pools, the
 //! holders of those pools with their liveness and enclosure, and the wait-for graph that refuses
-//! a deadlocking request.
+//! a deadlocking request; queue items, the check of a push's fields, `pulls` entries and the
+//! unattended choice of an item's run.
 //!
 //! This crate is plain Rust: no gpui, no store, no file access. A missing file is the empty text.
 
@@ -10,6 +11,7 @@ pub mod decl;
 pub mod grant;
 pub mod holder;
 pub mod needs;
+pub mod queue;
 pub mod schedule;
 pub mod source;
 pub mod validate;
@@ -30,6 +32,12 @@ pub use holder::{
     prune, waiter_alive,
 };
 pub use needs::{Need, NeedMode, parse_need};
+pub use queue::{
+    Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, NO_SECRET, Priority, PullsEntry,
+    QUEUES_NAMESPACE, Stamp, Unattended, UnattendedFrom, check_fields, item_inputs, item_key,
+    item_prefix, oldest_takeable, parse_pulls, parse_pulls_entry, queue_unattended, secret_field,
+    seq_key, unattended_choice,
+};
 pub use schedule::{
     Schedule, TimeOfDay, Weekday, parse_duration, parse_every, parse_time, parse_timer,
     parse_weekday,
@@ -48,6 +56,8 @@ mod grant_tests;
 mod holder_tests;
 #[cfg(test)]
 mod needs_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]
