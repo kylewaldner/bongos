@@ -628,7 +628,7 @@ async fn a_refused_start_ends_the_jobs_hooks_without_the_after_hook(cx: &mut Tes
         points.iter().all(|point| point == "before_job"),
         "{points:?}"
     );
-    assert!(lanes.engine.job_tasks().is_empty());
+    assert_eq!(lanes.engine.job_tasks(), ["a"], "{points:?}");
 }
 
 // A during-job hook slower than its interval never overlaps itself: the tick that finds the last
@@ -848,7 +848,7 @@ async fn a_hook_past_its_timeout_is_stopped_and_fails(cx: &mut TestAppContext) {
         lanes.lane(1).reason,
         Some(WaitReason::Hook {
             point: "before_job".to_string(),
-            message: "timed out after 30 s".to_string(),
+            message: "timed out after 30 s\npartial line".to_string(),
         })
     );
     let record = &records(&lanes)["build-1/before_job"];
