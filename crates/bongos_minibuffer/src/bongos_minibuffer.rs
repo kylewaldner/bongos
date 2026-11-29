@@ -126,7 +126,7 @@ fn no_active_minibuffer(cx: &mut App) {
 }
 
 /// Runs `act` on the modal layer of the active window's workspace, which is `true` when it found
-/// a prompt in the strip to act on.
+/// a prompt the minibuffer hosts (in the strip or a dialog) to act on.
 fn act_on_session(
     cx: &mut App,
     act: impl FnOnce(&mut ModalLayer, &mut Window, &mut Context<ModalLayer>) -> bool,
@@ -150,7 +150,7 @@ pub const MINIBUFFER_IN_MINIBUFFER: &str =
     "Command attempted to use minibuffer while in minibuffer";
 
 /// `minibuffer::Open` (M-x): opens the command palette, or says so when a prompt is already in
-/// the strip. It always handles the action.
+/// the strip or a dialog. It always handles the action.
 fn open_palette(cx: &mut App) -> bool {
     let Some(window) = cx.active_window() else {
         return true;
@@ -162,7 +162,7 @@ fn open_palette(cx: &mut App) -> bool {
                     .read(cx)
                     .modal_layer()
                     .read(cx)
-                    .bottom_modal()
+                    .minibuffer_modal()
                     .is_some()
             });
             if active {
