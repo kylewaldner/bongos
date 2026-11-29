@@ -385,6 +385,7 @@ async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(cx: &mut
         engine: None,
         events: crate::queues::QueueEvents::default(),
         notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     cx.update(|cx| watch.commit(FIXES, false, cx));
     cx.run_until_parked();
@@ -579,6 +580,7 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
         engine: None,
         events: crate::queues::QueueEvents::default(),
         notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     cx.update(|cx| watch_queues(watch, cx));
     let set_lane = |state: LaneState| {
@@ -622,6 +624,7 @@ async fn a_push_wakes_the_idle_lanes(cx: &mut TestAppContext) {
         engine: None,
         events: crate::queues::QueueEvents::default(),
         notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     cx.update(|cx| watch_queues(watch, cx));
     assert_eq!(bench.lane(1).state, LaneState::Idle);

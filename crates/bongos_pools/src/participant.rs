@@ -60,6 +60,8 @@ pub struct PoolsParticipant {
     events: QueueEvents,
     notices: Notices,
     wake: Wake,
+    /// The run records the claims are reconciled with; none takes the app's workflow engine.
+    engine: Option<Rc<dyn JobEngine>>,
 }
 
 /// Asks the idle lanes of a project to look for work now.
@@ -109,7 +111,17 @@ impl PoolsParticipant {
             events: QueueEvents::default(),
             notices: Rc::new(host_notice),
             wake: Rc::new(bongos_lanes::pick_now_in),
+            engine: None,
         }
+    }
+
+    /// Reconciles the claims with the run records of `engine` instead of the app's workflow
+    /// engine, and tells a person through `notices`.
+    #[cfg(test)]
+    pub(crate) fn with_engine(mut self, engine: Rc<dyn JobEngine>, notices: Notices) -> Self {
+        self.engine = Some(engine);
+        self.notices = notices;
+        self
     }
 
     /// Reconciles the claims of each start with `pulls` before the first pick, and tells
@@ -195,6 +207,10 @@ impl WriterParticipant for PoolsParticipant {
         let project = project.to_string();
         let writer = repo.state().and_then(|state| state.writer()).cloned();
         if let (Some((book, claims)), Some(writer)) = (&self.queues, &writer) {
+            // Until the verified commit's queues are read in, the project declares none, so no
+            // pick takes an item before the claims are reconciled with those queues (their
+            // `max_attempts` and `on_exhausted`); a book an earlier start left is not trusted.
+            book.forget(&project);
             let queues = QueueWatch {
                 project: project.clone(),
                 writer: Arc::downgrade(writer),
@@ -202,15 +218,17 @@ impl WriterParticipant for PoolsParticipant {
                 claims: claims.clone(),
                 wake: self.wake.clone(),
                 pulls: self.pulls.clone(),
-                engine: cx
-                    .try_global::<WorkflowEngine>()
-                    .cloned()
-                    .map(|engine| Rc::new(engine) as Rc<dyn JobEngine>),
+                engine: self.engine.clone().or_else(|| {
+                    cx.try_global::<WorkflowEngine>()
+                        .cloned()
+                        .map(|engine| Rc::new(engine) as Rc<dyn JobEngine>)
+                }),
                 events: self.events.clone(),
                 notices: self.notices.clone(),
+                booked: Rc::default(),
             };
-            // Before the first pick, which the lanes make once they hear of the start.
-            queues.reconcile(cx);
+            // The claims are reconciled once the first verified commit's queues are in the book
+            // ([`QueueWatch::commit`]), before any pick can take an item of them.
             watch_queues(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
@@ -403,6 +421,9 @@ pub(crate) struct QueueWatch {
     pub(crate) engine: Option<Rc<dyn JobEngine>>,
     pub(crate) events: QueueEvents,
     pub(crate) notices: Notices,
+    /// Whether a verified commit's queues were taken into the book since the writer started
+    /// (and so the claims reconciled); shared by the clones.
+    pub(crate) booked: Rc<std::cell::Cell<bool>>,
 }
 
 impl QueueWatch {
@@ -467,10 +488,15 @@ impl QueueWatch {
     }
 
     /// Takes in the queues of a verified commit's `queues/queues.toml` text: sets them in the
-    /// book, reads the claims again, clears every refused start when the commit is a new one
-    /// (not the commit a writer start found), then wakes the idle lanes.
+    /// book, reconciles the claims the first time since the writer started (before any pick
+    /// could take an item of those queues), reads the claims again, clears every refused start
+    /// when the commit is a new one (not the commit a writer start found), then wakes the idle
+    /// lanes.
     pub(crate) fn commit(&self, queues: &str, new_commit: bool, cx: &mut App) {
         self.book.set_text(&self.project, queues);
+        if !self.booked.replace(true) {
+            self.reconcile(cx);
+        }
         let Some(writer) = self.writer.upgrade() else {
             return;
         };
@@ -620,8 +646,9 @@ pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
                     .iter()
                     .any(|namespace| namespace == QUEUES_NAMESPACE)
                 {
-                    // A restore that brought claimed items back asks for their reconcile.
-                    let reconcile = watch.reconcile_asked(&writer);
+                    // A restore that brought claimed items back asks for their reconcile; before
+                    // the book holds the queues, the first commit's reconcile settles them.
+                    let reconcile = watch.booked.get() && watch.reconcile_asked(&writer);
                     cx.update(|cx| {
                         if reconcile {
                             watch.reconcile(cx);

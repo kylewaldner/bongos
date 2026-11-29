@@ -88,6 +88,7 @@ fn queue_watch(
                 .borrow_mut()
                 .push((project.to_string(), text.to_string()));
         }),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     let told = Told {
         events: RefCell::new(events.subscribe()),
