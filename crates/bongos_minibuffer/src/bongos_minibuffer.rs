@@ -44,6 +44,7 @@
 
 mod echo;
 mod hint;
+mod hint_item;
 mod history_store;
 mod prompts;
 mod session;
@@ -56,8 +57,9 @@ use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action as _, App, BorrowAppContext as _, Context, Window};
 use workspace::{MinibufferMessageKind, MinibufferRouting, ModalLayer};
 
-pub use echo::{EchoLine, LOG_CAPACITY, MESSAGES, error, message};
+pub use echo::{ECHO_TOAST_ID, EchoLine, LOG_CAPACITY, MESSAGES, error, message};
 pub use hint::{KEY_HINT, set_prefix_echo};
+pub use hint_item::KeyHintItem;
 pub use history_store::{HISTORY_NAMESPACE, HistoryStore};
 pub use prompts::{ReadKey, ReadKeyView, read_key, strict_yes_or_no, yes_or_no};
 pub use session::{
