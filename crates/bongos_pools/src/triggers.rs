@@ -926,7 +926,12 @@ impl Triggers {
                 return settled;
             }
         };
-        let in_flight: Vec<String> = self.starts().runs().into_iter().map(|(_, run)| run).collect();
+        let in_flight: Vec<String> = self
+            .starts()
+            .runs()
+            .into_iter()
+            .map(|(_, run)| run)
+            .collect();
         for (name, run) in marked {
             if in_flight.contains(&run) {
                 continue;

@@ -15,7 +15,9 @@ use anyhow::{Context as _, Result, bail};
 use bongos_project_repo::{StateExporter, StateExporters, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
-use crate::triggers::{TRIGGERS_NAMESPACE, TriggerRecord, is_record_key, put_record, read_all_records};
+use crate::triggers::{
+    TRIGGERS_NAMESPACE, TriggerRecord, is_record_key, put_record, read_all_records,
+};
 
 /// The namespace of the exporter: the one file of the snapshot it owns.
 pub const TRIGGERS_EXPORT_NAMESPACE: &str = "triggers.toml";

@@ -15,7 +15,9 @@ use bongos_workflow::RunStatus;
 use gpui::TestAppContext;
 
 use crate::triggers::{get_record, put_record, stamp};
-use crate::triggers_tests::{Bench, base, days, entry, file, hours, manual, minutes, nightly, utc_zone};
+use crate::triggers_tests::{
+    Bench, base, days, entry, file, hours, manual, minutes, nightly, utc_zone,
+};
 use crate::{
     FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringResult, InFlightStarts,
     SettledMarkers, TriggerBook, TriggerEvents, TriggerLimits, Triggers, TriggersExporter,
@@ -43,7 +45,10 @@ fn claim_and_die(bench: &Bench, name: &str, firing: Firing, cx: &mut TestAppCont
         other => panic!("{other:?}"),
     });
     cx.run_until_parked();
-    let marker = bench.record(name).firing.expect("the claim's marker is left");
+    let marker = bench
+        .record(name)
+        .firing
+        .expect("the claim's marker is left");
     assert_eq!(marker.run, run);
     run
 }
@@ -113,12 +118,19 @@ fn a_handed_back_slot_fires_once_within_the_tolerance(cx: &mut TestAppContext) {
     let next = next_writer(&bench, cx);
     let book = start_writer(&next, cx);
 
-    assert_eq!(bench.engine.requests().len(), 2, "the slot fired once again");
+    assert_eq!(
+        bench.engine.requests().len(),
+        2,
+        "the slot fired once again"
+    );
     let record = bench.record("nightly");
     assert_eq!(record.firing, None);
     let run = record.last_run.clone().unwrap();
     assert_ne!(run, dead, "the new firing reserved a new run");
-    assert!(!bench.engine.knows(&dead), "the dead claim's run never started");
+    assert!(
+        !bench.engine.knows(&dead),
+        "the dead claim's run never started"
+    );
     assert_eq!(
         record.last_result,
         Some(FiringResult::Started { run: run.clone() })
@@ -198,7 +210,10 @@ fn a_marker_whose_run_exists_is_cleared_as_started(cx: &mut TestAppContext) {
     let next = next_writer(&bench, cx);
     let mut heard = next.events().subscribe();
     let book = start_writer(&next, cx);
-    assert!(bench.engine.requests().is_empty(), "the slot is not fired again");
+    assert!(
+        bench.engine.requests().is_empty(),
+        "the slot is not fired again"
+    );
     let record = bench.record("nightly");
     assert_eq!(record.firing, None);
     assert_eq!(
@@ -223,7 +238,10 @@ fn a_marker_whose_run_exists_is_cleared_as_started(cx: &mut TestAppContext) {
     assert_eq!(bench.engine.requests().len(), 1);
     let record = bench.record("nightly");
     assert_eq!(record.last_slot, stamp_of(days(1) + hours(3)));
-    assert!(matches!(record.last_result, Some(FiringResult::Started { .. })));
+    assert!(matches!(
+        record.last_result,
+        Some(FiringResult::Started { .. })
+    ));
     drop(book);
 }
 
@@ -267,7 +285,10 @@ fn a_start_in_flight_here_is_left_to_its_task(cx: &mut TestAppContext) {
     assert_eq!(bench.engine.requests().len(), 1);
     let record = bench.record("nightly");
     assert_eq!(record.firing, None);
-    assert!(matches!(record.last_result, Some(FiringResult::Started { .. })));
+    assert!(matches!(
+        record.last_result,
+        Some(FiringResult::Started { .. })
+    ));
 }
 
 fn queue_item(seq: u64, state: ItemState, claim: Option<Claim>) -> Item {
@@ -329,7 +350,7 @@ fn an_event_handed_back_reopens_its_item_and_fires_again(cx: &mut TestAppContext
             ItemState::Claimed,
             Some(Claim {
                 by: ClaimBy::Trigger("build".to_string()),
-                run: run.clone(),
+                run,
                 since: stamp(&base()),
             }),
         ),
@@ -339,7 +360,10 @@ fn an_event_handed_back_reopens_its_item_and_fires_again(cx: &mut TestAppContext
         run: "0193lane-0000-7000-8000-000000000000".to_string(),
         since: stamp(&base()),
     };
-    put_item(&bench, &queue_item(2, ItemState::Claimed, Some(lanes.clone())));
+    put_item(
+        &bench,
+        &queue_item(2, ItemState::Claimed, Some(lanes.clone())),
+    );
 
     let next = next_writer(&bench, cx);
     let settled = cx.update(|cx| next.settle_markers(cx));
@@ -406,7 +430,11 @@ fn a_manual_firing_handed_back_leaves_the_schedule_alone(cx: &mut TestAppContext
             .iter()
             .all(|entry| entry.firing != FiringKind::Manual)
     );
-    assert_eq!(bench.engine.requests().len(), 1, "the skipped slot stays skipped");
+    assert_eq!(
+        bench.engine.requests().len(),
+        1,
+        "the skipped slot stays skipped"
+    );
 }
 
 // Markers of several triggers are settled each in its own transaction (a crash between two
@@ -427,7 +455,9 @@ fn several_markers_each_in_its_own_transaction(cx: &mut TestAppContext) {
     let second = Bench::new("q", &text, cx);
     for bench in [&first, &second] {
         let started = claim_and_die(bench, "nightly", manual(), cx);
-        bench.engine.insert_run(&started, "check", RunStatus::Running);
+        bench
+            .engine
+            .insert_run(&started, "check", RunStatus::Running);
         claim_and_die(
             bench,
             "build",
@@ -488,11 +518,17 @@ fn a_writer_start_drops_the_earlier_writers_unrun_starts(cx: &mut TestAppContext
     let record = bench.record("nightly");
     assert_eq!(record.firing, None);
     assert_eq!(record.last_slot, stamp_of(hours(3)));
-    assert!(matches!(record.last_result, Some(FiringResult::Started { .. })));
+    assert!(matches!(
+        record.last_result,
+        Some(FiringResult::Started { .. })
+    ));
 }
 
 fn export(bench: &Bench) -> Vec<(util::rel_path::RelPathBuf, String)> {
-    bench.writer.read(|read| TriggersExporter.export(read)).unwrap()
+    bench
+        .writer
+        .read(|read| TriggersExporter.export(read))
+        .unwrap()
 }
 
 // A restore does not refire a recorded slot, event or condition; an exported record holds no
@@ -544,7 +580,9 @@ fn a_restore_does_not_refire_a_recorded_slot(cx: &mut TestAppContext) {
         assert!(record.get("firing").is_none(), "{name}: {record}");
     }
     assert_eq!(
-        records["nightly"].get("last_slot").and_then(|slot| slot.as_str()),
+        records["nightly"]
+            .get("last_slot")
+            .and_then(|slot| slot.as_str()),
         stamp_of(days(1) + hours(3)).as_deref()
     );
 
