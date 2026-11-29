@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_lanes::JobEngine as _;
 use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, QUEUES_NAMESPACE, Stamp};
 use bongos_project_repo::StateExporter as _;
 use bongos_workflow::RunStatus;
