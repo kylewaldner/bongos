@@ -51,11 +51,14 @@ mod session;
 mod session_view;
 mod settings;
 mod strip;
+mod style_command;
 
 use ::settings::{Settings as _, SettingsStore};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action as _, App, BorrowAppContext as _, Context, Window};
-use workspace::{MinibufferMessageKind, MinibufferMessageOutcome, MinibufferRouting, ModalLayer};
+use workspace::{
+    MinibufferHost, MinibufferMessageKind, MinibufferMessageOutcome, MinibufferRouting, ModalLayer,
+};
 
 pub use echo::{ECHO_TOAST_ID, EchoLine, LOG_CAPACITY, MESSAGES, error, message};
 pub use hint::{KEY_HINT, set_prefix_echo};
@@ -154,23 +157,21 @@ fn act_on_session(
 pub const MINIBUFFER_IN_MINIBUFFER: &str =
     "Command attempted to use minibuffer while in minibuffer";
 
-/// `minibuffer::Open` (M-x): opens the command palette, or says so when a prompt is already in
-/// the strip or a dialog. It always handles the action.
+/// `minibuffer::Open` (M-x): opens the command palette, or says so when a prompt is in the strip;
+/// a dialog is replaced by the palette. It always handles the action.
 fn open_palette(cx: &mut App) -> bool {
     let Some(window) = cx.active_window() else {
         return true;
     };
     window
         .update(cx, |_, window, cx| {
-            let active = strip::active_workspace(window, cx).is_some_and(|workspace| {
-                workspace
-                    .read(cx)
-                    .modal_layer()
-                    .read(cx)
-                    .minibuffer_modal()
-                    .is_some()
+            let in_strip = strip::active_workspace(window, cx).is_some_and(|workspace| {
+                workspace.read(cx).modal_layer().read(cx).minibuffer_modal()
+                    == Some(MinibufferHost::Strip)
             });
-            if active {
+            // Only a prompt in the strip refuses; a dialog is replaced (or closed, when it is
+            // the palette) by the palette's own toggle.
+            if in_strip {
                 echo::error(window, cx, MINIBUFFER_IN_MINIBUFFER);
             } else {
                 window.dispatch_action(zed_actions::command_palette::Toggle.boxed_clone(), cx);
@@ -215,6 +216,7 @@ fn register_actions(cx: &mut App) {
         HistoryNext => |_| false,
         Actions => |_| false,
         Open => open_palette,
+        SetStyle => style_command::open_from_action,
         ShowMessages => echo::show_messages,
     );
 }
@@ -241,6 +243,8 @@ mod session_tests;
 mod settings_tests;
 #[cfg(test)]
 mod strip_tests;
+#[cfg(test)]
+mod style_command_tests;
 #[cfg(test)]
 mod theme_tests;
 #[cfg(test)]
