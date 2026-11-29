@@ -213,6 +213,63 @@ fn a_project_run_whose_target_is_checked_out_elsewhere_waits_with_its_branch_and
     assert_eq!(git_out(&git, &repo, &["rev-parse", "main"]), work);
 }
 
+// The run a queue item with no task starts (feature 51): a project subject on a fresh tree of
+// the entry's repo from its base, merged into its `merge_into`. Into a queue branch nobody has
+// checked out it merges at success; into one another worktree holds it waits on a person with
+// that branch untouched.
+#[test]
+fn a_queue_item_run_merges_into_a_free_queue_branch_and_waits_on_one_held_by_another_worktree() {
+    let mut world = World::new();
+    let (mut lifecycle, git, repo) = git_lifecycle(&mut world);
+    let main_head = git_out(&git, &repo, &["rev-parse", "main"]);
+    git_out(&git, &repo, &["branch", "queue/fixes"]);
+
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "queue/fixes"))
+        .unwrap();
+    let tree = lifecycle.worktree(&run).unwrap().clone();
+    let work = commit_in(&git, &tree.path, "fix.txt");
+    end_project_run(&mut lifecycle, &git, &run);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert!(is_ancestor(&git, &repo, &work, "queue/fixes"));
+    assert_eq!(git_out(&git, &repo, &["rev-parse", "main"]), main_head);
+
+    // `queue/held` is checked out in another worktree.
+    let held = world.root.join("held");
+    git_out(
+        &git,
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "queue/held",
+            &held.to_string_lossy(),
+            "main",
+        ],
+    );
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "queue/held"))
+        .unwrap();
+    let tree = lifecycle.worktree(&run).unwrap().clone();
+    let work = commit_in(&git, &tree.path, "other.txt");
+    end_project_run(&mut lifecycle, &git, &run);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::WaitingOnYou));
+    let key = gate_key(MERGE_GATE);
+    let state = lifecycle.state(&run).unwrap();
+    assert!(
+        state.open_gates[&key].starts_with("branch queue/held is checked out at "),
+        "{}",
+        state.open_gates[&key]
+    );
+    assert_eq!(git_out(&git, &repo, &["rev-parse", "queue/held"]), main_head);
+    assert_eq!(git_out(&git, &held, &["status", "--porcelain"]), "");
+    assert!(!held.join("other.txt").exists());
+    assert_eq!(git_out(&git, &repo, &["rev-parse", &tree.branch]), work);
+    assert!(lifecycle.project_end(&run).is_some_and(|end| !end.merged));
+}
+
 #[test]
 fn a_project_merge_never_checks_out_its_target_so_a_retry_after_a_crash_finds_the_run_tree_on_its_branch()
  {
