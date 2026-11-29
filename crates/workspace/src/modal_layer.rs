@@ -5,7 +5,10 @@ use gpui::{
 use std::rc::Rc;
 use ui::prelude::*;
 
-use crate::{DockPosition, Pane, Toast, Workspace};
+use crate::{
+    DockPosition, Pane, Toast, Workspace,
+    modal_dialog::{ModalPreview, render_dialog},
+};
 
 #[derive(Debug)]
 pub enum DismissDecision {
@@ -384,6 +387,9 @@ pub struct ActiveModal {
     /// Recorded for `Bottom` and `Dialog` modals only; it takes the place of
     /// `previous_focus_handle`.
     origin: Option<ModalOrigin>,
+    /// What the dialog's preview column shows; only a large dialog keeps one (see
+    /// [`ModalLayer::offer_modal_preview`]).
+    dialog_preview: Option<ModalPreview>,
 }
 
 pub struct ModalLayer {
@@ -481,7 +487,13 @@ impl ModalLayer {
                     },
                 ),
                 cx.on_focus_out(&focus_handle, window, |this, _event, window, cx| {
-                    if this.dismiss_on_focus_lost {
+                    // A prompt the minibuffer hosts (strip or dialog) stays open when focus
+                    // leaves it, so that `minibuffer::Focus` can bring it back.
+                    let hosted = this
+                        .active_modal
+                        .as_ref()
+                        .is_some_and(|active_modal| active_modal.placement.host().is_some());
+                    if this.dismiss_on_focus_lost && !hosted {
                         this.hide_modal(window, cx);
                     }
                 }),
@@ -491,6 +503,7 @@ impl ModalLayer {
             placement,
             name,
             origin,
+            dialog_preview: None,
         });
         self.record_hosted(cx);
         cx.defer_in(window, move |_, window, cx| {
@@ -612,6 +625,28 @@ impl ModalLayer {
         }
     }
 
+    /// Offers `preview` to the active modal's preview column. It is kept, and this returns
+    /// true, only while the active modal is a large dialog (the column is drawn, empty until
+    /// something is offered); otherwise it is refused and the caller shows the preview elsewhere.
+    pub fn offer_modal_preview(
+        &mut self,
+        preview: Option<ModalPreview>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(active_modal) = self.active_modal.as_mut() else {
+            return false;
+        };
+        let large = matches!(
+            &active_modal.placement,
+            Placement::Dialog(shape) if shape.size == DialogSize::Large
+        );
+        if large {
+            active_modal.dialog_preview = preview;
+            cx.notify();
+        }
+        large
+    }
+
     /// Hides the active modal if it is placed in the minibuffer strip. Returns whether it did.
     pub fn hide_bottom_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.bottom_modal().is_some() && self.hide_modal(window, cx)
@@ -679,6 +714,10 @@ impl Global for HostedPrompts {}
 /// the strip or in a dialog: true while an active modal of that name opened hosted by it, false
 /// for a plain centered modal and when no such modal is open. It answers from where the modal
 /// opened, so a style or routing change while it is open does not change the answer.
+///
+/// It is app-wide: it is true when the modal layer of any window hosts such a prompt, because
+/// it takes no window. A caller that must tell windows apart asks its own workspace's layer
+/// (`ModalLayer::minibuffer_modal`).
 pub fn drawn_by_minibuffer(name: &str, cx: &App) -> bool {
     cx.try_global::<HostedPrompts>().is_some_and(|prompts| {
         prompts
@@ -689,14 +728,28 @@ pub fn drawn_by_minibuffer(name: &str, cx: &App) -> bool {
 }
 
 impl Render for ModalLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(active_modal) = &self.active_modal else {
             return div().into_any_element();
         };
 
-        // A dialog is drawn like a centered modal for now.
-        if active_modal.placement == Placement::Bottom {
-            return div().into_any_element();
+        match &active_modal.placement {
+            Placement::Bottom => return div().into_any_element(),
+            // `fade_out_background` and `render_bare` do not apply to a dialog.
+            Placement::Dialog(shape) => {
+                return render_dialog(
+                    shape,
+                    active_modal.modal.view(),
+                    &active_modal.focus_handle,
+                    active_modal.dialog_preview.as_ref(),
+                    window,
+                    cx.listener(|this, _, window, cx| {
+                        this.hide_modal(window, cx);
+                    }),
+                    cx,
+                );
+            }
+            Placement::Centered => {}
         }
 
         if active_modal.modal.render_bare(cx) {
