@@ -217,6 +217,8 @@ fn register_actions(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod dialog_body_tests;
+#[cfg(test)]
 mod echo_tests;
 #[cfg(test)]
 mod finder_tests;
