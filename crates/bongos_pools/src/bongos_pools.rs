@@ -449,6 +449,8 @@ mod pools_tests;
 #[cfg(test)]
 mod project_store_tests;
 #[cfg(test)]
+mod queue_ends_tests;
+#[cfg(test)]
 mod queues_tests;
 #[cfg(test)]
 mod references_tests;
