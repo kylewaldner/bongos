@@ -186,7 +186,7 @@ fn an_async_preflight_problem_records_the_failed_firing(cx: &mut TestAppContext)
     }
     assert_eq!(
         bench.record("nightly").firing.map(|marker| marker.run),
-        Some(run.clone())
+        Some(run)
     );
     assert!(bench.engine.requests().is_empty());
 
@@ -287,7 +287,7 @@ fn a_second_firing_during_the_preflight_is_skipped(cx: &mut TestAppContext) {
 
     answer(&answers, Ok(()));
     cx.run_until_parked();
-    assert_eq!(bench.engine.started(), [first.clone()]);
+    assert_eq!(bench.engine.started(), std::slice::from_ref(&first));
     let record = bench.record("nightly");
     assert_eq!(record.firing, None);
     assert_eq!(
