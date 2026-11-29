@@ -8,7 +8,7 @@
 # is queued, waiting or running, and the hourly schedule is one more reviver (a duplicate collapses: the concurrency
 # group keeps one running and one pending run, and a newer pending run replaces an older one).
 #
-# Loop guard: a run that did not wait (the environment or its timer is missing) starts nothing and fails, so a missing
+# Loop guard: a run younger than 540 s (queueing included) starts nothing and fails, so a missing environment or wait
 # timer can never become a tight dispatch loop.
 #
 # To stop it: disable this workflow (gh workflow disable triage-heartbeat.yml), then cancel the run that waits on the timer.
@@ -54,7 +54,7 @@ jobs:
             echo "::error::ANTHROPIC_API_KEY is set; pipeline jobs never use it"
             exit 1
           fi
-          # the loop guard: the wait timer is 600 s; a run younger than 540 s did not wait
+          # the loop guard: the wait timer is 600 s; nothing is started by a run younger than 540 s
           created=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .created_at) || created=''
           created_s=$(date -u -d "$created" +%s 2>/dev/null) || created_s=''
           if [ -z "$created_s" ]; then
@@ -63,11 +63,17 @@ jobs:
           fi
           waited=$(( $(date -u +%s) - created_s ))
           if [ "$waited" -lt 540 ]; then
-            echo "::error::this run waited only ${waited} s: the triage-heartbeat environment or its 10-minute wait timer is missing; nothing is started"
+            echo "::error::this run is only ${waited} s old (wait timer missing or skipped); nothing is started"
             exit 1
           fi
           echo "waited ${waited} s"
           failed=0
-          gh workflow run triage-heartbeat.yml --repo "$REPO" --ref main || { echo "::error::the next heartbeat did not start"; failed=1; }
+          # retried: if the next heartbeat does not start here, only a later triage run or the schedule restarts the chain
+          started=0
+          for try in 1 2 3; do
+            if gh workflow run triage-heartbeat.yml --repo "$REPO" --ref main; then started=1; break; fi
+            [ "$try" = 3 ] || sleep 10
+          done
+          [ "$started" = 1 ] || { echo "::error::the next heartbeat did not start"; failed=1; }
           gh workflow run ticket-triage.yml --repo "$REPO" --ref main || { echo "::error::ticket-triage did not start"; failed=1; }
           exit "$failed"
