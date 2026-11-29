@@ -1,5 +1,5 @@
 //! Tests of the markdown addon: when it attaches, the per-buffer mode, the live typography and
-//! what source mode and detach give back, the settings and the hidden actions.
+//! what source mode and detach give back, the settings and the actions in the command palette.
 
 use std::sync::Arc;
 
@@ -21,15 +21,21 @@ use crate::{
     is_attached, markdown, mode_for_buffer, set_mode,
 };
 
-fn init(cx: &mut TestAppContext) {
+/// The app with the default settings, live view on.
+fn init_defaults(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let _ = AppState::test(cx);
         editor::init(cx);
         command_palette_hooks::init(cx);
         bongos_prompts::init(cx);
         crate::init(cx);
-        crate::init_palette(cx);
     });
+}
+
+/// As [`init_defaults`], with the live view off for new buffers, so a test starts from source.
+fn init(cx: &mut TestAppContext) {
+    init_defaults(cx);
+    cx.update(|cx| set_live_view(cx, false));
 }
 
 fn set_live_view(cx: &mut gpui::App, live: bool) {
@@ -102,11 +108,11 @@ fn live_size(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> f32 {
 }
 
 #[gpui::test]
-async fn defaults_are_live_off_and_five_megabytes(cx: &mut TestAppContext) {
-    init(cx);
+async fn defaults_are_live_on_and_five_megabytes(cx: &mut TestAppContext) {
+    init_defaults(cx);
     cx.update(|cx| {
         let settings = MarkdownSettings::get_global(cx);
-        assert!(!settings.live_view);
+        assert!(settings.live_view);
         assert_eq!(settings.live_view_max_file_size, 5_000_000);
         assert!(
             cx.try_global::<MarkdownModes>()
@@ -114,6 +120,18 @@ async fn defaults_are_live_off_and_five_megabytes(cx: &mut TestAppContext) {
             "no mode entry before an editor attaches"
         );
     });
+}
+
+#[gpui::test]
+async fn a_new_markdown_buffer_opens_live_by_default(cx: &mut TestAppContext) {
+    init_defaults(cx);
+    let buffer = buffer_in("# title\n\ntext", Some(language("Markdown", "md")), cx);
+    let (editor, vcx) = editor_on(&buffer, cx);
+    assert_eq!(
+        vcx.update(|_, cx| mode_for_buffer(&buffer, cx)),
+        Some(Mode::Live)
+    );
+    assert_eq!(live_size(&editor, vcx), LIVE_FONT_SIZE);
 }
 
 #[gpui::test]
@@ -305,6 +323,46 @@ async fn live_sets_the_typography_and_source_gives_back_what_was_there(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_change_made_by_someone_else_while_live_is_kept_and_given_back(cx: &mut TestAppContext) {
+    init(cx);
+    let buffer = buffer_in("# title\n\ntext", Some(language("Markdown", "md")), cx);
+    let (editor, vcx) = editor_on(&buffer, cx);
+    vcx.update(|_, cx| set_mode(&buffer, Mode::Live, cx));
+    vcx.run_until_parked();
+    assert_eq!(live_size(&editor, vcx), LIVE_FONT_SIZE);
+
+    // While the view is live, something else sets all three.
+    let theirs = TextStyleRefinement {
+        font_style: Some(gpui::FontStyle::Italic),
+        ..Default::default()
+    };
+    editor.update(vcx, |editor, cx| {
+        editor.set_text_style_refinement(theirs.clone());
+        editor.set_cursor_shape_override(Some(CursorShape::Underline), cx);
+        editor.set_show_gutter(true, cx);
+    });
+    // The next refresh keeps what they set under the live typography.
+    vcx.update(|_, cx| set_mode(&buffer, Mode::Live, cx));
+    vcx.run_until_parked();
+    let live = refinement(&editor, vcx).expect("a refinement in live mode");
+    assert_eq!(live.font_style, Some(gpui::FontStyle::Italic));
+    assert_eq!(live_size(&editor, vcx), LIVE_FONT_SIZE);
+    editor.read_with(vcx, |editor, _| {
+        assert_eq!(editor.cursor_shape_override(), Some(CursorShape::Bar));
+        assert!(!editor.show_gutter());
+    });
+
+    // Source gives back what they set, not what was there before the live view.
+    vcx.update(|_, cx| set_mode(&buffer, Mode::Source, cx));
+    vcx.run_until_parked();
+    assert_eq!(refinement(&editor, vcx), Some(theirs));
+    editor.read_with(vcx, |editor, _| {
+        assert_eq!(editor.cursor_shape_override(), Some(CursorShape::Underline));
+        assert!(editor.show_gutter());
+    });
+}
+
+#[gpui::test]
 async fn buffer_font_zoom_rescales_the_live_size_by_the_same_ratio(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| set_live_view(cx, true));
@@ -375,7 +433,7 @@ async fn a_released_buffer_loses_its_entry(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_actions_are_hidden_from_the_command_palette(cx: &mut TestAppContext) {
+async fn the_actions_show_in_the_command_palette(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         let filter = CommandPaletteFilter::try_global(cx).expect("the filter is installed");
@@ -390,7 +448,7 @@ async fn the_actions_are_hidden_from_the_command_palette(cx: &mut TestAppContext
             markdown::PreviousTableCell::name_for_type(),
         ] {
             let action = cx.build_action(name, None).expect("a registered action");
-            assert!(filter.is_hidden(action.as_ref()), "{name}");
+            assert!(!filter.is_hidden(action.as_ref()), "{name}");
         }
     });
 }

@@ -45,6 +45,9 @@ pub const LIVE_FONT_SIZE: f32 = 16.0;
 /// The live line height, relative to the font size.
 pub const LIVE_LINE_HEIGHT: f32 = 1.5;
 
+/// The cursor the live view forces.
+const LIVE_CURSOR: language::CursorShape = language::CursorShape::Bar;
+
 /// What a markdown buffer over the size limit says when it opens in source mode although the
 /// setting asks for the live view.
 pub const LARGE_FILE: &str =
@@ -155,6 +158,8 @@ impl Default for Live {
 pub struct MarkdownAddon {
     /// Set while the live typography is applied: what to give back.
     saved: RefCell<Option<Saved>>,
+    /// The text style refinement the last live apply set, to tell a change made by someone else.
+    applied: RefCell<Option<TextStyleRefinement>>,
     live: Rc<RefCell<Live>>,
     /// Whether the newest selection's head is on a table row, as of the last check.
     in_table: Cell<bool>,
@@ -388,9 +393,10 @@ fn head_on_table_row(editor: &Editor, cx: &App) -> bool {
     index
         .elements_in(head..head)
         .any(|element| match &element.kind {
+            // The delimiter row has no cells, so `tab` there keeps its usual meaning.
             ElementKind::Table { rows } => rows
                 .iter()
-                .any(|row| row.range.start <= head && head <= row.range.end),
+                .any(|row| !row.is_delimiter && row.range.start <= head && head <= row.range.end),
             _ => false,
         })
 }
@@ -502,12 +508,27 @@ fn apply_live(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let base = {
         let mut saved = addon.saved.borrow_mut();
-        if saved.is_none() {
-            *saved = Some(Saved {
-                refinement: editor.text_style_refinement().cloned(),
-                cursor: editor.cursor_shape_override(),
-                gutter: editor.show_gutter(),
-            });
+        match saved.as_mut() {
+            None => {
+                *saved = Some(Saved {
+                    refinement: editor.text_style_refinement().cloned(),
+                    cursor: editor.cursor_shape_override(),
+                    gutter: editor.show_gutter(),
+                });
+            }
+            Some(saved) => {
+                // Anything that is not what the last apply left was changed by someone else while
+                // the view was live: it is what to give back now, and the live values go on top.
+                if editor.text_style_refinement() != addon.applied.borrow().as_ref() {
+                    saved.refinement = editor.text_style_refinement().cloned();
+                }
+                if editor.cursor_shape_override() != Some(LIVE_CURSOR) {
+                    saved.cursor = editor.cursor_shape_override();
+                }
+                if editor.show_gutter() {
+                    saved.gutter = true;
+                }
+            }
         }
         saved
             .as_ref()
@@ -518,18 +539,19 @@ fn apply_live(editor: &mut Editor, cx: &mut Context<Editor>) {
     refinement.font_family = Some(live_font_family(cx));
     refinement.font_size = Some(live_font_size(cx).into());
     refinement.line_height = Some(relative(LIVE_LINE_HEIGHT));
+    *addon.applied.borrow_mut() = Some(refinement.clone());
     editor.set_text_style_refinement(refinement);
-    editor.set_cursor_shape_override(Some(language::CursorShape::Bar), cx);
+    editor.set_cursor_shape_override(Some(LIVE_CURSOR), cx);
     editor.set_show_gutter(false, cx);
     cx.notify();
 }
 
 /// Gives back what the editor had before the live typography, when it was applied.
 fn restore(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let Some(saved) = editor
-        .addon::<MarkdownAddon>()
-        .and_then(|addon| addon.saved.borrow_mut().take())
-    else {
+    let Some(saved) = editor.addon::<MarkdownAddon>().and_then(|addon| {
+        addon.applied.borrow_mut().take();
+        addon.saved.borrow_mut().take()
+    }) else {
         return;
     };
     match saved.refinement {

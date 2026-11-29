@@ -3,8 +3,7 @@
 //! typography, the background parse of the buffer's index, the live layers (inline styles and
 //! hidden markup with reveal at point, larger headings with spacers above, images below their
 //! links, tables as grids), and the `markdown` actions (the
-//! live view toggle, block moves, insert block, checkbox toggle and table cell moves), hidden from
-//! the command palette for now.
+//! live view toggle, block moves, insert block, checkbox toggle and table cell moves).
 //! The pure parsing and block logic lives in `bongos_markdown_model`.
 
 mod actions;
@@ -23,7 +22,7 @@ mod toggle;
 use ::settings::Settings as _;
 use gpui::App;
 
-pub use actions::{COMMANDS_VISIBLE, action_types, init_palette, markdown};
+pub use actions::{action_types, markdown};
 pub use commands::{
     END_OF_TABLE, HOST, INSERT_PROMPT, NO_BLOCK_ABOVE, NO_BLOCK_BELOW, NOT_A_TASK, NOT_MARKDOWN,
 };
@@ -41,8 +40,7 @@ pub use styles::{MarkdownCodeBlock, Style, StyleLayer};
 pub use tables::{PIPE_GAP, PIPE_WIDTH, TableLayer, TablePads};
 
 /// Registers the `markdown` settings, the prefix argument meanings of the actions, their
-/// workspace handlers, and watches new editors for the markdown addon. Call before
-/// [`init_palette`].
+/// workspace handlers, and watches new editors for the markdown addon.
 pub fn init(cx: &mut App) {
     MarkdownSettings::register(cx);
     actions::init(cx);

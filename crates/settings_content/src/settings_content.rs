@@ -1632,7 +1632,7 @@ pub struct PromptsSettingsContent {
 pub struct MarkdownSettingsContent {
     /// Whether markdown buffers start in the live view, with markup hidden and styled.
     ///
-    /// Default: false
+    /// Default: true
     pub live_view: Option<bool>,
     /// The largest markdown file, in bytes, that starts in the live view. A larger one starts as
     /// source. 0 means no limit.

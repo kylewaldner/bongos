@@ -274,6 +274,12 @@ async fn check_table_cells(mode: Mode, cx: &mut TestAppContext) {
     assert!(!env.in_table_context(), "{mode:?}: off the table");
     env.put_cursor_at("a |");
     assert!(env.in_table_context(), "{mode:?}: on a table row");
+    env.put_cursor_at("--- | ---");
+    assert!(
+        !env.in_table_context(),
+        "{mode:?}: the delimiter row has no cells"
+    );
+    env.put_cursor_at("a |");
 
     env.run(markdown::NextTableCell);
     assert_eq!(env.cursor(), at("b |"), "{mode:?}");
@@ -298,6 +304,27 @@ async fn check_table_cells(mode: Mode, cx: &mut TestAppContext) {
 #[gpui::test]
 async fn table_cell_moves_in_the_live_view(cx: &mut TestAppContext) {
     check_table_cells(Mode::Live, cx).await;
+}
+
+#[gpui::test]
+async fn table_cell_moves_in_a_large_buffer_from_the_held_index(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+    let filler = "some words in a paragraph\n\n".repeat(crate::commands::PARSE_PER_MOVE_LIMIT / 20);
+    let text = format!("{table}\n{filler}");
+    assert!(text.len() > crate::commands::PARSE_PER_MOVE_LIMIT);
+    let mut env = setup(&text, Mode::Live, cx).await;
+    env.put_cursor_at("a |");
+    assert!(env.in_table_context());
+    env.run(markdown::NextTableCell);
+    assert_eq!(env.cursor(), text.find("b |").unwrap());
+    env.run(markdown::NextTableCell);
+    assert_eq!(env.cursor(), text.find("1 |").unwrap());
+    // An edit before the parse catches up still finds the right cell through the mapped index.
+    env.buffer.update(&mut env.cx, |buffer, cx| {
+        buffer.edit([(0..0, "xy")], None, cx)
+    });
+    env.run(markdown::NextTableCell);
+    assert_eq!(env.cursor(), text.find("2 |").unwrap() + 2);
 }
 
 #[gpui::test]

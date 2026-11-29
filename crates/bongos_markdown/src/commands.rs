@@ -5,6 +5,7 @@
 //! [`MarkdownAddon`]: crate::MarkdownAddon
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use bongos_emacs::prefix_arg;
 use bongos_markdown_model::{
@@ -18,7 +19,7 @@ use language::Buffer;
 use workspace::Workspace;
 
 use crate::actions::markdown;
-use crate::is_attached;
+use crate::{fresh_index, is_attached};
 
 /// The minibuffer host of the insert block prompt.
 pub const HOST: &str = "markdown_block";
@@ -36,6 +37,10 @@ pub const NO_BLOCK_BELOW: &str = "No block below";
 pub const NOT_A_TASK: &str = "Not a task item";
 /// What the cell moves say past the last cell, before the first, or off a table.
 pub const END_OF_TABLE: &str = "End of table";
+
+/// The size of a buffer, in bytes, above which a cell move reads the held index instead of parsing
+/// the whole buffer.
+pub(crate) const PARSE_PER_MOVE_LIMIT: usize = 256 * 1024;
 
 /// Registers the handlers of the block actions on `workspace`.
 pub(crate) fn register(workspace: &mut Workspace) {
@@ -235,7 +240,12 @@ fn move_to_cell(
     };
     let head = newest(editor, cx).head;
     let text = buffer.read(cx).text();
-    let index = parse(&text);
+    // A large buffer is not parsed on every key: the held index, mapped through the edits since,
+    // is close enough to find the neighbouring cell.
+    let held = (text.len() > PARSE_PER_MOVE_LIMIT)
+        .then(|| fresh_index(editor, cx))
+        .flatten();
+    let index = held.unwrap_or_else(|| Arc::new(parse(&text)));
     match table_cell(&text, &index, head, direction) {
         Some(offset) => select(editor, BlockSelection::point(offset), window, cx),
         None => bongos_minibuffer::message(window, cx, END_OF_TABLE),
