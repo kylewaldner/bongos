@@ -67,7 +67,7 @@ use gpui::App;
 
 pub use accept_graph::{
     ACCEPT_SUBJECT, Accepted, STAMP_FILE, accept_graph, accept_graph_for_peer, accept_graph_now,
-    read_stamp, stamp_at, stamp_path,
+    lane_table_at, read_stamp, stamp_at, stamp_path,
 };
 pub use actions::{
     AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,

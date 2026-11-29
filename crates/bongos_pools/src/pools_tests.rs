@@ -103,6 +103,16 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
         assert!(is_registered(cx));
         assert!(CheckPoolsRegistry::get(cx).is_some());
         assert!(pools_for_checks(cx).is_some());
+        assert!(crate::job_pools(cx).is_some());
+        assert_eq!(bongos_lanes::JobHooks::hooks(cx).len(), 1);
+        let reason = bongos_lanes_model::WaitReason::Pool {
+            name: "jobs".to_string(),
+            detail: "release check holds it exclusive, queued 03:00".to_string(),
+        };
+        assert_eq!(
+            bongos_lanes::WaitTextFormatters::global(cx).text(&reason),
+            "waiting for `jobs` (release check holds it exclusive, queued 03:00)"
+        );
     });
     let mut registered = LaneTableFields::registered();
     registered.sort();

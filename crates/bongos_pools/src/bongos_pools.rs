@@ -12,12 +12,15 @@
 //! them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
 //! checks as [`PoolsForChecks`], both registered once `pools.enabled` is on. The same brokers
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
-//! validator of a node's `needs` and the status source of its waiting keys).
+//! validator of a node's `needs` and the status source of its waiting keys), and the lane jobs'
+//! binding `pools` ([`JobPools`], a job hook, with the text of a lane waiting on a pool).
 
 pub mod broker;
 pub mod checks;
 mod declare;
+mod goals;
 mod guards;
+pub mod lanes;
 mod machine_store;
 mod mixed;
 pub mod nodes;
@@ -35,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ::settings::{Settings as _, SettingsStore};
 use bongos_checks::CheckPoolsRegistry;
 use bongos_engine_host::WriterParticipants;
-use bongos_lanes::LaneTableFields;
+use bongos_lanes::WaitTextFormatters;
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
 };
@@ -55,7 +58,12 @@ pub use checks::PoolsForChecks;
 pub use declare::{
     DeclDefaults, Declaration, DeclareOutcome, KindClash, PoolConfig, ProjectRef, SizeWarning,
 };
+pub use goals::TaskGoals;
 pub use guards::{GuardReaders, ScriptOutput, ScriptRun, SystemGuardReaders};
+pub use lanes::{
+    AfterGrant, JobPools, LaneTableAt, binding_needs, clock_text, pool_wait_text,
+    repository_lane_table, wait_detail,
+};
 pub use machine_store::{
     LOCK_FILE, LOCK_RETRY, LockBusy, LockWait, MACHINE_FILE, MACHINE_SCHEMA, MachineFile,
     MachineStore, PoolMeta, machine_store_dir,
@@ -64,7 +72,7 @@ pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
 };
 pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
-pub use participant::PoolsParticipant;
+pub use participant::{PoolsParticipant, keeps_broker_on_start, pool_configs};
 pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
@@ -98,6 +106,8 @@ struct Registration {
     checks: Option<Rc<PoolsForChecks>>,
     /// The workflow nodes' waits and leases over the same brokers.
     nodes: Option<Rc<PoolsNodes>>,
+    /// The lane jobs' binding pools over the same brokers.
+    jobs: Option<JobPools>,
 }
 
 impl Global for Registration {}
@@ -123,13 +133,7 @@ pub fn is_registered(cx: &App) -> bool {
 fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
     ENABLED.store(enabled, Ordering::SeqCst);
-    for key in LANE_TABLE_KEYS {
-        if enabled {
-            LaneTableFields::register(key);
-        } else {
-            LaneTableFields::unregister(key);
-        }
-    }
+    lanes::sync_keys(enabled);
     if !enabled || is_registered(cx) {
         return;
     }
@@ -139,14 +143,35 @@ fn sync_registration(cx: &mut App) {
     DefinitionFolders::register(TRIGGERS_FOLDER, validate_triggers_folder, cx);
     LandingChecks::register(Arc::new(PoolReferences), cx);
     ValidationHooks::register(workflow_reference_diagnostics);
+    let goals = TaskGoals::default();
     let checks = PoolsForChecks::new();
+    let check_goals = goals.clone();
+    checks.set_task_goals(move |task| check_goals.goal(task));
     CheckPoolsRegistry::set(checks.clone(), cx);
-    WriterParticipants::register(Rc::new(PoolsParticipant::new(checks.clone())), cx);
+    WriterParticipants::register(
+        Rc::new(PoolsParticipant::new(checks.clone()).with_goals(goals.clone())),
+        cx,
+    );
     NodeNeeds::set(validate_node_needs);
     let nodes = register_nodes(checks.clone(), cx);
+    let jobs = JobPools::new(
+        checks.clone(),
+        repository_lane_table(),
+        cx.foreground_executor().clone(),
+    );
+    jobs.set_task_goals(goals);
+    jobs.install(cx);
+    WaitTextFormatters::register(pool_wait_text, cx);
     let registration = cx.default_global::<Registration>();
     registration.checks = Some(checks);
     registration.nodes = Some(nodes);
+    registration.jobs = Some(jobs);
+}
+
+/// The lane jobs' side of the pools, once `pools.enabled` registered it.
+pub fn job_pools(cx: &App) -> Option<JobPools> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.jobs.clone())
 }
 
 /// Serves the workflow nodes' `needs` from `brokers`: the engine's node admission (a grant wakes
@@ -305,6 +330,8 @@ pub fn workflow_reference_diagnostics(_definition: &Definition, dir: &Path) -> V
 mod broker_tests;
 #[cfg(test)]
 mod checks_tests;
+#[cfg(test)]
+mod lanes_tests;
 #[cfg(test)]
 mod machine_store_tests;
 #[cfg(test)]

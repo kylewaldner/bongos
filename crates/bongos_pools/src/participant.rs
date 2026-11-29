@@ -2,22 +2,27 @@
 //! opens the project's broker (the project store on the writer, the machine store, the pools of
 //! the verified commit's `pools/pools.toml`, guard scripts from a pinned copy of it) and serves it
 //! to the checks; in a handover it drains the broker, and on a take-back it undrains and starts it
-//! again, asking what the drain gave up under new tickets.
+//! again, asking what the drain gave up under new tickets. A start after a handover that finished
+//! (the broker drained and was never undrained: the host wrote meanwhile) opens a fresh broker
+//! over the store as the host left it. Each new verified commit declares its pools again, so a
+//! pool that lands is known to the broker before a lane job of that commit asks for it.
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bongos_engine_host::WriterParticipant;
 use bongos_pools_model::{PoolScope, parse_pools};
-use bongos_project_repo::ProjectRepo;
+use bongos_project_repo::{ProjectRepo, RepoEvent};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work::OpenProjectRepos;
+use futures::StreamExt as _;
 use gpui::{App, Task};
 use settings::Settings as _;
 
 use crate::broker::{BrokerParts, BrokerTiming, MachineStores, PoolBroker};
 use crate::checks::PoolsForChecks;
+use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
 use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, StoreContext,
@@ -26,19 +31,54 @@ use crate::{
 /// Opens, drains and restarts the broker of each project this process holds the writer of.
 pub struct PoolsParticipant {
     checks: Rc<PoolsForChecks>,
+    goals: Option<TaskGoals>,
 }
 
 impl PoolsParticipant {
     pub fn new(checks: Rc<PoolsForChecks>) -> PoolsParticipant {
-        PoolsParticipant { checks }
+        PoolsParticipant {
+            checks,
+            goals: None,
+        }
     }
+
+    /// Starts `goals` watching the Work store when this process becomes a writer.
+    pub fn with_goals(mut self, goals: TaskGoals) -> PoolsParticipant {
+        self.goals = Some(goals);
+        self
+    }
+}
+
+/// Whether a start keeps `broker`: it was never drained, or a take-back undrained it. A broker
+/// still draining at a start drained for a handover that finished; its in-memory waits and leases
+/// date from before the host wrote, so the start opens a fresh one.
+pub fn keeps_broker_on_start(broker: &PoolBroker) -> bool {
+    !broker.is_draining()
+}
+
+/// The project and machine pools declared by `pools/pools.toml` text `text`.
+pub fn pool_configs(text: &str, defaults: DeclDefaults) -> (Vec<PoolConfig>, Vec<PoolConfig>) {
+    let decls = parse_pools(text)
+        .map(|parsed| parsed.decls)
+        .unwrap_or_default();
+    (
+        PoolConfig::of_scope(&decls, PoolScope::Project, |_| None, defaults),
+        PoolConfig::of_scope(&decls, PoolScope::Machine, |_| None, defaults),
+    )
 }
 
 impl WriterParticipant for PoolsParticipant {
     fn started(&self, project: &str, cx: &mut App) {
+        if let Some(goals) = &self.goals {
+            goals.watch(cx);
+        }
         if let Some(broker) = self.checks.broker(project) {
-            broker.started();
-            return;
+            if keeps_broker_on_start(&broker) {
+                broker.started();
+                return;
+            }
+            log::info!("pools: {project} is written here again after a handover; fresh broker");
+            drop(self.checks.remove(project));
         }
         let Some(repo) = OpenProjectRepos::listed(cx)
             .into_iter()
@@ -55,8 +95,11 @@ impl WriterParticipant for PoolsParticipant {
         let project = project.to_string();
         cx.foreground_executor()
             .spawn(async move {
-                match open_broker(repo, settings, foreground, background).await {
-                    Ok(broker) => checks.insert(broker),
+                match open_broker(repo.clone(), settings.clone(), foreground, background).await {
+                    Ok(broker) => {
+                        redeclare_on_new_commits(&broker, repo, settings);
+                        checks.insert(broker);
+                    }
                     Err(error) => log::error!("pools: opening the pools of {project}: {error:#}"),
                 }
             })
@@ -107,9 +150,6 @@ async fn open_broker(
         .as_ref()
         .and_then(|dir| std::fs::read_to_string(dir.join(POOLS_FILE)).ok())
         .unwrap_or_default();
-    let decls = parse_pools(&text)
-        .map(|parsed| parsed.decls)
-        .unwrap_or_default();
     let location = repo.location().clone();
     let project = ProjectRef {
         id: location.id.clone(),
@@ -129,9 +169,8 @@ async fn open_broker(
         );
     }
     let machine = MachineStores::from_settings(&settings, context, &location.id)?;
-    let defaults = DeclDefaults::from_settings(&settings);
-    let project_configs = PoolConfig::of_scope(&decls, PoolScope::Project, |_| None, defaults);
-    let machine_configs = PoolConfig::of_scope(&decls, PoolScope::Machine, |_| None, defaults);
+    let (project_configs, machine_configs) =
+        pool_configs(&text, DeclDefaults::from_settings(&settings));
     let broker = Rc::new(PoolBroker::new(BrokerParts {
         project,
         project_store: Arc::new(project_store),
@@ -146,4 +185,43 @@ async fn open_broker(
     }));
     broker.declare(project_configs, machine_configs).await?;
     Ok(broker)
+}
+
+/// Declares the pools of every new verified commit of `repo` with `broker`, while it lives.
+fn redeclare_on_new_commits(broker: &Rc<PoolBroker>, repo: ProjectRepo, settings: PoolsSettings) {
+    let weak: Weak<PoolBroker> = Rc::downgrade(broker);
+    let mut events = repo.repo_events();
+    broker
+        .foreground()
+        .spawn(async move {
+            while let Some(event) = events.next().await {
+                let RepoEvent::VerifiedCommitChanged { commit } = event else {
+                    continue;
+                };
+                if weak.upgrade().is_none() {
+                    return;
+                }
+                let text = match repo.materialize(&commit).await {
+                    Ok(pin) => std::fs::read_to_string(
+                        pin.path().join(DEFINITIONS_DIR).join(POOLS_FILE),
+                    )
+                    .unwrap_or_default(),
+                    Err(error) => {
+                        log::warn!("pools: reading the pools of commit {commit}: {error:#}");
+                        continue;
+                    }
+                };
+                let Some(broker) = weak.upgrade() else {
+                    return;
+                };
+                let (project, machine) =
+                    pool_configs(&text, DeclDefaults::from_settings(&settings));
+                let declared = broker.declare(project, machine);
+                drop(broker);
+                if let Err(error) = declared.await {
+                    log::warn!("pools: declaring the pools of commit {commit}: {error:#}");
+                }
+            }
+        })
+        .detach();
 }

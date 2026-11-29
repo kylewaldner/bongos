@@ -52,6 +52,7 @@ pub enum JobEnd {
 pub struct JobHookCx {
     lane: LaneId,
     run_id: String,
+    project: String,
     writer: Arc<StateWriter>,
     pending: Rc<Cell<bool>>,
     /// The hooks whose `before_job` was called and did not refuse.
@@ -59,14 +60,30 @@ pub struct JobHookCx {
 }
 
 impl JobHookCx {
-    pub(crate) fn new(lane: LaneId, run_id: String, writer: Arc<StateWriter>) -> Self {
+    pub(crate) fn new(
+        lane: LaneId,
+        run_id: String,
+        project: String,
+        writer: Arc<StateWriter>,
+    ) -> Self {
         Self {
             lane,
             run_id,
+            project,
             writer,
             pending: Rc::new(Cell::new(true)),
             owed: Rc::default(),
         }
+    }
+
+    /// The id of the project whose lane runs the job.
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// Whether `before_job` is still pending: it has not resolved and was not dropped.
+    pub fn is_pending(&self) -> bool {
+        self.pending.get()
     }
 
     /// Shows the lane `Waiting` with `reason` while `before_job` is pending. Does nothing once it

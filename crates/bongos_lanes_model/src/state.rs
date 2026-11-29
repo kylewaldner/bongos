@@ -187,9 +187,13 @@ pub enum WaitReason {
         point: String,
         message: String,
     },
-    /// The lane waits for room in the resource pool `name`; its text comes from the pool's owner.
+    /// The lane waits for room in the resource pool `name`; its text comes from the pool's owner,
+    /// which keeps what holds the lane up in `detail` ("release check holds it exclusive, queued
+    /// 03:00").
     Pool {
         name: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
     },
     Failed(String),
     Other(String),
@@ -237,7 +241,10 @@ impl fmt::Display for WaitReason {
             WaitReason::Bound => f.write_str("outside the bound"),
             WaitReason::Finished => f.write_str("finished"),
             WaitReason::Hook { point, message } => write!(f, "{point}: {message}"),
-            WaitReason::Pool { name } => write!(f, "waits for pool {name}"),
+            WaitReason::Pool { name, detail } if detail.is_empty() => {
+                write!(f, "waits for pool {name}")
+            }
+            WaitReason::Pool { name, detail } => write!(f, "waiting for `{name}` ({detail})"),
             WaitReason::Environment(text) | WaitReason::Failed(text) | WaitReason::Other(text) => {
                 f.write_str(text)
             }
