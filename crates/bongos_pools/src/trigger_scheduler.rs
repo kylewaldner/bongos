@@ -29,10 +29,9 @@ use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use gpui::{App, Task};
 
 use crate::triggers::{
-    FiringKind, HistoryEntry, TriggerEvent, TriggerRecord, Triggers, get_record, put_record,
-    stamp,
+    FiringKind, HistoryEntry, TriggerEvent, TriggerRecord, Triggers, get_record, put_record, stamp,
 };
-use crate::{Firing, FireOutcome};
+use crate::{FireOutcome, Firing};
 
 /// The longest the scheduler sleeps between two sweeps.
 pub const WAKE_AT_MOST: Duration = Duration::from_secs(60);
@@ -143,11 +142,7 @@ impl Triggers {
             .profile
             .as_ref()
             .and_then(|profile| profile.schedule(self.project(), &decl.name));
-        Some(effective_schedule(
-            profile.as_ref(),
-            default,
-            decl.catch_up,
-        ))
+        Some(effective_schedule(profile.as_ref(), default, decl.catch_up))
     }
 
     /// The latest slot of trigger `name`'s effective schedule that is not later than now and not
@@ -255,7 +250,10 @@ impl Triggers {
         if let Some(slot) = decision.fire {
             match self.fire(name, Firing::Scheduled { slot }, cx) {
                 FireOutcome::Refused { why } | FireOutcome::Failed { why } => {
-                    log::warn!("triggers: {project}: firing {name} at {}: {why}", stamp(&slot))
+                    log::warn!(
+                        "triggers: {project}: firing {name} at {}: {why}",
+                        stamp(&slot)
+                    )
                 }
                 _ => {}
             }
@@ -368,9 +366,7 @@ impl Triggers {
                 let wait = async_cx.update(|cx| triggers.sweep(cx));
                 drop(triggers);
                 let wait = wait.map_or(WAKE_AT_MOST, |wait| wait.min(WAKE_AT_MOST));
-                background
-                    .timer(wait.max(Duration::from_secs(1)))
-                    .await;
+                background.timer(wait.max(Duration::from_secs(1))).await;
             }
         })
     }

@@ -573,14 +573,14 @@ pub fn workflow_request(
                     merge_into: None,
                 }
             } else {
-                let path = host
-                    .project_repository(repo.as_deref(), cx)
-                    .ok_or_else(|| match repo {
-                        Some(repo) => format!("the project has no repository {repo}"),
-                        None => "the action names a base or a merge_into but no repo, and the \
+                let path =
+                    host.project_repository(repo.as_deref(), cx)
+                        .ok_or_else(|| match repo {
+                            Some(repo) => format!("the project has no repository {repo}"),
+                            None => "the action names a base or a merge_into but no repo, and the \
                                  project does not have exactly one repository"
-                            .to_string(),
-                    })?;
+                                .to_string(),
+                        })?;
                 RunTree::Fresh {
                     repo: Some(path),
                     base: base.clone(),
@@ -633,7 +633,11 @@ impl Settler {
             let Some(mut record) = get_record(tx, name)? else {
                 return Ok(false);
             };
-            if record.firing.as_ref().is_none_or(|marker| marker.run != run) {
+            if record
+                .firing
+                .as_ref()
+                .is_none_or(|marker| marker.run != run)
+            {
                 return Ok(false);
             }
             record.firing = None;
@@ -653,11 +657,14 @@ impl Settler {
         });
         match settled {
             Ok(true) => {}
-            Ok(false) => log::info!(
-                "triggers: {}: {name}: the firing of run {} was settled already",
-                self.project,
-                short_run(run)
-            ),
+            Ok(false) => {
+                log::info!(
+                    "triggers: {}: {name}: the firing of run {} was settled already",
+                    self.project,
+                    short_run(run)
+                );
+                return;
+            }
             Err(error) => log::error!(
                 "triggers: {}: {name}: recording the result of run {}: {error:#}",
                 self.project,

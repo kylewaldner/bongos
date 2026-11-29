@@ -25,8 +25,8 @@ use crate::triggers_tests::{
     utc_zone,
 };
 use crate::{
-    FireOutcome, Firing, FiringKind, PoolsProfileSource, PoolsSettings, TRIGGERS_FILE,
-    TriggerBook, TriggerEvent, TriggerEvents, WAKE_AT_MOST,
+    FireOutcome, Firing, FiringKind, PoolsProfileSource, PoolsSettings, TRIGGERS_FILE, TriggerBook,
+    TriggerEvent, TriggerEvents, WAKE_AT_MOST,
 };
 
 fn stamp_of(offset: chrono::Duration) -> Option<String> {
@@ -61,13 +61,21 @@ fn a_slot_older_than_the_tolerance_is_missed(cx: &mut TestAppContext) {
 
     bench.at(days(1) + hours(3) + minutes(30));
     bench.sweep(cx);
-    assert_eq!(bench.engine.requests().len(), 2, "30 minutes late is still due");
+    assert_eq!(
+        bench.engine.requests().len(),
+        2,
+        "30 minutes late is still due"
+    );
     end_runs(&bench);
     bench.events();
 
     bench.at(days(2) + hours(3) + minutes(31));
     bench.sweep(cx);
-    assert_eq!(bench.engine.requests().len(), 2, "31 minutes late is missed");
+    assert_eq!(
+        bench.engine.requests().len(),
+        2,
+        "31 minutes late is missed"
+    );
     let record = bench.record("nightly");
     assert_eq!(record.last_slot, stamp_of(days(2) + hours(3)));
     assert_eq!(record.last_fired, stamp_of(days(1) + hours(3)));
@@ -84,7 +92,11 @@ fn a_slot_older_than_the_tolerance_is_missed(cx: &mut TestAppContext) {
         }]
     );
     bench.sweep(cx);
-    assert_eq!(bench.record("nightly"), record, "a missed slot is recorded once");
+    assert_eq!(
+        bench.record("nightly"),
+        record,
+        "a missed slot is recorded once"
+    );
 }
 
 // With `catch_up` the latest missed slot fires once, however many were missed.
@@ -219,7 +231,11 @@ fn the_scheduler_wakes_for_its_slot_and_stops_when_dropped(cx: &mut TestAppConte
     bench.at(days(1) + hours(3));
     cx.executor().advance_clock(WAKE_AT_MOST * 2);
     cx.run_until_parked();
-    assert_eq!(bench.engine.requests().len(), 1, "a stopped scheduler claims nothing");
+    assert_eq!(
+        bench.engine.requests().len(),
+        1,
+        "a stopped scheduler claims nothing"
+    );
     assert_eq!(bench.record("nightly").last_slot, stamp_of(hours(3)));
 
     assert!(cx.update(|cx| book.resume("p", cx)));

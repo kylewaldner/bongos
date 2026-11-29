@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use bongos_lanes::{JobEngine, RunEnd};
 use bongos_project_repo::StateWriter;
+use bongos_workflow::WorkflowEvent;
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunId, RunStatus, RunTree, StartRequest, StartSubject};
-use bongos_workflow::WorkflowEvent;
 use bongos_workflow_model::record::StartedBy;
 use bongos_workflow_model::{InputValue, RunOrigin, UnattendedChoice, UnattendedSource};
 use chrono::{DateTime, FixedOffset, TimeZone as _, Utc};
@@ -137,7 +137,7 @@ impl JobEngine for RunEngine {
                 ));
             }
         }
-        let run = request.run_id.clone().expect("a trigger reserves its run id");
+        let run = request.run_id.expect("a trigger reserves its run id");
         self.runs
             .borrow_mut()
             .insert(run.clone(), (workflow, task, RunStatus::Running));
@@ -389,7 +389,7 @@ fn a_timer_starts_its_workflow_once_at_its_slot(cx: &mut TestAppContext) {
         [TriggerEvent::Fired {
             project: "p".to_string(),
             trigger: "nightly".to_string(),
-            run: run.clone()
+            run
         }]
     );
 
@@ -401,7 +401,11 @@ fn a_timer_starts_its_workflow_once_at_its_slot(cx: &mut TestAppContext) {
     bench.at(hours(3) + minutes(5));
     bench.sweep(cx);
     assert_eq!(bench.engine.requests().len(), 1);
-    assert_eq!(bench.record("nightly"), before, "a duplicate writes nothing");
+    assert_eq!(
+        bench.record("nightly"),
+        before,
+        "a duplicate writes nothing"
+    );
     assert!(bench.events().is_empty(), "a duplicate is not told");
 }
 
@@ -428,7 +432,11 @@ fn a_failed_run_does_not_stop_the_next_firing(cx: &mut TestAppContext) {
     );
 
     bench.engine.set(&second, RunStatus::Failed);
-    bench.engine.limits.borrow_mut().insert("check".to_string(), 1);
+    bench
+        .engine
+        .limits
+        .borrow_mut()
+        .insert("check".to_string(), 1);
     bench.events();
     bench.at(days(2) + hours(3));
     bench.sweep(cx);
@@ -469,7 +477,11 @@ fn a_firing_while_its_last_run_is_active_is_skipped(cx: &mut TestAppContext) {
     bench.at(hours(3));
     bench.sweep(cx);
     let run = bench.last_run("nightly");
-    for status in [RunStatus::Running, RunStatus::Halted, RunStatus::WaitingOnYou] {
+    for status in [
+        RunStatus::Running,
+        RunStatus::Halted,
+        RunStatus::WaitingOnYou,
+    ] {
         bench.engine.set(&run, status);
         bench.events();
         let offset = match status {
@@ -573,7 +585,10 @@ fn a_manual_firing_leaves_the_schedule_alone(cx: &mut TestAppContext) {
     )]);
     let bench = Bench::new("p", &text, cx);
     bench.sweep(cx);
-    assert!(bench.engine.requests().is_empty(), "the first evaluation fires nothing");
+    assert!(
+        bench.engine.requests().is_empty(),
+        "the first evaluation fires nothing"
+    );
     bench.at(hours(6));
     bench.sweep(cx);
     let scheduled = bench.last_run("sixhourly");
@@ -588,7 +603,10 @@ fn a_manual_firing_leaves_the_schedule_alone(cx: &mut TestAppContext) {
     assert_eq!(record.last_slot, before.last_slot);
     assert_eq!(record.last_fired, before.last_fired);
     assert_eq!(record.last_run.as_deref(), Some(run.as_str()));
-    assert_eq!(record.last_result, Some(FiringResult::Started { run: run.clone() }));
+    assert_eq!(
+        record.last_result,
+        Some(FiringResult::Started { run: run.clone() })
+    );
     let entry = record.history.last().unwrap();
     assert_eq!(entry.firing, FiringKind::Manual);
     assert_eq!(entry.by.as_deref(), Some("kim"));

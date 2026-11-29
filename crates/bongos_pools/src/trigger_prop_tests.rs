@@ -143,7 +143,11 @@ fn random_firings_never_run_a_slot_twice(cx: &mut TestAppContext) {
             .map(|request| request.run_id.unwrap())
             .collect();
         let unique: BTreeSet<&String> = asked.iter().collect();
-        assert_eq!(unique.len(), asked.len(), "seed {seed}: a run was started twice");
+        assert_eq!(
+            unique.len(),
+            asked.len(),
+            "seed {seed}: a run was started twice"
+        );
         let claimed: BTreeSet<String> = record
             .history
             .iter()
