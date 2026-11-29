@@ -316,6 +316,8 @@ fn a_drain_cancelled_while_it_waits_puts_the_start_back(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(bench.triggers.starts().is_empty(), "taken by the drain");
     drop(drained);
+    // The cancelled drain's future is dropped when the executor next runs it.
+    cx.run_until_parked();
     assert_eq!(bench.triggers.starts().runs(), [("nightly".to_string(), run.clone())]);
     cx.executor().advance_clock(BOUND * 2);
     cx.run_until_parked();
