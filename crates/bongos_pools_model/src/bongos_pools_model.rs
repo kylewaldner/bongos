@@ -7,6 +7,7 @@
 //!
 //! This crate is plain Rust: no gpui, no store, no file access. A missing file is the empty text.
 
+pub mod condition;
 pub mod decl;
 pub mod grant;
 pub mod holder;
@@ -17,6 +18,7 @@ pub mod source;
 pub mod validate;
 pub mod wait_for;
 
+pub use condition::{ConditionView, Edge, Observation, TaskFacts, edge, evaluate, observe};
 pub use decl::{
     Action, AllDone, ExhaustedAction, FieldType, Guard, GuardCheck, ItemField, LaneFields, On,
     Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RunResult, TriggerDecl, lane_fields,
@@ -39,13 +41,16 @@ pub use queue::{
     seq_key, unattended_choice,
 };
 pub use schedule::{
-    Schedule, TimeOfDay, Weekday, parse_duration, parse_every, parse_time, parse_timer,
-    parse_weekday,
+    EffectiveSchedule, GuardFigure, ProfileSchedule, Schedule, ScheduleLayer, SlotDecision,
+    TimeOfDay, Weekday, decide_slots, effective_schedule, missed_note, next_slot, parse_duration,
+    parse_every, parse_time, parse_timer, parse_weekday, slot_key,
 };
 pub use source::{Diagnostic, Located, ParseError, SCHEMA_VERSION};
 pub use validate::{Problem, validate_pools, validate_queues, validate_triggers};
 pub use wait_for::{CycleLink, EdgeEnd, Refused, WaitEdge, judge, project_side_edges, would_cycle};
 
+#[cfg(test)]
+mod condition_tests;
 #[cfg(test)]
 mod decl_tests;
 #[cfg(test)]
@@ -59,7 +64,13 @@ mod needs_tests;
 #[cfg(test)]
 mod queue_tests;
 #[cfg(test)]
+mod schedule_prop_tests;
+#[cfg(test)]
 mod schedule_tests;
+#[cfg(test)]
+mod slot_tests;
+#[cfg(test)]
+mod test_zone;
 #[cfg(test)]
 mod validate_tests;
 #[cfg(test)]
