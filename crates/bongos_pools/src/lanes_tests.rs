@@ -51,10 +51,10 @@ fn no_pools(count: u32) -> String {
     format!("schema = 1\n[[kind]]\nname = \"build\"\ncount = {count}\n")
 }
 
-struct TestHost {
+pub(crate) struct TestHost {
     project: String,
     table: String,
-    graph: RefCell<PickGraph>,
+    pub(crate) graph: RefCell<PickGraph>,
 }
 
 impl LanesHost for TestHost {
@@ -67,7 +67,7 @@ impl LanesHost for TestHost {
     }
 
     fn lane_table(&self, _commit: &str) -> Result<LaneTable, String> {
-        parse_accepting(&self.table, &["kind.binding.pools"]).map_err(|error| error.message)
+        parse_accepting(&self.table, &crate::LANE_TABLE_KEYS).map_err(|error| error.message)
     }
 
     fn check_locations(
@@ -105,11 +105,11 @@ type Observer = Box<dyn Fn(&WorkflowEvent, &mut App)>;
 /// The run engine of the tests: it records every job start and keeps each run's status, which
 /// the test changes.
 #[derive(Default)]
-struct FakeEngine {
+pub(crate) struct FakeEngine {
     jobs: RefCell<Vec<StartRequest>>,
     status: RefCell<BTreeMap<String, (String, RunStatus)>>,
     /// The next job start is refused with this.
-    refuse: RefCell<Option<Refusal>>,
+    pub(crate) refuse: RefCell<Option<Refusal>>,
     observers: RefCell<Vec<Rc<Observer>>>,
 }
 
@@ -178,7 +178,7 @@ impl JobEngine for FakeEngine {
 }
 
 impl FakeEngine {
-    fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
+    pub(crate) fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
         if let Some(entry) = self.status.borrow_mut().get_mut(run) {
             entry.1 = status;
         }
@@ -193,7 +193,7 @@ impl FakeEngine {
         }
     }
 
-    fn job_tasks(&self) -> Vec<String> {
+    pub(crate) fn job_tasks(&self) -> Vec<String> {
         self.jobs
             .borrow()
             .iter()
@@ -234,16 +234,16 @@ fn definitions() -> DefinitionTree {
 }
 
 /// One project's lanes over a fake host and engine.
-struct LaneBench {
+pub(crate) struct LaneBench {
     _root: TempDir,
-    writer: Arc<StateWriter>,
-    host: Rc<TestHost>,
-    engine: Rc<FakeEngine>,
-    lanes: Lanes,
+    pub(crate) writer: Arc<StateWriter>,
+    pub(crate) host: Rc<TestHost>,
+    pub(crate) engine: Rc<FakeEngine>,
+    pub(crate) lanes: Lanes,
 }
 
 impl LaneBench {
-    fn new(project: &str, table: &str, tasks: &[&str]) -> LaneBench {
+    pub(crate) fn new(project: &str, table: &str, tasks: &[&str]) -> LaneBench {
         let root = TempDir::new().unwrap();
         let writer = writer(&location(root.path(), project));
         writer
@@ -270,7 +270,7 @@ impl LaneBench {
         }
     }
 
-    async fn start(&self, cx: &mut TestAppContext) -> LanesStarted {
+    pub(crate) async fn start(&self, cx: &mut TestAppContext) -> LanesStarted {
         let request = StartLanes {
             bound: None,
             max_jobs: None,
@@ -283,15 +283,15 @@ impl LaneBench {
         started
     }
 
-    fn state(&self) -> LanesState {
+    pub(crate) fn state(&self) -> LanesState {
         self.writer.read(read_state).unwrap()
     }
 
-    fn lane(&self, index: u32) -> bongos_lanes_model::LaneRecord {
+    pub(crate) fn lane(&self, index: u32) -> bongos_lanes_model::LaneRecord {
         self.state().lanes[&LaneId::new("build", index)].clone()
     }
 
-    fn run_of(&self, task: &str) -> String {
+    pub(crate) fn run_of(&self, task: &str) -> String {
         self.state()
             .lanes
             .values()
@@ -321,7 +321,7 @@ impl LaneBench {
     }
 
     /// The task is done and its job's run succeeded.
-    fn finish(&self, task: &str, cx: &mut TestAppContext) {
+    pub(crate) fn finish(&self, task: &str, cx: &mut TestAppContext) {
         let run = self.run_of(task);
         {
             let mut graph = self.host.graph.borrow_mut();
@@ -444,7 +444,7 @@ fn turnstile_text() -> String {
     )
 }
 
-// PRD Scenario 1 and acceptance: three lanes hold `jobs` shared; the release check's exclusive
+// Scenario: three lanes hold `jobs` shared; the release check's exclusive
 // request waits; each lane finishes its job and then waits behind it (the turnstile); the release
 // check runs once the last lane finished, and the lanes resume when it ends.
 #[gpui::test]
@@ -606,7 +606,7 @@ fn check_request(run: Option<(String, NodeKey)>) -> PoolRequest {
     }
 }
 
-// PRD 24: a check of a lane job asking for `jobs` shared is satisfied by the job's own hold, even
+// A check of a lane job asking for `jobs` shared is satisfied by the job's own hold, even
 // while a writer waits; a check outside any job queues behind the writer.
 #[gpui::test]
 async fn a_lane_jobs_check_does_not_queue_behind_the_writer(cx: &mut TestAppContext) {
@@ -842,7 +842,7 @@ async fn a_stop_while_waiting_for_the_pools_leaves_no_row(cx: &mut TestAppContex
 async fn a_refusal_after_the_grant_releases_the_hold_once(cx: &mut TestAppContext) {
     let world = World::new();
     let (project, jobs, _) = pools_with_table(&world, cx, &shared_jobs(1));
-    jobs.set_after_grant(Rc::new(|_, _, _| {
+    jobs.set_after_grant(Rc::new(|_, _, _, _| {
         Task::ready(Err(WaitReason::Hook {
             point: "before_job".to_string(),
             message: "preflight failed".to_string(),

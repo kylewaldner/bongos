@@ -317,6 +317,22 @@ struct Entry {
     keep: Option<Lease>,
 }
 
+/// The wait of one ask of a run's own hold, with a flag that says when it has finished, so the
+/// finished ones are dropped at the next ask instead of at the run's end.
+struct RunWait {
+    done: Rc<Cell<bool>>,
+    _task: Task<()>,
+}
+
+/// Sets its flag when dropped: at every end of the wait's future.
+struct DoneFlag(Rc<Cell<bool>>);
+
+impl Drop for DoneFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
 /// A key that waits with no request: asked again later.
 struct Parked {
     run: String,
@@ -344,7 +360,7 @@ struct Worker {
     /// once their broker is open and not draining.
     run_parked: Vec<(String, Vec<Need>)>,
     /// The waits of those asks, by run; dropped when the run ends.
-    run_waits: BTreeMap<String, Vec<Task<()>>>,
+    run_waits: BTreeMap<String, Vec<RunWait>>,
     /// How many store failures were logged as warnings.
     store_warnings: usize,
 }
@@ -836,7 +852,10 @@ impl Worker {
         });
         let weak = Rc::downgrade(this);
         let for_run = run.clone();
+        let done = Rc::new(Cell::new(false));
+        let flag = DoneFlag(done.clone());
         let task = this.borrow().foreground.spawn(async move {
+            let _flag = flag;
             let answer = waiting.ready().await;
             let Some(worker) = weak.upgrade() else {
                 return;
@@ -852,11 +871,10 @@ impl Worker {
                 }
             }
         });
-        this.borrow_mut()
-            .run_waits
-            .entry(run)
-            .or_default()
-            .push(task);
+        let mut worker = this.borrow_mut();
+        let waits = worker.run_waits.entry(run).or_default();
+        waits.retain(|wait| !wait.done.get());
+        waits.push(RunWait { done, _task: task });
     }
 
     /// What a broker's writer change needs at once, before the engine can ask again: binds the

@@ -136,10 +136,11 @@ impl JobHookCx {
 /// dropped.
 pub trait JobHook {
     /// Runs once after a lane tree (a tip or a second tree) of `repo` is made at `path` for the
-    /// first time, before the job uses it. The lane waits for the task; an error leaves the lane
-    /// waiting with its message.
+    /// first time, before the job uses it. The lane (of project `project`) waits for the task; an
+    /// error leaves the lane waiting with its message.
     fn after_tree_created(
         &self,
+        _project: &str,
         _lane: &LaneId,
         _repo: &str,
         _path: &Path,

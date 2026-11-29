@@ -180,7 +180,7 @@ struct DiskFile {
     next_ticket: u64,
     #[serde(default)]
     pools: BTreeMap<String, DiskPool>,
-    /// The project side of the wait-for graph of each `mixed` waiter (D6).
+    /// The project side of the wait-for graph of each `mixed` waiter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     edges: Vec<WaitEdge>,
 }
