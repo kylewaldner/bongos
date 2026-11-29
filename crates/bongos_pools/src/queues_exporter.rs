@@ -92,7 +92,9 @@ impl StateExporter for QueuesExporter {
             let last = items.iter().map(|item| item.seq).max().unwrap_or(0);
             let seq = match table.remove(SEQ_FIELD) {
                 None => i64::try_from(last).context("the sequence of the queue ran out")?,
-                Some(toml::Value::Integer(seq)) if u64::try_from(seq).is_ok_and(|seq| seq >= last) => {
+                Some(toml::Value::Integer(seq))
+                    if u64::try_from(seq).is_ok_and(|seq| seq >= last) =>
+                {
                     seq
                 }
                 Some(_) => bail!("{shown}: `{SEQ_FIELD}` is not a sequence number of its items"),

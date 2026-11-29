@@ -53,14 +53,14 @@ use bongos_pools_model::{
     item_prefix, oldest_takeable, parse_pulls, parse_queues, queue_unattended, secret_field,
     seq_key,
 };
-use bongos_workflow::RunStatus;
-use gpui::App;
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::checks::compile_secret_patterns;
+use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
+use gpui::App;
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -246,12 +246,8 @@ fn owe_exhausted_notice(tx: &mut StateTx, item: &Item) -> Result<()> {
 /// returns them as `(queue, item)`, leaving out an item no longer exhausted (requeued or closed
 /// meanwhile). A store with none is not written.
 pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<(String, u64)>> {
-    let any = writer.read(|read| {
-        Ok(!read
-            .kv(QUEUES_NAMESPACE)
-            .scan(EXHAUSTED_PREFIX)?
-            .is_empty())
-    })?;
+    let any =
+        writer.read(|read| Ok(!read.kv(QUEUES_NAMESPACE).scan(EXHAUSTED_PREFIX)?.is_empty()))?;
     if !any {
         return Ok(Vec::new());
     }
@@ -679,7 +675,13 @@ impl QueuePulls {
     /// What follows from `item` being exhausted in `tx` of `project`: the notice is owed, and for
     /// a `stop` queue every lane whose kind pulls from it is asked to stop (a running one at its
     /// job boundary) with [`StopCause::Extension`].
-    fn exhausted(&self, tx: &mut StateTx, project: Option<&str>, item: &Item, now: &str) -> Result<()> {
+    fn exhausted(
+        &self,
+        tx: &mut StateTx,
+        project: Option<&str>,
+        item: &Item,
+        now: &str,
+    ) -> Result<()> {
         owe_exhausted_notice(tx, item)?;
         let Some(project) = project else {
             return Ok(());
@@ -1030,7 +1032,10 @@ impl QueuePulls {
             ends.push((item.id.clone(), run, end));
         }
         let mut reconciled = Reconciled::default();
-        let writes = marked || ends.iter().any(|(_, _, end)| !matches!(end, ClaimEnd::Keep));
+        let writes = marked
+            || ends
+                .iter()
+                .any(|(_, _, end)| !matches!(end, ClaimEnd::Keep));
         if !writes {
             reconciled.kept = claimed.iter().map(|item| item.seq).collect();
             return Ok(reconciled);
@@ -1400,8 +1405,7 @@ impl QueueClaims {
                 })
                 .unwrap_or_default();
             for entry in &entries {
-                if entry.priority == Priority::AfterPicker && !after_picker.contains(&entry.queue)
-                {
+                if entry.priority == Priority::AfterPicker && !after_picker.contains(&entry.queue) {
                     after_picker.push(entry.queue.clone());
                 }
             }

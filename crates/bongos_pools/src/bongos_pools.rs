@@ -84,7 +84,9 @@ pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
 };
 pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
-pub use participant::{Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs};
+pub use participant::{
+    Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs,
+};
 pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,

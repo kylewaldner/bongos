@@ -197,7 +197,10 @@ async fn the_third_failure_exhausts_the_item_and_notifies_once(cx: &mut TestAppC
     assert!(told.events().is_empty(), "told once");
     assert_eq!(told.notices().len(), 1, "told once");
     assert_eq!(
-        bench.writer.read(|read| read.kv(QUEUES_NAMESPACE).scan("exhausted/")).unwrap(),
+        bench
+            .writer
+            .read(|read| read.kv(QUEUES_NAMESPACE).scan("exhausted/"))
+            .unwrap(),
         [],
         "no notice is owed any more"
     );
@@ -227,7 +230,10 @@ async fn a_stop_queue_stops_its_pulling_lanes_at_their_boundaries(cx: &mut TestA
     assert_eq!(stored(&bench.writer, 1).state, ItemState::Exhausted);
     let stopped = bench.lane(1);
     assert_eq!(stopped.state, LaneState::Stopped);
-    assert_eq!(stopped.reason, Some(WaitReason::Other(STOP_TEXT.to_string())));
+    assert_eq!(
+        stopped.reason,
+        Some(WaitReason::Other(STOP_TEXT.to_string()))
+    );
     assert!(stopped.job.is_none());
     let running = bench.lane(2);
     assert_eq!(running.state, LaneState::Running);
@@ -242,7 +248,10 @@ async fn a_stop_queue_stops_its_pulling_lanes_at_their_boundaries(cx: &mut TestA
     set(&bench, &second, RunStatus::Succeeded, cx);
     let stopped = bench.lane(2);
     assert_eq!(stopped.state, LaneState::Stopped);
-    assert_eq!(stopped.reason, Some(WaitReason::Other(STOP_TEXT.to_string())));
+    assert_eq!(
+        stopped.reason,
+        Some(WaitReason::Other(STOP_TEXT.to_string()))
+    );
     assert_eq!(stored(&bench.writer, 2).state, ItemState::Done);
     assert_eq!(stored(&bench.writer, 3).state, ItemState::Open);
 
@@ -253,7 +262,10 @@ async fn a_stop_queue_stops_its_pulling_lanes_at_their_boundaries(cx: &mut TestA
     let _again = bench.start(cx).await;
     let stopped = bench.lane(1);
     assert_eq!(stopped.state, LaneState::Stopped);
-    assert_eq!(stopped.reason, Some(WaitReason::Other(STOP_TEXT.to_string())));
+    assert_eq!(
+        stopped.reason,
+        Some(WaitReason::Other(STOP_TEXT.to_string()))
+    );
     assert_eq!(item_jobs(&bench).len(), jobs, "no work was taken");
     assert_eq!(stored(&bench.writer, 3).state, ItemState::Open);
 
@@ -301,7 +313,10 @@ async fn requeue_resets_attempts_and_the_item_is_taken_first(cx: &mut TestAppCon
 
     assert_eq!(requeued.state, ItemState::Open);
     assert_eq!(requeued.attempts, 0);
-    assert_eq!(requeued.failures, exhausted.failures, "the failures are kept");
+    assert_eq!(
+        requeued.failures, exhausted.failures,
+        "the failures are kept"
+    );
     assert_eq!(requeued.seq, 1, "its push order is kept");
     assert!(requeued.refused.is_none());
     assert!(requeued.claim.is_none());
@@ -332,9 +347,7 @@ async fn close_by_hand_refuses_a_claimed_item(_cx: &mut TestAppContext) {
     put(&bench.writer, &exhausted);
     let queues = queues("p", &bench.writer, &book);
 
-    let error = queues
-        .close("fixes", 1, "kim", "not needed")
-        .unwrap_err();
+    let error = queues.close("fixes", 1, "kim", "not needed").unwrap_err();
     assert_eq!(
         format!("{error:#}"),
         "item 1 of fixes is queue fixes item 1 claimed by lane build-1; cancel its run first"
@@ -399,9 +412,11 @@ async fn a_run_that_failed_while_nothing_watched_is_closed_and_counted_once(
         .engine
         .record("0190failed", RunStatus::Failed, Some("node failed: boom"));
     put_claimed(&bench.writer, 2, "0190closed", 0);
-    bench
-        .engine
-        .record("0190closed", RunStatus::Cancelled, Some("node failed: bang"));
+    bench.engine.record(
+        "0190closed",
+        RunStatus::Cancelled,
+        Some("node failed: bang"),
+    );
     put_claimed(&bench.writer, 3, "0190last", 2);
     bench
         .engine
@@ -415,15 +430,25 @@ async fn a_run_that_failed_while_nothing_watched_is_closed_and_counted_once(
         Some(RunStatus::Cancelled),
         "the failed run is closed"
     );
-    assert_eq!(bench.engine.cancels.get(), 2, "only the failed runs are cancelled");
+    assert_eq!(
+        bench.engine.cancels.get(),
+        2,
+        "only the failed runs are cancelled"
+    );
     let first = stored(&bench.writer, 1);
     assert_eq!(first.state, ItemState::Open);
     assert_eq!(first.attempts, 1);
-    assert_eq!(first.failures, [failure(1, "0190failed", "node failed: boom")]);
+    assert_eq!(
+        first.failures,
+        [failure(1, "0190failed", "node failed: boom")]
+    );
     let second = stored(&bench.writer, 2);
     assert_eq!(second.state, ItemState::Open);
     assert_eq!(second.attempts, 1);
-    assert_eq!(second.failures, [failure(1, "0190closed", "node failed: bang")]);
+    assert_eq!(
+        second.failures,
+        [failure(1, "0190closed", "node failed: bang")]
+    );
     let last = stored(&bench.writer, 3);
     assert_eq!(last.state, ItemState::Exhausted);
     assert_eq!(last.attempts, 3);
@@ -434,7 +459,11 @@ async fn a_run_that_failed_while_nothing_watched_is_closed_and_counted_once(
 
     let before = generation(&bench);
     assert_eq!(reconcile(&pulls, "p", &bench, cx), Reconciled::default());
-    assert_eq!(generation(&bench), before, "a second reconcile writes nothing");
+    assert_eq!(
+        generation(&bench),
+        before,
+        "a second reconcile writes nothing"
+    );
     assert_eq!(stored(&bench.writer, 1).attempts, 1, "counted once");
     assert_eq!(bench.engine.cancels.get(), 2);
 }
@@ -455,7 +484,11 @@ async fn a_live_interrupted_run_keeps_its_claim_until_it_is_cancelled(cx: &mut T
     let reconciled = reconcile(&pulls, "p", &bench, cx);
     assert_eq!(reconciled.kept, [1]);
     assert_eq!(generation(&bench), before, "a kept claim writes nothing");
-    assert_eq!(claimed(&bench.writer)[0].2, run, "the claim stays with its run");
+    assert_eq!(
+        claimed(&bench.writer)[0].2,
+        run,
+        "the claim stays with its run"
+    );
     set(&bench, &run, RunStatus::Halted, cx);
     assert_eq!(reconcile(&pulls, "p", &bench, cx).kept, [1]);
 
@@ -496,7 +529,11 @@ async fn a_failed_cancel_is_tried_again_and_counts_the_attempt_once(cx: &mut Tes
     fail(&bench, &run, "node failed: boom", cx);
     assert_eq!(bench.engine.run_status(&run), Some(RunStatus::Failed));
     assert_eq!(bench.engine.cancels.get(), 1);
-    assert_eq!(claimed(&bench.writer)[0].2, run, "the claim stays with the open run");
+    assert_eq!(
+        claimed(&bench.writer)[0].2,
+        run,
+        "the claim stays with the open run"
+    );
     assert_eq!(job_run(&bench, 1), run);
     assert_eq!(bench.lane(1).state, LaneState::Running);
 
@@ -529,7 +566,10 @@ async fn reconcile_closes_a_failed_run_whose_cancel_failed(cx: &mut TestAppConte
     let item = item(&bench);
     assert_eq!(item.attempts, 1, "counted once");
     assert_eq!(item.failures, [failure(1, &run, "node failed: boom")]);
-    assert_eq!(reconcile(&pulls, "p", &bench, cx).counted, Vec::<u64>::new());
+    assert_eq!(
+        reconcile(&pulls, "p", &bench, cx).counted,
+        Vec::<u64>::new()
+    );
     assert_eq!(crate::queue_ends_tests::item(&bench).attempts, 1);
 }
 
@@ -563,7 +603,10 @@ async fn export_and_import_round_trip_items_and_a_restored_claim_is_reconciled(
         .unwrap();
     let exported = items(&source.writer);
 
-    let files = source.writer.read(|read| QueuesExporter.export(read)).unwrap();
+    let files = source
+        .writer
+        .read(|read| QueuesExporter.export(read))
+        .unwrap();
     assert_eq!(
         files
             .iter()
@@ -590,7 +633,10 @@ async fn export_and_import_round_trip_items_and_a_restored_claim_is_reconciled(
     assert_eq!(seq, Some(toml::Value::Integer(5)));
     assert!(marker.is_some());
     assert_eq!(
-        plain.writer.read(|read| QueuesExporter.export(read)).unwrap(),
+        plain
+            .writer
+            .read(|read| QueuesExporter.export(read))
+            .unwrap(),
         files,
         "a round trip changes nothing"
     );
@@ -609,10 +655,17 @@ async fn export_and_import_round_trip_items_and_a_restored_claim_is_reconciled(
     cx.run_until_parked();
 
     let restored = items(&target.writer);
-    assert_eq!(restored.iter().map(|item| item.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(
+        restored.iter().map(|item| item.seq).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
     assert_eq!(restored[0], exported[0], "the failures are kept");
     assert_eq!(restored[2], exported[2]);
-    assert_eq!(restored[1].state, ItemState::Open, "the lost claim reopened");
+    assert_eq!(
+        restored[1].state,
+        ItemState::Open,
+        "the lost claim reopened"
+    );
     assert!(restored[1].claim.is_none());
     assert_eq!(restored[1].attempts, 0);
     assert_eq!(
@@ -625,22 +678,23 @@ async fn export_and_import_round_trip_items_and_a_restored_claim_is_reconciled(
     assert!(
         plain
             .writer
-            .transact(|tx| QueuesExporter.import(
-                tx,
-                &[(files[0].0.clone(), "item = 3".to_string())]
-            ))
+            .transact(
+                |tx| QueuesExporter.import(tx, &[(files[0].0.clone(), "item = 3".to_string())])
+            )
             .is_err()
     );
-    assert_eq!(items(&plain.writer), exported, "a bad snapshot leaves the state alone");
+    assert_eq!(
+        items(&plain.writer),
+        exported,
+        "a bad snapshot leaves the state alone"
+    );
 }
 
 // Dry run: each free lane names the item it would pull before the picker (with its fields), each
 // queue pulled after the picker its open items, a lane of a `stop` queue holding an exhausted
 // item its stop; and a project's lines never name another project's items.
 #[gpui::test]
-async fn the_dry_run_prints_the_item_a_lane_would_pull_before_the_picker(
-    _cx: &mut TestAppContext,
-) {
+async fn the_dry_run_prints_the_item_a_lane_would_pull_before_the_picker(_cx: &mut TestAppContext) {
     let first = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &[]);
     let second = LaneBench::new("q", &pulls_table(2, "before_picker", ""), &[]);
     let book = book("p", FIXES);
@@ -664,11 +718,7 @@ async fn the_dry_run_prints_the_item_a_lane_would_pull_before_the_picker(
     }
 
     assert_eq!(
-        pulls.explain(
-            "p",
-            &first.state(),
-            &lane_table(2, "before_picker")
-        ),
+        pulls.explain("p", &first.state(), &lane_table(2, "before_picker")),
         [
             "build-1 would pull fixes item 3 (test parser::tests::nested) before the picker",
             "build-2 would pull fixes item 4 (test lexer::tests::eof) before the picker",
@@ -676,22 +726,14 @@ async fn the_dry_run_prints_the_item_a_lane_would_pull_before_the_picker(
         ]
     );
     assert_eq!(
-        pulls.explain(
-            "p",
-            &first.state(),
-            &lane_table(1, "after_picker")
-        ),
+        pulls.explain("p", &first.state(), &lane_table(1, "after_picker")),
         [
             "fixes: 2 open, after the picker",
             "queue fixes: 2 open, 0 refused until a change, 0 exhausted",
         ]
     );
     assert_eq!(
-        pulls.explain(
-            "q",
-            &second.state(),
-            &lane_table(2, "before_picker")
-        ),
+        pulls.explain("q", &second.state(), &lane_table(2, "before_picker")),
         [
             "build-1 would pull fixes item 1 (test other::project) before the picker",
             "queue fixes: 1 open, 0 refused until a change, 0 exhausted",
@@ -707,22 +749,14 @@ async fn the_dry_run_prints_the_item_a_lane_would_pull_before_the_picker(
         .read(|read| claims.refresh("q", read, &stopping))
         .unwrap();
     assert_eq!(
-        pulls.explain(
-            "q",
-            &second.state(),
-            &lane_table(1, "before_picker")
-        ),
+        pulls.explain("q", &second.state(), &lane_table(1, "before_picker")),
         [
             format!("build-1 would stop: {STOP_TEXT}"),
             "queue fixes: 0 open, 0 refused until a change, 1 exhausted".to_string(),
         ]
     );
     assert_eq!(
-        pulls.explain(
-            "p",
-            &first.state(),
-            &lane_table(1, "before_picker")
-        )[0],
+        pulls.explain("p", &first.state(), &lane_table(1, "before_picker"))[0],
         "build-1 would pull fixes item 3 (test parser::tests::nested) before the picker",
         "another project's exhausted item stops nothing here"
     );
@@ -750,10 +784,22 @@ async fn exhaustion_and_reconcile_stay_within_their_project(cx: &mut TestAppCont
     put_item(&second.writer, 2, &[("test", "u")]);
     let first_started = first.start(cx).await;
     let second_started = second.start(cx).await;
-    let (first_watch, first_told) =
-        queue_watch("p1", &first, &book, &claims, &pulls, first_started.dispatcher);
-    let (second_watch, second_told) =
-        queue_watch("p2", &second, &book, &claims, &pulls, second_started.dispatcher);
+    let (first_watch, first_told) = queue_watch(
+        "p1",
+        &first,
+        &book,
+        &claims,
+        &pulls,
+        first_started.dispatcher,
+    );
+    let (second_watch, second_told) = queue_watch(
+        "p2",
+        &second,
+        &book,
+        &claims,
+        &pulls,
+        second_started.dispatcher,
+    );
     cx.update(|cx| watch_queues(first_watch, cx));
     cx.update(|cx| watch_queues(second_watch, cx));
 

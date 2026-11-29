@@ -26,7 +26,11 @@ use crate::queues_tests::{
 };
 
 /// Registers the queue pulls of `book`, noting claims in `claims`.
-pub(crate) fn register(cx: &mut TestAppContext, book: &QueueBook, claims: &QueueClaims) -> Arc<QueuePulls> {
+pub(crate) fn register(
+    cx: &mut TestAppContext,
+    book: &QueueBook,
+    claims: &QueueClaims,
+) -> Arc<QueuePulls> {
     let pulls = Arc::new(QueuePulls::new(book.clone(), clock()).with_claims(claims.clone()));
     let registered = pulls.clone();
     cx.update(|cx| PickExtensions::register(registered, cx));
@@ -35,11 +39,8 @@ pub(crate) fn register(cx: &mut TestAppContext, book: &QueueBook, claims: &Queue
 
 /// The lane table of `count` build lanes pulling `fixes` with `priority`.
 pub(crate) fn lane_table(count: u32, priority: &str) -> bongos_lanes_model::LaneTable {
-    bongos_lanes_model::parse_accepting(
-        &pulls_table(count, priority, ""),
-        &crate::LANE_TABLE_KEYS,
-    )
-    .unwrap()
+    bongos_lanes_model::parse_accepting(&pulls_table(count, priority, ""), &crate::LANE_TABLE_KEYS)
+        .unwrap()
 }
 
 /// The run of lane `build-<index>`'s job.
