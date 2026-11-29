@@ -32,7 +32,7 @@ use bongos_pools_model::{
     PoolState, PoolTable, Timestamp, lane_fields, parse_need,
 };
 use bongos_work::OpenProjectRepos;
-use gpui::{App, ForegroundExecutor, Global, Task};
+use gpui::{App, AppContext as _, ForegroundExecutor, Global, Task};
 
 use crate::broker::{Lease, PoolBroker, Request, StatusSource, WaitStatus51};
 use crate::checks::PoolsForChecks;
