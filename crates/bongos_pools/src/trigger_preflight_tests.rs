@@ -48,11 +48,13 @@ fn waiting_preflight(cx: &mut TestAppContext) -> (WaitingAnswers, Rc<Cell<u32>>)
                 pushed
                     .borrow_mut()
                     .push((project.to_string(), trigger.to_string(), send));
-                let mut guard = DropCount {
+                let guard = DropCount {
                     count: counter.clone(),
                     resolved: false,
                 };
                 cx.spawn(async move |_| {
+                    // The whole guard moves in, so it drops with the check's task.
+                    let mut guard = guard;
                     let answer = receive.await.unwrap_or(Ok(()));
                     guard.resolved = true;
                     answer
