@@ -66,15 +66,7 @@ fn waiting_preflight(cx: &mut TestAppContext) -> (WaitingAnswers, Rc<Cell<u32>>)
     (answers, dropped)
 }
 
-type WaitingAnswers = Rc<
-    RefCell<
-        Vec<(
-            String,
-            String,
-            oneshot::Sender<Result<(), Vec<Problem>>>,
-        )>,
-    >,
->;
+type WaitingAnswers = Rc<RefCell<Vec<(String, String, oneshot::Sender<Result<(), Vec<Problem>>>)>>>;
 
 /// Counts one drop of a preflight check that did not resolve.
 struct DropCount {
@@ -445,7 +437,10 @@ fn the_host_stays_for_firings_and_with_keep_host_alive_for_timers(cx: &mut TestA
     set_keep_host_alive(true, cx);
     assert!(keeping_alive(cx));
     book.stop("p");
-    assert!(!keeping_alive(cx), "a drained project's timers do not keep it");
+    assert!(
+        !keeping_alive(cx),
+        "a drained project's timers do not keep it"
+    );
     set_keep_host_alive(false, cx);
     cx.update(|cx| book.resume("p", cx));
     assert!(!keeping_alive(cx));

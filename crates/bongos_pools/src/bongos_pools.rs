@@ -113,8 +113,8 @@ pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, t
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringMarker,
-    FiringResult, HistoryEntry, InFlightStart, InFlightStarts, TRIGGERS_NAMESPACE, TriggerClock,
-    PreflightCheck, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight,
+    FiringResult, HistoryEntry, InFlightStart, InFlightStarts, PreflightCheck, TRIGGERS_NAMESPACE,
+    TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight,
     TriggerRecord, Triggers, TriggersParts, preflight_refusal_text, preflight_timeout_text,
     read_trigger, system_trigger_clock,
 };
@@ -509,10 +509,10 @@ mod references_tests;
 #[cfg(test)]
 mod store_test_support;
 #[cfg(test)]
+mod trigger_preflight_tests;
+#[cfg(test)]
 mod trigger_prop_tests;
 #[cfg(test)]
 mod trigger_scheduler_tests;
-#[cfg(test)]
-mod trigger_preflight_tests;
 #[cfg(test)]
 mod triggers_tests;

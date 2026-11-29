@@ -49,8 +49,8 @@ pub use host_file::{
 };
 pub use host_process::{
     BUSY_RECHECK, EngineHostProcess, HostBusy, HostBusySources, HostDrain, HostProcessOptions,
-    held_by_message,
-    host_is_busy, open_host_writer, stop_serving, take_host_writer, wait_until_idle,
+    held_by_message, host_is_busy, open_host_writer, stop_serving, take_host_writer,
+    wait_until_idle,
 };
 pub use participants::{WriterParticipant, WriterParticipants};
 pub use protocol::{

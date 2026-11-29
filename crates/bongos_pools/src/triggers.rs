@@ -1048,26 +1048,32 @@ impl Triggers {
         let task = parts.foreground.spawn(async move {
             // The preflight, between the claim and the start. It writes nothing: a writer that
             // dies here leaves only the claim's marker.
-            let checks = async_cx.update(|cx| TriggerPreflight::start(&settler.project, &decl.name, cx));
+            let checks =
+                async_cx.update(|cx| TriggerPreflight::start(&settler.project, &decl.name, cx));
             let refused = preflight(checks, timeout, &background).await;
             let result = match refused {
                 Some(failed) => failed,
                 None => async_cx.update(|cx| {
-                let mut request =
-                    match workflow_request(&settler.project, &decl, &reserved, host.as_ref(), cx) {
+                    let mut request = match workflow_request(
+                        &settler.project,
+                        &decl,
+                        &reserved,
+                        host.as_ref(),
+                        cx,
+                    ) {
                         Ok(request) => request,
                         Err(why) => return FiringResult::Failed { why },
                     };
-                request.env = profile
-                    .as_ref()
-                    .map(|profile| profile.trigger_env(&settler.project, &decl.name))
-                    .unwrap_or_default();
-                let workflow = request.workflow.clone().unwrap_or_default();
-                match engine.start(request, cx) {
-                    Ok(run) => FiringResult::Started { run },
-                    Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
-                }
-            }),
+                    request.env = profile
+                        .as_ref()
+                        .map(|profile| profile.trigger_env(&settler.project, &decl.name))
+                        .unwrap_or_default();
+                    let workflow = request.workflow.clone().unwrap_or_default();
+                    match engine.start(request, cx) {
+                        Ok(run) => FiringResult::Started { run },
+                        Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
+                    }
+                }),
             };
             settler.settle(&decl.name, &reserved, &result);
             if let Some(starts) = starts.upgrade() {
