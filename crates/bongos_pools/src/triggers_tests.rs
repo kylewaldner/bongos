@@ -95,6 +95,14 @@ impl RunEngine {
         self.runs.borrow().keys().cloned().collect()
     }
 
+    /// Records run `run` of `workflow` as the engine's own start would, without a request: a
+    /// start whose `run.toml` was written before its writer died.
+    pub(crate) fn insert_run(&self, run: &str, workflow: &str, status: RunStatus) {
+        self.runs
+            .borrow_mut()
+            .insert(run.to_string(), (workflow.to_string(), None, status));
+    }
+
     pub(crate) fn set(&self, run: &str, status: RunStatus) {
         if let Some(entry) = self.runs.borrow_mut().get_mut(run) {
             entry.2 = status;

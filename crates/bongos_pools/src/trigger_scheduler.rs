@@ -86,6 +86,14 @@ pub fn missed_text(slot: &DateTime<Utc>, zone: Zone) -> String {
     }
 }
 
+/// The time of day of `slot` in `zone`, such as `03:00`.
+pub fn slot_label(slot: &DateTime<Utc>, zone: Zone) -> String {
+    match zone {
+        Zone::Local => slot.with_timezone(&Local).format("%H:%M").to_string(),
+        Zone::Fixed(offset) => slot.with_timezone(&offset).format("%H:%M").to_string(),
+    }
+}
+
 /// The slots of `schedule` in `(after, until]`, the earliest `cap` of them, and whether there
 /// are more.
 fn slots_between(
@@ -384,10 +392,24 @@ pub struct TriggerBook(Rc<RefCell<BTreeMap<String, Booked>>>);
 
 impl TriggerBook {
     /// Keeps `triggers` for its project and runs its scheduler, in place of the project's
-    /// earlier triggers and scheduler.
+    /// earlier triggers and scheduler: a writer start.
+    ///
+    /// Before the scheduler's first sweep, and before `triggers` are in the book (so nothing
+    /// fires them meanwhile), the earlier triggers are dropped with every start of theirs that
+    /// is still in flight (a writer gone, whose start task never ran), and then every `firing`
+    /// marker a dead writer left is settled ([`Triggers::settle_markers`], D13 step 0). So the
+    /// first sweep sees a handed-back slot as unfired and never refires a started one.
     pub fn start(&self, triggers: Triggers, cx: &mut App) {
-        let scheduler = triggers.run_scheduler(cx);
         let project = triggers.project().to_string();
+        let earlier = self.0.borrow_mut().remove(&project);
+        if let Some(earlier) = earlier {
+            if !earlier.triggers.starts().is_same(triggers.starts()) {
+                drop(earlier.triggers.starts().take_all());
+            }
+            drop(earlier);
+        }
+        triggers.settle_markers(cx);
+        let scheduler = triggers.run_scheduler(cx);
         let earlier = self.0.borrow_mut().insert(
             project,
             Booked {
