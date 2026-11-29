@@ -16,7 +16,7 @@ use crate::broker_tests::{POLL, Project, ask, lease, need, pool, timing, watch};
 use crate::nodes_tests::{Bench, KEEPING, LiveRunner, SINGLE, keeping, run_id, step};
 use crate::store_test_support::host;
 use crate::{
-    BrokerParts, PoolBroker, PoolStore as _, PoolsEvent, PoolsForChecks, PoolsNodes, ProjectStore,
+    BrokerParts, PoolBroker, PoolsEvent, PoolsForChecks, PoolsNodes, ProjectStore,
 };
 
 /// A broker of the bench's project in process `host`, over the same project store (another
@@ -182,7 +182,8 @@ fn a_node_pool_waiting_at_the_handover_is_asked_again_and_granted_in_the_host(
     );
     assert_eq!(bench.holders("m"), [("x".to_string(), Level::Job)]);
 
-    let mut side = HostSide::new(cx, broker_in(cx, &bench, host(2)));
+    let host_broker = broker_in(cx, &bench, host(2));
+    let mut side = HostSide::new(cx, host_broker);
     side.add(1, SINGLE);
     side.settle(cx);
     let table = bench.table();
