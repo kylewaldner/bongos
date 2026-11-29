@@ -53,6 +53,7 @@ use crate::machine_store::{LockBusy, LockWait, MachineStore};
 use crate::mixed::{MachineHalfUnwritten, transact_mixed};
 use crate::project_store::ProjectStore;
 use crate::store::{PoolStore as _, StoreContext};
+use crate::triggers::InFlightStarts;
 use crate::{PoolsSettings, machine_store_dir};
 
 pub use bongos_pools_model::Blocked;
@@ -505,6 +506,8 @@ fn next_request() -> RequestId {
 /// waiter rows; live leases still release their holds when dropped.
 pub struct PoolBroker {
     shared: Rc<Shared>,
+    /// The project's trigger firings whose run start has not returned yet.
+    starts: InFlightStarts,
 }
 
 impl PoolBroker {
@@ -529,7 +532,15 @@ impl PoolBroker {
         });
         // Prunes the machine store before the first grant (the project store pruned at open).
         shared.push(Op::Poll);
-        PoolBroker { shared }
+        PoolBroker {
+            shared,
+            starts: InFlightStarts::default(),
+        }
+    }
+
+    /// The starts of the project's trigger firings still in flight, which a drain awaits.
+    pub fn starts(&self) -> InFlightStarts {
+        self.starts.clone()
     }
 
     pub fn project(&self) -> &ProjectRef {

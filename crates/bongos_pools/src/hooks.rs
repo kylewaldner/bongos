@@ -45,8 +45,8 @@ use anyhow::Result;
 use bongos_lanes::{BEFORE_JOB, JobEnd};
 use bongos_lanes_model::{EnvEdit, JobRecord, LaneId, RunSubject, WaitReason};
 use bongos_pools_model::{
-    Holder, HolderLabel, HolderPath, HostRef, Level, Need, OwnerKey, lane_fields, parse_duration,
-    parse_need,
+    Holder, HolderLabel, HolderPath, HostRef, Level, Need, OwnerKey, ProfileSchedule, lane_fields,
+    parse_duration, parse_need,
 };
 use bongos_project_repo::StateWriter;
 use bongos_workflow::process::ProcessRecord;
@@ -99,6 +99,12 @@ pub trait PoolsProfileSource {
     /// This machine's script for `point` of `lane`: an absolute path, run as it is instead of the
     /// declaration's. Asked only for a point the lane's binding declares.
     fn hook_script(&self, _project: &str, _lane: &LaneId, _point: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// This machine's schedule for timer trigger `trigger` of `project`, which wins over the
+    /// declaration's portable one.
+    fn schedule(&self, _project: &str, _trigger: &str) -> Option<ProfileSchedule> {
         None
     }
 }
@@ -538,6 +544,11 @@ impl Hooks {
     /// Makes `source` the machine's say over hook scripts.
     pub fn set_profile(&self, source: Rc<dyn PoolsProfileSource>) {
         *self.inner.profile.borrow_mut() = Some(source);
+    }
+
+    /// The machine's profile, once one was set.
+    pub fn profile(&self) -> Option<Rc<dyn PoolsProfileSource>> {
+        self.inner.profile.borrow().clone()
     }
 
     /// How many hooks of `lane` of `project` run now.

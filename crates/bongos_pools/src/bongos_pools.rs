@@ -16,7 +16,10 @@
 //! binding `pools` ([`JobPools`], a job hook, with the text of a lane waiting on a pool). The
 //! binding's `hooks` run through [`hooks::Hooks`], plugged into the same job hook. Queue items are
 //! pushed with [`Queues::push`] and claimed by lanes in their picks through [`QueuePulls`], a pick
-//! extension; [`QueueClaims`] makes a claimed item's task started for the landings.
+//! extension; [`QueueClaims`] makes a claimed item's task started for the landings. The
+//! project's triggers ([`Triggers`], kept in a [`TriggerBook`]) fire in the writer, a timer's
+//! slots by one scheduler per project, and each firing's start is kept in the broker's
+//! [`InFlightStarts`].
 
 pub mod broker;
 pub mod checks;
@@ -36,6 +39,8 @@ mod queues_exporter;
 mod references;
 mod settings;
 mod store;
+pub mod trigger_scheduler;
+pub mod triggers;
 
 use std::path::{Component, Path};
 use std::rc::Rc;
@@ -105,6 +110,13 @@ pub use references::{
 };
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, this_host};
+pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after};
+pub use triggers::{
+    AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringMarker,
+    FiringResult, HistoryEntry, InFlightStart, InFlightStarts, TRIGGERS_NAMESPACE, TriggerClock,
+    TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerRecord, Triggers,
+    TriggersParts, read_trigger, system_trigger_clock,
+};
 
 /// The name of the landing check over the references between folders.
 pub const POOL_REFERENCES: &str = "pool-references";
@@ -133,6 +145,8 @@ struct Registration {
     hooks: Option<Hooks>,
     /// The queues of each project this process is the writer of.
     queues: Option<QueueBook>,
+    /// The triggers of each project this process is the writer of.
+    triggers: Option<TriggerBook>,
 }
 
 impl Global for Registration {}
@@ -184,13 +198,17 @@ fn sync_registration(cx: &mut App) {
     let pulls = Arc::new(QueuePulls::new(book.clone(), system_clock()).with_claims(claims.clone()));
     let queue_events = QueueEvents::default();
     cx.set_global(queue_events.clone());
+    let trigger_book = TriggerBook::default();
+    let trigger_events = TriggerEvents::default();
+    cx.set_global(trigger_events.clone());
     WriterParticipants::register(
         Rc::new(
             PoolsParticipant::new(checks.clone())
                 .with_goals(goals.clone())
                 .with_hooks(hooks.clone())
                 .with_queues(book.clone(), claims.clone())
-                .with_queue_pulls(pulls.clone(), queue_events),
+                .with_queue_pulls(pulls.clone(), queue_events)
+                .with_triggers(trigger_book.clone(), trigger_events),
         ),
         cx,
     );
@@ -219,6 +237,14 @@ fn sync_registration(cx: &mut App) {
     registration.nodes = Some(nodes);
     registration.jobs = Some(jobs);
     registration.hooks = Some(hooks);
+    registration.triggers = Some(trigger_book);
+}
+
+/// The triggers of each project this process is the writer of, once `pools.enabled` registered
+/// them: [`Triggers::fire`] of a project's entry fires one.
+pub fn trigger_book(cx: &App) -> Option<TriggerBook> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.triggers.clone())
 }
 
 fn sync_queue_limits(pulls: &QueuePulls, cx: &App) {
@@ -465,3 +491,9 @@ mod queues_tests;
 mod references_tests;
 #[cfg(test)]
 mod store_test_support;
+#[cfg(test)]
+mod trigger_prop_tests;
+#[cfg(test)]
+mod trigger_scheduler_tests;
+#[cfg(test)]
+mod triggers_tests;
