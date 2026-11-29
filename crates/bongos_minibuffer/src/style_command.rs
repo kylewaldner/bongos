@@ -74,7 +74,7 @@ pub(crate) fn write_style(fs: Arc<dyn Fs>, style: MinibufferStyleContent, cx: &A
 }
 
 /// The `SetStyle` action: opens the picker in the active window, and is `false` without one.
-pub(crate) fn open_from_action(cx: &mut App) -> bool {
+pub(crate) fn open_for_action(cx: &mut App) -> bool {
     let Some(window) = cx.active_window() else {
         return false;
     };

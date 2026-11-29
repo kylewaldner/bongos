@@ -279,6 +279,9 @@ pub(crate) fn start(
         .free_input(true)
         .free_input_only_on_confirm_input()
         .accept(|input| !input.trim().is_empty(), "Give the name of a file")
+        .hint(zed_actions::minibuffer::Confirm, "open")
+        .hint(zed_actions::minibuffer::Actions, "actions")
+        .hint(zed_actions::minibuffer::ConfirmInput, "create")
         .source(Source::Dynamic(Box::new(move |query, cancel, cx| {
             let (mut sender, receiver) = mpsc::channel(1);
             if let Some(abs_path) = typed_path(&query) {

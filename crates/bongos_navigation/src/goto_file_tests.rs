@@ -246,6 +246,22 @@ async fn goto_file_empty_input_lists_recent_files_first(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn goto_file_declares_the_open_actions_and_create_key_hints(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = setup(cx, tree(), &[]).await;
+    let cx = &mut cx;
+    let handle = open_picker(&workspace, cx);
+    let hints = cx.read(|cx| handle.hint_labels(cx));
+    assert_eq!(
+        hints,
+        [
+            (gpui::Action::name(&minibuffer::Confirm), "open".to_string()),
+            (gpui::Action::name(&minibuffer::Actions), "actions".to_string()),
+            (gpui::Action::name(&minibuffer::ConfirmInput), "create".to_string()),
+        ]
+    );
+}
+
+#[gpui::test]
 async fn goto_file_leaves_out_ignored_files(cx: &mut TestAppContext) {
     let (workspace, mut cx) = setup(cx, tree(), &[]).await;
     let cx = &mut cx;
