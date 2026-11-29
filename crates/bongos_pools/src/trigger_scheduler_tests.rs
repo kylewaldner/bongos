@@ -467,3 +467,122 @@ fn end_runs_of(engine: &RunEngine) {
         engine.set(&run, RunStatus::Succeeded);
     }
 }
+
+/// The engine host's triggers of `bench`'s project: over the same store and clock (the writer
+/// moved to it), with an engine and listeners of their own.
+fn host_triggers(
+    bench: &Bench,
+    cx: &mut TestAppContext,
+) -> (
+    crate::Triggers,
+    Rc<RunEngine>,
+    futures::channel::mpsc::UnboundedReceiver<TriggerEvent>,
+) {
+    let engine = Rc::new(RunEngine::default());
+    let events = TriggerEvents::default();
+    let heard = events.subscribe();
+    let clock = bench.now.clone();
+    let triggers = cx.update(|cx| {
+        crate::Triggers::new(crate::TriggersParts {
+            project: "p".to_string(),
+            writer: Arc::downgrade(&bench.writer),
+            engine: engine.clone(),
+            host: bench.host.clone(),
+            profile: None,
+            clock: Rc::new(move || clock.get()),
+            zone: utc_zone(),
+            limits: crate::TriggerLimits::default(),
+            starts: crate::InFlightStarts::default(),
+            events,
+            foreground: cx.foreground_executor().clone(),
+            background: cx.background_executor().clone(),
+        })
+    });
+    triggers.set_text(&file(&[nightly("")]));
+    (triggers, engine, heard)
+}
+
+fn heard_now(heard: &mut futures::channel::mpsc::UnboundedReceiver<TriggerEvent>) -> Vec<TriggerEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = heard.try_recv() {
+        events.push(event);
+    }
+    events
+}
+
+// A window handing over to a host: the drain stops the window's timers and refuses every firing
+// of its triggers before the host starts, so the next slot fires once, in the host.
+#[gpui::test]
+fn handover_stops_the_windows_timers_and_the_host_fires_the_next_slot(
+    cx: &mut TestAppContext,
+) {
+    let mut window = Bench::new("p", &file(&[nightly("")]), cx);
+    let window_book = TriggerBook::default();
+    window.at(hours(1));
+    cx.update(|cx| window_book.start(window.triggers.clone(), cx));
+    cx.run_until_parked();
+
+    // The drain, before the host's start.
+    window.at(hours(2));
+    assert!(window_book.stop("p"));
+    assert!(!window_book.is_scheduling("p"));
+    assert_eq!(
+        cx.update(|cx| window.triggers.fire("nightly", manual(), cx)),
+        FireOutcome::Refused {
+            why: crate::triggers::DRAINING.to_string()
+        },
+        "no claim begins in the window once it drains"
+    );
+    let (host, host_engine, mut host_heard) = host_triggers(&window, cx);
+    let host_book = TriggerBook::default();
+    cx.update(|cx| host_book.start(host, cx));
+    cx.run_until_parked();
+    assert!(host_engine.requests().is_empty(), "no slot is due yet");
+
+    window.at(hours(3));
+    cx.executor().advance_clock(WAKE_AT_MOST * 2);
+    cx.run_until_parked();
+    assert!(window.engine.requests().is_empty(), "the window fired nothing");
+    assert!(window.events().is_empty());
+    assert_eq!(host_engine.requests().len(), 1, "the host fired the slot");
+    let run = crate::read_trigger(&window.writer, "nightly")
+        .unwrap()
+        .unwrap()
+        .last_run
+        .unwrap();
+    assert_eq!(
+        heard_now(&mut host_heard),
+        [TriggerEvent::Fired {
+            project: "p".to_string(),
+            trigger: "nightly".to_string(),
+            run,
+        }]
+    );
+    assert_eq!(window.record("nightly").last_slot, stamp_of(hours(3)));
+}
+
+// A failed handover (the host dies before it starts): the take-back accepts firings again and
+// runs the window's scheduler, which fires the next slot once.
+#[gpui::test]
+fn handover_take_back_starts_the_windows_timers_again(cx: &mut TestAppContext) {
+    let window = Bench::new("p", &file(&[nightly("")]), cx);
+    let book = TriggerBook::default();
+    window.at(hours(1));
+    cx.update(|cx| book.start(window.triggers.clone(), cx));
+    cx.run_until_parked();
+    assert!(book.stop("p"));
+    assert!(window.triggers.is_drained());
+
+    window.at(hours(3));
+    cx.executor().advance_clock(WAKE_AT_MOST * 2);
+    cx.run_until_parked();
+    assert!(window.engine.requests().is_empty(), "nothing fires while drained");
+
+    assert!(cx.update(|cx| book.resume("p", cx)));
+    assert!(!window.triggers.is_drained());
+    cx.run_until_parked();
+    assert_eq!(window.engine.requests().len(), 1, "the slot fires once");
+    cx.executor().advance_clock(WAKE_AT_MOST * 2);
+    cx.run_until_parked();
+    assert_eq!(window.engine.requests().len(), 1);
+}

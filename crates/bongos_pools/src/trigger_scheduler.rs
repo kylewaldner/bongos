@@ -428,23 +428,28 @@ impl TriggerBook {
             .map(|booked| booked.triggers.clone())
     }
 
-    /// Stops the scheduler of `project` (a drain): no new claim begins. Its triggers are kept for
-    /// a take-back. Whether a scheduler was running.
+    /// Stops the scheduler of `project` and refuses every firing of its triggers (a drain): no
+    /// new claim begins, from the timers or from anywhere else. Its triggers are kept for a
+    /// take-back. Whether a scheduler was running.
     pub fn stop(&self, project: &str) -> bool {
-        let scheduler = self
-            .0
-            .borrow_mut()
-            .get_mut(project)
-            .and_then(|booked| booked.scheduler.take());
+        let scheduler = {
+            let mut book = self.0.borrow_mut();
+            let Some(booked) = book.get_mut(project) else {
+                return false;
+            };
+            booked.triggers.set_drained(true);
+            booked.scheduler.take()
+        };
         scheduler.is_some()
     }
 
-    /// Runs the scheduler of `project`'s kept triggers again (a take-back, or a start that keeps
-    /// its broker). Whether the project has triggers.
+    /// Accepts firings of `project`'s kept triggers and runs their scheduler again (a take-back,
+    /// or a start that keeps its broker). Whether the project has triggers.
     pub fn resume(&self, project: &str, cx: &mut App) -> bool {
         let Some(triggers) = self.get(project) else {
             return false;
         };
+        triggers.set_drained(false);
         let scheduler = triggers.run_scheduler(cx);
         let earlier = self
             .0
