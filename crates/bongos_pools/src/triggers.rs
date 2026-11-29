@@ -16,6 +16,16 @@
 //!   engine once, and records the result in one transaction that clears the marker: started, or
 //!   skipped when the engine refused at the workflow's instance limit or because the task has an
 //!   active run (never queued), or failed.
+//! - Between the claim and the start the firing passes its preflight ([`TriggerPreflight`], the
+//!   checks other features register; none registered: it passes), given at most
+//!   `triggers.preflight_timeout_seconds`. A refusal or the timeout (the preflight's task is
+//!   dropped) is recorded failed in the same one transaction that clears the marker, with no run.
+//!   The preflight writes nothing, so a writer that dies during it leaves only the claim's marker.
+//! - The run's environment gets the machine profile's edits for the trigger
+//!   ([`PoolsProfileSource::trigger_env`]).
+//! - While a firing is in progress (from its claim until its run started or it failed) its
+//!   project's start is in the list of starts in flight, which keeps an engine host from its idle
+//!   exit ([`crate::register_host_busy`]).
 //! - The unattended choice of a trigger's run is the trigger's `unattended` (source `Trigger`),
 //!   else the project's default (source `Project`).
 //! - Every firing that is not a duplicate is told to the [`TriggerEvents`] listeners.
@@ -31,9 +41,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use bongos_lanes::{JobEngine, LocationInputs, PROJECT_UNATTENDED};
+use bongos_lanes::{JobEngine, LocationInputs, PROJECT_UNATTENDED, Problem};
 use bongos_lanes_model::short_run;
 use bongos_pools_model::{Action, On, TriggerDecl, parse_triggers};
 use bongos_project_repo::{StateRead, StateTx, StateWriter};
@@ -42,7 +53,8 @@ use bongos_workflow::{Refusal, RunStatus, RunTree, StartRequest};
 use bongos_workflow_model::record::StartedBy;
 use bongos_workflow_model::{InputValue, RunOrigin, UnattendedChoice, UnattendedSource};
 use chrono::{DateTime, SecondsFormat, Utc};
-use gpui::{App, BackgroundExecutor, ForegroundExecutor, Task};
+use futures::future::Either;
+use gpui::{App, BackgroundExecutor, ForegroundExecutor, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::hooks::PoolsProfileSource;
@@ -327,6 +339,93 @@ impl TriggerEvents {
     }
 }
 
+/// One preflight check of a firing: given the project and the trigger's name, a task that
+/// resolves to `Err` with the problems that refuse the firing.
+pub type PreflightCheck = Rc<dyn Fn(&str, &str, &mut App) -> Task<Result<(), Vec<Problem>>>>;
+
+/// The checks every firing passes between its claim and its start (the verify of the machine's
+/// project profile, for one). With none registered a firing passes.
+#[derive(Default)]
+pub struct TriggerPreflight(Vec<PreflightCheck>);
+
+impl Global for TriggerPreflight {}
+
+impl TriggerPreflight {
+    /// Adds `check` after the checks registered before it.
+    pub fn register(
+        check: impl Fn(&str, &str, &mut App) -> Task<Result<(), Vec<Problem>>> + 'static,
+        cx: &mut App,
+    ) {
+        cx.default_global::<Self>().0.push(Rc::new(check));
+    }
+
+    /// The registered checks of `trigger` of `project`, each started: the tasks to await.
+    fn start(project: &str, trigger: &str, cx: &mut App) -> Vec<Task<Result<(), Vec<Problem>>>> {
+        let checks = cx
+            .try_global::<Self>()
+            .map(|preflight| preflight.0.clone())
+            .unwrap_or_default();
+        checks
+            .iter()
+            .map(|check| check(project, trigger, cx))
+            .collect()
+    }
+}
+
+/// The failure of a firing whose preflight timed out after `timeout`.
+pub fn preflight_timeout_text(timeout: Duration) -> String {
+    format!("preflight timed out after {} s", timeout.as_secs())
+}
+
+/// The failure of a firing whose preflight refused it with `problems`: their messages.
+pub fn preflight_refusal_text(problems: &[Problem]) -> String {
+    if problems.is_empty() {
+        return "the preflight refused the firing".to_string();
+    }
+    problems
+        .iter()
+        .map(|problem| problem.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Awaits every check in `checks` for at most `timeout` on `background`'s clock: `None` when
+/// all passed, else the failure to record. At the timeout the checks' tasks are dropped, which
+/// cancels them.
+async fn preflight(
+    checks: Vec<Task<Result<(), Vec<Problem>>>>,
+    timeout: Duration,
+    background: &BackgroundExecutor,
+) -> Option<FiringResult> {
+    if checks.is_empty() {
+        return None;
+    }
+    let all = Box::pin(futures::future::join_all(checks));
+    let timer = background.timer(timeout);
+    match futures::future::select(all, timer).await {
+        Either::Left((results, _)) => {
+            let mut refused = false;
+            let mut problems = Vec::new();
+            for result in results {
+                if let Err(found) = result {
+                    refused = true;
+                    problems.extend(found);
+                }
+            }
+            refused.then(|| FiringResult::Failed {
+                why: preflight_refusal_text(&problems),
+            })
+        }
+        Either::Right(((), all)) => {
+            // The checks still running are cancelled here, once.
+            drop(all);
+            Some(FiringResult::Failed {
+                why: preflight_timeout_text(timeout),
+            })
+        }
+    }
+}
+
 /// One start in flight: the task that calls the run engine for a claimed firing and records
 /// its result.
 pub struct InFlightStart {
@@ -437,6 +536,8 @@ pub struct TriggerLimits {
     pub tolerance_minutes: u32,
     /// `triggers.history_limit`.
     pub history_limit: u32,
+    /// How long a firing's preflight may take (`triggers.preflight_timeout_seconds`).
+    pub preflight_timeout: Duration,
 }
 
 impl Default for TriggerLimits {
@@ -444,6 +545,7 @@ impl Default for TriggerLimits {
         TriggerLimits {
             tolerance_minutes: 30,
             history_limit: 50,
+            preflight_timeout: Duration::from_secs(120),
         }
     }
 }
@@ -454,6 +556,7 @@ impl TriggerLimits {
             tolerance_minutes: u32::try_from(settings.scheduled_tolerance.as_secs() / 60)
                 .unwrap_or(u32::MAX),
             history_limit: settings.history_limit,
+            preflight_timeout: settings.preflight_timeout,
         }
     }
 }
@@ -852,6 +955,19 @@ impl Triggers {
         &self.0.parts.starts
     }
 
+    /// Whether a firing is in progress: claimed, and its run not started and the firing not
+    /// failed yet.
+    pub fn firing_in_progress(&self) -> bool {
+        !self.starts().is_empty()
+    }
+
+    /// Whether a timer trigger is declared.
+    pub fn has_timer(&self) -> bool {
+        self.decls()
+            .iter()
+            .any(|decl| matches!(decl.on, On::Timer(_)))
+    }
+
     pub fn limits(&self) -> TriggerLimits {
         self.0.limits.get()
     }
@@ -1160,7 +1276,8 @@ impl Triggers {
     }
 
     /// Starts the claimed firing of `decl` that reserved `run`: one task in the starts in flight
-    /// that calls the run engine once and records the result.
+    /// that passes the preflight, calls the run engine once and records the result. A refused or
+    /// timed-out preflight is recorded failed with no run.
     fn start(&self, decl: TriggerDecl, run: String, cx: &mut App) {
         let parts = &self.0.parts;
         let settler = Settler {
@@ -1170,26 +1287,44 @@ impl Triggers {
         };
         let engine = parts.engine.clone();
         let host = parts.host.clone();
+        let profile = parts.profile.clone();
+        let background = parts.background.clone();
+        let timeout = self.limits().preflight_timeout;
         let starts: Weak<RefCell<InFlight>> = Rc::downgrade(&parts.starts.0);
         let id = parts.starts.next_id();
         let name = decl.name.clone();
         let reserved = run.clone();
         let async_cx = cx.to_async();
         let task = parts.foreground.spawn(async move {
-            // A check of the firing before its start (a preflight) goes here, between the claim
-            // and the start.
-            let result = async_cx.update(|cx| {
-                let request =
-                    match workflow_request(&settler.project, &decl, &reserved, host.as_ref(), cx) {
+            // The preflight, between the claim and the start. It writes nothing: a writer that
+            // dies here leaves only the claim's marker.
+            let checks =
+                async_cx.update(|cx| TriggerPreflight::start(&settler.project, &decl.name, cx));
+            let refused = preflight(checks, timeout, &background).await;
+            let result = match refused {
+                Some(failed) => failed,
+                None => async_cx.update(|cx| {
+                    let mut request = match workflow_request(
+                        &settler.project,
+                        &decl,
+                        &reserved,
+                        host.as_ref(),
+                        cx,
+                    ) {
                         Ok(request) => request,
                         Err(why) => return FiringResult::Failed { why },
                     };
-                let workflow = request.workflow.clone().unwrap_or_default();
-                match engine.start(request, cx) {
-                    Ok(run) => FiringResult::Started { run },
-                    Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
-                }
-            });
+                    request.env = profile
+                        .as_ref()
+                        .map(|profile| profile.trigger_env(&settler.project, &decl.name))
+                        .unwrap_or_default();
+                    let workflow = request.workflow.clone().unwrap_or_default();
+                    match engine.start(request, cx) {
+                        Ok(run) => FiringResult::Started { run },
+                        Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
+                    }
+                }),
+            };
             settler.settle(&decl.name, &reserved, &result);
             if let Some(starts) = starts.upgrade() {
                 InFlightStarts(starts).finish(id);
