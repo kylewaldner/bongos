@@ -618,16 +618,18 @@ async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(
     .await;
     use_pools_settings(cx, machine.path(), &repo);
     let engine = Rc::new(RunEngine::default());
-    let now = Rc::new(Cell::new(base() + hours(1)));
+    let now = Rc::new(Cell::new(base() + hours(3)));
     let clock = now.clone();
     let book = TriggerBook::default();
+    let events = TriggerEvents::default();
+    let mut heard = events.subscribe();
     let checks = PoolsForChecks::new();
     let (opened, mut inserted) = futures::channel::mpsc::unbounded();
     checks.on_insert(move |broker| {
         opened.unbounded_send(broker.clone()).ok();
     });
     let participant = PoolsParticipant::new(checks.clone())
-        .with_triggers(book.clone(), TriggerEvents::default())
+        .with_triggers(book.clone(), events)
         .with_engine(engine.clone(), Rc::new(|_: &str, _: &str, _: &mut App| {}))
         .with_trigger_world(
             Rc::new(move || clock.get()),
@@ -640,7 +642,10 @@ async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(
 
     cx.update(|cx| participant.started("p", cx));
     let first = inserted.next().await.expect("the broker opens");
+    // The scheduler starts once the verified commit's triggers are read: its first sweep fires.
+    heard.next().await.expect("the 03:00 slot fires");
     cx.run_until_parked();
+    end_runs_of(&engine);
     let definitions = first.definitions().expect("a pinned copy");
     assert!(definitions.join(crate::POOLS_FILE).is_file());
     assert!(first.tables().0.pools.contains_key("db"), "declared");
@@ -661,10 +666,13 @@ async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(
         }
     );
 
-    // The host wrote and let the writer go; this process writes again.
+    // The host wrote and let the writer go; this process writes again, the next day.
+    now.set(base() + days(1) + hours(3));
     cx.update(|cx| participant.started("p", cx));
     let fresh = inserted.next().await.expect("a fresh broker opens");
+    heard.next().await.expect("the next slot fires from the fresh start");
     cx.run_until_parked();
+    assert_eq!(engine.started().len(), 2, "one firing per slot");
     assert!(!Rc::ptr_eq(&first, &fresh));
     assert!(first.is_draining(), "the drained broker is closed");
     assert!(first.given_up().is_empty());
