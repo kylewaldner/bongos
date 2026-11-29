@@ -12,9 +12,12 @@ use gpui::{
     TestAppContext, VisualTestContext, WindowHandle,
 };
 use project::Project;
-use settings::SettingsStore;
+use settings::{MinibufferStyleContent, SettingsStore};
 use workspace::dock::{DockPosition, test::TestPanel};
-use workspace::{AppState, ModalOrigin, MultiWorkspace, Pane, SplitDirection, Workspace};
+use workspace::{
+    AppState, DialogShape, DialogSize, MinibufferHost, ModalOrigin, ModalView as _,
+    MultiWorkspace, Pane, SplitDirection, Workspace,
+};
 use zed_actions::minibuffer;
 
 use crate::{Candidate, Outcome, Session, SessionView, Source, open};
@@ -416,6 +419,166 @@ async fn minibuffer_keys_dispatch_through_the_minibuffer_context(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(*log.borrow(), ["cancelled"]);
     assert!(focused(&editor.focus_handle_of(cx), cx));
+}
+
+fn set_style(style: MinibufferStyleContent, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style = Some(style);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn hosted(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<MinibufferHost> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.modal_layer().read(cx).minibuffer_modal()
+    })
+}
+
+fn view_host(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<MinibufferHost> {
+    let view = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SessionView>(cx)
+        })
+        .expect("a session is open");
+    view.read_with(cx, |view, _| view.host())
+}
+
+fn three_candidates(log: &Rc<RefCell<Vec<String>>>) -> Session {
+    let cancelled = log.clone();
+    Session::completing_read(HOST, "Pick: ")
+        .source(Source::Fixed(vec![
+            Candidate::text("one"),
+            Candidate::text("only"),
+            Candidate::text("two"),
+        ]))
+        .on_cancel(move |_, _| cancelled.borrow_mut().push("cancelled".into()))
+}
+
+#[gpui::test]
+async fn minibuffer_style_change_keeps_the_open_prompt_and_the_next_follows_it(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    add_editor(&workspace, None, cx);
+    let handle = workspace.update_in(cx, |workspace, window, cx| {
+        open(workspace, three_candidates(&Rc::default()), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Strip));
+    cx.simulate_input("o");
+    cx.dispatch_action(minibuffer::SelectNext);
+    cx.run_until_parked();
+    let input = cx.update(|_, cx| handle.input(cx));
+    let selected = cx.update(|_, cx| handle.selected_index(cx));
+    assert_eq!(input.as_deref(), Some("o"));
+    assert_eq!(selected, Some(1));
+
+    set_style(MinibufferStyleContent::Modal, cx);
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Strip));
+    assert_eq!(view_host(&workspace, cx), Some(MinibufferHost::Strip));
+    assert!(strip_focused(&workspace, cx));
+    assert_eq!(cx.update(|_, cx| handle.input(cx)), input);
+    assert_eq!(cx.update(|_, cx| handle.selected_index(cx)), selected);
+    assert!(cx.update(|_, cx| workspace::drawn_by_minibuffer(HOST, cx)));
+
+    cancel(cx);
+    open_session(&workspace, cx, three_candidates(&Rc::default()));
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Dialog));
+    assert_eq!(view_host(&workspace, cx), Some(MinibufferHost::Dialog));
+
+    // And back: the dialog stays a dialog until it closes.
+    set_style(MinibufferStyleContent::Minibuffer, cx);
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Dialog));
+    assert_eq!(view_host(&workspace, cx), Some(MinibufferHost::Dialog));
+    cancel(cx);
+    open_session(&workspace, cx, three_candidates(&Rc::default()));
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Strip));
+}
+
+#[gpui::test]
+async fn minibuffer_cancel_closes_a_dialog_and_runs_on_cancel_once(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    let editor = add_editor(&workspace, None, cx);
+    set_style(MinibufferStyleContent::Modal, cx);
+    let log = Rc::default();
+    open_session(&workspace, cx, session(&log));
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Dialog));
+    assert!(strip_focused(&workspace, cx), "the dialog has focus");
+    workspace.update_in(cx, |workspace, window, cx| {
+        let layer = workspace.modal_layer().clone();
+        assert!(layer.update(cx, |layer, cx| layer.focus_minibuffer_modal(window, cx)));
+        assert!(!layer.update(cx, |layer, cx| layer.focus_bottom_modal(window, cx)));
+    });
+    cx.run_until_parked();
+    assert!(strip_focused(&workspace, cx));
+
+    cancel(cx);
+    assert!(!session_open(&workspace, cx));
+    assert_eq!(hosted(&workspace, cx), None);
+    assert_eq!(*log.borrow(), ["cancelled"]);
+    assert!(focused(&editor.focus_handle_of(cx), cx));
+    cancel(cx);
+    assert_eq!(*log.borrow(), ["cancelled"]);
+}
+
+#[gpui::test]
+async fn minibuffer_session_with_preview_is_a_large_titled_dialog(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    add_editor(&workspace, None, cx);
+    set_style(MinibufferStyleContent::Modal, cx);
+
+    let previewed = Session::completing_read(HOST, "Go to file: ")
+        .source(Source::Fixed(vec![Candidate::text("one")]))
+        .on_preview(|_, _, _| {});
+    open_session(&workspace, cx, previewed);
+    let view = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SessionView>(cx)
+        })
+        .expect("a session is open");
+    view.read_with(cx, |view, _| {
+        assert!(view.dialog_has_preview());
+        assert_eq!(view.dialog_title().as_deref(), Some("Go to file"));
+    });
+    let shape = workspace.read_with(cx, |workspace, cx| {
+        workspace.modal_layer().read(cx).dialog_shape()
+    });
+    assert_eq!(
+        shape,
+        Some(DialogShape {
+            size: DialogSize::Large,
+            title: Some("Go to file".into()),
+        })
+    );
+    cancel(cx);
+
+    open_session(&workspace, cx, session(&Rc::default()));
+    let view = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SessionView>(cx)
+        })
+        .expect("a session is open");
+    view.read_with(cx, |view, _| {
+        assert!(!view.dialog_has_preview());
+        assert_eq!(view.dialog_title(), None);
+    });
+    let shape = workspace.read_with(cx, |workspace, cx| {
+        workspace.modal_layer().read(cx).dialog_shape()
+    });
+    assert_eq!(
+        shape,
+        Some(DialogShape {
+            size: DialogSize::Compact,
+            title: None,
+        })
+    );
 }
 
 trait FocusHandleOf {

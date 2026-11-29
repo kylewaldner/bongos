@@ -193,8 +193,12 @@ fn register_actions(cx: &mut App) {
         };
     }
     register!(
-        Cancel => |cx| act_on_session(cx, |layer, window, cx| layer.hide_bottom_modal(window, cx)),
-        Focus => |cx| act_on_session(cx, |layer, window, cx| layer.focus_bottom_modal(window, cx)),
+        Cancel => |cx| {
+            act_on_session(cx, |layer, window, cx| layer.hide_minibuffer_modal(window, cx))
+        },
+        Focus => |cx| {
+            act_on_session(cx, |layer, window, cx| layer.focus_minibuffer_modal(window, cx))
+        },
         Confirm => |_| false,
         ConfirmInput => |_| false,
         SelectNext => |_| false,

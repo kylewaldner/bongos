@@ -290,6 +290,13 @@ async fn the_minibuffer_style_opens_all_ten_where_they_opened_before(cx: &mut Te
                 routed,
                 "{prompt:?} routed {routed}: the strip when routed, the center otherwise"
             );
+            if !routed {
+                workspace.read_with(&cx, |workspace, cx| {
+                    let layer = workspace.modal_layer().read(cx);
+                    assert!(layer.has_active_modal(), "{prompt:?} opens centered");
+                    assert_eq!(layer.minibuffer_modal(), None, "{prompt:?} is plain");
+                });
+            }
             if routed {
                 for host in HOSTS {
                     // The style alone decides, whatever the placement: always the strip.
@@ -303,6 +310,73 @@ async fn the_minibuffer_style_opens_all_ten_where_they_opened_before(cx: &mut Te
             }
         }
     }
+}
+
+fn hosted(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<MinibufferHost> {
+    workspace.read_with(cx, |workspace, cx| {
+        let layer = workspace.modal_layer().read(cx);
+        assert!(layer.has_active_modal(), "a prompt is open");
+        layer.minibuffer_modal()
+    })
+}
+
+#[gpui::test]
+async fn the_modal_style_opens_m_x_as_a_dialog_isearch_in_the_strip_unrouted_plain(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    cx.update(|cx| {
+        cx.default_global::<MinibufferRouting>()
+            .set_style(MinibufferStyle::Modal)
+    });
+
+    let close = |workspace: &Entity<Workspace>, vcx: &mut VisualTestContext| {
+        workspace.update_in(vcx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        vcx.run_until_parked();
+    };
+
+    let (workspace, _editor, mut vcx) = window(&app_state, cx).await;
+    open(Prompt::CommandPalette, &workspace, &mut vcx);
+    assert_eq!(hosted(&workspace, &mut vcx), Some(MinibufferHost::Dialog));
+    assert!(!in_strip(&workspace, &mut vcx));
+    let picker = workspace
+        .read_with(&vcx, |workspace, cx| {
+            workspace.active_modal::<CommandPalette>(cx)
+        })
+        .expect("the palette is open")
+        .read_with(&vcx, |palette, _| palette.picker().clone());
+    assert!(picker.read_with(&vcx, |picker, _| picker.is_dialog()));
+    vcx.update(|_, cx| assert!(workspace::drawn_by_minibuffer("command_palette", cx)));
+    close(&workspace, &mut vcx);
+
+    let (workspace, _editor, mut vcx) = window(&app_state, cx).await;
+    open(Prompt::Isearch, &workspace, &mut vcx);
+    assert_eq!(hosted(&workspace, &mut vcx), Some(MinibufferHost::Strip));
+    assert!(in_strip(&workspace, &mut vcx));
+    vcx.update(|_, cx| assert!(workspace::drawn_by_minibuffer("isearch", cx)));
+    close(&workspace, &mut vcx);
+
+    cx.update(|cx| {
+        let routing = cx.global_mut::<MinibufferRouting>();
+        let routes = routing
+            .routes()
+            .iter()
+            .filter(|route| *route != "command_palette")
+            .cloned()
+            .collect();
+        routing.set_routes(routes);
+    });
+    let (workspace, _editor, mut vcx) = window(&app_state, cx).await;
+    open(Prompt::CommandPalette, &workspace, &mut vcx);
+    assert_eq!(hosted(&workspace, &mut vcx), None, "an unrouted prompt is plain");
+    assert!(!in_strip(&workspace, &mut vcx));
+    vcx.update(|_, cx| {
+        assert_eq!(
+            minibuffer_host("command_palette", PromptPlacement::Picker, cx),
+            None
+        );
+        assert!(!workspace::drawn_by_minibuffer("command_palette", cx));
+    });
 }
 
 #[test]
@@ -339,6 +413,8 @@ fn the_inline_prompts_never_read_the_style() {
             "MinibufferStyle",
             "routing.style()",
             ".style()",
+            "minibuffer_host(",
+            "host_for(",
         ] {
             assert!(
                 !source.contains(forbidden),
