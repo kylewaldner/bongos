@@ -55,7 +55,7 @@ use crate::lane_waits::{WaitTracking, ask_in};
 use crate::locations::table_lane_ids;
 use crate::pick_extension::{
     ExtensionPick, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
-    extension_job_changed, extension_pick, instance_use, lane_after_unstarted, with_engine,
+    extension_job_changed, extension_pick, instance_use, lane_after_unstarted, with_parts,
     with_pick_context,
 };
 use crate::profile::LaneProfiles;
@@ -706,7 +706,7 @@ fn start_verified(
     };
     let extensions = PickExtensions::extensions(cx);
     let app: &App = cx;
-    with_engine(&parts.engine, || {
+    with_parts(&parts, || {
         parts.writer.transact(|tx| {
             put_dispatcher(tx, &record)?;
             clear_unstarted(tx, &*parts.engine, &extensions, &now, app)?;
@@ -1429,7 +1429,7 @@ impl Dispatcher {
             let graph = Arc::new(graph);
             let now = parts.host.now();
             let transact = || {
-                with_engine(&parts.engine, || {
+                with_parts(&parts, || {
                     parts.writer.transact(|tx| {
                         self.lane_transaction(
                             tx,

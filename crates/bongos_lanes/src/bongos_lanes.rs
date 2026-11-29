@@ -138,7 +138,8 @@ pub use locations::{
 };
 pub use pick_extension::{
     ExtensionPick, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
-    instance_room, pick_context, run_failure, task_active_run, with_pick_context,
+    instance_room, pick_context, run_failure, task_active_run, transaction_project,
+    with_pick_context,
 };
 pub use prepare::{
     FreeSpace, MakeTree, PrepareRequest, PreparedLane, TreeRequest, check_floors, prepare_lane,

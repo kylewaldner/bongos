@@ -176,6 +176,8 @@ thread_local! {
     static ENGINES: RefCell<Vec<Rc<dyn JobEngine>>> = const { RefCell::new(Vec::new()) };
     /// The picks being made now, innermost last.
     static PICKS: RefCell<Vec<PickContext>> = const { RefCell::new(Vec::new()) };
+    /// The projects of the dispatcher transactions running now, innermost last.
+    static PROJECTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What a pick extension may read about the pick it is asked in, besides the transaction: the
@@ -238,6 +240,26 @@ pub(crate) fn with_engine<R>(engine: &Rc<dyn JobEngine>, f: impl FnOnce() -> R) 
     ENGINES.with(|engines| engines.borrow_mut().push(engine.clone()));
     let _pop = Pop;
     f()
+}
+
+/// Runs `f` as a dispatcher transaction of the lanes `parts`: with their engine
+/// ([`with_engine`]) and their project, which [`transaction_project`] answers.
+pub(crate) fn with_parts<R>(parts: &crate::LanesParts, f: impl FnOnce() -> R) -> R {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            PROJECTS.with(|projects| projects.borrow_mut().pop());
+        }
+    }
+    PROJECTS.with(|projects| projects.borrow_mut().push(parts.host.project_id()));
+    let _pop = Pop;
+    with_engine(&parts.engine, f)
+}
+
+/// The project of the dispatcher transaction running now (a pick, or a change of a job the
+/// extensions hear in [`PickExtension::job_changed`]); `None` outside one.
+pub fn transaction_project() -> Option<String> {
+    PROJECTS.with(|projects| projects.borrow().last().cloned())
 }
 
 /// The use of `workflow`'s instances: its limit, its active runs, and the lane jobs of it whose

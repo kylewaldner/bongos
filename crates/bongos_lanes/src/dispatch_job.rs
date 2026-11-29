@@ -42,7 +42,7 @@ use crate::hooks::{BeforeJob, JobEnd as HookEnd, JobHookCx, JobHooks, after_job_
 use crate::job_trees::CurrentJobTrees;
 use crate::pick_extension::{
     JobChange, LaneAfterJob, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
-    lane_after_unstarted, with_engine,
+    lane_after_unstarted, with_parts,
 };
 use crate::prepare::problems_reason;
 use crate::profile::LaneProfiles;
@@ -288,7 +288,7 @@ impl Dispatcher {
     fn clear_start(&self, pending: &PendingJob, cleared: &Cleared, at: ClearedAt, cx: &mut App) {
         let now = self.parts().host.now();
         let extensions = PickExtensions::extensions(cx);
-        let result = with_engine(&self.parts().engine, || {
+        let result = with_parts(self.parts(), || {
             self.parts()
                 .writer
                 .transact(|tx| clear_job(tx, pending, cleared, at, &extensions, &now))
@@ -468,7 +468,7 @@ impl Dispatcher {
             Some(Box::new(move |this, cx| {
                 let now = this.parts().host.now();
                 let extensions = PickExtensions::extensions(cx);
-                let result = with_engine(&this.parts().engine, || {
+                let result = with_parts(this.parts(), || {
                     this.parts()
                         .writer
                         .transact(|tx| drop_job(tx, &lane_id, &run_id, &extensions, &now))
@@ -796,7 +796,7 @@ impl Dispatcher {
         let master = self.verified();
         let extensions = PickExtensions::extensions(cx);
         let close = RefCell::new(None);
-        let result = with_engine(&self.parts().engine, || {
+        let result = with_parts(self.parts(), || {
             self.parts().writer.transact(|tx| {
                 let end = JobChangeInput {
                     graph: graph.as_ref(),
