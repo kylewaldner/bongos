@@ -7,7 +7,10 @@ use std::collections::HashMap;
 
 use gpui::{AnyWindowHandle, App, Context, Entity, Global, Hsla, Subscription, Window};
 use ui::prelude::*;
-use workspace::{MinibufferMessageKind, ModalLayer, MultiWorkspace, Workspace};
+use workspace::{
+    MinibufferMessageKind, MinibufferRouting, MinibufferStyle, ModalLayer, MultiWorkspace,
+    Workspace,
+};
 
 use crate::MinibufferSettings;
 use crate::echo::Echo;
@@ -53,7 +56,7 @@ impl Minibuffer {
         }
         self.observed_layer = layer.map(|layer| {
             let subscription = cx.observe(&layer, |this, layer, cx| {
-                let hosted = layer.read(cx).bottom_modal().is_some();
+                let hosted = layer.read(cx).minibuffer_modal().is_some();
                 this.set_hosted(hosted, cx);
                 cx.notify();
             });
@@ -89,6 +92,20 @@ impl Render for Minibuffer {
             .and_then(|layer| layer.read(cx).bottom_modal());
         self.observe(layer, cx);
 
+        // In the `modal` style the strip takes no room unless it hosts a prompt: messages are
+        // toasts and the pending-key hint is a status bar item.
+        let modal = cx
+            .try_global::<MinibufferRouting>()
+            .is_some_and(|routing| routing.style() == MinibufferStyle::Modal);
+        if modal && hosted.is_none() {
+            return div()
+                .id("minibuffer-strip")
+                .debug_selector(|| "minibuffer-strip".to_string())
+                .h_0()
+                .w_full()
+                .into_any_element();
+        }
+
         let line_height = window.line_height();
         let colors = StripColors::of(cx);
         let line = match hosted {
@@ -120,12 +137,14 @@ impl Render for Minibuffer {
         };
         v_flex()
             .key_context("Minibuffer")
+            .debug_selector(|| "minibuffer-strip".to_string())
             .flex_none()
             .w_full()
             .bg(colors.background)
             .border_t_1()
             .border_color(colors.border)
             .child(line.w_full().h(line_height))
+            .into_any_element()
     }
 }
 

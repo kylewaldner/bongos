@@ -10,12 +10,13 @@ use gpui::{
 };
 use project::Project;
 use settings::SettingsStore;
+use settings::MinibufferStyleContent;
 use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Toast, Workspace};
 use zed_actions::minibuffer;
 
 use crate::{
-    Candidate, LOG_CAPACITY, Minibuffer, Session, SessionView, Source, error, message,
+    Candidate, ECHO_TOAST_ID, LOG_CAPACITY, Minibuffer, Session, SessionView, Source, error, message,
     minibuffer_for_window, open,
 };
 
@@ -312,4 +313,166 @@ async fn minibuffer_toasts_are_notifications_while_nothing_is_routed(cx: &mut Te
     let (workspace, mut cx) = window(cx, &[]).await;
     show_toast(&workspace, &mut cx, toast("Copied"));
     assert_eq!(notifications(&workspace, &mut cx), 1);
+}
+
+/// Switches the window to the `modal` minibuffer style.
+fn use_modal(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style = Some(MinibufferStyleContent::Modal);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+async fn modal_window(
+    cx: &mut TestAppContext,
+    enabled_for: &[&str],
+) -> (Entity<Workspace>, VisualTestContext) {
+    let (workspace, mut cx) = window(cx, enabled_for).await;
+    use_modal(&mut cx);
+    (workspace, cx)
+}
+
+fn echo_toast_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    let id = NotificationId::named(ECHO_TOAST_ID.into());
+    workspace.read_with(cx, |workspace, _| workspace.notification_ids().contains(&id))
+}
+
+fn picker(name: &'static str) -> Session {
+    Session::completing_read(name, "Pick: ").source(Source::Fixed(vec![Candidate::text("alpha")]))
+}
+
+fn strip_height(cx: &mut VisualTestContext) -> f32 {
+    let bounds = cx
+        .debug_bounds("minibuffer-strip")
+        .expect("the strip is drawn");
+    bounds.size.height.into()
+}
+
+#[gpui::test]
+async fn modal_strip_takes_no_room_without_a_prompt(cx: &mut TestAppContext) {
+    let (_workspace, mut cx) = modal_window(cx, &[HOST, "messages"]).await;
+    let window_height: f32 = cx.update(|window, _| window.viewport_size().height.into());
+    let bounds = cx
+        .debug_bounds("minibuffer-strip")
+        .expect("the strip is drawn");
+    assert_eq!(f32::from(bounds.size.height), 0.0, "no height, no border");
+    // Nothing is below the strip, so the panes and the status bar take the whole window.
+    assert_eq!(f32::from(bounds.bottom()), window_height);
+    assert!(cx.debug_bounds("echo-text").is_none());
+
+    // The `minibuffer` style keeps its line.
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style =
+                    Some(MinibufferStyleContent::Minibuffer);
+            });
+        });
+    });
+    cx.run_until_parked();
+    assert!(strip_height(&mut cx) > 0.0);
+}
+
+#[gpui::test]
+async fn modal_isearch_opens_the_strip(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = modal_window(cx, &["isearch", "messages"]).await;
+    assert_eq!(strip_height(&mut cx), 0.0);
+    open_session(
+        &workspace,
+        &mut cx,
+        Session::completing_read("isearch", "I-search: ")
+            .inline()
+            .source(Source::Fixed(vec![Candidate::text("alpha")])),
+    );
+    assert!(strip_height(&mut cx) > 0.0, "the prompt opens the strip");
+    assert!(workspace.read_with(&cx, |workspace, cx| {
+        workspace.modal_layer().read(cx).bottom_modal().is_some()
+    }));
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert_eq!(strip_height(&mut cx), 0.0);
+}
+
+#[gpui::test]
+async fn modal_message_is_a_toast_that_its_own_timer_dismisses(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = modal_window(cx, &["messages"]).await;
+    say(&mut cx, "first");
+    assert!(echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(notifications(&workspace, &mut cx), 1);
+    assert_eq!(strip_height(&mut cx), 0.0, "the strip stays empty");
+
+    // A newer message with the same toast id replaces it; the older timer would fire now.
+    cx.executor().advance_clock(Duration::from_millis(3000));
+    say(&mut cx, "second");
+    cx.executor().advance_clock(Duration::from_millis(3000));
+    cx.run_until_parked();
+    assert!(echo_toast_shown(&workspace, &mut cx), "the older timer left it");
+    assert_eq!(notifications(&workspace, &mut cx), 1);
+
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    cx.run_until_parked();
+    assert!(!echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(texts(&mut cx), ["second", "first"]);
+}
+
+#[gpui::test]
+async fn modal_error_toast_stays_until_a_keystroke(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = modal_window(cx, &["messages"]).await;
+    fail(&mut cx, "boom");
+    assert!(echo_toast_shown(&workspace, &mut cx));
+
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(echo_toast_shown(&workspace, &mut cx), "no timeout for an error");
+
+    cx.simulate_keystrokes("f9");
+    cx.run_until_parked();
+    assert!(!echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(texts(&mut cx), ["boom"]);
+}
+
+#[gpui::test]
+async fn modal_message_during_a_dialog_shows_once_when_it_closes(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = modal_window(cx, &[HOST, "messages"]).await;
+    open_session(&workspace, &mut cx, picker(HOST));
+    assert!(workspace.read_with(&cx, |workspace, cx| {
+        workspace.modal_layer().read(cx).dialog_shape().is_some()
+    }));
+    say(&mut cx, "later");
+    assert!(!echo_toast_shown(&workspace, &mut cx));
+
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(!echo_toast_shown(&workspace, &mut cx), "it waits for the dialog");
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert!(echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(notifications(&workspace, &mut cx), 1);
+
+    cx.executor().advance_clock(Duration::from_millis(4100));
+    cx.run_until_parked();
+    assert!(!echo_toast_shown(&workspace, &mut cx));
+    assert_eq!(texts(&mut cx), ["later"], "shown once, logged once");
+}
+
+#[gpui::test]
+async fn modal_messages_during_a_dialog_all_reach_the_log_in_order(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = modal_window(cx, &[HOST, "messages"]).await;
+    open_session(&workspace, &mut cx, picker(HOST));
+    say(&mut cx, "one");
+    fail(&mut cx, "two");
+    say(&mut cx, "three");
+    assert_eq!(texts(&mut cx), ["three", "two", "one"], "newest first");
+    assert!(!echo_toast_shown(&workspace, &mut cx));
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert_eq!(notifications(&workspace, &mut cx), 1, "one toast, the latest");
+    assert_eq!(texts(&mut cx), ["three", "two", "one"]);
 }
