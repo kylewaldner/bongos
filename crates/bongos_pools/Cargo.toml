@@ -26,6 +26,7 @@ bongos_work.workspace = true
 bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
+chrono.workspace = true
 futures.workspace = true
 gpui.workspace = true
 libc.workspace = true

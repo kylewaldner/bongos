@@ -192,7 +192,9 @@ fn extension_explain_lines_come_before_the_summary_line() {
 
 fn pool_text(reason: &WaitReason) -> Option<String> {
     match reason {
-        WaitReason::Pool { name } => Some(format!("waits for a slot in {name} (2 of 2 in use)")),
+        WaitReason::Pool { name, .. } => {
+            Some(format!("waits for a slot in {name} (2 of 2 in use)"))
+        }
         _ => None,
     }
 }
@@ -203,6 +205,7 @@ fn status_with_pool_wait() -> LanesStatus {
         state: LaneState::Waiting,
         reason: Some(WaitReason::Pool {
             name: "gpu".to_string(),
+            detail: String::new(),
         }),
         task: Some(TaskId::new("usage")),
         pause_requested: false,
@@ -226,7 +229,10 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
     let mut formatters = WaitTextFormatters::default();
     let plain = WaitTextFormatters::default();
     assert_eq!(
-        plain.text(&WaitReason::Pool { name: "gpu".into() }),
+        plain.text(&WaitReason::Pool {
+            name: "gpu".into(),
+            detail: String::new(),
+        }),
         "waits for pool gpu"
     );
     formatters.add(pool_text);
@@ -263,7 +269,10 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
 fn the_registry_is_global(cx: &mut TestAppContext) {
     cx.update(|cx| {
         WaitTextFormatters::register(pool_text, cx);
-        let text = WaitTextFormatters::global(cx).text(&WaitReason::Pool { name: "q".into() });
+        let text = WaitTextFormatters::global(cx).text(&WaitReason::Pool {
+            name: "q".into(),
+            detail: String::new(),
+        });
         assert!(text.starts_with("waits for a slot in q"));
     });
 }

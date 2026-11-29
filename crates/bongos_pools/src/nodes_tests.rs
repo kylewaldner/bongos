@@ -1078,3 +1078,40 @@ fn the_needs_validator_refuses_needs_while_pools_are_off() {
     assert!(validate_node_needs(&fine.nodes[0]).is_empty());
     crate::ENABLED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
+
+// A `hold_while_waiting` hold given up by a drain, whose node finishes before the broker starts
+// again, is asked again by the run itself (`Level::Run`) once the broker accepts requests, and
+// goes when the run ends.
+#[gpui::test]
+fn a_kept_hold_given_up_by_a_drain_is_asked_again_for_the_run(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx, vec![keeping("h"), pool("q", PoolKind::Mutex, 1)]);
+    bench.add(1, KEEPING);
+    bench.settle(cx);
+    assert_eq!(bench.holders("h"), [(run_id(1), step("first"))]);
+
+    let drained = bench.project.broker.drain();
+    cx.run_until_parked();
+    cx.foreground_executor().block_on(drained);
+    assert!(
+        bench.holders("h").is_empty(),
+        "the drain removed the kept hold"
+    );
+    bench.runner().release_all();
+    bench.settle(cx);
+    assert!(
+        bench.holders("h").is_empty(),
+        "nothing is asked while the broker drains"
+    );
+    assert!(bench.nodes.run_pools(&run_id(1)).is_empty());
+
+    bench.project.broker.undrain();
+    bench.project.broker.started();
+    cx.run_until_parked();
+    assert_eq!(bench.holders("h"), [(run_id(1), Level::Run)]);
+    assert_eq!(bench.nodes.run_pools(&run_id(1)), ["h"]);
+
+    bench.runtime.cancel(&run_id(1)).unwrap();
+    bench.settle(cx);
+    assert!(bench.holders("h").is_empty(), "released at the run's end");
+    assert!(bench.nodes.run_pools(&run_id(1)).is_empty());
+}

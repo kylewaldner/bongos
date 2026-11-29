@@ -307,6 +307,7 @@ impl Dispatcher {
         let hcx = JobHookCx::new(
             pending.lane.clone(),
             pending.job.run_id.clone(),
+            self.parts().host.project_id(),
             self.parts().writer.clone(),
         );
         let decision = JobHooks::before_job(&pending.lane, &pending.job, hcx.clone(), cx);
