@@ -280,9 +280,9 @@ impl NodeAdmission for PoolsNodeAdmission {
     }
 
     fn run_waiting(&mut self, run: &str) {
-        let ids = self.slots().retain(|(slot_run, _), slot| {
-            slot_run != run || slot.state == SlotState::Started
-        });
+        let ids = self
+            .slots()
+            .retain(|(slot_run, _), slot| slot_run != run || slot.state == SlotState::Started);
         if !ids.is_empty() {
             self.send(Message::Drop { ids });
         }
@@ -620,10 +620,7 @@ impl Worker {
                 let (held, waits) = {
                     let mut worker = this.borrow_mut();
                     worker.run_parked.retain(|(parked, _)| *parked != run);
-                    (
-                        worker.run_holds.remove(&run),
-                        worker.run_waits.remove(&run),
-                    )
+                    (worker.run_holds.remove(&run), worker.run_waits.remove(&run))
                 };
                 drop(held);
                 drop(waits);
@@ -813,7 +810,12 @@ impl Worker {
 
     /// Asks `broker` for the run's own hold of `needs` (`Level::Run`), kept until the run ends.
     /// A broker that drains or closes meanwhile parks the ask again.
-    fn ask_run_hold(this: &Rc<RefCell<Worker>>, broker: &Rc<PoolBroker>, run: String, needs: Vec<Need>) {
+    fn ask_run_hold(
+        this: &Rc<RefCell<Worker>>,
+        broker: &Rc<PoolBroker>,
+        run: String,
+        needs: Vec<Need>,
+    ) {
         if needs.is_empty() {
             return;
         }
@@ -850,7 +852,11 @@ impl Worker {
                 }
             }
         });
-        this.borrow_mut().run_waits.entry(run).or_default().push(task);
+        this.borrow_mut()
+            .run_waits
+            .entry(run)
+            .or_default()
+            .push(task);
     }
 
     /// What a broker's writer change needs at once, before the engine can ask again: binds the

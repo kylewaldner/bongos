@@ -1092,10 +1092,16 @@ fn a_kept_hold_given_up_by_a_drain_is_asked_again_for_the_run(cx: &mut TestAppCo
     let drained = bench.project.broker.drain();
     cx.run_until_parked();
     cx.foreground_executor().block_on(drained);
-    assert!(bench.holders("h").is_empty(), "the drain removed the kept hold");
+    assert!(
+        bench.holders("h").is_empty(),
+        "the drain removed the kept hold"
+    );
     bench.runner().release_all();
     bench.settle(cx);
-    assert!(bench.holders("h").is_empty(), "nothing is asked while the broker drains");
+    assert!(
+        bench.holders("h").is_empty(),
+        "nothing is asked while the broker drains"
+    );
     assert!(bench.nodes.run_pools(&run_id(1)).is_empty());
 
     bench.project.broker.undrain();

@@ -192,7 +192,9 @@ fn extension_explain_lines_come_before_the_summary_line() {
 
 fn pool_text(reason: &WaitReason) -> Option<String> {
     match reason {
-        WaitReason::Pool { name, .. } => Some(format!("waits for a slot in {name} (2 of 2 in use)")),
+        WaitReason::Pool { name, .. } => {
+            Some(format!("waits for a slot in {name} (2 of 2 in use)"))
+        }
         _ => None,
     }
 }

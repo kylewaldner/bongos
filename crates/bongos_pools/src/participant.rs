@@ -202,10 +202,10 @@ fn redeclare_on_new_commits(broker: &Rc<PoolBroker>, repo: ProjectRepo, settings
                     return;
                 }
                 let text = match repo.materialize(&commit).await {
-                    Ok(pin) => std::fs::read_to_string(
-                        pin.path().join(DEFINITIONS_DIR).join(POOLS_FILE),
-                    )
-                    .unwrap_or_default(),
+                    Ok(pin) => {
+                        std::fs::read_to_string(pin.path().join(DEFINITIONS_DIR).join(POOLS_FILE))
+                            .unwrap_or_default()
+                    }
                     Err(error) => {
                         log::warn!("pools: reading the pools of commit {commit}: {error:#}");
                         continue;

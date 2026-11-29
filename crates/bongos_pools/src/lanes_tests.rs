@@ -29,13 +29,11 @@ use futures::channel::oneshot;
 use gpui::{App, Task, TestAppContext};
 use tempfile::TempDir;
 
-use crate::broker_tests::{
-    Project, START, World, holder, lease, location, pool, timing, watch,
-};
+use crate::broker_tests::{Project, START, World, holder, lease, location, pool, timing, watch};
 use crate::store_test_support::{host, writer};
 use crate::{
-    BrokerParts, JobPools, PoolBroker, PoolsEvent, PoolsForChecks, ProjectStore,
-    ReleaseWhy, Request, clock_text, pool_wait_text,
+    BrokerParts, JobPools, PoolBroker, PoolsEvent, PoolsForChecks, ProjectStore, ReleaseWhy,
+    Request, clock_text, pool_wait_text,
 };
 
 const DISPATCHER_RUN: &str = "0190dispatcher";
@@ -298,7 +296,10 @@ impl LaneBench {
             .lanes
             .values()
             .filter_map(|lane| lane.job.as_ref())
-            .find(|job| job.subject == bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new(task)))
+            .find(|job| {
+                job.subject
+                    == bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new(task))
+            })
             .map(|job| job.run_id.clone())
             .unwrap_or_else(|| panic!("no lane works on {task}"))
     }
@@ -309,7 +310,10 @@ impl LaneBench {
             .iter()
             .find(|(_, lane)| {
                 lane.job.as_ref().is_some_and(|job| {
-                    job.subject == bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new(task))
+                    job.subject
+                        == bongos_lanes_model::RunSubject::Task(bongos_lanes_model::TaskId::new(
+                            task,
+                        ))
                 })
             })
             .map(|(id, _)| id.index)
@@ -346,7 +350,8 @@ fn pools_of(world: &World, cx: &mut TestAppContext, ids: &[&str]) -> (Vec<Projec
     let projects: Vec<Project> = ids
         .iter()
         .map(|id| {
-            let project = world.project(cx, id, host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
+            let project =
+                world.project(cx, id, host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
             brokers.insert(project.broker.clone());
             project
         })
@@ -370,7 +375,13 @@ fn pools_with_table(
     table: &str,
 ) -> (Project, JobPools, Rc<RefCell<Vec<Option<String>>>>) {
     let brokers = PoolsForChecks::new();
-    let project = world.project(cx, "p", host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
+    let project = world.project(
+        cx,
+        "p",
+        host(1),
+        vec![pool("jobs", PoolKind::Rw, 1)],
+        vec![],
+    );
     brokers.insert(project.broker.clone());
     let asked: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
     let seen = asked.clone();
@@ -397,9 +408,12 @@ fn exclusive(pool: &str) -> Need {
 
 /// The release check run's first step asking for `jobs` exclusive.
 fn release_check() -> Request {
-    let mut holder = holder("release-run", Level::Step {
-        key: "full-suite".to_string(),
-    });
+    let mut holder = holder(
+        "release-run",
+        Level::Step {
+            key: "full-suite".to_string(),
+        },
+    );
     holder.label = bongos_pools_model::HolderLabel("release check".to_string());
     Request {
         needs: vec![exclusive("jobs")],
@@ -443,8 +457,16 @@ async fn a_queued_writer_stops_new_lane_jobs_until_it_ran(cx: &mut TestAppContex
     assert_eq!(bench.engine.job_tasks(), ["a", "b", "c"]);
     // Every job read the lane table at its definition commit.
     assert_eq!(asked.borrow().len(), 3);
-    assert!(asked.borrow().iter().all(|commit| commit.as_deref() == Some("c1")));
-    let runs: Vec<String> = ["a", "b", "c"].iter().map(|task| bench.run_of(task)).collect();
+    assert!(
+        asked
+            .borrow()
+            .iter()
+            .all(|commit| commit.as_deref() == Some("c1"))
+    );
+    let runs: Vec<String> = ["a", "b", "c"]
+        .iter()
+        .map(|task| bench.run_of(task))
+        .collect();
     assert_eq!(jobs_rows(&project).0, runs);
     for run in &runs {
         assert_eq!(jobs.job_pools(run), ["jobs"]);
@@ -459,7 +481,10 @@ async fn a_queued_writer_stops_new_lane_jobs_until_it_ran(cx: &mut TestAppContex
     for task in ["a", "b"] {
         let index = bench.lane_of(task);
         bench.finish(task, cx);
-        assert!(check.borrow().is_none(), "the writer waits for the last reader");
+        assert!(
+            check.borrow().is_none(),
+            "the writer waits for the last reader"
+        );
         let lane = bench.lane(index);
         assert_eq!(lane.state, LaneState::Waiting);
         assert_eq!(bench.wait_text(index), Some(turnstile_text()));
@@ -587,7 +612,13 @@ fn check_request(run: Option<(String, NodeKey)>) -> PoolRequest {
 async fn a_lane_jobs_check_does_not_queue_behind_the_writer(cx: &mut TestAppContext) {
     let world = World::new();
     let brokers = PoolsForChecks::new();
-    let project = world.project(cx, "p", host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
+    let project = world.project(
+        cx,
+        "p",
+        host(1),
+        vec![pool("jobs", PoolKind::Rw, 1)],
+        vec![],
+    );
     brokers.insert(project.broker.clone());
     let table = shared_jobs(1);
     let jobs = JobPools::new(
@@ -603,7 +634,10 @@ async fn a_lane_jobs_check_does_not_queue_behind_the_writer(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(writer.borrow().is_none());
 
-    let mut own = brokers.acquire(check_request(Some((run.clone(), NodeKey::new("checks", 1)))));
+    let mut own = brokers.acquire(check_request(Some((
+        run.clone(),
+        NodeKey::new("checks", 1),
+    ))));
     let mut stranger = brokers.acquire(check_request(None));
     cx.run_until_parked();
 
@@ -792,7 +826,10 @@ async fn a_stop_while_waiting_for_the_pools_leaves_no_row(cx: &mut TestAppContex
     assert_eq!(bench.lane(1).state, LaneState::Stopped);
     assert!(jobs.waiting_jobs().is_empty());
     assert!(jobs.held_jobs().is_empty());
-    assert_eq!(jobs_rows(&project), (vec!["release-run".to_string()], vec![]));
+    assert_eq!(
+        jobs_rows(&project),
+        (vec!["release-run".to_string()], vec![])
+    );
     drop(writer_lease);
     cx.run_until_parked();
     assert_eq!(jobs_rows(&project), (vec![], vec![]));
@@ -827,14 +864,25 @@ async fn a_refusal_after_the_grant_releases_the_hold_once(cx: &mut TestAppContex
     );
     assert!(bench.engine.job_tasks().is_empty());
     assert!(gate.ends().is_empty());
-    assert!(gate.gates.lock().unwrap().is_empty(), "the later hook is not asked");
+    assert!(
+        gate.gates.lock().unwrap().is_empty(),
+        "the later hook is not asked"
+    );
     assert!(jobs.held_jobs().is_empty());
     assert_eq!(jobs_rows(&project), (vec![], vec![]));
     let released = project
         .events
         .borrow()
         .iter()
-        .filter(|event| matches!(event, PoolsEvent::Released { why: ReleaseWhy::Released, .. }))
+        .filter(|event| {
+            matches!(
+                event,
+                PoolsEvent::Released {
+                    why: ReleaseWhy::Released,
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(released, 1);
     let writer = watch(cx, project.broker.acquire(release_check()));
@@ -906,8 +954,20 @@ async fn after_job_twice_or_for_nothing_is_harmless(cx: &mut TestAppContext) {
 async fn each_projects_lanes_ask_their_own_broker(cx: &mut TestAppContext) {
     let world = World::new();
     let brokers = PoolsForChecks::new();
-    let p = world.project(cx, "p", host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
-    let q = world.project(cx, "q", host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
+    let p = world.project(
+        cx,
+        "p",
+        host(1),
+        vec![pool("jobs", PoolKind::Rw, 1)],
+        vec![],
+    );
+    let q = world.project(
+        cx,
+        "q",
+        host(1),
+        vec![pool("jobs", PoolKind::Rw, 1)],
+        vec![],
+    );
     brokers.insert(p.broker.clone());
     brokers.insert(q.broker.clone());
     let table = shared_jobs(1);
@@ -958,7 +1018,10 @@ fn binding_needs_reads_the_kinds_pools_and_names_a_bad_entry() {
     let table = "schema = 1\n[[kind]]\nname = \"build\"\n[kind.binding]\npools = [\"jobs\", { pool = \"gpu\", count = 2 }]\n[kind.binding.hooks]\nafter_job = { run = \"lanes/hooks/prune\" }\n\n[[kind]]\nname = \"docs\"\npulls = [{ queue = \"fixes\", priority = \"before_picker\", workflow = \"fix\" }]\n";
     let needs = crate::binding_needs(table, "build").unwrap();
     assert_eq!(
-        needs.iter().map(|need| need.pool.as_str()).collect::<Vec<_>>(),
+        needs
+            .iter()
+            .map(|need| need.pool.as_str())
+            .collect::<Vec<_>>(),
         ["jobs", "gpu"]
     );
     assert_eq!(needs[1].count, Some(2));
@@ -974,7 +1037,13 @@ fn binding_needs_reads_the_kinds_pools_and_names_a_bad_entry() {
 #[gpui::test]
 fn a_start_keeps_only_a_broker_that_was_never_drained_or_was_taken_back(cx: &mut TestAppContext) {
     let world = World::new();
-    let project = world.project(cx, "p", host(1), vec![pool("jobs", PoolKind::Rw, 1)], vec![]);
+    let project = world.project(
+        cx,
+        "p",
+        host(1),
+        vec![pool("jobs", PoolKind::Rw, 1)],
+        vec![],
+    );
     assert!(crate::keeps_broker_on_start(&project.broker));
     let drained = project.broker.drain();
     cx.run_until_parked();
@@ -990,11 +1059,17 @@ fn a_new_commits_pools_file_gives_its_project_and_machine_pools() {
     let defaults = crate::DeclDefaults { settle_seconds: 5 };
     let (project, machine) = crate::pool_configs(text, defaults);
     assert_eq!(
-        project.iter().map(|config| config.name.as_str()).collect::<Vec<_>>(),
+        project
+            .iter()
+            .map(|config| config.name.as_str())
+            .collect::<Vec<_>>(),
         ["jobs"]
     );
     assert_eq!(
-        machine.iter().map(|config| config.name.as_str()).collect::<Vec<_>>(),
+        machine
+            .iter()
+            .map(|config| config.name.as_str())
+            .collect::<Vec<_>>(),
         ["gpu"]
     );
     assert_eq!(crate::pool_configs("", defaults), (vec![], vec![]));
