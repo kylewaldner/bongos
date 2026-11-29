@@ -534,8 +534,9 @@ impl PoolBroker {
         self.shared.listeners.borrow_mut().push(Rc::new(listener));
     }
 
-    /// Calls `listener` after every [`PoolBroker::drain`] (when it begins and when it has removed
-    /// the holds), [`PoolBroker::undrain`] and [`PoolBroker::started`] from now on.
+    /// Calls `listener` after every [`PoolBroker::drain`] (when it is asked, and when it runs: just
+    /// before and just after it gives up the holds of leases, before it writes the stores),
+    /// [`PoolBroker::undrain`] and [`PoolBroker::started`] from now on.
     pub fn on_writer(&self, listener: impl Fn() + 'static) {
         self.shared
             .writer_listeners
@@ -544,10 +545,7 @@ impl PoolBroker {
     }
 
     fn writer_changed(&self) {
-        let listeners: Vec<_> = self.shared.writer_listeners.borrow().clone();
-        for listener in listeners {
-            listener();
-        }
+        self.shared.writer_changed();
     }
 
     /// Registers the project's pools in its store and its machine pools in the machine store. A
@@ -1332,6 +1330,13 @@ impl Shared {
         let listeners: Vec<_> = self.listeners.borrow().clone();
         for listener in listeners {
             listener(event);
+        }
+    }
+
+    fn writer_changed(&self) {
+        let listeners: Vec<_> = self.writer_listeners.borrow().clone();
+        for listener in listeners {
+            listener();
         }
     }
 
@@ -2306,6 +2311,8 @@ impl Shared {
         // their rows stay, bound to it, even when the bind itself waits in the retry list.
         let mut kept: BTreeMap<HoldId, ProcRef> = BTreeMap::new();
         if holds {
+            // Whoever handed leases out binds what started meanwhile, so the drain keeps it.
+            self.writer_changed();
             let mut state = self.state.borrow_mut();
             let pending = std::mem::take(&mut state.pending);
             for (_, pending) in pending {
@@ -2338,6 +2345,9 @@ impl Shared {
                     true,
                 ));
             }
+            // The drain gave up holds of leases: whoever handed them out takes them back now,
+            // before anything can start on them while the stores are written.
+            self.writer_changed();
         }
         let context = self.context.clone();
         let project_id = self.parts.project.id.clone();
@@ -2413,14 +2423,6 @@ impl Shared {
         state
             .retry
             .retain(|op| !matches!(op, Op::Enqueue(_) | Op::Poll));
-        drop(state);
-        // The drain gave up holds of leases: whoever handed them out takes them back.
-        if holds {
-            let listeners: Vec<_> = self.writer_listeners.borrow().clone();
-            for listener in listeners {
-                listener();
-            }
-        }
     }
 
     fn status(&self, request: RequestId) -> Option<WaitStatus51> {
