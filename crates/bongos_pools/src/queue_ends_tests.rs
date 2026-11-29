@@ -548,7 +548,10 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
         })
         .unwrap();
     let docs_refused = || {
-        items(&bench.writer)
+        bench
+            .writer
+            .read(|read| crate::queues::read_all_items(&read.kv(QUEUES_NAMESPACE)))
+            .unwrap()
             .iter()
             .any(|item| item.queue == "docs" && item.refused.is_some())
     };
@@ -572,6 +575,7 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
             .any(|item| item.queue == "fixes" && item.refused.is_some())
     };
 
+    assert!(docs_refused());
     set_lane(LaneState::Waiting);
     cx.run_until_parked();
     assert!(fixes_refused(), "entering Waiting clears nothing");
