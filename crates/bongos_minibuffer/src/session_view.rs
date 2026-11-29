@@ -402,7 +402,8 @@ impl SessionDelegate {
         };
     }
 
-    /// Tells the preview handler which candidate is selected, when that changed.
+    /// Tells the preview handler which candidate is selected, when that changed, and that none
+    /// is when the list went from some rows to none.
     pub(crate) fn highlight(&mut self, window: &mut Window, cx: &mut App) {
         let Some(on_preview) = self.core.on_preview.clone() else {
             return;
@@ -417,13 +418,14 @@ impl SessionDelegate {
             return;
         }
         self.last_highlight = value.clone();
-        let Some(value) = value else {
-            return;
+        let event = match value {
+            Some(value) => Preview::Highlight(value),
+            None => Preview::NoCandidate,
         };
         let core = self.core.clone();
         window.defer(cx, move |window, cx| {
             if !core.done.get() {
-                on_preview(Preview::Highlight(value), window, cx);
+                on_preview(event, window, cx);
             }
         });
     }

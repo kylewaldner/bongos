@@ -108,6 +108,8 @@ pub enum Source {
 pub enum Preview {
     /// The selected candidate changed (also for the first one shown).
     Highlight(Value),
+    /// The list went from some rows to none, so no candidate is selected any more.
+    NoCandidate,
     /// The session ended with an answer.
     Confirmed,
     /// The session ended without one.
