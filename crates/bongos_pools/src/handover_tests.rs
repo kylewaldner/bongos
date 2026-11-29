@@ -383,3 +383,33 @@ fn handover_take_back_in_any_order_never_doubles_a_holder(cx: &mut TestAppContex
         assert!(bench.holders("m").is_empty(), "seed {seed}");
     }
 }
+
+// A run cancelled while the drain holds its waiting key given up is not asked again by the
+// take-back: its wait went once, with the run.
+#[gpui::test]
+fn handover_a_run_cancelled_while_given_up_is_not_asked_again(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx, vec![pool("m", PoolKind::Mutex, 1)]);
+    bench.add(1, SINGLE);
+    bench.settle(cx);
+    bench.add(2, SINGLE);
+    bench.settle(cx);
+    let drained = bench.project.broker.drain();
+    cx.run_until_parked();
+    cx.foreground_executor().block_on(drained);
+    assert_eq!(bench.project.broker.given_up().len(), 1);
+
+    bench.runtime.cancel(&run_id(2)).unwrap();
+    bench.settle(cx);
+    assert!(
+        bench.project.broker.given_up().is_empty(),
+        "the cancelled run's wait left the list"
+    );
+    bench.project.broker.undrain();
+    bench.project.broker.started();
+    bench.settle(cx);
+    assert!(bench.waiters("m").is_empty(), "nothing asked again");
+    bench.runner().release(&run_id(1));
+    bench.settle(cx);
+    assert!(bench.holders("m").is_empty());
+    assert_eq!(bench.started(2, "work"), 0);
+}
