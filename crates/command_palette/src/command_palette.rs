@@ -662,7 +662,8 @@ impl PickerDelegate for CommandPaletteDelegate {
         let matching_command = self.matches.get(ix)?;
         let command = self.commands.get(matching_command.candidate_id)?;
         // The keys on the right in Emacs notation, in the buffer font and the muted color.
-        let keys = picker::emacs_binding_text(&*command.action, &self.previous_focus_handle, window);
+        let keys =
+            picker::emacs_binding_text(&*command.action, &self.previous_focus_handle, window);
 
         Some(
             ListItem::new(ix)
