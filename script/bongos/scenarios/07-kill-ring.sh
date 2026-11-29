@@ -9,7 +9,7 @@
 #      twice puts that entry in twice.
 #   2. C-k at the start of a line kills the whole line (a new entry), C-SPC C-e M-w copies the line the cursor is on, C-y
 #      at the end of the buffer yanks the copy and M-y swaps it for the line C-k killed.
-#   3. The app quits and launches again. M-Y opens the kill ring in the minibuffer strip, with the
+#   3. The app quits and launches again. M-Y opens the kill ring picker, with the
 #      preview of the highlighted entry (kill-ring.png). Two Downs pick the entry of part 1, which
 #      only a ring saved across the restart can offer; Enter inserts it at the start.
 # The scenario leaves the app quit and restores Main.kt and global_settings.json.

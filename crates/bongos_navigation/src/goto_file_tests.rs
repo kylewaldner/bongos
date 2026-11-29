@@ -44,8 +44,9 @@ async fn setup(
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for =
-                    Some(vec![HOST.to_string()]);
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for = Some(vec![HOST.to_string()]);
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
             });
         });
     });
@@ -241,6 +242,28 @@ async fn goto_file_empty_input_lists_recent_files_first(cx: &mut TestAppContext)
     assert_eq!(
         listed(&handle, 4, cx),
         ["src/Main.kt", "src/Beta.kt", ".gitignore", "src/Alpha.kt"]
+    );
+}
+
+#[gpui::test]
+async fn goto_file_declares_the_open_actions_and_create_key_hints(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = setup(cx, tree(), &[]).await;
+    let cx = &mut cx;
+    let handle = open_picker(&workspace, cx);
+    let hints = cx.read(|cx| handle.hint_labels(cx));
+    assert_eq!(
+        hints,
+        [
+            (gpui::Action::name(&minibuffer::Confirm), "open".to_string()),
+            (
+                gpui::Action::name(&minibuffer::Actions),
+                "actions".to_string()
+            ),
+            (
+                gpui::Action::name(&minibuffer::ConfirmInput),
+                "create".to_string()
+            ),
+        ]
     );
 }
 

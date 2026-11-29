@@ -209,6 +209,7 @@ fn style_setting(cx: &mut TestAppContext) -> MinibufferStyle {
 #[gpui::test]
 async fn minibuffer_host_matches_routing_for_every_default_route(cx: &mut TestAppContext) {
     use_default_settings(cx);
+    set_user_json(cx, r#"{ "minibuffer": { "style": "minibuffer" } }"#).unwrap();
     cx.update(|cx| {
         for placement in [PromptPlacement::Picker, PromptPlacement::Inline] {
             for name in DEFAULT_ROUTES {
@@ -232,8 +233,31 @@ async fn minibuffer_host_matches_routing_for_every_default_route(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn minibuffer_style_defaults_to_minibuffer(cx: &mut TestAppContext) {
+async fn minibuffer_style_defaults_to_modal(cx: &mut TestAppContext) {
     use_default_settings(cx);
+    assert_eq!(style_setting(cx), MinibufferStyle::Modal);
+}
+
+#[gpui::test]
+async fn minibuffer_style_user_minibuffer_value_survives_a_settings_reload(
+    cx: &mut TestAppContext,
+) {
+    use_default_settings(cx);
+    set_user_json(cx, r#"{ "minibuffer": { "style": "minibuffer" } }"#).unwrap();
+    assert_eq!(style_setting(cx), MinibufferStyle::Minibuffer);
+    cx.update(|cx| {
+        assert_eq!(
+            minibuffer_host("command_palette", PromptPlacement::Picker, cx),
+            Some(MinibufferHost::Strip)
+        );
+    });
+
+    // Another edit of the file reloads the settings; the value stays.
+    set_user_json(
+        cx,
+        r#"{ "minibuffer": { "style": "minibuffer", "max_rows": 9 } }"#,
+    )
+    .unwrap();
     assert_eq!(style_setting(cx), MinibufferStyle::Minibuffer);
 }
 
@@ -268,7 +292,7 @@ async fn minibuffer_style_unknown_value_falls_back_with_one_error(cx: &mut TestA
         panic!("expected a failed parse, got {:?}", result.parse_status);
     };
     assert_eq!(error.lines().count(), 1, "exactly one error: {error}");
-    assert_eq!(style_setting(cx), MinibufferStyle::Minibuffer);
+    assert_eq!(style_setting(cx), MinibufferStyle::Modal);
 }
 
 #[gpui::test]

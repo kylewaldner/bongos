@@ -19,7 +19,7 @@ use gpui::{
 };
 use persistence::CommandPaletteDB;
 use picker::Direction;
-use picker::{Picker, PickerDelegate};
+use picker::{MinibufferHint, Picker, PickerDelegate};
 use postage::{sink::Sink, stream::Stream};
 use settings::Settings;
 use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, prelude::*};
@@ -414,6 +414,24 @@ impl PickerDelegate for CommandPaletteDelegate {
 
     fn prompt_label(&self, _cx: &App) -> Option<SharedString> {
         Some(self.prompt_label.clone())
+    }
+
+    fn minibuffer_hints(&self, _cx: &App) -> Vec<MinibufferHint> {
+        use zed_actions::minibuffer;
+        vec![
+            MinibufferHint {
+                action: Box::new(minibuffer::Confirm),
+                label: "run".into(),
+            },
+            MinibufferHint {
+                action: Box::new(minibuffer::Actions),
+                label: "actions".into(),
+            },
+            MinibufferHint {
+                action: Box::new(minibuffer::HistoryPrev),
+                label: "history".into(),
+            },
+        ]
     }
 
     fn match_text(&self, ix: usize) -> Option<String> {
@@ -885,6 +903,40 @@ mod tests {
         assert_eq!(
             normalize_action_query("project_panel::ToggleFocus"),
             "project panel:ToggleFocus"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_palette_declares_the_run_actions_and_history_key_hints(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::command_palette::Toggle);
+        let palette = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<CommandPalette>(cx)
+                .unwrap()
+                .read(cx)
+                .picker
+                .clone()
+        });
+        let hints = palette.read_with(cx, |palette, cx| {
+            palette
+                .delegate
+                .minibuffer_hints(cx)
+                .into_iter()
+                .map(|hint| (hint.action.name(), hint.label.to_string()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            hints,
+            [
+                ("minibuffer::Confirm", "run".to_string()),
+                ("minibuffer::Actions", "actions".to_string()),
+                ("minibuffer::HistoryPrev", "history".to_string()),
+            ]
         );
     }
 

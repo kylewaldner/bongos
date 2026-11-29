@@ -594,6 +594,26 @@ impl SessionHandle {
         Some(view.read(cx).picker.read(cx).delegate.selected_row())
     }
 
+    /// The key hints the session declared, as each action's name and its label, while the
+    /// session is open (before the keymap drops the unbound ones).
+    pub fn hint_labels(&self, cx: &App) -> Vec<(&'static str, String)> {
+        if self.core.done.get() {
+            return Vec::new();
+        }
+        use picker::PickerDelegate as _;
+        let Some(view) = self.view.upgrade() else {
+            return Vec::new();
+        };
+        view.read(cx)
+            .picker
+            .read(cx)
+            .delegate
+            .minibuffer_hints(cx)
+            .into_iter()
+            .map(|hint| (hint.action.name(), hint.label.to_string()))
+            .collect()
+    }
+
     /// The value of the selected candidate, if one is shown.
     pub fn selected(&self, cx: &App) -> Option<Value> {
         if self.core.done.get() {
