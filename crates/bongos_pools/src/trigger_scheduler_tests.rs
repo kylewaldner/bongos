@@ -510,7 +510,9 @@ fn host_triggers(
     (triggers, engine, heard)
 }
 
-fn heard_now(heard: &mut futures::channel::mpsc::UnboundedReceiver<TriggerEvent>) -> Vec<TriggerEvent> {
+fn heard_now(
+    heard: &mut futures::channel::mpsc::UnboundedReceiver<TriggerEvent>,
+) -> Vec<TriggerEvent> {
     let mut events = Vec::new();
     while let Ok(event) = heard.try_recv() {
         events.push(event);
@@ -521,9 +523,7 @@ fn heard_now(heard: &mut futures::channel::mpsc::UnboundedReceiver<TriggerEvent>
 // A window handing over to a host: the drain stops the window's timers and refuses every firing
 // of its triggers before the host starts, so the next slot fires once, in the host.
 #[gpui::test]
-fn handover_stops_the_windows_timers_and_the_host_fires_the_next_slot(
-    cx: &mut TestAppContext,
-) {
+fn handover_stops_the_windows_timers_and_the_host_fires_the_next_slot(cx: &mut TestAppContext) {
     let mut window = Bench::new("p", &file(&[nightly("")]), cx);
     let window_book = TriggerBook::default();
     window.at(hours(1));
@@ -550,7 +550,10 @@ fn handover_stops_the_windows_timers_and_the_host_fires_the_next_slot(
     window.at(hours(3));
     cx.executor().advance_clock(WAKE_AT_MOST * 2);
     cx.run_until_parked();
-    assert!(window.engine.requests().is_empty(), "the window fired nothing");
+    assert!(
+        window.engine.requests().is_empty(),
+        "the window fired nothing"
+    );
     assert!(window.events().is_empty());
     assert_eq!(host_engine.requests().len(), 1, "the host fired the slot");
     let run = crate::read_trigger(&window.writer, "nightly")
@@ -584,7 +587,10 @@ fn handover_take_back_starts_the_windows_timers_again(cx: &mut TestAppContext) {
     window.at(hours(3));
     cx.executor().advance_clock(WAKE_AT_MOST * 2);
     cx.run_until_parked();
-    assert!(window.engine.requests().is_empty(), "nothing fires while drained");
+    assert!(
+        window.engine.requests().is_empty(),
+        "nothing fires while drained"
+    );
 
     assert!(cx.update(|cx| book.resume("p", cx)));
     assert!(!window.triggers.is_drained());
@@ -601,9 +607,7 @@ fn handover_take_back_starts_the_windows_timers_again(cx: &mut TestAppContext) {
 // drained) closes the drained broker and opens a fresh one, which declares the pools again and
 // takes requests.
 #[gpui::test]
-async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(
-    cx: &mut TestAppContext,
-) {
+async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = TempDir::new().unwrap();
     let machine = TempDir::new().unwrap();
@@ -649,7 +653,9 @@ async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(
     let definitions = first.definitions().expect("a pinned copy");
     assert!(definitions.join(crate::POOLS_FILE).is_file());
     assert!(first.tables().0.pools.contains_key("db"), "declared");
-    let request = |owner: &str, pool: &str| crate::broker_tests::ask(owner, &[crate::broker_tests::need(pool)]);
+    let request = |owner: &str, pool: &str| {
+        crate::broker_tests::ask(owner, &[crate::broker_tests::need(pool)])
+    };
     let granted = crate::broker_tests::watch(cx, first.acquire(request("x", "db")));
     cx.run_until_parked();
     drop(crate::broker_tests::lease(&granted));
@@ -670,7 +676,10 @@ async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(
     now.set(base() + days(1) + hours(3));
     cx.update(|cx| participant.started("p", cx));
     let fresh = inserted.next().await.expect("a fresh broker opens");
-    heard.next().await.expect("the next slot fires from the fresh start");
+    heard
+        .next()
+        .await
+        .expect("the next slot fires from the fresh start");
     cx.run_until_parked();
     assert_eq!(engine.started().len(), 2, "one firing per slot");
     assert!(!Rc::ptr_eq(&first, &fresh));

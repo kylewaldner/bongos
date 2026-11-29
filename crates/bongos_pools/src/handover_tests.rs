@@ -16,9 +16,7 @@ use tempfile::TempDir;
 use crate::broker_tests::{POLL, Project, ask, lease, need, pool, timing, watch};
 use crate::nodes_tests::{Bench, KEEPING, LiveRunner, SINGLE, keeping, run_id, step};
 use crate::store_test_support::host;
-use crate::{
-    BrokerParts, PoolBroker, PoolStore as _, PoolsForChecks, PoolsNodes, ProjectStore,
-};
+use crate::{BrokerParts, PoolBroker, PoolStore as _, PoolsForChecks, PoolsNodes, ProjectStore};
 
 /// A broker of the bench's project in process `host`, over the same project store (another
 /// process's broker after the writer moved to it), with the bench's pools declared.
@@ -284,9 +282,7 @@ fn an_empty_window_hands_over_with_nothing_to_remove(cx: &mut TestAppContext) {
 // closed even while a clone of it lives: a key the drain gave up while it waited is asked of the
 // fresh broker, and so is the run's own hold the drain gave up, at `Level::Run`.
 #[gpui::test]
-fn a_fresh_broker_after_a_finished_handover_asks_what_the_drain_gave_up(
-    cx: &mut TestAppContext,
-) {
+fn a_fresh_broker_after_a_finished_handover_asks_what_the_drain_gave_up(cx: &mut TestAppContext) {
     let mut bench = Bench::new(cx, pools());
     let stranger = broker_in(cx, &bench, host(3));
     let holder = watch(cx, stranger.acquire(ask("x", &[need("m")])));
@@ -312,7 +308,7 @@ fn a_fresh_broker_after_a_finished_handover_asks_what_the_drain_gave_up(
     drop(old);
     cx.run_until_parked();
     let fresh = broker_in(cx, &bench, host(1));
-    bench.brokers.insert(fresh.clone());
+    bench.brokers.insert(fresh);
     bench.settle(cx);
     assert_eq!(bench.waiters("m"), [run_id(1)], "asked of the fresh broker");
     assert_eq!(
@@ -351,7 +347,9 @@ fn handover_take_back_in_any_order_never_doubles_a_holder(cx: &mut TestAppContex
             bench.add(n, SINGLE);
         }
         bench.settle(cx);
-        let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut rng = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let mut next = move || {
             rng = rng
                 .wrapping_mul(6364136223846793005)

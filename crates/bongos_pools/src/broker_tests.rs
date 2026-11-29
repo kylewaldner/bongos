@@ -83,7 +83,7 @@ impl GuardReaders for FakeReaders {
         _executor: gpui::BackgroundExecutor,
     ) -> BoxFuture<'static, Result<ScriptOutput, String>> {
         self.script_runs.fetch_add(1, Ordering::SeqCst);
-        self.script_dirs.lock().unwrap().push(run.dir.clone());
+        self.script_dirs.lock().unwrap().push(run.dir);
         let answer = self
             .script
             .lock()
@@ -1376,17 +1376,26 @@ fn a_pool_no_longer_declared_keeps_its_hold_and_refuses_new_requests(cx: &mut Te
         cx,
         "a",
         host(1),
-        vec![pool("db", PoolKind::Mutex, 1), pool("q", PoolKind::Mutex, 1)],
+        vec![
+            pool("db", PoolKind::Mutex, 1),
+            pool("q", PoolKind::Mutex, 1),
+        ],
         vec![],
     );
     let held = watch(cx, a.broker.acquire(ask("x", &[need("db")])));
     cx.run_until_parked();
     let held = lease(&held);
 
-    let declared = a.broker.declare(vec![pool("q", PoolKind::Mutex, 1)], vec![]);
+    let declared = a
+        .broker
+        .declare(vec![pool("q", PoolKind::Mutex, 1)], vec![]);
     cx.run_until_parked();
     cx.foreground_executor().block_on(declared).unwrap();
-    assert_eq!(holds(&read(&a).0, "db"), ["x"], "the live hold keeps its row");
+    assert_eq!(
+        holds(&read(&a).0, "db"),
+        ["x"],
+        "the live hold keeps its row"
+    );
     let refused = watch(cx, a.broker.acquire(ask("y", &[need("db")])));
     cx.run_until_parked();
     let refused = refused.borrow_mut().take().unwrap().unwrap_err();
@@ -1411,7 +1420,10 @@ fn a_pool_no_longer_declared_keeps_its_hold_and_refuses_new_requests(cx: &mut Te
     assert!(holds(&read(&a).0, "db").is_empty());
 
     let declared = a.broker.declare(
-        vec![pool("db", PoolKind::Mutex, 1), pool("q", PoolKind::Mutex, 1)],
+        vec![
+            pool("db", PoolKind::Mutex, 1),
+            pool("q", PoolKind::Mutex, 1),
+        ],
         vec![],
     );
     cx.run_until_parked();
