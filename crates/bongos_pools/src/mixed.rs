@@ -104,7 +104,7 @@ pub fn transact_mixed_in_background<T: Send + 'static>(
 }
 
 /// Writes into the machine table the project side of the wait-for graph of every `mixed` waiter
-/// of this host and project still waiting there (D6), in place of what was written for them
+/// of this host and project still waiting there, in place of what was written for them
 /// before, and drops the edges of mixed requests that wait no more.
 fn write_edges(context: &StoreContext, machine: &mut PoolTable, project: &PoolTable) {
     let host = context.host;

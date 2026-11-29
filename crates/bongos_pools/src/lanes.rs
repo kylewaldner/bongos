@@ -1,11 +1,12 @@
-//! Lane job pools (D10): the lane table keys this feature reads, and the job hook that holds a
+//! Lane job pools: the lane table keys this feature reads, and the job hook that holds a
 //! lane binding's `pools` for the whole of each job.
 //!
 //! - The keys `kind.pulls`, `kind.binding.pools` and `kind.binding.hooks` are accepted by the lane
 //!   table while `pools.enabled` is on ([`sync_keys`]). Their values are read with
 //!   [`lane_fields`] from `lanes/lanes.toml` at the job's definition commit. Only `pools` acts
-//!   here; `hooks` and `pulls` are parsed and kept (the hooks run, and the queues are claimed, in
-//!   their own steps).
+//!   here; `hooks` run through [`crate::hooks`], plugged in with [`JobPools::set_after_grant`],
+//!   [`JobPools::set_job_end`] and [`JobPools::set_tree_created`], and `pulls` is parsed and kept
+//!   (the queues are claimed in their own step).
 //! - [`JobPools::before_job`] asks the binding's `pools` as one request of the holder `Job` of
 //!   owner `<the job's run id>`, with no process: the hold lives as long as this host. While the
 //!   request is blocked the lane shows `Waiting` with [`WaitReason::Pool`], whose text names what
@@ -16,12 +17,15 @@
 //! - [`JobPools::after_job`] drops the job's lease, on every end the dispatcher reports after
 //!   `Go` (the run's end, a refused start, a stop before the run started). A second call, or one
 //!   for a job that held nothing, does nothing.
-//! - A binding with no `pools` asks for nothing: the job starts as it would without pools.
+//! - A binding with no `pools` asks for nothing: the job starts as it would without pools (its
+//!   before-job hook still runs).
+//! - The job-end step (the after-job hook) runs before the lease is dropped.
 //! - Dropping the pending `before_job` future (a stop, a lost claim) drops its wait, so its rows
 //!   leave every pool's line, and a lease it was holding until a later step answered.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -187,9 +191,18 @@ pub fn wait_detail(status: &WaitStatus51, project: &PoolTable, machine: &PoolTab
 pub type LaneTableAt =
     Rc<dyn Fn(&str, Option<&str>, &mut App) -> Task<Result<Option<String>, String>>>;
 
-/// A step run after the job's pools are granted and before the job may start (the before-job
-/// hook of step 9); an error refuses the job with that reason.
-pub type AfterGrant = Rc<dyn Fn(&LaneId, &JobRecord, &mut App) -> Task<Result<(), WaitReason>>>;
+/// A step run after the job's pools are granted (or at once for a binding with no pools) and
+/// before the job may start: the before-job hook. It may show the lane's wait with the context;
+/// an error refuses the job with that reason.
+pub type AfterGrant =
+    Rc<dyn Fn(&LaneId, &JobRecord, JobHookCx, &mut App) -> Task<Result<(), WaitReason>>>;
+
+/// A step run when a job ends, while it still holds its pools: the after-job hook.
+pub type JobEndStep = Rc<dyn Fn(&LaneId, &JobRecord, &JobEnd, &mut App) -> Task<()>>;
+
+/// A step run after a lane tree of a project is made: the tree-created hook.
+pub type TreeCreatedStep =
+    Rc<dyn Fn(&str, &LaneId, &str, &Path, &mut App) -> Task<Result<(), String>>>;
 
 /// Reads the lane table from the project's open repository, with `git` off the main thread.
 pub fn repository_lane_table() -> LaneTableAt {
@@ -229,6 +242,8 @@ struct Inner {
     brokers: Rc<PoolsForChecks>,
     table_at: LaneTableAt,
     after_grant: RefCell<Option<AfterGrant>>,
+    job_end: RefCell<Option<JobEndStep>>,
+    tree_created: RefCell<Option<TreeCreatedStep>>,
     goals: RefCell<Option<TaskGoals>>,
     /// The lease of each job that said `Go`, by run id, until its `after_job`.
     held: RefCell<BTreeMap<String, Lease>>,
@@ -240,7 +255,7 @@ struct Inner {
 }
 
 /// Removes its job's waiter when the wait ends or its future is dropped.
-struct WaitGuard {
+pub(crate) struct WaitGuard {
     inner: Weak<Inner>,
     run: String,
     token: u64,
@@ -281,6 +296,8 @@ impl JobPools {
             brokers: brokers.clone(),
             table_at,
             after_grant: RefCell::new(None),
+            job_end: RefCell::new(None),
+            tree_created: RefCell::new(None),
             goals: RefCell::new(None),
             held: RefCell::new(BTreeMap::new()),
             waiting: RefCell::new(BTreeMap::new()),
@@ -306,9 +323,19 @@ impl JobPools {
         JobHooks::register(Arc::new(PoolsJobHook), cx);
     }
 
-    /// The step run between the grant and the job's start (step 9's before-job hook).
+    /// The step run between the grant and the job's start (the before-job hook).
     pub fn set_after_grant(&self, step: AfterGrant) {
         *self.inner.after_grant.borrow_mut() = Some(step);
+    }
+
+    /// The step run when a job ends, before its pools are released (the after-job hook).
+    pub fn set_job_end(&self, step: JobEndStep) {
+        *self.inner.job_end.borrow_mut() = Some(step);
+    }
+
+    /// The step run after a lane tree is made (the tree-created hook).
+    pub fn set_tree_created(&self, step: TreeCreatedStep) {
+        *self.inner.tree_created.borrow_mut() = Some(step);
     }
 
     /// Where the labels find a task's goal; without one a job is named by its task id.
@@ -388,54 +415,64 @@ impl JobPools {
                 Ok(needs) => needs,
                 Err(message) => return refuse(message),
             };
-            let Some(first) = needs.first().map(|need| need.pool.clone()) else {
-                return BeforeJob::Go;
-            };
-            let Some(broker) = this.inner.brokers.broker(hcx.project()) else {
-                return BeforeJob::Refuse {
-                    reason: WaitReason::Pool {
-                        name: first,
-                        detail: "the pools of this project are not open yet".to_string(),
-                    },
-                };
-            };
-            let holder = Holder {
-                // The broker sets its own project and host.
-                project: String::new(),
-                path: HolderPath {
-                    owner: OwnerKey(job.run_id.clone()),
-                    level: Level::Job,
-                },
-                label: this.label(&lane, &job),
-                host: HostRef { pid: 0, start: 0 },
-                process: None,
-            };
-            let waiting = broker.acquire(Request { needs, holder });
-            let guard = this.track(&job.run_id, hcx, waiting.status_source(), &broker);
-            let answer = waiting.ready().await;
-            drop(guard);
-            let lease = match answer {
-                Ok(lease) => lease,
-                Err(refused) => {
-                    log::info!("pools: {lane} does not start run {}: {refused}", job.run_id);
-                    return BeforeJob::Refuse {
-                        reason: WaitReason::Pool {
-                            name: refused.pool().map_or(first, str::to_string),
-                            detail: refused.to_string(),
-                        },
+            let lease = match needs.first().map(|need| need.pool.clone()) {
+                // A binding with no pools asks for nothing; its hooks may still run.
+                None => None,
+                Some(first) => {
+                    let Some(broker) = this.inner.brokers.broker(hcx.project()) else {
+                        return BeforeJob::Refuse {
+                            reason: WaitReason::Pool {
+                                name: first,
+                                detail: "the pools of this project are not open yet".to_string(),
+                            },
+                        };
                     };
+                    let holder = Holder {
+                        // The broker sets its own project and host.
+                        project: String::new(),
+                        path: HolderPath {
+                            owner: OwnerKey(job.run_id.clone()),
+                            level: Level::Job,
+                        },
+                        label: this.label(&lane, &job),
+                        host: HostRef { pid: 0, start: 0 },
+                        process: None,
+                    };
+                    let waiting = broker.acquire(Request { needs, holder });
+                    let guard =
+                        this.track(&job.run_id, hcx.clone(), waiting.status_source(), &broker);
+                    let answer = waiting.ready().await;
+                    drop(guard);
+                    match answer {
+                        Ok(lease) => Some(lease),
+                        Err(refused) => {
+                            log::info!(
+                                "pools: {lane} does not start run {}: {refused}",
+                                job.run_id
+                            );
+                            return BeforeJob::Refuse {
+                                reason: WaitReason::Pool {
+                                    name: refused.pool().map_or(first, str::to_string),
+                                    detail: refused.to_string(),
+                                },
+                            };
+                        }
+                    }
                 }
             };
             // The lease is the future's until the job may start: dropping the future, or a
             // refusal of the step after the grant, releases it once.
             let after_grant = this.inner.after_grant.borrow().clone();
             if let Some(step) = after_grant {
-                let step = cx.update(|cx| step(&lane, &job, cx));
+                let step = cx.update(|cx| step(&lane, &job, hcx.clone(), cx));
                 if let Err(reason) = step.await {
                     drop(lease);
                     return BeforeJob::Refuse { reason };
                 }
             }
+            let Some(lease) = lease else {
+                return BeforeJob::Go;
+            };
             let replaced = this
                 .inner
                 .held
@@ -443,6 +480,26 @@ impl JobPools {
                 .insert(job.run_id.clone(), lease);
             drop(replaced);
             BeforeJob::Go
+        })
+    }
+
+    /// Ends `job`: runs the job-end step (the job still holds its pools), then drops its lease.
+    pub fn finish_job(
+        &self,
+        lane: &LaneId,
+        job: &JobRecord,
+        end: &JobEnd,
+        cx: &mut App,
+    ) -> Task<()> {
+        let step = self.inner.job_end.borrow().clone();
+        let done = step.map(|step| step(lane, job, end, cx));
+        let this = self.clone();
+        let (lane, job, end) = (lane.clone(), job.clone(), end.clone());
+        cx.spawn(async move |_| {
+            if let Some(done) = done {
+                done.await;
+            }
+            this.after_job(&lane, &job, &end);
         })
     }
 
@@ -459,7 +516,7 @@ impl JobPools {
     }
 
     /// Records the wait of the job of `run` so its text follows the broker's tables.
-    fn track(
+    pub(crate) fn track(
         &self,
         run: &str,
         hcx: JobHookCx,
@@ -547,9 +604,26 @@ impl JobHook for PoolsJobHook {
     }
 
     fn after_job(&self, lane: &LaneId, job: &JobRecord, end: &JobEnd, cx: &mut App) -> Task<()> {
-        if let Some(pools) = cx.try_global::<JobPools>() {
-            pools.after_job(lane, job, end);
+        match cx.try_global::<JobPools>().cloned() {
+            Some(pools) => pools.finish_job(lane, job, end, cx),
+            None => Task::ready(()),
         }
-        Task::ready(())
+    }
+
+    fn after_tree_created(
+        &self,
+        project: &str,
+        lane: &LaneId,
+        repo: &str,
+        path: &Path,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let step = cx
+            .try_global::<JobPools>()
+            .and_then(|pools| pools.inner.tree_created.borrow().clone());
+        match step {
+            Some(step) => step(project, lane, repo, path, cx),
+            None => Task::ready(Ok(())),
+        }
     }
 }

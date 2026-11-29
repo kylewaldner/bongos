@@ -13,13 +13,16 @@
 //! checks as [`PoolsForChecks`], both registered once `pools.enabled` is on. The same brokers
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
 //! validator of a node's `needs` and the status source of its waiting keys), and the lane jobs'
-//! binding `pools` ([`JobPools`], a job hook, with the text of a lane waiting on a pool).
+//! binding `pools` ([`JobPools`], a job hook, with the text of a lane waiting on a pool). The
+//! binding's `hooks` run through [`hooks::Hooks`], plugged into the same job hook.
 
 pub mod broker;
 pub mod checks;
 mod declare;
 mod goals;
 mod guards;
+pub mod hooks;
+mod hooks_system;
 pub mod lanes;
 mod machine_store;
 mod mixed;
@@ -60,9 +63,10 @@ pub use declare::{
 };
 pub use goals::TaskGoals;
 pub use guards::{GuardReaders, ScriptOutput, ScriptRun, SystemGuardReaders};
+pub use hooks::{HookPoints, Hooks, PoolsProfileSource};
 pub use lanes::{
-    AfterGrant, JobPools, LaneTableAt, binding_needs, clock_text, pool_wait_text,
-    repository_lane_table, wait_detail,
+    AfterGrant, JobEndStep, JobPools, LaneTableAt, TreeCreatedStep, binding_needs, clock_text,
+    pool_wait_text, repository_lane_table, wait_detail,
 };
 pub use machine_store::{
     LOCK_FILE, LOCK_RETRY, LockBusy, LockWait, MACHINE_FILE, MACHINE_SCHEMA, MachineFile,
@@ -108,6 +112,8 @@ struct Registration {
     nodes: Option<Rc<PoolsNodes>>,
     /// The lane jobs' binding pools over the same brokers.
     jobs: Option<JobPools>,
+    /// The lane jobs' maintenance hooks.
+    hooks: Option<Hooks>,
 }
 
 impl Global for Registration {}
@@ -148,8 +154,18 @@ fn sync_registration(cx: &mut App) {
     let check_goals = goals.clone();
     checks.set_task_goals(move |task| check_goals.goal(task));
     CheckPoolsRegistry::set(checks.clone(), cx);
+    let hooks = Hooks::new(hooks::HooksParts {
+        host: Rc::new(hooks_system::SystemHookHost),
+        runner: Rc::new(hooks_system::ProgramHookRunner::default()),
+        brokers: checks.clone(),
+        background: cx.background_executor().clone(),
+    });
     WriterParticipants::register(
-        Rc::new(PoolsParticipant::new(checks.clone()).with_goals(goals.clone())),
+        Rc::new(
+            PoolsParticipant::new(checks.clone())
+                .with_goals(goals.clone())
+                .with_hooks(hooks.clone()),
+        ),
         cx,
     );
     NodeNeeds::set(validate_node_needs);
@@ -160,12 +176,20 @@ fn sync_registration(cx: &mut App) {
         cx.foreground_executor().clone(),
     );
     jobs.set_task_goals(goals);
+    hooks.plug_into(&jobs);
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
     let registration = cx.default_global::<Registration>();
     registration.checks = Some(checks);
     registration.nodes = Some(nodes);
     registration.jobs = Some(jobs);
+    registration.hooks = Some(hooks);
+}
+
+/// The lane jobs' hooks, once `pools.enabled` registered them.
+pub fn hooks(cx: &App) -> Option<Hooks> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.hooks.clone())
 }
 
 /// The lane jobs' side of the pools, once `pools.enabled` registered it.
@@ -330,6 +354,8 @@ pub fn workflow_reference_diagnostics(_definition: &Definition, dir: &Path) -> V
 mod broker_tests;
 #[cfg(test)]
 mod checks_tests;
+#[cfg(test)]
+mod hooks_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
