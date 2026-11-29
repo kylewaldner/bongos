@@ -2,8 +2,8 @@
 # quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY, the
 # proxy and the helpers of lib.sh.
 #
-# The minibuffer is on by default, so settings.json says nothing about `minibuffer`; it holds only
-# `"base_keymap": "Emacs"` (M-x is bound there) and the theme.
+# The default style is modal, so global_settings.json pins `"minibuffer": {"style": "minibuffer"}` to get
+# the strip; settings.json holds only `"base_keymap": "Emacs"` (M-x is bound there) and the theme.
 #   1. One Light: the app launches; the strip is below the status bar, with a border above it. M-x
 #      opens the command palette in the strip: the rows at the bottom of the window change (the prompt
 #      and the query typed in it, which a centered modal would leave alone); minibuffer-light.png shows
@@ -20,6 +20,7 @@ fi
 
 CONFIG_DIR="$HOME/$BONGOS_CONFIG_PATH"
 SETTINGS_FILE="$CONFIG_DIR/settings.json"
+GLOBAL_FILE="$CONFIG_DIR/global_settings.json"
 STRIP_ROWS=40
 
 command -v import >/dev/null || { echo "bongos: ImageMagick is not installed; the scenario needs it" >&2; exit 1; }
@@ -85,11 +86,18 @@ round() {
 step "Minibuffer: defaults, M-x in the strip, One Light and One Dark"
 mkdir -p "$RUN/config-backup"
 cp "$SETTINGS_FILE" "$RUN/config-backup/settings-05.json"
+cp "$GLOBAL_FILE" "$RUN/config-backup/global-05.json"
+# The default style is modal; the strip is under test, so pin it.
+sed -i '1s/^{$/{\n  "minibuffer": { "style": "minibuffer" },/' "$GLOBAL_FILE"
 write_settings "One Light"
 
 launch
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
+wait_for_settled
+# Put the focus in the editor first: when it starts elsewhere, C-g returns it there and the status
+# bar gains the cursor position, so the bottom rows would differ for a reason unrelated to the strip.
+xdo mousemove 300 200 click 1
 wait_for_settled
 
 round "One Light" minibuffer-light
@@ -97,6 +105,7 @@ round "One Dark" minibuffer-dark
 
 quit_app
 if grep -q minibuffer "$SETTINGS_FILE"; then
-  fail "settings.json mentions the minibuffer, but it is on by default: $(cat "$SETTINGS_FILE")"
+  fail "settings.json mentions the minibuffer, but the pin is in global_settings.json: $(cat "$SETTINGS_FILE")"
 fi
 cp "$RUN/config-backup/settings-05.json" "$SETTINGS_FILE"
+cp "$RUN/config-backup/global-05.json" "$GLOBAL_FILE"

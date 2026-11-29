@@ -58,6 +58,8 @@ mkdir -p "$RUN/config-backup"
 cp "$GLOBAL_FILE" "$RUN/config-backup/global-17.json"
 cp "$MAIN" "$RUN/config-backup/Main-17.kt"
 grep -v '"base_keymap"' "$RUN/config-backup/global-17.json" >"$GLOBAL_FILE"
+# The default style is modal; these prompts are tested in the strip, so pin the strip style.
+sed -i '1s/^{$/{\n  "minibuffer": { "style": "minibuffer" },/' "$GLOBAL_FILE"
 
 launch
 wait_for_window
