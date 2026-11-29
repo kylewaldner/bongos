@@ -613,7 +613,10 @@ async fn minibuffer_yes_or_no_in_modal_opens_a_compact_dialog_with_the_default_o
 
     workspace.read_with(cx, |workspace, cx| {
         let layer = workspace.modal_layer().read(cx);
-        assert_eq!(layer.minibuffer_modal(), Some(workspace::MinibufferHost::Dialog));
+        assert_eq!(
+            layer.minibuffer_modal(),
+            Some(workspace::MinibufferHost::Dialog)
+        );
         let shape = layer.dialog_shape().expect("a dialog");
         assert_eq!(shape.size, workspace::DialogSize::Compact);
     });
@@ -714,9 +717,7 @@ async fn minibuffer_string_prompt_in_modal_shows_the_input_row_and_no_list_or_fo
 }
 
 #[gpui::test]
-async fn minibuffer_yes_or_no_in_minibuffer_style_keeps_the_read_key_line(
-    cx: &mut TestAppContext,
-) {
+async fn minibuffer_yes_or_no_in_minibuffer_style_keeps_the_read_key_line(cx: &mut TestAppContext) {
     let (workspace, mut cx) = window(cx, &[HOST]).await;
     let cx = &mut cx;
     set_style(cx, settings::MinibufferStyleContent::Minibuffer);

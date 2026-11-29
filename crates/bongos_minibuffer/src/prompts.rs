@@ -352,7 +352,9 @@ impl ReadKeyView {
             let key = *key;
             let outline = self.outline(key, cx);
             h_flex()
-                .id(SharedString::from(format!("minibuffer-read-key-button-{key}")))
+                .id(SharedString::from(format!(
+                    "minibuffer-read-key-button-{key}"
+                )))
                 .debug_selector(move || format!("minibuffer-read-key-button-{key}"))
                 .gap_2()
                 .px_3()
