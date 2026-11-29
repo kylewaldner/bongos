@@ -278,6 +278,7 @@ async fn sessions_open_in_the_minibuffer_strip(cx: &mut TestAppContext) {
             "find_in_files",
             "search_buffer_lines",
             "find_directory",
+            "set_style",
         ] {
             assert!(workspace::routes_to_minibuffer(host, cx), "{host}");
         }
