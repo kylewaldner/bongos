@@ -334,8 +334,65 @@ impl ModalView for ReadKeyView {
     }
 }
 
+impl ReadKeyView {
+    /// The outline of a key's button: the focus border for the default key, the border otherwise.
+    pub(crate) fn outline(&self, key: char, cx: &App) -> gpui::Hsla {
+        let colors = cx.theme().colors();
+        if self.default == Some(key) {
+            colors.border_focused
+        } else {
+            colors.border
+        }
+    }
+
+    /// The compact dialog body: the question in a larger size, then one button per declared key.
+    fn render_dialog_body(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let colors = cx.theme().colors().clone();
+        let buttons = self.keys.iter().map(|(key, label)| {
+            let key = *key;
+            let outline = self.outline(key, cx);
+            h_flex()
+                .id(SharedString::from(format!("minibuffer-read-key-button-{key}")))
+                .debug_selector(move || format!("minibuffer-read-key-button-{key}"))
+                .gap_2()
+                .px_3()
+                .py_1()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(outline)
+                .bg(colors.surface_background)
+                .cursor_pointer()
+                .child(Label::new(label.clone()))
+                .child(
+                    Label::new(key.to_string())
+                        .buffer_font(cx)
+                        .color(Color::Muted),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.finish(Some(key), true, window, cx);
+                    cx.stop_propagation();
+                }))
+        });
+        v_flex()
+            .id("minibuffer-read-key")
+            .debug_selector(|| "minibuffer-read-key-dialog".into())
+            .key_context("ReadKey")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(Label::new(self.prompt.clone()).size(LabelSize::Large))
+            .child(h_flex().gap_2().children(buttons))
+    }
+}
+
 impl Render for ReadKeyView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.drawn_in == Some(MinibufferHost::Dialog) {
+            return self.render_dialog_body(cx).into_any_element();
+        }
         let in_strip = self.drawn_in == Some(MinibufferHost::Strip);
         h_flex()
             .id("minibuffer-read-key")
@@ -352,5 +409,6 @@ impl Render for ReadKeyView {
                     .child(Label::new(key.to_string()).color(Color::Accent))
                     .child(Label::new(label.clone()).color(Color::Muted))
             }))
+            .into_any_element()
     }
 }

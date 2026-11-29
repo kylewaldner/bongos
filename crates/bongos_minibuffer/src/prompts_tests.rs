@@ -12,6 +12,7 @@ use gpui::{
 };
 use project::Project;
 use settings::SettingsStore;
+use ui::ActiveTheme as _;
 use workspace::{AppState, ModalView as _, MultiWorkspace, PromptPlacement, Workspace};
 use zed_actions::minibuffer;
 
@@ -564,4 +565,169 @@ async fn inline_reaches_the_prompt_placement_of_the_views(cx: &mut TestAppContex
         view.read_with(cx, |view, _| view.prompt_placement()),
         PromptPlacement::Inline
     );
+}
+
+/// Routes the host and sets the `minibuffer.style` for the window.
+fn set_style(cx: &mut VisualTestContext, style: settings::MinibufferStyleContent) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style = Some(style);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn open_yes_or_no(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+    log: &Log,
+    default: bool,
+) {
+    let answered = log.clone();
+    workspace.update_in(cx, |workspace, window, cx| {
+        yes_or_no(
+            workspace,
+            HOST,
+            "Discard changes? ",
+            default,
+            move |answer, _, _| answered.borrow_mut().push(answer.to_string()),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn minibuffer_yes_or_no_in_modal_opens_a_compact_dialog_with_the_default_outlined(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    set_style(cx, settings::MinibufferStyleContent::Modal);
+    open_yes_or_no(&workspace, cx, &Log::default(), false);
+
+    workspace.read_with(cx, |workspace, cx| {
+        let layer = workspace.modal_layer().read(cx);
+        assert_eq!(layer.minibuffer_modal(), Some(workspace::MinibufferHost::Dialog));
+        let shape = layer.dialog_shape().expect("a dialog");
+        assert_eq!(shape.size, workspace::DialogSize::Compact);
+    });
+    assert!(cx.debug_bounds("minibuffer-read-key-dialog").is_some());
+    assert!(cx.debug_bounds("minibuffer-read-key-button-y").is_some());
+    assert!(cx.debug_bounds("minibuffer-read-key-button-n").is_some());
+    let view = key_view(&workspace, cx).unwrap();
+    view.read_with(cx, |view, cx| {
+        let colors = cx.theme().colors();
+        assert_eq!(view.outline('n', cx), colors.border_focused);
+        assert_eq!(view.outline('y', cx), colors.border);
+        assert_ne!(colors.border_focused, colors.border);
+    });
+    for absent in [
+        "minibuffer-dialog-input",
+        "minibuffer-dialog-list",
+        "minibuffer-dialog-footer",
+    ] {
+        assert!(cx.debug_bounds(absent).is_none(), "{absent} is not drawn");
+    }
+}
+
+#[gpui::test]
+async fn minibuffer_yes_or_no_in_modal_answers_y_and_n_and_closes(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    set_style(cx, settings::MinibufferStyleContent::Modal);
+
+    for keys in ["y", "n"] {
+        open_yes_or_no(&workspace, cx, &log, false);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(key_view(&workspace, cx).is_none(), "{keys} closes it");
+    }
+    assert_eq!(*log.borrow(), ["true", "false"]);
+}
+
+#[gpui::test]
+async fn minibuffer_yes_or_no_in_modal_enter_answers_the_default(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    set_style(cx, settings::MinibufferStyleContent::Modal);
+
+    open_yes_or_no(&workspace, cx, &log, false);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["false"]);
+    assert!(key_view(&workspace, cx).is_none());
+}
+
+#[gpui::test]
+async fn minibuffer_yes_or_no_in_modal_click_on_a_button_answers_with_its_key(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    set_style(cx, settings::MinibufferStyleContent::Modal);
+
+    for (selector, expected) in [
+        ("minibuffer-read-key-button-y", "true"),
+        ("minibuffer-read-key-button-n", "false"),
+    ] {
+        open_yes_or_no(&workspace, cx, &log, false);
+        let bounds = cx.debug_bounds(selector).expect("the button is drawn");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(log.borrow().last().map(String::as_str), Some(expected));
+        assert!(key_view(&workspace, cx).is_none());
+    }
+    assert_eq!(log.borrow().len(), 2);
+}
+
+#[gpui::test]
+async fn minibuffer_string_prompt_in_modal_shows_the_input_row_and_no_list_or_footer(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    set_style(cx, settings::MinibufferStyleContent::Modal);
+    open_session(&workspace, cx, string_session(&Log::default()));
+    let view = session_view(&workspace, cx).unwrap();
+    view.read_with(cx, |view, _| view.picker.clone())
+        .update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.modal_layer().read(cx).minibuffer_modal(),
+            Some(workspace::MinibufferHost::Dialog)
+        );
+    });
+    assert!(cx.debug_bounds("minibuffer-dialog-input").is_some());
+    assert!(cx.debug_bounds("minibuffer-dialog-list").is_none());
+    assert!(cx.debug_bounds("minibuffer-dialog-footer").is_none());
+}
+
+#[gpui::test]
+async fn minibuffer_yes_or_no_in_minibuffer_style_keeps_the_read_key_line(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    set_style(cx, settings::MinibufferStyleContent::Minibuffer);
+    open_yes_or_no(&workspace, cx, &Log::default(), false);
+
+    assert!(in_strip(&workspace, cx));
+    assert!(cx.debug_bounds("minibuffer-read-key-dialog").is_none());
+    assert!(cx.debug_bounds("minibuffer-read-key-button-y").is_none());
+    let view = key_view(&workspace, cx).unwrap();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.legend(), "y n");
+        assert_eq!(view.prompt_text(), "Discard changes? ");
+    });
 }
