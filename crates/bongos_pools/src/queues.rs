@@ -459,6 +459,7 @@ impl QueuePulls {
                     "item": claimed_item.id,
                     "seq": claimed_item.seq,
                 }),
+                tree: None,
             },
             workflow: entry.workflow.clone(),
             inputs: item_inputs(entry, &claimed_item),

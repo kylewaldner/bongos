@@ -40,7 +40,7 @@ use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{
     Refusal, RunId, RunStatus, RunTree, StartRequest, WorkflowEngine, WorkflowEvent,
 };
-use bongos_workflow_model::record::StartedBy;
+use bongos_workflow_model::record::{EndState, StartedBy};
 use bongos_workflow_model::{EnvEdit, UnattendedChoice, UnattendedSource};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -320,6 +320,12 @@ pub trait LanesHost {
     /// succeeded, failed or was cancelled, so the app's host takes one here only for a halted
     /// run, which the engine does not snapshot.
     fn snapshot_after_job(&self, _lane: &LaneId, _run: &str, _status: RunStatus, _cx: &mut App) {}
+
+    /// The primary checkout of the project's repository `name`; with `None`, of its only
+    /// repository. `None` when there is no such repository (or, with no name, not exactly one).
+    fn project_repository(&self, _name: Option<&str>, _cx: &App) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// What the landings of an ahead job's run came to.
@@ -352,6 +358,11 @@ pub trait JobEngine {
     fn instance_limit(&self, workflow: &str) -> Option<u32>;
     /// The active run on task `task`, if one is. By default the engine knows of none.
     fn active_run_of_task(&self, _task: &str) -> Option<RunId> {
+        None
+    }
+    /// The failure the run's last end recorded ("<reason>: <detail>"), when it ended failed,
+    /// including after a cancel closed it. By default the engine knows of none.
+    fn run_failure(&self, _run: &str) -> Option<String> {
         None
     }
     /// Calls `f` with every run status change from now on.
@@ -420,6 +431,18 @@ impl JobEngine for WorkflowEngine {
                 .record(run)
                 .is_some_and(|record| record.subject.task_id() == Some(task))
         })
+    }
+
+    fn run_failure(&self, run: &str) -> Option<String> {
+        let state = self.lifecycle().state(run)?;
+        match &state.ended {
+            Some((EndState::Failed, failure)) => Some(match failure {
+                Some(failure) if failure.detail.is_empty() => failure.reason.to_string(),
+                Some(failure) => format!("{}: {}", failure.reason, failure.detail),
+                None => "failed".to_string(),
+            }),
+            _ => None,
+        }
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {

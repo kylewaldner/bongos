@@ -63,6 +63,10 @@ pub enum LaneAfterJob {
     /// come back (it succeeded or was cancelled, was refused or never started) this is
     /// [`LaneAfterJob::Idle`].
     KeepRunning,
+    /// As [`LaneAfterJob::KeepRunning`], and the dispatcher then cancels the job's run (a cancel
+    /// closes a failed run), so the extension hears the run's `Cancelled` next. The text says
+    /// why and is logged with the cancel.
+    CloseRun(String),
     /// The lane halts with this text, and so does the job's own task (none for a job with no
     /// task; another task the lane holds is left alone). A run that can be retried stays the
     /// lane's job, so a retry resumes the lane.
@@ -214,6 +218,15 @@ pub fn task_active_run(task: &str) -> Option<String> {
         .and_then(|engine| engine.active_run_of_task(task))
 }
 
+/// The failure run `run`'s last end recorded, as "<reason>: <detail>", when that end was a
+/// failure (also once a cancel closed the failed run), as the run engine of the dispatcher
+/// transaction running now knows it. `None` for a run that did not fail, or outside one.
+pub fn run_failure(run: &str) -> Option<String> {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .and_then(|engine| engine.run_failure(run))
+}
+
 /// Runs `f` with `engine` as the one [`instance_room`] asks about its runs.
 pub(crate) fn with_engine<R>(engine: &Rc<dyn JobEngine>, f: impl FnOnce() -> R) -> R {
     struct Pop;
@@ -317,13 +330,13 @@ fn lane_after(
     let mut updated = record.clone();
     let mut halted = None;
     match after {
-        LaneAfterJob::KeepRunning if retryable => {
+        LaneAfterJob::KeepRunning | LaneAfterJob::CloseRun(_) if retryable => {
             updated.state = LaneState::Running;
             if !updated.pause_requested {
                 updated.reason = None;
             }
         }
-        LaneAfterJob::Idle | LaneAfterJob::KeepRunning => {
+        LaneAfterJob::Idle | LaneAfterJob::KeepRunning | LaneAfterJob::CloseRun(_) => {
             updated.job = None;
             updated.state = LaneState::Idle;
             if !updated.pause_requested {
