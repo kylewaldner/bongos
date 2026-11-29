@@ -39,6 +39,7 @@ mod queues_exporter;
 mod references;
 mod settings;
 mod store;
+pub mod trigger_conditions;
 pub mod trigger_items;
 pub mod trigger_scheduler;
 pub mod triggers;
@@ -157,8 +158,12 @@ struct Registration {
 
 impl Global for Registration {}
 
-/// Registers the settings, and everything else once `pools.enabled` is on.
+/// Registers the settings and the `trigger-conditions` state apply hooks, and everything else
+/// once `pools.enabled` is on.
 pub fn init(cx: &mut App) {
+    // Before any project opens: the first writer seals the registry. The hooks find nothing to do
+    // until a writer's triggers declare a condition.
+    trigger_conditions::register_hooks(trigger_conditions::ConditionDecls::global());
     PoolsSettings::register(cx);
     QueuesSettings::register(cx);
     TriggersSettings::register(cx);
@@ -518,6 +523,8 @@ mod references_tests;
 mod store_test_support;
 #[cfg(test)]
 mod trigger_actions_tests;
+#[cfg(test)]
+mod trigger_conditions_tests;
 #[cfg(test)]
 mod trigger_drain_tests;
 #[cfg(test)]

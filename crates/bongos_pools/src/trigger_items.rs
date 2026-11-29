@@ -1,4 +1,5 @@
-//! Queue-item triggers, run-ended triggers, and the job ends of the runs a consumer started.
+//! Queue-item triggers, run-ended triggers, and the job ends of the runs a consumer started; and
+//! the writer's watch that evaluates them and the conditions' pending rows.
 //!
 //! - A queue trigger (`on = { queue, consume }`) is evaluated at a writer start and after every
 //!   write of the `queues` or `triggers` namespace ([`Triggers::evaluate_queues`]): a push, an
@@ -250,6 +251,9 @@ impl Triggers {
         drop(writer);
         let weak = Rc::downgrade(&self.0);
         let async_cx = cx.to_async();
+        // What changed while no writer ran (or before the declarations were read) is seen now.
+        self.evaluate_conditions();
+        self.fire_pending(cx);
         self.evaluate_queues(cx);
         self.0.parts.foreground.spawn(async move {
             use futures::StreamExt as _;
@@ -259,11 +263,16 @@ impl Triggers {
                     return;
                 };
                 let triggers = Triggers(inner);
-                let queues = namespaces.iter().any(|namespace| {
-                    namespace == bongos_pools_model::QUEUES_NAMESPACE
-                        || namespace == crate::TRIGGERS_NAMESPACE
-                });
-                if queues {
+                let named = |name: &str| namespaces.iter().any(|namespace| namespace == name);
+                // A done record written alone runs no state hook: the conditions are evaluated
+                // again against their stored values.
+                if named(bongos_checks::OWED_NAMESPACE) || named(bongos_checks::DONE_NAMESPACE) {
+                    triggers.evaluate_conditions();
+                }
+                if named(crate::TRIGGERS_NAMESPACE) {
+                    async_cx.update(|cx| triggers.fire_pending(cx));
+                }
+                if named(bongos_pools_model::QUEUES_NAMESPACE) || named(crate::TRIGGERS_NAMESPACE) {
                     async_cx.update(|cx| triggers.evaluate_queues(cx));
                 }
             }

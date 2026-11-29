@@ -306,6 +306,9 @@ impl WriterParticipant for PoolsParticipant {
                                 Rc::new(move |texts: &CommitTexts| {
                                     changed(texts);
                                     triggers.set_text(&texts.triggers);
+                                    // A newly declared condition stores its value now, without
+                                    // firing.
+                                    triggers.evaluate_conditions();
                                 })
                             }
                             None => changed.clone(),
@@ -442,6 +445,7 @@ impl PoolsParticipant {
             if let Some(queues) = queues {
                 triggers.set_queues(queues);
             }
+            triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
             triggers
         });
         Some((book, make))

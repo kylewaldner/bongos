@@ -761,6 +761,8 @@ pub(crate) struct Inner {
     limits: Cell<TriggerLimits>,
     /// The project's queues, which `push` actions and queue triggers use; none: no queue.
     queues: RefCell<Option<TriggerQueues>>,
+    /// Where the condition triggers are kept for the state apply hooks; none: not kept.
+    pub(crate) conditions: RefCell<Option<crate::trigger_conditions::ConditionDecls>>,
     /// A drain moves the writer away: no firing claims anything until a take-back.
     drained: Cell<bool>,
 }
@@ -1305,6 +1307,7 @@ impl Triggers {
             decls: RefCell::new(Rc::new(Vec::new())),
             limits: Cell::new(limits),
             queues: RefCell::new(None),
+            conditions: RefCell::new(None),
             drained: Cell::new(false),
         }))
     }
@@ -1378,6 +1381,9 @@ impl Triggers {
     }
 
     pub fn set_decls(&self, decls: Vec<TriggerDecl>) {
+        if let Some(conditions) = self.0.conditions.borrow().as_ref() {
+            conditions.set(self.project(), &decls);
+        }
         *self.0.decls.borrow_mut() = Rc::new(decls);
     }
 
