@@ -803,7 +803,7 @@ fn a_refused_start_is_recorded_skipped_with_its_reason(cx: &mut TestAppContext) 
     let text = file(&[entry(
         "nightly",
         "{ timer = { at = [\"03:00\"] } }",
-        "{ workflow = \"check\", task = \"0193abc\", inputs = { mode = \"literal:full\", report = \"item.text\" } }",
+        "{ workflow = \"check\", task = \"0193abc\", inputs = { mode = \"literal:full\" } }",
         "",
     )]);
     let bench = Bench::new("p", &text, cx);
