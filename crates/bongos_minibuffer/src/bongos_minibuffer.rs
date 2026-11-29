@@ -55,7 +55,7 @@ mod strip;
 use ::settings::{Settings as _, SettingsStore};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action as _, App, BorrowAppContext as _, Context, Window};
-use workspace::{MinibufferMessageKind, MinibufferRouting, ModalLayer};
+use workspace::{MinibufferMessageKind, MinibufferMessageOutcome, MinibufferRouting, ModalLayer};
 
 pub use echo::{ECHO_TOAST_ID, EchoLine, LOG_CAPACITY, MESSAGES, error, message};
 pub use hint::{KEY_HINT, set_prefix_echo};
@@ -109,22 +109,25 @@ fn sync(cx: &mut App) {
     });
 }
 
-/// Says there is no session, in the echo area of the active window or else in the log.
-fn no_active_minibuffer(cx: &mut App) {
-    let Some(window) = cx.active_window() else {
+/// Says there is no session, in the echo area of the active window or else in the log (also when
+/// the window the platform calls active has closed).
+fn no_active_minibuffer(cx: &mut App) -> MinibufferMessageOutcome {
+    let shown = cx.active_window().and_then(|window| {
+        window
+            .update(cx, |_, window, cx| {
+                MinibufferRouting::message(
+                    window,
+                    cx,
+                    NO_ACTIVE_MINIBUFFER,
+                    MinibufferMessageKind::Message,
+                )
+            })
+            .ok()
+    });
+    shown.unwrap_or_else(|| {
         MinibufferRouting::log_message(NO_ACTIVE_MINIBUFFER, MinibufferMessageKind::Message);
-        return;
-    };
-    window
-        .update(cx, |_, window, cx| {
-            MinibufferRouting::message(
-                window,
-                cx,
-                NO_ACTIVE_MINIBUFFER,
-                MinibufferMessageKind::Message,
-            );
-        })
-        .ok();
+        MinibufferMessageOutcome::Logged
+    })
 }
 
 /// Runs `act` on the modal layer of the active window's workspace, which is `true` when it found
@@ -240,3 +243,5 @@ mod settings_tests;
 mod strip_tests;
 #[cfg(test)]
 mod theme_tests;
+#[cfg(test)]
+mod window_tests;
