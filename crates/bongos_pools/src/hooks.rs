@@ -94,7 +94,7 @@ impl HookPoints {
     }
 }
 
-/// What this machine says about hooks of a project's lanes.
+/// What this machine says about a project's lane hooks, timers and trigger runs.
 pub trait PoolsProfileSource {
     /// This machine's script for `point` of `lane`: an absolute path, run as it is instead of the
     /// declaration's. Asked only for a point the lane's binding declares.
@@ -106,6 +106,12 @@ pub trait PoolsProfileSource {
     /// declaration's portable one.
     fn schedule(&self, _project: &str, _trigger: &str) -> Option<ProfileSchedule> {
         None
+    }
+
+    /// This machine's edits to the environment of every run trigger `trigger` of `project`
+    /// starts, applied in order.
+    fn trigger_env(&self, _project: &str, _trigger: &str) -> Vec<EnvEdit> {
+        Vec::new()
     }
 }
 
