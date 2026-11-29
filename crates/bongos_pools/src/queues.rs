@@ -1386,7 +1386,7 @@ impl QueueClaims {
         let none = ProjectClaims::default();
         let claims = projects.get(project).unwrap_or(&none);
         let mut lines = Vec::new();
-        let mut shown: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut shown: BTreeMap<String, usize> = BTreeMap::new();
         let mut after_picker: Vec<String> = Vec::new();
         for kind in &table.kinds {
             let entries: Vec<PullsEntry> = kind
@@ -1434,7 +1434,7 @@ impl QueueClaims {
                     .iter()
                     .filter(|entry| entry.priority == Priority::BeforePicker)
                 {
-                    let next = shown.entry(entry.queue.as_str()).or_default();
+                    let next = shown.entry(entry.queue.clone()).or_default();
                     let Some((seq, fields)) = claims
                         .takeable
                         .get(&entry.queue)
@@ -1458,7 +1458,7 @@ impl QueueClaims {
         }
         for queue in &after_picker {
             let open = claims.takeable.get(queue).map_or(0, Vec::len);
-            let left = open.saturating_sub(shown.get(queue.as_str()).copied().unwrap_or(0));
+            let left = open.saturating_sub(shown.get(queue).copied().unwrap_or(0));
             lines.push(format!("{queue}: {left} open, after the picker"));
         }
         for (queue, (open, refused, exhausted)) in &claims.counts {
