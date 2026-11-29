@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::{Settings as _, SettingsStore};
 use bongos_checks::CheckPoolsRegistry;
-use bongos_engine_host::WriterParticipants;
+use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
@@ -114,8 +114,9 @@ pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringMarker,
     FiringResult, HistoryEntry, InFlightStart, InFlightStarts, TRIGGERS_NAMESPACE, TriggerClock,
-    TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerRecord, Triggers,
-    TriggersParts, read_trigger, system_trigger_clock,
+    PreflightCheck, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight,
+    TriggerRecord, Triggers, TriggersParts, preflight_refusal_text, preflight_timeout_text,
+    read_trigger, system_trigger_clock,
 };
 
 /// The name of the landing check over the references between folders.
@@ -237,7 +238,23 @@ fn sync_registration(cx: &mut App) {
     registration.nodes = Some(nodes);
     registration.jobs = Some(jobs);
     registration.hooks = Some(hooks);
-    registration.triggers = Some(trigger_book);
+    registration.triggers = Some(trigger_book.clone());
+    register_host_busy(trigger_book, cx);
+}
+
+/// Asks an engine host to stay while a firing of `book`'s triggers is in progress (until its run
+/// has started or the firing has failed, at the latest at the preflight's timeout) and, with
+/// `triggers.keep_host_alive` on, while a project it writes has a timer trigger.
+pub fn register_host_busy(book: TriggerBook, cx: &mut App) {
+    let firings = book.clone();
+    HostBusySources::register(Rc::new(move |_| firings.firing_in_progress()), cx);
+    HostBusySources::register_keep_alive(
+        Rc::new(move |cx| {
+            TriggersSettings::try_get(cx).is_some_and(|settings| settings.keep_host_alive)
+                && book.has_scheduled_timer()
+        }),
+        cx,
+    );
 }
 
 /// The triggers of each project this process is the writer of, once `pools.enabled` registered
@@ -495,5 +512,7 @@ mod store_test_support;
 mod trigger_prop_tests;
 #[cfg(test)]
 mod trigger_scheduler_tests;
+#[cfg(test)]
+mod trigger_preflight_tests;
 #[cfg(test)]
 mod triggers_tests;

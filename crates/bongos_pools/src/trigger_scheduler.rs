@@ -447,6 +447,22 @@ impl TriggerBook {
         Some(booked.triggers)
     }
 
+    /// Whether a firing of any project's triggers is in progress.
+    pub fn firing_in_progress(&self) -> bool {
+        self.0
+            .borrow()
+            .values()
+            .any(|booked| booked.triggers.firing_in_progress())
+    }
+
+    /// Whether a project whose scheduler runs has a timer trigger.
+    pub fn has_scheduled_timer(&self) -> bool {
+        self.0
+            .borrow()
+            .values()
+            .any(|booked| booked.scheduler.is_some() && booked.triggers.has_timer())
+    }
+
     /// The projects with triggers.
     pub fn projects(&self) -> Vec<String> {
         self.0.borrow().keys().cloned().collect()
