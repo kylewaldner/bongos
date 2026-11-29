@@ -51,6 +51,31 @@ pub struct MinibufferParts {
     pub detail: Option<AnyElement>,
 }
 
+/// The keys of the highest-precedence binding of `action` in `focus`, in Emacs notation
+/// (`C-c w d a`, `M-g g`), or `None` when it is bound to none.
+pub fn emacs_binding_text(
+    action: &dyn Action,
+    focus: &gpui::FocusHandle,
+    window: &Window,
+) -> Option<SharedString> {
+    let binding = window
+        .highest_precedence_binding_for_action_in(action, focus)
+        .or_else(|| window.highest_precedence_binding_for_action(action))?;
+    Some(emacs_keys_text(
+        &binding
+            .keystrokes()
+            .iter()
+            .map(|keystroke| keystroke.inner().clone())
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// A key sequence in Emacs notation.
+pub fn emacs_keys_text(keystrokes: &[gpui::Keystroke]) -> SharedString {
+    let keys: Vec<_> = keystrokes.iter().map(model_keystroke).collect();
+    bongos_minibuffer_model::emacs_notation(&keys).into()
+}
+
 /// Converts a gpui keystroke to the model's.
 pub fn model_keystroke(keystroke: &gpui::Keystroke) -> bongos_minibuffer_model::Keystroke {
     bongos_minibuffer_model::Keystroke {

@@ -263,6 +263,10 @@ async fn goto_file_declares_the_open_actions_and_create_key_hints(cx: &mut TestA
                 gpui::Action::name(&minibuffer::ConfirmInput),
                 "create".to_string()
             ),
+            (
+                gpui::Action::name(&crate::actions::GoToFileOtherPane),
+                "other pane".to_string()
+            ),
         ]
     );
 }

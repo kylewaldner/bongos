@@ -34,6 +34,7 @@ impl<D: PickerDelegate> Picker<D> {
             detail,
             ..
         } = self.minibuffer_parts(window, cx);
+        let status = status.or_else(|| self.delegate.minibuffer_dialog_note(cx));
 
         let input_row = h_flex()
             .id("minibuffer-dialog-input")

@@ -652,6 +652,42 @@ impl PickerDelegate for CommandPaletteDelegate {
         window.dispatch_action(action, cx);
     }
 
+    fn render_dialog_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let matching_command = self.matches.get(ix)?;
+        let command = self.commands.get(matching_command.candidate_id)?;
+        // The keys on the right in Emacs notation, in the buffer font and the muted color.
+        let keys = picker::emacs_binding_text(&*command.action, &self.previous_focus_handle, window);
+
+        Some(
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .py_px()
+                        .justify_between()
+                        .child(HighlightedLabel::new(
+                            command.name.clone(),
+                            matching_command.positions.clone(),
+                        ))
+                        .children(keys.map(|keys| {
+                            Label::new(keys)
+                                .buffer_font(cx)
+                                .color(Color::Muted)
+                                .single_line()
+                        })),
+                ),
+        )
+    }
+
     fn render_match(
         &self,
         ix: usize,

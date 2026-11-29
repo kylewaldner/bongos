@@ -282,6 +282,8 @@ pub(crate) fn start(
         .hint(zed_actions::minibuffer::Confirm, "open")
         .hint(zed_actions::minibuffer::Actions, "actions")
         .hint(zed_actions::minibuffer::ConfirmInput, "create")
+        .hint(crate::actions::GoToFileOtherPane, "other pane")
+        .dialog_note("recent first")
         .source(Source::Dynamic(Box::new(move |query, cancel, cx| {
             let (mut sender, receiver) = mpsc::channel(1);
             if let Some(abs_path) = typed_path(&query) {

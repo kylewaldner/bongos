@@ -185,6 +185,7 @@ pub struct Session {
     key_context: Option<KeyContext>,
     actions: Vec<SessionAction>,
     hints: Vec<SessionHint>,
+    dialog_note: Option<SharedString>,
     on_preview: Option<PreviewHandler>,
     detail: Option<DetailHandler>,
     on_input: Option<InputHandler>,
@@ -215,6 +216,7 @@ impl Session {
             key_context: None,
             actions: Vec::new(),
             hints: Vec::new(),
+            dialog_note: None,
             on_preview: None,
             detail: None,
             on_input: None,
@@ -348,6 +350,13 @@ impl Session {
         self
     }
 
+    /// A fixed note the dialog draws pushed right in its key footer (`recent first`), when the
+    /// session has no status. The strip does not draw it.
+    pub fn dialog_note(mut self, note: impl Into<SharedString>) -> Self {
+        self.dialog_note = Some(note.into());
+        self
+    }
+
     pub fn on_preview(
         mut self,
         handler: impl Fn(Preview, &mut Window, &mut App) + 'static,
@@ -430,6 +439,7 @@ pub(crate) struct Core {
     pub(crate) history: HistoryStore,
     pub(crate) actions: Vec<SessionAction>,
     pub(crate) hints: Vec<SessionHint>,
+    pub(crate) dialog_note: Option<SharedString>,
     pub(crate) on_preview: Option<PreviewHandler>,
     pub(crate) detail: Option<DetailHandler>,
     pub(crate) on_input: Option<InputHandler>,
@@ -666,6 +676,7 @@ pub fn open(
         key_context,
         actions,
         hints,
+        dialog_note,
         on_preview,
         detail,
         on_input,
@@ -691,6 +702,7 @@ pub fn open(
         keep_history,
         actions,
         hints,
+        dialog_note,
         on_preview,
         detail,
         on_input,

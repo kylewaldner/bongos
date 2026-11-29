@@ -33,7 +33,7 @@ use crate::shape::RelativeHeight;
 use crate::shape::RelativeWidth;
 pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
-pub use minibuffer::{MinibufferParts, model_keystroke};
+pub use minibuffer::{MinibufferParts, emacs_binding_text, emacs_keys_text, model_keystroke};
 pub use preview::MatchLocation;
 pub use preview::Preview;
 pub use preview::PreviewSource;
@@ -290,6 +290,12 @@ pub trait PickerDelegate: Sized + 'static {
         Vec::new()
     }
 
+    /// A fixed note the dialog draws pushed right in its key footer when there is no status. The
+    /// strip never draws it.
+    fn minibuffer_dialog_note(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// A message the minibuffer carries beside the input. The host that draws the picker draws
     /// it; the parts only carry it.
     fn minibuffer_status(&self, _cx: &App) -> Option<SharedString> {
@@ -362,6 +368,18 @@ pub trait PickerDelegate: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem>;
+
+    /// The row in a centered dialog of the minibuffer; the strip and every other presentation
+    /// draw [`Self::render_match`].
+    fn render_dialog_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        self.render_match(ix, selected, window, cx)
+    }
 
     fn render_header(
         &self,
@@ -1274,12 +1292,17 @@ impl<D: PickerDelegate> Picker<D> {
                     }
                 }))
             })
-            .children(self.delegate.render_match(
-                ix,
-                ix == self.delegate.selected_index(),
-                window,
-                cx,
-            ))
+            .children(if self.is_dialog() {
+                self.delegate.render_dialog_match(
+                    ix,
+                    ix == self.delegate.selected_index(),
+                    window,
+                    cx,
+                )
+            } else {
+                self.delegate
+                    .render_match(ix, ix == self.delegate.selected_index(), window, cx)
+            })
             .when(
                 self.delegate.separators_after_indices().contains(&ix),
                 |picker| {

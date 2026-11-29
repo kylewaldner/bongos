@@ -240,6 +240,7 @@ async fn minibuffer_dialog_shows_the_rows_count_and_hints_of_the_strip(cx: &mut 
             .hint(minibuffer::Confirm, "run")
             .hint(minibuffer::Actions, "actions")
             .hint(minibuffer::PageUp, "never bound")
+            .dialog_note("recent first")
     };
 
     open_session(&workspace, cx, commands(&Shared::default()));
@@ -270,6 +271,12 @@ async fn minibuffer_dialog_shows_the_rows_count_and_hints_of_the_strip(cx: &mut 
     assert_eq!(dialog.count.as_deref(), Some("1/4"));
     assert_eq!(dialog.hints, ["Enter run", "M-o actions"]);
     assert!(dialog.highlights.iter().any(|indices| !indices.is_empty()));
+    // The note rides in the delegate for the dialog's footer; it is not one of the strip's hints.
+    let picker = view(&workspace, cx)
+        .expect("a session is open")
+        .read_with(cx, |view, _| view.picker.clone());
+    let note = picker.read_with(cx, |picker, cx| picker.delegate.minibuffer_dialog_note(cx));
+    assert_eq!(note.as_deref(), Some("recent first"));
 }
 
 #[gpui::test]

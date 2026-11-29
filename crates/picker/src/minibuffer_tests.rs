@@ -656,3 +656,17 @@ fn minibuffer_menu_keys_are_unique_and_prefer_given_ones() {
         vec!['a', '0']
     );
 }
+
+#[test]
+fn emacs_keys_text_writes_zed_keystrokes_as_emacs_notation() {
+    let keys = |text: &str| {
+        let keystrokes: Vec<_> = text
+            .split(' ')
+            .map(|key| gpui::Keystroke::parse(key).expect("a keystroke"))
+            .collect();
+        crate::emacs_keys_text(&keystrokes)
+    };
+    assert_eq!(keys("ctrl-c w d a"), "C-c w d a");
+    assert_eq!(keys("alt-g g"), "M-g g");
+    assert_eq!(keys("ctrl-x ctrl-f"), "C-x C-f");
+}

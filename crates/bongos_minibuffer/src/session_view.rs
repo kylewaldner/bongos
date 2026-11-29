@@ -515,6 +515,10 @@ impl PickerDelegate for SessionDelegate {
             .collect()
     }
 
+    fn minibuffer_dialog_note(&self, _: &App) -> Option<SharedString> {
+        self.core.dialog_note.clone()
+    }
+
     fn minibuffer_status(&self, _: &App) -> Option<SharedString> {
         let status = self.core.status.borrow();
         (!status.is_empty()).then(|| status.clone())
