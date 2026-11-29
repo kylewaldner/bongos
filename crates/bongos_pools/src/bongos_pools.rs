@@ -514,6 +514,8 @@ mod references_tests;
 #[cfg(test)]
 mod store_test_support;
 #[cfg(test)]
+mod trigger_drain_tests;
+#[cfg(test)]
 mod trigger_preflight_tests;
 #[cfg(test)]
 mod trigger_prop_tests;

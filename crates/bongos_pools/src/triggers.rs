@@ -33,6 +33,9 @@
 //!   a dead writer left by the run records alone: a reserved run with a record is cleared as
 //!   started; one with none hands back what its claim wrote, so the sweep fires the slot again
 //!   within the tolerance (or records it missed) and nothing runs twice.
+//! - A handover drain gives the firings back ([`Triggers::drain_firings`]): once the timers are
+//!   stopped it awaits the starts whose run engine call has begun, for at most
+//!   `lanes.host.handover_timeout_seconds`, and settles every other marker as step 0 does.
 //!
 //! The timers that fire scheduled slots are in `trigger_scheduler`.
 
@@ -432,6 +435,31 @@ pub struct InFlightStart {
     pub trigger: String,
     pub run: String,
     pub task: Task<()>,
+    id: u64,
+    phase: Rc<Cell<StartPhase>>,
+}
+
+impl InFlightStart {
+    /// Whether its run engine call has begun (its preflight passed): a drain awaits such a start
+    /// and drops one still in its preflight.
+    pub fn is_calling(&self) -> bool {
+        self.phase.get() == StartPhase::Calling
+    }
+
+    /// Whether its task recorded its result (or found nothing to record) and ended.
+    pub fn is_done(&self) -> bool {
+        self.phase.get() == StartPhase::Done
+    }
+}
+
+/// Where a start task is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartPhase {
+    /// Claimed, in its preflight: no run engine call yet.
+    Preflight,
+    /// The run engine was called; its result is not recorded yet.
+    Calling,
+    Done,
 }
 
 #[derive(Default)]
@@ -493,6 +521,30 @@ impl InFlightStarts {
         std::mem::take(&mut self.0.borrow_mut().starts)
             .into_values()
             .collect()
+    }
+
+    /// Puts a start [`InFlightStarts::take_all`] took back on the list, unless its task ended
+    /// (it then took itself off a list it was not on).
+    fn put_back(&self, start: InFlightStart) {
+        if start.is_done() {
+            return;
+        }
+        self.0.borrow_mut().starts.insert(start.id, start);
+    }
+}
+
+/// The starts a drain awaits. Dropped before they all ended (the drain cancelled while it
+/// waits) it puts the ones still going back on the list, where they record their own result.
+struct AwaitedStarts {
+    list: InFlightStarts,
+    starts: Vec<InFlightStart>,
+}
+
+impl Drop for AwaitedStarts {
+    fn drop(&mut self) {
+        for start in self.starts.drain(..) {
+            self.list.put_back(start);
+        }
     }
 }
 
@@ -806,8 +858,8 @@ impl Settler {
             put_record(tx, name, &record)?;
             Ok(true)
         });
-        let recorded = match settled {
-            Ok(true) => true,
+        match settled {
+            Ok(true) => {}
             Ok(false) => {
                 log::info!(
                     "triggers: {}: {name}: the firing of run {} was settled already",
@@ -816,15 +868,16 @@ impl Settler {
                 );
                 return false;
             }
+            // Nothing was recorded, so nothing is told.
             Err(error) => {
                 log::error!(
                     "triggers: {}: {name}: recording the result of run {}: {error:#}",
                     self.project,
                     short_run(run)
                 );
-                false
+                return false;
             }
-        };
+        }
         log::info!("triggers: {}: {name}: {}", self.project, result.text());
         self.events.emit(match result {
             FiringResult::Started { run } => TriggerEvent::Fired {
@@ -843,7 +896,7 @@ impl Settler {
                 why: why.clone(),
             },
         });
-        recorded
+        true
     }
 }
 
@@ -1045,6 +1098,17 @@ impl Triggers {
     ///
     /// [`TriggerBook::start`]: crate::TriggerBook::start
     pub fn settle_markers(&self, cx: &mut App) -> SettledMarkers {
+        let in_flight: Vec<String> = self
+            .starts()
+            .runs()
+            .into_iter()
+            .map(|(_, run)| run)
+            .collect();
+        self.settle_markers_but(&in_flight, cx)
+    }
+
+    /// [`Triggers::settle_markers`] of every marker but those that reserved a run of `left`.
+    fn settle_markers_but(&self, left: &[String], cx: &mut App) -> SettledMarkers {
         let mut settled = SettledMarkers::default();
         let Some(writer) = self.writer() else {
             return settled;
@@ -1059,14 +1123,8 @@ impl Triggers {
                 return settled;
             }
         };
-        let in_flight: Vec<String> = self
-            .starts()
-            .runs()
-            .into_iter()
-            .map(|(_, run)| run)
-            .collect();
         for (name, run) in marked {
-            if in_flight.contains(&run) {
+            if left.contains(&run) {
                 continue;
             }
             match self.settle_marker(&writer, &name, &run, cx) {
@@ -1128,6 +1186,67 @@ impl Triggers {
             put_record(tx, name, &record)?;
             Ok(Some(MarkerEnd::HandedBack { what, reopened }))
         })
+    }
+
+    /// The firings' part of a handover drain (D13 "Release"), called once the trigger and timer
+    /// tasks are stopped ([`TriggerBook::stop`]), so no claim, preflight or start begins
+    /// meanwhile. `None` when no firing is in flight: the drain then writes nothing.
+    ///
+    /// Takes every start in flight off the list. One still in its preflight is dropped (its
+    /// preflight is cancelled; the run engine was never called). One whose run engine call has
+    /// begun is awaited for at most `timeout` (`lanes.host.handover_timeout_seconds`) and records
+    /// its result as the firing's step 3 does (started, or failed with the engine's reason),
+    /// clearing its marker without handing the slot back, as a run record may exist. One still
+    /// calling at the bound is dropped with its marker set, for the next writer's step 0 to settle
+    /// by the run records. Then every other marker is settled as step 0 does, one transaction
+    /// each: a reserved run with a record is started, one with none is handed back (`firing of
+    /// 03:00 handed back: the engine is moving`), and the next writer's sweep fires it again
+    /// within the tolerance. Recording a result writes only the trigger's record, so a halted
+    /// lane's job is not released here. Dropped while it waits, the drain puts the starts still
+    /// going back on the list, where they record their own result.
+    ///
+    /// [`TriggerBook::stop`]: crate::TriggerBook::stop
+    pub fn drain_firings(&self, timeout: Duration, cx: &mut App) -> Option<Task<SettledMarkers>> {
+        let taken = self.starts().take_all();
+        if taken.is_empty() {
+            return None;
+        }
+        let (calling, in_preflight): (Vec<_>, Vec<_>) =
+            taken.into_iter().partition(InFlightStart::is_calling);
+        // Cancels their preflights; their markers are settled below.
+        drop(in_preflight);
+        let mut awaited = AwaitedStarts {
+            list: self.starts().clone(),
+            starts: calling,
+        };
+        let triggers = self.clone();
+        let background = self.0.parts.background.clone();
+        Some(cx.spawn(async move |cx| {
+            {
+                let all = std::pin::pin!(futures::future::join_all(
+                    awaited.starts.iter_mut().map(|start| &mut start.task)
+                ));
+                futures::future::select(all, background.timer(timeout)).await;
+            }
+            let starts = std::mem::take(&mut awaited.starts);
+            let mut left = Vec::new();
+            for start in &starts {
+                if !start.is_done() {
+                    log::warn!(
+                        "triggers: {}: {}: the start of run {} is still going after {} s; its \
+                         firing is left for the next writer",
+                        triggers.project(),
+                        start.trigger,
+                        short_run(&start.run),
+                        timeout.as_secs()
+                    );
+                    left.push(start.run.clone());
+                }
+            }
+            // A start still going is cancelled here, once, with its marker set.
+            drop(starts);
+            cx.update(|cx| triggers.settle_markers_but(&left, cx))
+        }))
     }
 
     /// Fires trigger `name`: the claim now, in one transaction, and for a claimed firing its
@@ -1294,38 +1413,42 @@ impl Triggers {
         let id = parts.starts.next_id();
         let name = decl.name.clone();
         let reserved = run.clone();
+        let phase = Rc::new(Cell::new(StartPhase::Preflight));
+        let task_phase = phase.clone();
         let async_cx = cx.to_async();
         let task = parts.foreground.spawn(async move {
             // The preflight, between the claim and the start. It writes nothing: a writer that
-            // dies here leaves only the claim's marker.
+            // dies here (or a drain that drops this task) leaves only the claim's marker.
             let checks =
                 async_cx.update(|cx| TriggerPreflight::start(&settler.project, &decl.name, cx));
             let refused = preflight(checks, timeout, &background).await;
             let result = match refused {
                 Some(failed) => failed,
-                None => async_cx.update(|cx| {
-                    let mut request = match workflow_request(
-                        &settler.project,
-                        &decl,
-                        &reserved,
-                        host.as_ref(),
-                        cx,
-                    ) {
-                        Ok(request) => request,
-                        Err(why) => return FiringResult::Failed { why },
-                    };
-                    request.env = profile
-                        .as_ref()
-                        .map(|profile| profile.trigger_env(&settler.project, &decl.name))
-                        .unwrap_or_default();
-                    let workflow = request.workflow.clone().unwrap_or_default();
-                    match engine.start(request, cx) {
-                        Ok(run) => FiringResult::Started { run },
-                        Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
+                None => {
+                    let call = async_cx.update(|cx| {
+                        let mut request =
+                            workflow_request(&settler.project, &decl, &reserved, host.as_ref(), cx)
+                                .map_err(|why| FiringResult::Failed { why })?;
+                        request.env = profile
+                            .as_ref()
+                            .map(|profile| profile.trigger_env(&settler.project, &decl.name))
+                            .unwrap_or_default();
+                        let workflow = request.workflow.clone().unwrap_or_default();
+                        // From here a drain awaits this start instead of dropping it.
+                        task_phase.set(StartPhase::Calling);
+                        Ok((engine.start_async(request, cx), workflow))
+                    });
+                    match call {
+                        Err(failed) => failed,
+                        Ok((call, workflow)) => match call.await {
+                            Ok(run) => FiringResult::Started { run },
+                            Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
+                        },
                     }
-                }),
+                }
             };
             settler.settle(&decl.name, &reserved, &result);
+            task_phase.set(StartPhase::Done);
             if let Some(starts) = starts.upgrade() {
                 InFlightStarts(starts).finish(id);
             }
@@ -1336,6 +1459,8 @@ impl Triggers {
                 trigger: name,
                 run,
                 task,
+                id,
+                phase,
             },
         );
     }

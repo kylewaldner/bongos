@@ -18,7 +18,8 @@ use bongos_workflow_model::record::StartedBy;
 use bongos_workflow_model::{InputValue, RunOrigin, UnattendedChoice, UnattendedSource};
 use chrono::{DateTime, FixedOffset, TimeZone as _, Utc};
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{App, TestAppContext};
+use futures::channel::oneshot;
+use gpui::{App, Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::broker_tests::location;
@@ -82,7 +83,14 @@ pub(crate) struct RunEngine {
     pub(crate) limits: RefCell<BTreeMap<String, u32>>,
     /// The next start is refused with this.
     pub(crate) refuse: RefCell<Option<Refusal>>,
+    /// How the next starts return, in order ([`RunEngine::hold_next_start`]): held, or at once
+    /// (`None`). With none left a start returns at once.
+    held: RefCell<std::collections::VecDeque<Option<oneshot::Receiver<Option<Refusal>>>>>,
 }
+
+/// Ends a held start: `None` returns its run, a refusal fails it. Never sent (and kept), the
+/// start hangs.
+pub(crate) type HeldStart = oneshot::Sender<Option<Refusal>>;
 
 impl RunEngine {
     /// Every start asked for, in order, refused ones too.
@@ -107,6 +115,19 @@ impl RunEngine {
         if let Some(entry) = self.runs.borrow_mut().get_mut(run) {
             entry.2 = status;
         }
+    }
+
+    /// Holds the next start in its call: its run is recorded at once (its `run.toml` written),
+    /// and the call returns only once the test ends it on the sender.
+    pub(crate) fn hold_next_start(&self) -> HeldStart {
+        let (end, held) = oneshot::channel();
+        self.held.borrow_mut().push_back(Some(held));
+        end
+    }
+
+    /// The next start, after those held or passed before it, returns at once.
+    pub(crate) fn pass_next_start(&self) {
+        self.held.borrow_mut().push_back(None);
     }
 }
 
@@ -150,6 +171,22 @@ impl JobEngine for RunEngine {
             .borrow_mut()
             .insert(run.clone(), (workflow, task, RunStatus::Running));
         Ok(run)
+    }
+
+    fn start_async(&self, request: StartRequest, cx: &mut App) -> Task<Result<RunId, Refusal>> {
+        let held = self.held.borrow_mut().pop_front().flatten();
+        let started = self.start(request, cx);
+        let Some(held) = held else {
+            return Task::ready(started);
+        };
+        cx.foreground_executor().spawn(async move {
+            let run = started?;
+            match held.await {
+                Ok(None) => Ok(run),
+                Ok(Some(refusal)) => Err(refusal),
+                Err(_) => futures::future::pending().await,
+            }
+        })
     }
 
     fn knows(&self, run: &str) -> bool {
