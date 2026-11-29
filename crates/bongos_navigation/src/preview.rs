@@ -6,24 +6,39 @@
 //! workspace changes: no item is activated, no navigation history is pushed and no real editor
 //! scrolls or moves its selections. The slot is cleared when the picker confirms or cancels, when
 //! the session is released, and when the pane holding it is removed.
+//!
+//! When the picker's host is a large minibuffer dialog, the preview goes to the dialog's preview
+//! column instead (see `Workspace::offer_modal_preview`) and no pane slot is used. There an open
+//! item is never drawn through its own view: an editor item previews through a transient editor
+//! over its buffer, any other item as a message with its tab title.
 
 use std::{ops::Range, rc::Rc};
 
 use anyhow::Result;
 use bongos_navigation_model::size;
-use editor::{Editor, HighlightKey, SelectionEffects, scroll::Autoscroll};
-use gpui::{AnyView, App, Entity, Subscription, Task, WeakEntity};
+use editor::{
+    Editor, HighlightKey, RowHighlightOptions, SelectionEffects, ToPoint as _, scroll::Autoscroll,
+};
+use gpui::{AnyView, App, Entity, EntityId, Subscription, Task, TextStyleRefinement, WeakEntity};
 use language::{Buffer, Point};
 use project::{Project, ProjectPath};
 use settings::Settings as _;
-use ui::prelude::*;
+use ui::{TextSize, prelude::*};
 use util::ResultExt as _;
-use workspace::{ItemHandle, Pane, Workspace, pane};
+use workspace::{DialogSize, ItemHandle, ModalPreview, Pane, Workspace, pane};
 
 use crate::NavigationSettings;
 
 /// The line a slot shows when a file cannot be opened.
 pub const NO_PREVIEW: &str = "No preview";
+
+/// How much smaller than the buffer font the text of a preview in a dialog is.
+pub const DIALOG_FONT_SIZE_DECREMENT: Pixels = px(2.);
+/// The line height of a preview in a dialog.
+pub const DIALOG_LINE_HEIGHT: Pixels = px(21.);
+
+/// The row highlight that fills the line of interest of a preview in a dialog.
+pub enum LineOfInterest {}
 
 /// What a picker tells its preview session.
 pub enum Preview {
@@ -72,7 +87,11 @@ pub struct PreviewSession {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     slot: Option<Slot>,
+    /// The view this session last offered to the dialog's preview column.
+    dialog_view: Option<EntityId>,
     path_editor: Option<PathEditor>,
+    /// The transient editor over the buffer of the last previewed editor item, in a dialog.
+    item_editor: Option<Entity<Editor>>,
     /// Bumped by every update, so a load that finishes for an older highlight is dropped.
     generation: usize,
     load: Option<Task<()>>,
@@ -86,7 +105,9 @@ impl PreviewSession {
             workspace: workspace.downgrade(),
             project: workspace.read(cx).project().clone(),
             slot: None,
+            dialog_view: None,
             path_editor: None,
+            item_editor: None,
             generation: 0,
             load: None,
             load_buffer: Rc::new(|project, path, cx| {
@@ -98,7 +119,7 @@ impl PreviewSession {
     pub fn update(&mut self, preview: Preview, window: &mut Window, cx: &mut Context<Self>) {
         match preview {
             Preview::Highlight(PreviewTarget::Item { pane, item }) => {
-                self.highlight_item(pane, item, cx)
+                self.highlight_item(pane, item, window, cx)
             }
             Preview::Highlight(PreviewTarget::Path {
                 path,
@@ -146,6 +167,7 @@ impl PreviewSession {
         self.forget_load();
         self.clear_slot(cx);
         self.path_editor = None;
+        self.item_editor = None;
     }
 
     fn forget_load(&mut self) -> usize {
@@ -158,6 +180,7 @@ impl PreviewSession {
         &mut self,
         holding_pane: Entity<Pane>,
         item: Box<dyn ItemHandle>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.forget_load();
@@ -165,6 +188,11 @@ impl PreviewSession {
             self.clear_slot(cx);
             return;
         };
+        if dialog_takes_preview(&workspace, cx) {
+            self.highlight_item_in_dialog(&holding_pane, item.as_ref(), window, cx);
+            return;
+        }
+        // The item's own view goes to a pane slot only, never to the dialog.
         if workspace.read(cx).pane_is_visible(&holding_pane, cx) {
             let is_active = holding_pane
                 .read(cx)
@@ -173,13 +201,65 @@ impl PreviewSession {
             if is_active {
                 self.clear_slot(cx);
             } else {
-                self.show(&holding_pane, item.to_any_view(), cx);
+                self.show_in_pane(&holding_pane, item.to_any_view(), cx);
             }
         } else if let Some(center_pane) = active_center_pane(&workspace, cx) {
-            self.show(&center_pane, item.to_any_view(), cx);
+            self.show_in_pane(&center_pane, item.to_any_view(), cx);
         } else {
             self.clear_slot(cx);
         }
+    }
+
+    /// Previews an item in the dialog without drawing its own view a second time: an editor
+    /// over one buffer through a transient editor at the item's cursor row, anything else as a
+    /// message with its tab title.
+    fn highlight_item_in_dialog(
+        &mut self,
+        holding_pane: &Entity<Pane>,
+        item: &dyn ItemHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = item.tab_content_text(0, cx);
+        let header = item
+            .project_path(cx)
+            .map(|path| self.path_header(&path, cx))
+            .unwrap_or_else(|| title.clone());
+        let buffer_and_row = item.act_as::<Editor>(cx).and_then(|editor| {
+            let editor = editor.read(cx);
+            let multi_buffer = editor.buffer().read(cx);
+            let buffer = multi_buffer.as_singleton()?;
+            let snapshot = multi_buffer.snapshot(cx);
+            let row = editor
+                .selections
+                .newest_anchor()
+                .head()
+                .to_point(&snapshot)
+                .row;
+            Some((buffer, row))
+        });
+        let Some((buffer, row)) = buffer_and_row else {
+            self.item_editor = None;
+            let message = cx.new(|_| PreviewMessage { text: title });
+            self.show(holding_pane, header, message.into(), cx);
+            return;
+        };
+        let editor = match &self.item_editor {
+            Some(editor) if editor_buffer(editor, cx).as_ref() == Some(&buffer) => editor.clone(),
+            _ => {
+                let editor = cx.new(|cx| transient_editor(buffer, true, window, cx));
+                self.item_editor = Some(editor.clone());
+                editor
+            }
+        };
+        show_row(&editor, Some(row), &[], true, window, cx);
+        self.show(holding_pane, header, editor.into(), cx);
+    }
+
+    /// The header of a preview of `path` in the dialog: its path in the project.
+    fn path_header(&self, path: &ProjectPath, cx: &App) -> SharedString {
+        let style = self.project.read(cx).path_style(cx);
+        path.path.display(style).into_owned().into()
     }
 
     fn highlight_path(
@@ -192,12 +272,17 @@ impl PreviewSession {
         cx: &mut Context<Self>,
     ) {
         let generation = self.forget_load();
+        let header = self.path_header(&path, cx);
+        let in_dialog = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| dialog_takes_preview(&workspace, cx));
         if let Some(path_editor) = &self.path_editor
             && path_editor.path == path
         {
             let editor = path_editor.editor.clone();
-            show_row(&editor, row, &ranges, window, cx);
-            self.show(&pane, editor.into(), cx);
+            show_row(&editor, row, &ranges, in_dialog, window, cx);
+            self.show(&pane, header, editor.into(), cx);
             return;
         }
 
@@ -213,7 +298,7 @@ impl PreviewSession {
         if let Some(size) = known_size
             && !size::preview_allowed(size, limit)
         {
-            self.show_message(&pane, size::skipped_label(size), cx);
+            self.show_message(&pane, header, size::skipped_label(size), cx);
             return;
         }
 
@@ -233,7 +318,7 @@ impl PreviewSession {
             {
                 this.update(cx, |this, cx| {
                     if this.generation == generation {
-                        this.show_message(&pane, size::skipped_label(size), cx);
+                        this.show_message(&pane, header.clone(), size::skipped_label(size), cx);
                     }
                 })
                 .log_err();
@@ -256,17 +341,17 @@ impl PreviewSession {
                 }
                 match buffer {
                     Ok(buffer) => {
-                        let editor = cx.new(|cx| transient_editor(buffer, window, cx));
-                        show_row(&editor, row, &ranges, window, cx);
+                        let editor = cx.new(|cx| transient_editor(buffer, in_dialog, window, cx));
+                        show_row(&editor, row, &ranges, in_dialog, window, cx);
                         this.path_editor = Some(PathEditor {
                             path,
                             editor: editor.clone(),
                         });
-                        this.show(&pane, editor.into(), cx);
+                        this.show(&pane, header, editor.into(), cx);
                     }
                     Err(error) => {
                         log::debug!("no preview of {path:?}: {error:#}");
-                        this.show_message(&pane, NO_PREVIEW.to_string(), cx);
+                        this.show_message(&pane, header, NO_PREVIEW.to_string(), cx);
                     }
                 }
             })
@@ -274,19 +359,54 @@ impl PreviewSession {
         }));
     }
 
-    fn show_message(&mut self, pane: &Entity<Pane>, text: String, cx: &mut Context<Self>) {
+    fn show_message(
+        &mut self,
+        pane: &Entity<Pane>,
+        header: SharedString,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         let message = cx.new(|_| PreviewMessage { text: text.into() });
-        self.show(pane, message.into(), cx);
+        self.show(pane, header, message.into(), cx);
+    }
+
+    /// Offers `view` under `header` to the dialog's preview column and, when the host refuses
+    /// it (not a large dialog), shows `view` in `pane`'s slot instead.
+    fn show(
+        &mut self,
+        pane: &Entity<Pane>,
+        header: SharedString,
+        view: AnyView,
+        cx: &mut Context<Self>,
+    ) {
+        if self.offer_to_dialog(header, view.clone(), cx) {
+            self.clear_pane_slot(cx);
+        } else {
+            self.show_in_pane(pane, view, cx);
+        }
+    }
+
+    /// Offers `view` to the active modal's preview column; true when the dialog keeps it.
+    fn offer_to_dialog(&mut self, header: SharedString, view: AnyView, cx: &mut App) -> bool {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return false;
+        };
+        let view_id = view.entity_id();
+        let taken = workspace.update(cx, |workspace, cx| {
+            workspace.offer_modal_preview(Some(ModalPreview { header, view }), cx)
+        });
+        self.dialog_view = taken.then_some(view_id);
+        taken
     }
 
     /// Shows `view` in `pane`'s slot, first clearing the slot this session holds in another pane.
-    fn show(&mut self, pane: &Entity<Pane>, view: AnyView, cx: &mut Context<Self>) {
+    fn show_in_pane(&mut self, pane: &Entity<Pane>, view: AnyView, cx: &mut Context<Self>) {
         let holds_pane = self
             .slot
             .as_ref()
             .is_some_and(|slot| slot.pane == pane.downgrade());
         if !holds_pane {
-            self.clear_slot(cx);
+            self.clear_pane_slot(cx);
             let subscriptions = [
                 cx.subscribe(pane, |this, _, event: &pane::Event, cx| {
                     if matches!(event, pane::Event::Remove { .. }) {
@@ -306,13 +426,55 @@ impl PreviewSession {
         pane.update(cx, |pane, cx| pane.set_preview(Some(view), cx));
     }
 
+    /// Empties the pane slot this session holds and the dialog's preview column when it still
+    /// shows this session's view.
     fn clear_slot(&mut self, cx: &mut App) {
+        self.clear_pane_slot(cx);
+        self.withdraw_from_dialog(cx);
+    }
+
+    fn clear_pane_slot(&mut self, cx: &mut App) {
         if let Some(slot) = self.slot.take()
             && let Some(pane) = slot.pane.upgrade()
         {
             pane.update(cx, |pane, cx| pane.set_preview(None, cx));
         }
     }
+
+    /// Offers `None` to the dialog's preview column if it shows this session's view, so a
+    /// session that ends after another dialog opened never empties that dialog's column.
+    fn withdraw_from_dialog(&mut self, cx: &mut App) {
+        let Some(view_id) = self.dialog_view.take() else {
+            return;
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let layer = workspace.read(cx).modal_layer().clone();
+        layer.update(cx, |layer, cx| {
+            let ours = layer
+                .dialog_preview()
+                .is_some_and(|preview| preview.view.entity_id() == view_id);
+            if ours {
+                layer.offer_modal_preview(None, cx);
+            }
+        });
+    }
+}
+
+/// Whether the active modal is a large dialog, which takes previews in its own column (the rule
+/// of `Workspace::offer_modal_preview`).
+fn dialog_takes_preview(workspace: &Entity<Workspace>, cx: &App) -> bool {
+    workspace
+        .read(cx)
+        .modal_layer()
+        .read(cx)
+        .dialog_shape()
+        .is_some_and(|shape| shape.size == DialogSize::Large)
+}
+
+fn editor_buffer(editor: &Entity<Editor>, cx: &App) -> Option<Entity<Buffer>> {
+    editor.read(cx).buffer().read(cx).as_singleton()
 }
 
 /// The active pane when it is in the center, else the center pane activated most recently.
@@ -328,22 +490,37 @@ fn active_center_pane(workspace: &Entity<Workspace>, cx: &App) -> Option<Entity<
         .max_by_key(|pane| pane.read(cx).last_activation_timestamp())
 }
 
+/// A read-only editor over `buffer`. In a dialog it is the bare editor (no gutter, no header of
+/// its own: the dialog draws the header) in the buffer font two points smaller with a 21 px line
+/// height.
 fn transient_editor(
     buffer: Entity<Buffer>,
+    in_dialog: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Editor {
     let mut editor = Editor::for_buffer(buffer, None, window, cx);
     editor.set_read_only(true);
     editor.set_input_enabled(false);
+    if in_dialog {
+        let font_size = TextSize::Editor.pixels(cx) - DIALOG_FONT_SIZE_DECREMENT;
+        editor.set_text_style_refinement(TextStyleRefinement {
+            font_size: Some(font_size.into()),
+            line_height: Some(DIALOG_LINE_HEIGHT.into()),
+            ..Default::default()
+        });
+        editor.set_show_gutter(false, cx);
+    }
     editor
 }
 
-/// Paints `ranges` and centers `row` (or the first range's row) in the transient editor.
+/// Paints `ranges` and centers `row` (or the first range's row) in the transient editor; with
+/// `mark_line` the row is also filled with `editor.active_line.background`.
 fn show_row(
     editor: &Entity<Editor>,
     row: Option<u32>,
     ranges: &[Range<Point>],
+    mark_line: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -367,6 +544,21 @@ fn show_row(
             .unwrap_or(0)
             .min(snapshot.max_point().row);
         let cursor = Point::new(row, 0);
+        if mark_line {
+            editor.clear_row_highlights::<LineOfInterest>();
+            let max_point = snapshot.max_point();
+            let end = if row < max_point.row {
+                Point::new(row + 1, 0)
+            } else {
+                max_point
+            };
+            editor.highlight_rows::<LineOfInterest>(
+                snapshot.anchor_before(cursor)..snapshot.anchor_before(end),
+                |cx| cx.theme().colors().editor_active_line_background,
+                RowHighlightOptions::default(),
+                cx,
+            );
+        }
         editor.change_selections(
             SelectionEffects::scroll(Autoscroll::center()).nav_history(false),
             window,

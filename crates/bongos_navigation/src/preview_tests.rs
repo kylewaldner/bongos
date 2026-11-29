@@ -3,26 +3,35 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use bongos_minibuffer::SessionHandle;
 use editor::Editor;
 use futures::channel::oneshot;
 use gpui::{
-    Action as _, App, AppContext as _, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Render, Styled as _, Task,
-    TestAppContext, VisualTestContext, Window, WindowHandle, div,
+    Action as _, App, AppContext as _, BorrowAppContext as _, Context, DismissEvent, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Pixels,
+    Render, Size, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowHandle, div,
+    px, size,
 };
 use language::Point;
 use project::{Fs as _, Project, ProjectPath};
-use settings::Settings as _;
+use settings::{MinibufferStyleContent, Settings as _, SettingsStore};
+use theme::ActiveTheme as _;
 use workspace::{
-    AppState, ItemHandle, ModalView, MultiWorkspace, Pane, SplitDirection, Workspace,
-    WorkspaceHandle as _,
+    AppState, DialogSize, ItemHandle, ModalPreview, ModalView, MultiWorkspace, Pane,
+    SplitDirection, Workspace, WorkspaceHandle as _,
     dock::{DockPosition, test::TestPanel},
     item::test::TestItem,
     pane,
 };
+use zed_actions::minibuffer;
 
 use crate::NavigationSettings;
-use crate::preview::{NO_PREVIEW, Preview, PreviewMessage, PreviewSession, PreviewTarget};
+use crate::goto_file::{self, HOST};
+use crate::goto_file_open::FileTarget;
+use crate::preview::{
+    LineOfInterest, NO_PREVIEW, Preview, PreviewMessage, PreviewSession, PreviewTarget,
+};
+use crate::target::PaneChoice;
 use crate::test_support::{WorldSnapshot, world_snapshot};
 
 /// A workspace on `/root` holding `files`, with nothing open yet.
@@ -548,4 +557,481 @@ async fn a_failing_open_shows_no_preview_and_changes_nothing_else(cx: &mut TestA
     send(&session, Preview::Cancelled, cx);
     cx.run_until_parked();
     assert_eq!(snapshot(&workspace, cx), before);
+}
+
+// The preview in a minibuffer dialog (the `modal` style).
+
+/// The name of the stand-in large dialog, routed to the minibuffer with go to file.
+const DIALOG_STAND_IN: &str = "preview_dialog_stand_in";
+
+/// A workspace on `/root` holding `files`, 1280x800, with go to file and the stand-in dialog
+/// routed to the minibuffer in `style`.
+async fn dialog_setup(
+    cx: &mut TestAppContext,
+    files: &[(&str, Vec<u8>)],
+    style: MinibufferStyleContent,
+) -> (Entity<Workspace>, VisualTestContext) {
+    let params = cx.update(|cx| {
+        let params = AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        bongos_minibuffer::init(cx);
+        crate::init(cx);
+        params
+    });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for = Some(vec![HOST.to_string(), DIALOG_STAND_IN.to_string()]);
+                minibuffer.style = Some(style);
+            });
+        });
+    });
+    let fake = params.fs.as_fake();
+    fake.create_dir("/root".as_ref())
+        .await
+        .expect("the root directory is created");
+    for (name, content) in files {
+        fake.insert_file(format!("/root/{name}"), content.clone())
+            .await;
+    }
+    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        window.focus(&workspace.focus_handle(cx), cx);
+    });
+    resize(&mut cx, size(px(1280.), px(800.)));
+    (workspace, cx)
+}
+
+fn resize(cx: &mut VisualTestContext, viewport: Size<Pixels>) {
+    cx.simulate_resize(viewport);
+    cx.run_until_parked();
+}
+
+/// A large dialog standing in for a picker whose preview session the test drives.
+struct DialogStandIn {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<DismissEvent> for DialogStandIn {}
+
+impl Focusable for DialogStandIn {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ModalView for DialogStandIn {
+    fn minibuffer_name(&self) -> Option<&'static str> {
+        Some(DIALOG_STAND_IN)
+    }
+
+    fn dialog_has_preview(&self) -> bool {
+        true
+    }
+}
+
+impl Render for DialogStandIn {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().id("dialog").track_focus(&self.focus_handle).size_10()
+    }
+}
+
+fn open_dialog_stand_in(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_modal(window, cx, |_, cx| DialogStandIn {
+            focus_handle: cx.focus_handle(),
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        dialog_size(workspace, cx),
+        Some(DialogSize::Large),
+        "the stand-in opens as a large dialog"
+    );
+}
+
+fn dialog_size(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<DialogSize> {
+    cx.read(|cx| {
+        workspace
+            .read(cx)
+            .modal_layer()
+            .read(cx)
+            .dialog_shape()
+            .map(|shape| shape.size)
+    })
+}
+
+/// What the dialog's preview column holds.
+fn column(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<ModalPreview> {
+    cx.read(|cx| {
+        workspace
+            .read(cx)
+            .modal_layer()
+            .read(cx)
+            .dialog_preview()
+            .cloned()
+    })
+}
+
+fn column_header(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    column(workspace, cx).map(|preview| preview.header.to_string())
+}
+
+fn column_editor(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<Editor>> {
+    column(workspace, cx)?.view.downcast::<Editor>().ok()
+}
+
+fn column_message(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    let message = column(workspace, cx)?
+        .view
+        .downcast::<PreviewMessage>()
+        .ok()?;
+    Some(cx.read(|cx| message.read(cx).text().to_string()))
+}
+
+/// Whether the dialog draws its preview column (it does only in a large enough window).
+fn column_drawn(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("modal-dialog-preview").is_some()
+}
+
+/// The panes whose preview slot holds a view.
+fn panes_with_a_slot(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<EntityId> {
+    cx.read(|cx| {
+        workspace
+            .read(cx)
+            .item_panes(cx)
+            .iter()
+            .filter(|pane| pane.read(cx).preview().is_some())
+            .map(|pane| pane.entity_id())
+            .collect()
+    })
+}
+
+fn open_goto_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SessionHandle {
+    let handle =
+        cx.update(|window, cx| goto_file::start(workspace, PaneChoice::Default, window, cx));
+    cx.run_until_parked();
+    handle.expect("go to file opens")
+}
+
+fn type_input(handle: &SessionHandle, text: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| handle.set_input(text, window, cx));
+    cx.run_until_parked();
+}
+
+/// Moves the selection down one row; `menu::SelectNext` is the picker's own key in every host
+/// (built by name, so this crate needs no dependency on `menu`).
+fn select_next(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let action = cx
+            .build_action("menu::SelectNext", None)
+            .expect("menu::SelectNext is registered");
+        window.dispatch_action(action, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn selected_path(handle: &SessionHandle, cx: &mut VisualTestContext) -> Option<String> {
+    let value = cx.read(|cx| handle.selected(cx))?;
+    match value.downcast_ref::<FileTarget>()? {
+        FileTarget::Project(path) => Some(path.path.as_unix_str().to_string()),
+        FileTarget::Abs(path) => Some(path.display().to_string()),
+    }
+}
+
+fn editor_text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    cx.read(|cx| editor.read(cx).text(cx))
+}
+
+fn cursor_row(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> u32 {
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&snapshot).head().row
+    })
+}
+
+/// The snapshot a picker must leave as it found it; a pane that takes the focus back when the
+/// picker closes stamps its active item again, so the stamps are dropped.
+fn stable_snapshot(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> WorldSnapshot {
+    let mut snapshot = snapshot(workspace, cx);
+    for pane in &mut snapshot.panes {
+        for (_, stamp) in &mut pane.activation_history {
+            *stamp = 0;
+        }
+    }
+    snapshot
+}
+
+fn kotlin_files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("Alpha.kt", lines("alpha", 30)),
+        ("Beta.kt", lines("beta", 30)),
+        ("Gamma.kt", lines("gamma", 30)),
+    ]
+}
+
+#[gpui::test]
+async fn in_modal_style_the_selected_file_shows_in_the_dialog_column_and_no_pane_gets_a_slot(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+
+    let handle = open_goto_file(&workspace, cx);
+    assert_eq!(dialog_size(&workspace, cx), Some(DialogSize::Large));
+    type_input(&handle, "Beta", cx);
+    assert_eq!(selected_path(&handle, cx).as_deref(), Some("Beta.kt"));
+
+    assert_eq!(column_header(&workspace, cx).as_deref(), Some("Beta.kt"));
+    let editor = column_editor(&workspace, cx).expect("the column shows an editor");
+    assert!(editor_text(&editor, cx).starts_with("beta line 0\n"));
+    assert!(cx.read(|cx| editor.read(cx).read_only(cx)));
+    let marked = cx.read(|cx| {
+        editor
+            .read(cx)
+            .highlighted_rows::<LineOfInterest>(cx)
+            .map(|(_, color)| color)
+            .collect::<Vec<_>>()
+    });
+    let active_line = cx.read(|cx| cx.theme().colors().editor_active_line_background);
+    assert_eq!(marked, [active_line], "the line of interest is filled");
+    assert!(column_drawn(cx));
+    assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
+}
+
+#[gpui::test]
+async fn in_modal_style_moving_the_selection_updates_the_dialog_column(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+
+    let handle = open_goto_file(&workspace, cx);
+    type_input(&handle, "kt", cx);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let selected = selected_path(&handle, cx).expect("a row is selected");
+        assert_eq!(column_header(&workspace, cx), Some(selected.clone()));
+        let editor = column_editor(&workspace, cx).expect("the column shows an editor");
+        let name = selected.trim_end_matches(".kt").to_lowercase();
+        assert!(editor_text(&editor, cx).starts_with(&format!("{name} line 0\n")));
+        seen.push(selected);
+        select_next(cx);
+    }
+    seen.sort();
+    assert_eq!(seen, ["Alpha.kt", "Beta.kt", "Gamma.kt"]);
+    assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
+}
+
+#[gpui::test]
+async fn in_a_dialog_an_open_editor_item_previews_through_a_second_editor(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    let alpha = open(&workspace, "Alpha.kt", cx).await;
+    let alpha_editor = cx
+        .read(|cx| alpha.act_as::<Editor>(cx))
+        .expect("an editor item");
+    alpha_editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(7, 2)..Point::new(7, 2)])
+        })
+    });
+    open(&workspace, "Beta.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+    let other = cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut item = TestItem::new(cx);
+            item.tab_descriptions = Some(vec!["Build output"]);
+            item
+        })
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(other.clone()), None, false, window, cx)
+    });
+    cx.run_until_parked();
+    open_dialog_stand_in(&workspace, cx);
+    let before = stable_snapshot(&workspace, cx);
+    let session = new_session(&workspace, cx);
+
+    send(
+        &session,
+        Preview::Highlight(PreviewTarget::Item {
+            pane: pane.clone(),
+            item: alpha.boxed_clone(),
+        }),
+        cx,
+    );
+    cx.run_until_parked();
+    let preview = column_editor(&workspace, cx).expect("the column shows an editor");
+    assert_ne!(
+        preview.entity_id(),
+        alpha.item_id(),
+        "never the item's own view"
+    );
+    let same_buffer = cx.read(|cx| {
+        preview.read(cx).buffer().read(cx).as_singleton()
+            == alpha_editor.read(cx).buffer().read(cx).as_singleton()
+    });
+    assert!(same_buffer, "the second editor is over the item's buffer");
+    assert_eq!(cursor_row(&preview, cx), 7, "at the item's cursor row");
+    assert_eq!(column_header(&workspace, cx).as_deref(), Some("Alpha.kt"));
+    assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+
+    // An item that is not an editor shows its tab title.
+    send(
+        &session,
+        Preview::Highlight(PreviewTarget::Item {
+            pane: pane.clone(),
+            item: Box::new(other.clone()),
+        }),
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        column_message(&workspace, cx).as_deref(),
+        Some("Build output")
+    );
+    assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+}
+
+#[gpui::test]
+async fn in_modal_style_escape_leaves_the_workspace_as_it_was(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let beta = open(&workspace, "Beta.kt", cx).await;
+    let beta_editor = cx
+        .read(|cx| beta.act_as::<Editor>(cx))
+        .expect("an editor item");
+    beta_editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(12, 0)..Point::new(12, 0)])
+        })
+    });
+    cx.run_until_parked();
+    let before = stable_snapshot(&workspace, cx);
+
+    let handle = open_goto_file(&workspace, cx);
+    type_input(&handle, "kt", cx);
+    select_next(cx);
+    select_next(cx);
+    assert!(column_editor(&workspace, cx).is_some());
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert_eq!(dialog_size(&workspace, cx), None, "the dialog is closed");
+    assert!(column(&workspace, cx).is_none());
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+}
+
+#[gpui::test]
+async fn in_a_dialog_a_failed_load_shows_no_preview_in_the_column(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+    open_dialog_stand_in(&workspace, cx);
+    let before = stable_snapshot(&workspace, cx);
+    let session = new_session(&workspace, cx);
+    session.update(cx, |session, _| {
+        session.set_load_buffer(Rc::new(|_, _, _| {
+            Task::ready(Err(anyhow::anyhow!("the file cannot be read")))
+        }));
+    });
+
+    send(
+        &session,
+        path_target(project_path(&workspace, "Gamma.kt", cx), Some(2), &pane),
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(column_message(&workspace, cx).as_deref(), Some(NO_PREVIEW));
+    assert_eq!(column_header(&workspace, cx).as_deref(), Some("Gamma.kt"));
+    assert_eq!(cx.read(|cx| session.read(cx).path_editor()), None);
+    assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+
+    // No candidate empties the column.
+    send(&session, Preview::NoCandidate, cx);
+    cx.run_until_parked();
+    assert!(column(&workspace, cx).is_none());
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+}
+
+#[gpui::test]
+async fn in_minibuffer_style_the_preview_uses_the_pane_slot_as_before(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+    let before = stable_snapshot(&workspace, cx);
+
+    let handle = open_goto_file(&workspace, cx);
+    assert_eq!(dialog_size(&workspace, cx), None, "the strip hosts it");
+    type_input(&handle, "Beta", cx);
+    let editor = slot_editor(&pane, cx).expect("the pane slot shows an editor");
+    assert!(editor_text(&editor, cx).starts_with("beta line 0\n"));
+    assert!(column(&workspace, cx).is_none());
+    assert_eq!(
+        cx.read(|cx| editor
+            .read(cx)
+            .highlighted_rows::<LineOfInterest>(cx)
+            .count()),
+        0,
+        "the strip's preview keeps the plain editor"
+    );
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert_eq!(slot_id(&pane, cx), None);
+    assert_eq!(stable_snapshot(&workspace, cx), before);
+}
+
+#[gpui::test]
+async fn below_640_px_the_column_hides_and_growing_back_shows_the_current_selection(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+
+    let handle = open_goto_file(&workspace, cx);
+    type_input(&handle, "kt", cx);
+    let first = selected_path(&handle, cx).expect("a row is selected");
+    assert_eq!(column_header(&workspace, cx), Some(first.clone()));
+    assert!(column_drawn(cx));
+
+    resize(cx, size(px(600.), px(800.)));
+    assert!(!column_drawn(cx), "the column hides in a narrow window");
+    select_next(cx);
+    let second = selected_path(&handle, cx).expect("a row is selected");
+    assert_ne!(second, first);
+    assert_eq!(panes_with_a_slot(&workspace, cx), Vec::<EntityId>::new());
+
+    resize(cx, size(px(1280.), px(800.)));
+    assert!(column_drawn(cx), "the column shows again");
+    assert_eq!(column_header(&workspace, cx), Some(second.clone()));
+    let editor = column_editor(&workspace, cx).expect("the column shows an editor");
+    let name = second.trim_end_matches(".kt").to_lowercase();
+    assert!(editor_text(&editor, cx).starts_with(&format!("{name} line 0\n")));
 }
