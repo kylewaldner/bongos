@@ -162,6 +162,33 @@ fn put_item(tx: &mut StateTx, item: &Item) -> Result<()> {
     tx.kv(QUEUES_NAMESPACE).put(&item.key(), value)
 }
 
+/// Reopens in `tx`, with no attempt, every item that trigger `trigger` claimed for run `run`:
+/// a firing whose reserved run never started gives its item back as a claim of a lane that never
+/// started its job does. Returns their sequence numbers; an item no longer claimed by that run is
+/// left alone.
+pub(crate) fn reopen_trigger_claims(
+    tx: &mut StateTx,
+    trigger: &str,
+    run: &str,
+) -> Result<Vec<u64>> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let mut reopened = Vec::new();
+    for mut item in items {
+        let ours = item.is_claimed()
+            && item.claim.as_ref().is_some_and(|claim| {
+                claim.run == run && matches!(&claim.by, ClaimBy::Trigger(by) if by == trigger)
+            });
+        if !ours {
+            continue;
+        }
+        item.state = ItemState::Open;
+        item.claim = None;
+        put_item(tx, &item)?;
+        reopened.push(item.seq);
+    }
+    Ok(reopened)
+}
+
 /// The tasks of the claimed items of `items`, with the claim's text, by task.
 fn claimed_tasks(items: &[Item], queues: &[QueueDecl]) -> BTreeMap<String, String> {
     items

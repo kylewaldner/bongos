@@ -41,6 +41,7 @@ mod settings;
 mod store;
 pub mod trigger_scheduler;
 pub mod triggers;
+mod triggers_exporter;
 
 use std::path::{Component, Path};
 use std::rc::Rc;
@@ -110,13 +111,14 @@ pub use references::{
 };
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, this_host};
-pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after};
+pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringMarker,
-    FiringResult, HistoryEntry, InFlightStart, InFlightStarts, TRIGGERS_NAMESPACE, TriggerClock,
-    TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerRecord, Triggers,
-    TriggersParts, read_trigger, system_trigger_clock,
+    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, SettledMarkers,
+    TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits,
+    TriggerRecord, Triggers, TriggersParts, read_trigger, system_trigger_clock,
 };
+pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, TriggersExporter};
 
 /// The name of the landing check over the references between folders.
 pub const POOL_REFERENCES: &str = "pool-references";
@@ -213,6 +215,7 @@ fn sync_registration(cx: &mut App) {
         cx,
     );
     QueuesExporter::register();
+    TriggersExporter::register();
     sync_queue_limits(&pulls, cx);
     let limits = pulls.clone();
     cx.observe_global::<SettingsStore>(move |cx| sync_queue_limits(&limits, cx))
@@ -495,5 +498,7 @@ mod store_test_support;
 mod trigger_prop_tests;
 #[cfg(test)]
 mod trigger_scheduler_tests;
+#[cfg(test)]
+mod trigger_settle_tests;
 #[cfg(test)]
 mod triggers_tests;
