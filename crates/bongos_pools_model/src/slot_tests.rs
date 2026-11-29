@@ -79,7 +79,7 @@ fn spring_forward_fires_each_listed_time_once() {
         if slot > at(3, 10, 0, 0) {
             break;
         }
-        slots.push(slot.clone());
+        slots.push(slot);
         after = slot;
     }
     assert_eq!(slots, vec![at(3, 9, 1, 30), at(3, 9, 3, 0), at(3, 9, 4, 0)]);
@@ -102,7 +102,7 @@ fn fall_back_fires_each_listed_time_once() {
         if slot > at(11, 3, 0, 0) {
             break;
         }
-        slots.push(slot.clone());
+        slots.push(slot);
         after = slot;
     }
     assert_eq!(slots.len(), 2);

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as Span, TimeZone};
+use chrono::{DateTime, Duration as Span};
 
 use crate::schedule::{Schedule, TimeOfDay, Weekday, decide_slots, next_slot};
 use crate::test_zone::{Eastern, at};
@@ -65,16 +65,16 @@ fn next_slot_is_after_and_deterministic() {
         let mut rng = Rng(seed);
         let schedule = schedule(&mut rng);
         let after = instant(&mut rng);
-        let last = after.clone() - Span::minutes(rng.below(5000) as i64);
+        let last = after - Span::minutes(rng.below(5000) as i64);
         let slot = next_slot(&schedule, &after, &last).expect("a slot exists");
         assert!(slot > after, "seed {seed}: {slot} not after {after}");
         assert_eq!(
             next_slot(&schedule, &after, &last),
-            Some(slot.clone()),
+            Some(slot),
             "seed {seed}"
         );
         // No slot lies between `after` and the answer: asking from just before it gives it again.
-        let just_before = slot.clone() - Span::minutes(1);
+        let just_before = slot - Span::minutes(1);
         if just_before >= after {
             assert_eq!(
                 next_slot(&schedule, &just_before, &last),
@@ -118,9 +118,9 @@ fn decisions_never_move_last_slot_back_or_past_now() {
         let mut rng = Rng(seed);
         let now = instant(&mut rng);
         let slots: Vec<_> = (0..rng.below(6))
-            .map(|_| now.clone() + Span::minutes(rng.below(600) as i64 - 500))
+            .map(|_| now + Span::minutes(rng.below(600) as i64 - 500))
             .collect();
-        let last = (rng.below(2) == 0).then(|| now.clone() - Span::minutes(rng.below(500) as i64));
+        let last = (rng.below(2) == 0).then(|| now - Span::minutes(rng.below(500) as i64));
         let catch_up = rng.below(2) == 0;
         let tolerance = rng.below(120) as u32;
         let decision = decide_slots(&slots, last.as_ref(), &now, tolerance, catch_up);
@@ -148,9 +148,8 @@ fn decisions_never_move_last_slot_back_or_past_now() {
             assert!(
                 decision
                     .fire
-                    .is_none_or(|fire| fire >= now.clone() - Span::minutes(i64::from(tolerance)))
+                    .is_none_or(|fire| fire >= now - Span::minutes(i64::from(tolerance)))
             );
         }
-        let _ = Eastern.timestamp_opt(0, 0);
     }
 }

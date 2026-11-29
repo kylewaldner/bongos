@@ -96,7 +96,7 @@ fn owed_without_a_done_record_is_not_done() {
     assert!(!evaluate(&all_done_kind("review"), &vec![owed.clone()]));
     assert!(!evaluate(&On::TaskDone("a".into()), &vec![owed.clone()]));
     owed.checks_done = true;
-    assert!(evaluate(&all_done_kind("review"), &vec![owed.clone()]));
+    assert!(evaluate(&all_done_kind("review"), &vec![owed]));
     // A done record without a marker changes nothing; a task not Done stays not Done.
     let mut open = task("b", "review", false);
     open.checks_done = true;
