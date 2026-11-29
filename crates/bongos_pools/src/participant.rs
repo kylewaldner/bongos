@@ -334,14 +334,23 @@ impl WriterParticipant for PoolsParticipant {
             .detach();
     }
 
-    fn drain(&self, project: &str, _cx: &mut App) -> Task<()> {
-        // No new claim begins; the starts in flight stay in the broker's list.
-        if let Some(wiring) = &self.triggers {
+    fn drain(&self, project: &str, cx: &mut App) -> Task<()> {
+        // The trigger and timer tasks first, so no claim, preflight or start begins; then the
+        // starts in flight are awaited and the firings' markers settled.
+        let firings = self.triggers.as_ref().and_then(|wiring| {
             wiring.book.stop(project);
-        }
-        match self.checks.broker(project) {
+            let triggers = wiring.book.get(project)?;
+            triggers.drain_firings(handover_timeout(cx), cx)
+        });
+        let broker = match self.checks.broker(project) {
             Some(broker) => broker.drain(),
             None => Task::ready(()),
+        };
+        match firings {
+            None => broker,
+            Some(firings) => cx.foreground_executor().spawn(async move {
+                futures::future::join(firings, broker).await;
+            }),
         }
     }
 
@@ -355,6 +364,16 @@ impl WriterParticipant for PoolsParticipant {
         Ok(())
     }
 }
+
+/// How long a drain waits for a trigger's start in flight: `lanes.host.handover_timeout_seconds`.
+fn handover_timeout(cx: &App) -> std::time::Duration {
+    LanesSettings::try_get(cx).map_or(HANDOVER_TIMEOUT_DEFAULT, |settings| {
+        settings.host.handover_timeout
+    })
+}
+
+/// The default of `lanes.host.handover_timeout_seconds`, where the setting is not registered.
+const HANDOVER_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(1800);
 
 /// Makes a project's triggers over the broker's starts in flight.
 type MakeTriggers = Box<dyn FnOnce(InFlightStarts) -> Triggers>;

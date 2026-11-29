@@ -348,6 +348,11 @@ pub enum AheadLanding {
 /// The run engine as the dispatcher uses it: [`WorkflowEngine`] in the app.
 pub trait JobEngine {
     fn start(&self, request: StartRequest, cx: &mut App) -> Result<RunId, Refusal>;
+    /// [`JobEngine::start`] as a task a caller can await (a drain that waits for a start in
+    /// flight). By default the start is made at once and the task is ready with its result.
+    fn start_async(&self, request: StartRequest, cx: &mut App) -> Task<Result<RunId, Refusal>> {
+        Task::ready(self.start(request, cx))
+    }
     /// Whether a run with this id is loaded in the engine now.
     fn knows(&self, run: &str) -> bool;
     /// Whether a run with this id has a record on disk, loaded or not: `false` only for a run
