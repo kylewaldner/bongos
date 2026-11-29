@@ -21,7 +21,7 @@ use workspace::{
 };
 use zed_actions::minibuffer;
 
-use crate::goto_file::{HOST, PathIndex, start};
+use crate::goto_file::{HOST, PathIndex, start, typed_row};
 use crate::goto_file_open::FileTarget;
 use crate::target::PaneChoice;
 use crate::test_support::{WorldSnapshot, world_snapshot};
@@ -436,4 +436,40 @@ async fn goto_file_with_every_pane_dedicated_previews_without_a_pane_and_splits_
         .clone();
     assert_eq!(active_path(&new_pane, cx).as_deref(), Some("src/Beta.kt"));
     assert_eq!(slot(&panes[0], cx), None);
+}
+
+#[gpui::test]
+async fn goto_file_candidates_carry_the_icon_and_the_right_aligned_directory(
+    cx: &mut TestAppContext,
+) {
+    let tree = json!({ "billing": { "Ledger.kt": "" }, "README.md": "" });
+    let (workspace, mut cx) = setup(cx, tree, &[]).await;
+    let cx = &mut cx;
+
+    let rows = index(&workspace, cx)
+        .rows("", &Cancel::new())
+        .expect("the pass is not cancelled");
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert!(row.leading_icon.is_some(), "{}", row.primary);
+        assert!(row.secondary_right_aligned, "{}", row.primary);
+    }
+}
+
+#[gpui::test]
+async fn goto_file_a_typed_path_candidate_carries_neither_option(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = setup(cx, tree(), &[]).await;
+    let cx = &mut cx;
+    let handle = open_picker(&workspace, cx);
+    // A typed path that does not exist lists nothing: C-j creates it from the input.
+    type_input(&handle, "/root/src/Brand/New.kt", cx);
+    assert_eq!(selected(&handle, cx), None);
+
+    let row = typed_row(
+        "/root/src/Brand/New.kt".to_string(),
+        FileTarget::Abs(PathBuf::from("/root/src/Brand/New.kt")),
+    );
+    assert!(row.leading_icon.is_none());
+    assert!(!row.secondary_right_aligned);
+    assert!(row.secondary.is_none());
 }

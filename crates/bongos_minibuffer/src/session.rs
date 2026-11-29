@@ -13,6 +13,7 @@ use std::sync::Arc;
 use bongos_minibuffer_model::Cancel;
 use futures::channel::mpsc;
 use gpui::{Action, App, Context, KeyContext, SharedString, WeakEntity, Window};
+use ui::IconName;
 use util::ResultExt as _;
 use workspace::{PromptPlacement, Workspace};
 
@@ -37,6 +38,11 @@ pub struct Candidate {
     pub highlights: Vec<Range<usize>>,
     /// Whether the row is drawn in the muted text color.
     pub dimmed: bool,
+    /// An icon drawn before the primary text, in the dialog host only.
+    pub leading_icon: Option<IconName>,
+    /// Whether the secondary text is right aligned and fills the rest of the row, cut at its
+    /// start when it is too long, in the dialog host only.
+    pub secondary_right_aligned: bool,
 }
 
 impl Candidate {
@@ -49,6 +55,8 @@ impl Candidate {
             descend: None,
             highlights: Vec::new(),
             dimmed: false,
+            leading_icon: None,
+            secondary_right_aligned: false,
         }
     }
 
@@ -61,6 +69,16 @@ impl Candidate {
 
     pub fn secondary(mut self, secondary: impl Into<SharedString>) -> Self {
         self.secondary = Some(secondary.into());
+        self
+    }
+
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn secondary_right_aligned(mut self) -> Self {
+        self.secondary_right_aligned = true;
         self
     }
 
