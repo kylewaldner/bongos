@@ -189,6 +189,46 @@ pub(crate) fn reopen_trigger_claims(
     Ok(reopened)
 }
 
+/// Reopens in `tx` the item `item` (its id) that a trigger claimed for run `run`, whose start was
+/// refused for `reason`: no attempt, the claim cleared and `refused` set, so no consumer or pull
+/// takes it again until something [`clear_refused`] names changes (a new verified commit, a run of
+/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). Whether it was reopened; an
+/// item no longer claimed by that run is left alone.
+pub(crate) fn refuse_trigger_claim(
+    tx: &mut StateTx,
+    item: &str,
+    run: &str,
+    reason: &str,
+    workflow: Option<String>,
+    now: &str,
+) -> Result<bool> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.id == item
+            && candidate.is_claimed()
+            && candidate
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(false);
+    };
+    item.state = ItemState::Open;
+    item.claim = None;
+    item.refused = Some(ItemRefusal {
+        reason: reason.to_string(),
+        at: now.to_string(),
+        workflow,
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} reopened, its start refused: {reason}",
+        item.seq,
+        item.queue
+    );
+    Ok(true)
+}
+
 /// The tasks of the claimed items of `items`, with the claim's text, by task.
 fn claimed_tasks(items: &[Item], queues: &[QueueDecl]) -> BTreeMap<String, String> {
     items
@@ -344,6 +384,45 @@ fn count_failure(
     }
 }
 
+/// Writes, in `tx`, an open item with `fields` at the end of `queue`, pushed by `by` at `at`, and
+/// the queue's sequence number; the fields are not checked here ([`Queues::check_push`] does).
+pub(crate) fn push_in(
+    tx: &mut StateTx,
+    queue: &str,
+    fields: BTreeMap<String, String>,
+    unattended: Option<bool>,
+    by: &str,
+    at: String,
+) -> Result<Item> {
+    let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
+        Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
+        _ => 0,
+    };
+    let seq = last + 1;
+    let item = Item {
+        id: bongos_work_model::new_id(),
+        queue: queue.to_string(),
+        seq,
+        fields,
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: by.to_string(),
+            at,
+        },
+        ended: None,
+        unattended,
+        refused: None,
+    };
+    let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
+    tx.kv(QUEUES_NAMESPACE)
+        .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
+    put_item(tx, &item)?;
+    Ok(item)
+}
+
 /// Why a push was refused. A refused push writes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushRefused {
@@ -409,54 +488,11 @@ impl Queues {
         by: &str,
     ) -> Result<Item, PushRefused> {
         let parts = &self.parts;
-        let decl = parts
-            .book
-            .queue(&parts.project, queue)
-            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))?;
-        let master = parts.writer.definitions();
-        check_fields(&decl, &fields, |task| master.task(task).is_some())
-            .map_err(PushRefused::Fields)?;
-        let patterns =
-            compile_secret_patterns(&parts.secret_patterns).map_err(PushRefused::Patterns)?;
-        if let Some(field) = secret_field(&fields, |text| {
-            patterns.iter().any(|pattern| pattern.is_match(text))
-        }) {
-            return Err(PushRefused::Secret {
-                field: field.to_string(),
-            });
-        }
+        self.check_push(queue, &fields)?;
         let at = (parts.now)();
         let item = parts
             .writer
-            .transact(|tx| {
-                let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
-                    Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
-                    _ => 0,
-                };
-                let seq = last + 1;
-                let item = Item {
-                    id: bongos_work_model::new_id(),
-                    queue: queue.to_string(),
-                    seq,
-                    fields,
-                    state: ItemState::Open,
-                    attempts: 0,
-                    claim: None,
-                    failures: Vec::new(),
-                    pushed: Stamp {
-                        by: by.to_string(),
-                        at,
-                    },
-                    ended: None,
-                    unattended,
-                    refused: None,
-                };
-                let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
-                tx.kv(QUEUES_NAMESPACE)
-                    .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
-                put_item(tx, &item)?;
-                Ok(item)
-            })
+            .transact(|tx| push_in(tx, queue, fields, unattended, by, at))
             .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
         log::info!(
             "queues: {by} pushed item {} onto {queue} of {}",
@@ -464,6 +500,33 @@ impl Queues {
             parts.project
         );
         Ok(item)
+    }
+
+    /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
+    /// declaration and none holds a secret. Writes nothing.
+    pub fn check_push(
+        &self,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), PushRefused> {
+        let parts = &self.parts;
+        let decl = parts
+            .book
+            .queue(&parts.project, queue)
+            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))?;
+        let master = parts.writer.definitions();
+        check_fields(&decl, fields, |task| master.task(task).is_some())
+            .map_err(PushRefused::Fields)?;
+        let patterns =
+            compile_secret_patterns(&parts.secret_patterns).map_err(PushRefused::Patterns)?;
+        if let Some(field) = secret_field(fields, |text| {
+            patterns.iter().any(|pattern| pattern.is_match(text))
+        }) {
+            return Err(PushRefused::Secret {
+                field: field.to_string(),
+            });
+        }
+        Ok(())
     }
 
     /// `queue: requeue`: item `seq` of `queue`, exhausted or closed, is open again with no

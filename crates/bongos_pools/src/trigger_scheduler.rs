@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bongos_pools_model::{
-    Action, EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule,
-    missed_note, next_slot,
+    EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule, missed_note,
+    next_slot,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use gpui::{App, Task};
@@ -130,10 +130,10 @@ fn tail_window(schedule: &Schedule) -> chrono::Duration {
     }
 }
 
-/// The timer of a trigger the scheduler fires: a `workflow` action on a timer.
+/// The timer of a trigger the scheduler fires: any action on a timer.
 fn timer_of(decl: &TriggerDecl) -> Option<&Schedule> {
-    match (&decl.on, &decl.action) {
-        (On::Timer(schedule), Action::Workflow { .. }) => Some(schedule),
+    match &decl.on {
+        On::Timer(schedule) => Some(schedule),
         _ => None,
     }
 }

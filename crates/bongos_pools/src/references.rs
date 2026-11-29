@@ -271,6 +271,31 @@ fn check_item_inputs<'a>(
     }
 }
 
+/// Refuses each source of a trigger's `inputs` or push `fields` that a trigger cannot set: a
+/// trigger sets `literal:<text>` and, on a queue, `item.<field>`; a task or todo source would
+/// silently fall back to the workflow's own.
+fn check_trigger_sources(
+    trigger: &str,
+    what: &str,
+    sources: &BTreeMap<String, String>,
+    file: &str,
+    line: usize,
+    out: &mut Vec<Problem>,
+) {
+    for (name, source) in sources {
+        if source.starts_with("literal:") || item_field(source).is_some() {
+            continue;
+        }
+        out.push(problem(
+            file,
+            line,
+            format!(
+                "trigger `{trigger}`: {what} `{name}` reads \"{source}\"; a trigger sets only literal:<text> and item.<field>"
+            ),
+        ));
+    }
+}
+
 /// Where a run with no task comes from, for the messages of [`check_project_subject`].
 struct NoTaskRun<'a> {
     file: &'a str,
@@ -504,6 +529,7 @@ fn check_trigger(
     match &trigger.action {
         Action::Dispatcher => {}
         Action::Push { queue, fields } => {
+            check_trigger_sources(name, "field", fields, TRIGGERS_FILE, action_line, out);
             if let Some(queue) = queues.get(TRIGGERS_FILE, action_line, queue, out) {
                 for field in fields.keys() {
                     if !queue.item.iter().any(|item| &item.name == field) {
@@ -530,6 +556,7 @@ fn check_trigger(
             if let Some(task) = task {
                 check_task(task_ids, TRIGGERS_FILE, action_line, name, task, out);
             }
+            check_trigger_sources(name, "input", inputs, TRIGGERS_FILE, action_line, out);
             if repo.is_none() && (base.is_some() || merge_into.is_some()) {
                 out.push(problem(
                     TRIGGERS_FILE,

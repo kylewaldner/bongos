@@ -113,11 +113,13 @@ pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSetting
 pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, this_host};
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
-    AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringMarker,
+    AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, FiredItem, Firing, FiringKind, FiringMarker,
     FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, PreflightCheck,
-    SettledMarkers, TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost,
-    TriggerLimits, TriggerPreflight, TriggerRecord, Triggers, TriggersParts,
-    preflight_refusal_text, preflight_timeout_text, read_trigger, system_trigger_clock,
+    RecordResult, SettledMarkers, TRIGGERS_COMMANDS, TRIGGERS_NAMESPACE, TriggerClock,
+    TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight, TriggerQueues,
+    TriggerRecord, Triggers, TriggersCommand, TriggersParts, consumer_unattended,
+    preflight_refusal_text, preflight_timeout_text, push_fields, read_trigger, source_text,
+    system_trigger_clock, trigger_overrides,
 };
 pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, TriggersExporter};
 
@@ -513,6 +515,8 @@ mod queues_tests;
 mod references_tests;
 #[cfg(test)]
 mod store_test_support;
+#[cfg(test)]
+mod trigger_actions_tests;
 #[cfg(test)]
 mod trigger_drain_tests;
 #[cfg(test)]

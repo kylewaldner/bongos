@@ -28,7 +28,7 @@ use crate::triggers::{FiringMarker, TRIGGERS_NAMESPACE, put_record};
 use crate::{
     FIRING_IN_PROGRESS, FireOutcome, Firing, FiringKind, FiringResult, InFlightStarts,
     TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerRecord, Triggers,
-    TriggersParts, Zone, read_trigger,
+    TriggersCommand, TriggersParts, Zone, read_trigger,
 };
 
 /// The pinned clock's origin, a midnight in UTC (the zone the tests read `at` times in). Every
@@ -238,6 +238,28 @@ impl JobEngine for RunEngine {
 pub(crate) struct TestTriggerHost {
     pub(crate) repo: PathBuf,
     pub(crate) unattended: Cell<bool>,
+    /// Each start of the lanes asked for: the project and the start's unattended override.
+    pub(crate) lanes_started: RefCell<Vec<(String, Option<bool>)>>,
+    /// The lanes refuse to start with this.
+    pub(crate) lanes_refusal: RefCell<Option<String>>,
+    /// The next start of the lanes answers only when the test sends its result here.
+    pub(crate) lanes_hold: RefCell<Option<oneshot::Receiver<Result<(), String>>>>,
+    /// What was sent to the writer of the moment, when this process no longer wrote.
+    pub(crate) sent: RefCell<Vec<TriggersCommand>>,
+}
+
+impl TestTriggerHost {
+    /// The app with repository `app` at `repo`, unattended by default, whose lanes start.
+    pub(crate) fn new(repo: PathBuf) -> TestTriggerHost {
+        TestTriggerHost {
+            repo,
+            unattended: Cell::new(true),
+            lanes_started: RefCell::default(),
+            lanes_refusal: RefCell::default(),
+            lanes_hold: RefCell::default(),
+            sent: RefCell::default(),
+        }
+    }
 }
 
 impl TriggerHost for TestTriggerHost {
@@ -250,6 +272,36 @@ impl TriggerHost for TestTriggerHost {
 
     fn project_unattended(&self, _cx: &App) -> bool {
         self.unattended.get()
+    }
+
+    fn start_lanes(
+        &self,
+        project: &str,
+        unattended: Option<bool>,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        self.lanes_started
+            .borrow_mut()
+            .push((project.to_string(), unattended));
+        if let Some(held) = self.lanes_hold.borrow_mut().take() {
+            return cx
+                .foreground_executor()
+                .spawn(async move { held.await.unwrap_or(Err("dropped".to_string())) });
+        }
+        match self.lanes_refusal.borrow().clone() {
+            Some(why) => Task::ready(Err(why)),
+            None => Task::ready(Ok(())),
+        }
+    }
+
+    fn send_to_writer(
+        &self,
+        _project: &str,
+        command: TriggersCommand,
+        _cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        self.sent.borrow_mut().push(command);
+        Task::ready(Ok(()))
     }
 }
 
@@ -280,10 +332,7 @@ impl Bench {
         let root = TempDir::new().unwrap();
         let writer = writer(&location(root.path(), project));
         let engine = Rc::new(RunEngine::default());
-        let host = Rc::new(TestTriggerHost {
-            repo: root.path().join("app"),
-            unattended: Cell::new(true),
-        });
+        let host = Rc::new(TestTriggerHost::new(root.path().join("app")));
         let now = Rc::new(Cell::new(base()));
         let clock = now.clone();
         let events = TriggerEvents::default();
@@ -722,6 +771,7 @@ fn a_firing_marker_counts_as_active(cx: &mut TestAppContext) {
                 previous_slot: None,
                 previous_fired: None,
                 key: None,
+                pending: None,
             });
             put_record(tx, "nightly", &record)
         })
@@ -900,24 +950,4 @@ fn a_failed_claim_writes_nothing(cx: &mut TestAppContext) {
     assert_eq!(stored, Some(garbage));
     assert!(bench.engine.requests().is_empty());
     assert!(bench.triggers.starts().is_empty());
-}
-
-// The push and dispatcher actions are not fired by this version: nothing is claimed.
-#[gpui::test]
-fn other_actions_claim_nothing(cx: &mut TestAppContext) {
-    let text = file(&[entry(
-        "lanes",
-        "{ timer = { at = [\"03:00\"] } }",
-        "{ dispatcher = {} }",
-        "",
-    )]);
-    let bench = Bench::new("p", &text, cx);
-    bench.at(hours(3));
-    bench.sweep(cx);
-    assert!(matches!(
-        bench.fire("lanes", manual(), cx),
-        FireOutcome::Refused { .. }
-    ));
-    assert_eq!(read_trigger(&bench.writer, "lanes").unwrap(), None);
-    assert!(bench.engine.requests().is_empty());
 }

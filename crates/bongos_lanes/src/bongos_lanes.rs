@@ -73,7 +73,7 @@ pub use actions::{
     AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,
     NOTHING_TO_ADOPT_MESSAGE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, WindowLanes, accepted_message,
     action_types, adopt_as_person, adopt_prompt, adoptable_tasks, adopted_message, init_palette,
-    lanes, register, task,
+    lanes, register, start_lanes_headless, task,
 };
 pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// The writers' participants live in the engine host, which drains them at a handover; lanes

@@ -620,3 +620,37 @@ action = { push = { queue = "fixes", fields = { test = "literal:see the release 
     };
     assert!(lines(&inputs).is_empty(), "{:?}", lines(&inputs));
 }
+
+#[test]
+fn a_trigger_source_it_cannot_set_is_refused_naming_it() {
+    let triggers = r#"schema = 1
+[[trigger]]
+name = "nightly"
+on = { timer = { at = ["03:00"] } }
+action = { workflow = "triage report", task = "0193-task", inputs = { goal = "task.goal" } }
+
+[[trigger]]
+name = "requeue"
+on = { run_ended = { workflow = "triage report", result = "failed" } }
+action = { push = { queue = "fixes", fields = { test = "todo.name" } } }
+"#;
+    let inputs = ReferenceInputs {
+        triggers: triggers.to_string(),
+        project_workflows: vec![workflow("triage-report", PLAIN)],
+        ..base()
+    };
+    let at = |needle: &str| line_of(triggers, needle);
+    assert_eq!(
+        lines(&inputs),
+        [
+            format!(
+                "triggers/triggers.toml line {}: trigger `nightly`: input `goal` reads \"task.goal\"; a trigger sets only literal:<text> and item.<field>",
+                at("task.goal")
+            ),
+            format!(
+                "triggers/triggers.toml line {}: trigger `requeue`: field `test` reads \"todo.name\"; a trigger sets only literal:<text> and item.<field>",
+                at("todo.name")
+            ),
+        ]
+    );
+}

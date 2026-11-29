@@ -1108,6 +1108,63 @@ fn hand_over_and_start(
     .detach();
 }
 
+/// `lanes: start` for `project` with no person and no window to ask (a trigger's `dispatcher`
+/// action): with no bound and `unattended` as the start's override. Where the engine host holds
+/// the writer, or this process is the engine host, the start is sent to it. A window that holds
+/// the writer hands it over to a new engine host first, as `lanes: start` does, its runs finishing
+/// their current step there, and then sends the start to the host. Resolves with the host's
+/// answer; refused at once when lanes are off, and with the reason when the handover or the start
+/// fails.
+pub fn start_lanes_headless(
+    project: &str,
+    unattended: Option<bool>,
+    cx: &mut App,
+) -> Task<Result<String>> {
+    if !LanesSettings::try_get(cx).is_some_and(|settings| settings.enabled) {
+        return Task::ready(Err(anyhow::anyhow!(OFF_MESSAGE)));
+    }
+    let Some(access) = EngineAccesses::get(project, cx) else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "project {project} is not open in this process"
+        )));
+    };
+    let payload = LanesPayload {
+        unattended,
+        ..LanesPayload::default()
+    };
+    let payload = serde_json::to_value(payload).unwrap_or_default();
+    let start = HostCommand::Lanes {
+        verb: LanesVerb::Start,
+        payload,
+    };
+    let repo = match &access {
+        EngineAccess::Local(repo) if !EngineHostProcess::is_running(cx) => repo.clone(),
+        _ => {
+            let sending = access.request(start, cx);
+            return cx.spawn(async move |_| Ok(answer_message(&sending.await?)));
+        }
+    };
+    let spawner = match ProgramSpawner::current_exe() {
+        Ok(spawner) => spawner,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let log = default_host_log_path(&repo.location().id);
+    let request = HandoverRequest {
+        choice: DrainChoice::Wait,
+        ask_again: None,
+    };
+    let handing = start_handover(&repo, Arc::new(spawner), log, request, cx);
+    cx.spawn(async move |cx| {
+        let client = handing.await?;
+        // This process is a client of the engine host now; its lanes are the host's.
+        let sending = cx.update(|cx| {
+            cx.set_global(WindowLanes(None));
+            EngineAccess::Remote(client).request(start, cx)
+        });
+        Ok(answer_message(&sending.await?))
+    })
+}
+
 /// What `task: run` does for the task at point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunTarget {
