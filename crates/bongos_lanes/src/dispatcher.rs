@@ -375,6 +375,14 @@ pub trait JobEngine {
     fn run_failure(&self, _run: &str) -> Option<String> {
         None
     }
+    /// The workflow definition the run runs. By default the engine knows of none.
+    fn run_workflow(&self, _run: &str) -> Option<String> {
+        None
+    }
+    /// The project the run is in. By default the engine knows of none.
+    fn run_project(&self, _run: &str) -> Option<String> {
+        None
+    }
     /// Calls `f` with every run status change from now on.
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App);
     /// Ends the dispatcher's own run: cancelled when every lane was stopped on request, succeeded
@@ -453,6 +461,16 @@ impl JobEngine for WorkflowEngine {
             }),
             _ => None,
         }
+    }
+
+    fn run_workflow(&self, run: &str) -> Option<String> {
+        self.lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+    }
+
+    fn run_project(&self, run: &str) -> Option<String> {
+        self.run_project_id(run)
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {

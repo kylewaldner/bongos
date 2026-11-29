@@ -86,6 +86,10 @@ pub(crate) struct RunEngine {
     /// How the next starts return, in order ([`RunEngine::hold_next_start`]): held, or at once
     /// (`None`). With none left a start returns at once.
     held: RefCell<std::collections::VecDeque<Option<oneshot::Receiver<Option<Refusal>>>>>,
+    /// The failure of each run that ended failed.
+    failures: RefCell<BTreeMap<String, String>>,
+    /// Who observes the runs' changes.
+    observers: RefCell<Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>>,
 }
 
 /// Ends a held start: `None` returns its run, a refusal fails it. Never sent (and kept), the
@@ -114,6 +118,26 @@ impl RunEngine {
     pub(crate) fn set(&self, run: &str, status: RunStatus) {
         if let Some(entry) = self.runs.borrow_mut().get_mut(run) {
             entry.2 = status;
+        }
+    }
+
+    /// Sets run `run`'s status to `state` and tells the observers, as the engine does; a failed
+    /// run fails with `failure`.
+    pub(crate) fn change(&self, run: &str, state: RunStatus, cx: &mut App) {
+        self.set(run, state);
+        if state == RunStatus::Failed {
+            self.failures
+                .borrow_mut()
+                .insert(run.to_string(), "step failed: exit 1".to_string());
+        }
+        let observers = self.observers.borrow().clone();
+        let event = WorkflowEvent::Changed {
+            run: run.to_string(),
+            task_id: String::new(),
+            state,
+        };
+        for observer in observers {
+            observer(&event, cx);
         }
     }
 
@@ -214,7 +238,20 @@ impl JobEngine for RunEngine {
         self.limits.borrow().get(workflow).copied()
     }
 
-    fn observe(&self, _f: Box<dyn Fn(&WorkflowEvent, &mut App)>, _cx: &mut App) {}
+    fn run_failure(&self, run: &str) -> Option<String> {
+        self.failures.borrow().get(run).cloned()
+    }
+
+    fn run_workflow(&self, run: &str) -> Option<String> {
+        self.runs
+            .borrow()
+            .get(run)
+            .map(|(workflow, _, _)| workflow.clone())
+    }
+
+    fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, _cx: &mut App) {
+        self.observers.borrow_mut().push(Rc::from(f));
+    }
 
     fn end_dispatcher(&self, _run: &str, _end: RunEnd, _note: &str, _cx: &mut App) {}
 
@@ -772,6 +809,7 @@ fn a_firing_marker_counts_as_active(cx: &mut TestAppContext) {
                 previous_fired: None,
                 key: None,
                 pending: None,
+                previous_copied: None,
             });
             put_record(tx, "nightly", &record)
         })

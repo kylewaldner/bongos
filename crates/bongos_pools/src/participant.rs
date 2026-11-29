@@ -48,7 +48,7 @@ use crate::queues::{
 use crate::trigger_scheduler::{TriggerBook, Zone};
 use crate::triggers::{
     AppTriggerHost, InFlightStarts, TriggerClock, TriggerEvents, TriggerHost, TriggerLimits,
-    Triggers, TriggersParts, system_trigger_clock,
+    TriggerQueues, Triggers, TriggersParts, system_trigger_clock,
 };
 use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
@@ -411,8 +411,21 @@ impl PoolsParticipant {
         let foreground = cx.foreground_executor().clone();
         let background = cx.background_executor().clone();
         let book = wiring.book.clone();
+        let queues = self.queues.as_ref().map(|(queue_book, _)| {
+            let pulls = self.pulls.clone();
+            TriggerQueues {
+                book: queue_book.clone(),
+                limits: Rc::new(move || {
+                    pulls
+                        .as_ref()
+                        .map(|pulls| pulls.limits())
+                        .unwrap_or_default()
+                }),
+                now: crate::queues::system_clock(),
+            }
+        });
         let make: MakeTriggers = Box::new(move |starts| {
-            Triggers::new(TriggersParts {
+            let triggers = Triggers::new(TriggersParts {
                 project,
                 writer,
                 engine,
@@ -425,7 +438,11 @@ impl PoolsParticipant {
                 events: wiring.events,
                 foreground,
                 background,
-            })
+            });
+            if let Some(queues) = queues {
+                triggers.set_queues(queues);
+            }
+            triggers
         });
         Some((book, make))
     }

@@ -1427,3 +1427,61 @@ fn removing_a_work_directory_refuses_every_path_but_the_run_s_own() {
         "notes\n"
     );
 }
+
+// The run a trigger with neither `task` nor `repo` starts (its reserved id, started by the
+// trigger, its origin recorded, never queued): it works in its own `work/<run id>/` directory,
+// none of its directories is writable besides that one (never `runs/`, where its records are),
+// and its end merges nothing.
+#[test]
+fn a_trigger_run_with_neither_task_nor_repo_works_in_its_own_work_directory() {
+    let world = World::new();
+    let (mut lifecycle, worktrees) = counting_lifecycle(&world);
+    let project = project_dir(&world);
+    let id = bongos_work_model::new_id();
+    let request = StartRequest {
+        run_id: Some(id.clone()),
+        started_by: StartedBy::Trigger,
+        origin: Some(bongos_workflow_model::RunOrigin {
+            trigger: "triage".to_string(),
+            item: None,
+        }),
+        unattended: Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Trigger,
+        }),
+        tree: RunTree::Fresh {
+            repo: None,
+            base: None,
+            merge_into: None,
+        },
+        queue: false,
+        ..project_request("single")
+    };
+    let run = world.start(&mut lifecycle, request).unwrap();
+    assert_eq!(run, id);
+    let work = project_work_dir(&project, &run);
+    assert_eq!(work, project.join(PROJECT_WORK_DIR).join(&id));
+    assert!(work.is_dir());
+    let binding = lifecycle.binding(&run).unwrap();
+    assert_eq!(binding.worktree.path, work, "BONGOS_WORKTREE");
+    assert_eq!(binding.checkout.branch, None);
+    let runs = project.join("runs");
+    for dir in binding.setup.writable_dirs() {
+        assert!(dir.starts_with(&work), "{} is writable", dir.display());
+    }
+    assert!(!work.starts_with(&runs) && !runs.starts_with(&work));
+    let run_dir = lifecycle.run_dir(&run).unwrap();
+    assert_eq!(run_dir, runs.join(&run), "its records are in runs/");
+    let text = fs::read_to_string(run_dir.join("run.toml")).unwrap();
+    let record = RunToml::parse(&text).unwrap();
+    assert_eq!(
+        record.origin.map(|origin| origin.trigger).as_deref(),
+        Some("triage")
+    );
+    assert_eq!(record.tree, Some(RunTreeRecord::Work));
+
+    let end = end_work_run(&world, &mut lifecycle, &run);
+    assert_eq!(end.merge, None, "nothing is merged");
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert_eq!(worktrees.calls(), 0, "no tree and no git");
+}

@@ -66,6 +66,7 @@ use crate::hooks::PoolsProfileSource;
 use crate::queues::{Clock as QueueClock, QueueBook, QueueLimits};
 use crate::settings::TriggersSettings;
 use crate::trigger_scheduler::Zone;
+use bongos_pools_model::QUEUES_NAMESPACE;
 
 /// The namespace of the project state the trigger records are kept in, by trigger name.
 pub const TRIGGERS_NAMESPACE: &str = "triggers";
@@ -214,6 +215,9 @@ pub struct FiringMarker {
     /// condition fires again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
+    /// A copying queue trigger's `copied_through` before the claim, given back with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_copied: Option<u64>,
 }
 
 /// The record of one trigger. Times are [`stamp`]s.
@@ -242,6 +246,10 @@ pub struct TriggerRecord {
     /// its slots from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_evaluated: Option<String>,
+    /// The sequence number of the last item a copying queue trigger copied (at its first
+    /// evaluation, the queue's last item then): it copies only items pushed after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_through: Option<u64>,
 }
 
 impl TriggerRecord {
@@ -776,9 +784,12 @@ pub struct Triggers(pub(crate) Rc<Inner>);
 /// comes later, in its record and as a [`TriggerEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FireOutcome {
-    /// Nothing was written: no such trigger, a scheduled firing of a trigger with no timer, or an
-    /// action this version does not fire.
+    /// Nothing was written: no such trigger, a scheduled firing of a trigger with no timer, or a
+    /// drained writer.
     Refused { why: String },
+    /// A queue trigger found nothing to take now (no open item without a refused start, no item
+    /// pushed since its last copy, or its last run still active); nothing was written.
+    NothingToTake,
     /// The slot or key was fired already; nothing was written.
     Duplicate,
     /// Recorded as skipped, for `why`.
@@ -796,12 +807,30 @@ pub(crate) struct FireWith {
     pub(crate) item: Option<FiredItem>,
     /// The pending condition row the firing consumes (its key in the triggers namespace).
     pub(crate) pending: Option<String>,
+    /// The item a queue trigger takes in the claim's transaction.
+    pub(crate) take: Option<Take>,
 }
 
 enum Claim {
     Duplicate,
-    Skipped { why: String },
-    Claimed { run: String },
+    Skipped {
+        why: String,
+    },
+    Claimed {
+        run: String,
+        item: Option<FiredItem>,
+    },
+    /// A queue trigger took nothing: no write at all (or only its first evaluation's).
+    Nothing,
+}
+
+/// The item a queue trigger's firing takes in its claim.
+#[derive(Debug, Clone)]
+pub(crate) enum Take {
+    /// A consumer claims the oldest open item of the queue without a refused start.
+    Consume(QueueDecl),
+    /// A copying trigger takes the oldest item pushed after the last one it copied.
+    Copy(QueueDecl),
 }
 
 /// Whether a last run in `status` keeps its trigger from firing: every status but ended
@@ -1261,6 +1290,9 @@ pub(crate) fn hand_back(record: &mut TriggerRecord, marker: &FiringMarker, zone:
             .rev()
             .find_map(|entry| entry.run.clone());
     }
+    if let Some(previous) = marker.previous_copied {
+        record.copied_through = Some(previous);
+    }
     record.firing = None;
     what
 }
@@ -1611,10 +1643,11 @@ impl Triggers {
                 });
                 FireOutcome::Skipped { why }
             }
-            Ok(Claim::Claimed { run }) => {
-                self.start(decl, run.clone(), with.item, cx);
+            Ok(Claim::Claimed { run, item }) => {
+                self.start(decl, run.clone(), item.or(with.item), cx);
                 FireOutcome::Claimed { run }
             }
+            Ok(Claim::Nothing) => FireOutcome::NothingToTake,
         }
     }
 
@@ -1631,6 +1664,14 @@ impl Triggers {
         let engine = self.0.parts.engine.clone();
         writer.transact(|tx| {
             let mut record = get_record(tx, name)?.unwrap_or_default();
+            if let Some(take) = &with.take {
+                let busy = record.firing.is_some()
+                    || record
+                        .last_run
+                        .as_deref()
+                        .is_some_and(|run| engine.run_status(run).is_some_and(blocks_firing));
+                return self.claim_item(tx, name, record, take, busy, &now, limit, writer);
+            }
             let duplicate = match firing {
                 Firing::Scheduled { slot } => record.last_slot().is_some_and(|last| *slot <= last),
                 Firing::Event { key } => record
@@ -1702,6 +1743,7 @@ impl Triggers {
                 previous_fired: record.last_fired.clone(),
                 key: entry.key.clone(),
                 pending: with.pending.clone(),
+                previous_copied: None,
             });
             if let Firing::Scheduled { slot } = firing {
                 record.last_slot = Some(stamp(slot));
@@ -1711,7 +1753,106 @@ impl Triggers {
             entry.run = Some(run.clone());
             record.push_history(entry, limit);
             put_record(tx, name, &record)?;
-            Ok(Claim::Claimed { run })
+            Ok(Claim::Claimed { run, item: None })
+        })
+    }
+
+    /// The claim of a queue trigger's firing, in the claim's transaction `tx`: nothing while
+    /// `busy` (a firing in progress, or the run it last started still active), so a consumer fires
+    /// only once that run is over and a copying trigger copies one item at a time; else the item
+    /// `take` names, the run id reserved and the marker set, as any claim. A consumer's item is
+    /// claimed for the reserved run in this transaction (no duplicate check: the item's own claim
+    /// keeps it from being taken twice, and a reopened item is taken again). A copying trigger's
+    /// key is the item id, and it moves `copied_through` to the item; its first evaluation only
+    /// records the queue's last item, so it copies the items pushed from then on.
+    #[allow(clippy::too_many_arguments)]
+    fn claim_item(
+        &self,
+        tx: &mut StateTx,
+        name: &str,
+        mut record: TriggerRecord,
+        take: &Take,
+        busy: bool,
+        now: &str,
+        limit: u32,
+        writer: &StateWriter,
+    ) -> Result<Claim> {
+        let mut entry = HistoryEntry {
+            at: now.to_string(),
+            firing: FiringKind::Event,
+            slot: None,
+            key: None,
+            by: None,
+            run: None,
+            result: None,
+            note: None,
+        };
+        let run = bongos_work_model::new_id();
+        let mut marker = FiringMarker {
+            run: run.clone(),
+            since: now.to_string(),
+            previous_slot: record.last_slot.clone(),
+            previous_fired: record.last_fired.clone(),
+            key: None,
+            pending: None,
+            previous_copied: None,
+        };
+        let fired = match take {
+            Take::Copy(queue) => {
+                let Some(through) = record.copied_through else {
+                    record.copied_through =
+                        Some(crate::queues::last_seq(&tx.as_read(), &queue.name)?);
+                    put_record(tx, name, &record)?;
+                    return Ok(Claim::Nothing);
+                };
+                if busy {
+                    return Ok(Claim::Nothing);
+                }
+                let items =
+                    crate::queues::read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &queue.name)?;
+                let Some(item) = items.into_iter().find(|item| item.seq > through) else {
+                    return Ok(Claim::Nothing);
+                };
+                entry.key = Some(item.id.clone());
+                marker.key = Some(item.id.clone());
+                marker.previous_copied = Some(through);
+                record.copied_through = Some(item.seq);
+                FiredItem {
+                    item,
+                    queue: Some(queue.clone()),
+                    consumed: false,
+                }
+            }
+            Take::Consume(queue) => {
+                if busy {
+                    return Ok(Claim::Nothing);
+                }
+                let queues = self
+                    .queues()
+                    .map(|queues| queues.book.queues(self.project()))
+                    .unwrap_or_default();
+                let master = writer.definitions();
+                let Some(item) =
+                    crate::queues::claim_for_trigger(tx, queue, &queues, &master, name, &run, now)?
+                else {
+                    return Ok(Claim::Nothing);
+                };
+                FiredItem {
+                    item,
+                    queue: Some(queue.clone()),
+                    consumed: true,
+                }
+            }
+        };
+        entry.note = Some(format!("item {} of {}", fired.item.seq, fired.item.queue));
+        entry.run = Some(run.clone());
+        record.firing = Some(marker);
+        record.last_run = Some(run.clone());
+        record.push_history(entry, limit);
+        put_record(tx, name, &record)?;
+        Ok(Claim::Claimed {
+            run,
+            item: Some(fired),
         })
     }
 

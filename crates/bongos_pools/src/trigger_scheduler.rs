@@ -382,7 +382,8 @@ impl Triggers {
 
 struct Booked {
     triggers: Triggers,
-    scheduler: Option<Task<()>>,
+    /// The timers' scheduler and the watch of the queue triggers, while they run.
+    scheduler: Option<(Task<()>, Task<()>)>,
 }
 
 /// The triggers of each project this process is the writer of, each with its one scheduler.
@@ -409,7 +410,8 @@ impl TriggerBook {
             drop(earlier);
         }
         triggers.settle_markers(cx);
-        let scheduler = triggers.run_scheduler(cx);
+        triggers.observe_runs(cx);
+        let scheduler = (triggers.run_scheduler(cx), triggers.run_watch(cx));
         let earlier = self.0.borrow_mut().insert(
             project,
             Booked {
@@ -450,7 +452,7 @@ impl TriggerBook {
             return false;
         };
         triggers.set_drained(false);
-        let scheduler = triggers.run_scheduler(cx);
+        let scheduler = (triggers.run_scheduler(cx), triggers.run_watch(cx));
         let earlier = self
             .0
             .borrow_mut()

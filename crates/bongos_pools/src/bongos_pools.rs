@@ -39,6 +39,7 @@ mod queues_exporter;
 mod references;
 mod settings;
 mod store;
+pub mod trigger_items;
 pub mod trigger_scheduler;
 pub mod triggers;
 mod triggers_exporter;
@@ -519,6 +520,8 @@ mod store_test_support;
 mod trigger_actions_tests;
 #[cfg(test)]
 mod trigger_drain_tests;
+#[cfg(test)]
+mod trigger_items_tests;
 #[cfg(test)]
 mod trigger_preflight_tests;
 #[cfg(test)]
