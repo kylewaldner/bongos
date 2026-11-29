@@ -821,6 +821,11 @@ impl LanesHost for ProjectLanesHost {
         }
     }
 
+    fn repository_count(&self, cx: &App) -> usize {
+        LocationInputs::from_app(&self.project_id(), cx)
+            .map_or(0, |inputs| inputs.repositories.len())
+    }
+
     /// The run engine snapshots the other job ends when it exports the run; a halted run it
     /// does not, so it is taken here.
     fn snapshot_after_job(&self, _lane: &LaneId, run: &str, status: RunStatus, cx: &mut App) {

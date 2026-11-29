@@ -615,7 +615,8 @@ impl Dispatcher {
     /// `setup` with the tree an extension job with no task names: a fresh run worktree of its
     /// repository from its base, merged into its `merge_into` at success. A job with a task, or
     /// one that names no tree, keeps `setup`. A repository the project does not have refuses the
-    /// start.
+    /// start, and so does an entry that names no repository in a project with several (the lane
+    /// setup would be refused there).
     fn extension_tree(
         &self,
         pending: &PendingJob,
@@ -645,11 +646,20 @@ impl Dispatcher {
                 setup.lane_trees = None;
                 Ok(setup)
             }
-            None if tree.repo.is_none() && tree.base.is_none() && tree.merge_into.is_none() => {
+            None if tree.repo.is_none()
+                && tree.base.is_none()
+                && tree.merge_into.is_none()
+                && self.parts().host.repository_count(cx) <= 1 =>
+            {
                 Ok(setup)
             }
             None => Err(Cleared::Halt(match &tree.repo {
                 Some(repo) => format!("the project has no repository {repo}"),
+                None if tree.base.is_none() && tree.merge_into.is_none() => {
+                    "the job names no repository, and the project has more than one; name its \
+                     repo"
+                        .to_string()
+                }
                 None => "the job names a base or a merge_into but no repository, and the \
                          project has more than one"
                     .to_string(),

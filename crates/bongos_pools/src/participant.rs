@@ -12,16 +12,16 @@
 //! opens), a new verified commit clears every item's refused start, and then the project's idle
 //! lanes look for work; after every write of the `queues` namespace (a push, a claim, a settled
 //! job) the claimed items' tasks are read again and the idle lanes look for work, and a lane that
-//! leaves `Waiting` clears the refused starts.
+//! leaves `Waiting` clears the refused starts of the queues its kind pulls.
 
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bongos_engine_host::WriterParticipant;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use bongos_lanes::{LANES_FILE, LANES_FOLDER, LANES_NAMESPACE};
+use bongos_lanes::{LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables};
 use bongos_lanes_model::{LaneId, LaneState};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
 use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
@@ -37,7 +37,9 @@ use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
 use crate::hooks::Hooks;
-use crate::queues::{QueueBook, QueueClaims, clear_refused};
+use crate::queues::{
+    QueueBook, QueueClaims, clear_refused, clear_refused_of_queues, pulled_queues,
+};
 use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
     StoreContext,
@@ -418,8 +420,8 @@ fn lane_states(writer: &StateWriter) -> BTreeMap<LaneId, LaneState> {
 }
 
 /// Reads the claims of the project now and after every write of the `queues` namespace, then
-/// wakes its idle lanes (a pushed item, a reopened one); and clears the refused starts when a
-/// lane leaves `Waiting`. Runs while the writer lives.
+/// wakes its idle lanes (a pushed item, a reopened one); and clears the refused starts of the
+/// queues a lane pulls when it leaves `Waiting`. Runs while the writer lives.
 pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
     let QueueWatch {
         project,
@@ -447,13 +449,30 @@ pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
                 };
                 if namespaces.iter().any(|namespace| namespace == LANES_NAMESPACE) {
                     let now = lane_states(&writer);
-                    let left_waiting = lanes.iter().any(|(lane, before)| {
-                        *before == LaneState::Waiting
-                            && now.get(lane).is_some_and(|state| *state != LaneState::Waiting)
-                    });
+                    let left_waiting: BTreeSet<String> = lanes
+                        .iter()
+                        .filter(|(lane, before)| {
+                            **before == LaneState::Waiting
+                                && now.get(lane).is_some_and(|state| *state != LaneState::Waiting)
+                        })
+                        .map(|(lane, _)| lane.kind.clone())
+                        .collect();
                     lanes = now;
-                    if left_waiting {
-                        match clear_refused(&writer, None) {
+                    if !left_waiting.is_empty() {
+                        // Only the queues those lanes pull; every queue when the lane table is not
+                        // known.
+                        let table = cx.update(|cx| LaneTables::get(&project, cx));
+                        let clearing = match table {
+                            Some(table) => {
+                                let queues = left_waiting
+                                    .iter()
+                                    .flat_map(|kind| pulled_queues(&table, kind))
+                                    .collect();
+                                clear_refused_of_queues(&writer, &queues)
+                            }
+                            None => clear_refused(&writer, None),
+                        };
+                        match clearing {
                             Ok(0) => {}
                             Ok(cleared) => log::info!(
                                 "queues: a lane of {project} left waiting; {cleared} refused starts cleared"

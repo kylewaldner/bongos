@@ -220,15 +220,13 @@ fn sync_queue_limits(pulls: &QueuePulls, cx: &App) {
     });
 }
 
-/// Clears the refused starts of a workflow's items whenever one of its runs ends (any run, a
-/// lane's or a person's): an instance it held is free again.
+/// Clears the refused starts of a workflow's items whenever one of its runs succeeds or is
+/// cancelled (any run, a lane's or a person's): an instance it held is free again. A failed run
+/// can still be retried, so it holds its instance until it is closed.
 fn clear_refused_on_run_ends(cx: &mut App) {
     WorkflowEngine::observe(cx, |event, cx| {
         let WorkflowEvent::Changed { run, state, .. } = event;
-        if !matches!(
-            state,
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-        ) {
+        if !matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
             return;
         }
         let Some(engine) = cx.try_global::<WorkflowEngine>() else {

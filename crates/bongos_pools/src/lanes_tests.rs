@@ -109,6 +109,10 @@ impl LanesHost for TestHost {
             None => None,
         }
     }
+
+    fn repository_count(&self, _cx: &App) -> usize {
+        self.repositories.borrow().len()
+    }
 }
 
 type Observer = Box<dyn Fn(&WorkflowEvent, &mut App)>;

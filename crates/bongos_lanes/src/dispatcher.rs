@@ -326,6 +326,11 @@ pub trait LanesHost {
     fn project_repository(&self, _name: Option<&str>, _cx: &App) -> Option<PathBuf> {
         None
     }
+
+    /// How many repositories the project has.
+    fn repository_count(&self, _cx: &App) -> usize {
+        0
+    }
 }
 
 /// What the landings of an ahead job's run came to.

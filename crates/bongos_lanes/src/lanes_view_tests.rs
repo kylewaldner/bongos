@@ -137,6 +137,7 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 
     let text = dry_run_buffer(
         &DryRunInputs {
+            project: "p",
             graph: &fixture.graph,
             state: &state,
             table: &fixture.table,
@@ -166,7 +167,7 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 struct Lines;
 
 impl PickExtension for Lines {
-    fn explain(&self, _state: &LanesState) -> Vec<String> {
+    fn explain(&self, _project: &str, _state: &LanesState) -> Vec<String> {
         vec!["pool gpu: 1 of 1 in use".to_string()]
     }
 }
@@ -177,6 +178,7 @@ fn extension_explain_lines_come_before_the_summary_line() {
     let extensions: Vec<Arc<dyn PickExtension>> = vec![Arc::new(Lines)];
     let text = dry_run_buffer(
         &DryRunInputs {
+            project: "p",
             graph: &fixture.graph,
             state: &fixture.state,
             table: &fixture.table,

@@ -8,18 +8,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bongos_lanes::{
-    BeforeJob, Dispatcher, JobEnd, JobEngine as _, JobHook, JobHookCx, JobHooks, LaneTarget,
-    PickExtension as _, PickExtensions, put_lane,
+    BeforeJob, Dispatcher, JobChange, JobEnd, JobEngine as _, JobHook, JobHookCx, JobHooks,
+    LaneAfterJob, LaneTarget, PickExtension as _, PickExtensions, put_lane,
 };
-use bongos_lanes_model::{Author, JobRecord, LaneId, LaneState, WaitReason};
+use bongos_lanes_model::{Author, JobRecord, LaneId, LaneState, RunSubject, WaitReason};
 use bongos_pools_model::{ItemRefusal, ItemState, QUEUES_NAMESPACE, item_key};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunStatus, RunTree, StartSubject};
+use bongos_workflow_model::record::{EndState, Lifecycle};
 use gpui::{App, Task, TestAppContext};
 
 use crate::lanes_tests::LaneBench;
 use crate::participant::{QueueWatch, watch_queues};
-use crate::queues::{QueueBook, QueueClaims, QueuePulls, clear_refused};
+use crate::queues::{QUEUE_WORK, QueueBook, QueueClaims, QueuePulls, clear_refused};
 use crate::queues_tests::{
     FIXES, NOW, book, claimed, clock, fields, item_jobs, items, pulls_table, put_item, queues,
 };
@@ -422,7 +423,105 @@ async fn a_run_of_the_workflow_that_ends_clears_a_refused_start(cx: &mut TestApp
     assert_eq!(now[1].state, ItemState::Done);
 }
 
-// A pulling lane that leaves `Waiting` clears every refused start.
+// The instance-limit race: the pick saw room for `fix`, but another run took the last instance
+// before the start, so feature 20 refuses it. The item reopens with no attempt and `refused`
+// set, and no lane takes it again until something clears it.
+#[gpui::test]
+async fn a_start_refused_by_the_instance_limit_reopens_the_item_refused(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    register(cx, &book, &QueueClaims::default());
+    *bench.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::InstanceLimit,
+        "workflow fix already runs its 1 instance in this project",
+        "",
+    ));
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+
+    let refused = item(&bench);
+    assert_eq!(refused.state, ItemState::Open);
+    assert!(refused.claim.is_none());
+    assert_eq!(refused.attempts, 0);
+    assert!(refused.failures.is_empty());
+    let refusal = refused.refused.unwrap();
+    assert!(refusal.reason.contains("instance"), "{}", refusal.reason);
+    assert_eq!(refusal.workflow.as_deref(), Some("fix"));
+    assert_eq!(bench.lane(1).state, LaneState::Idle, "not halted");
+
+    pick_now(&dispatcher, cx);
+    assert_eq!(item_jobs(&bench).len(), 1, "a refused item is not taken");
+    assert!(claimed(&bench.writer).is_empty());
+}
+
+/// A queue job of workflow `fix` on run `run`.
+fn queue_job(run: &str) -> JobRecord {
+    JobRecord {
+        run_id: run.to_string(),
+        subject: RunSubject::Other(QUEUE_WORK.to_string()),
+        workflow: "fix".to_string(),
+        started: NOW.to_string(),
+        definition_commit: None,
+        extension: Some(QUEUE_WORK.to_string()),
+    }
+}
+
+// A failed run whose item is no longer claimed by it is still closed, and a failure frees no
+// instance (the failed run holds it until it is closed), so a refused start stays; a success
+// clears it.
+#[gpui::test]
+async fn a_failed_run_is_closed_even_with_no_item_and_clears_no_refused_start(
+    _cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = QueuePulls::new(book("p", FIXES), clock());
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    let mut refused = item(&bench);
+    refused.refused = Some(ItemRefusal {
+        reason: "the instances of fix are full".to_string(),
+        at: NOW.to_string(),
+        workflow: Some("fix".to_string()),
+    });
+    bench
+        .writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&item_key("fixes", 1), toml::Value::try_from(&refused)?)
+        })
+        .unwrap();
+    let lane = LaneId::new("build", 1);
+    let change = |change: Lifecycle| {
+        bench
+            .writer
+            .transact(|tx| {
+                Ok(pulls.job_changed(
+                    tx,
+                    &lane,
+                    &queue_job("run-gone"),
+                    JobChange::Lifecycle(change),
+                ))
+            })
+            .unwrap()
+    };
+
+    assert_eq!(
+        change(Lifecycle::Ended(EndState::Failed)),
+        Some(LaneAfterJob::CloseRun(
+            "closed by its queue: an attempt failed".to_string()
+        ))
+    );
+    assert!(item(&bench).refused.is_some(), "a failure frees nothing");
+
+    assert_eq!(
+        change(Lifecycle::Ended(EndState::Succeeded)),
+        Some(LaneAfterJob::Idle)
+    );
+    assert!(item(&bench).refused.is_none());
+}
+
+// A pulling lane that leaves `Waiting` clears the refused starts of the queues its kind pulls;
+// another queue's stay.
 #[gpui::test]
 async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
@@ -436,13 +535,23 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
         at: NOW.to_string(),
         workflow: Some("fix".to_string()),
     });
+    let mut other = refused.clone();
+    other.id = "docs-1".to_string();
+    other.queue = "docs".to_string();
     bench
         .writer
         .transact(|tx| {
             tx.kv(QUEUES_NAMESPACE)
-                .put(&item_key("fixes", 1), toml::Value::try_from(&refused)?)
+                .put(&item_key("fixes", 1), toml::Value::try_from(&refused)?)?;
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&item_key("docs", 1), toml::Value::try_from(&other)?)
         })
         .unwrap();
+    let docs_refused = || {
+        items(&bench.writer)
+            .iter()
+            .any(|item| item.queue == "docs" && item.refused.is_some())
+    };
     let watch = QueueWatch {
         project: "p".to_string(),
         writer: Arc::downgrade(&bench.writer),
@@ -457,15 +566,19 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
         bench.writer.transact(|tx| put_lane(tx, &lane)).unwrap();
     };
 
+    let fixes_refused = || {
+        items(&bench.writer)
+            .iter()
+            .any(|item| item.queue == "fixes" && item.refused.is_some())
+    };
+
     set_lane(LaneState::Waiting);
     cx.run_until_parked();
-    assert!(
-        item(&bench).refused.is_some(),
-        "entering Waiting clears nothing"
-    );
+    assert!(fixes_refused(), "entering Waiting clears nothing");
     set_lane(LaneState::Idle);
     cx.run_until_parked();
-    assert!(item(&bench).refused.is_none());
+    assert!(!fixes_refused());
+    assert!(docs_refused(), "a queue no lane of the kind pulls keeps it");
 }
 
 // A push wakes the idle lanes of its project: the item is taken with no pass asked for by hand.
@@ -617,6 +730,31 @@ async fn an_item_job_on_a_missing_repository_is_refused(cx: &mut TestAppContext)
     assert_eq!(bench.lane(1).state, LaneState::Idle);
 }
 
+// An entry naming no repository in a project with several is refused with the reason, rather
+// than falling back to a lane setup feature 20 would refuse.
+#[gpui::test]
+async fn an_item_job_naming_no_repository_of_several_is_refused(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &tree_table("", ""), &[]);
+    for name in ["app", "lib"] {
+        bench
+            .host
+            .repositories
+            .borrow_mut()
+            .insert(name.to_string(), PathBuf::from(format!("/repos/{name}")));
+    }
+    let book = book("p", FIXES);
+    register(cx, &book, &QueueClaims::default());
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    let _started = bench.start(cx).await;
+
+    let item = item(&bench);
+    assert_eq!(item.state, ItemState::Open);
+    let reason = item.refused.unwrap().reason;
+    assert!(reason.contains("names no repository"), "{reason}");
+    assert!(item_jobs(&bench).is_empty());
+    assert_eq!(bench.lane(1).state, LaneState::Idle);
+}
+
 // Several projects: each job end settles its own project's item, with its own queue's
 // `max_attempts`.
 #[gpui::test]
@@ -665,11 +803,46 @@ async fn the_dry_run_names_queue_jobs_and_waiting_items(cx: &mut TestAppContext)
         .unwrap();
 
     assert_eq!(
-        pulls.explain(&bench.state()),
+        pulls.explain("p", &bench.state()),
         [
             "build-1 runs queue fixes item 1 claimed by lane build-1",
             "queue fixes: 1 open, 0 refused until a change, 0 exhausted",
         ]
     );
     assert_eq!(clear_refused(&bench.writer, None).unwrap(), 0);
+}
+
+// The dry run of one project names only its own queues' items, never another project's.
+#[gpui::test]
+async fn the_dry_run_of_a_project_names_only_its_own_queues(cx: &mut TestAppContext) {
+    let first = LaneBench::new("p1", &pulls_table(1, "before_picker", ""), &[]);
+    let second = LaneBench::new("p2", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p1", FIXES);
+    book.set_text("p2", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = register(cx, &book, &claims);
+    put_item(&first.writer, 1, &[("test", "t")]);
+    put_item(&second.writer, 1, &[("test", "t")]);
+    put_item(&second.writer, 2, &[("test", "u")]);
+    put_item(&second.writer, 3, &[("test", "v")]);
+    let _first = first.start(cx).await;
+    let _second = second.start(cx).await;
+    for (project, bench) in [("p1", &first), ("p2", &second)] {
+        bench
+            .writer
+            .read(|read| claims.refresh(project, read, &book))
+            .unwrap();
+    }
+
+    assert_eq!(
+        pulls.explain("p1", &first.state()),
+        ["build-1 runs queue fixes item 1 claimed by lane build-1"]
+    );
+    assert_eq!(
+        pulls.explain("p2", &second.state()),
+        [
+            "build-1 runs queue fixes item 1 claimed by lane build-1",
+            "queue fixes: 2 open, 0 refused until a change, 0 exhausted",
+        ]
+    );
 }

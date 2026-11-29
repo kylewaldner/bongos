@@ -568,11 +568,17 @@ impl QueuePulls {
         let ended_by = format!("lane {lane}");
         let short = short_run(&job.run_id);
         // A change of a job whose item is settled already (or was never claimed by it): the
-        // item is left as it is, so each end settles it once.
+        // item is left as it is, so each end settles it once. A failed run is still closed, so it
+        // never stays open beside the lane.
         let Some(mut item) = item else {
             return Ok(match change {
                 JobChange::NotStarted { .. } => None,
                 JobChange::Lifecycle(Lifecycle::Halted) => Some(LaneAfterJob::KeepRunning),
+                JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => {
+                    Some(LaneAfterJob::CloseRun(
+                        "closed by its queue: an attempt failed".to_string(),
+                    ))
+                }
                 _ => Some(LaneAfterJob::Idle),
             });
         };
@@ -696,10 +702,13 @@ impl PickExtension for QueuePulls {
         }
         match self.settle(tx, lane, job, &change) {
             Ok(after) => {
-                // A run of the workflow ended, which may have freed an instance.
+                // A run of the workflow ended, which may have freed an instance. A failed run
+                // still holds its instance until it is closed, so its failure frees nothing.
                 if matches!(
                     change,
-                    JobChange::Lifecycle(Lifecycle::Ended(_) | Lifecycle::Cancelled)
+                    JobChange::Lifecycle(
+                        Lifecycle::Ended(EndState::Succeeded) | Lifecycle::Cancelled
+                    )
                 ) && let Err(error) = clear_refused_in(tx, Some(&job.workflow))
                 {
                     log::error!(
@@ -732,12 +741,12 @@ impl PickExtension for QueuePulls {
     }
 
     /// The queue jobs the lanes run, and each queue's open, refused and exhausted items, as the
-    /// claims mirror last read them.
-    fn explain(&self, state: &LanesState) -> Vec<String> {
+    /// claims mirror last read them, of `project` only.
+    fn explain(&self, project: &str, state: &LanesState) -> Vec<String> {
         let Some(claims) = &self.claims else {
             return Vec::new();
         };
-        claims.lines(state)
+        claims.lines(project, state)
     }
 }
 
@@ -773,6 +782,43 @@ pub fn clear_refused(writer: &StateWriter, workflow: Option<&str>) -> Result<usi
         return Ok(0);
     }
     writer.transact(|tx| clear_refused_in(tx, workflow))
+}
+
+/// Clears `refused` on the refused items of `queues` in the store `writer` writes, in one
+/// transaction (a lane pulling them left `Waiting`). Nothing is written when none is refused.
+pub(crate) fn clear_refused_of_queues(writer: &StateWriter, queues: &BTreeSet<String>) -> Result<usize> {
+    let refused = |item: &Item| item.refused.is_some() && queues.contains(&item.queue);
+    let any = writer.read(|read| {
+        Ok(read_all_items(&read.kv(QUEUES_NAMESPACE))?
+            .iter()
+            .any(refused))
+    })?;
+    if !any {
+        return Ok(0);
+    }
+    writer.transact(|tx| {
+        let mut cleared = 0;
+        for mut item in read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))? {
+            if refused(&item) {
+                item.refused = None;
+                put_item(tx, &item)?;
+                cleared += 1;
+            }
+        }
+        Ok(cleared)
+    })
+}
+
+/// The queues the lanes of kind `kind` in `table` pull from.
+pub(crate) fn pulled_queues(table: &bongos_lanes_model::LaneTable, kind: &str) -> BTreeSet<String> {
+    table
+        .kinds
+        .iter()
+        .filter(|declared| declared.name == kind)
+        .filter_map(|declared| declared.raw.get("pulls"))
+        .flat_map(|pulls| parse_pulls(&pulls.value, pulls.line))
+        .filter_map(|entry| entry.ok().map(|entry| entry.queue))
+        .collect()
 }
 
 /// What the mirror keeps of one project's items.
@@ -829,18 +875,22 @@ impl QueueClaims {
         }
     }
 
-    /// The dry run's lines: each lane's queue job, then each queue's items that wait.
-    fn lines(&self, state: &LanesState) -> Vec<String> {
+    /// The dry run's lines of `project`, whose lanes `state` holds: each lane's queue job, then
+    /// each of its queues' items that wait.
+    fn lines(&self, project: &str, state: &LanesState) -> Vec<String> {
         let projects = self.0.lock().unwrap();
+        let none = ProjectClaims::default();
+        let claims = projects.get(project).unwrap_or(&none);
         let mut lines: Vec<String> = state
             .lanes
             .iter()
             .filter_map(|(lane, record)| {
                 let job = record.job.as_ref()?;
                 (job.extension.as_deref() == Some(QUEUE_WORK)).then(|| {
-                    let text = projects
-                        .values()
-                        .find_map(|claims| claims.runs.get(&job.run_id).cloned())
+                    let text = claims
+                        .runs
+                        .get(&job.run_id)
+                        .cloned()
                         .unwrap_or_else(|| {
                             format!("a queue item (run {})", short_run(&job.run_id))
                         });
@@ -848,15 +898,13 @@ impl QueueClaims {
                 })
             })
             .collect();
-        for claims in projects.values() {
-            for (queue, (open, refused, exhausted)) in &claims.counts {
-                if open + refused + exhausted == 0 {
-                    continue;
-                }
-                lines.push(format!(
-                    "queue {queue}: {open} open, {refused} refused until a change, {exhausted} exhausted"
-                ));
+        for (queue, (open, refused, exhausted)) in &claims.counts {
+            if open + refused + exhausted == 0 {
+                continue;
             }
+            lines.push(format!(
+                "queue {queue}: {open} open, {refused} refused until a change, {exhausted} exhausted"
+            ));
         }
         lines
     }
