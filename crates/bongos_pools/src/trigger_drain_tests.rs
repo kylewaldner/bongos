@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use bongos_lanes::Problem;
+use bongos_lanes::{JobEngine as _, Problem};
 use bongos_workflow::Refusal;
 use bongos_workflow::lifecycle::RefusalKind;
 use gpui::{App, Task, TestAppContext};
