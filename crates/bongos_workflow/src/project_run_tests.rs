@@ -263,7 +263,10 @@ fn a_queue_item_run_merges_into_a_free_queue_branch_and_waits_on_one_held_by_ano
         "{}",
         state.open_gates[&key]
     );
-    assert_eq!(git_out(&git, &repo, &["rev-parse", "queue/held"]), main_head);
+    assert_eq!(
+        git_out(&git, &repo, &["rev-parse", "queue/held"]),
+        main_head
+    );
     assert_eq!(git_out(&git, &held, &["status", "--porcelain"]), "");
     assert!(!held.join("other.txt").exists());
     assert_eq!(git_out(&git, &repo, &["rev-parse", &tree.branch]), work);

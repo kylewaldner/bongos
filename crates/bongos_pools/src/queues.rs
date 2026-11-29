@@ -574,11 +574,9 @@ impl QueuePulls {
             return Ok(match change {
                 JobChange::NotStarted { .. } => None,
                 JobChange::Lifecycle(Lifecycle::Halted) => Some(LaneAfterJob::KeepRunning),
-                JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => {
-                    Some(LaneAfterJob::CloseRun(
-                        "closed by its queue: an attempt failed".to_string(),
-                    ))
-                }
+                JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => Some(
+                    LaneAfterJob::CloseRun("closed by its queue: an attempt failed".to_string()),
+                ),
                 _ => Some(LaneAfterJob::Idle),
             });
         };
@@ -786,7 +784,10 @@ pub fn clear_refused(writer: &StateWriter, workflow: Option<&str>) -> Result<usi
 
 /// Clears `refused` on the refused items of `queues` in the store `writer` writes, in one
 /// transaction (a lane pulling them left `Waiting`). Nothing is written when none is refused.
-pub(crate) fn clear_refused_of_queues(writer: &StateWriter, queues: &BTreeSet<String>) -> Result<usize> {
+pub(crate) fn clear_refused_of_queues(
+    writer: &StateWriter,
+    queues: &BTreeSet<String>,
+) -> Result<usize> {
     let refused = |item: &Item| item.refused.is_some() && queues.contains(&item.queue);
     let any = writer.read(|read| {
         Ok(read_all_items(&read.kv(QUEUES_NAMESPACE))?
@@ -887,13 +888,9 @@ impl QueueClaims {
             .filter_map(|(lane, record)| {
                 let job = record.job.as_ref()?;
                 (job.extension.as_deref() == Some(QUEUE_WORK)).then(|| {
-                    let text = claims
-                        .runs
-                        .get(&job.run_id)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            format!("a queue item (run {})", short_run(&job.run_id))
-                        });
+                    let text = claims.runs.get(&job.run_id).cloned().unwrap_or_else(|| {
+                        format!("a queue item (run {})", short_run(&job.run_id))
+                    });
                     format!("{lane} runs {text}")
                 })
             })
