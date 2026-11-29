@@ -2869,7 +2869,7 @@
   "markdown": {
     // Whether markdown buffers start in the live view: markup is hidden and styled, and the
     // text is set in the UI font. A buffer can be switched with `markdown: toggle live view`.
-    "live_view": false,
+    "live_view": true,
     // The largest markdown file, in bytes, that starts in the live view; a larger one starts
     // as source. 0 means no limit.
     "live_view_max_file_size": 5000000,

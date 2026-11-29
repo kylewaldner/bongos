@@ -32,6 +32,8 @@ pub(crate) mod mac_only_instance;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]
+mod markdown_keymap_tests;
+#[cfg(test)]
 mod meanings_tests;
 mod migrate;
 #[cfg(test)]

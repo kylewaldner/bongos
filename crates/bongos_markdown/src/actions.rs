@@ -1,12 +1,10 @@
-//! The `markdown` actions, hidden from the command palette for now ([`COMMANDS_VISIBLE`]), their
-//! prefix argument meanings and their workspace handlers. The block actions act on the active
-//! markdown editor (see `commands`), and the live view toggle on its buffer (see `toggle`). No
-//! key is bound to any of them.
+//! The `markdown` actions, their prefix argument meanings and their workspace handlers. The block
+//! actions act on the active markdown editor (see `commands`), and the live view toggle on its
+//! buffer (see `toggle`). All of them show in the command palette.
 
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
-use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action as _, App};
 use workspace::Workspace;
 
@@ -35,10 +33,7 @@ pub mod markdown {
     );
 }
 
-/// Whether the markdown commands show in the command palette.
-pub const COMMANDS_VISIBLE: bool = false;
-
-/// Every `markdown` action of this crate, for hiding them from the command palette.
+/// Every `markdown` action of this crate.
 pub fn action_types() -> Vec<TypeId> {
     vec![
         TypeId::of::<markdown::ToggleLiveView>(),
@@ -49,19 +44,6 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<markdown::NextTableCell>(),
         TypeId::of::<markdown::PreviousTableCell>(),
     ]
-}
-
-/// Hides the actions from the command palette until [`COMMANDS_VISIBLE`] is true. Call after
-/// `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if COMMANDS_VISIBLE {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
 }
 
 pub(crate) fn init(cx: &mut App) {

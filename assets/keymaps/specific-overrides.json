@@ -269,4 +269,14 @@
       "n": "menu::SelectNext",
     },
   },
+  // Markdown table cells, while point is on a table row (`markdown_table` is set by the markdown
+  // addon). A snippet tabstop, an edit prediction, a completion menu and a code action menu keep
+  // `tab` and `shift-tab`, as in code.
+  {
+    "context": "Editor && markdown_table && !in_snippet && !edit_prediction && !showing_completions && !showing_code_actions",
+    "bindings": {
+      "tab": "markdown::NextTableCell",
+      "shift-tab": "markdown::PreviousTableCell",
+    },
+  },
 ]

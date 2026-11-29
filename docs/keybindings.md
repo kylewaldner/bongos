@@ -51,6 +51,16 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `lanes::Start` (`f shift-l s`) | `ctrl-c f shift-l s` / `ctrl-c f shift-l s` | `ctrl-k b f shift-l s`, `space f shift-l s` / `cmd-k b f shift-l s`, `space f shift-l s` | `ctrl-k b f shift-l s` / `cmd-k b f shift-l s` |
 | `lanes::Stop` (`f shift-l shift-s`) | `ctrl-c f shift-l shift-s` / `ctrl-c f shift-l shift-s` | `ctrl-k b f shift-l shift-s`, `space f shift-l shift-s` / `cmd-k b f shift-l shift-s`, `space f shift-l shift-s` | `ctrl-k b f shift-l shift-s` / `cmd-k b f shift-l shift-s` |
 
+## markdown
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `markdown::InsertBlock` (`shift-m i`) | `ctrl-c shift-m i` / `ctrl-c shift-m i` | `ctrl-k b shift-m i`, `space shift-m i` / `cmd-k b shift-m i`, `space shift-m i` | `ctrl-k b shift-m i` / `cmd-k b shift-m i` |
+| `markdown::MoveBlockDown` (`shift-m n`) | `ctrl-c shift-m n` / `ctrl-c shift-m n` | `ctrl-k b shift-m n`, `space shift-m n` / `cmd-k b shift-m n`, `space shift-m n` | `ctrl-k b shift-m n` / `cmd-k b shift-m n` |
+| `markdown::MoveBlockUp` (`shift-m p`) | `ctrl-c shift-m p` / `ctrl-c shift-m p` | `ctrl-k b shift-m p`, `space shift-m p` / `cmd-k b shift-m p`, `space shift-m p` | `ctrl-k b shift-m p` / `cmd-k b shift-m p` |
+| `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
+| `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
+
 ## project
 
 | Command | Emacs | Vim | VS Code |
