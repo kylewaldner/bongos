@@ -21,6 +21,10 @@
 //!   this process's waiters and its holds not bound to a live process, keeping a list of what it
 //!   gave up; [`PoolBroker::undrain`] accepts requests again and [`PoolBroker::started`] asks the
 //!   listed requests again under new tickets.
+//! - A lease's holds can move to another lease of the same owner without being released
+//!   ([`Lease::split_off`], [`Lease::into_level`]): a workflow node keeps the holds of its
+//!   `hold_while_waiting` pools apart from its process and hands them to its run when it
+//!   finishes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -32,7 +36,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use bongos_pools_model::{
-    CycleLink, Grant, GuardCheck, GuardReadings, Hold, Holder, HolderLabel, HostRef, Need,
+    CycleLink, Grant, GuardCheck, GuardReadings, Hold, Holder, HolderLabel, HostRef, Level, Need,
     NeedMode, OwnerKey, PoolKind, PoolScope, PoolState, PoolTable, ProcRef,
     Refused as ModelRefused, Request as ModelRequest, RequestId, Timestamp,
     WaitStatus as ModelWaitStatus, admit_now, judge, wait_status,
@@ -430,6 +434,12 @@ enum Op {
         holds: Vec<HoldId>,
         process: ProcRef,
     },
+    /// The holds move to request `request` with no process, at another level when `change` says.
+    Rehold {
+        holds: Vec<HoldId>,
+        request: RequestId,
+        change: Option<(Level, HolderLabel)>,
+    },
     Poll,
     Drain {
         /// Whether holds not bound to a live process go too (a drain) or only waiters (closing).
@@ -442,6 +452,8 @@ enum Op {
 struct State {
     scopes: BTreeMap<String, PoolScope>,
     clashes: BTreeMap<String, KindClash>,
+    /// The declared pools with `hold_while_waiting`.
+    hold_while_waiting: BTreeSet<String>,
     pending: BTreeMap<RequestId, Pending>,
     leases: BTreeMap<RequestId, Weak<LeaseInner>>,
     ops: VecDeque<Op>,
@@ -466,6 +478,8 @@ struct Shared {
     guards: GuardInputs,
     state: RefCell<State>,
     listeners: RefCell<Vec<Rc<dyn Fn(&PoolsEvent)>>>,
+    /// Called after every drain, undrain and start.
+    writer_listeners: RefCell<Vec<Rc<dyn Fn()>>>,
 }
 
 /// Request ids are unique in this process, so no two brokers (or a broker and its successor)
@@ -500,6 +514,7 @@ impl PoolBroker {
             guards,
             state: RefCell::new(State::default()),
             listeners: RefCell::new(Vec::new()),
+            writer_listeners: RefCell::new(Vec::new()),
         });
         // Prunes the machine store before the first grant (the project store pruned at open).
         shared.push(Op::Poll);
@@ -517,6 +532,20 @@ impl PoolBroker {
     /// Calls `listener` with every event from now on.
     pub fn subscribe(&self, listener: impl Fn(&PoolsEvent) + 'static) {
         self.shared.listeners.borrow_mut().push(Rc::new(listener));
+    }
+
+    /// Calls `listener` after every [`PoolBroker::drain`] (when it is asked, and when it runs: just
+    /// before and just after it gives up the holds of leases, before it writes the stores),
+    /// [`PoolBroker::undrain`] and [`PoolBroker::started`] from now on.
+    pub fn on_writer(&self, listener: impl Fn() + 'static) {
+        self.shared
+            .writer_listeners
+            .borrow_mut()
+            .push(Rc::new(listener));
+    }
+
+    fn writer_changed(&self) {
+        self.shared.writer_changed();
     }
 
     /// Registers the project's pools in its store and its machine pools in the machine store. A
@@ -554,6 +583,13 @@ impl PoolBroker {
                 for config in &machine {
                     state.scopes.insert(config.name.clone(), PoolScope::Machine);
                 }
+                for config in project.iter().chain(&machine) {
+                    if config.hold_while_waiting {
+                        state.hold_while_waiting.insert(config.name.clone());
+                    } else {
+                        state.hold_while_waiting.remove(&config.name);
+                    }
+                }
                 for clash in &outcome.refused {
                     state.scopes.remove(&clash.pool);
                     state.clashes.insert(clash.pool.clone(), clash.clone());
@@ -568,6 +604,11 @@ impl PoolBroker {
             shared.push(Op::Poll);
             Ok(outcome)
         })
+    }
+
+    /// Whether pool `pool` was declared with `hold_while_waiting`.
+    pub fn holds_while_waiting(&self, pool: &str) -> bool {
+        self.shared.state.borrow().hold_while_waiting.contains(pool)
     }
 
     /// Queues the request; the wait resolves to the lease or to why it is never granted.
@@ -595,6 +636,7 @@ impl PoolBroker {
             holds: true,
             done: Some(done),
         });
+        self.writer_changed();
         self.shared.parts.foreground.spawn(async move {
             finished.await.ok();
         })
@@ -603,6 +645,7 @@ impl PoolBroker {
     /// The writer stays here after a drain: requests are accepted again.
     pub fn undrain(&self) {
         self.shared.state.borrow_mut().draining = false;
+        self.writer_changed();
     }
 
     /// This process is the writer (again): drops the given-up requests nobody waits for any more,
@@ -640,6 +683,7 @@ impl PoolBroker {
             self.shared.push(Op::Enqueue(id));
         }
         self.shared.ensure_timer();
+        self.writer_changed();
     }
 
     /// What the last drain gave up and [`PoolBroker::started`] has not asked again yet.
@@ -791,9 +835,17 @@ struct LeaseInner {
     holds: RefCell<Vec<HoldId>>,
     satisfied: Vec<String>,
     process: Cell<Option<ProcRef>>,
+    /// A drain removed its holds and they are not granted again yet.
+    given_up: Cell<bool>,
 }
 
 impl Lease {
+    /// Whether a drain removed this lease's holds and they are not granted again yet: the lease
+    /// holds nothing of what it asked for meanwhile.
+    pub fn is_given_up(&self) -> bool {
+        self.inner.given_up.get()
+    }
+
     /// The holder's own process now holds the pools: the hold lives as long as it does.
     pub fn bind_process(&self, record: ProcessRecord) {
         let process = ProcRef {
@@ -816,6 +868,33 @@ impl Lease {
     /// The pools an enclosing holder's hold covers.
     pub fn satisfied(&self) -> &[String] {
         &self.inner.satisfied
+    }
+
+    /// Moves this lease's holds in `pools` to a new lease of the same holder, never released in
+    /// between. The new lease's holds have no process: they live as long as this host, until the
+    /// lease is dropped. `None` when this lease holds none of them.
+    pub fn split_off(&self, pools: &BTreeSet<String>) -> Option<Lease> {
+        let moved: Vec<HoldId> = {
+            let mut holds = self.inner.holds.borrow_mut();
+            let (moved, kept) = std::mem::take(&mut *holds)
+                .into_iter()
+                .partition(|hold| pools.contains(&hold.pool));
+            *holds = kept;
+            moved
+        };
+        if moved.is_empty() {
+            return None;
+        }
+        Some(self.inner.shared.moved(&self.inner.request, moved, None))
+    }
+
+    /// This lease's holds, held from now on at `level` of the same owner under `label`, with no
+    /// process (they live as long as this host), never released in between.
+    pub fn into_level(self, level: Level, label: HolderLabel) -> Lease {
+        let holds = std::mem::take(&mut *self.inner.holds.borrow_mut());
+        self.inner
+            .shared
+            .moved(&self.inner.request, holds, Some((level, label)))
     }
 }
 
@@ -1254,6 +1333,13 @@ impl Shared {
         }
     }
 
+    fn writer_changed(&self) {
+        let listeners: Vec<_> = self.writer_listeners.borrow().clone();
+        for listener in listeners {
+            listener();
+        }
+    }
+
     fn push(self: &Rc<Self>, op: Op) {
         self.state.borrow_mut().ops.push_back(op);
         self.kick();
@@ -1567,6 +1653,7 @@ impl Shared {
             Answer::Lease(weak) => match weak.upgrade() {
                 Some(lease) => {
                     *lease.holds.borrow_mut() = pending.partial;
+                    lease.given_up.set(false);
                     self.state
                         .borrow_mut()
                         .leases
@@ -1584,6 +1671,36 @@ impl Shared {
         }
     }
 
+    /// A new lease of `holds`, taken from a lease of `request`: the same owner with no process,
+    /// at the level `change` names, asking only for the pools it holds.
+    fn moved(
+        self: &Rc<Self>,
+        request: &ModelRequest,
+        holds: Vec<HoldId>,
+        change: Option<(Level, HolderLabel)>,
+    ) -> Lease {
+        let id = next_request();
+        let pools: BTreeSet<&str> = holds.iter().map(|hold| hold.pool.as_str()).collect();
+        let mut request = request.clone();
+        request.id = id;
+        request
+            .needs
+            .retain(|need| pools.contains(need.pool.as_str()));
+        request.holder.process = None;
+        if let Some((level, label)) = &change {
+            request.holder.path.level = level.clone();
+            request.holder.label = label.clone();
+        }
+        if !holds.is_empty() {
+            self.push(Op::Rehold {
+                holds: holds.clone(),
+                request: id,
+                change,
+            });
+        }
+        self.lease(request, holds, Vec::new())
+    }
+
     fn lease(
         self: &Rc<Self>,
         request: ModelRequest,
@@ -1597,6 +1714,7 @@ impl Shared {
             holds: RefCell::new(holds),
             satisfied,
             process: Cell::new(None),
+            given_up: Cell::new(false),
         });
         self.state
             .borrow_mut()
@@ -1826,6 +1944,63 @@ impl Shared {
                     log::info!("pools: process {} bound to no hold", process.pid);
                 }
                 self.after(result, Op::Bind { holds, process });
+            }
+            Op::Rehold {
+                holds,
+                request,
+                change,
+            } => {
+                let host = self.context.host;
+                let project_id = self.parts.project.id.clone();
+                let tickets = holds.clone();
+                let moving = change.clone();
+                let result = self
+                    .tx(
+                        Stores::of_holds(&holds),
+                        BTreeSet::new(),
+                        Box::new(move |mut machine, mut project| {
+                            let mut moved = 0;
+                            for hold in &tickets {
+                                let table = match hold.store {
+                                    StoreKind::Machine => machine.as_deref_mut(),
+                                    StoreKind::Project => project.as_deref_mut(),
+                                };
+                                let Some(pool) =
+                                    table.and_then(|table| table.pools.get_mut(&hold.pool))
+                                else {
+                                    continue;
+                                };
+                                for held in &mut pool.holds {
+                                    if held.ticket != hold.ticket
+                                        || held.holder.host != host
+                                        || held.holder.project != project_id
+                                    {
+                                        continue;
+                                    }
+                                    held.request = request;
+                                    held.holder.process = None;
+                                    if let Some((level, label)) = &moving {
+                                        held.holder.path.level = level.clone();
+                                        held.holder.label = label.clone();
+                                    }
+                                    moved += 1;
+                                }
+                            }
+                            Ok(moved)
+                        }),
+                    )
+                    .await;
+                if let Ok(Done { value: Some(0), .. }) = &result {
+                    log::info!("pools: no hold left to move to request {}", request.0);
+                }
+                self.after(
+                    result,
+                    Op::Rehold {
+                        holds,
+                        request,
+                        change,
+                    },
+                );
             }
             Op::Poll => self.run_poll().await,
             Op::Drain { holds, done } => {
@@ -2136,6 +2311,8 @@ impl Shared {
         // their rows stay, bound to it, even when the bind itself waits in the retry list.
         let mut kept: BTreeMap<HoldId, ProcRef> = BTreeMap::new();
         if holds {
+            // Whoever handed leases out binds what started meanwhile, so the drain keeps it.
+            self.writer_changed();
             let mut state = self.state.borrow_mut();
             let pending = std::mem::take(&mut state.pending);
             for (_, pending) in pending {
@@ -2161,12 +2338,16 @@ impl Shared {
                     continue;
                 }
                 lease.holds.borrow_mut().clear();
+                lease.given_up.set(true);
                 self.state.borrow_mut().given_up.push((
                     lease.request.clone(),
                     Answer::Lease(Rc::downgrade(&lease)),
                     true,
                 ));
             }
+            // The drain gave up holds of leases: whoever handed them out takes them back now,
+            // before anything can start on them while the stores are written.
+            self.writer_changed();
         }
         let context = self.context.clone();
         let project_id = self.parts.project.id.clone();
