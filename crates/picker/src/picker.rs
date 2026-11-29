@@ -107,6 +107,8 @@ enum Presentation {
     /// Drawn in the minibuffer strip: an input row with the candidate list above it, no
     /// container of its own, and no resizing, preview or footer.
     Minibuffer,
+    /// A routed prompt drawn in a centered dialog. Drawn like `Modal` for now.
+    Dialog { resizable: bool },
 }
 
 /// The default size for a given preview layout. With the preview hidden the
@@ -664,24 +666,29 @@ impl<D: PickerDelegate> Picker<D> {
     /// size is persisted). Only applies to modal pickers; no-op otherwise.
     /// Defaults to `true` for pickers with a preview and `false` otherwise.
     pub fn resizable(mut self, resizable: bool) -> Self {
-        if let Presentation::Modal { resizable: r } = &mut self.presentation {
+        if let Presentation::Modal { resizable: r } | Presentation::Dialog { resizable: r } =
+            &mut self.presentation
+        {
             *r = resizable;
         }
         self
     }
 
     /// Whether the picker draws its own elevated background and dismisses on
-    /// blur (modals and popovers, but not embedded pickers).
+    /// blur (modals, dialogs and popovers, but not embedded pickers).
     fn draws_own_container(&self) -> bool {
         matches!(
             self.presentation,
-            Presentation::Modal { .. } | Presentation::Popover
+            Presentation::Modal { .. } | Presentation::Dialog { .. } | Presentation::Popover
         )
     }
 
-    /// Whether the picker can be resized (only ever true for modals).
+    /// Whether the picker can be resized (only ever true for modals and dialogs).
     fn is_resizable(&self) -> bool {
-        matches!(self.presentation, Presentation::Modal { resizable: true })
+        matches!(
+            self.presentation,
+            Presentation::Modal { resizable: true } | Presentation::Dialog { resizable: true }
+        )
     }
 
     pub fn list_measure_all(mut self) -> Self {

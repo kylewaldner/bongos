@@ -12,7 +12,7 @@ use gpui::{
 };
 use picker::{Direction, Picker, PickerAction, PickerDelegate};
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
-use workspace::{DismissDecision, ModalView, PromptPlacement};
+use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
 
 use crate::session::{Candidate, Core, DynamicSource, Finish, Outcome, Preview, Source, Value};
 
@@ -30,6 +30,8 @@ pub struct SessionView {
     pub(crate) picker: Entity<Picker<SessionDelegate>>,
     pub(crate) core: Rc<Core>,
     key_context: Option<KeyContext>,
+    /// Where the session opened, fixed for its life.
+    host: Option<MinibufferHost>,
     _dismiss: Subscription,
 }
 
@@ -58,11 +60,14 @@ impl SessionView {
         core.view.replace(Some(cx.entity().downgrade()));
         let history = core.history.ring(&core.history_name);
         let delegate = SessionDelegate::new(core.clone(), source, history, &initial_input);
-        let host = core.host;
+        let host_name = core.host;
+        let placement = core.placement;
+        // Fixed for the session's whole life, as the modal layer fixes it when it opens.
+        let host = workspace::minibuffer_host(host_name, placement, cx);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
                 .initial_width(rems(34.))
-                .minibuffer(host, cx)
+                .minibuffer_hosted(host_name, placement, cx)
         });
         if !initial_input.is_empty() {
             picker.update(cx, |picker, cx| {
@@ -85,8 +90,14 @@ impl SessionView {
             picker,
             core,
             key_context,
+            host,
             _dismiss: dismiss,
         }
+    }
+
+    /// Where the session was opened: the strip, a dialog, or `None` for a plain modal.
+    pub fn host(&self) -> Option<MinibufferHost> {
+        self.host
     }
 
     pub(crate) fn refresh_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -175,6 +186,20 @@ impl ModalView for SessionView {
         self.core.placement
     }
 
+    fn dialog_has_preview(&self) -> bool {
+        self.core.on_preview.is_some()
+    }
+
+    /// With a preview, the prompt without its trailing colon: "Go to file: " is "Go to file".
+    fn dialog_title(&self) -> Option<SharedString> {
+        if !self.dialog_has_preview() {
+            return None;
+        }
+        let prompt = self.core.prompt.borrow();
+        let title = prompt.trim_end_matches(|c: char| c == ':' || c.is_whitespace());
+        (!title.is_empty()).then(|| SharedString::from(title.to_string()))
+    }
+
     /// Always lets the session go (a session that refused would be stranded, undrawn, when the
     /// strip goes away), and ends it as cancelled when nothing answered it yet.
     fn on_before_dismiss(
@@ -192,8 +217,7 @@ impl Render for SessionView {
         let status = self.core.status.borrow().clone();
         let status =
             (!status.is_empty()).then(|| Label::new(status).color(Color::Muted).single_line());
-        let routed = workspace::routes_to_minibuffer(self.core.host, cx);
-        let body: AnyElement = if routed {
+        let body: AnyElement = if self.host == Some(MinibufferHost::Strip) {
             h_flex()
                 .w_full()
                 .items_center()
