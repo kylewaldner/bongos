@@ -19,6 +19,10 @@
 //! - The unattended choice of a trigger's run is the trigger's `unattended` (source `Trigger`),
 //!   else the project's default (source `Project`).
 //! - Every firing that is not a duplicate is told to the [`TriggerEvents`] listeners.
+//! - At a writer start, before the first sweep, [`Triggers::settle_markers`] settles the markers
+//!   a dead writer left by the run records alone: a reserved run with a record is cleared as
+//!   started; one with none hands back what its claim wrote, so the sweep fires the slot again
+//!   within the tolerance (or records it missed) and nothing runs twice.
 //!
 //! The timers that fire scheduled slots are in `trigger_scheduler`.
 
@@ -32,7 +36,7 @@ use anyhow::{Context as _, Result};
 use bongos_lanes::{JobEngine, LocationInputs, PROJECT_UNATTENDED};
 use bongos_lanes_model::short_run;
 use bongos_pools_model::{Action, On, TriggerDecl, parse_triggers};
-use bongos_project_repo::{StateTx, StateWriter};
+use bongos_project_repo::{StateRead, StateTx, StateWriter};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunStatus, RunTree, StartRequest};
 use bongos_workflow_model::record::StartedBy;
@@ -235,6 +239,39 @@ pub fn read_trigger(writer: &StateWriter, name: &str) -> Result<Option<TriggerRe
     })
 }
 
+/// Whether `key` of the triggers namespace is a trigger's record (not a row under it, such as a
+/// pending condition's).
+pub(crate) fn is_record_key(key: &str) -> bool {
+    !key.is_empty() && !key.contains('/')
+}
+
+/// Every trigger record of `read`, by name; a record that does not parse is logged and left out.
+pub(crate) fn read_all_records(read: &StateRead) -> Result<Vec<(String, TriggerRecord)>> {
+    Ok(read
+        .kv(TRIGGERS_NAMESPACE)
+        .scan("")?
+        .into_iter()
+        .filter(|(key, _)| is_record_key(key))
+        .filter_map(|(name, value)| match value.try_into::<TriggerRecord>() {
+            Ok(record) => Some((name, record)),
+            Err(error) => {
+                log::warn!("triggers: the record of trigger {name} cannot be read: {error}");
+                None
+            }
+        })
+        .collect())
+}
+
+/// The triggers whose record holds a `firing` marker, with the marker's run.
+fn marked_triggers(writer: &StateWriter) -> Result<Vec<(String, String)>> {
+    writer.read(|read| {
+        Ok(read_all_records(read)?
+            .into_iter()
+            .filter_map(|(name, record)| record.firing.map(|marker| (name, marker.run)))
+            .collect())
+    })
+}
+
 /// What the triggers tell the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerEvent {
@@ -335,6 +372,11 @@ impl InFlightStarts {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Whether `other` is this list (a clone of it), not another broker's.
+    pub fn is_same(&self, other: &InFlightStarts) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// The trigger and the reserved run of each start in flight, oldest first.
@@ -619,7 +661,8 @@ struct Settler {
 impl Settler {
     /// Records `result` of the firing that reserved `run` and clears its marker, in one
     /// transaction; a marker that is no longer this firing's (another settled it) is left alone.
-    fn settle(&self, name: &str, run: &str, result: &FiringResult) {
+    /// Whether this call settled it.
+    fn settle(&self, name: &str, run: &str, result: &FiringResult) -> bool {
         let Some(writer) = self.writer.upgrade() else {
             log::warn!(
                 "triggers: {}: {name}: the writer is gone before the result of run {} was \
@@ -627,7 +670,7 @@ impl Settler {
                 self.project,
                 short_run(run)
             );
-            return;
+            return false;
         };
         let settled = writer.transact(|tx| {
             let Some(mut record) = get_record(tx, name)? else {
@@ -655,22 +698,25 @@ impl Settler {
             put_record(tx, name, &record)?;
             Ok(true)
         });
-        match settled {
-            Ok(true) => {}
+        let recorded = match settled {
+            Ok(true) => true,
             Ok(false) => {
                 log::info!(
                     "triggers: {}: {name}: the firing of run {} was settled already",
                     self.project,
                     short_run(run)
                 );
-                return;
+                return false;
             }
-            Err(error) => log::error!(
-                "triggers: {}: {name}: recording the result of run {}: {error:#}",
-                self.project,
-                short_run(run)
-            ),
-        }
+            Err(error) => {
+                log::error!(
+                    "triggers: {}: {name}: recording the result of run {}: {error:#}",
+                    self.project,
+                    short_run(run)
+                );
+                false
+            }
+        };
         log::info!("triggers: {}: {name}: {}", self.project, result.text());
         self.events.emit(match result {
             FiringResult::Started { run } => TriggerEvent::Fired {
@@ -689,7 +735,85 @@ impl Settler {
                 why: why.clone(),
             },
         });
+        recorded
     }
+}
+
+/// The reason a firing's slot is handed back at a writer start.
+pub const HANDED_BACK_WHY: &str = "the engine is moving";
+
+/// What a writer start did with the `firing` markers a dead writer left (D13 step 0), by
+/// trigger name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettledMarkers {
+    /// The reserved run has a record: cleared as started.
+    pub started: Vec<String>,
+    /// The reserved run has none: what the claim wrote was given back.
+    pub handed_back: Vec<String>,
+}
+
+/// How one marker settled.
+enum MarkerEnd {
+    Started,
+    HandedBack { what: String, reopened: Vec<u64> },
+}
+
+/// Gives back, in `record`, what the claim of the firing that reserved `marker.run` wrote: its
+/// history entry (with its event key), `last_run`, and for a scheduled firing `last_slot` and
+/// `last_fired` (each only while it is still the claimed slot, so a slot dealt with after the
+/// claim stays dealt with); a manual firing never wrote a slot, so none is touched. Clears the
+/// marker. What was handed back, as text: `03:00`, `event <key>` or `manual firing`.
+pub(crate) fn hand_back(record: &mut TriggerRecord, marker: &FiringMarker, zone: Zone) -> String {
+    let run = marker.run.as_str();
+    let entry = record
+        .history
+        .iter()
+        .rposition(|entry| entry.run.as_deref() == Some(run))
+        .map(|index| record.history.remove(index));
+    let kind = match &entry {
+        Some(entry) => entry.firing,
+        None if marker.key.is_some() => FiringKind::Event,
+        // Only a scheduled claim writes `last_fired`, and nothing fires beside a marker.
+        None if record.last_fired != marker.previous_fired => FiringKind::Scheduled,
+        None => FiringKind::Manual,
+    };
+    let what = match kind {
+        FiringKind::Scheduled => {
+            let claimed = entry
+                .as_ref()
+                .and_then(|entry| entry.slot.clone())
+                .or_else(|| record.last_fired.clone());
+            if record.last_slot == claimed {
+                record.last_slot = marker.previous_slot.clone();
+            }
+            if record.last_fired == claimed {
+                record.last_fired = marker.previous_fired.clone();
+            }
+            claimed
+                .as_deref()
+                .and_then(parse_stamp)
+                .map(|slot| crate::trigger_scheduler::slot_label(&slot, zone))
+                .unwrap_or_else(|| "a slot".to_string())
+        }
+        FiringKind::Event => format!(
+            "event {}",
+            marker
+                .key
+                .clone()
+                .or_else(|| entry.as_ref().and_then(|entry| entry.key.clone()))
+                .unwrap_or_default()
+        ),
+        FiringKind::Manual | FiringKind::Missed => "a manual firing".to_string(),
+    };
+    if record.last_run.as_deref() == Some(run) {
+        record.last_run = record
+            .history
+            .iter()
+            .rev()
+            .find_map(|entry| entry.run.clone());
+    }
+    record.firing = None;
+    what
 }
 
 impl Triggers {
@@ -767,6 +891,105 @@ impl Triggers {
 
     pub(crate) fn events(&self) -> &TriggerEvents {
         &self.0.parts.events
+    }
+
+    fn settler(&self) -> Settler {
+        Settler {
+            project: self.0.parts.project.clone(),
+            writer: self.0.parts.writer.clone(),
+            events: self.0.parts.events.clone(),
+        }
+    }
+
+    /// The writer start's settle of the `firing` markers a dead writer left (D13 step 0), run
+    /// before the start-up sweep and before any firing of this writer ([`TriggerBook::start`]
+    /// calls it). It reads only the run records (the engine's `has_record`) and the store: when
+    /// the reserved run has a record the marker is cleared as started (`Started { run }`), else
+    /// the slot is handed back ([`hand_back`], and a queue item the firing consumed reopens with
+    /// no attempt). Each marker is one transaction, so a crash here leaves the rest for the next
+    /// writer start. A marker whose start is in flight in this process is not a dead writer's
+    /// and is left alone. With no marker it writes nothing.
+    ///
+    /// [`TriggerBook::start`]: crate::TriggerBook::start
+    pub fn settle_markers(&self, cx: &mut App) -> SettledMarkers {
+        let mut settled = SettledMarkers::default();
+        let Some(writer) = self.writer() else {
+            return settled;
+        };
+        let marked = match marked_triggers(&writer) {
+            Ok(marked) => marked,
+            Err(error) => {
+                log::error!(
+                    "triggers: {}: reading the firing markers: {error:#}",
+                    self.project()
+                );
+                return settled;
+            }
+        };
+        let in_flight: Vec<String> = self.starts().runs().into_iter().map(|(_, run)| run).collect();
+        for (name, run) in marked {
+            if in_flight.contains(&run) {
+                continue;
+            }
+            match self.settle_marker(&writer, &name, &run, cx) {
+                Ok(Some(MarkerEnd::Started)) => settled.started.push(name),
+                Ok(Some(MarkerEnd::HandedBack { what, reopened })) => {
+                    log::info!(
+                        "triggers: {}: {name}: firing of {what} handed back: {HANDED_BACK_WHY}",
+                        self.project()
+                    );
+                    if !reopened.is_empty() {
+                        log::info!(
+                            "triggers: {}: {name}: queue items {reopened:?} reopened with no \
+                             attempt",
+                            self.project()
+                        );
+                    }
+                    settled.handed_back.push(name);
+                }
+                Ok(None) => {}
+                Err(error) => log::error!(
+                    "triggers: {}: {name}: settling the firing of run {}: {error:#}",
+                    self.project(),
+                    short_run(&run)
+                ),
+            }
+        }
+        settled
+    }
+
+    /// Settles the marker of trigger `name` that reserved `run`, in one transaction; `None` when
+    /// the record holds that marker no longer.
+    fn settle_marker(
+        &self,
+        writer: &StateWriter,
+        name: &str,
+        run: &str,
+        cx: &mut App,
+    ) -> Result<Option<MarkerEnd>> {
+        let engine = self.0.parts.engine.clone();
+        if engine.has_record(run, cx) {
+            let started = FiringResult::Started {
+                run: run.to_string(),
+            };
+            return Ok(self
+                .settler()
+                .settle(name, run, &started)
+                .then_some(MarkerEnd::Started));
+        }
+        let zone = self.0.parts.zone;
+        writer.transact(|tx| {
+            let Some(mut record) = get_record(tx, name)? else {
+                return Ok(None);
+            };
+            let Some(marker) = record.firing.clone().filter(|marker| marker.run == run) else {
+                return Ok(None);
+            };
+            let what = hand_back(&mut record, &marker, zone);
+            let reopened = crate::queues::reopen_trigger_claims(tx, name, run)?;
+            put_record(tx, name, &record)?;
+            Ok(Some(MarkerEnd::HandedBack { what, reopened }))
+        })
     }
 
     /// Fires trigger `name`: the claim now, in one transaction, and for a claimed firing its
