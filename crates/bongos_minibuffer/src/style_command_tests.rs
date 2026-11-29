@@ -34,6 +34,7 @@ async fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<AppState>, V
             store.update_user_settings(cx, |content| {
                 let minibuffer = content.minibuffer.get_or_insert_default();
                 minibuffer.max_rows = Some(5);
+                minibuffer.style = Some(MinibufferStyleContent::Minibuffer);
             });
         });
         let picker = Some("Modal > Minibuffer > Picker > Editor");

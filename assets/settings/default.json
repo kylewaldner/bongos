@@ -2738,7 +2738,7 @@
     "key_hint_delay": 500,
     // Where routed prompts open. "modal": pickers open in a centered dialog and inline
     // questions stay in the strip. "minibuffer": every routed prompt opens in the strip.
-    "style": "minibuffer",
+    "style": "modal",
   },
   // Settings for the navigation pickers: the buffer switcher, go to file and find in files.
   "navigation": {
