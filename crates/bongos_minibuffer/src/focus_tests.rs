@@ -528,6 +528,40 @@ async fn minibuffer_cancel_closes_a_dialog_and_runs_on_cancel_once(cx: &mut Test
 }
 
 #[gpui::test]
+async fn minibuffer_focus_brings_back_a_dialog_that_lost_focus(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    let editor = add_editor(&workspace, None, cx);
+    set_style(MinibufferStyleContent::Modal, cx);
+    let log = Rc::default();
+    open_session(&workspace, cx, session(&log));
+    assert_eq!(hosted(&workspace, cx), Some(MinibufferHost::Dialog));
+    assert!(strip_focused(&workspace, cx), "the dialog has focus");
+    assert!(
+        cx.update(|window, _| window.is_window_active()),
+        "a blur in an active window is what used to cancel the picker"
+    );
+
+    let editor_handle = editor.focus_handle_of(cx);
+    cx.update(|window, cx| window.focus(&editor_handle, cx));
+    cx.run_until_parked();
+    assert!(
+        session_open(&workspace, cx),
+        "losing focus keeps the dialog"
+    );
+    assert!(!strip_focused(&workspace, cx));
+    assert!(log.borrow().is_empty());
+
+    cx.dispatch_action(minibuffer::Focus);
+    cx.run_until_parked();
+    assert!(session_open(&workspace, cx));
+    assert!(strip_focused(&workspace, cx), "focus is back in the dialog");
+
+    cancel(cx);
+    assert_eq!(*log.borrow(), ["cancelled"]);
+}
+
+#[gpui::test]
 async fn minibuffer_session_with_preview_is_a_large_titled_dialog(cx: &mut TestAppContext) {
     let (workspace, mut cx) = window(cx, &[HOST]).await;
     let cx = &mut cx;

@@ -625,6 +625,12 @@ impl ModalLayer {
         }
     }
 
+    /// What the active modal's preview column holds (drawn only while the window is large
+    /// enough; see [`Self::offer_modal_preview`]).
+    pub fn dialog_preview(&self) -> Option<&ModalPreview> {
+        self.active_modal.as_ref()?.dialog_preview.as_ref()
+    }
+
     /// Offers `preview` to the active modal's preview column. It is kept, and this returns
     /// true, only while the active modal is a large dialog (the column is drawn, empty until
     /// something is offered); otherwise it is refused and the caller shows the preview elsewhere.
