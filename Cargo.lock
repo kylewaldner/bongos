@@ -2951,6 +2951,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
+ "util",
 ]
 
 [[package]]
