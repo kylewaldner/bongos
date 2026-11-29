@@ -36,8 +36,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use bongos_pools_model::{
-    CycleLink, Grant, GuardCheck, GuardReadings, Hold, Holder, HolderLabel, HostRef, Level, Need,
-    NeedMode, OwnerKey, PoolKind, PoolScope, PoolState, PoolTable, ProcRef,
+    CycleLink, Grant, GuardCheck, GuardReadings, GuardValue, Hold, Holder, HolderLabel, HostRef,
+    Level, Need, NeedMode, OwnerKey, PoolKind, PoolScope, PoolState, PoolTable, ProcRef,
     Refused as ModelRefused, Request as ModelRequest, RequestId, Timestamp,
     WaitStatus as ModelWaitStatus, admit_now, judge, wait_status,
 };
@@ -46,7 +46,9 @@ use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, ForegroundExecutor, Task};
 
 use crate::declare::{DeclareOutcome, KindClash, PoolConfig, ProjectRef};
-use crate::guards::{GuardInputs, GuardReaders, due_guards, read_guards, read_guards_now};
+use crate::guards::{
+    Fresh, GuardInputs, GuardReaders, due_guards, read_guards_now, read_quick, read_script,
+};
 use crate::machine_store::{LockBusy, LockWait, MachineStore};
 use crate::mixed::{MachineHalfUnwritten, transact_mixed};
 use crate::project_store::ProjectStore;
@@ -441,6 +443,13 @@ enum Op {
         change: Option<(Level, HolderLabel)>,
     },
     Poll,
+    /// A guard script finished (outside the queue): records its reading and grants what it opens.
+    ScriptRead {
+        pool: String,
+        value: GuardValue,
+        note: Option<String>,
+        at: Timestamp,
+    },
     Drain {
         /// Whether holds not bound to a live process go too (a drain) or only waiters (closing).
         holds: bool,
@@ -467,6 +476,8 @@ struct State {
     project_table: PoolTable,
     machine_table: PoolTable,
     guard_notes: BTreeMap<String, String>,
+    /// The guard scripts running now, outside the queue; each pool's script runs once at a time.
+    scripts_running: BTreeSet<String>,
     flagged: BTreeSet<HoldId>,
     /// Since when each `mixed` waiter of this broker has been first in its machine pool.
     heads: BTreeMap<(RequestId, String), Timestamp>,
@@ -938,6 +949,8 @@ struct Done<T> {
     project_table: Option<PoolTable>,
     machine_table: Option<PoolTable>,
     notes: BTreeMap<String, String>,
+    /// The script guards due that no result was given for: the broker runs them beside the queue.
+    script_due: Vec<(String, String)>,
 }
 
 enum TxError {
@@ -1002,7 +1015,8 @@ struct TxInput {
     project: Arc<ProjectStore>,
     machine: Option<Arc<MachineStore>>,
     guards: GuardInputs,
-    executor: BackgroundExecutor,
+    /// The readings of guard scripts that finished outside the queue, recorded by this transaction.
+    scripted: Fresh,
 }
 
 async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<Done<T>, TxError> {
@@ -1032,7 +1046,39 @@ async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<
         input.now,
         input.guards.interval,
     );
-    let fresh = read_guards(&input.guards, due, input.now, &input.executor).await;
+    let (mut fresh, scripts) = read_quick(&input.guards, due, input.now);
+    let mut script_due = Vec::new();
+    for (pool, script) in scripts {
+        if input.scripted.readings.readings.contains_key(&pool) {
+            continue;
+        }
+        // A reading older than the interval must not keep admitting while its script runs: it
+        // fails the guard until the script's own reading comes (taken a millisecond later at
+        // the least, since a recorded reading is only replaced by a newer one).
+        let read_before = tables.iter().any(|table| {
+            table
+                .pools
+                .get(&pool)
+                .and_then(|state| state.guard.as_ref())
+                .is_some_and(|guard| guard.reading.is_some())
+        });
+        if read_before {
+            fresh.readings = std::mem::take(&mut fresh.readings).with(
+                &pool,
+                GuardValue::ScriptExit(-1),
+                Timestamp(input.now.0.saturating_sub(1)),
+            );
+            fresh
+                .notes
+                .insert(pool.clone(), format!("guard script {script} is running"));
+        }
+        script_due.push((pool, script));
+    }
+    fresh
+        .readings
+        .readings
+        .extend(input.scripted.readings.readings);
+    fresh.notes.extend(input.scripted.notes);
     let readings = fresh.readings;
     let mut done = Done {
         value: None,
@@ -1042,6 +1088,7 @@ async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<
         project_table: None,
         machine_table: None,
         notes: fresh.notes,
+        script_due,
     };
     match (input.stores.machine, input.stores.project, &input.machine) {
         (true, true, Some(machine)) => {
@@ -1489,7 +1536,7 @@ impl Shared {
                 }
             }),
             guards: self.guards.clone(),
-            executor: self.parts.background.clone(),
+            scripted: Fresh::default(),
         }
     }
 
@@ -1501,11 +1548,19 @@ impl Shared {
         extra: BTreeSet<String>,
         change: Change<T>,
     ) -> Result<Done<T>, TxError> {
-        let mut stores = stores.or(self.waiting_stores());
-        if self.parts.machine.is_none() {
-            stores.machine = false;
-        }
         let input = self.tx_input(stores, extra, true);
+        self.tx_with(input, change).await
+    }
+
+    async fn tx_with<T: Send + 'static>(
+        self: &Rc<Self>,
+        mut input: TxInput,
+        change: Change<T>,
+    ) -> Result<Done<T>, TxError> {
+        input.stores = input.stores.or(self.waiting_stores());
+        if self.parts.machine.is_none() {
+            input.stores.machine = false;
+        }
         let result = self
             .parts
             .background
@@ -1540,8 +1595,50 @@ impl Shared {
         result
     }
 
+    /// Runs the guard scripts a transaction found due, each on the background executor and none
+    /// in the queue: the result comes back as an [`Op::ScriptRead`].
+    fn start_scripts(self: &Rc<Self>, due: &[(String, String)]) {
+        for (pool, script) in due {
+            if !self.state.borrow_mut().scripts_running.insert(pool.clone()) {
+                continue;
+            }
+            let weak = Rc::downgrade(self);
+            let inputs = self.guards.clone();
+            let background = self.parts.background.clone();
+            let (pool, script) = (pool.clone(), script.clone());
+            self.parts
+                .foreground
+                .spawn(async move {
+                    let (value, note) = {
+                        let executor = background.clone();
+                        background
+                            .spawn(async move { read_script(&inputs, &script, &executor).await })
+                            .await
+                    };
+                    let Some(this) = weak.upgrade() else {
+                        return;
+                    };
+                    let at = this.context.now();
+                    let mut state = this.state.borrow_mut();
+                    state.scripts_running.remove(&pool);
+                    let open = !(state.closed || state.draining);
+                    drop(state);
+                    if open {
+                        this.push(Op::ScriptRead {
+                            pool,
+                            value,
+                            note,
+                            at,
+                        });
+                    }
+                })
+                .detach();
+        }
+    }
+
     /// Takes in a transaction's tables, prunings, notes and grants.
     fn absorb<T>(self: &Rc<Self>, done: &Done<T>) {
+        self.start_scripts(&done.script_due);
         {
             let mut state = self.state.borrow_mut();
             if let Some(table) = &done.project_table {
@@ -2003,6 +2100,38 @@ impl Shared {
                 );
             }
             Op::Poll => self.run_poll().await,
+            Op::ScriptRead {
+                pool,
+                value,
+                note,
+                at,
+            } => {
+                let mut input = self.tx_input(
+                    Stores {
+                        project: true,
+                        machine: false,
+                    },
+                    BTreeSet::new(),
+                    true,
+                );
+                input.scripted.readings = GuardReadings::default().with(&pool, value, at);
+                if let Some(note) = &note {
+                    input.scripted.notes.insert(pool.clone(), note.clone());
+                }
+                let result = self.tx_with(input, Box::new(|_, _| Ok(()))).await;
+                if result.is_ok() && note.is_none() {
+                    self.state.borrow_mut().guard_notes.remove(&pool);
+                }
+                self.after(
+                    result,
+                    Op::ScriptRead {
+                        pool,
+                        value,
+                        note,
+                        at,
+                    },
+                );
+            }
             Op::Drain { holds, done } => {
                 self.run_drain(holds).await;
                 if let Some(done) = done {
@@ -2700,6 +2829,7 @@ fn admit_in_stores(
         project_table: None,
         machine_table: None,
         notes: BTreeMap::new(),
+        script_due: Vec::new(),
     };
     let (holds, satisfied) = match (stores.machine, stores.project) {
         (true, true) => {

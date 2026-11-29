@@ -6,7 +6,12 @@
 //! pool applies the one reading stored in `machine.toml`. A script runs from the pinned copy of
 //! the definitions with `pools.guard_script_timeout_seconds`; its exit code is the reading (0
 //! passes) and its first output line is shown beside it. A script that times out or cannot start
-//! fails the guard with that reason.
+//! fails the guard with that reason. A disk guard's path is read as written (an absolute path, the
+//! kind a machine pool needs), or from the project folder (`{project_folder}`, or no path).
+//!
+//! Only the guards that need no process are read inside a broker transaction; a due script is
+//! handed back to the broker, which runs it beside its operation queue and records the reading
+//! with a later operation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -178,22 +183,30 @@ pub(crate) fn due_guards(
     due
 }
 
-/// Reads every guard of `due` at `now`.
-pub(crate) async fn read_guards(
+/// Reads the guards of `due` that need no process (memory, disk) at `now`, and returns the script
+/// guards of `due` (pool, script) unread: a script is run by [`read_script`], outside the
+/// transaction that asked, so a slow script never holds up the broker's store changes.
+pub(crate) fn read_quick(
     inputs: &GuardInputs,
     due: Vec<(String, GuardCheck)>,
     now: Timestamp,
-    executor: &BackgroundExecutor,
-) -> Fresh {
+) -> (Fresh, Vec<(String, String)>) {
     let mut fresh = Fresh::default();
+    let mut scripts = Vec::new();
     for (pool, check) in due {
-        let (value, note) = read_one(inputs, &check, executor).await;
-        fresh.readings = std::mem::take(&mut fresh.readings).with(&pool, value, now);
-        if let Some(note) = note {
-            fresh.notes.insert(pool, note);
+        match check {
+            GuardCheck::Script(script) => scripts.push((pool, script)),
+            check => {
+                let (value, note) =
+                    quick_value(inputs, &check).unwrap_or((GuardValue::ScriptExit(-1), None));
+                fresh.readings = std::mem::take(&mut fresh.readings).with(&pool, value, now);
+                if let Some(note) = note {
+                    fresh.notes.insert(pool, note);
+                }
+            }
         }
     }
-    fresh
+    (fresh, scripts)
 }
 
 /// Reads the guards of `due` that need no process (memory, disk); a due script guard is left
@@ -224,8 +237,13 @@ fn quick_value(inputs: &GuardInputs, check: &GuardCheck) -> Option<(GuardValue, 
             ),
         }),
         GuardCheck::FreeDiskGb { path, .. } => {
+            // `{project_folder}` is the folder the guard reads from (`disk_root`); an absolute
+            // path (the only kind a machine pool's guard has, so every project reads the one the
+            // project that set the pool wrote) is read as it is.
             let path = match path {
-                Some(path) => inputs.disk_root.join(path),
+                Some(path) => inputs
+                    .disk_root
+                    .join(path.replace("{project_folder}", &inputs.disk_root.to_string_lossy())),
                 None => inputs.disk_root.clone(),
             };
             Some(match inputs.readers.free_disk_bytes(&path) {
@@ -240,26 +258,22 @@ fn quick_value(inputs: &GuardInputs, check: &GuardCheck) -> Option<(GuardValue, 
     }
 }
 
-async fn read_one(
+/// Runs the guard script `script` and gives its reading and the text shown beside it.
+pub(crate) async fn read_script(
     inputs: &GuardInputs,
-    check: &GuardCheck,
+    script: &str,
     executor: &BackgroundExecutor,
 ) -> (GuardValue, Option<String>) {
-    match check {
-        GuardCheck::Script(script) => {
-            let run = ScriptRun {
-                script: script.clone(),
-                dir: inputs.definitions.clone(),
-                timeout: inputs.script_timeout,
-            };
-            match inputs.readers.run_script(run, executor.clone()).await {
-                Ok(output) => (
-                    GuardValue::ScriptExit(output.exit),
-                    (!output.first_line.is_empty()).then_some(output.first_line),
-                ),
-                Err(reason) => (GuardValue::ScriptExit(-1), Some(reason)),
-            }
-        }
-        _ => quick_value(inputs, check).unwrap_or((GuardValue::ScriptExit(-1), None)),
+    let run = ScriptRun {
+        script: script.to_string(),
+        dir: inputs.definitions.clone(),
+        timeout: inputs.script_timeout,
+    };
+    match inputs.readers.run_script(run, executor.clone()).await {
+        Ok(output) => (
+            GuardValue::ScriptExit(output.exit),
+            (!output.first_line.is_empty()).then_some(output.first_line),
+        ),
+        Err(reason) => (GuardValue::ScriptExit(-1), Some(reason)),
     }
 }

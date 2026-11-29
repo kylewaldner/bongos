@@ -355,6 +355,8 @@ mod broker_tests;
 #[cfg(test)]
 mod checks_tests;
 #[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
 mod hooks_tests;
 #[cfg(test)]
 mod lanes_tests;
