@@ -16,7 +16,9 @@
 //! - A drain takes back the holds of a granted key not started yet: the key waits again with no
 //!   request and is asked again once its broker undrains or starts. So does a grant that lands
 //!   while the broker drains, or whose holds the drain removed after it landed. The run's own
-//!   holds (`Level::Run`) are asked again by the broker itself when it starts.
+//!   holds (`Level::Run`) are asked again by the broker itself when it starts; when a fresh
+//!   broker takes the drained one's place (a start after a finished handover), the run asks the
+//!   fresh one for them, and every key the drained one gave up is asked of the fresh one.
 //! - The runtime is locked while it asks, so [`PoolsNodeAdmission`] only reads and writes the
 //!   slots it shares with [`PoolsNodes`] and sends it a message; [`PoolsNodes`] owns the waits and
 //!   the leases on the foreground and handles the messages in order.
@@ -808,6 +810,7 @@ impl Worker {
         let asks: Vec<(Rc<PoolBroker>, String, Vec<Need>)> = {
             let mut guard = this.borrow_mut();
             let worker = &mut *guard;
+            worker.carry_run_holds();
             let mut ready = Vec::new();
             let mut kept = Vec::new();
             for (run, needs) in std::mem::take(&mut worker.run_parked) {
@@ -875,6 +878,31 @@ impl Worker {
         let waits = worker.run_waits.entry(run).or_default();
         waits.retain(|wait| !wait.done.get());
         waits.push(RunWait { done, _task: task });
+    }
+
+    /// A run's own holds that a drain gave up in a broker that is no longer the run's (a start
+    /// after a finished handover opened a fresh one, and the drained one never grants them
+    /// again) leave the run and are asked again of the run's broker, at `Level::Run`.
+    fn carry_run_holds(&mut self) {
+        let runs: Vec<String> = self.run_holds.keys().cloned().collect();
+        for run in runs {
+            let Some(broker) = self.broker_of(&run) else {
+                continue;
+            };
+            let Some(leases) = self.run_holds.get_mut(&run) else {
+                continue;
+            };
+            let (stale, kept): (Vec<Lease>, Vec<Lease>) = std::mem::take(leases)
+                .into_iter()
+                .partition(|lease| lease.is_given_up() && !lease.is_of(&broker));
+            *leases = kept;
+            if leases.is_empty() {
+                self.run_holds.remove(&run);
+            }
+            for lease in stale {
+                self.run_parked.push((run.clone(), lease.needs().to_vec()));
+            }
+        }
     }
 
     /// What a broker's writer change needs at once, before the engine can ask again: binds the

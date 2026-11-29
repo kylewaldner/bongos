@@ -102,6 +102,8 @@ pub enum Refused {
         set_by: Option<ProjectRef>,
         text: String,
     },
+    /// The pool was declared by an earlier verified commit of this writer and is not any more.
+    NoLongerDeclared { pool: String },
     /// The writer is moving to the engine host.
     Draining,
     /// The broker is gone.
@@ -115,6 +117,7 @@ impl Refused {
     pub fn pool(&self) -> Option<&str> {
         match self {
             Refused::Undeclared { pool }
+            | Refused::NoLongerDeclared { pool }
             | Refused::BadNeed { pool, .. }
             | Refused::OwnHold { pool, .. }
             | Refused::KindClash { pool, .. } => Some(pool),
@@ -130,6 +133,7 @@ impl fmt::Display for Refused {
             Refused::Undeclared { pool } => {
                 write!(f, "pool `{pool}` is not declared in pools/pools.toml")
             }
+            Refused::NoLongerDeclared { pool } => write!(f, "pool `{pool}` is no longer declared"),
             Refused::BadNeed { pool, reason } => write!(f, "pool `{pool}`: {reason}"),
             Refused::OwnHold {
                 pool,
@@ -464,6 +468,11 @@ struct State {
     clashes: BTreeMap<String, KindClash>,
     /// The declared pools with `hold_while_waiting`.
     hold_while_waiting: BTreeSet<String>,
+    /// The pools the last declaration named.
+    declared: BTreeSet<String>,
+    /// The pools an earlier declaration named and a later one did not: their live holds stay,
+    /// new requests naming them are refused.
+    removed: BTreeSet<String>,
     pending: BTreeMap<RequestId, Pending>,
     leases: BTreeMap<RequestId, Weak<LeaseInner>>,
     ops: VecDeque<Op>,
@@ -487,7 +496,8 @@ struct State {
 struct Shared {
     parts: BrokerParts,
     context: StoreContext,
-    guards: GuardInputs,
+    /// Its definitions follow each new verified commit ([`PoolBroker::set_definitions`]).
+    guards: RefCell<GuardInputs>,
     state: RefCell<State>,
     listeners: RefCell<Vec<Rc<dyn Fn(&PoolsEvent)>>>,
     /// Called after every drain, undrain and start.
@@ -518,6 +528,7 @@ impl PoolBroker {
         let guards = GuardInputs {
             readers: parts.readers.clone(),
             definitions: parts.definitions.clone(),
+            pin: None,
             disk_root: parts.disk_root.clone(),
             interval: parts.timing.guard_interval,
             script_timeout: parts.timing.guard_script_timeout,
@@ -525,7 +536,7 @@ impl PoolBroker {
         let shared = Rc::new(Shared {
             parts,
             context,
-            guards,
+            guards: RefCell::new(guards),
             state: RefCell::new(State::default()),
             listeners: RefCell::new(Vec::new()),
             writer_listeners: RefCell::new(Vec::new()),
@@ -572,7 +583,8 @@ impl PoolBroker {
 
     /// Registers the project's pools in its store and its machine pools in the machine store. A
     /// machine pool another project set with another kind is refused: requests naming it get
-    /// [`Refused::KindClash`].
+    /// [`Refused::KindClash`]. A pool an earlier declaration named and this one does not keeps its
+    /// live holds; new requests naming it get [`Refused::NoLongerDeclared`].
     pub fn declare(
         &self,
         project: Vec<PoolConfig>,
@@ -599,6 +611,18 @@ impl PoolBroker {
             let outcome = work.await?;
             {
                 let mut state = shared.state.borrow_mut();
+                let named: BTreeSet<String> = project
+                    .iter()
+                    .chain(&machine)
+                    .map(|config| config.name.clone())
+                    .collect();
+                let gone: Vec<String> = state.declared.difference(&named).cloned().collect();
+                for pool in gone {
+                    state.clashes.remove(&pool);
+                    state.removed.insert(pool);
+                }
+                state.removed.retain(|pool| !named.contains(pool));
+                state.declared = named;
                 for config in &project {
                     state.scopes.insert(config.name.clone(), PoolScope::Project);
                 }
@@ -626,6 +650,23 @@ impl PoolBroker {
             shared.push(Op::Poll);
             Ok(outcome)
         })
+    }
+
+    /// Guard scripts run from `definitions` from now on (a new verified commit's pinned copy,
+    /// kept alive by `pin` as long as a script reading it runs or until the next commit's).
+    pub fn set_definitions(
+        &self,
+        definitions: Option<PathBuf>,
+        pin: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    ) {
+        let mut guards = self.shared.guards.borrow_mut();
+        guards.definitions = definitions;
+        guards.pin = pin;
+    }
+
+    /// The definitions guard scripts run from now.
+    pub fn definitions(&self) -> Option<PathBuf> {
+        self.shared.guards.borrow().definitions.clone()
     }
 
     /// Whether pool `pool` was declared with `hold_while_waiting`.
@@ -756,23 +797,45 @@ impl PoolBroker {
     }
 }
 
-impl Drop for PoolBroker {
-    fn drop(&mut self) {
-        let pending = {
+impl PoolBroker {
+    /// Closes the broker (as dropping it does, which a holder of a clone may delay): every
+    /// pending wait and every wait a drain gave up answers [`Refused::Closed`], and nothing is
+    /// asked again. A broker that was never drained removes this process's waiter rows; a drained
+    /// one removed them already, and writes no store again, so it never touches the rows of a
+    /// broker opened after it over the same stores. Closing twice does nothing more.
+    pub fn close(&self) {
+        let (pending, given_up, drained) = {
             let mut state = self.shared.state.borrow_mut();
+            if state.closed {
+                return;
+            }
             state.closed = true;
             state.timer_on = false;
             state.timer_generation += 1;
-            state.given_up.clear();
             state.scripts_running.clear();
-            std::mem::take(&mut state.pending)
+            (
+                std::mem::take(&mut state.pending),
+                std::mem::take(&mut state.given_up),
+                state.draining,
+            )
         };
-        // Each waiter's `ready` sees its sender gone and answers `Closed`.
+        // Each waiter's `ready` sees its sender gone and answers `Closed`; a given-up lease stays
+        // given up.
         drop(pending);
-        self.shared.push(Op::Drain {
-            holds: false,
-            done: None,
-        });
+        drop(given_up);
+        if !drained {
+            self.shared.push(Op::Drain {
+                holds: false,
+                done: None,
+            });
+        }
+        self.writer_changed();
+    }
+}
+
+impl Drop for PoolBroker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -865,6 +928,16 @@ struct LeaseInner {
 }
 
 impl Lease {
+    /// What the lease asked for: the pools it holds (or held before a drain gave them up).
+    pub fn needs(&self) -> &[Need] {
+        &self.inner.request.needs
+    }
+
+    /// Whether `broker` granted it (and grants it again after a drain).
+    pub fn is_of(&self, broker: &PoolBroker) -> bool {
+        Rc::ptr_eq(&self.inner.shared, &broker.shared)
+    }
+
     /// Whether a drain removed this lease's holds and they are not granted again yet: the lease
     /// holds nothing of what it asked for meanwhile.
     pub fn is_given_up(&self) -> bool {
@@ -1549,7 +1622,7 @@ impl Shared {
                     machine.once.clone()
                 }
             }),
-            guards: self.guards.clone(),
+            guards: self.guards.borrow().clone(),
             scripted: Fresh::default(),
         }
     }
@@ -1617,7 +1690,7 @@ impl Shared {
                 continue;
             }
             let weak = Rc::downgrade(self);
-            let inputs = self.guards.clone();
+            let inputs = self.guards.borrow().clone();
             let background = self.parts.background.clone();
             let (pool, script) = (pool.clone(), script.clone());
             self.parts
@@ -1878,8 +1951,8 @@ impl Shared {
         holder
     }
 
-    /// Refuses at once what can never be granted here: draining, an undeclared pool, a kind
-    /// clash.
+    /// Refuses at once what can never be granted here: draining, an undeclared pool or one no
+    /// longer declared, a kind clash.
     fn refuse_early(&self, needs: &[Need]) -> Option<Refused> {
         let state = self.state.borrow();
         if state.closed {
@@ -1889,6 +1962,11 @@ impl Shared {
             return Some(Refused::Draining);
         }
         for need in needs {
+            if state.removed.contains(&need.pool) {
+                return Some(Refused::NoLongerDeclared {
+                    pool: need.pool.clone(),
+                });
+            }
             if let Some(clash) = state.clashes.get(&need.pool) {
                 return Some(Refused::KindClash {
                     pool: need.pool.clone(),
@@ -2491,12 +2569,17 @@ impl Shared {
                 }
                 lease.holds.borrow_mut().clear();
                 lease.given_up.set(true);
-                self.state.borrow_mut().given_up.push((
+                // Its record is stale until a take-back grants it again (which records it anew).
+                let mut state = self.state.borrow_mut();
+                state.leases.remove(&lease.request.id);
+                state.given_up.push((
                     lease.request.clone(),
                     Answer::Lease(Rc::downgrade(&lease)),
                     true,
                 ));
             }
+            // Every waiter of this broker leaves its lines: none is first in one any more.
+            self.state.borrow_mut().heads.clear();
             // The drain gave up holds of leases: whoever handed them out takes them back now,
             // before anything can start on them while the stores are written.
             self.writer_changed();
@@ -2650,10 +2733,10 @@ impl Shared {
                 &self.context.host,
                 &named,
                 now,
-                self.guards.interval,
+                self.guards.borrow().interval,
             );
             // A due script guard is never run here: the foreground does not wait for it.
-            read_guards_now(&self.guards, due, now)?
+            read_guards_now(&self.guards.borrow(), due, now)?
         };
         let machine_pools = self.machine_pools();
         let stores = self.stores_of(&model.needs);

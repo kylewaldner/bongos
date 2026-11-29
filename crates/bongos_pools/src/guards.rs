@@ -127,6 +127,8 @@ impl GuardReaders for SystemGuardReaders {
 pub(crate) struct GuardInputs {
     pub readers: Arc<dyn GuardReaders>,
     pub definitions: Option<PathBuf>,
+    /// Keeps `definitions` in place while a script reading them runs.
+    pub pin: Option<Arc<dyn std::any::Any + Send + Sync>>,
     /// The folder a disk guard without a path, or with a relative one, reads.
     pub disk_root: PathBuf,
     pub interval: Duration,
