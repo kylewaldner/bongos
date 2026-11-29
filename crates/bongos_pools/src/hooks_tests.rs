@@ -28,7 +28,7 @@ use crate::hooks::{
     Started, Surroundings, format_timeout, hook_decls, hook_env, record_key,
 };
 use crate::lanes_tests::LaneBench;
-use crate::participant::{CommitTexts, OnCommit, ReadCommit, redeclare_on_new_commits};
+use crate::participant::{CommitPin, CommitTexts, OnCommit, ReadCommit, redeclare_on_new_commits};
 use crate::store::PoolStore as _;
 use crate::store_test_support::host;
 use crate::{
@@ -1363,8 +1363,8 @@ fn settings() -> PoolsSettings {
 }
 
 // The event loop that declares the pools of each new verified commit: it answers a commit with
-// the pools its file gives, passes the texts on, skips other events and a commit it cannot read,
-// and goes on; events sent before it started are not lost.
+// the pools its file gives, runs guard scripts from its copy, passes the texts on, skips other
+// events and a commit it cannot read, and goes on; events sent before it started are not lost.
 #[gpui::test]
 async fn each_new_verified_commit_declares_its_pools(cx: &mut TestAppContext) {
     let world = World::new();
@@ -1393,6 +1393,10 @@ async fn each_new_verified_commit_declares_its_pools(cx: &mut TestAppContext) {
                 lanes: Some(format!("lanes of {commit}")),
                 queues: String::new(),
                 triggers: String::new(),
+                definitions: Some(CommitPin {
+                    path: std::path::PathBuf::from(format!("/pins/{commit}/definitions")),
+                    keep: std::sync::Arc::new(()),
+                }),
             })
         }
         .boxed_local()
@@ -1431,6 +1435,11 @@ async fn each_new_verified_commit_declares_its_pools(cx: &mut TestAppContext) {
     assert!(declared.contains(&"early".to_string()), "{declared:?}");
     assert!(declared.contains(&"later".to_string()), "{declared:?}");
     assert!(!declared.contains(&"broken".to_string()));
+    assert_eq!(
+        project.broker.definitions(),
+        Some(std::path::PathBuf::from("/pins/later/definitions")),
+        "guard scripts run from the latest commit's copy"
+    );
     let lanes: Vec<Option<String>> = seen
         .borrow()
         .iter()

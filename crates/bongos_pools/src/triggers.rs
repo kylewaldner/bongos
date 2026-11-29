@@ -561,6 +561,9 @@ impl TriggerLimits {
     }
 }
 
+/// Why a firing is refused while the writer drains.
+pub const DRAINING: &str = "the engine is moving to the host";
+
 /// What [`Triggers`] works with.
 pub struct TriggersParts {
     pub project: String,
@@ -585,6 +588,8 @@ pub(crate) struct Inner {
     pub(crate) parts: TriggersParts,
     decls: RefCell<Rc<Vec<TriggerDecl>>>,
     limits: Cell<TriggerLimits>,
+    /// A drain moves the writer away: no firing claims anything until a take-back.
+    drained: Cell<bool>,
 }
 
 /// The triggers of one project this process is the writer of. Cheap to clone.
@@ -926,7 +931,19 @@ impl Triggers {
             parts,
             decls: RefCell::new(Rc::new(Vec::new())),
             limits: Cell::new(limits),
+            drained: Cell::new(false),
         }))
+    }
+
+    /// While `drained`, every firing is refused before its claim ("the engine is moving to the
+    /// host"): a drain sets it, a take-back clears it.
+    pub fn set_drained(&self, drained: bool) {
+        self.0.drained.set(drained);
+    }
+
+    /// Whether a drain refuses every firing now.
+    pub fn is_drained(&self) -> bool {
+        self.0.drained.get()
     }
 
     pub fn project(&self) -> &str {
@@ -1140,6 +1157,11 @@ impl Triggers {
                     why: format!("trigger {name}: the dispatcher action is not supported yet"),
                 };
             }
+        }
+        if self.is_drained() {
+            return FireOutcome::Refused {
+                why: DRAINING.to_string(),
+            };
         }
         let Some(writer) = self.writer() else {
             return FireOutcome::Failed {

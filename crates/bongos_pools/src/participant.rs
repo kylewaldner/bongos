@@ -238,7 +238,12 @@ impl WriterParticipant for PoolsParticipant {
                 return;
             }
             log::info!("pools: {project} is written here again after a handover; fresh broker");
-            drop(self.checks.remove(project));
+            // Closed now, not when its last clone drops: whatever its drain gave up answers
+            // `Closed` and is asked again of the fresh broker once it opens, and it never writes
+            // the stores the fresh one opens over.
+            if let Some(drained) = self.checks.remove(project) {
+                drained.close();
+            }
         }
         let Some(repo) = OpenProjectRepos::listed(cx)
             .into_iter()
@@ -484,6 +489,30 @@ pub struct CommitTexts {
     pub queues: String,
     /// `triggers/triggers.toml`; empty when the commit has none.
     pub triggers: String,
+    /// The commit's pinned `definitions/` folder, which its guard scripts run in; `None` when it
+    /// was not kept.
+    pub definitions: Option<CommitPin>,
+}
+
+/// A pinned copy of a commit's `definitions/` folder, in place as long as a clone lives.
+#[derive(Clone)]
+pub struct CommitPin {
+    pub path: std::path::PathBuf,
+    pub keep: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for CommitPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitPin")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CommitPin {
+    fn eq(&self, other: &CommitPin) -> bool {
+        self.path == other.path
+    }
 }
 
 /// Reads [`CommitTexts`] of a commit.
@@ -492,7 +521,8 @@ pub type ReadCommit = Rc<dyn Fn(String) -> LocalBoxFuture<'static, Result<Commit
 /// Tells what a commit changed in the definitions: called with each commit's texts.
 pub type OnCommit = Rc<dyn Fn(&CommitTexts)>;
 
-/// Reads the texts of a commit of `repo` from its master copy, the files off the main thread.
+/// Reads the texts of a commit of `repo` from a pinned copy, the files off the main thread; the
+/// copy stays while the texts' [`CommitPin`] lives.
 fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit {
     Rc::new(move |commit| {
         let repo = repo.clone();
@@ -503,6 +533,10 @@ fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit 
                 .await
                 .map_err(|error| format!("{error:#}"))?;
             let definitions = pin.path().join(DEFINITIONS_DIR);
+            let pinned = CommitPin {
+                path: definitions.clone(),
+                keep: Arc::new(pin),
+            };
             let texts = background
                 .spawn(async move {
                     CommitTexts {
@@ -516,10 +550,10 @@ fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit 
                             .unwrap_or_default(),
                         triggers: std::fs::read_to_string(definitions.join(TRIGGERS_FILE))
                             .unwrap_or_default(),
+                        definitions: Some(pinned),
                     }
                 })
                 .await;
-            drop(pin);
             Ok(texts)
         }
         .boxed_local()
@@ -804,7 +838,9 @@ pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
         .detach();
 }
 
-/// Declares the pools of every new verified commit of `events` with `broker`, while it lives.
+/// Declares the pools of every new verified commit of `events` with `broker`, while it lives,
+/// and runs its guard scripts from that commit's pinned definitions from then on. A pool the
+/// new commit no longer declares keeps its live holds and refuses new requests.
 pub(crate) fn redeclare_on_new_commits(
     broker: &Rc<PoolBroker>,
     mut events: impl Stream<Item = RepoEvent> + Unpin + 'static,
@@ -834,6 +870,10 @@ pub(crate) fn redeclare_on_new_commits(
                 let Some(broker) = weak.upgrade() else {
                     return;
                 };
+                // Guard scripts run from the commit whose pools they guard.
+                if let Some(pin) = &texts.definitions {
+                    broker.set_definitions(Some(pin.path.clone()), Some(pin.keep.clone()));
+                }
                 let (project, machine) =
                     pool_configs(&texts.pools, DeclDefaults::from_settings(&settings));
                 let declared = broker.declare(project, machine);

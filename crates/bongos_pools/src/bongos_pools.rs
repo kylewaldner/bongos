@@ -488,6 +488,8 @@ mod checks_tests;
 #[cfg(test)]
 mod guard_tests;
 #[cfg(test)]
+mod handover_tests;
+#[cfg(test)]
 mod hooks_tests;
 #[cfg(test)]
 mod lanes_tests;

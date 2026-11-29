@@ -338,12 +338,15 @@ fn the_profiles_schedule_wins(cx: &mut TestAppContext) {
 /// A project repository `p` in `root` whose committed definitions hold `triggers` as
 /// `triggers/triggers.toml`, that commit verified in its open state store.
 async fn trigger_project(root: &std::path::Path, triggers: &str) -> ProjectRepo {
+    project_with(root, &[(TRIGGERS_FILE, triggers)]).await
+}
+
+/// A project `p` whose one commit, the verified one, has `files` in its definitions.
+async fn project_with(root: &std::path::Path, files: &[(&str, &str)]) -> ProjectRepo {
     let location = crate::broker_tests::location(root, "p");
     let definitions = location.repository.join(DEFINITIONS_DIR);
-    for (path, text) in [
-        ("project.toml", "schema = 1\nid = \"p\"\ntitle = \"P\"\n"),
-        (TRIGGERS_FILE, triggers),
-    ] {
+    let project = ("project.toml", "schema = 1\nid = \"p\"\ntitle = \"P\"\n");
+    for (path, text) in std::iter::once(&project).chain(files) {
         let path = definitions.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -367,6 +370,30 @@ async fn trigger_project(root: &std::path::Path, triggers: &str) -> ProjectRepo 
     ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
 }
 
+/// Pools on, the machine store in `machine`, and `repo` the only open project.
+fn use_pools_settings(cx: &mut TestAppContext, machine: &std::path::Path, repo: &ProjectRepo) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        PoolsSettings::register(cx);
+        PoolsSettings::override_global(
+            PoolsSettings {
+                enabled: true,
+                machine_store_dir: Some(machine.to_path_buf()),
+                poll_interval: std::time::Duration::from_millis(250),
+                lock_timeout: std::time::Duration::from_secs(5),
+                mixed_head: std::time::Duration::from_secs(5),
+                guard_interval: std::time::Duration::from_secs(5),
+                guard_settle: std::time::Duration::from_secs(5),
+                guard_script_timeout: std::time::Duration::from_secs(30),
+                max_hold: None,
+            },
+            cx,
+        );
+        OpenProjectRepos::list_for_test(LoadedProject::new(repo.clone()), cx);
+    });
+}
+
 // A real writer start (the pinned verified commit's `triggers/triggers.toml`) opens the broker
 // and starts the project's scheduler, whose first sweep fires the due slot; its starts go to the
 // broker's list; a drain stops the scheduler and a take-back runs it again.
@@ -381,26 +408,7 @@ async fn a_writer_start_runs_the_scheduler(cx: &mut TestAppContext) {
         .and_then(|state| state.writer())
         .unwrap()
         .clone();
-    cx.update(|cx| {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        PoolsSettings::register(cx);
-        PoolsSettings::override_global(
-            PoolsSettings {
-                enabled: true,
-                machine_store_dir: Some(machine.path().to_path_buf()),
-                poll_interval: std::time::Duration::from_millis(250),
-                lock_timeout: std::time::Duration::from_secs(5),
-                mixed_head: std::time::Duration::from_secs(5),
-                guard_interval: std::time::Duration::from_secs(5),
-                guard_settle: std::time::Duration::from_secs(5),
-                guard_script_timeout: std::time::Duration::from_secs(30),
-                max_hold: None,
-            },
-            cx,
-        );
-        OpenProjectRepos::list_for_test(LoadedProject::new(repo.clone()), cx);
-    });
+    use_pools_settings(cx, machine.path(), &repo);
     let engine = Rc::new(RunEngine::default());
     let now = Rc::new(Cell::new(base() + hours(3) + minutes(5)));
     let clock = now.clone();
@@ -466,4 +474,222 @@ fn end_runs_of(engine: &RunEngine) {
     for run in engine.started() {
         engine.set(&run, RunStatus::Succeeded);
     }
+}
+
+/// The engine host's triggers of `bench`'s project: over the same store and clock (the writer
+/// moved to it), with an engine and listeners of their own.
+fn host_triggers(
+    bench: &Bench,
+    cx: &mut TestAppContext,
+) -> (
+    crate::Triggers,
+    Rc<RunEngine>,
+    futures::channel::mpsc::UnboundedReceiver<TriggerEvent>,
+) {
+    let engine = Rc::new(RunEngine::default());
+    let events = TriggerEvents::default();
+    let heard = events.subscribe();
+    let clock = bench.now.clone();
+    let triggers = cx.update(|cx| {
+        crate::Triggers::new(crate::TriggersParts {
+            project: "p".to_string(),
+            writer: Arc::downgrade(&bench.writer),
+            engine: engine.clone(),
+            host: bench.host.clone(),
+            profile: None,
+            clock: Rc::new(move || clock.get()),
+            zone: utc_zone(),
+            limits: crate::TriggerLimits::default(),
+            starts: crate::InFlightStarts::default(),
+            events,
+            foreground: cx.foreground_executor().clone(),
+            background: cx.background_executor().clone(),
+        })
+    });
+    triggers.set_text(&file(&[nightly("")]));
+    (triggers, engine, heard)
+}
+
+fn heard_now(
+    heard: &mut futures::channel::mpsc::UnboundedReceiver<TriggerEvent>,
+) -> Vec<TriggerEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = heard.try_recv() {
+        events.push(event);
+    }
+    events
+}
+
+// A window handing over to a host: the drain stops the window's timers and refuses every firing
+// of its triggers before the host starts, so the next slot fires once, in the host.
+#[gpui::test]
+fn handover_stops_the_windows_timers_and_the_host_fires_the_next_slot(cx: &mut TestAppContext) {
+    let mut window = Bench::new("p", &file(&[nightly("")]), cx);
+    let window_book = TriggerBook::default();
+    window.at(hours(1));
+    cx.update(|cx| window_book.start(window.triggers.clone(), cx));
+    cx.run_until_parked();
+
+    // The drain, before the host's start.
+    window.at(hours(2));
+    assert!(window_book.stop("p"));
+    assert!(!window_book.is_scheduling("p"));
+    assert_eq!(
+        cx.update(|cx| window.triggers.fire("nightly", manual(), cx)),
+        FireOutcome::Refused {
+            why: crate::triggers::DRAINING.to_string()
+        },
+        "no claim begins in the window once it drains"
+    );
+    let (host, host_engine, mut host_heard) = host_triggers(&window, cx);
+    let host_book = TriggerBook::default();
+    cx.update(|cx| host_book.start(host, cx));
+    cx.run_until_parked();
+    assert!(host_engine.requests().is_empty(), "no slot is due yet");
+
+    window.at(hours(3));
+    cx.executor().advance_clock(WAKE_AT_MOST * 2);
+    cx.run_until_parked();
+    assert!(
+        window.engine.requests().is_empty(),
+        "the window fired nothing"
+    );
+    assert!(window.events().is_empty());
+    assert_eq!(host_engine.requests().len(), 1, "the host fired the slot");
+    let run = crate::read_trigger(&window.writer, "nightly")
+        .unwrap()
+        .unwrap()
+        .last_run
+        .unwrap();
+    assert_eq!(
+        heard_now(&mut host_heard),
+        [TriggerEvent::Fired {
+            project: "p".to_string(),
+            trigger: "nightly".to_string(),
+            run,
+        }]
+    );
+    assert_eq!(window.record("nightly").last_slot, stamp_of(hours(3)));
+}
+
+// A failed handover (the host dies before it starts): the take-back accepts firings again and
+// runs the window's scheduler, which fires the next slot once.
+#[gpui::test]
+fn handover_take_back_starts_the_windows_timers_again(cx: &mut TestAppContext) {
+    let window = Bench::new("p", &file(&[nightly("")]), cx);
+    let book = TriggerBook::default();
+    window.at(hours(1));
+    cx.update(|cx| book.start(window.triggers.clone(), cx));
+    cx.run_until_parked();
+    assert!(book.stop("p"));
+    assert!(window.triggers.is_drained());
+
+    window.at(hours(3));
+    cx.executor().advance_clock(WAKE_AT_MOST * 2);
+    cx.run_until_parked();
+    assert!(
+        window.engine.requests().is_empty(),
+        "nothing fires while drained"
+    );
+
+    assert!(cx.update(|cx| book.resume("p", cx)));
+    assert!(!window.triggers.is_drained());
+    cx.run_until_parked();
+    assert_eq!(window.engine.requests().len(), 1, "the slot fires once");
+    cx.executor().advance_clock(WAKE_AT_MOST * 2);
+    cx.run_until_parked();
+    assert_eq!(window.engine.requests().len(), 1);
+}
+
+// The production start of the participant: the broker opens over the pinned verified commit,
+// declares the pools of its `pools/pools.toml` and runs guard scripts from that copy. A drain
+// stops the scheduler and refuses firings; a start after a finished handover (the broker still
+// drained) closes the drained broker and opens a fresh one, which declares the pools again and
+// takes requests.
+#[gpui::test]
+async fn handover_a_start_after_a_finished_handover_opens_a_fresh_broker(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let machine = TempDir::new().unwrap();
+    let pools = "schema = 1\n[[pool]]\nname = \"db\"\nkind = \"mutex\"\n";
+    let repo = project_with(
+        root.path(),
+        &[
+            (crate::POOLS_FILE, pools),
+            (TRIGGERS_FILE, &file(&[nightly("")])),
+        ],
+    )
+    .await;
+    use_pools_settings(cx, machine.path(), &repo);
+    let engine = Rc::new(RunEngine::default());
+    let now = Rc::new(Cell::new(base() + hours(3)));
+    let clock = now.clone();
+    let book = TriggerBook::default();
+    let events = TriggerEvents::default();
+    let mut heard = events.subscribe();
+    let checks = PoolsForChecks::new();
+    let (opened, mut inserted) = futures::channel::mpsc::unbounded();
+    checks.on_insert(move |broker| {
+        opened.unbounded_send(broker.clone()).ok();
+    });
+    let participant = PoolsParticipant::new(checks.clone())
+        .with_triggers(book.clone(), events)
+        .with_engine(engine.clone(), Rc::new(|_: &str, _: &str, _: &mut App| {}))
+        .with_trigger_world(
+            Rc::new(move || clock.get()),
+            utc_zone(),
+            Rc::new(TestTriggerHost {
+                repo: root.path().join("app"),
+                unattended: Cell::new(true),
+            }),
+        );
+
+    cx.update(|cx| participant.started("p", cx));
+    let first = inserted.next().await.expect("the broker opens");
+    // The scheduler starts once the verified commit's triggers are read: its first sweep fires.
+    heard.next().await.expect("the 03:00 slot fires");
+    cx.run_until_parked();
+    end_runs_of(&engine);
+    let definitions = first.definitions().expect("a pinned copy");
+    assert!(definitions.join(crate::POOLS_FILE).is_file());
+    assert!(first.tables().0.pools.contains_key("db"), "declared");
+    let request = |owner: &str, pool: &str| {
+        crate::broker_tests::ask(owner, &[crate::broker_tests::need(pool)])
+    };
+    let granted = crate::broker_tests::watch(cx, first.acquire(request("x", "db")));
+    cx.run_until_parked();
+    drop(crate::broker_tests::lease(&granted));
+    assert!(book.is_scheduling("p"));
+
+    cx.update(|cx| participant.drain("p", cx)).await;
+    assert!(first.is_draining());
+    assert!(!book.is_scheduling("p"));
+    let triggers = book.get("p").unwrap();
+    assert_eq!(
+        cx.update(|cx| triggers.fire("nightly", manual(), cx)),
+        FireOutcome::Refused {
+            why: crate::triggers::DRAINING.to_string()
+        }
+    );
+
+    // The host wrote and let the writer go; this process writes again, the next day.
+    now.set(base() + days(1) + hours(3));
+    cx.update(|cx| participant.started("p", cx));
+    let fresh = inserted.next().await.expect("a fresh broker opens");
+    heard
+        .next()
+        .await
+        .expect("the next slot fires from the fresh start");
+    cx.run_until_parked();
+    assert_eq!(engine.started().len(), 2, "one firing per slot");
+    assert!(!Rc::ptr_eq(&first, &fresh));
+    assert!(first.is_draining(), "the drained broker is closed");
+    assert!(first.given_up().is_empty());
+    assert!(!fresh.is_draining());
+    assert!(fresh.tables().0.pools.contains_key("db"));
+    let granted = crate::broker_tests::watch(cx, fresh.acquire(request("y", "db")));
+    cx.run_until_parked();
+    drop(crate::broker_tests::lease(&granted));
+    assert!(book.is_scheduling("p"), "the fresh start runs the timers");
+    assert!(!book.get("p").unwrap().is_drained());
 }

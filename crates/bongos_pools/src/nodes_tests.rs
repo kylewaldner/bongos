@@ -26,7 +26,7 @@ use crate::{PoolConfig, PoolStore as _, PoolsForChecks, PoolsNodes, validate_nod
 /// The scripted runner, its processes alive as the world's probe sees them (a start time of
 /// 1000 + pid).
 #[derive(Default)]
-struct LiveRunner(FakeRunner);
+pub(crate) struct LiveRunner(pub(crate) FakeRunner);
 
 fn alive(record: ProcessRecord) -> ProcessRecord {
     ProcessRecord {
@@ -63,7 +63,7 @@ impl Runner for LiveRunner {
     }
 }
 
-const SINGLE: &str = r#"
+pub(crate) const SINGLE: &str = r#"
 schema = 1
 name = "single"
 start = "work"
@@ -155,7 +155,7 @@ kind = "success"
 
 /// `first` takes `h` (held while waiting), `second` waits at a gate and asks for `h` again,
 /// `third` asks for `q`.
-const KEEPING: &str = r#"
+pub(crate) const KEEPING: &str = r#"
 schema = 1
 name = "keeping"
 start = "first"
@@ -186,11 +186,11 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-fn run_id(n: u32) -> String {
+pub(crate) fn run_id(n: u32) -> String {
     format!("01890a5d-ac96-774b-bcce-b302{n:08x}")
 }
 
-fn key(node: &str) -> NodeKey {
+pub(crate) fn key(node: &str) -> NodeKey {
     NodeKey::new(node, 1)
 }
 
@@ -198,7 +198,7 @@ fn item(node: &str, index: u32) -> NodeKey {
     NodeKey::new(node, 1).in_branch("split", index)
 }
 
-fn keeping(name: &str) -> PoolConfig {
+pub(crate) fn keeping(name: &str) -> PoolConfig {
     PoolConfig {
         hold_while_waiting: true,
         ..pool(name, PoolKind::Mutex, 1)
@@ -206,19 +206,19 @@ fn keeping(name: &str) -> PoolConfig {
 }
 
 /// One project's broker, the nodes' side over it and a runtime asking it.
-struct Bench {
-    world: World,
-    project: Project,
-    brokers: Rc<PoolsForChecks>,
-    nodes: Rc<PoolsNodes>,
-    runtime: Runtime<LiveRunner>,
+pub(crate) struct Bench {
+    pub(crate) world: World,
+    pub(crate) project: Project,
+    pub(crate) brokers: Rc<PoolsForChecks>,
+    pub(crate) nodes: Rc<PoolsNodes>,
+    pub(crate) runtime: Runtime<LiveRunner>,
     /// How often the nodes' side woke the engine.
-    wakes: Rc<Cell<usize>>,
+    pub(crate) wakes: Rc<Cell<usize>>,
     temp: TempDir,
 }
 
 impl Bench {
-    fn new(cx: &mut TestAppContext, pools: Vec<PoolConfig>) -> Bench {
+    pub(crate) fn new(cx: &mut TestAppContext, pools: Vec<PoolConfig>) -> Bench {
         Bench::build(cx, pools, vec![], true, Box::new(|_| Some("p".to_string())))
     }
 
@@ -258,7 +258,7 @@ impl Bench {
         }
     }
 
-    fn add(&mut self, n: u32, text: &str) {
+    pub(crate) fn add(&mut self, n: u32, text: &str) {
         self.runtime
             .add(RunSpec {
                 id: run_id(n),
@@ -270,23 +270,23 @@ impl Bench {
     }
 
     /// Ticks the runtime and runs the brokers until both have nothing left to do.
-    fn settle(&mut self, cx: &mut TestAppContext) {
+    pub(crate) fn settle(&mut self, cx: &mut TestAppContext) {
         for _ in 0..4 {
             self.runtime.tick();
             cx.run_until_parked();
         }
     }
 
-    fn runner(&mut self) -> &mut FakeRunner {
+    pub(crate) fn runner(&mut self) -> &mut FakeRunner {
         &mut self.runtime.runner_mut().0
     }
 
-    fn table(&self) -> PoolTable {
+    pub(crate) fn table(&self) -> PoolTable {
         self.project.project_store.read().unwrap()
     }
 
     /// The owners holding `pool`, with their levels.
-    fn holders(&self, pool: &str) -> Vec<(String, Level)> {
+    pub(crate) fn holders(&self, pool: &str) -> Vec<(String, Level)> {
         self.table().pools[pool]
             .holds
             .iter()
@@ -300,7 +300,7 @@ impl Bench {
     }
 
     /// The owners waiting for `pool`, in line.
-    fn waiters(&self, pool: &str) -> Vec<String> {
+    pub(crate) fn waiters(&self, pool: &str) -> Vec<String> {
         self.table().pools[pool]
             .waiters
             .iter()
@@ -308,7 +308,7 @@ impl Bench {
             .collect()
     }
 
-    fn started(&self, n: u32, node: &str) -> usize {
+    pub(crate) fn started(&self, n: u32, node: &str) -> usize {
         self.runtime
             .events(&run_id(n))
             .unwrap()
@@ -332,7 +332,7 @@ impl Bench {
     }
 }
 
-fn step(node: &str) -> Level {
+pub(crate) fn step(node: &str) -> Level {
     Level::Step {
         key: key(node).to_string(),
     }
