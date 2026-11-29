@@ -709,6 +709,7 @@ impl Dispatcher {
             tree: setup.tree,
             env: setup.env,
             unattended: Some(unattended),
+            origin: None,
             definition_commit: pending.job.definition_commit.clone().map(CommitId),
             queue: false,
         }
