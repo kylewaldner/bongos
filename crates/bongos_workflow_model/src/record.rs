@@ -423,6 +423,8 @@ pub struct LaneRef {
 #[serde(rename_all = "snake_case")]
 pub enum UnattendedSource {
     Start,
+    /// A queue item, the lane's pull of its queue, or the queue's declaration.
+    Queue,
     Lane,
     Project,
 }

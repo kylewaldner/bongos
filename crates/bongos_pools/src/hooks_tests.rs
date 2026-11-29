@@ -1391,6 +1391,7 @@ async fn each_new_verified_commit_declares_its_pools(cx: &mut TestAppContext) {
             Ok(CommitTexts {
                 pools: format!("schema = 1\n[[pool]]\nname = \"{commit}\"\nkind = \"mutex\"\n"),
                 lanes: Some(format!("lanes of {commit}")),
+                queues: String::new(),
             })
         }
         .boxed_local()

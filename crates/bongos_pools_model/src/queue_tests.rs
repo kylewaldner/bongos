@@ -1,0 +1,241 @@
+//! Queue items: their keys and record, the check of a push's fields, `pulls` entries, the inputs an
+//! item gives its job, and the unattended choice of its run.
+
+use std::collections::BTreeMap;
+
+use crate::decl::{ExhaustedAction, FieldType, ItemField, QueueDecl};
+use crate::queue::{
+    Claim, ClaimBy, Item, ItemRefusal, ItemState, Priority, Stamp, Unattended, UnattendedFrom,
+    check_fields, item_inputs, item_key, item_prefix, oldest_takeable, parse_pulls, secret_field,
+    seq_key, unattended_choice,
+};
+
+fn field(name: &str, ty: FieldType, optional: bool) -> ItemField {
+    ItemField {
+        name: name.to_string(),
+        ty,
+        optional,
+    }
+}
+
+fn fixes() -> QueueDecl {
+    QueueDecl {
+        name: "fixes".to_string(),
+        line: 2,
+        title: None,
+        item: vec![
+            field("test", FieldType::Text, false),
+            field("task", FieldType::Task, true),
+            field("tries", FieldType::Number, true),
+            field("flaky", FieldType::Bool, true),
+        ],
+        task_field: Some("task".to_string()),
+        max_attempts: None,
+        on_exhausted: ExhaustedAction::Notify,
+        unattended: None,
+        key_lines: BTreeMap::new(),
+    }
+}
+
+fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect()
+}
+
+fn item(seq: u64, state: ItemState) -> Item {
+    Item {
+        id: format!("id-{seq}"),
+        queue: "fixes".to_string(),
+        seq,
+        fields: fields(&[("test", "t")]),
+        state,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: "kim".to_string(),
+            at: "2026-03-01T10:00:00Z".to_string(),
+        },
+        ended: None,
+        unattended: None,
+        refused: None,
+    }
+}
+
+#[test]
+fn item_keys_sort_in_push_order() {
+    assert_eq!(item_key("fixes", 7), "item/fixes/00000000000000000007");
+    assert!(item_key("fixes", 9) < item_key("fixes", 10));
+    assert!(item_key("fixes", 10).starts_with(&item_prefix("fixes")));
+    assert!(!item_key("fixes-2", 1).starts_with(&item_prefix("fixes")));
+    assert_eq!(seq_key("fixes"), "seq/fixes");
+}
+
+#[test]
+fn an_item_round_trips_through_toml() {
+    let mut claimed = item(3, ItemState::Claimed);
+    claimed.claim = Some(Claim {
+        by: ClaimBy::Lane("build-1".to_string()),
+        run: "0190run".to_string(),
+        since: "2026-03-01T10:05:00Z".to_string(),
+    });
+    claimed.unattended = Some(false);
+    claimed.refused = Some(ItemRefusal {
+        reason: "no".to_string(),
+        at: "2026-03-01T10:06:00Z".to_string(),
+    });
+    let value = toml::Value::try_from(&claimed).unwrap();
+    let back: Item = value.try_into().unwrap();
+    assert_eq!(back, claimed);
+}
+
+#[test]
+fn the_fields_of_a_push_follow_the_declaration() {
+    let known = |task: &str| task == "0193task";
+    assert_eq!(
+        check_fields(&fixes(), &fields(&[("test", "a")]), known),
+        Ok(())
+    );
+    assert_eq!(
+        check_fields(
+            &fixes(),
+            &fields(&[
+                ("test", "a"),
+                ("task", "0193task"),
+                ("tries", "2.5"),
+                ("flaky", "true"),
+            ]),
+            known,
+        ),
+        Ok(())
+    );
+    let refused =
+        |pairs: &[(&str, &str)]| check_fields(&fixes(), &fields(pairs), known).unwrap_err();
+    assert_eq!(refused(&[]), "queue `fixes`: item field `test` is required");
+    assert_eq!(
+        refused(&[("test", "a"), ("note", "b")]),
+        "queue `fixes` has no item field `note`"
+    );
+    assert_eq!(
+        refused(&[("test", "a"), ("tries", "many")]),
+        "queue `fixes`: item field `tries` is a number, not \"many\""
+    );
+    assert_eq!(
+        refused(&[("test", "a"), ("flaky", "yes")]),
+        "queue `fixes`: item field `flaky` is true or false, not \"yes\""
+    );
+    assert_eq!(
+        refused(&[("test", "a"), ("task", "0193gone")]),
+        "queue `fixes`: item field `task` names task 0193gone, which is not in master"
+    );
+}
+
+#[test]
+fn the_secret_field_is_the_first_whose_text_matches() {
+    let given = fields(&[("a", "plain"), ("b", "token=abc"), ("c", "token=def")]);
+    assert_eq!(
+        secret_field(&given, |text| text.contains("token=")),
+        Some("b")
+    );
+    assert_eq!(secret_field(&given, |_| false), None);
+}
+
+#[test]
+fn the_oldest_takeable_item_is_taken() {
+    let mut refused = item(1, ItemState::Open);
+    refused.refused = Some(ItemRefusal {
+        reason: "no".to_string(),
+        at: String::new(),
+    });
+    let items = [
+        item(0, ItemState::Claimed),
+        refused,
+        item(2, ItemState::Done),
+        item(3, ItemState::Open),
+        item(4, ItemState::Open),
+    ];
+    assert_eq!(
+        oldest_takeable(&items, |_| true).map(|item| item.seq),
+        Some(3)
+    );
+    assert_eq!(
+        oldest_takeable(&items, |item| item.seq != 3).map(|item| item.seq),
+        Some(4)
+    );
+    assert_eq!(oldest_takeable(&items, |_| false), None);
+}
+
+#[test]
+fn an_item_runs_on_the_task_its_task_field_names() {
+    let mut on_task = item(0, ItemState::Open);
+    assert_eq!(on_task.task(&fixes()), None);
+    on_task
+        .fields
+        .insert("task".to_string(), "0193task".to_string());
+    assert_eq!(on_task.task(&fixes()), Some("0193task"));
+    let mut no_field = fixes();
+    no_field.task_field = None;
+    assert_eq!(on_task.task(&no_field), None);
+}
+
+#[test]
+fn pulls_entries_parse_with_their_priority_and_inputs() {
+    let value: toml::Value = toml::from_str::<toml::Table>(
+        r#"pulls = [
+            { queue = "fixes", priority = "before_picker", workflow = "fix release", inputs = { failing = "item.test", note = "item.note" }, unattended = true, repo = "app", base = "main", merge_into = "queue/fixes" },
+            { queue = "chores", priority = "after_picker", workflow = "chore" },
+            { queue = "x", workflow = "w" },
+            { queue = "x", workflow = "w", priority = "first" },
+            { queue = "x" },
+        ]"#,
+    )
+    .unwrap()
+    .remove("pulls")
+    .unwrap();
+    let entries = parse_pulls(&value, 4);
+    let first = entries[0].as_ref().unwrap();
+    assert_eq!(first.priority, Priority::BeforePicker);
+    assert_eq!(first.workflow, "fix release");
+    assert_eq!(first.unattended, Some(true));
+    assert_eq!(first.merge_into.as_deref(), Some("queue/fixes"));
+    assert_eq!(first.line, 4);
+    assert_eq!(entries[1].as_ref().unwrap().priority, Priority::AfterPicker);
+    // An entry naming no priority comes after the picker.
+    assert_eq!(entries[2].as_ref().unwrap().priority, Priority::AfterPicker);
+    assert_eq!(
+        entries[3].as_ref().unwrap_err(),
+        "priority of a pulls entry is before_picker or after_picker, not \"first\""
+    );
+    assert_eq!(
+        entries[4].as_ref().unwrap_err(),
+        "a pulls entry needs a workflow"
+    );
+
+    let mut pushed = item(0, ItemState::Open);
+    pushed
+        .fields
+        .insert("test".to_string(), "crates/a::b".to_string());
+    // A missing optional field gives no input.
+    assert_eq!(
+        item_inputs(first, &pushed),
+        vec![("failing".to_string(), "crates/a::b".to_string())]
+    );
+}
+
+#[test]
+fn the_unattended_choice_is_the_first_that_states_it() {
+    let choice = |start, item, pulls, queue, lane| {
+        let Unattended { value, from } = unattended_choice(start, item, pulls, queue, lane, true);
+        (value, from)
+    };
+    use UnattendedFrom::*;
+    let all = Some(false);
+    assert_eq!(choice(all, all, all, all, all), (false, Start));
+    assert_eq!(choice(None, all, Some(true), all, all), (false, Item));
+    assert_eq!(choice(None, None, all, Some(true), all), (false, Pulls));
+    assert_eq!(choice(None, None, None, all, Some(true)), (false, Queue));
+    assert_eq!(choice(None, None, None, None, all), (false, Lane));
+    assert_eq!(choice(None, None, None, None, None), (true, Project));
+}

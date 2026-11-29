@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::os::fd::AsRawFd as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,7 @@ use bongos_pools_model::{
 use bongos_project_repo::Location;
 use bongos_workflow::process::ProcessRecord;
 use futures::FutureExt as _;
+use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use gpui::TestAppContext;
 
@@ -53,6 +54,13 @@ impl Clock {
 pub(crate) struct FakeReaders {
     pub memory: Mutex<Option<u64>>,
     pub script: Mutex<Option<Result<ScriptOutput, String>>>,
+    /// Free bytes of every disk path; `None` reads nothing.
+    pub disk: Mutex<Option<u64>>,
+    /// Every path a disk reading was asked for.
+    pub disk_paths: Mutex<Vec<PathBuf>>,
+    /// When set, the next script run waits for it (its sender sent or dropped) before answering.
+    pub script_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    pub script_runs: AtomicU64,
     pub memory_reads: AtomicU64,
 }
 
@@ -62,8 +70,9 @@ impl GuardReaders for FakeReaders {
         *self.memory.lock().unwrap()
     }
 
-    fn free_disk_bytes(&self, _path: &Path) -> Option<u64> {
-        None
+    fn free_disk_bytes(&self, path: &Path) -> Option<u64> {
+        self.disk_paths.lock().unwrap().push(path.to_path_buf());
+        *self.disk.lock().unwrap()
     }
 
     fn run_script(
@@ -71,13 +80,21 @@ impl GuardReaders for FakeReaders {
         _run: ScriptRun,
         _executor: gpui::BackgroundExecutor,
     ) -> BoxFuture<'static, Result<ScriptOutput, String>> {
+        self.script_runs.fetch_add(1, Ordering::SeqCst);
         let answer = self
             .script
             .lock()
             .unwrap()
             .clone()
             .unwrap_or_else(|| Err("no script answer set".to_string()));
-        async move { answer }.boxed()
+        let gate = self.script_gate.lock().unwrap().take();
+        async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            answer
+        }
+        .boxed()
     }
 }
 
@@ -88,7 +105,7 @@ pub(crate) struct Project {
     pub machine: Arc<MachineStore>,
     pub readers: Arc<FakeReaders>,
     pub events: Rc<RefCell<Vec<PoolsEvent>>>,
-    _root: tempfile::TempDir,
+    pub root: tempfile::TempDir,
 }
 
 /// Every broker of a test shares one machine directory, one liveness and one clock.
@@ -185,7 +202,7 @@ impl World {
             machine: machine_store,
             readers,
             events,
-            _root: root,
+            root,
         };
         (project, outcome)
     }
@@ -313,7 +330,7 @@ pub(crate) fn lease(outcome: &Outcome) -> Lease {
     }
 }
 
-fn holds(table: &PoolTable, pool: &str) -> Vec<String> {
+pub(crate) fn holds(table: &PoolTable, pool: &str) -> Vec<String> {
     table.pools[pool]
         .holds
         .iter()
@@ -321,7 +338,7 @@ fn holds(table: &PoolTable, pool: &str) -> Vec<String> {
         .collect()
 }
 
-fn waiters(table: &PoolTable, pool: &str) -> Vec<String> {
+pub(crate) fn waiters(table: &PoolTable, pool: &str) -> Vec<String> {
     table.pools[pool]
         .waiters
         .iter()
@@ -330,7 +347,7 @@ fn waiters(table: &PoolTable, pool: &str) -> Vec<String> {
 }
 
 /// The project's table and the machine's, as the stores hold them now.
-fn read(project: &Project) -> (PoolTable, PoolTable) {
+pub(crate) fn read(project: &Project) -> (PoolTable, PoolTable) {
     use crate::PoolStore as _;
     (
         project.project_store.read().unwrap(),

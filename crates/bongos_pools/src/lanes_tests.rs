@@ -110,6 +110,8 @@ pub(crate) struct FakeEngine {
     status: RefCell<BTreeMap<String, (String, RunStatus)>>,
     /// The next job start is refused with this.
     pub(crate) refuse: RefCell<Option<Refusal>>,
+    /// The `instances` of each workflow; a workflow not listed is unlimited.
+    pub(crate) limits: RefCell<BTreeMap<String, u32>>,
     observers: RefCell<Vec<Rc<Observer>>>,
 }
 
@@ -151,8 +153,8 @@ impl JobEngine for FakeEngine {
             .collect()
     }
 
-    fn instance_limit(&self, _workflow: &str) -> Option<u32> {
-        None
+    fn instance_limit(&self, workflow: &str) -> Option<u32> {
+        self.limits.borrow().get(workflow).copied()
     }
 
     fn observe(&self, f: Observer, _cx: &mut App) {
@@ -191,6 +193,11 @@ impl FakeEngine {
         for observer in observers {
             observer(&event, cx);
         }
+    }
+
+    /// Every job start asked for, in order.
+    pub(crate) fn requests(&self) -> Vec<StartRequest> {
+        self.jobs.borrow().clone()
     }
 
     pub(crate) fn job_tasks(&self) -> Vec<String> {
@@ -281,6 +288,11 @@ impl LaneBench {
         let started = task.await.unwrap();
         cx.run_until_parked();
         started
+    }
+
+    /// The directory every part of the project is in.
+    pub(crate) fn root(&self) -> &std::path::Path {
+        self._root.path()
     }
 
     pub(crate) fn state(&self) -> LanesState {
