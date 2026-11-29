@@ -46,7 +46,7 @@ struct Told {
 impl Told {
     fn events(&self) -> Vec<QueueEvent> {
         let mut events = Vec::new();
-        while let Ok(Some(event)) = self.events.borrow_mut().try_next() {
+        while let Ok(event) = self.events.borrow_mut().try_recv() {
             events.push(event);
         }
         events
@@ -213,7 +213,7 @@ async fn a_stop_queue_stops_its_pulling_lanes_at_their_boundaries(cx: &mut TestA
     let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &[]);
     let book = book("p", &stop_fixes());
     let claims = QueueClaims::default();
-    let pulls = register(cx, &book, &claims);
+    register(cx, &book, &claims);
     for seq in 1..=3 {
         put_item(&bench.writer, seq, &[("test", "t")]);
     }
