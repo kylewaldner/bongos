@@ -271,6 +271,7 @@ impl HookRunner for ProgramHookRunner {
             .map_err(|failure| failure.detail)?;
         let (sender, receiver) = oneshot::channel();
         let dir = launch.record_dir.clone();
+        let partial_dir = dir.clone();
         let background = cx.background_executor().clone();
         let run = launch.owner.clone();
         let task = cx.foreground_executor().spawn(async move {
@@ -282,16 +283,7 @@ impl HookRunner for ProgramHookRunner {
                 };
                 let exit = read_exit(&dir);
                 let output = read_output(&dir);
-                let failure = match finish.outcome {
-                    Ok(_) => None,
-                    Err(failure)
-                        if failure.reason == FailureReason::ProgramResultInvalid
-                            && failure.detail == NO_RESULT =>
-                    {
-                        None
-                    }
-                    Err(failure) => Some(failure.detail),
-                };
+                let failure = failure_of(finish.outcome);
                 sender
                     .send(HookExit {
                         exit,
@@ -308,6 +300,7 @@ impl HookRunner for ProgramHookRunner {
                 start_time: record.start_time,
             }),
             done: receiver,
+            partial_output: Box::new(move || read_output(&partial_dir)),
             guard: Box::new(task),
         })
     }
@@ -362,7 +355,8 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         polls: None,
         state,
         worktree: launch.cwd.clone(),
-        needs_sandbox: false,
+        // A work directory beside the records is kept from them only by the OS sandbox.
+        needs_sandbox: launch.own_work_dir,
         env: launch.env.clone(),
         scratch: launch.scratch.clone(),
         declared_dirs: launch.writable.clone(),
@@ -376,4 +370,79 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         permit,
         mode: *mode,
     })
+}
+
+/// How a finished program counts for a hook: it gives no result, so a missing one is a success.
+fn failure_of(outcome: Result<Value, bongos_workflow_model::Failure>) -> Option<String> {
+    match outcome {
+        Ok(_) => None,
+        Err(failure)
+            if failure.reason == FailureReason::ProgramResultInvalid
+                && failure.detail == NO_RESULT =>
+        {
+            None
+        }
+        Err(failure) => Some(failure.detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bongos_workflow_model::Failure;
+
+    fn launch(own_work_dir: bool) -> HookLaunch {
+        HookLaunch {
+            project: "p".to_string(),
+            lane: LaneId::new("build", 1),
+            point: "before_job".to_string(),
+            script: PathBuf::from("/definitions/hook"),
+            cwd: PathBuf::from("/files/p/work/hooks-build-1/before_job"),
+            own_work_dir,
+            writable: Vec::new(),
+            env: Vec::new(),
+            permissions: Default::default(),
+            owner: "tree/build-1".to_string(),
+            record_dir: PathBuf::from("/logs/hooks/p/build-1-before_job.run"),
+            scratch: PathBuf::from("/logs/hooks/p/build-1-before_job.scratch"),
+        }
+    }
+
+    #[test]
+    fn the_permit_follows_the_mode() {
+        let launch = launch(false);
+        let allowed = program_node(&launch, &Mode::Allow).unwrap();
+        assert!(matches!(allowed.permit, Permit::Allowed(AllowedBy::Setting)));
+        assert_eq!(allowed.mode, Mode::Allow);
+        for mode in [Mode::Ask, Mode::Refuse] {
+            let node = program_node(&launch, &mode).unwrap();
+            assert!(matches!(node.permit, Permit::Refuse), "{mode:?}");
+            assert_eq!(node.mode, mode);
+        }
+    }
+
+    #[test]
+    fn only_a_hooks_own_work_directory_needs_the_sandbox() {
+        assert!(
+            program_node(&launch(true), &Mode::Refuse)
+                .unwrap()
+                .needs_sandbox
+        );
+        assert!(
+            !program_node(&launch(false), &Mode::Refuse)
+                .unwrap()
+                .needs_sandbox
+        );
+    }
+
+    #[test]
+    fn a_program_with_no_result_is_a_success() {
+        let no_result = Failure::new(FailureReason::ProgramResultInvalid, None, NO_RESULT);
+        assert_eq!(failure_of(Err(no_result)), None);
+        assert_eq!(failure_of(Ok(Value::Null)), None);
+        let other = Failure::new(FailureReason::ProgramResultInvalid, None, "not json");
+        assert_eq!(failure_of(Err(other)), Some("not json".to_string()));
+        let exited = Failure::new(FailureReason::ProgramExitedNonzero, None, NO_RESULT);
+        assert_eq!(failure_of(Err(exited)), Some(NO_RESULT.to_string()));
+    }
 }

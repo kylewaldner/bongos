@@ -25,7 +25,7 @@ use crate::broker_tests::{Project, World, ask, lease, need, pool, watch};
 use crate::hooks::{
     AFTER_JOB, Definitions, HOOKS_NAMESPACE, HookConfig, HookDecl, HookExit, HookHost, HookLaunch,
     HookOutcome, HookPoints, HookRecord, HookRunner, Hooks, HooksParts, PoolsProfileSource,
-    Started, Surroundings, hook_decls, hook_env, record_key,
+    Started, Surroundings, format_timeout, hook_decls, hook_env, record_key,
 };
 use crate::lanes_tests::LaneBench;
 use crate::participant::{CommitTexts, OnCommit, ReadCommit, redeclare_on_new_commits};
@@ -156,6 +156,8 @@ struct Process {
     sender: Option<oneshot::Sender<HookExit>>,
     /// Its guard was dropped before it ended: it was stopped.
     stopped: bool,
+    /// What it has written so far.
+    partial: String,
 }
 
 #[derive(Default)]
@@ -192,10 +194,13 @@ impl HookRunner for FakeRunner {
             launch,
             sender: Some(sender),
             stopped: false,
+            partial: String::new(),
         });
+        let written = self.processes.clone();
         Ok(Started {
             process: None,
             done: receiver,
+            partial_output: Box::new(move || written.borrow()[index].partial.clone()),
             guard: Box::new(StopGuard {
                 index,
                 processes: self.processes.clone(),
@@ -215,6 +220,11 @@ impl FakeRunner {
 
     fn stopped(&self, index: usize) -> bool {
         self.processes.borrow()[index].stopped
+    }
+
+    /// The process of launch `index` has written `text` so far.
+    fn write_partial(&self, index: usize, text: &str) {
+        self.processes.borrow_mut()[index].partial = text.to_string();
     }
 
     /// The process of launch `index` ends with `exit`.
@@ -618,7 +628,7 @@ async fn a_refused_start_ends_the_jobs_hooks_without_the_after_hook(cx: &mut Tes
         points.iter().all(|point| point == "before_job"),
         "{points:?}"
     );
-    assert!(lanes.engine.job_tasks().len() <= 2);
+    assert!(lanes.engine.job_tasks().is_empty());
 }
 
 // A during-job hook slower than its interval never overlaps itself: the tick that finds the last
@@ -828,6 +838,7 @@ async fn a_hook_past_its_timeout_is_stopped_and_fails(cx: &mut TestAppContext) {
     let _started = lanes.start(cx).await;
     assert_eq!(bench.runner.count(), 1);
     assert_eq!(lock_holders(&project).len(), 1);
+    bench.runner.write_partial(0, "partial line\n");
     cx.executor().advance_clock(Duration::from_secs(31));
     cx.run_until_parked();
 
@@ -843,9 +854,63 @@ async fn a_hook_past_its_timeout_is_stopped_and_fails(cx: &mut TestAppContext) {
     let record = &records(&lanes)["build-1/before_job"];
     assert!(record.timed_out);
     assert_eq!(record.exit, None);
+    assert_eq!(record.output_tail, "partial line\n");
     // Its pool went once, at the stop.
     assert!(lock_holders(&project).is_empty());
     assert_eq!(released_count(&project, "lock"), 1);
+}
+
+#[test]
+fn a_timeout_shows_whole_seconds_or_milliseconds() {
+    assert_eq!(format_timeout(Duration::from_secs(30)), "30 s");
+    assert_eq!(format_timeout(Duration::from_millis(250)), "250 ms");
+    assert_eq!(format_timeout(Duration::from_millis(1500)), "1500 ms");
+}
+
+// A profile script given as a relative path fails the hook; nothing is started.
+#[gpui::test]
+async fn a_relative_profile_script_fails_the_before_hook(cx: &mut TestAppContext) {
+    let bench = Bench::new(cx);
+    let lanes = bench.project("p", &table(1, &[&before("")]), &["a"]);
+    bench.hooks.set_profile(Rc::new(Profile {
+        script: PathBuf::from("hooks/mine"),
+        asked: RefCell::default(),
+    }));
+
+    let _started = lanes.start(cx).await;
+
+    assert_eq!(bench.runner.count(), 0);
+    assert_eq!(
+        lanes.lane(1).reason,
+        Some(WaitReason::Hook {
+            point: "before_job".to_string(),
+            message: "hook script hooks/mine is not absolute".to_string(),
+        })
+    );
+}
+
+// A declared `run` that is absolute or climbs out of the definitions folder fails the hook.
+#[gpui::test]
+async fn a_declared_run_that_escapes_the_definitions_fails_the_before_hook(
+    cx: &mut TestAppContext,
+) {
+    for run in ["/etc/hostname", "../outside", "lanes/../../outside"] {
+        let bench = Bench::new(cx);
+        let hook = format!("before_job = {{ run = \"{run}\" }}");
+        let lanes = bench.project("p", &table(1, &[&hook]), &["a"]);
+
+        let _started = lanes.start(cx).await;
+
+        assert_eq!(bench.runner.count(), 0, "{run}");
+        assert_eq!(
+            lanes.lane(1).reason,
+            Some(WaitReason::Hook {
+                point: "before_job".to_string(),
+                message: format!("hook run {run} must be a relative path without `..`"),
+            }),
+            "{run}"
+        );
+    }
 }
 
 // A refused pool request fails the hook like a failed run; nothing is left held.

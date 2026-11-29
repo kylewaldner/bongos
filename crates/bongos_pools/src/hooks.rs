@@ -258,6 +258,9 @@ pub struct HookLaunch {
     pub script: PathBuf,
     /// The working directory, writable.
     pub cwd: PathBuf,
+    /// The working directory is the hook's own work directory (no tree, no lane directory), so
+    /// only the OS sandbox keeps the hook from writing beside its records.
+    pub own_work_dir: bool,
     /// The directories it may write besides its working directory.
     pub writable: Vec<PathBuf>,
     pub env: Vec<EnvEdit>,
@@ -285,6 +288,9 @@ pub struct Started {
     /// The process, when it is a real one; the pools it holds are bound to it.
     pub process: Option<ProcessRecord>,
     pub done: oneshot::Receiver<HookExit>,
+    /// What the process has written so far, standard output then standard error; read when the
+    /// cap stops it.
+    pub partial_output: Box<dyn Fn() -> String>,
     /// Stops the process when dropped.
     pub guard: Box<dyn Any>,
 }
@@ -868,6 +874,15 @@ impl Hooks {
     }
 }
 
+/// A cap as a wait shows it: whole seconds as `30 s`, anything finer in milliseconds.
+pub(crate) fn format_timeout(timeout: Duration) -> String {
+    if timeout.subsec_millis() == 0 && timeout.subsec_nanos() == 0 {
+        format!("{} s", timeout.as_secs())
+    } else {
+        format!("{} ms", timeout.as_millis())
+    }
+}
+
 impl Inner {
     /// Runs one hook and records it.
     async fn run_spec(this: &Rc<Inner>, spec: Spec, cx: &mut AsyncApp) -> HookOutcome {
@@ -891,6 +906,9 @@ impl Inner {
             .and_then(|profile| profile.hook_script(&spec.project, &spec.lane, &spec.point));
         let script = match from_profile {
             Some(path) => {
+                if !path.is_absolute() {
+                    return Err(format!("hook script {} is not absolute", path.display()));
+                }
                 if !path.is_file() {
                     return Err(format!("hook script {} not found", path.display()));
                 }
@@ -905,7 +923,17 @@ impl Inner {
                 path
             }
             None => {
-                let path = spec.defs.dir.join(&spec.decl.run);
+                let run = std::path::Path::new(&spec.decl.run);
+                let relative = run
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
+                if run.is_absolute() || !relative {
+                    return Err(format!(
+                        "hook run {} must be a relative path without `..`",
+                        spec.decl.run
+                    ));
+                }
+                let path = spec.defs.dir.join(run);
                 if !path.is_file() {
                     return Err(format!("hook script {} not found", path.display()));
                 }
@@ -936,8 +964,8 @@ impl Inner {
             task.as_deref(),
             &around,
         );
-        let cwd = match self.working_dir(spec, &around).await {
-            Ok(cwd) => cwd,
+        let (cwd, own_work_dir) = match self.working_dir(spec, &around).await {
+            Ok(found) => found,
             Err(message) => return Attempt::failed(message),
         };
         let mut writable: Vec<PathBuf> = around
@@ -960,6 +988,7 @@ impl Inner {
             point: spec.point.clone(),
             script,
             cwd,
+            own_work_dir,
             writable,
             env,
             permissions: spec.decl.permissions.clone(),
@@ -1012,6 +1041,7 @@ impl Inner {
         let Started {
             process,
             done,
+            partial_output,
             guard,
         } = match started {
             Ok(started) => started,
@@ -1023,7 +1053,7 @@ impl Inner {
         // The cap counts from here.
         let timeout = spec.decl.timeout.unwrap_or(config.timeout);
         let timer = self.background.timer(timeout);
-        let attempt = match futures::future::select(done, timer).await {
+        let mut attempt = match futures::future::select(done, timer).await {
             Either::Left((Ok(exit), _)) => Attempt {
                 exit: exit.exit,
                 timed_out: false,
@@ -1035,23 +1065,40 @@ impl Inner {
                 exit: None,
                 timed_out: true,
                 output: String::new(),
-                failure: Some(format!("timed out after {} s", timeout.as_secs())),
+                failure: Some(format!("timed out after {}", format_timeout(timeout))),
             },
         };
-        // The process first, then its pools.
+        // The process first, then its pools; what it wrote is read before and after the stop.
+        let before_stop = if attempt.timed_out {
+            partial_output()
+        } else {
+            String::new()
+        };
         drop(guard);
+        if attempt.timed_out {
+            let after_stop = partial_output();
+            attempt.output = if after_stop.len() >= before_stop.len() {
+                after_stop
+            } else {
+                before_stop
+            };
+        }
         drop(lease);
         attempt
     }
 
     /// The tree the hook runs in, else the lane's first named directory, else its own work
     /// directory, made now.
-    async fn working_dir(&self, spec: &Spec, around: &Surroundings) -> Result<PathBuf, String> {
+    async fn working_dir(
+        &self,
+        spec: &Spec,
+        around: &Surroundings,
+    ) -> Result<(PathBuf, bool), String> {
         if let Some(cwd) = spec.cwd.clone().or_else(|| around.tree.clone()) {
-            return Ok(cwd);
+            return Ok((cwd, false));
         }
         if let Some(dir) = around.dirs.values().next() {
-            return Ok(dir.clone());
+            return Ok((dir.clone(), false));
         }
         let files = self
             .host
@@ -1066,7 +1113,7 @@ impl Inner {
             .spawn(async move { make_private_dir(&made) })
             .await
             .map_err(|error| format!("making {}: {error}", dir.display()))?;
-        Ok(dir)
+        Ok((dir, true))
     }
 
     /// Writes the record of the run and its full output.
