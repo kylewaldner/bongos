@@ -88,6 +88,9 @@ pub struct Ended {
 pub struct ItemRefusal {
     pub reason: String,
     pub at: String,
+    /// The workflow whose start was refused: a run of it that ends clears the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
 }
 
 /// One queue item.
@@ -312,18 +315,18 @@ pub fn parse_pulls(value: &toml::Value, line: usize) -> Vec<Result<PullsEntry, S
 }
 
 /// The inputs an item gives the job of `entry`, as the values the run starts with: each input
-/// whose source is `item.<field>` takes the field's text (a missing optional field gives none);
-/// any other source is passed as written.
+/// whose source is `item.<field>` takes the field's text (a missing optional field gives none).
+/// An entry's inputs read item fields only (the `pool-references` check refuses any other
+/// source), so any other source gives nothing.
 pub fn item_inputs(entry: &PullsEntry, item: &Item) -> Vec<(String, String)> {
     entry
         .inputs
         .iter()
-        .filter_map(|(input, source)| match source.strip_prefix("item.") {
-            Some(field) => item
-                .fields
+        .filter_map(|(input, source)| {
+            let field = source.strip_prefix("item.")?;
+            item.fields
                 .get(field)
-                .map(|text| (input.clone(), text.clone())),
-            None => Some((input.clone(), source.clone())),
+                .map(|text| (input.clone(), text.clone()))
         })
         .collect()
 }

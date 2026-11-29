@@ -449,6 +449,23 @@ pub(crate) fn running_dispatcher(cx: &App) -> Option<Dispatcher> {
         .filter(|dispatcher| !dispatcher.has_ended())
 }
 
+/// Asks the live dispatcher of `project` in this process (the engine host's, or the one the
+/// window's lanes started) to look for work now, as a new queue item asks of idle lanes. Nothing
+/// happens when none runs here.
+pub fn pick_now_in(project: &str, cx: &mut App) {
+    let window = cx
+        .try_global::<crate::actions::WindowLanes>()
+        .and_then(|lanes| lanes.0.clone())
+        .and_then(|lanes| lanes.dispatcher());
+    let found = running_dispatcher(cx)
+        .into_iter()
+        .chain(window)
+        .find(|dispatcher| !dispatcher.has_ended() && dispatcher.0.config.project == project);
+    if let Some(dispatcher) = found {
+        dispatcher.pick_now(cx);
+    }
+}
+
 /// Whether this process runs the lanes' dispatcher now (the engine host is busy while it does).
 pub fn dispatcher_running(cx: &App) -> bool {
     running_dispatcher(cx).is_some()
@@ -787,6 +804,26 @@ impl LanesHost for ProjectLanesHost {
         };
         let repo = self.repo.clone();
         cx.background_spawn(async move { await_landings(&repo, pending, events).await })
+    }
+
+    fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<std::path::PathBuf> {
+        let inputs = LocationInputs::from_app(&self.project_id(), cx).ok()?;
+        match name {
+            Some(name) => inputs
+                .repositories
+                .iter()
+                .find(|place| place.name == name)
+                .map(|place| place.path.clone()),
+            None => match inputs.repositories.as_slice() {
+                [only] => Some(only.path.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    fn repository_count(&self, cx: &App) -> usize {
+        LocationInputs::from_app(&self.project_id(), cx)
+            .map_or(0, |inputs| inputs.repositories.len())
     }
 
     /// The run engine snapshots the other job ends when it exports the run; a halted run it

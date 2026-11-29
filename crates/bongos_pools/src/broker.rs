@@ -642,6 +642,8 @@ impl PoolBroker {
             state.draining = true;
             state.timer_on = false;
             state.timer_generation += 1;
+            // A reading still in flight is dropped, not applied.
+            state.scripts_running.clear();
         }
         self.shared.push(Op::Drain {
             holds: true,
@@ -751,6 +753,7 @@ impl Drop for PoolBroker {
             state.timer_on = false;
             state.timer_generation += 1;
             state.given_up.clear();
+            state.scripts_running.clear();
             std::mem::take(&mut state.pending)
         };
         // Each waiter's `ready` sees its sender gone and answers `Closed`.
@@ -1620,8 +1623,12 @@ impl Shared {
                     };
                     let at = this.context.now();
                     let mut state = this.state.borrow_mut();
-                    state.scripts_running.remove(&pool);
                     let open = !(state.closed || state.draining);
+                    // The pool counts as running until its reading is applied (the
+                    // `ScriptRead` handler), so no second read starts before then.
+                    if !open {
+                        state.scripts_running.remove(&pool);
+                    }
                     drop(state);
                     if open {
                         this.push(Op::ScriptRead {
@@ -2121,6 +2128,11 @@ impl Shared {
                 let result = self.tx_with(input, Box::new(|_, _| Ok(()))).await;
                 if result.is_ok() && note.is_none() {
                     self.state.borrow_mut().guard_notes.remove(&pool);
+                }
+                // Applied: the next read of the pool may start. Kept for the next poll
+                // otherwise, so it still counts as running.
+                if matches!(&result, Ok(Done { value: Some(_), .. })) {
+                    self.state.borrow_mut().scripts_running.remove(&pool);
                 }
                 self.after(
                     result,

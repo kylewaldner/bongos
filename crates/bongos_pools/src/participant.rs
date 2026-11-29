@@ -8,15 +8,21 @@
 //! pool that lands is known to the broker before a lane job of that commit asks for it. With
 //! hooks installed, the work directories of lanes that no longer exist are swept when the writer
 //! starts and whenever a verified commit changes the lane table. With queues installed, each
-//! verified commit's `queues/queues.toml` sets the project's queues, and the claimed items' tasks
-//! are read again after every write of the `queues` namespace.
+//! verified commit's `queues/queues.toml` sets the project's queues (whether or not the broker
+//! opens), a new verified commit clears every item's refused start, and then the project's idle
+//! lanes look for work; after every write of the `queues` namespace (a push, a claim, a settled
+//! job) the claimed items' tasks are read again and the idle lanes look for work, and a lane that
+//! leaves `Waiting` clears the refused starts of the queues its kind pulls.
 
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bongos_engine_host::WriterParticipant;
-use bongos_lanes::{LANES_FILE, LANES_FOLDER};
+use std::collections::{BTreeMap, BTreeSet};
+
+use bongos_lanes::{LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables};
+use bongos_lanes_model::{LaneId, LaneState};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
 use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
@@ -31,7 +37,9 @@ use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
 use crate::hooks::Hooks;
-use crate::queues::{QueueBook, QueueClaims};
+use crate::queues::{
+    QueueBook, QueueClaims, clear_refused, clear_refused_of_queues, pulled_queues,
+};
 use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
     StoreContext,
@@ -43,7 +51,11 @@ pub struct PoolsParticipant {
     goals: Option<TaskGoals>,
     hooks: Option<Hooks>,
     queues: Option<(QueueBook, QueueClaims)>,
+    wake: Wake,
 }
+
+/// Asks the idle lanes of a project to look for work now.
+pub type Wake = Rc<dyn Fn(&str, &mut App)>;
 
 impl PoolsParticipant {
     pub fn new(checks: Rc<PoolsForChecks>) -> PoolsParticipant {
@@ -52,6 +64,7 @@ impl PoolsParticipant {
             goals: None,
             hooks: None,
             queues: None,
+            wake: Rc::new(bongos_lanes::pick_now_in),
         }
     }
 
@@ -126,14 +139,20 @@ impl WriterParticipant for PoolsParticipant {
         let project = project.to_string();
         let writer = repo.state().and_then(|state| state.writer()).cloned();
         if let (Some((book, claims)), Some(writer)) = (&self.queues, &writer) {
-            watch_claims(&project, writer, book.clone(), claims.clone(), cx);
+            let queues = QueueWatch {
+                project: project.clone(),
+                writer: Arc::downgrade(writer),
+                book: book.clone(),
+                claims: claims.clone(),
+                wake: self.wake.clone(),
+            };
+            watch_queues(queues.clone(), cx);
+            keep_queue_book(repo.clone(), queues, cx);
         }
-        let queues = self.queues.clone().zip(writer);
         cx.foreground_executor()
             .spawn(async move {
                 let read = read_commit(repo.clone(), background.clone());
                 let changed = sweep_on_change(project.clone(), hooks, async_cx);
-                let changed = keep_queues(project.clone(), queues, changed);
                 match open_broker(repo.clone(), settings.clone(), foreground, background).await {
                     Ok(broker) => {
                         redeclare_on_new_commits(
@@ -303,21 +322,80 @@ fn sweep_on_change(project: String, hooks: Option<Hooks>, cx: AsyncApp) -> OnCom
     })
 }
 
-/// `changed`, after setting the queues of `project` in the book to each commit's, and reading the
-/// claims again with them.
-fn keep_queues(
-    project: String,
-    queues: Option<((QueueBook, QueueClaims), Arc<StateWriter>)>,
-    changed: OnCommit,
-) -> OnCommit {
-    let Some(((book, claims), writer)) = queues else {
-        return changed;
-    };
-    Rc::new(move |texts| {
-        book.set_text(&project, &texts.queues);
-        refresh_claims(&project, &writer, &book, &claims);
-        changed(texts);
-    })
+/// What keeps one project's queues: its writer, the book and claims mirror, and how its idle
+/// lanes are woken.
+#[derive(Clone)]
+pub(crate) struct QueueWatch {
+    pub(crate) project: String,
+    /// Not kept alive by the watch: once the writer is gone the watch ends.
+    pub(crate) writer: std::sync::Weak<StateWriter>,
+    pub(crate) book: QueueBook,
+    pub(crate) claims: QueueClaims,
+    pub(crate) wake: Wake,
+}
+
+impl QueueWatch {
+    /// Takes in the queues of a verified commit's `queues/queues.toml` text: sets them in the
+    /// book, reads the claims again, clears every refused start when the commit is a new one
+    /// (not the commit a writer start found), then wakes the idle lanes.
+    pub(crate) fn commit(&self, queues: &str, new_commit: bool, cx: &mut App) {
+        self.book.set_text(&self.project, queues);
+        let Some(writer) = self.writer.upgrade() else {
+            return;
+        };
+        refresh_claims(&self.project, &writer, &self.book, &self.claims);
+        if new_commit {
+            match clear_refused(&writer, None) {
+                Ok(0) => {}
+                Ok(cleared) => log::info!(
+                    "queues: a new verified commit of {} clears {cleared} refused starts",
+                    self.project
+                ),
+                Err(error) => log::error!(
+                    "queues: clearing the refused starts of {}: {error:#}",
+                    self.project
+                ),
+            }
+        }
+        drop(writer);
+        (self.wake)(&self.project, cx);
+    }
+}
+
+/// Sets the book of `queues`'s project to its verified commit's queues at once, and to every new
+/// verified commit's, on their own: not after the broker opened.
+fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
+    let events = repo.repo_events();
+    let read = read_commit(repo.clone(), cx.background_executor().clone());
+    let cx = cx.to_async();
+    cx.foreground_executor()
+        .clone()
+        .spawn(async move {
+            let mut events = events;
+            if let Ok(Some(verified)) = repo.verified_commit() {
+                match read(verified.0).await {
+                    Ok(texts) => cx.update(|cx| queues.commit(&texts.queues, false, cx)),
+                    Err(error) => {
+                        log::warn!("queues: reading the queues of {}: {error}", queues.project)
+                    }
+                }
+            }
+            while let Some(event) = events.next().await {
+                let RepoEvent::VerifiedCommitChanged { commit } = event else {
+                    continue;
+                };
+                if queues.writer.strong_count() == 0 {
+                    return;
+                }
+                match read(commit.clone()).await {
+                    Ok(texts) => cx.update(|cx| queues.commit(&texts.queues, true, cx)),
+                    Err(error) => {
+                        log::warn!("queues: reading the queues of commit {commit}: {error}")
+                    }
+                }
+            }
+        })
+        .detach();
 }
 
 fn refresh_claims(project: &str, writer: &StateWriter, book: &QueueBook, claims: &QueueClaims) {
@@ -326,33 +404,93 @@ fn refresh_claims(project: &str, writer: &StateWriter, book: &QueueBook, claims:
     }
 }
 
-/// Reads the claims of `project` now and after every write of the `queues` namespace, while the
-/// writer lives.
-fn watch_claims(
-    project: &str,
-    writer: &Arc<StateWriter>,
-    book: QueueBook,
-    claims: QueueClaims,
-    cx: &mut App,
-) {
-    refresh_claims(project, writer, &book, &claims);
+/// The lanes' states, by lane, as the store holds them; empty when they cannot be read.
+fn lane_states(writer: &StateWriter) -> BTreeMap<LaneId, LaneState> {
+    match writer.read(bongos_lanes::read_state) {
+        Ok(state) => state
+            .lanes
+            .into_iter()
+            .map(|(id, lane)| (id, lane.state))
+            .collect(),
+        Err(error) => {
+            log::error!("queues: reading the lanes: {error:#}");
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Reads the claims of the project now and after every write of the `queues` namespace, then
+/// wakes its idle lanes (a pushed item, a reopened one); and clears the refused starts of the
+/// queues a lane pulls when it leaves `Waiting`. Runs while the writer lives.
+pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
+    let QueueWatch {
+        project,
+        writer,
+        book,
+        claims,
+        wake,
+    } = queues;
+    let Some(writer) = writer.upgrade() else {
+        return;
+    };
+    refresh_claims(&project, &writer, &book, &claims);
     let mut events = writer.subscribe();
-    let weak = Arc::downgrade(writer);
-    let project = project.to_string();
+    let mut lanes = lane_states(&writer);
+    let weak = Arc::downgrade(&writer);
+    drop(writer);
+    let cx = cx.to_async();
     cx.foreground_executor()
+        .clone()
         .spawn(async move {
             while let Some(event) = events.next().await {
                 let StateEvent::Changed { namespaces, .. } = event;
-                if !namespaces
-                    .iter()
-                    .any(|namespace| namespace == QUEUES_NAMESPACE)
-                {
-                    continue;
-                }
                 let Some(writer) = weak.upgrade() else {
                     break;
                 };
-                refresh_claims(&project, &writer, &book, &claims);
+                if namespaces.iter().any(|namespace| namespace == LANES_NAMESPACE) {
+                    let now = lane_states(&writer);
+                    let left_waiting: BTreeSet<String> = lanes
+                        .iter()
+                        .filter(|(lane, before)| {
+                            **before == LaneState::Waiting
+                                && now.get(lane).is_some_and(|state| *state != LaneState::Waiting)
+                        })
+                        .map(|(lane, _)| lane.kind.clone())
+                        .collect();
+                    lanes = now;
+                    if !left_waiting.is_empty() {
+                        // Only the queues those lanes pull; every queue when the lane table is not
+                        // known.
+                        let table = cx.update(|cx| LaneTables::get(&project, cx));
+                        let clearing = match table {
+                            Some(table) => {
+                                let queues = left_waiting
+                                    .iter()
+                                    .flat_map(|kind| pulled_queues(&table, kind))
+                                    .collect();
+                                clear_refused_of_queues(&writer, &queues)
+                            }
+                            None => clear_refused(&writer, None),
+                        };
+                        match clearing {
+                            Ok(0) => {}
+                            Ok(cleared) => log::info!(
+                                "queues: a lane of {project} left waiting; {cleared} refused starts cleared"
+                            ),
+                            Err(error) => log::error!(
+                                "queues: clearing the refused starts of {project}: {error:#}"
+                            ),
+                        }
+                    }
+                }
+                if namespaces
+                    .iter()
+                    .any(|namespace| namespace == QUEUES_NAMESPACE)
+                {
+                    refresh_claims(&project, &writer, &book, &claims);
+                    drop(writer);
+                    cx.update(|cx| wake(&project, cx));
+                }
             }
             claims.forget(&project);
         })

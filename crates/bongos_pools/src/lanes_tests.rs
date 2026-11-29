@@ -55,6 +55,8 @@ pub(crate) struct TestHost {
     project: String,
     table: String,
     pub(crate) graph: RefCell<PickGraph>,
+    /// The project's repositories by name, with their primary checkout.
+    pub(crate) repositories: RefCell<BTreeMap<String, std::path::PathBuf>>,
 }
 
 impl LanesHost for TestHost {
@@ -98,6 +100,19 @@ impl LanesHost for TestHost {
     fn reevaluate_interval(&self, _cx: &App) -> Duration {
         Duration::from_secs(3600)
     }
+
+    fn project_repository(&self, name: Option<&str>, _cx: &App) -> Option<std::path::PathBuf> {
+        let repositories = self.repositories.borrow();
+        match name {
+            Some(name) => repositories.get(name).cloned(),
+            None if repositories.len() == 1 => repositories.values().next().cloned(),
+            None => None,
+        }
+    }
+
+    fn repository_count(&self, _cx: &App) -> usize {
+        self.repositories.borrow().len()
+    }
 }
 
 type Observer = Box<dyn Fn(&WorkflowEvent, &mut App)>;
@@ -112,6 +127,8 @@ pub(crate) struct FakeEngine {
     pub(crate) refuse: RefCell<Option<Refusal>>,
     /// The `instances` of each workflow; a workflow not listed is unlimited.
     pub(crate) limits: RefCell<BTreeMap<String, u32>>,
+    /// The failure each failed run recorded.
+    failures: RefCell<BTreeMap<String, String>>,
     observers: RefCell<Vec<Rc<Observer>>>,
 }
 
@@ -157,6 +174,10 @@ impl JobEngine for FakeEngine {
         self.limits.borrow().get(workflow).copied()
     }
 
+    fn run_failure(&self, run: &str) -> Option<String> {
+        self.failures.borrow().get(run).cloned()
+    }
+
     fn observe(&self, f: Observer, _cx: &mut App) {
         self.observers.borrow_mut().push(Rc::new(f));
     }
@@ -193,6 +214,14 @@ impl FakeEngine {
         for observer in observers {
             observer(&event, cx);
         }
+    }
+
+    /// The run fails with `failure`, as its `Ended.failure` records it.
+    pub(crate) fn fail(&self, run: &str, failure: &str, cx: &mut App) {
+        self.failures
+            .borrow_mut()
+            .insert(run.to_string(), failure.to_string());
+        self.set(run, RunStatus::Failed, cx);
     }
 
     /// Every job start asked for, in order.
@@ -260,6 +289,7 @@ impl LaneBench {
             project: project.to_string(),
             table: table.to_string(),
             graph: RefCell::new(graph(tasks)),
+            repositories: RefCell::default(),
         });
         let engine = Rc::new(FakeEngine::default());
         let lanes = Lanes::new(LanesParts {

@@ -51,7 +51,10 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
-use bongos_workflow::{NodeNeeds, NodeStatusSources, ValidationHooks, WorkflowEngine};
+use bongos_work::OpenProjectRepos;
+use bongos_workflow::{
+    NodeNeeds, NodeStatusSources, RunStatus, ValidationHooks, WorkflowEngine, WorkflowEvent,
+};
 use bongos_workflow_model::{Definition, Diagnostic, Severity};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -87,8 +90,8 @@ pub use project_store::{
 };
 pub use queues::{
     CLAIMS_SOURCE, Clock, PushRefused, QUEUE_WORK, QueueBook, QueueClaims, QueueClaimsSource,
-    QueuePulls, Queues, QueuesParts, item_unattended, read_all_items, read_items, system_clock,
-    unattended_source,
+    QueueLimits, QueuePulls, Queues, QueuesParts, clear_refused, clear_refused_in, item_unattended,
+    read_all_items, read_items, system_clock, unattended_source,
 };
 pub use references::{
     LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER,
@@ -182,7 +185,13 @@ fn sync_registration(cx: &mut App) {
         ),
         cx,
     );
-    PickExtensions::register(Arc::new(QueuePulls::new(book.clone(), system_clock())), cx);
+    let pulls = Arc::new(QueuePulls::new(book.clone(), system_clock()).with_claims(claims.clone()));
+    sync_queue_limits(&pulls, cx);
+    let limits = pulls.clone();
+    cx.observe_global::<SettingsStore>(move |cx| sync_queue_limits(&limits, cx))
+        .detach();
+    PickExtensions::register(pulls, cx);
+    clear_refused_on_run_ends(cx);
     LiveSources::register(Arc::new(claims.source()), cx);
     NodeNeeds::set(validate_node_needs);
     let nodes = register_nodes(checks.clone(), cx);
@@ -201,6 +210,49 @@ fn sync_registration(cx: &mut App) {
     registration.nodes = Some(nodes);
     registration.jobs = Some(jobs);
     registration.hooks = Some(hooks);
+}
+
+fn sync_queue_limits(pulls: &QueuePulls, cx: &App) {
+    let settings = QueuesSettings::get_global(cx);
+    pulls.set_limits(QueueLimits {
+        max_attempts: settings.max_attempts,
+        failures_kept: settings.failures_kept,
+    });
+}
+
+/// Clears the refused starts of a workflow's items whenever one of its runs succeeds or is
+/// cancelled (any run, a lane's or a person's): an instance it held is free again. A failed run
+/// can still be retried, so it holds its instance until it is closed.
+fn clear_refused_on_run_ends(cx: &mut App) {
+    WorkflowEngine::observe(cx, |event, cx| {
+        let WorkflowEvent::Changed { run, state, .. } = event;
+        if !matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
+            return;
+        }
+        let Some(engine) = cx.try_global::<WorkflowEngine>() else {
+            return;
+        };
+        let Some(project) = engine.run_project_id(run) else {
+            return;
+        };
+        let Some(workflow) = engine
+            .lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+        else {
+            return;
+        };
+        let writer = OpenProjectRepos::listed(cx)
+            .into_iter()
+            .map(|loaded| loaded.repo().clone())
+            .find(|repo| repo.location().id == project)
+            .and_then(|repo| repo.state().and_then(|state| state.writer()).cloned());
+        if let Some(writer) = writer
+            && let Err(error) = clear_refused(&writer, Some(&workflow))
+        {
+            log::error!("queues: clearing the refused starts of {workflow}: {error:#}");
+        }
+    });
 }
 
 /// The lane jobs' hooks, once `pools.enabled` registered them.
@@ -394,6 +446,8 @@ mod nodes_tests;
 mod pools_tests;
 #[cfg(test)]
 mod project_store_tests;
+#[cfg(test)]
+mod queue_ends_tests;
 #[cfg(test)]
 mod queues_tests;
 #[cfg(test)]

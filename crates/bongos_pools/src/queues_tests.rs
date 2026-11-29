@@ -28,16 +28,16 @@ use crate::queues::{
     read_items,
 };
 
-const NOW: &str = "2026-03-01T10:00:00Z";
+pub(crate) const NOW: &str = "2026-03-01T10:00:00Z";
 
 /// `fixes`: a text field `test` and an optional task, which the items run on.
-const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, task = { type = \"task\", optional = true } }\ntask_field = \"task\"\n";
+pub(crate) const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, task = { type = \"task\", optional = true } }\ntask_field = \"task\"\n";
 
-fn clock() -> Clock {
+pub(crate) fn clock() -> Clock {
     Arc::new(|| NOW.to_string())
 }
 
-fn book(project: &str, text: &str) -> QueueBook {
+pub(crate) fn book(project: &str, text: &str) -> QueueBook {
     let book = QueueBook::default();
     book.set_text(project, text);
     book
@@ -45,20 +45,20 @@ fn book(project: &str, text: &str) -> QueueBook {
 
 /// `count` build lanes pulling `fixes` with `priority`, running workflow `fix` with the item's
 /// `test` as its `failing` input; `extra` is added to the entry.
-fn pulls_table(count: u32, priority: &str, extra: &str) -> String {
+pub(crate) fn pulls_table(count: u32, priority: &str, extra: &str) -> String {
     format!(
         "schema = 1\n[[kind]]\nname = \"build\"\ncount = {count}\npulls = [{{ queue = \"fixes\", priority = \"{priority}\", workflow = \"fix\", inputs = {{ failing = \"item.test\" }}{extra} }}]\n"
     )
 }
 
-fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(name, text)| (name.to_string(), text.to_string()))
         .collect()
 }
 
-fn queues(project: &str, writer: &Arc<StateWriter>, book: &QueueBook) -> Queues {
+pub(crate) fn queues(project: &str, writer: &Arc<StateWriter>, book: &QueueBook) -> Queues {
     Queues::new(QueuesParts {
         project: project.to_string(),
         writer: writer.clone(),
@@ -68,14 +68,14 @@ fn queues(project: &str, writer: &Arc<StateWriter>, book: &QueueBook) -> Queues 
     })
 }
 
-fn items(writer: &StateWriter) -> Vec<Item> {
+pub(crate) fn items(writer: &StateWriter) -> Vec<Item> {
     writer
         .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), "fixes"))
         .unwrap()
 }
 
 /// Writes an item straight into the store, as a push of an earlier commit would have left it.
-fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
+pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
     let item = Item {
         id: format!("item-{seq}"),
         queue: "fixes".to_string(),
@@ -107,7 +107,7 @@ fn register(cx: &mut TestAppContext, book: &QueueBook) {
 }
 
 /// The job starts of queue items, in order.
-fn item_jobs(bench: &LaneBench) -> Vec<StartRequest> {
+pub(crate) fn item_jobs(bench: &LaneBench) -> Vec<StartRequest> {
     bench
         .engine
         .requests()
@@ -116,7 +116,7 @@ fn item_jobs(bench: &LaneBench) -> Vec<StartRequest> {
         .collect()
 }
 
-fn claimed(writer: &StateWriter) -> Vec<(u64, String, String)> {
+pub(crate) fn claimed(writer: &StateWriter) -> Vec<(u64, String, String)> {
     items(writer)
         .into_iter()
         .filter(|item| item.state == ItemState::Claimed)

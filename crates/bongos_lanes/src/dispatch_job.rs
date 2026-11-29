@@ -19,6 +19,7 @@
 //! run [`JobChange::Lifecycle`], each in the transaction that records the change. Only when no
 //! extension answers does the default handling below apply.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -40,8 +41,8 @@ use crate::dispatcher::{
 use crate::hooks::{BeforeJob, JobEnd as HookEnd, JobHookCx, JobHooks, after_job_of};
 use crate::job_trees::CurrentJobTrees;
 use crate::pick_extension::{
-    JobChange, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
-    lane_after_unstarted, with_engine,
+    JobChange, LaneAfterJob, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
+    lane_after_unstarted, with_parts,
 };
 use crate::prepare::problems_reason;
 use crate::profile::LaneProfiles;
@@ -287,7 +288,7 @@ impl Dispatcher {
     fn clear_start(&self, pending: &PendingJob, cleared: &Cleared, at: ClearedAt, cx: &mut App) {
         let now = self.parts().host.now();
         let extensions = PickExtensions::extensions(cx);
-        let result = with_engine(&self.parts().engine, || {
+        let result = with_parts(self.parts(), || {
             self.parts()
                 .writer
                 .transact(|tx| clear_job(tx, pending, cleared, at, &extensions, &now))
@@ -467,7 +468,7 @@ impl Dispatcher {
             Some(Box::new(move |this, cx| {
                 let now = this.parts().host.now();
                 let extensions = PickExtensions::extensions(cx);
-                let result = with_engine(&this.parts().engine, || {
+                let result = with_parts(this.parts(), || {
                     this.parts()
                         .writer
                         .transact(|tx| drop_job(tx, &lane_id, &run_id, &extensions, &now))
@@ -587,6 +588,10 @@ impl Dispatcher {
 
     /// Starts the run of a job its lane still holds; returns how to clear a refusal.
     fn start_run(&self, pending: &PendingJob, setup: JobSetup, cx: &mut App) -> Option<Cleared> {
+        let setup = match self.extension_tree(pending, setup, cx) {
+            Ok(setup) => setup,
+            Err(cleared) => return Some(cleared),
+        };
         let trees = setup.trees.clone();
         let lane_trees = setup.lane_trees.clone();
         let request = self.start_request(pending, setup);
@@ -604,6 +609,61 @@ impl Dispatcher {
                 Some(Cleared::Wait(WaitReason::Environment(refusal.to_string())))
             }
             Err(refusal) => Some(Cleared::Halt(refusal.to_string())),
+        }
+    }
+
+    /// `setup` with the tree an extension job with no task names: a fresh run worktree of its
+    /// repository from its base, merged into its `merge_into` at success. A job with a task, or
+    /// one that names no tree, keeps `setup`. A repository the project does not have refuses the
+    /// start, and so does an entry that names no repository in a project with several (the lane
+    /// setup would be refused there).
+    fn extension_tree(
+        &self,
+        pending: &PendingJob,
+        mut setup: JobSetup,
+        cx: &App,
+    ) -> Result<JobSetup, Cleared> {
+        let AssignedWork::Extension {
+            task: None,
+            tree: Some(tree),
+            ..
+        } = &pending.work
+        else {
+            return Ok(setup);
+        };
+        match self
+            .parts()
+            .host
+            .project_repository(tree.repo.as_deref(), cx)
+        {
+            Some(repo) => {
+                setup.tree = bongos_workflow::RunTree::Fresh {
+                    repo: Some(repo),
+                    base: tree.base.clone(),
+                    merge_into: tree.merge_into.clone(),
+                };
+                setup.trees = None;
+                setup.lane_trees = None;
+                Ok(setup)
+            }
+            None if tree.repo.is_none()
+                && tree.base.is_none()
+                && tree.merge_into.is_none()
+                && self.parts().host.repository_count(cx) <= 1 =>
+            {
+                Ok(setup)
+            }
+            None => Err(Cleared::Halt(match &tree.repo {
+                Some(repo) => format!("the project has no repository {repo}"),
+                None if tree.base.is_none() && tree.merge_into.is_none() => {
+                    "the job names no repository, and the project has more than one; name its \
+                     repo"
+                        .to_string()
+                }
+                None => "the job names a base or a merge_into but no repository, and the \
+                         project has more than one"
+                    .to_string(),
+            })),
         }
     }
 
@@ -749,7 +809,8 @@ impl Dispatcher {
         let table = self.table();
         let master = self.verified();
         let extensions = PickExtensions::extensions(cx);
-        let result = with_engine(&self.parts().engine, || {
+        let close = RefCell::new(None);
+        let result = with_parts(self.parts(), || {
             self.parts().writer.transact(|tx| {
                 let end = JobChangeInput {
                     graph: graph.as_ref(),
@@ -757,10 +818,24 @@ impl Dispatcher {
                     master: &master,
                     landing: landing.as_ref(),
                     now: &now,
+                    close: &close,
                 };
                 job_changed(tx, run, state, &end, &extensions)
             })
         });
+        if result.is_ok()
+            && let Some(note) = close.into_inner()
+        {
+            // After this change is applied, so the cancel's own change comes as a new one.
+            let engine = self.parts().engine.clone();
+            let run = run.to_string();
+            cx.defer(move |cx| {
+                log::info!("lanes: cancelling run {run}: {note}");
+                if let Err(error) = engine.cancel_run(&run, cx) {
+                    log::error!("lanes: cancelling run {run} ({note}): {error}");
+                }
+            });
+        }
         let ended = matches!(
             state,
             RunStatus::Succeeded | RunStatus::Failed | RunStatus::Halted | RunStatus::Cancelled
@@ -1010,6 +1085,8 @@ struct JobChangeInput<'a> {
     /// What an ahead job's landings came to, once resolved.
     landing: Option<&'a AheadLanding>,
     now: &'a str,
+    /// Set to why, when an extension asked for the run to be closed ([`LaneAfterJob::CloseRun`]).
+    close: &'a RefCell<Option<String>>,
 }
 
 /// Applies a run's status change to the lane whose job it is. Returns that lane.
@@ -1026,6 +1103,7 @@ fn job_changed(
         master,
         landing,
         now,
+        close,
     } = *input;
     let state = read_state_in(tx)?;
     let Some(lane) = state
@@ -1087,6 +1165,10 @@ fn job_changed(
     if let Some(job) = &lane.job {
         let change = JobChange::Lifecycle(lifecycle_of(status));
         if let Some(after) = extension_job_changed(extensions, tx, &id, job, change) {
+            *close.borrow_mut() = match &after {
+                LaneAfterJob::CloseRun(note) => Some(note.clone()),
+                _ => None,
+            };
             lane_after_run(tx, &id, run, after, status, now)?;
             return Ok(Some(id));
         }

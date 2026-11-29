@@ -299,6 +299,25 @@ fn a_pulls_input_naming_a_missing_item_field_is_refused() {
 }
 
 #[test]
+fn a_pulls_input_reading_anything_but_an_item_field_is_refused() {
+    let lanes = lane_table(
+        "pulls = [{ queue = \"fixes\", workflow = \"triage report\", repo = \"app\", inputs = { report = \"literal:x\" } }]\n",
+    );
+    let inputs = ReferenceInputs {
+        lanes: lanes.clone(),
+        project_workflows: vec![workflow("triage-report", PLAIN)],
+        ..base()
+    };
+    assert_eq!(
+        lines(&inputs),
+        [format!(
+            "lanes/lanes.toml line {}: input `report` of a pulls entry reads \"literal:x\"; a pulls entry's inputs read item.<field> only",
+            line_of(&lanes, "pulls")
+        )]
+    );
+}
+
+#[test]
 fn a_merge_node_in_a_pulls_workflow_needs_merge_into_naming_both_lines() {
     let lanes =
         lane_table("pulls = [{ queue = \"fixes\", workflow = \"fix release\", repo = \"app\" }]\n");

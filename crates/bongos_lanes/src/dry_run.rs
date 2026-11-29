@@ -18,6 +18,8 @@ use crate::wait_text::WaitTextFormatters;
 
 /// What the dry run reads.
 pub struct DryRunInputs<'a> {
+    /// The project whose lanes these are.
+    pub project: &'a str,
     pub graph: &'a PickGraph,
     pub state: &'a LanesState,
     pub table: &'a LaneTable,
@@ -33,7 +35,7 @@ pub fn dry_run_buffer(
     let dry = explain(inputs.graph, inputs.state, inputs.table, inputs.options);
     let extension_lines: Vec<String> = extensions
         .iter()
-        .flat_map(|extension| extension.explain(inputs.state))
+        .flat_map(|extension| extension.explain(inputs.project, inputs.state))
         .collect();
     dry_run_text(inputs.graph, &dry, &extension_lines, wait_text)
 }

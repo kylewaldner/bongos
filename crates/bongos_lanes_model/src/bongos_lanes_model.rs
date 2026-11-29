@@ -19,8 +19,9 @@ pub use graph::{
     EdgeKind, LiveFacts, OpenTodo, PickEdge, PickGraph, PickTask, Shape, TaskState, from_work_tree,
 };
 pub use picker::{
-    AssignedWork, Assignment, DryRun, InstanceUse, LaneHold, OwnerChange, PickBound, PickOptions,
-    PickOutcome, Refresh, Waiting, area_conflict, explain, parallel, pick, table_lanes,
+    AssignedWork, Assignment, DryRun, ExtensionTree, InstanceUse, LaneHold, OwnerChange, PickBound,
+    PickOptions, PickOutcome, Refresh, Waiting, area_conflict, explain, parallel, pick,
+    table_lanes,
 };
 pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
