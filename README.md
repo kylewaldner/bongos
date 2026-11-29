@@ -1204,6 +1204,27 @@ the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
 
+## Modal minibuffer
+
+By default (`minibuffer.style` is `"modal"`) pickers open in a centered dialog over a dimmed window
+instead of in the strip. Go to file, find in files and the other pickers with a preview open a large
+dialog (900 px wide, a title, the list on the left and the preview on the right); M-x and the other
+pickers without a preview open a compact one (560 px). A yes/no question is a compact dialog with
+the question and two buttons, `y` and `n` answer, and Enter picks the safe default. The dialog keeps
+the same rows, count, key hints and keys as the strip, Esc, C-g or a click on the dim closes it and
+focus returns where it was, and it never covers the status bar. Inline prompts (isearch and query
+replace) still use the one-line strip.
+
+To get the strip for every prompt, run `minibuffer: set style` from the command palette and pick
+`minibuffer`, or set it yourself:
+
+```json
+{ "minibuffer": { "style": "minibuffer" } }
+```
+
+`ctrl-shift-p` opens the command palette from anywhere in the window under every keymap profile
+(`cmd-shift-p` on macOS), next to `M-x` under the Emacs keymap.
+
 ## Languages
 
 Each language below gets highlighting, a language server and formatting with no setup. A server
