@@ -359,7 +359,7 @@ impl WriterParticipant for PoolsParticipant {
             broker.undrain();
         }
         if let Some(wiring) = &self.triggers {
-            wiring.book.resume(project, cx);
+            wiring.book.take_back(project, cx);
         }
         Ok(())
     }

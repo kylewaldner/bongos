@@ -460,6 +460,22 @@ impl TriggerBook {
         true
     }
 
+    /// A take-back of `project`'s writer after a drain: every `firing` marker the drain left (one
+    /// whose start was still going at the drain's bound, or one a cancelled drain never reached)
+    /// is settled as a writer start settles it ([`Triggers::settle_markers`]: started when its run
+    /// has a record, handed back when it has none), and then the firings and the scheduler run
+    /// again ([`TriggerBook::resume`]). So a marker never blocks a firing as "a firing is in
+    /// progress" until the next writer start. Settling writes only the triggers' records (and
+    /// reopens a queue item a handed-back firing consumed), so a halted lane keeps its job.
+    /// Whether the project has triggers.
+    pub fn take_back(&self, project: &str, cx: &mut App) -> bool {
+        let Some(triggers) = self.get(project) else {
+            return false;
+        };
+        triggers.settle_markers(cx);
+        self.resume(project, cx)
+    }
+
     /// Whether the scheduler of `project` runs.
     pub fn is_scheduling(&self, project: &str) -> bool {
         self.0
