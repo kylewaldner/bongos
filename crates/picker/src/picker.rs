@@ -674,8 +674,18 @@ impl<D: PickerDelegate> Picker<D> {
         self
     }
 
-    /// Whether the picker draws its own elevated background and dismisses on
-    /// blur (modals, dialogs and popovers, but not embedded pickers).
+    /// Whether losing focus cancels the picker: true for modals and popovers. A dialog stays
+    /// open, so `minibuffer::Focus` can bring focus back to it; embedded pickers leave
+    /// dismissal to their container.
+    fn dismisses_on_blur(&self) -> bool {
+        matches!(
+            self.presentation,
+            Presentation::Modal { .. } | Presentation::Dialog { .. } | Presentation::Popover
+        )
+    }
+
+    /// Whether the picker draws its own elevated background (modals, dialogs and popovers,
+    /// but not embedded pickers).
     fn draws_own_container(&self) -> bool {
         matches!(
             self.presentation,
@@ -1004,7 +1014,7 @@ impl<D: PickerDelegate> Picker<D> {
                 let menu_focused = self.actions_menu_handle.is_focused(window, cx)
                     || self.actions_menu_handle.is_deployed()
                     || self.delegate.has_another_open_menu(window, cx);
-                if self.draws_own_container() && window.is_window_active() && !menu_focused {
+                if self.dismisses_on_blur() && window.is_window_active() && !menu_focused {
                     self.cancel(&menu::Cancel, window, cx);
                 }
             }
@@ -1015,7 +1025,7 @@ impl<D: PickerDelegate> Picker<D> {
         let Head::Empty(_) = &self.head else {
             panic!("unexpected call");
         };
-        if window.is_window_active() {
+        if self.dismisses_on_blur() && window.is_window_active() {
             self.cancel(&menu::Cancel, window, cx);
         }
     }
