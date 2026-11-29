@@ -9,7 +9,7 @@ use gpui::{
     uniform_list,
 };
 use ui::{ListItem, ListItemSpacing, prelude::*};
-use workspace::{MinibufferMessageKind, MinibufferRouting};
+use workspace::{MinibufferHost, MinibufferMessageKind, MinibufferRouting, PromptPlacement};
 use zed_actions::minibuffer;
 
 use crate::{
@@ -70,11 +70,31 @@ impl<D: PickerDelegate> Picker<D> {
     /// Otherwise the picker is left as it is, a modal. In the minibuffer the picker draws no
     /// container, ignores its persisted shape, preview, footer and resizing, puts the editor
     /// last and shows at most `minibuffer.max_rows` rows.
-    pub fn minibuffer(mut self, name: &str, cx: &App) -> Self {
-        if workspace::routes_to_minibuffer(name, cx) {
-            self.presentation = crate::Presentation::Minibuffer;
+    pub fn minibuffer(self, name: &str, cx: &App) -> Self {
+        self.minibuffer_hosted(name, PromptPlacement::Picker, cx)
+    }
+
+    /// [`Self::minibuffer`] for a prompt of the given placement: the picker goes where
+    /// `workspace::minibuffer_host` puts it, the strip or a centered dialog, and is left as it is
+    /// when the prompt is not routed.
+    pub fn minibuffer_hosted(mut self, name: &str, placement: PromptPlacement, cx: &App) -> Self {
+        match workspace::minibuffer_host(name, placement, cx) {
+            Some(MinibufferHost::Strip) => self.presentation = crate::Presentation::Minibuffer,
+            Some(MinibufferHost::Dialog) => {
+                let resizable = match self.presentation {
+                    crate::Presentation::Modal { resizable } => resizable,
+                    _ => false,
+                };
+                self.presentation = crate::Presentation::Dialog { resizable };
+            }
+            None => {}
         }
         self
+    }
+
+    /// Whether the picker is drawn in a centered dialog of the minibuffer.
+    pub fn is_dialog(&self) -> bool {
+        matches!(self.presentation, crate::Presentation::Dialog { .. })
     }
 
     pub(crate) fn is_minibuffer(&self) -> bool {

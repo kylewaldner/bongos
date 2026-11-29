@@ -41,6 +41,33 @@ pub trait ModalView: ManagedView {
     fn prompt_placement(&self) -> PromptPlacement {
         PromptPlacement::Picker
     }
+
+    /// Whether this prompt shows a preview of its selection, which makes its dialog the large
+    /// one in the `modal` minibuffer style.
+    fn dialog_has_preview(&self) -> bool {
+        false
+    }
+
+    /// The title of this prompt's dialog in the `modal` minibuffer style; `None` for none.
+    fn dialog_title(&self) -> Option<SharedString> {
+        None
+    }
+}
+
+/// The size of a prompt's dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogSize {
+    /// With room for a preview.
+    Large,
+    /// A list of candidates alone.
+    Compact,
+}
+
+/// The shape of a prompt's dialog, fixed when it opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogShape {
+    pub size: DialogSize,
+    pub title: Option<SharedString>,
 }
 
 /// The kind of a prompt, which decides where it opens in the `modal` minibuffer style.
@@ -245,8 +272,8 @@ pub fn routes_to_minibuffer(name: &str, cx: &App) -> bool {
 /// Where focus was when a prompt opened in the minibuffer strip: the focused handle, the pane it
 /// was in (center or dock), that pane's active item and the dock it was in. Hiding the prompt
 /// puts focus back from it even when the pane, the item or the dock changed meanwhile (see
-/// [`Workspace::restore_modal_origin`]). Only `Bottom` modals record one, and only while
-/// something is routed to the minibuffer.
+/// [`Workspace::restore_modal_origin`]). Only prompts the minibuffer hosts (in the strip or a
+/// dialog) record one, and only while something is routed to the minibuffer.
 #[derive(Clone)]
 pub struct ModalOrigin {
     pub focus: FocusHandle,
@@ -270,13 +297,44 @@ impl ModalOrigin {
     }
 }
 
-/// Where an active modal is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where an active modal is drawn, fixed when it opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Placement {
     /// By the layer, over the window.
     Centered,
     /// By the minibuffer strip, which asks for it through [`ModalLayer::bottom_modal`].
     Bottom,
+    /// By the layer, as the minibuffer's centered dialog of the given shape.
+    Dialog(DialogShape),
+}
+
+impl Placement {
+    /// Where `view` opens now, from its [`ModalView::minibuffer_name`] and placement.
+    fn for_modal<V: ModalView>(view: &V, cx: &App) -> Self {
+        let host = view
+            .minibuffer_name()
+            .and_then(|name| minibuffer_host(name, view.prompt_placement(), cx));
+        match host {
+            None => Placement::Centered,
+            Some(MinibufferHost::Strip) => Placement::Bottom,
+            Some(MinibufferHost::Dialog) => Placement::Dialog(DialogShape {
+                size: if view.dialog_has_preview() {
+                    DialogSize::Large
+                } else {
+                    DialogSize::Compact
+                },
+                title: view.dialog_title(),
+            }),
+        }
+    }
+
+    fn host(&self) -> Option<MinibufferHost> {
+        match self {
+            Placement::Centered => None,
+            Placement::Bottom => Some(MinibufferHost::Strip),
+            Placement::Dialog(_) => Some(MinibufferHost::Dialog),
+        }
+    }
 }
 
 trait ModalViewHandle {
@@ -321,7 +379,10 @@ pub struct ActiveModal {
     previous_focus_handle: Option<FocusHandle>,
     focus_handle: FocusHandle,
     placement: Placement,
-    /// Recorded for `Bottom` modals only; it takes the place of `previous_focus_handle`.
+    /// The modal's [`ModalView::minibuffer_name`].
+    name: Option<&'static str>,
+    /// Recorded for `Bottom` and `Dialog` modals only; it takes the place of
+    /// `previous_focus_handle`.
     origin: Option<ModalOrigin>,
 }
 
@@ -405,10 +466,10 @@ impl ModalLayer {
         V: ModalView,
     {
         let focus_handle = cx.focus_handle();
-        let placement = match new_modal.read(cx).minibuffer_name() {
-            Some(name) if routes_to_minibuffer(name, cx) => Placement::Bottom,
-            _ => Placement::Centered,
-        };
+        // Computed once: the modal stays where it opened, whatever the settings do meanwhile.
+        let placement = Placement::for_modal(new_modal.read(cx), cx);
+        let name = new_modal.read(cx).minibuffer_name();
+        let origin = origin.filter(|_| placement.host().is_some());
         self.active_modal = Some(ActiveModal {
             modal: Box::new(new_modal.clone()),
             _subscriptions: [
@@ -428,8 +489,10 @@ impl ModalLayer {
             previous_focus_handle: window.focused(cx),
             focus_handle,
             placement,
-            origin: origin.filter(|_| placement == Placement::Bottom),
+            name,
+            origin,
         });
+        self.record_hosted(cx);
         cx.defer_in(window, move |_, window, cx| {
             window.focus(&new_modal.focus_handle(cx), cx);
         });
@@ -499,6 +562,7 @@ impl ModalLayer {
                     previous_focus.focus(window, cx);
                 }
             }
+            self.record_hosted(cx);
             cx.notify();
         }
         self.dismiss_on_focus_lost = false;
@@ -534,22 +598,94 @@ impl ModalLayer {
             .then(|| (active_modal.modal.view(), active_modal.focus_handle.clone()))
     }
 
+    /// Where the minibuffer hosts the active modal, as fixed when it opened: the strip or a
+    /// dialog. `None` without an active modal or for a plain centered one.
+    pub fn minibuffer_modal(&self) -> Option<MinibufferHost> {
+        self.active_modal.as_ref()?.placement.host()
+    }
+
+    /// The shape of the active modal's dialog, when the minibuffer hosts it in one.
+    pub fn dialog_shape(&self) -> Option<DialogShape> {
+        match &self.active_modal.as_ref()?.placement {
+            Placement::Dialog(shape) => Some(shape.clone()),
+            _ => None,
+        }
+    }
+
     /// Hides the active modal if it is placed in the minibuffer strip. Returns whether it did.
     pub fn hide_bottom_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.bottom_modal().is_some() && self.hide_modal(window, cx)
     }
 
+    /// Hides the active modal if the minibuffer hosts it (in the strip or a dialog). Returns
+    /// whether it did.
+    pub fn hide_minibuffer_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.minibuffer_modal().is_some() && self.hide_modal(window, cx)
+    }
+
     /// Moves focus into the active modal if it is placed in the minibuffer strip. Returns
     /// whether there was one.
     pub fn focus_bottom_modal(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.focus_modal_where(window, cx, |placement| *placement == Placement::Bottom)
+    }
+
+    /// Moves focus into the active modal if the minibuffer hosts it (in the strip or a dialog).
+    /// Returns whether there was one.
+    pub fn focus_minibuffer_modal(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.focus_modal_where(window, cx, |placement| placement.host().is_some())
+    }
+
+    fn focus_modal_where(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        placed: impl FnOnce(&Placement) -> bool,
+    ) -> bool {
         match &self.active_modal {
-            Some(active_modal) if active_modal.placement == Placement::Bottom => {
+            Some(active_modal) if placed(&active_modal.placement) => {
                 active_modal.modal.focus(window, cx);
                 true
             }
             _ => false,
         }
     }
+
+    /// Records in [`HostedPrompts`] whether the minibuffer hosts this layer's active modal.
+    fn record_hosted(&self, cx: &mut Context<Self>) {
+        let hosted = self.active_modal.as_ref().and_then(|active_modal| {
+            active_modal.placement.host()?;
+            active_modal.name
+        });
+        if hosted.is_none() && !cx.has_global::<HostedPrompts>() {
+            return;
+        }
+        let layer = cx.entity().downgrade();
+        let prompts = &mut cx.default_global::<HostedPrompts>().0;
+        prompts.retain(|(other, _)| *other != layer && other.upgrade().is_some());
+        if let Some(name) = hosted {
+            prompts.push((layer, name));
+        }
+    }
+}
+
+/// The names of the active modals the minibuffer hosts (in the strip or a dialog), one per
+/// modal layer, as fixed when each opened.
+#[derive(Default)]
+struct HostedPrompts(Vec<(WeakEntity<ModalLayer>, &'static str)>);
+
+impl Global for HostedPrompts {}
+
+/// Whether the minibuffer draws the prompt called `name` (see [`ModalView::minibuffer_name`]), in
+/// the strip or in a dialog: true while an active modal of that name opened hosted by it, false
+/// for a plain centered modal and when no such modal is open. It answers from where the modal
+/// opened, so a style or routing change while it is open does not change the answer.
+pub fn drawn_by_minibuffer(name: &str, cx: &App) -> bool {
+    cx.try_global::<HostedPrompts>().is_some_and(|prompts| {
+        prompts
+            .0
+            .iter()
+            .any(|(layer, hosted)| *hosted == name && layer.upgrade().is_some())
+    })
 }
 
 impl Render for ModalLayer {
@@ -558,6 +694,7 @@ impl Render for ModalLayer {
             return div().into_any_element();
         };
 
+        // A dialog is drawn like a centered modal for now.
         if active_modal.placement == Placement::Bottom {
             return div().into_any_element();
         }
@@ -630,5 +767,143 @@ mod tests {
         }
         assert_eq!(MinibufferStyle::default(), Minibuffer);
         assert_eq!(MinibufferRouting::default().style(), Minibuffer);
+    }
+
+    struct TestPrompt {
+        name: &'static str,
+        placement: PromptPlacement,
+        focus: FocusHandle,
+    }
+
+    impl EventEmitter<DismissEvent> for TestPrompt {}
+
+    impl gpui::Focusable for TestPrompt {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl Render for TestPrompt {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.focus)
+        }
+    }
+
+    impl ModalView for TestPrompt {
+        fn minibuffer_name(&self) -> Option<&'static str> {
+            Some(self.name)
+        }
+
+        fn prompt_placement(&self) -> PromptPlacement {
+            self.placement
+        }
+    }
+
+    /// A window whose root is a modal layer.
+    fn layer_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<ModalLayer>, gpui::VisualTestContext) {
+        let window = cx.add_window(|_, _| ModalLayer::new());
+        let layer = window.root(cx).unwrap();
+        (
+            layer,
+            gpui::VisualTestContext::from_window(window.into(), cx),
+        )
+    }
+
+    fn open_prompt(
+        layer: &Entity<ModalLayer>,
+        name: &'static str,
+        placement: PromptPlacement,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        layer.update_in(cx, |layer, window, cx| {
+            layer.toggle_modal(window, cx, |_, cx| TestPrompt {
+                name,
+                placement,
+                focus: cx.focus_handle(),
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn placement(
+        layer: &Entity<ModalLayer>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<Placement> {
+        layer.read_with(cx, |layer, _| {
+            layer
+                .active_modal
+                .as_ref()
+                .map(|active| active.placement.clone())
+        })
+    }
+
+    #[gpui::test]
+    async fn without_routing_global_a_named_prompt_opens_centered(cx: &mut gpui::TestAppContext) {
+        let (layer, mut cx) = layer_window(cx);
+        cx.update(|_, cx| {
+            assert!(!cx.has_global::<MinibufferRouting>());
+            assert_eq!(minibuffer_host("prompt", PromptPlacement::Picker, cx), None);
+            assert_eq!(minibuffer_host("prompt", PromptPlacement::Inline, cx), None);
+        });
+        open_prompt(&layer, "prompt", PromptPlacement::Picker, &mut cx);
+        assert_eq!(placement(&layer, &mut cx), Some(Placement::Centered));
+        layer.read_with(&cx, |layer, _| {
+            assert_eq!(layer.minibuffer_modal(), None);
+            assert!(layer.bottom_modal().is_none());
+        });
+        cx.update(|_, cx| assert!(!drawn_by_minibuffer("prompt", cx)));
+    }
+
+    #[gpui::test]
+    async fn drawn_by_minibuffer_is_true_for_strip_and_dialog_false_for_plain(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (layer, mut cx) = layer_window(cx);
+        cx.update(|_, cx| {
+            let routing = cx.default_global::<MinibufferRouting>();
+            routing.set_routes(vec!["routed".into()]);
+            routing.set_style(MinibufferStyle::Modal);
+        });
+
+        open_prompt(&layer, "routed", PromptPlacement::Inline, &mut cx);
+        assert_eq!(placement(&layer, &mut cx), Some(Placement::Bottom));
+        cx.update(|_, cx| {
+            assert!(drawn_by_minibuffer("routed", cx));
+            assert!(!drawn_by_minibuffer("plain", cx));
+        });
+        layer.update_in(&mut cx, |layer, window, cx| {
+            assert!(layer.hide_minibuffer_modal(window, cx))
+        });
+        cx.update(|_, cx| assert!(!drawn_by_minibuffer("routed", cx)));
+
+        open_prompt(&layer, "routed", PromptPlacement::Picker, &mut cx);
+        assert_eq!(
+            placement(&layer, &mut cx),
+            Some(Placement::Dialog(DialogShape {
+                size: DialogSize::Compact,
+                title: None,
+            }))
+        );
+        cx.update(|_, cx| assert!(drawn_by_minibuffer("routed", cx)));
+        // The answer comes from where it opened: unrouting the name leaves it drawn there.
+        cx.update(|_, cx| cx.global_mut::<MinibufferRouting>().set_routes(Vec::new()));
+        cx.update(|_, cx| assert!(drawn_by_minibuffer("routed", cx)));
+        layer.update_in(&mut cx, |layer, window, cx| {
+            assert!(layer.hide_minibuffer_modal(window, cx))
+        });
+
+        open_prompt(&layer, "plain", PromptPlacement::Picker, &mut cx);
+        assert_eq!(placement(&layer, &mut cx), Some(Placement::Centered));
+        cx.update(|_, cx| {
+            assert!(!drawn_by_minibuffer("plain", cx));
+            assert!(!drawn_by_minibuffer("routed", cx));
+        });
+        layer.update_in(&mut cx, |layer, window, cx| {
+            assert!(!layer.hide_minibuffer_modal(window, cx));
+            assert!(!layer.focus_minibuffer_modal(window, cx));
+        });
+        assert_eq!(placement(&layer, &mut cx), Some(Placement::Centered));
     }
 }

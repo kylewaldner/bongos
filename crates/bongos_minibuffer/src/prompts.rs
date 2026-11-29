@@ -10,7 +10,9 @@ use gpui::{
     WeakEntity, Window, prelude::*,
 };
 use ui::prelude::*;
-use workspace::{DismissDecision, ModalView, PromptPlacement, Workspace};
+use workspace::{
+    DismissDecision, MinibufferHost, ModalView, PromptPlacement, Workspace, minibuffer_host,
+};
 
 use crate::session::{Outcome, Session, open};
 
@@ -109,6 +111,8 @@ pub struct ReadKeyView {
     on_answer: Option<Box<dyn FnOnce(char, &mut Window, &mut App)>>,
     on_cancel: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
     placement: PromptPlacement,
+    /// Where the prompt opened, fixed for its life.
+    drawn_in: Option<MinibufferHost>,
 }
 
 /// Opens `prompt` as the workspace's modal, replacing the one that is open (which ends as
@@ -146,6 +150,7 @@ pub fn read_key(
             on_answer,
             on_cancel,
             placement,
+            drawn_in: minibuffer_host(host, placement, cx),
         }
     });
 }
@@ -331,7 +336,7 @@ impl ModalView for ReadKeyView {
 
 impl Render for ReadKeyView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let routed = workspace::routes_to_minibuffer(self.host, cx);
+        let in_strip = self.drawn_in == Some(MinibufferHost::Strip);
         h_flex()
             .id("minibuffer-read-key")
             .key_context("ReadKey")
@@ -339,7 +344,7 @@ impl Render for ReadKeyView {
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .gap_2()
             .px_2()
-            .when(!routed, |this| this.py_1().min_w(rems(24.)))
+            .when(!in_strip, |this| this.py_1().min_w(rems(24.)))
             .child(Label::new(self.prompt.clone()))
             .children(self.keys.iter().map(|(key, label)| {
                 h_flex()
