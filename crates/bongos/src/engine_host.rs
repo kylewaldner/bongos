@@ -385,7 +385,9 @@ fn serve(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
         log::logger().flush();
         process::exit(0);
     });
-    let busy = Rc::new(|cx: &App| bongos_lanes::dispatcher_running(cx));
+    let busy = Rc::new(|cx: &App| {
+        bongos_lanes::dispatcher_running(cx) || bongos_engine_host::HostBusySources::working(cx)
+    });
     let drain = Rc::new(|cx: &mut App| bongos_lanes::drain_dispatcher(cx));
     if let Err(error) = EngineHostProcess::start(repo, options, busy, drain, on_exit, cx) {
         log::error!("serving the project: {error:#}");
