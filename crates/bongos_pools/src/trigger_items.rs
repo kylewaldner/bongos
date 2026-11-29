@@ -105,6 +105,11 @@ impl Triggers {
         if matches!(state, RunStatus::Succeeded | RunStatus::Failed) {
             self.fire_run_ended(run, state, cx);
         }
+        // A queue trigger waits for its last run to be over before it takes the next item.
+        if !crate::triggers::blocks_firing(state) {
+            let triggers = self.clone();
+            cx.defer(move |cx| triggers.evaluate_queues(cx));
+        }
     }
 
     /// Whether an item of the queues is claimed by a trigger for `run`.
