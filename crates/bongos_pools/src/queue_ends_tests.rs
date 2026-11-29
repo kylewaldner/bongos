@@ -2,14 +2,14 @@
 //! and run engine of the lane tests and a real state store. The clock is the test's; nothing
 //! sleeps.
 
-use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bongos_lanes::{
-    BeforeJob, Dispatcher, JobEnd, JobEngine as _, JobHook, JobHookCx, JobHooks, LaneTarget, PickExtension as _,
-    PickExtensions, put_lane,
+    BeforeJob, Dispatcher, JobEnd, JobEngine as _, JobHook, JobHookCx, JobHooks, LaneTarget,
+    PickExtension as _, PickExtensions, put_lane,
 };
 use bongos_lanes_model::{Author, JobRecord, LaneId, LaneState, WaitReason};
 use bongos_pools_model::{ItemRefusal, ItemState, QUEUES_NAMESPACE, item_key};
@@ -80,7 +80,12 @@ async fn a_failed_item_run_is_closed_then_the_item_reopens_until_it_is_exhausted
         assert!(!runs.contains(&run), "a new run for each attempt");
         runs.push(run.clone());
         assert_eq!(item(&bench).state, ItemState::Claimed);
-        fail(&bench, &run, &format!("node failed: test failed {attempt}"), cx);
+        fail(
+            &bench,
+            &run,
+            &format!("node failed: test failed {attempt}"),
+            cx,
+        );
 
         assert_eq!(
             bench.engine.run_status(&run),
@@ -93,7 +98,10 @@ async fn a_failed_item_run_is_closed_then_the_item_reopens_until_it_is_exhausted
         let failure = item.failures.last().unwrap();
         assert_eq!(failure.attempt, attempt);
         assert_eq!(failure.run, run);
-        assert_eq!(failure.reason, format!("node failed: test failed {attempt}"));
+        assert_eq!(
+            failure.reason,
+            format!("node failed: test failed {attempt}")
+        );
         assert_eq!(failure.at, NOW);
         assert!(item.refused.is_none());
         assert_ne!(bench.lane(1).state, LaneState::Halted);
@@ -110,7 +118,11 @@ async fn a_failed_item_run_is_closed_then_the_item_reopens_until_it_is_exhausted
     let lane = bench.lane(1);
     assert_eq!(lane.state, LaneState::Idle);
     assert!(lane.job.is_none());
-    assert_eq!(item_jobs(&bench).len(), 3, "an exhausted item is not taken again");
+    assert_eq!(
+        item_jobs(&bench).len(),
+        3,
+        "an exhausted item is not taken again"
+    );
 }
 
 // A person's cancel of a run that did not fail reopens the item with no attempt.
@@ -137,9 +149,7 @@ async fn a_cancelled_run_reopens_its_item_with_no_attempt(cx: &mut TestAppContex
 // Cancel while waiting: a run waiting on a person (a gate, or a merge into a branch checked out
 // elsewhere) keeps the claim and the lane's job; its cancel reopens the item with no attempt.
 #[gpui::test]
-async fn a_run_waiting_on_a_person_keeps_its_claim_until_it_is_cancelled(
-    cx: &mut TestAppContext,
-) {
+async fn a_run_waiting_on_a_person_keeps_its_claim_until_it_is_cancelled(cx: &mut TestAppContext) {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let book = book("p", FIXES);
     register(cx, &book, &QueueClaims::default());
@@ -161,13 +171,19 @@ async fn a_run_waiting_on_a_person_keeps_its_claim_until_it_is_cancelled(
 /// A job hook that counts its `after_job` calls by run and can refuse every job.
 #[derive(Default)]
 struct Recorder {
-    after: RefCell<Vec<String>>,
-    refuse: Cell<bool>,
+    after: Mutex<Vec<String>>,
+    refuse: AtomicBool,
     /// While set, `before_job` never answers.
-    hang: Cell<bool>,
+    hang: AtomicBool,
 }
 
-struct RecordingHook(Rc<Recorder>);
+impl Recorder {
+    fn after(&self) -> Vec<String> {
+        self.after.lock().unwrap().clone()
+    }
+}
+
+struct RecordingHook(Arc<Recorder>);
 
 impl JobHook for RecordingHook {
     fn before_job(
@@ -177,12 +193,12 @@ impl JobHook for RecordingHook {
         _hcx: JobHookCx,
         cx: &mut App,
     ) -> Task<BeforeJob> {
-        if self.0.hang.get() {
+        if self.0.hang.load(Ordering::SeqCst) {
             return cx
                 .foreground_executor()
                 .spawn(futures::future::pending::<BeforeJob>());
         }
-        if self.0.refuse.get() {
+        if self.0.refuse.load(Ordering::SeqCst) {
             return Task::ready(BeforeJob::Refuse {
                 reason: WaitReason::Hook {
                     point: "before_job".to_string(),
@@ -194,13 +210,13 @@ impl JobHook for RecordingHook {
     }
 
     fn after_job(&self, _lane: &LaneId, job: &JobRecord, _end: &JobEnd, _cx: &mut App) -> Task<()> {
-        self.0.after.borrow_mut().push(job.run_id.clone());
+        self.0.after.lock().unwrap().push(job.run_id.clone());
         Task::ready(())
     }
 }
 
-fn hook(cx: &mut TestAppContext) -> Rc<Recorder> {
-    let recorder = Rc::new(Recorder::default());
+fn hook(cx: &mut TestAppContext) -> Arc<Recorder> {
+    let recorder = Arc::new(Recorder::default());
     let registered = Arc::new(RecordingHook(recorder.clone()));
     cx.update(|cx| JobHooks::register(registered, cx));
     recorder
@@ -224,10 +240,10 @@ async fn a_halted_runs_lane_keeps_its_job_and_runs_the_after_job_hook_on_release
     assert_eq!(claimed(&bench.writer)[0].2, run);
     assert_eq!(job_run(&bench, 1), run, "the lane keeps the job");
     assert_ne!(bench.lane(1).state, LaneState::Halted);
-    assert!(recorder.after.borrow().is_empty(), "no after-job yet");
+    assert!(recorder.after().is_empty(), "no after-job yet");
 
     set(&bench, &run, RunStatus::Cancelled, cx);
-    assert_eq!(*recorder.after.borrow(), vec![run.clone()]);
+    assert_eq!(recorder.after(), vec![run]);
     assert_eq!(item(&bench).attempts, 0);
 }
 
@@ -255,8 +271,12 @@ async fn an_item_settles_once_whatever_ends_repeat(cx: &mut TestAppContext) {
     set(&bench, &run, RunStatus::Succeeded, cx);
     set(&bench, &run, RunStatus::Cancelled, cx);
     assert_eq!(item(&bench), done);
-    assert_eq!(bench.writer.generation().unwrap(), generation, "nothing written");
-    assert_eq!(*recorder.after.borrow(), vec![run], "one after-job");
+    assert_eq!(
+        bench.writer.generation().unwrap(),
+        generation,
+        "nothing written"
+    );
+    assert_eq!(recorder.after(), vec![run], "one after-job");
     assert_eq!(bench.lane(1).state, LaneState::Idle);
 }
 
@@ -267,7 +287,7 @@ async fn a_job_dropped_before_its_start_reopens_its_item_once(cx: &mut TestAppCo
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let book = book("p", FIXES);
     let recorder = hook(cx);
-    recorder.hang.set(true);
+    recorder.hang.store(true, Ordering::SeqCst);
     register(cx, &book, &QueueClaims::default());
     put_item(&bench.writer, 1, &[("test", "t")]);
     let _started = bench.start(cx).await;
@@ -299,7 +319,7 @@ async fn a_failing_before_job_hook_reopens_the_item_with_no_refusal(cx: &mut Tes
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let book = book("p", FIXES);
     let recorder = hook(cx);
-    recorder.refuse.set(true);
+    recorder.refuse.store(true, Ordering::SeqCst);
     register(cx, &book, &QueueClaims::default());
     put_item(&bench.writer, 1, &[("test", "t")]);
     let _started = bench.start(cx).await;
@@ -316,9 +336,7 @@ async fn a_failing_before_job_hook_reopens_the_item_with_no_refusal(cx: &mut Tes
 // A start refused by feature 20 (a `task.*` input in a project-subject run) reopens the item
 // with no attempt and `refused` set; no lane takes it until a new verified commit clears it.
 #[gpui::test]
-async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(
-    cx: &mut TestAppContext,
-) {
+async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(cx: &mut TestAppContext) {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let book = book("p", FIXES);
     let claims = QueueClaims::default();
@@ -330,13 +348,13 @@ async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(
     ));
     put_item(&bench.writer, 1, &[("test", "t")]);
     let started = bench.start(cx).await;
-    let dispatcher = started.dispatcher.clone().unwrap();
+    let dispatcher = started.dispatcher.unwrap();
 
     let refused = item(&bench);
     assert_eq!(refused.state, ItemState::Open);
     assert!(refused.claim.is_none());
     assert_eq!(refused.attempts, 0);
-    let refusal = refused.refused.clone().unwrap();
+    let refusal = refused.refused.unwrap();
     assert!(refusal.reason.contains("task.goal"), "{}", refusal.reason);
     assert_eq!(refusal.at, NOW);
     assert_eq!(refusal.workflow.as_deref(), Some("fix"));
@@ -359,7 +377,11 @@ async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(
 
     cx.update(|cx| watch.commit(FIXES, true, cx));
     cx.run_until_parked();
-    assert_eq!(item_jobs(&bench).len(), 2, "taken again after the new commit");
+    assert_eq!(
+        item_jobs(&bench).len(),
+        2,
+        "taken again after the new commit"
+    );
     assert_eq!(claimed(&bench.writer).len(), 1);
 }
 
@@ -386,7 +408,11 @@ async fn a_run_of_the_workflow_that_ends_clears_a_refused_start(cx: &mut TestApp
         .unwrap();
     put_item(&bench.writer, 2, &[("test", "open")]);
     let _started = bench.start(cx).await;
-    assert_eq!(claimed(&bench.writer)[0].0, 2, "the refused item is skipped");
+    assert_eq!(
+        claimed(&bench.writer)[0].0,
+        2,
+        "the refused item is skipped"
+    );
 
     let run = job_run(&bench, 1);
     set(&bench, &run, RunStatus::Succeeded, cx);
@@ -402,7 +428,7 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let book = book("p", FIXES);
     let started = bench.start(cx).await;
-    let dispatcher = started.dispatcher.clone().unwrap();
+    let dispatcher = started.dispatcher.unwrap();
     put_item(&bench.writer, 1, &[("test", "t")]);
     let mut refused = item(&bench);
     refused.refused = Some(ItemRefusal {
@@ -433,7 +459,10 @@ async fn a_lane_leaving_waiting_clears_refused_starts(cx: &mut TestAppContext) {
 
     set_lane(LaneState::Waiting);
     cx.run_until_parked();
-    assert!(item(&bench).refused.is_some(), "entering Waiting clears nothing");
+    assert!(
+        item(&bench).refused.is_some(),
+        "entering Waiting clears nothing"
+    );
     set_lane(LaneState::Idle);
     cx.run_until_parked();
     assert!(item(&bench).refused.is_none());
@@ -447,7 +476,7 @@ async fn a_push_wakes_the_idle_lanes(cx: &mut TestAppContext) {
     let claims = QueueClaims::default();
     register(cx, &book, &claims);
     let started = bench.start(cx).await;
-    let dispatcher = started.dispatcher.clone().unwrap();
+    let dispatcher = started.dispatcher.unwrap();
     let watch = QueueWatch {
         project: "p".to_string(),
         writer: Arc::downgrade(&bench.writer),
@@ -542,7 +571,10 @@ async fn an_item_jobs_tree_follows_its_entry(cx: &mut TestAppContext) {
 
     // A kind whose binding names trees: still a fresh tree of the entry's repo.
     let (tree, _) = item_tree(
-        &tree_table(", repo = \"app\", merge_into = \"queue/fixes\"", "[kind.binding]\ntrees = [{ repo = \"app\" }]\n"),
+        &tree_table(
+            ", repo = \"app\", merge_into = \"queue/fixes\"",
+            "[kind.binding]\ntrees = [{ repo = \"app\" }]\n",
+        ),
         None,
         &[("app", "/repos/app")],
         cx,
@@ -601,7 +633,11 @@ async fn each_project_settles_its_own_items(cx: &mut TestAppContext) {
 
     let run = job_run(&first, 1);
     fail(&first, &run, "boom", cx);
-    assert_eq!(item(&first).state, ItemState::Exhausted, "p1 allows one attempt");
+    assert_eq!(
+        item(&first).state,
+        ItemState::Exhausted,
+        "p1 allows one attempt"
+    );
     assert_eq!(item(&second).state, ItemState::Claimed);
     assert_eq!(item(&second).attempts, 0);
 

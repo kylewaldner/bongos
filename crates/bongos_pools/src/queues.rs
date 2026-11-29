@@ -51,11 +51,11 @@ use bongos_pools_model::{
     QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs, item_prefix,
     oldest_takeable, parse_pulls, parse_queues, queue_unattended, secret_field, seq_key,
 };
-use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::checks::compile_secret_patterns;
+use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
@@ -622,10 +622,7 @@ impl QueuePulls {
                             item.ended = Some(Ended {
                                 by: ended_by,
                                 at: now,
-                                why: format!(
-                                    "attempt {} of {max_attempts} failed",
-                                    item.attempts
-                                ),
+                                why: format!("attempt {} of {max_attempts} failed", item.attempts),
                             });
                         } else {
                             item.state = ItemState::Open;
@@ -705,7 +702,10 @@ impl PickExtension for QueuePulls {
                     JobChange::Lifecycle(Lifecycle::Ended(_) | Lifecycle::Cancelled)
                 ) && let Err(error) = clear_refused_in(tx, Some(&job.workflow))
                 {
-                    log::error!("queues: clearing the refused items of {}: {error:#}", job.workflow);
+                    log::error!(
+                        "queues: clearing the refused items of {}: {error:#}",
+                        job.workflow
+                    );
                 }
                 after
             }
@@ -716,9 +716,11 @@ impl PickExtension for QueuePulls {
                 );
                 match change {
                     JobChange::NotStarted { .. } => None,
-                    JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => Some(
-                        LaneAfterJob::CloseRun("closed by its queue: an attempt failed".to_string()),
-                    ),
+                    JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => {
+                        Some(LaneAfterJob::CloseRun(
+                            "closed by its queue: an attempt failed".to_string(),
+                        ))
+                    }
                     JobChange::Lifecycle(
                         Lifecycle::Ended(EndState::Succeeded) | Lifecycle::Cancelled,
                     )
@@ -839,7 +841,9 @@ impl QueueClaims {
                     let text = projects
                         .values()
                         .find_map(|claims| claims.runs.get(&job.run_id).cloned())
-                        .unwrap_or_else(|| format!("a queue item (run {})", short_run(&job.run_id)));
+                        .unwrap_or_else(|| {
+                            format!("a queue item (run {})", short_run(&job.run_id))
+                        });
                     format!("{lane} runs {text}")
                 })
             })

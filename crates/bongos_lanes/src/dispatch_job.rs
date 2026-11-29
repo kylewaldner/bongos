@@ -630,7 +630,11 @@ impl Dispatcher {
         else {
             return Ok(setup);
         };
-        match self.parts().host.project_repository(tree.repo.as_deref(), cx) {
+        match self
+            .parts()
+            .host
+            .project_repository(tree.repo.as_deref(), cx)
+        {
             Some(repo) => {
                 setup.tree = bongos_workflow::RunTree::Fresh {
                     repo: Some(repo),

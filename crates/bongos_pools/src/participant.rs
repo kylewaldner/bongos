@@ -373,10 +373,9 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
             if let Ok(Some(verified)) = repo.verified_commit() {
                 match read(verified.0).await {
                     Ok(texts) => cx.update(|cx| queues.commit(&texts.queues, false, cx)),
-                    Err(error) => log::warn!(
-                        "queues: reading the queues of {}: {error}",
-                        queues.project
-                    ),
+                    Err(error) => {
+                        log::warn!("queues: reading the queues of {}: {error}", queues.project)
+                    }
                 }
             }
             while let Some(event) = events.next().await {
