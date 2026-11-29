@@ -5,8 +5,8 @@
 //!   table while `pools.enabled` is on ([`sync_keys`]). Their values are read with
 //!   [`lane_fields`] from `lanes/lanes.toml` at the job's definition commit. Only `pools` acts
 //!   here; `hooks` run through [`crate::hooks`], plugged in with [`JobPools::set_after_grant`],
-//!   [`JobPools::set_job_end`] and [`JobPools::set_tree_created`], and `pulls` is parsed and kept
-//!   (the queues are claimed in their own step).
+//!   [`JobPools::set_job_end`] and [`JobPools::set_tree_created`], and `pulls` is read by
+//!   [`crate::queues::QueuePulls`] in the picks.
 //! - [`JobPools::before_job`] asks the binding's `pools` as one request of the holder `Job` of
 //!   owner `<the job's run id>`, with no process: the hold lives as long as this host. While the
 //!   request is blocked the lane shows `Waiting` with [`WaitReason::Pool`], whose text names what
