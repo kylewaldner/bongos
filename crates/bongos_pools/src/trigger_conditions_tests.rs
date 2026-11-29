@@ -366,7 +366,7 @@ fn a_handed_back_condition_fires_again_from_its_pending_row(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(
         fixture.pending(),
-        [key.clone()],
+        std::slice::from_ref(&key),
         "the row stays with the claim"
     );
 

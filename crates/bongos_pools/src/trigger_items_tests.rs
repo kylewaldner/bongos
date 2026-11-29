@@ -125,7 +125,7 @@ fn a_consumer_starts_one_run_per_item_and_a_failed_run_adds_an_attempt(cx: &mut 
             .origin
             .as_ref()
             .and_then(|origin| origin.item.clone()),
-        Some(first.id.clone())
+        Some(first.id)
     );
     // The item's choice is unset: the trigger's wins over the queue's and the project's.
     assert_eq!(
