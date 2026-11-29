@@ -15,6 +15,7 @@ use gpui::{
 use picker::PickerDelegate as _;
 use project::Project;
 use settings::{MinibufferStyleContent, SettingsStore};
+use ui::IconName;
 use workspace::{AppState, MinibufferHost, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
@@ -485,4 +486,96 @@ async fn minibuffer_dialog_ctrl_j_confirms_the_input_of_a_free_input_session(
     cx.run_until_parked();
     assert_eq!(log.borrow().confirmed, ["input:al"]);
     assert!(view(&workspace, cx).is_none(), "the dialog closed");
+}
+
+const LONG_DIRECTORY: &str = "src/main/kotlin/com/acme/billing/service/internal/implementation/details/of/the/ledger/and/the/invoice/handlers/and/everything/else/that/is/nested/deeply/below/the/project/root/directory";
+
+fn selector(prefix: &str, ix: usize) -> &'static str {
+    Box::leak(format!("{prefix}-{ix}").into_boxed_str())
+}
+
+/// A session of two file-like rows with both row options set: a long directory and a short one.
+fn file_rows(log: &Shared) -> Session {
+    session(log, &[]).source(Source::Fixed(vec![
+        Candidate::text("Ledger.kt")
+            .secondary(LONG_DIRECTORY)
+            .leading_icon(IconName::ChevronDown)
+            .secondary_right_aligned(),
+        Candidate::text("Note.md")
+            .secondary("docs")
+            .leading_icon(IconName::ChevronDown)
+            .secondary_right_aligned(),
+    ]))
+}
+
+#[gpui::test]
+async fn minibuffer_dialog_draws_the_icon_and_the_cut_right_aligned_secondary(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    open_session(&workspace, cx, file_rows(&Shared::default()));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+
+    let row = row_bounds(0, cx).expect("row 0 is drawn");
+    let icon = bounds(selector("minibuffer-icon", 0), cx);
+    let long = bounds(selector("minibuffer-secondary", 0), cx);
+    let short = bounds(selector("minibuffer-secondary", 1), cx);
+    assert!(icon.left() >= row.left() && icon.right() < long.left());
+    // The long directory is cut to the room that is left, its end at the right edge of the row;
+    // the short one ends at the same edge.
+    assert!(long.size.width < row.size.width);
+    assert!(long.right() <= row.right());
+    assert!((long.right() - short.right()).abs() < px(1.));
+    assert!(short.left() > icon.right());
+}
+
+#[gpui::test]
+async fn minibuffer_strip_draws_neither_the_icon_nor_the_right_aligned_secondary(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open_session(&workspace, cx, file_rows(&Shared::default()));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Strip));
+
+    assert!(row_bounds(0, cx).is_some());
+    for ix in 0..2 {
+        assert!(cx.debug_bounds(selector("minibuffer-icon", ix)).is_none());
+        assert!(
+            cx.debug_bounds(selector("minibuffer-secondary", ix))
+                .is_none()
+        );
+    }
+}
+
+#[gpui::test]
+async fn minibuffer_a_candidate_with_neither_option_is_unchanged_in_both_hosts(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    let plain = |log: &Shared| {
+        session(log, &[]).source(Source::Fixed(vec![
+            Candidate::text("Ledger.kt").secondary("billing"),
+            Candidate::text("Note.md"),
+        ]))
+    };
+
+    open_session(&workspace, cx, plain(&Shared::default()));
+    let strip = shown(&workspace, cx);
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+
+    set_style(MinibufferStyleContent::Modal, cx);
+    open_session(&workspace, cx, plain(&Shared::default()));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+    assert_eq!(shown(&workspace, cx), strip);
+    for ix in 0..2 {
+        assert!(cx.debug_bounds(selector("minibuffer-icon", ix)).is_none());
+        assert!(
+            cx.debug_bounds(selector("minibuffer-secondary", ix))
+                .is_none()
+        );
+    }
 }
