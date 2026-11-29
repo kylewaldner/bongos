@@ -7,25 +7,40 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_lanes::{Dispatcher, JobEngine, PickExtension as _, StopCause};
-use bongos_lanes_model::{LaneId, LaneState, WaitReason};
+use bongos_engine_host::WriterParticipant as _;
+use bongos_lanes::{
+    Dispatcher, ExtensionPick, JobEngine, PickContext, PickExtension as _, StopCause,
+    with_pick_context,
+};
+use bongos_lanes_model::{LaneId, LaneState, PickGraph, PickTask, WaitReason};
 use bongos_pools_model::{
     Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, QUEUES_NAMESPACE, item_key,
     seq_key,
 };
-use bongos_project_repo::{StateExporter as _, StateWriter};
+use bongos_project_repo::{
+    Git, Identity, LoadedProject, MAIN_BRANCH, ProjectRepo, StateExporter as _, StateHandle,
+    StateWriter,
+};
+use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_work::OpenProjectRepos;
 use bongos_workflow::RunStatus;
+use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{App, TestAppContext};
+use settings::{Settings as _, SettingsStore};
+use tempfile::TempDir;
+
+use crate::checks::PoolsForChecks;
 
 use crate::lanes_tests::LaneBench;
-use crate::participant::{QueueWatch, watch_queues};
+use crate::participant::{PoolsParticipant, QueueWatch, watch_queues};
 use crate::queue_ends_tests::{fail, item, job_run, lane_table, pick_now, register, set};
 use crate::queues::{
     QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, Reconciled,
     take_exhausted_notices,
 };
 use crate::queues_exporter::QueuesExporter;
+use crate::{PoolsSettings, QUEUES_FILE};
 use crate::queues_tests::{
     FIXES, NOW, book, claimed, clock, item_jobs, items, pulls_table, put_item, queues,
 };
@@ -88,6 +103,7 @@ fn queue_watch(
                 .borrow_mut()
                 .push((project.to_string(), text.to_string()));
         }),
+        booked: Rc::new(std::cell::Cell::new(true)),
     };
     let told = Told {
         events: RefCell::new(events.subscribe()),
@@ -826,5 +842,136 @@ async fn exhaustion_and_reconcile_stay_within_their_project(cx: &mut TestAppCont
             .unwrap()
             .map(|value| value.try_into::<Item>().unwrap().state),
         Some(ItemState::Open)
+    );
+}
+
+/// A project repository `p` in `root` whose committed definitions hold `queues` as
+/// `queues/queues.toml`, that commit verified in its open state store.
+async fn queue_project(root: &std::path::Path, queues: &str) -> ProjectRepo {
+    let location = crate::broker_tests::location(root, "p");
+    let definitions = location.repository.join(DEFINITIONS_DIR);
+    for (path, text) in [
+        ("project.toml", "schema = 1\nid = \"p\"\ntitle = \"P\"\n"),
+        (QUEUES_FILE, queues),
+    ] {
+        let path = definitions.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::create_dir_all(&location.files).unwrap();
+    let git = Git::locate().expect("git is installed").isolated();
+    git.init_repo(&location.repository, MAIN_BRANCH)
+        .await
+        .unwrap();
+    git.commit_all(&location.repository, "create", &Identity::default())
+        .await
+        .unwrap();
+    let commit = git
+        .rev_parse(&location.repository, MAIN_BRANCH)
+        .await
+        .unwrap();
+    let writer = crate::store_test_support::writer(&location);
+    writer
+        .transact(|tx| {
+            tx.set_verified_commit(&commit, Arc::new(crate::lanes_tests::definitions()))
+        })
+        .unwrap();
+    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+}
+
+// Crash: at a real writer start the claims are reconciled with the queues of the verified
+// commit, read in after the start, not with a book an earlier start left nor with the setting:
+// a run of a `max_attempts = 1`, `stop` queue that failed while nothing watched exhausts its
+// item, which is told once, and a pulling lane stops at its first pick.
+#[gpui::test]
+async fn a_writer_start_reconciles_with_the_verified_commits_queues(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let machine = TempDir::new().unwrap();
+    let repo = queue_project(root.path(), &stop_fixes()).await;
+    let writer = repo.state().and_then(|state| state.writer()).unwrap().clone();
+    put_claimed(&writer, 1, "0190failed", 0);
+    let engine = Rc::new(crate::lanes_tests::FakeEngine::default());
+    engine.record("0190failed", RunStatus::Failed, Some("node failed: boom"));
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        PoolsSettings::register(cx);
+        PoolsSettings::override_global(
+            PoolsSettings {
+                enabled: true,
+                machine_store_dir: Some(machine.path().to_path_buf()),
+                poll_interval: std::time::Duration::from_millis(250),
+                lock_timeout: std::time::Duration::from_secs(5),
+                mixed_head: std::time::Duration::from_secs(5),
+                guard_interval: std::time::Duration::from_secs(5),
+                guard_settle: std::time::Duration::from_secs(5),
+                guard_script_timeout: std::time::Duration::from_secs(30),
+                max_hold: None,
+            },
+            cx,
+        );
+        OpenProjectRepos::list_for_test(LoadedProject::new(repo.clone()), cx);
+    });
+    // An earlier start left the plain `fixes` (three attempts) in the book.
+    let book = book("p", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = Arc::new(QueuePulls::new(book.clone(), clock()).with_claims(claims.clone()));
+    let events = QueueEvents::default();
+    let mut told = events.subscribe();
+    let notices: Rc<RefCell<Vec<String>>> = Rc::default();
+    let heard = notices.clone();
+    let participant = PoolsParticipant::new(PoolsForChecks::new())
+        .with_queues(book.clone(), claims)
+        .with_queue_pulls(pulls.clone(), events)
+        .with_engine(
+            engine.clone(),
+            Rc::new(move |_: &str, text: &str, _: &mut App| {
+                heard.borrow_mut().push(text.to_string())
+            }),
+        );
+    let mut changes = writer.subscribe();
+
+    cx.update(|cx| participant.started("p", cx));
+    assert!(
+        book.queues("p").is_empty(),
+        "no queue is declared before the verified commit's are read"
+    );
+    while stored(&writer, 1).state == ItemState::Claimed {
+        changes.next().await.expect("the store goes on");
+    }
+    cx.run_until_parked();
+
+    let item = stored(&writer, 1);
+    assert_eq!(item.state, ItemState::Exhausted);
+    assert_eq!(item.attempts, 1);
+    assert_eq!(item.failures, [failure(1, "0190failed", "node failed: boom")]);
+    assert_eq!(engine.run_status("0190failed"), Some(RunStatus::Cancelled));
+    assert_eq!(
+        told.try_recv().ok(),
+        Some(QueueEvent::Exhausted {
+            project: "p".to_string(),
+            queue: "fixes".to_string(),
+            item: 1,
+        })
+    );
+    assert_eq!(
+        *notices.borrow(),
+        ["queue fixes: item 1 exhausted its attempts"]
+    );
+
+    let context = PickContext {
+        project: "p".to_string(),
+        table: Arc::new(lane_table(1, "before_picker")),
+        graph: Arc::new(PickGraph::new(Vec::new(), Vec::<PickTask>::new())),
+        commit: None,
+    };
+    let pick = with_pick_context(context, || {
+        writer.transact(|tx| Ok(pulls.before_pick(tx, &LaneId::new("build", 1))))
+    })
+    .unwrap();
+    assert!(
+        matches!(&pick, ExtensionPick::StopLane(text) if text == STOP_TEXT),
+        "the `stop` queue stops its pulling lane"
     );
 }

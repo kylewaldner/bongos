@@ -107,6 +107,11 @@ impl QueueBook {
             .insert(project.to_string(), Arc::new(decls));
     }
 
+    /// Forgets the queues of `project`, which then declares none until it is set again.
+    pub fn forget(&self, project: &str) {
+        self.0.lock().unwrap().remove(project);
+    }
+
     /// The queues `project` declares.
     pub fn queues(&self, project: &str) -> Arc<Vec<QueueDecl>> {
         self.0

@@ -275,7 +275,7 @@ fn graph(ids: &[&str]) -> PickGraph {
     PickGraph::new(top, tasks)
 }
 
-fn definitions() -> DefinitionTree {
+pub(crate) fn definitions() -> DefinitionTree {
     DefinitionTree::parse_files(vec![
         (
             RelPath::new("project.toml").unwrap(),

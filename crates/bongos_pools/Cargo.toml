@@ -43,7 +43,8 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
-bongos_workflow = { workspace = true, features = ["test-support"] }
+bongos_work = { workspace = true, features = ["test-support"] }
+bongos_workflow ={ workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

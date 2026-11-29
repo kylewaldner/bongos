@@ -46,6 +46,12 @@ impl OpenProjectRepos {
         open_repos(cx)
     }
 
+    /// Lists `loaded` as open, as [`register_project_repo`] does, and nothing more.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn list_for_test(loaded: Arc<LoadedProject>, cx: &mut App) {
+        note_open_repo(&loaded, cx);
+    }
+
     /// Every project repository registered with [`register_project_repo`], now.
     pub fn list(&self) -> Vec<Arc<LoadedProject>> {
         self.0.lock().clone()
