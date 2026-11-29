@@ -40,10 +40,10 @@ use crate::queues::{
     take_exhausted_notices,
 };
 use crate::queues_exporter::QueuesExporter;
-use crate::{PoolsSettings, QUEUES_FILE};
 use crate::queues_tests::{
     FIXES, NOW, book, claimed, clock, item_jobs, items, pulls_table, put_item, queues,
 };
+use crate::{PoolsSettings, QUEUES_FILE};
 
 /// `fixes` with one attempt, stopping its pulling lanes once an item is exhausted.
 fn stop_fixes() -> String {
@@ -848,9 +848,7 @@ async fn exhaustion_and_reconcile_stay_within_their_project(cx: &mut TestAppCont
 // Retained claim: a run a person cancelled while nothing watched (it had not failed) reopens its
 // item with no attempt and no failure, and the run is not cancelled again.
 #[gpui::test]
-async fn a_cancelled_run_with_no_failure_reopens_its_item_with_no_attempt(
-    cx: &mut TestAppContext,
-) {
+async fn a_cancelled_run_with_no_failure_reopens_its_item_with_no_attempt(cx: &mut TestAppContext) {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let pulls = QueuePulls::new(book("p", FIXES), clock());
     put_claimed(&bench.writer, 1, "0190cancelled", 1);
@@ -897,9 +895,7 @@ async fn queue_project(root: &std::path::Path, queues: &str) -> ProjectRepo {
         .unwrap();
     let writer = crate::store_test_support::writer(&location);
     writer
-        .transact(|tx| {
-            tx.set_verified_commit(&commit, Arc::new(crate::lanes_tests::definitions()))
-        })
+        .transact(|tx| tx.set_verified_commit(&commit, Arc::new(crate::lanes_tests::definitions())))
         .unwrap();
     ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
 }
@@ -914,7 +910,11 @@ async fn a_writer_start_reconciles_with_the_verified_commits_queues(cx: &mut Tes
     let root = TempDir::new().unwrap();
     let machine = TempDir::new().unwrap();
     let repo = queue_project(root.path(), &stop_fixes()).await;
-    let writer = repo.state().and_then(|state| state.writer()).unwrap().clone();
+    let writer = repo
+        .state()
+        .and_then(|state| state.writer())
+        .unwrap()
+        .clone();
     put_claimed(&writer, 1, "0190failed", 0);
     let engine = Rc::new(crate::lanes_tests::FakeEngine::default());
     engine.record("0190failed", RunStatus::Failed, Some("node failed: boom"));
@@ -970,7 +970,10 @@ async fn a_writer_start_reconciles_with_the_verified_commits_queues(cx: &mut Tes
     let item = stored(&writer, 1);
     assert_eq!(item.state, ItemState::Exhausted);
     assert_eq!(item.attempts, 1);
-    assert_eq!(item.failures, [failure(1, "0190failed", "node failed: boom")]);
+    assert_eq!(
+        item.failures,
+        [failure(1, "0190failed", "node failed: boom")]
+    );
     assert_eq!(engine.run_status("0190failed"), Some(RunStatus::Cancelled));
     assert_eq!(
         told.try_recv().ok(),
