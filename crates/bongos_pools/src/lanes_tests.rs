@@ -985,7 +985,11 @@ async fn an_item_pushed_while_a_job_waits_for_its_pools_is_taken_first(cx: &mut 
     assert_ne!(job.run_id, waiting.run_id);
     assert_eq!(job.workflow, "fix");
     assert_eq!(item_jobs(&bench).len(), 1);
-    assert_eq!(bench.engine.requests().len(), 1, "the task's job never started");
+    assert_eq!(
+        bench.engine.requests().len(),
+        1,
+        "the task's job never started"
+    );
     assert_eq!(claimed(&bench.writer).len(), 1);
     assert_eq!(jobs.held_jobs().len(), 1);
 }
@@ -1216,7 +1220,10 @@ fn a_new_commits_pools_file_gives_its_project_and_machine_pools() {
             .collect::<Vec<_>>(),
         ["gpu"]
     );
-    assert_eq!(crate::pool_configs("", defaults, "p", None), (vec![], vec![]));
+    assert_eq!(
+        crate::pool_configs("", defaults, "p", None),
+        (vec![], vec![])
+    );
 }
 
 /// A profile that sizes `jobs` and moves the `disk` guard's figure and path, for project `p`
