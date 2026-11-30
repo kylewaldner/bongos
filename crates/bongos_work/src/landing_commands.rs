@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use bongos_approvals_model::Tone;
 use bongos_project_repo::{AuthorFilter, EndedState, LandMode};
 use bongos_project_repo::{
     ChangeState, HistoryEntry, HistoryFilter, ProjectRepo, ProjectRepositorySettings,
@@ -21,6 +22,7 @@ use util::ResultExt as _;
 use workspace::{ModalView, OpenOptions, Workspace};
 
 use crate::actions::project;
+use crate::approval_rows::{ApprovalsByChange, history_label_with_approvals, read_approvals};
 use crate::commands::{keyboard_author, keyboard_context, show_toast};
 use crate::landing_view::{LandingCommand, LandingView};
 use crate::modals;
@@ -293,10 +295,21 @@ fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     with_repo(workspace, window, cx, |repo, _, window, cx| {
         let stale_days = ProjectRepositorySettings::get_global(cx).stale_after_days;
         let reading = repo.clone();
-        let listing = cx.background_spawn(async move { reading.change_listing().await });
+        let read_at = now();
+        let listing = cx.background_spawn(async move {
+            let listing = reading.change_listing().await?;
+            let ids = listing
+                .changes
+                .iter()
+                .map(|listed| listed.row.change_id.clone())
+                .collect::<Vec<_>>();
+            let approvals = read_approvals(&reading, ids, read_at).await;
+            anyhow::Ok((listing, approvals))
+        });
         cx.spawn_in(window, async move |workspace, cx| match listing.await {
-            Ok(listing) => {
-                let view = LandingView::build(&listing, now(), stale_days);
+            Ok((listing, approvals)) => {
+                let view =
+                    LandingView::build(&listing, now(), stale_days).with_approvals(&approvals);
                 let opened = workspace.update_in(cx, |workspace, window, cx| {
                     let weak = cx.entity().downgrade();
                     modals::show(workspace, window, cx, |window, cx| {
@@ -336,6 +349,11 @@ impl LandingModal {
             repo,
             workspace,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> &LandingView {
+        &self.view
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,11 +421,17 @@ impl Render for LandingModal {
                         .when(selected, |this| {
                             this.bg(cx.theme().colors().element_selected)
                         })
+                        .gap_1()
                         .child(Label::new(row.text.clone()).color(if selected {
                             Color::Default
                         } else {
                             Color::Muted
-                        })),
+                        }))
+                        .children(
+                            row.approvers
+                                .iter()
+                                .map(|line| Label::new(line.shown()).color(tone_color(line.tone))),
+                        ),
                 );
             }
         }
@@ -428,6 +452,17 @@ impl Render for LandingModal {
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
+    }
+}
+
+/// The theme color an approver line of `tone` is drawn in, so an unverified approval never looks
+/// like a verified one.
+pub(crate) fn tone_color(tone: Tone) -> Color {
+    match tone {
+        Tone::Normal => Color::Default,
+        Tone::Warning => Color::Warning,
+        Tone::Error => Color::Error,
+        Tone::Muted => Color::Muted,
     }
 }
 
@@ -470,6 +505,19 @@ pub(crate) fn history_label(entry: &HistoryEntry) -> String {
         entry.subject,
         entry.author.name
     )
+}
+
+/// The labels of `entries`, each with its approvers as the landing view shows them.
+pub(crate) fn history_labels(
+    entries: &[HistoryEntry],
+    approvals: &ApprovalsByChange,
+) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| {
+            history_label_with_approvals(&history_label(entry), approvals.get(&entry.change_id))
+        })
+        .collect()
 }
 
 fn show_history(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -567,14 +615,22 @@ fn pick_entry(
     + 'static,
 ) {
     let reading = repo.clone();
-    let history =
-        cx.background_spawn(async move { reading.change_history(&filter, Utc::now()).await });
+    let history = cx.background_spawn(async move {
+        let at = Utc::now();
+        let entries = reading.change_history(&filter, at).await?;
+        let ids = entries
+            .iter()
+            .map(|entry| entry.change_id.clone())
+            .collect::<Vec<_>>();
+        let approvals = read_approvals(&reading, ids, at).await;
+        anyhow::Ok((entries, approvals))
+    });
     cx.spawn_in(window, async move |workspace, cx| match history.await {
-        Ok(entries) if entries.is_empty() => {
+        Ok((entries, _)) if entries.is_empty() => {
             toast_error(&workspace, "No change matches".to_string(), cx)
         }
-        Ok(entries) => {
-            let labels = entries.iter().map(history_label).collect();
+        Ok((entries, approvals)) => {
+            let labels = history_labels(&entries, &approvals);
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     modals::pick(

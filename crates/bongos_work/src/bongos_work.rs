@@ -4,6 +4,7 @@
 //! file formats live in `bongos_work_model`, which has no UI dependency.
 
 pub mod actions;
+mod approval_rows;
 mod artifacts;
 mod backup_commands;
 mod changes;
@@ -196,6 +197,10 @@ impl WorkStore {
     }
 }
 
+#[cfg(test)]
+mod approval_rows_tests;
+#[cfg(test)]
+mod approval_wiring_tests;
 #[cfg(test)]
 mod artifact_tests;
 #[cfg(test)]

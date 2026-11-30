@@ -154,6 +154,8 @@ mod amending_tests;
 #[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
+mod approver_states_tests;
+#[cfg(test)]
 mod backup_tests;
 #[cfg(test)]
 mod check_fakes;

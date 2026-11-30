@@ -39,7 +39,7 @@ pub use promise::{Platform, promise};
 pub use signer::{ApprovalSigner, SignError};
 pub use statement::{ApprovalStatement, Basis, LineError, Method, SignedApproval};
 pub use verify::{Expected, RowState, UnverifiedReason, WeakerReason, verify, verify_line};
-pub use words::{ApprovalView, Tone, words};
+pub use words::{ApprovalView, ApproverState, Tone, words};
 
 #[cfg(test)]
 mod tests;

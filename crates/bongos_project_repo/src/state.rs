@@ -1075,6 +1075,16 @@ impl<'a> StateTx<'a> {
         Ok(())
     }
 
+    /// Writes `record` over the landing of `change_id`, as a tampered store would hold it.
+    #[cfg(test)]
+    pub(crate) fn replace_landing(&mut self, change_id: &str, record: &str) -> Result<()> {
+        self.connection.exec_bound::<(&str, &str)>(
+            "UPDATE landings SET record_toml = ?2 WHERE change_id = ?1",
+        )?((change_id, record))?;
+        self.dirty = true;
+        Ok(())
+    }
+
     pub(crate) fn add_resolution(&mut self, commit: &str, record: &str) -> Result<()> {
         self.only_kv_in_hook("a resolution")?;
         self.connection.exec_bound::<(&str, &str)>(
