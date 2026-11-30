@@ -689,7 +689,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   Each command goes to whichever process holds the writer. With no writer, `lanes start` and `run`
   start a host; `status`, `dry-run` and `pick` read the project's state without one; the others say
   nothing is running. `bongos run` starts a hand-started run, never a lane run, in a window or a
-  host. `trigger`, `queue`, `pool` and `profile` are reserved words for later features.
+  host. `profile` is a reserved word for a later feature; `trigger`, `queue` and `pool` are described under "Pools, queues and triggers".
 - **`status --json`.** A document with `schema` (`"lanes-status 1"`), `project`, `header` and
   `lanes`. `header` has `dispatcher` (`not started`, `running`, `pausing` or `ended`), `lanes`,
   `running`, `idle`, `waiting`, `paused`, `stopped`, `halted`, `table_commit` and `table_wait`. Each
@@ -759,6 +759,112 @@ false in user settings to turn it off.
 - **Keys.** `C-c f L b` `graph: rebalance` runs the rebalancer now; `C-c f L e` `graph: show edits`
   lists pending and landed edits, newest first (`enter` opens the run, `g` refreshes, `l` the landing
   view); `C-c f L r` `repository: show trees`. `graph: dump` is a debug command with no key.
+## Pools, queues and triggers
+
+Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues
+hand lanes work that is not a task, and triggers start runs or push queue items when a time comes
+or something happens. All three are declared by a project and are on by default
+(`pools.enabled`; set it to `false` and nothing waits on a pool, the folders are not read, and
+`bongos trigger`, `queue` and `pool` say "pools are off (pools.enabled)"). A project that declares
+nothing has no pool, queue, trigger or hook, and nothing waits. The words need `lanes.enabled` too.
+
+- **Declarations.** Three files of the project repository, each with `schema = 1`; a missing file
+  declares nothing, an unknown key or a bad value is refused with its line when the change lands, and
+  a name matches `[a-z][a-z0-9-]*` and is unique within its file.
+  - `definitions/pools/pools.toml`, one `[[pool]]` each: `name`, `title`, `kind` (`slots`, `rw`,
+    `mutex` or `guard`), `scope` (`project`, the default, or `machine`: one pool shared by every
+    project on the machine), `size` (`slots` only, at least 1; a `mutex` is a pool of 1), `guard`,
+    `settle_seconds` (how long a guard must keep passing; else `pools.guard_settle_seconds`),
+    `hold_while_waiting` (a run keeps the pool across a gate or question), `max_hold` (such as
+    `4h`; a longer hold is flagged in the Lanes view; else `pools.max_hold`) and `releasable`. A
+    `rw` pool is held shared by many readers or exclusively by one writer, and a waiting writer
+    blocks new readers. A `guard` is exactly one of `{ free_memory_gb = 4 }`,
+    `{ free_disk_gb = 20, path = "<path>" }` and `{ script = "pools/scripts/check" }` (a script of
+    the project's definitions: exit 0 passes, the first line it prints is its reading); a `guard`
+    pool is only that condition. A machine pool takes a memory or disk guard with a literal path.
+  - `definitions/queues/queues.toml`, one `[[queue]]` each: `name`, `title`, `item` (the fields,
+    `{ test = { type = "text" }, task = { type = "task", optional = true } }`, with the types `text`,
+    `number`, `bool` and `task`), `task_field` (the `task` field: an item that sets it runs on that
+    task), `max_attempts` (else `queues.max_attempts`, 3), `on_exhausted` (`notify`, the default, or
+    `stop`, which stops the lane) and `unattended`. Items are pushed (by a person, `bongos queue push`,
+    a program step or a trigger) and are `open`, `claimed`, `done`, `exhausted` (every attempt failed)
+    or `closed`. A failed attempt is counted and the item opens again until it is exhausted;
+    `queue: requeue` opens an exhausted or closed item again with its attempts at 0.
+  - `definitions/triggers/triggers.toml`, one `[[trigger]]` each: `name`, `title`, `on`, `action`,
+    `catch_up` and `unattended`. `on` is exactly one of `{ timer = { at = ["03:00"], days = ["mon"] } }`
+    (local times, every day without `days`) or `{ timer = { every = "15m" } }` (`m`, `h` or `d`,
+    at least a minute), `{ queue = "fixes", consume = true }`, `{ all_done = { work_kind = "feature" } }`
+    or `{ all_done = { under = "<task id>" } }` (fires when the last matching task is done, and again
+    only after one is not), `{ task_done = "<task id>" }` and `{ run_ended = { workflow = "release
+    check", result = "failed" } }` (`succeeded` or `failed`). `action` is exactly one of
+    `{ workflow = "name", task = "<id>", repo = "app", base = "main", merge_into = "release", inputs = {
+    ... } }` (with `task` the run is on that task; with `repo` it runs on a run branch of that
+    repository; with neither it has no code tree), `{ push = { queue = "fixes", fields = { test =
+    "literal:text" } } }` and `{ dispatcher = {} }` (start the lanes). A timer's slot that passed
+    while no process wrote the project fires once when it is within
+    `triggers.scheduled_tolerance_minutes` (30) of now, and is otherwise recorded as missed, unless
+    `catch_up` is true.
+- **In the lane table.** `pulls` on a `[[kind]]` makes its idle lanes take queue items:
+  `pulls = [{ queue = "fixes", priority = "before_picker", workflow = "fix release", repo = "app",
+  base = "main", merge_into = "queue/fixes", inputs = { failing = "item.test" }, unattended =
+  false }]`. `priority` is `before_picker` (at each pick of a lane, an open item is checked before the picker; a lane that already picked a task keeps it, and an item pushed meanwhile is taken at its next pick) or `after_picker` (only
+  when the picker has nothing); `inputs` map workflow inputs to `item.<field>`; an item with no task
+  needs `repo`, or the binding needs `trees`. `[kind.binding] pools = ["jobs"]` holds those pools for
+  the whole of each job of the kind (a lane that waits for one is `waiting`, its reason names the pool
+  and what holds it). `[kind.binding.hooks]` runs scripts at `before_job`, `after_job`, `during_job`
+  (with `every`) and `tree_created`: `before_job = { run = "lanes/hooks/pre.py", needs = ["disk"],
+  timeout = "10m" }`; the script is a Python file of the project's definitions run as a program step
+  with `BONGOS_LANE`, `BONGOS_LANE_KIND` and `BONGOS_LANE_DIR_<NAME>` in its environment, working in the
+  lane's tree (else its first named directory); a failing `before_job` keeps the job from starting. A
+  hook runs only where a program may run (an OS sandbox, or `workflows.programs.unsandboxed` set to
+  `allow`).
+- **`needs`.** One grammar wherever a pool is named: in a lane binding's `pools`, a workflow node
+  (`needs = ["compile"]`), a task check and a hook. An entry is a pool name or `{ pool = "jobs",
+  mode = "exclusive" }` (`mode` is `shared`, the default, or `exclusive`, for `rw` pools only) or `{ pool =
+  "compile", count = 2 }` (`count` for `slots` pools only, at most the pool's size). A node waits for
+  its pools before its process starts; the wait costs no time cap and holds no session. A hold is
+  tied to the node's process: when that process dies the next waiter is granted within one poll
+  (`pools.poll_interval_ms`, 1000).
+- **The command line.** `bongos pool status [--json]`; `bongos queue push <queue> --field
+  name=value ... [--unattended on|off]`, `bongos queue list [<queue>] [--state open|claimed|done|
+  exhausted|closed] [--json]`, `bongos queue requeue <queue>#<n>` and `bongos queue close <queue>#<n>
+  --reason <text>`; `bongos trigger fire <name> [--scheduled]` and `bongos trigger list [--json]`.
+  `--project` and the exit codes are those of `bongos lanes`. Each command goes to the process that
+  holds the writer, so a push shows in `queue list` at once. With no writer, `trigger fire` and
+  `queue push` start an engine host; `list` and `status` read the project's state and start nothing;
+  `requeue` and `close` change nothing and say so. `trigger fire` fires by hand and writes neither the
+  slot nor the last firing; with `--scheduled` (what an operating system timer calls) it fires the
+  latest slot within the tolerance, and outside every slot it only records the call. A project that
+  is not on this machine is recorded in `scheduled-misses.jsonl` in the state folder.
+- **`pool status --json`.** `schema` is `"pools-status 1"`, with `project` and `pools`. Each pool has
+  `name`, `scope`, `kind`, `size`, `guard`, `holds` and `waiters`. A hold has `id` (`pool#ticket`),
+  `holder`, `owner` (the run), `level`, `project`, `since` (milliseconds), `need` and `process` (the
+  pid, or `null`); a waiter has `position` (1 is next), `ticket`, `holder`, `owner`, `project`,
+  `since` and `need`.
+- **`queue list --json`.** `schema` is `"queue-items 1"`, with `project`, `queue`, `state` (the filters
+  asked for) and `items`. An item has `id`, `queue`, `seq`, `ref` (`fixes#3`, which `requeue` and
+  `close` take), `fields`, `state`, `attempts`, `claim` (`by`, `run`, `since`), `failures` (`attempt`,
+  `run`, `reason`, `at`; the last `queues.failures_kept`), `pushed`, `ended` (`by`, `at`, `why`),
+  `unattended` and `refused`; a field with no value is left out.
+- **`trigger list --json`.** `schema` is `"triggers 1"`, with `project` and `triggers`. A trigger
+  has `name`, `title`, `on` (`kind` and its details), `action` (`kind` and its details), `unattended`,
+  `next_slot` (null from a read of the state with no writer), `last_slot`, `last_fired`, `last_run`,
+  `last_result`, `firing` and `history` (the last five: `at`, `firing` of `scheduled`, `event`,
+  `manual` or `missed`, `slot`, `by`, `run`, `result`, `note`). New fields may be added without a
+  new schema name.
+- **Keys and settings.** In the Lanes view the Pools, Queues and Triggers sections list the holds
+  and waiters in order with their times (a hold past its `max_hold` is flagged), the queues' items
+  and the triggers' next slots; `enter` on a row does its section's action. With the Emacs keymap,
+  `C-c f L q` shows a queue (in it `enter` expands an item's failures, `a` pushes, `Q` requeues
+  and `k` closes the item at point, `o` opens its run and `g` reads the queue again), `C-c f L Q`
+  requeues an item, `t` shows the triggers, `f` fires one, `z` releases a hold by hand (after asking, and the holder keeps
+  running) and `h` shows the hooks; every one is also in the palette (`queue: ...`, `trigger: ...`,
+  `pool: release`, `pool: dump`, `hook: show`). Settings, user level: `pools` (`enabled` true,
+  `machine_store_dir`, `poll_interval_ms` 1000, `lock_timeout_seconds` 10, `mixed_head_seconds` 60,
+  `guard_interval_seconds` 5, `guard_settle_seconds` 5, `guard_script_timeout_seconds` 30, `max_hold`
+  none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
+  `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
+  (`timeout_seconds` 900, `output_tail_kb` 16).
 
 ## Emacs keys
 
@@ -1240,7 +1346,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1251,6 +1357,183 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Rich markdown
+
+A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows
+the buffer font zoom), the markup of what is off the cursor is hidden, and what is left is styled.
+The buffer text never changes: what you see is the file's own text with some of it folded away, so
+saving, search, undo and the kill ring work on the real characters. The line numbers and the gutter
+are hidden in the live view and come back in source mode. A prompts file and every other buffer
+that is not markdown are not touched.
+
+What the live view draws:
+
+- Bold, italic and strikethrough, code spans and fenced code blocks (in the code font, the blocks
+  on a shaded background), links (their text is styled and `[`, `](url)` are hidden) and autolinks.
+- Headings of levels 1 to 3 at 1.875, 1.5 and 1.25 times the body size, with one row of space above
+  levels 1 and 2; levels 4 to 6 are styled without a larger size.
+- Bullets for `-`, `*` and `+` items (ordered markers such as `1.` stay as typed), task boxes, quote
+  bars, horizontal rules, and a table's delimiter row as a separator line.
+- Tables as aligned grids: each column is as wide as its widest cell, the header row is bold and
+  the pipes are drawn as thin rules. Each row is still one line of text, so the cursor moves as in
+  any other buffer.
+- Images below their links: an image link whose url is a local file (a path relative to the markdown
+  file, an absolute path or a `file://` url) shows the picture under the link, scaled down to the
+  text width and at most 20 rows tall. A missing file, a file that cannot be read and a remote url
+  (`https:`, `data:`) get no picture and the link stays as text.
+
+The markup of an element comes back as typed while the cursor is in it, ends included: the asterisks
+of the bold word the cursor is on, the `[`, `](url)` of the link, the `# ` of the heading line, the
+fences of a code block and the delimiter row of a table. It hides again when the cursor leaves, and
+the cursor never stops inside hidden markup. A click on a task's box checks or unchecks the task.
+
+`markdown: toggle live view` (M-x) switches the current file between the live view and the source
+(the file as plain text, with the markdown highlighting). Every editor of that file follows, and
+other files stay as they are. The markdown commands are in the command palette, and under the Emacs
+base keymap these keys run them in a markdown editor (the vim and VS Code profiles get the leader
+forms, `space M v` in vim normal and visual mode and `ctrl-k b M v` in VS Code, and likewise for the
+rest; `docs/keybindings.md` lists every chord):
+
+| Key | Command |
+|---|---|
+| C-c M v | markdown: toggle live view |
+| C-c M i | markdown: insert block: asks for a heading, bullet, checkbox, code block, table, quote or divider in the minibuffer and inserts it on an empty line or after the current line; code blocks, tables and dividers get a blank line around them |
+| C-c M p, C-c M n | markdown: move block up, move block down: swaps the block at point (the innermost list item, else the code block, table or paragraph, else the heading section) with its neighbor, one undo step; a prefix argument repeats it, and the echo area says `No block above` or `No block below` at the end |
+| C-c M x | markdown: toggle checkbox: checks or unchecks the task at point |
+| TAB, S-TAB | in a table row: the next or previous cell, wrapping across rows and skipping the delimiter row (`End of table` past the last or before the first cell). A snippet tabstop, an edit prediction and a completion menu keep TAB as in code |
+
+Outside a markdown editor these commands echo `Not a markdown buffer`. RET continues a list in
+both modes.
+
+Settings, also on the settings page under Markdown:
+
+```json
+{ "markdown": { "live_view": true, "live_view_max_file_size": 5000000 } }
+```
+
+`live_view` is whether markdown files open in the live view (`false` opens them as source). A file
+larger than `live_view_max_file_size` bytes (5,000,000 by default; `0` means no limit) opens as
+source and the echo area says so; `markdown: toggle live view` turns the live view on for it anyway.
+`markdown_block` is in `minibuffer.enabled_for`, so the insert block prompt is in the strip.
+
+Not included: pictures from the web, and setext headings (a title over `=====`), which stay as
+text.
+
+## Modal minibuffer
+
+By default (`minibuffer.style` is `"modal"`) pickers open in a centered dialog over a dimmed window
+instead of in the strip. Go to file, find in files and the other pickers with a preview open a large
+dialog (900 px wide, a title, the list on the left and the preview on the right); M-x and the other
+pickers without a preview open a compact one (560 px). A yes/no question is a compact dialog with
+the question and two buttons, `y` and `n` answer, and Enter picks the safe default. The dialog keeps
+the same rows, count, key hints and keys as the strip, Esc, C-g or a click on the dim closes it and
+focus returns where it was, and it never covers the status bar. Inline prompts (isearch and query
+replace) still use the one-line strip.
+
+To get the strip for every prompt, run `minibuffer: set style` from the command palette and pick
+`minibuffer`, or set it yourself:
+
+```json
+{ "minibuffer": { "style": "minibuffer" } }
+```
+
+`ctrl-shift-p` opens the command palette from anywhere in the window under every keymap profile
+(`cmd-shift-p` on macOS), next to `M-x` under the Emacs keymap.
+
+## Inbox items
+
+The inbox is a list of items that agents, workflows and scripts leave for you. An item is a file;
+anything that can write a file can post one. Open the inbox with `C-c i` (Emacs keys) or the
+`inbox: open` command. The unread count shows in the status bar and nothing else interrupts you: no
+toast, no sound, no window.
+
+It is on by default. `"inbox": { "enabled": false }` turns it off: bongos then neither creates,
+reads nor watches `~/.bongos/inbox`.
+
+### Layout
+
+```
+~/.bongos/inbox/
+  tmp/       files being written; bongos never looks here
+  new/       delivered, not yet read
+  cur/       items bongos has marked: <name>:2,<flags>
+  archive/   dismissed items, kept for good (bongos never deletes one)
+```
+
+This is Maildir. Bongos creates the four directories (mode `0700`) when it starts.
+
+**Delivery contract.** Write the whole file under a name that is not yet used in `tmp/`, then `mv`
+it into `new/` (same file system, so the move is atomic). Bongos ignores `tmp/`, so it never sees a
+half-written item. A file written straight into `new/` can be read before it is complete and show
+as unreadable. The name is any text that does not start with `.` and has no `:`; the suggested
+form is `<YYYYMMDDTHHMMSSZ>-<source>-<random>.md`, which sorts by time and opens with markdown
+highlighting.
+
+**Read state** is in the name, as in Maildir. Everything in `new/` is unread. `RET` on an item
+renames it to `cur/<name>:2,S`; `u` renames it to `cur/<name>:2,` (an item never goes back to
+`new/`). An item is read when it is in `cur/` and its flags (the letters after `:2,`) include `S`;
+bongos sets and clears only `S` and leaves any other letter alone. `d` moves the item to
+`archive/<name>:2,<flags>`. Bongos renames files and never rewrites one, so the bytes you delivered
+are the bytes in the archive.
+
+### File format
+
+```
+---
+inbox-version: 1
+kind: decision-default
+created: 2026-11-26T09:30:00Z
+source: myproject/overnight-refactor
+group: overnight-refactor
+target: src/cache.rs:42
+summary: Chose a SQLite cache over plain files
+actions: [accept, overturn]
+---
+The unattended run took the default without asking. The record names the step
+and the alternatives it rejected.
+```
+
+The header is the lines between the first `---` (which must be the first line) and the next `---`.
+Each line is `key: value`; the value is everything after the first colon, trimmed. What follows the
+second `---` is the body, free text shown as written (a fenced diff is drawn as a diff).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `inbox-version` | yes | `1`. A higher number makes the item unreadable ("newer item format") instead of guessed at. |
+| `kind` | yes | What sort of item this is, for example `decision-default`, `workflow-healed`, `manual-check`, `run-finished`, `run-failed`, `run-waiting`, `rebase-needed`. Any other word is shown as it is written. |
+| `created` | yes | When it happened, RFC 3339 (`2026-11-26T09:30:00Z`). Rows are ordered newest first by it and show its age. |
+| `source` | yes | Who posted it, `<project>/<what>`. The part before the first `/` is the project shown on the row. |
+| `summary` | yes | One line, the row's title. |
+| `actions` | yes | The actions you offer, as a list: `[accept, overturn]`, or `[]` for none. They are names, not commands: bongos runs only actions it has registered (`open`, `dismiss`, `accept`, `done`, `overturn`, `open-task`, `open-run`) and shows the others as `open` and `dismiss`. |
+| `group` | no | Items that share a `group` (or, without one, a `source`) collapse into one row, `<source>: <n> items (<u> unread)`; `d` on it archives them all. |
+| `target` | no | What `o` opens: a path (absolute, `~/`, or relative to an open project) with an optional `:<line>`, `task:<id>` or `run:<id>`. A target that no longer exists marks the row `stale`. |
+| any other key | no | Kept and ignored, so the format can grow. `approval: unverified` on a `decision-default` item marks its row `unverified`. |
+
+A file that does not parse (no header, a missing required field, a bad `created` or `actions`)
+still shows as an unreadable row that names the problem; `open` shows the file and `d` archives it.
+A file over 1 MiB shows its header only. Item text is never logged.
+
+### Posting from a shell
+
+```sh
+inbox="$HOME/.bongos/inbox"
+name="$(date -u +%Y%m%dT%H%M%SZ)-myproject-$$.md"
+printf '%s\n' \
+  '---' \
+  'inbox-version: 1' \
+  'kind: run-finished' \
+  "created: $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  'source: myproject/nightly' \
+  'summary: Finished in 14 minutes' \
+  'actions: [open]' \
+  '---' \
+  'The nightly index finished without problems.' \
+  >"$inbox/tmp/$name"
+mv "$inbox/tmp/$name" "$inbox/new/$name"
+```
+
+Bongos ships no helper program for posting: the file format above is the interface.
 
 ## Languages
 

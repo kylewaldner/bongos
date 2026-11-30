@@ -78,6 +78,29 @@
       "ctrl-l": ["zed::Unbind", "pane::SplitRight"],
     },
   },
+  // The minibuffer opens with ctrl-shift-p on Linux and Windows (macOS keeps cmd-shift-p), in the
+  // workspace and in a terminal, which takes the key before the workspace does. `alt-x` and `:`
+  // keep working.
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-shift-p": "minibuffer::Open",
+    },
+  },
+  {
+    "context": "Terminal",
+    "bindings": {
+      "ctrl-shift-p": "minibuffer::Open",
+    },
+  },
+  // The dialog of the `modal` style: page keys that no strip or plain editor binds.
+  {
+    "context": "Modal > Minibuffer > Picker > Editor",
+    "bindings": {
+      "pageup": "minibuffer::PageUp",
+      "pagedown": "minibuffer::PageDown",
+    },
+  },
   // The find in files picker (the `FindInFiles` context of its session).
   {
     "context": "FindInFiles > Editor",
@@ -282,6 +305,37 @@
       "g": "lanes_view::Refresh",
       "t": "lanes_view::OpenTask",
       "n": "menu::SelectNext",
+    },
+  },
+  // Markdown table cells, while point is on a table row (`markdown_table` is set by the markdown
+  // addon). A snippet tabstop, an edit prediction, a completion menu and a code action menu keep
+  // `tab` and `shift-tab`, as in code.
+  {
+    "context": "Editor && markdown_table && !in_snippet && !edit_prediction && !showing_completions && !showing_code_actions",
+    "bindings": {
+      "tab": "markdown::NextTableCell",
+      "shift-tab": "markdown::PreviousTableCell",
+    },
+  },
+  // The Pools section of the Lanes view: `z` releases the hold at point (`pool: release`).
+  {
+    "context": "LanesPoolsSection",
+    "bindings": {
+      "z": "pool::Release",
+    },
+  },
+  // The queue view: the items of one queue, by state. `enter` shows every attempt's failure.
+  {
+    "context": "QueueView",
+    "bindings": {
+      "enter": "queue::ToggleItem",
+      "a": "queue::Push",
+      "Q": "queue::Requeue",
+      "k": "queue::Close",
+      "o": "queue::OpenRun",
+      "g": "queue::Refresh",
+      "n": "menu::SelectNext",
+      "p": "menu::SelectPrevious",
     },
   },
 ]

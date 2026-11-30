@@ -34,8 +34,10 @@ async fn window(
         store.install(cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for =
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for =
                     Some(enabled_for.iter().map(|name| name.to_string()).collect());
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
             });
         });
     });

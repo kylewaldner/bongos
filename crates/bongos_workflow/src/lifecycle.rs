@@ -30,9 +30,9 @@ use bongos_workflow_model::record::{
     Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
-    Definition, EnvEdit, InputValue, LaneRef, Layer, LayerDirs, NodeKey, RunState, RunSubject,
-    RunToml, RunTreeRecord, UnattendedChoice, ValidationContext, check_fresh_retry, parse,
-    project_subject_problems, retry_set, schema,
+    Definition, EnvEdit, InputValue, LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState,
+    RunSubject, RunToml, RunTreeRecord, UnattendedChoice, ValidationContext, check_fresh_retry,
+    parse, project_subject_problems, retry_set, schema,
 };
 use serde_json::Value;
 
@@ -154,6 +154,8 @@ pub struct StartRequest {
     /// Edits to the environment of the run's nodes, applied in order.
     pub env: Vec<EnvEdit>,
     pub unattended: Option<UnattendedChoice>,
+    /// The trigger that starts the run, recorded in its `run.toml`.
+    pub origin: Option<RunOrigin>,
     /// The commit of the project repository whose definitions the first attempt reads, instead of
     /// the verified commit. The caller reads the layers at it ([`StartContext::definition_commit`]
     /// must be this commit).
@@ -194,6 +196,7 @@ impl StartRequest {
             trees: Vec::new(),
             env: Vec::new(),
             unattended: None,
+            origin: None,
             definition_commit: None,
             queue: false,
         }
@@ -1907,6 +1910,7 @@ impl<R: Runner> Lifecycle<R> {
             parent: request.parent.clone(),
             lane: request.lane.clone(),
             unattended: request.unattended,
+            origin: request.origin.clone(),
             tree: tree_record,
             definitions: None,
             env: request.env.clone(),
@@ -2386,6 +2390,7 @@ impl<R: Runner> Lifecycle<R> {
             parent: request.parent.clone(),
             lane: request.lane.clone(),
             unattended: request.unattended,
+            origin: request.origin.clone(),
             tree: Some(record_tree),
             definitions: Some(definitions),
             env: request.env.clone(),

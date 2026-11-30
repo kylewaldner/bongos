@@ -224,7 +224,7 @@ fn stop(parts: &LanesParts, target: LaneTarget, by: Author) -> Result<()> {
         let state = read_state_in(tx)?;
         for (id, lane) in &state.lanes {
             if target.includes(id) {
-                stop_one(tx, &state, lane, &now)?;
+                stop_one(tx, &state, lane, StopCause::Stop, &now)?;
             }
         }
         if target == LaneTarget::All
@@ -237,25 +237,51 @@ fn stop(parts: &LanesParts, target: LaneTarget, by: Author) -> Result<()> {
     })
 }
 
+/// Asks every lane `stops` accepts to stop with `cause`, in `tx`, as a stop of the owner does
+/// (see [`stop_one`]): a pick extension stops the lanes that pull from it with
+/// [`StopCause::Extension`], whose text the stopped lanes show. Returns the lanes asked.
+pub fn stop_lanes_in(
+    tx: &mut StateTx,
+    stops: impl Fn(&LaneId) -> bool,
+    cause: StopCause,
+    now: &str,
+) -> Result<Vec<LaneId>> {
+    let state = read_state_in(tx)?;
+    let mut asked = Vec::new();
+    for (id, lane) in &state.lanes {
+        if stops(id) && lane.state != LaneState::Stopped {
+            stop_one(tx, &state, lane, cause.clone(), now)?;
+            asked.push(id.clone());
+        }
+    }
+    Ok(asked)
+}
+
 /// A stop of one lane. A running lane, and a waiting lane that holds a reserved job, finish the
 /// job first (a job still in its hooks' `before_job` is dropped by the next pass instead); an
 /// idle lane or a waiting lane with no job stops at once; a halted or paused lane records the
 /// request and stays as it is.
-fn stop_one(tx: &mut StateTx, state: &LanesState, lane: &LaneRecord, now: &str) -> Result<()> {
+fn stop_one(
+    tx: &mut StateTx,
+    state: &LanesState,
+    lane: &LaneRecord,
+    cause: StopCause,
+    now: &str,
+) -> Result<()> {
     let mut updated = lane.clone();
     match lane.state {
         LaneState::Stopped => return Ok(()),
         LaneState::Running | LaneState::Halted | LaneState::Paused => {
-            updated.stop_requested = Some(StopCause::Stop);
+            updated.stop_requested = Some(cause);
         }
         LaneState::Waiting if lane.job.is_some() => {
-            updated.stop_requested = Some(StopCause::Stop);
+            updated.stop_requested = Some(cause);
         }
         LaneState::Idle | LaneState::Waiting => {
             delete_ask(tx, &lane.id())?;
             updated.state = LaneState::Idle;
             updated.reason = None;
-            updated.stop_requested = Some(StopCause::Stop);
+            updated.stop_requested = Some(cause);
             let held = held_task(state, &lane.id());
             let (stopped, owner) =
                 stop_at_job_boundary(&updated, held.map(|(_, owner)| owner), now);

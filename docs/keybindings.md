@@ -43,6 +43,17 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `graph::Rebalance` (`f shift-l b`) | `ctrl-c f shift-l b` / `ctrl-c f shift-l b` | `ctrl-k b f shift-l b`, `space f shift-l b` / `cmd-k b f shift-l b`, `space f shift-l b` | `ctrl-k b f shift-l b` / `cmd-k b f shift-l b` |
 | `graph::ShowEdits` (`f shift-l e`) | `ctrl-c f shift-l e` / `ctrl-c f shift-l e` | `ctrl-k b f shift-l e`, `space f shift-l e` / `cmd-k b f shift-l e`, `space f shift-l e` | `ctrl-k b f shift-l e` / `cmd-k b f shift-l e` |
+## hook
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `hook::Show` (`f shift-l h`) | `ctrl-c f shift-l h` / `ctrl-c f shift-l h` | `ctrl-k b f shift-l h`, `space f shift-l h` / `cmd-k b f shift-l h`, `space f shift-l h` | `ctrl-k b f shift-l h` / `cmd-k b f shift-l h` |
+
+## inbox
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `inbox::Open` (`i`) | `ctrl-c i` / `ctrl-c i` | `ctrl-k b i`, `space i` / `cmd-k b i`, `space i` | `ctrl-k b i` / `cmd-k b i` |
 
 ## lanes
 
@@ -57,6 +68,22 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `lanes::Show` (`f shift-l shift-l`) | `ctrl-c f shift-l shift-l` / `ctrl-c f shift-l shift-l` | `ctrl-k b f shift-l shift-l`, `space f shift-l shift-l` / `cmd-k b f shift-l shift-l`, `space f shift-l shift-l` | `ctrl-k b f shift-l shift-l` / `cmd-k b f shift-l shift-l` |
 | `lanes::Start` (`f shift-l s`) | `ctrl-c f shift-l s` / `ctrl-c f shift-l s` | `ctrl-k b f shift-l s`, `space f shift-l s` / `cmd-k b f shift-l s`, `space f shift-l s` | `ctrl-k b f shift-l s` / `cmd-k b f shift-l s` |
 | `lanes::Stop` (`f shift-l shift-s`) | `ctrl-c f shift-l shift-s` / `ctrl-c f shift-l shift-s` | `ctrl-k b f shift-l shift-s`, `space f shift-l shift-s` / `cmd-k b f shift-l shift-s`, `space f shift-l shift-s` | `ctrl-k b f shift-l shift-s` / `cmd-k b f shift-l shift-s` |
+
+## markdown
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `markdown::InsertBlock` (`shift-m i`) | `ctrl-c shift-m i` / `ctrl-c shift-m i` | `ctrl-k b shift-m i`, `space shift-m i` / `cmd-k b shift-m i`, `space shift-m i` | `ctrl-k b shift-m i` / `cmd-k b shift-m i` |
+| `markdown::MoveBlockDown` (`shift-m n`) | `ctrl-c shift-m n` / `ctrl-c shift-m n` | `ctrl-k b shift-m n`, `space shift-m n` / `cmd-k b shift-m n`, `space shift-m n` | `ctrl-k b shift-m n` / `cmd-k b shift-m n` |
+| `markdown::MoveBlockUp` (`shift-m p`) | `ctrl-c shift-m p` / `ctrl-c shift-m p` | `ctrl-k b shift-m p`, `space shift-m p` / `cmd-k b shift-m p`, `space shift-m p` | `ctrl-k b shift-m p` / `cmd-k b shift-m p` |
+| `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
+| `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
+
+## pool
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `pool::Release` (`f shift-l z`) | `ctrl-c f shift-l z` / `ctrl-c f shift-l z` | `ctrl-k b f shift-l z`, `space f shift-l z` / `cmd-k b f shift-l z`, `space f shift-l z` | `ctrl-k b f shift-l z` / `cmd-k b f shift-l z` |
 
 ## project
 
@@ -100,6 +127,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
+## queue
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `queue::Requeue` (`f shift-l shift-q`) | `ctrl-c f shift-l shift-q` / `ctrl-c f shift-l shift-q` | `ctrl-k b f shift-l shift-q`, `space f shift-l shift-q` / `cmd-k b f shift-l shift-q`, `space f shift-l shift-q` | `ctrl-k b f shift-l shift-q` / `cmd-k b f shift-l shift-q` |
+| `queue::Show` (`f shift-l q`) | `ctrl-c f shift-l q` / `ctrl-c f shift-l q` | `ctrl-k b f shift-l q`, `space f shift-l q` / `cmd-k b f shift-l q`, `space f shift-l q` | `ctrl-k b f shift-l q` / `cmd-k b f shift-l q` |
 
 ## task
 
@@ -151,6 +184,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `todo::Skip` (`w d s`) | `ctrl-c w d s` / `ctrl-c w d s` | `ctrl-k b w d s`, `space w d s` / `cmd-k b w d s`, `space w d s` | `ctrl-k b w d s` / `cmd-k b w d s` |
 | `todo::Start` (`w d b`) | `ctrl-c w d b` / `ctrl-c w d b` | `ctrl-k b w d b`, `space w d b` / `cmd-k b w d b`, `space w d b` | `ctrl-k b w d b` / `cmd-k b w d b` |
 
+## trigger
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `trigger::Fire` (`f shift-l f`) | `ctrl-c f shift-l f` / `ctrl-c f shift-l f` | `ctrl-k b f shift-l f`, `space f shift-l f` / `cmd-k b f shift-l f`, `space f shift-l f` | `ctrl-k b f shift-l f` / `cmd-k b f shift-l f` |
+| `trigger::Show` (`f shift-l t`) | `ctrl-c f shift-l t` / `ctrl-c f shift-l t` | `ctrl-k b f shift-l t`, `space f shift-l t` / `cmd-k b f shift-l t`, `space f shift-l t` | `ctrl-k b f shift-l t` / `cmd-k b f shift-l t` |
+
 ## window
 
 | Command | Emacs | Vim | VS Code |
@@ -193,6 +233,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 - **The `space` delay.** Vim's own `space` moves the cursor right. Because `space w w` and the other chords start with `space`, a lone `space` waits for the chord timeout before it moves; type the chord or wait.
 - **Prompt editor.** The chat prompt editor is a full editor. Under Vim it opens in normal mode: `i` enters insert, `Escape` returns to normal, and `ctrl-k b ctrl-c` (`space ctrl-c` in normal mode) sends. Under VS Code the default editing keys apply, so `ctrl-c` copies, and `ctrl-k b ctrl-c` sends.
 - **Terminals.** Under VS Code and Vim a terminal forwards keys to the shell: the bongos leaders are not bound there, and `ctrl-c`, `ctrl-d`, `ctrl-w`, `ctrl-r` and `escape` reach the shell. The one way out is `alt-1` (`cmd-1` on macOS), which focuses the first editor pane. Chat terminals follow the same rule. Commands from a terminal go through the command palette (`ctrl-shift-p`, `cmd-shift-p`).
+- **The minibuffer key.** `ctrl-shift-p` (`C-S-p`) opens the minibuffer under Emacs, Vim and VS Code on Linux and Windows, in the workspace and in a terminal; macOS keeps `cmd-shift-p` for the command palette. `alt-x` and `:` open it too where they are bound. A dialog open in the `modal` minibuffer style is replaced by the palette; a prompt in the strip answers that a command used the minibuffer while in it.
 - **Panel keys.** The single keys of the bongos panels live in the specific overrides files (`assets/keymaps/specific-overrides.json` and `specific-overrides-macos.json`), which every profile loads after its base keymap, so they work under every profile. A panel key added later goes in those files, not in the Emacs keymap. They are:
 
 | Panel context | Key | Command |
@@ -207,6 +248,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `GraphEditsView` | `g` | `graph::RefreshEdits` |
 | `GraphEditsView` | `l` | `graph::ShowEditLanding` |
 | `LandingView` | `r` | `project::ResolveSplit` |
+| `LanesPoolsSection` | `z` | `pool::Release` |
 | `LanesView` | `S` | `lanes_view::StopLane` |
 | `LanesView` | `c` | `lanes_view::ContinueLane` |
 | `LanesView` | `d` | `lanes_view::DryRun` |
@@ -220,6 +262,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ProposalView` | `enter` | `proposal::Descend` |
 | `RepositoryTreesView` | `enter` | `menu::Confirm` |
 | `RepositoryTreesView` | `g` | `repository::RefreshTrees` |
+| `QueueView` | `Q` | `queue::Requeue` |
+| `QueueView` | `a` | `queue::Push` |
+| `QueueView` | `enter` | `queue::ToggleItem` |
+| `QueueView` | `g` | `queue::Refresh` |
+| `QueueView` | `k` | `queue::Close` |
+| `QueueView` | `n` | `menu::SelectNext` |
+| `QueueView` | `o` | `queue::OpenRun` |
+| `QueueView` | `p` | `menu::SelectPrevious` |
 | `RunView` | `a` | `workflow::Approve` |
 | `RunView` | `enter` | `workflow::OpenLogs` |
 | `RunView` | `g` | `workflow::ToggleGraph` |
@@ -244,4 +294,5 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Where | Linux | macOS | Why |
 | --- | --- | --- | --- |
 | Terminal: leave for the first editor pane | `alt-1` runs `workspace::ActivatePane` | `cmd-1` runs `workspace::ActivatePane` | the Linux `Pane` context binds `alt-1` to its own item, so the terminal row restores the way out; macOS already has `cmd-1` |
+| Command palette: `ctrl-shift-p` / `cmd-shift-p` | `ctrl-shift-p` runs `minibuffer::Open` | `cmd-shift-p` runs `command_palette::Toggle` | Linux and Windows open the minibuffer, which opens the same command palette and also replaces a dialog that is open; macOS keeps the stock palette key |
 | Terminal: `ctrl-k` / `cmd-k` | `ctrl-k` runs `terminal::SendKeystroke` | `cmd-k` runs `terminal::Clear` | Linux terminals forward `ctrl-k` (readline's kill-line) to the shell instead of holding the `ctrl-k b` leader; on macOS `cmd-k` clears the terminal, as it does in VS Code, and `ctrl-k` is no chord prefix |

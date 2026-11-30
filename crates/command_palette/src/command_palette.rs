@@ -19,7 +19,7 @@ use gpui::{
 };
 use persistence::CommandPaletteDB;
 use picker::Direction;
-use picker::{Picker, PickerDelegate};
+use picker::{MinibufferHint, Picker, PickerDelegate};
 use postage::{sink::Sink, stream::Stream};
 use settings::Settings;
 use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, prelude::*};
@@ -416,6 +416,24 @@ impl PickerDelegate for CommandPaletteDelegate {
         Some(self.prompt_label.clone())
     }
 
+    fn minibuffer_hints(&self, _cx: &App) -> Vec<MinibufferHint> {
+        use zed_actions::minibuffer;
+        vec![
+            MinibufferHint {
+                action: Box::new(minibuffer::Confirm),
+                label: "run".into(),
+            },
+            MinibufferHint {
+                action: Box::new(minibuffer::Actions),
+                label: "actions".into(),
+            },
+            MinibufferHint {
+                action: Box::new(minibuffer::HistoryPrev),
+                label: "history".into(),
+            },
+        ]
+    }
+
     fn match_text(&self, ix: usize) -> Option<String> {
         let candidate_id = self.matches.get(ix)?.candidate_id;
         Some(self.commands.get(candidate_id)?.name.clone())
@@ -632,6 +650,43 @@ impl PickerDelegate for CommandPaletteDelegate {
         window.focus(&self.previous_focus_handle, cx);
         self.dismissed(window, cx);
         window.dispatch_action(action, cx);
+    }
+
+    fn render_dialog_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let matching_command = self.matches.get(ix)?;
+        let command = self.commands.get(matching_command.candidate_id)?;
+        // The keys on the right in Emacs notation, in the buffer font and the muted color.
+        let keys =
+            picker::emacs_binding_text(&*command.action, &self.previous_focus_handle, window);
+
+        Some(
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .py_px()
+                        .justify_between()
+                        .child(HighlightedLabel::new(
+                            command.name.clone(),
+                            matching_command.positions.clone(),
+                        ))
+                        .children(keys.map(|keys| {
+                            Label::new(keys)
+                                .buffer_font(cx)
+                                .color(Color::Muted)
+                                .single_line()
+                        })),
+                ),
+        )
     }
 
     fn render_match(
@@ -885,6 +940,40 @@ mod tests {
         assert_eq!(
             normalize_action_query("project_panel::ToggleFocus"),
             "project panel:ToggleFocus"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_palette_declares_the_run_actions_and_history_key_hints(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::command_palette::Toggle);
+        let palette = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<CommandPalette>(cx)
+                .unwrap()
+                .read(cx)
+                .picker
+                .clone()
+        });
+        let hints = palette.read_with(cx, |palette, cx| {
+            palette
+                .delegate
+                .minibuffer_hints(cx)
+                .into_iter()
+                .map(|hint| (hint.action.name(), hint.label.to_string()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            hints,
+            [
+                ("minibuffer::Confirm", "run".to_string()),
+                ("minibuffer::Actions", "actions".to_string()),
+                ("minibuffer::HistoryPrev", "history".to_string()),
+            ]
         );
     }
 

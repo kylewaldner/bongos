@@ -15,7 +15,7 @@ pub use answer::{parse_strict, parse_yes_no};
 pub use candidate::{Candidate, Texts, common_prefix, count_text, texts};
 pub use engine::{Cancel, Narrower};
 pub use history::{HISTORY_CAPACITY, HistoryRing};
-pub use prefix::{Keystroke, emacs_notation};
+pub use prefix::{Keystroke, emacs_notation, hint_keys};
 
 #[cfg(test)]
 mod answer_tests;

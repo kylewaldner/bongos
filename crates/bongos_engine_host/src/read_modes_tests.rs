@@ -1,17 +1,12 @@
-//! The registry of read modes and the stand-ins for the commands of later features.
-
-use std::rc::Rc;
+//! The registry of read modes.
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo::{StateReader, StateStore};
 use futures::channel::oneshot;
 use gpui::{App, BorrowAppContext as _, Global, Task, TestAppContext};
-use serde_json::json;
 
 use crate::engine_host_tests::fixture;
-use crate::{
-    HostCommands, ReadModes, ReadProject, STUB_NAMESPACES, local_identity, register_stub_commands,
-};
+use crate::{ReadModes, ReadProject};
 
 fn reader() -> (crate::engine_host_tests::Fixture, StateReader) {
     let fixture = fixture();
@@ -95,44 +90,4 @@ async fn the_project_a_mode_runs_for_is_kept_for_it(cx: &mut TestAppContext) {
         ReadProject::set(fixture.location().clone(), cx);
         assert_eq!(ReadProject::get(cx).unwrap().id, "project-1");
     });
-}
-
-#[gpui::test]
-async fn the_stand_ins_answer_until_a_feature_registers_its_own_handler(cx: &mut TestAppContext) {
-    let peer = local_identity().unwrap();
-    let ask = |namespace: &str, cx: &mut TestAppContext, peer: &_| {
-        cx.update(|cx| {
-            let handler = HostCommands::handler(namespace, cx).expect("a handler");
-            handler(json!({ "verb": "fire", "name": "nightly" }), peer, cx)
-        })
-    };
-    cx.update(|cx| {
-        for namespace in STUB_NAMESPACES {
-            assert!(HostCommands::handler(namespace, cx).is_none());
-        }
-        register_stub_commands(cx);
-    });
-    for namespace in STUB_NAMESPACES {
-        let reply = ask(namespace, cx, &peer).await.unwrap();
-        assert_eq!(
-            reply["message"],
-            format!("{namespace} fire: not implemented yet")
-        );
-        assert_eq!(reply["echo"]["name"], "nightly");
-    }
-
-    // A feature that registers its own handler, before or after the stand-ins, is the one asked.
-    cx.update(|cx| {
-        HostCommands::register(
-            "trigger",
-            Rc::new(|_, _, _| Task::ready(Ok(json!({ "message": "real" })))),
-            cx,
-        );
-        register_stub_commands(cx);
-    });
-    assert_eq!(ask("trigger", cx, &peer).await.unwrap()["message"], "real");
-    assert_eq!(
-        ask("queue", cx, &peer).await.unwrap()["message"],
-        "queue fire: not implemented yet"
-    );
 }

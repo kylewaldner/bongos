@@ -8,7 +8,9 @@ use ui::{ListItem, prelude::*};
 use workspace::{MinibufferMessageKind, MinibufferRouting};
 use zed_actions::minibuffer;
 
-use crate::{Direction, Picker, PickerAction, PickerDelegate, minibuffer::assign_keys};
+use crate::{
+    Direction, MinibufferHint, Picker, PickerAction, PickerDelegate, minibuffer::assign_keys,
+};
 
 #[derive(Default)]
 struct Log {
@@ -27,6 +29,7 @@ struct TestDelegate {
     with_actions: bool,
     text_for_tab: bool,
     descend: Option<String>,
+    hints: Vec<(Box<dyn Action>, &'static str)>,
 }
 
 impl TestDelegate {
@@ -44,6 +47,7 @@ impl TestDelegate {
                 with_actions: false,
                 text_for_tab: true,
                 descend: None,
+                hints: Vec::new(),
             },
             log,
         )
@@ -75,6 +79,16 @@ impl PickerDelegate for TestDelegate {
 
     fn prompt_label(&self, _: &App) -> Option<SharedString> {
         Some("Pick: ".into())
+    }
+
+    fn minibuffer_hints(&self, _: &App) -> Vec<MinibufferHint> {
+        self.hints
+            .iter()
+            .map(|(action, label)| MinibufferHint {
+                action: action.boxed_clone(),
+                label: (*label).into(),
+            })
+            .collect()
     }
 
     fn match_text(&self, ix: usize) -> Option<String> {
@@ -240,6 +254,28 @@ fn query(picker: &Entity<Picker<TestDelegate>>, cx: &mut VisualTestContext) -> S
 
 fn numbered(count: usize) -> Vec<String> {
     (0..count).map(|ix| format!("item {ix:03}")).collect()
+}
+
+#[gpui::test]
+async fn minibuffer_parts_drop_an_unbound_hint_and_read_a_bound_one(cx: &mut TestAppContext) {
+    init(cx, &["test"], 5, true);
+    cx.update(|cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "enter",
+            minibuffer::Confirm,
+            Some("Picker"),
+        )]);
+    });
+    let (mut delegate, _) = TestDelegate::new(numbered(3));
+    delegate.hints = vec![
+        (minibuffer::Confirm.boxed_clone(), "open"),
+        (minibuffer::PageUp.boxed_clone(), "page up"),
+    ];
+    let (picker, cx) = build(cx, delegate);
+    let hints = picker.update_in(cx, |picker, window, cx| {
+        picker.minibuffer_parts(window, cx).hints
+    });
+    assert_eq!(hints, ["Enter open"]);
 }
 
 #[gpui::test]
@@ -619,4 +655,18 @@ fn minibuffer_menu_keys_are_unique_and_prefer_given_ones() {
         assign_keys(&entries(&[("a", None), ("a", None)])),
         vec!['a', '0']
     );
+}
+
+#[test]
+fn emacs_keys_text_writes_zed_keystrokes_as_emacs_notation() {
+    let keys = |text: &str| {
+        let keystrokes: Vec<_> = text
+            .split(' ')
+            .map(|key| gpui::Keystroke::parse(key).expect("a keystroke"))
+            .collect();
+        crate::emacs_keys_text(&keystrokes)
+    };
+    assert_eq!(keys("ctrl-c w d a"), "C-c w d a");
+    assert_eq!(keys("alt-g g"), "M-g g");
+    assert_eq!(keys("ctrl-x ctrl-f"), "C-x C-f");
 }
