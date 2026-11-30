@@ -250,9 +250,11 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
     let docs = world.code_repository("docs", true);
     let hooks = TaskStartHooks::of([Arc::new(world.hook.clone()) as _]);
 
-    let message = block_on(hooks.clone().run(
-        world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true),
-    ));
+    let message = block_on(
+        hooks
+            .clone()
+            .run(world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true)),
+    );
 
     assert_eq!(
         message.as_deref(),
@@ -270,9 +272,8 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
 
     // Once docs can start, a retry makes both.
     world.git(&docs, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    let retried = block_on(hooks.run(
-        world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true),
-    ));
+    let retried =
+        block_on(hooks.run(world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true)));
     assert_eq!(retried, None);
     assert!(world.has_branch(&wiki, SLUG) && world.has_branch(&docs, SLUG));
     assert_eq!(world.rows().len(), 2);
@@ -297,7 +298,10 @@ fn a_branch_git_made_before_failing_is_removed_so_a_retry_starts_clean() {
     assert_eq!(failed.repository, "docs");
     assert!(!world.has_branch(&docs, SLUG), "{}", failed.reason);
     assert_eq!(world.worktree_count(&docs), 1);
-    assert!(!world.central().exists(), "the directories it made are gone");
+    assert!(
+        !world.central().exists(),
+        "the directories it made are gone"
+    );
     assert!(world.rows().is_empty());
 
     // Once the hook passes, a retry makes docs rather than stopping at "already exists".

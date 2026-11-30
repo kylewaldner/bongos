@@ -1290,14 +1290,17 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     )
     .await
     .context("nothing was created")?;
-    let after_start = start.hooks.clone().run(request.started(
-        name,
-        Some(base.clone()),
-        Some(base_sha.clone()),
-        None,
-        start.project.clone(),
-    ))
-    .await;
+    let after_start = start
+        .hooks
+        .clone()
+        .run(request.started(
+            name,
+            Some(base.clone()),
+            Some(base_sha.clone()),
+            None,
+            start.project.clone(),
+        ))
+        .await;
     Ok(model::StartedBranch {
         branch: name.clone(),
         base,

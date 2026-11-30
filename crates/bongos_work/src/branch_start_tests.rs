@@ -18,9 +18,7 @@ use futures::future::BoxFuture;
 
 use crate::command_tests::{Input, seed, wait_until};
 use crate::commands::LastWorkToast;
-use crate::start_hooks::{
-    StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted,
-};
+use crate::start_hooks::{StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted};
 use crate::worktree_tests::{
     central, git, init_repository, set_repository_root, setup, test_layout, test_repository,
 };
