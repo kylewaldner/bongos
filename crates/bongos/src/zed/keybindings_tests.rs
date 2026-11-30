@@ -45,7 +45,9 @@ async fn workspace_with_settings(
         };
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for = Some(vec![routes]);
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for = Some(vec![routes]);
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
             });
         });
     });

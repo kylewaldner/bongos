@@ -93,6 +93,7 @@ pub(crate) fn start_with(
             let event = match event {
                 SessionPreview::Highlight(value) => preview_target(&value, &preview_workspace, cx)
                     .map_or(Preview::NoCandidate, Preview::Highlight),
+                SessionPreview::NoCandidate => Preview::NoCandidate,
                 SessionPreview::Confirmed => Preview::Confirmed,
                 SessionPreview::Cancelled => Preview::Cancelled,
             };

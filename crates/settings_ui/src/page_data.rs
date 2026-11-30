@@ -3443,8 +3443,36 @@ fn keymap_page() -> SettingsPage {
         ]
     }
 
-    let items: Box<[SettingsPageItem]> =
-        concat_sections!(keybindings_section(), base_keymap_section(),);
+    fn minibuffer_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Minibuffer"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Style",
+                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("minibuffer.style"),
+                    pick: |settings_content| {
+                        settings_content
+                            .minibuffer
+                            .as_ref()
+                            .and_then(|minibuffer| minibuffer.style.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.minibuffer.get_or_insert_default().style = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    let items: Box<[SettingsPageItem]> = concat_sections!(
+        keybindings_section(),
+        base_keymap_section(),
+        minibuffer_section(),
+    );
 
     SettingsPage {
         title: "Keymap",

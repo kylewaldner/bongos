@@ -270,14 +270,18 @@ async fn sessions_open_in_the_minibuffer_strip(cx: &mut TestAppContext) {
         bongos_navigation::init(cx);
         app_state
     });
-    // The default `minibuffer.enabled_for` routes the pickers to the strip.
+    // The default `minibuffer.enabled_for` routes the pickers to the minibuffer; the strip style
+    // is pinned because the default style opens pickers in a centered dialog.
     cx.update(|cx| {
+        cx.default_global::<workspace::MinibufferRouting>()
+            .set_style(workspace::MinibufferStyle::Minibuffer);
         for host in [
             "switch_buffer",
             "go_to_file",
             "find_in_files",
             "search_buffer_lines",
             "find_directory",
+            "set_style",
         ] {
             assert!(workspace::routes_to_minibuffer(host, cx), "{host}");
         }

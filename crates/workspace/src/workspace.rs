@@ -3,6 +3,9 @@ pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
+mod modal_dialog;
+#[cfg(test)]
+mod modal_dialog_tests;
 mod modal_layer;
 mod multi_workspace;
 #[cfg(test)]
@@ -70,6 +73,7 @@ pub use item::{
 };
 use itertools::Itertools;
 use language::{Buffer, LanguageRegistry, Rope, language_settings::all_language_settings};
+pub use modal_dialog::ModalPreview;
 pub use modal_layer::*;
 use node_runtime::NodeRuntime;
 use notifications::{
@@ -7920,7 +7924,7 @@ impl Workspace {
     /// `DismissDecision::Dismiss(false)` or `DismissDecision::Pending`), the new modal
     /// will not be shown.
     ///
-    /// A modal placed in the minibuffer strip records where focus was (a [`ModalOrigin`]) and
+    /// A modal placed in the minibuffer strip or a dialog records where focus was (a [`ModalOrigin`]) and
     /// hiding it puts focus back there (see [`Self::restore_modal_origin`]). Nothing changes for
     /// a centered modal, or while nothing is routed to the minibuffer.
     pub fn toggle_modal<V: ModalView, B>(&mut self, window: &mut Window, cx: &mut App, build: B)
@@ -7939,6 +7943,15 @@ impl Workspace {
         let origin = self.modal_origin(window, cx);
         self.modal_layer.update(cx, |modal_layer, cx| {
             modal_layer.toggle_modal_with_origin(origin, window, cx, build)
+        })
+    }
+
+    /// Offers `preview` to the active modal's preview column; true only while the active modal
+    /// is a large dialog, which draws it (see [`ModalLayer::offer_modal_preview`]). On false the
+    /// caller shows the preview elsewhere.
+    pub fn offer_modal_preview(&self, preview: Option<ModalPreview>, cx: &mut App) -> bool {
+        self.modal_layer.update(cx, |modal_layer, cx| {
+            modal_layer.offer_modal_preview(preview, cx)
         })
     }
 

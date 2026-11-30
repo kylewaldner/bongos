@@ -7,16 +7,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    BorrowAppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext, VisualTestContext,
-    WindowHandle,
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext,
+    VisualTestContext, WindowHandle,
 };
 use project::Project;
+use settings::MinibufferStyleContent;
 use settings::SettingsStore;
 use which_key::WhichKeyModal;
 use workspace::{AppState, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
-use crate::{KEY_HINT, Minibuffer, minibuffer_for_window, set_prefix_echo};
+use crate::{
+    Candidate, KEY_HINT, KeyHintItem, Minibuffer, Session, Source, message, minibuffer_for_window,
+    open, set_prefix_echo,
+};
 
 /// The default of `minibuffer.key_hint_delay`.
 const DELAY: Duration = Duration::from_millis(500);
@@ -38,8 +42,10 @@ fn init(cx: &mut TestAppContext, enabled_for: &[&str], which_key: bool) -> Arc<A
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for =
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for =
                     Some(enabled_for.iter().map(|name| name.to_string()).collect());
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
                 content.which_key.get_or_insert_default().enabled = Some(which_key);
             });
         });
@@ -216,4 +222,79 @@ async fn which_key_modal_opens_while_key_hint_is_not_routed(cx: &mut TestAppCont
     cx.simulate_keystrokes("ctrl-x");
     wait(cx, Duration::from_millis(2000));
     assert!(which_key_open(&workspace, cx));
+}
+
+/// Puts the hint item in the window's status bar and, when `modal`, switches to that style.
+fn status_item(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, modal: bool) {
+    if modal {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.minibuffer.get_or_insert_default().style =
+                        Some(MinibufferStyleContent::Modal);
+                });
+            });
+        });
+    }
+    workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(|_| KeyHintItem::new());
+        workspace.status_bar().update(cx, |status_bar, cx| {
+            status_bar.add_right_item(item, window, cx)
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn modal_hint_shows_in_the_status_bar_after_the_delay_also_with_a_dialog(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[KEY_HINT, "test_host"], false).await;
+    let cx = &mut cx;
+    status_item(&workspace, cx, true);
+    assert!(cx.debug_bounds("key-hint").is_none(), "empty draws nothing");
+
+    cx.simulate_keystrokes("ctrl-x");
+    wait(cx, DELAY - Duration::from_millis(100));
+    assert!(cx.debug_bounds("key-hint").is_none());
+    wait(cx, Duration::from_millis(200));
+    assert!(cx.debug_bounds("key-hint").is_some(), "after the delay");
+    assert!(cx.debug_bounds("hint-text").is_none(), "not in the strip");
+    cx.simulate_keystrokes("ctrl-g");
+    assert!(cx.debug_bounds("key-hint").is_none());
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let session = Session::completing_read("test_host", "Pick: ")
+            .source(Source::Fixed(vec![Candidate::text("alpha")]));
+        open(workspace, session, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, cx| {
+        workspace.modal_layer().read(cx).dialog_shape().is_some()
+    }));
+    cx.simulate_keystrokes("ctrl-x");
+    wait(cx, DELAY + Duration::from_millis(100));
+    assert!(
+        cx.debug_bounds("key-hint").is_some(),
+        "a dialog does not hide it"
+    );
+}
+
+#[gpui::test]
+async fn minibuffer_style_keeps_the_echo_line_and_has_no_status_item(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[KEY_HINT, "messages"], false).await;
+    let cx = &mut cx;
+    status_item(&workspace, cx, false);
+    cx.update(|window, cx| message(window, cx, "saved"));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("echo-text").is_some(), "the strip draws it");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()));
+
+    cx.simulate_keystrokes("ctrl-x");
+    wait(cx, DELAY + Duration::from_millis(100));
+    assert!(
+        cx.debug_bounds("hint-text").is_some(),
+        "the strip shows the hint"
+    );
+    assert!(cx.debug_bounds("key-hint").is_none(), "no status item");
 }

@@ -1,6 +1,8 @@
 //! The echo area: transient text in the strip while no prompt is open, as in Emacs. A message
 //! fades after `minibuffer.message_timeout`; an error stays until the next keystroke. Neither
-//! takes focus. The last 100 are kept per window and `minibuffer::ShowMessages` lists them. A
+//! takes focus. In the `modal` style the strip draws nothing and a message is a toast of the
+//! workspace instead, taken down by the echo's own timer (an error, by the next keystroke); a
+//! dialog holds it until it closes. The last 100 are kept per window and `minibuffer::ShowMessages` lists them. A
 //! prompt in the strip hides the echo area, and a message that arrives meanwhile waits until the
 //! prompt closes. Everything here is inert until `messages` is routed (see
 //! `minibuffer.enabled_for`): the message hook answers `false` and toasts stay notifications.
@@ -9,10 +11,11 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use ::settings::Settings as _;
-use gpui::{App, Context, SharedString, Task, Window};
+use gpui::{App, Context, SharedString, Task, WeakEntity, Window};
+use workspace::notifications::NotificationId;
 use workspace::{
-    MinibufferMessageKind, MinibufferRouting, MinibufferToastHook, Toast, Workspace,
-    routes_to_minibuffer,
+    MinibufferMessageKind, MinibufferRouting, MinibufferStyle, MinibufferToastHook, Toast,
+    Workspace, routes_to_minibuffer,
 };
 
 use crate::MinibufferSettings;
@@ -22,6 +25,19 @@ use crate::strip::{self, Minibuffer, minibuffer_for_window};
 /// The name that routes the echo area and the toast hook (`minibuffer.enabled_for`), and the host
 /// of the message list.
 pub const MESSAGES: &str = "messages";
+
+/// The id of the toast that shows the echo area's line in the `modal` style, so that each message
+/// replaces the one before it.
+pub const ECHO_TOAST_ID: &str = "minibuffer-echo";
+
+fn echo_toast_id() -> NotificationId {
+    NotificationId::named(ECHO_TOAST_ID.into())
+}
+
+fn is_modal(cx: &App) -> bool {
+    cx.try_global::<MinibufferRouting>()
+        .is_some_and(|routing| routing.style() == MinibufferStyle::Modal)
+}
 
 /// How many messages a window keeps.
 pub const LOG_CAPACITY: usize = 100;
@@ -55,10 +71,18 @@ pub(crate) struct Echo {
     shown: bool,
     /// Whether the next keystroke clears the current error.
     armed: bool,
-    /// Whether a prompt is in the strip.
+    /// Whether a prompt (in the strip or a dialog) is open in the window's active workspace.
     pub(crate) hosted: bool,
     log: VecDeque<EchoLine>,
     fade: Option<Task<()>>,
+    /// The workspace that shows the toast in the `modal` style, the one the last message was sent
+    /// through.
+    workspace: Option<WeakEntity<Workspace>>,
+    /// Whether the echo toast is on show.
+    toast_posted: bool,
+    /// Counts the times a line went on show, so that an older timer never dismisses the toast of
+    /// a newer line.
+    generation: u64,
 }
 
 impl Minibuffer {
@@ -82,10 +106,15 @@ impl Minibuffer {
         &mut self,
         text: SharedString,
         kind: MinibufferMessageKind,
+        workspace: Option<WeakEntity<Workspace>>,
         cx: &mut Context<Self>,
     ) {
         let line = EchoLine { text, kind };
+        self.dismiss_toast(cx);
         let echo = &mut self.echo;
+        if workspace.is_some() {
+            echo.workspace = workspace;
+        }
         echo.log.push_back(line.clone());
         while echo.log.len() > LOG_CAPACITY {
             echo.log.pop_front();
@@ -114,13 +143,24 @@ impl Minibuffer {
         let Some(line) = &self.echo.current else {
             return;
         };
+        let line = line.clone();
         self.echo.shown = true;
+        self.echo.generation += 1;
+        let generation = self.echo.generation;
+        if is_modal(cx) {
+            self.post_toast(&line, generation, cx);
+        }
         match line.kind {
             MinibufferMessageKind::Message => {
                 let timeout = MinibufferSettings::get_global(cx).message_timeout;
                 self.echo.fade = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(timeout).await;
-                    this.update(cx, |this, cx| this.clear_echo(cx)).ok();
+                    this.update(cx, |this, cx| {
+                        if this.echo.generation == generation {
+                            this.clear_echo(cx)
+                        }
+                    })
+                    .ok();
                 }));
             }
             MinibufferMessageKind::Error => {
@@ -144,7 +184,48 @@ impl Minibuffer {
         }
     }
 
+    /// Shows `line` as a toast of the workspace the message came through (the `modal` style). The
+    /// post is deferred, because the message may be sent from inside an update of that workspace;
+    /// a newer line posted meanwhile makes this one stale.
+    fn post_toast(&mut self, line: &EchoLine, generation: u64, cx: &mut Context<Self>) {
+        let Some(workspace) = self.echo.workspace.clone() else {
+            return;
+        };
+        self.echo.toast_posted = true;
+        let text = line.text.to_string();
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let current = this
+                .read_with(cx, |this, _| this.echo.generation == generation)
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            if let Some(workspace) = workspace.upgrade() {
+                let toast = Toast::new(echo_toast_id(), text);
+                workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+            }
+        });
+    }
+
+    /// Takes the echo toast down, if it is on show. Deferred like the post, and in order with it.
+    fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.echo.toast_posted) {
+            return;
+        }
+        if let Some(workspace) = self.echo.workspace.clone() {
+            cx.defer(move |cx| {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.dismiss_toast(&echo_toast_id(), cx)
+                    });
+                }
+            });
+        }
+    }
+
     fn clear_echo(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_toast(cx);
         let echo = &mut self.echo;
         echo.current = None;
         echo.shown = false;
@@ -184,14 +265,21 @@ fn show(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKi
     let Some(strip) = minibuffer_for_window(window.window_handle(), cx) else {
         return false;
     };
+    // In the `modal` style the message is a toast of the window's active workspace; without one
+    // it is only logged.
+    let workspace = strip::active_workspace(window, cx).map(|workspace| workspace.downgrade());
+    if workspace.is_none() && is_modal(cx) {
+        return false;
+    }
     let text = SharedString::from(text.to_string());
-    strip.update(cx, |strip, cx| strip.say(text, kind, cx));
+    strip.update(cx, |strip, cx| strip.say(text, kind, workspace, cx));
     true
 }
 
 /// Shows a toast with no click action in the echo area of its workspace's window.
 fn show_toast(toast: &Toast, workspace: &Workspace, cx: &mut Context<Workspace>) -> bool {
-    if !routes_to_minibuffer(MESSAGES, cx) {
+    // In the `modal` style toasts stay notifications.
+    if !routes_to_minibuffer(MESSAGES, cx) || is_modal(cx) {
         return false;
     }
     let Some(strip) = workspace
@@ -202,7 +290,7 @@ fn show_toast(toast: &Toast, workspace: &Workspace, cx: &mut Context<Workspace>)
     };
     let text = SharedString::from(toast.text().to_string());
     strip.update(cx, |strip, cx| {
-        strip.say(text, MinibufferMessageKind::Message, cx)
+        strip.say(text, MinibufferMessageKind::Message, None, cx)
     });
     true
 }
