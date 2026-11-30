@@ -72,6 +72,17 @@ impl AutomaticRule {
     }
 }
 
+/// Whether a person's approval that verified only through a weaker path (signed after pairing
+/// with another machine, or with a debug build's test key store) counts while signed approvals
+/// are enforced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeakerRule {
+    /// `weaker = "count"`, the default.
+    Count,
+    /// `weaker = "refuse"`: only approvals signed on the approver's own keyring count.
+    Refuse,
+}
+
 /// The value of a policy key that turns its automatic rule off.
 const PERSON_WORD: &str = "person";
 
@@ -84,6 +95,7 @@ pub struct ApprovalPolicy {
     pub agent: Option<AutomaticRule>,
     pub workflow: Option<AutomaticRule>,
     pub healer: Option<AutomaticRule>,
+    pub weaker: WeakerRule,
 }
 
 impl Default for ApprovalPolicy {
@@ -93,6 +105,7 @@ impl Default for ApprovalPolicy {
             agent: Some(AutomaticRule::OwnSubtree),
             workflow: Some(AutomaticRule::DeclaredScope),
             healer: Some(AutomaticRule::IndependentReview),
+            weaker: WeakerRule::Count,
         }
     }
 }
@@ -106,6 +119,7 @@ impl ApprovalPolicy {
             agent: None,
             workflow: None,
             healer: None,
+            weaker: WeakerRule::Count,
         }
     }
 
@@ -147,6 +161,11 @@ impl ApprovalPolicy {
                         }
                         Some(PERSON_WORD) => policy.healer = None,
                         _ => bad("\"independent-review\" or \"person\""),
+                    },
+                    "weaker" => match word {
+                        Some("count") => policy.weaker = WeakerRule::Count,
+                        Some("refuse") => policy.weaker = WeakerRule::Refuse,
+                        _ => bad("\"count\" or \"refuse\""),
                     },
                     "unattributed" | "outside" => problems.push(format!(
                         "{APPROVAL_TABLE}.{key}: unattributed changes and outside commits always \

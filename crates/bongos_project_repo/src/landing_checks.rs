@@ -200,6 +200,7 @@ impl ProjectRepo {
     /// to the project itself).
     pub fn use_registered_checks(&self, cx: &App) {
         *self.engine.registered.lock() = registered_checks(cx);
+        self.read_integrity_setting(cx);
     }
 
     /// The checks a landing of this project runs now.

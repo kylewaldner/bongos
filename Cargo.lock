@@ -3025,6 +3025,7 @@ name = "bongos_project_repo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_project_repo_model",
  "bongos_work_model",

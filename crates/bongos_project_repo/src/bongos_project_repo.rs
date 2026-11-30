@@ -15,6 +15,7 @@ mod diffs;
 mod git;
 mod history;
 mod host_boundary;
+mod integrity;
 mod landing;
 mod landing_checks;
 mod landing_queue;
@@ -84,6 +85,7 @@ pub use git::{
 };
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
+pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
 pub use landing::{
     ALREADY_LANDING, DEFAULT_SECRET_PATTERNS, LANDING_ABANDONED, LandMode, LandOptions,
     LandRequest, LandingEvent, LandingResult, MAIN_REF, MASTER_IS_SPLIT, RepoEvent, UNSAVED_EDITS,
@@ -119,7 +121,7 @@ pub use restore::{
     RestoreOutcome, RestorePreview, RestoreSource, SourceKind, WORKTREE_MISSING, WithheldNote,
 };
 pub use script_check::ScriptCheck;
-pub use settings::ProjectRepositorySettings;
+pub use settings::{ApprovalIntegritySettings, ProjectRepositorySettings};
 pub use sink::{LocalSink, PersonClaim, RefusingSink, RepoCommand, RepoReply, StateSink};
 pub use snapshot::{
     FORMAT_FILE, FORMAT_LINE, RESERVED_NAMES, RUNS_FILE, RUNS_NAMESPACE, Snapshot, TASKS_DIR,
@@ -140,6 +142,7 @@ pub use working_copies::{
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
+    ApprovalIntegritySettings::register(cx);
 }
 
 #[cfg(test)]
@@ -160,6 +163,8 @@ mod create_tests;
 mod git_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod integrity_tests;
 #[cfg(test)]
 mod landing_checks_tests;
 #[cfg(test)]

@@ -79,7 +79,11 @@ fn waits_for_approval(event: &LandingEvent) -> bool {
 
 /// Lands `change_id` with no person's grant until it waits for approval and returns the reason
 /// shown, then abandons it.
-fn waits_for_a_person(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> String {
+pub(crate) fn waits_for_a_person(
+    repo: &ProjectRepo,
+    change_id: &str,
+    request: LandRequest,
+) -> String {
     waits_in(repo, change_id, landing(repo, change_id, request))
 }
 
@@ -106,7 +110,7 @@ fn waits_in(repo: &ProjectRepo, change_id: &str, mut landing: Landing) -> String
 }
 
 /// Commits what the working copy holds.
-fn commit(repo: &ProjectRepo, copy: &crate::WorkingCopy, subject: &str) -> String {
+pub(crate) fn commit(repo: &ProjectRepo, copy: &crate::WorkingCopy, subject: &str) -> String {
     block_on(
         repo.git()
             .commit_if_dirty(&copy.path, subject, &crate::Identity::default()),
@@ -140,7 +144,7 @@ fn approval_line(repo: &ProjectRepo, change_id: &str) -> Option<String> {
     toml::from_str::<LandingRecord>(&text).unwrap().approval
 }
 
-fn engine_request(subject: &str, author: &Author) -> LandRequest {
+pub(crate) fn engine_request(subject: &str, author: &Author) -> LandRequest {
     // As the landing engine is asked by a quick edit, a lane or an agent: no person's grant.
     LandRequest {
         meta: ChangeMeta::new(subject, author.clone()),
@@ -148,7 +152,7 @@ fn engine_request(subject: &str, author: &Author) -> LandRequest {
     }
 }
 
-fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> LandingResult {
+pub(crate) fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> LandingResult {
     block_on(repo.land_now(change_id, engine_request("land it", author), start())).unwrap()
 }
 

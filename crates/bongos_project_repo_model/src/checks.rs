@@ -19,7 +19,7 @@ mod started;
 pub use amendment::{AmendmentInput, OUT_OF_BOUNDS, amendment_bounds, bound_amendment, split_goal};
 pub use approval::{
     APPROVAL_TABLE, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
-    Judgment, PersonApproval, PersonRule, approval_policy_problems, judge, own_subtree,
+    Judgment, PersonApproval, PersonRule, WeakerRule, approval_policy_problems, judge, own_subtree,
     rollback_opinion,
 };
 pub use declared::{
