@@ -141,3 +141,41 @@ pub fn held_text(
         .collect();
     TextSlices::new(len, lines, |range| snapshot.text_for_range(range).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor::MultiBuffer;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn offsets_resolve_out_of_order_anchors_one_at_a_time(cx: &mut TestAppContext) {
+        let buffer = cx.update(|cx| MultiBuffer::build_simple("0123456789abcdef", cx));
+        // An empty range and an overlap: the one-pass resolution cannot take these.
+        let ranges = vec![2..6, 4..4, 5..9, 12..14];
+        assert!(!in_order(&ranges));
+        assert!(in_order(&[2..6, 6..9, 12..14]));
+        let anchors: Vec<Range<Anchor>> = cx.update(|cx| {
+            let snapshot = buffer.read(cx).snapshot(cx);
+            ranges
+                .iter()
+                .map(|range| anchor_range(&snapshot, range))
+                .collect()
+        });
+        let resolved = cx.update(|cx| offsets(&buffer.read(cx).snapshot(cx), &anchors, false));
+        assert_eq!(resolved, ranges);
+
+        // After an edit before them all, every range moves by the inserted length.
+        cx.update(|cx| {
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit([(MultiBufferOffset(0)..MultiBufferOffset(0), "xyz")], None, cx)
+            })
+        });
+        let resolved = cx.update(|cx| offsets(&buffer.read(cx).snapshot(cx), &anchors, false));
+        let moved: Vec<Range<usize>> = ranges
+            .iter()
+            .map(|range| range.start + 3..range.end + 3)
+            .collect();
+        assert_eq!(resolved, moved);
+    }
+}
