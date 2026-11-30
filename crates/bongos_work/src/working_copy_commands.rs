@@ -508,7 +508,7 @@ fn approve(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
                 return;
             };
             cx.spawn_in(window, async move |workspace, cx| {
-                let message = match repo.approve_outside(marker).await {
+                let message = match repo.approve_outside(marker, now()).await {
                     Ok(commit) => {
                         let message = format!(
                             "Approved the outside commit {} on master",

@@ -8,7 +8,8 @@
 //! The host never signs. A window's `Approve` carries the line the window signed over the
 //! statement `ApprovalStatement` returned, which the host checks against the statement it
 //! computes now. A line for any other approval is refused, and so, while signed approvals are
-//! enforced, is an approval without a line or with one that does not verify.
+//! enforced, is an approval without a line or with one that does not verify. An adoption
+//! (`AdoptStatement`, `Adopt`) is checked the same way, and a refused one adopts nothing.
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo_model::{Author, AuthorKind};
@@ -119,6 +120,33 @@ impl HostBoundary {
                 Ok(RepoReply::ApprovalStatement {
                     statement: String::from_utf8(statement.signing_bytes())?,
                 })
+            }
+            RepoCommand::AdoptStatement { commit, split } => {
+                let statement = self
+                    .repo
+                    .adoption_statement(&commit, split, "", now)
+                    .await?;
+                Ok(RepoReply::ApprovalStatement {
+                    statement: String::from_utf8(statement.signing_bytes())?,
+                })
+            }
+            RepoCommand::Adopt {
+                commit,
+                split,
+                person,
+                signed,
+            } => {
+                // As for an approval: the claim names the person, and the adoption goes on only
+                // by the line the window signed, which the host checks and never makes.
+                let name = person.name.clone();
+                grant(Some(person), peer).ok_or_else(|| {
+                    anyhow!("{NEEDS_A_WINDOW}; the request did not come from a verified window")
+                })?;
+                let commit = self
+                    .repo
+                    .adopt_for_peer(&commit, split, name, signed.as_deref(), now)
+                    .await?;
+                Ok(RepoReply::Adopted { commit })
             }
             RepoCommand::Land {
                 change_id,
