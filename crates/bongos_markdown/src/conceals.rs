@@ -132,7 +132,6 @@ fn whole(snapshot: &MultiBufferSnapshot) -> Range<Anchor> {
     snapshot.anchor_before(MultiBufferOffset(0))..snapshot.anchor_after(snapshot.len())
 }
 
-
 /// How many conceal folds the editor holds. Other commands only ever remove conceals (an unfold,
 /// isearch), and the ones left move with the text as the layer's own anchors do, so the count
 /// tells whether the editor still shows what the layer applied.
