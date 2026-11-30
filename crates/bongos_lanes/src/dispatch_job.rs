@@ -349,7 +349,10 @@ impl Dispatcher {
             };
             entry.hcx.finish();
             let again = entry.hcx.picks_again();
-            (std::mem::replace(&mut entry.phase, HookPhase::Deciding), again)
+            (
+                std::mem::replace(&mut entry.phase, HookPhase::Deciding),
+                again,
+            )
         };
         // This runs inside that task, at its end; it is let finish rather than cancelled.
         if let HookPhase::Before(task) = before {
