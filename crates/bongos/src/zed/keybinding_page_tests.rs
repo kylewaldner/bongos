@@ -38,7 +38,6 @@ fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'stat
 /// leading `ctrl` reads as `cmd` on macOS), the contexts it resolves in and the command it runs.
 const VSCODE_KEYS: &[(&str, &[&str], &str)] = &[
     ("ctrl-p", &WORKSPACE, "file_finder::Toggle"),
-    ("ctrl-shift-p", &WORKSPACE, "command_palette::Toggle"),
     ("ctrl-d", &EDITOR, "editor::SelectNext"),
     ("alt-up", &EDITOR, "editor::MoveLineUp"),
     ("alt-down", &EDITOR, "editor::MoveLineDown"),
@@ -66,6 +65,15 @@ const EXCEPTIONS: &[Exception] = &[
         macos_action: "workspace::ActivatePane",
         why: "the Linux `Pane` context binds `alt-1` to its own item, so the terminal row \
               restores the way out; macOS already has `cmd-1`",
+    },
+    Exception {
+        what: "Command palette: `ctrl-shift-p` / `cmd-shift-p`",
+        linux_key: "ctrl-shift-p",
+        macos_key: "cmd-shift-p",
+        linux_action: "minibuffer::Open",
+        macos_action: "command_palette::Toggle",
+        why: "Linux and Windows open the minibuffer, which opens the same command palette and \
+              also replaces a dialog that is open; macOS keeps the stock palette key",
     },
     Exception {
         what: "Terminal: `ctrl-k` / `cmd-k`",
@@ -380,6 +388,11 @@ fn rules_text(cx: &TestAppContext) -> String {
          `escape` reach the shell. The one way out is `alt-1` (`cmd-1` on macOS), which \
          focuses the first editor pane. Chat terminals follow the same rule. Commands from a \
          terminal go through the command palette (`ctrl-shift-p`, `cmd-shift-p`).\n\
+         - **The minibuffer key.** `ctrl-shift-p` (`C-S-p`) opens the minibuffer under Emacs, \
+         Vim and VS Code on Linux and Windows, in the workspace and in a terminal; macOS keeps \
+         `cmd-shift-p` for the command palette. `alt-x` and `:` open it too where they are \
+         bound. A dialog open in the `modal` minibuffer style is replaced by the palette; a \
+         prompt in the strip answers that a command used the minibuffer while in it.\n\
          - **Panel keys.** The single keys of the bongos panels live in the specific overrides \
          files (`assets/keymaps/specific-overrides.json` and `specific-overrides-macos.json`), \
          which every profile loads after its base keymap, so they work under every profile. A \

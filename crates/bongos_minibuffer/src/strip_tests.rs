@@ -67,12 +67,21 @@ impl Render for TestModal {
 
 /// Installs the minibuffer and leaves `minibuffer.enabled_for` at its default.
 fn init_with_defaults(cx: &mut TestAppContext) -> Arc<AppState> {
-    cx.update(|cx| {
+    let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         command_palette_hooks::init(cx);
         crate::init(cx);
         app_state
-    })
+    });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style =
+                    Some(settings::MinibufferStyleContent::Minibuffer);
+            });
+        });
+    });
+    app_state
 }
 
 fn init(cx: &mut TestAppContext, enabled_for: &[&str]) -> Arc<AppState> {

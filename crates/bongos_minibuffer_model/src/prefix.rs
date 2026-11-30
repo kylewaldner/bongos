@@ -88,3 +88,13 @@ pub fn emacs_notation(keys: &[Keystroke]) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+/// Writes a key sequence for a hint: [`emacs_notation`], except that a whole `RET` token reads
+/// `Enter`, as the strip's hints do (`Enter open`, `C-x 4 C-f`, `M-o`).
+pub fn hint_keys(keys: &[Keystroke]) -> String {
+    emacs_notation(keys)
+        .split(' ')
+        .map(|token| if token == "RET" { "Enter" } else { token })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

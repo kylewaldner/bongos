@@ -78,6 +78,29 @@
       "ctrl-l": ["zed::Unbind", "pane::SplitRight"],
     },
   },
+  // The minibuffer opens with ctrl-shift-p on Linux and Windows (macOS keeps cmd-shift-p), in the
+  // workspace and in a terminal, which takes the key before the workspace does. `alt-x` and `:`
+  // keep working.
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-shift-p": "minibuffer::Open",
+    },
+  },
+  {
+    "context": "Terminal",
+    "bindings": {
+      "ctrl-shift-p": "minibuffer::Open",
+    },
+  },
+  // The dialog of the `modal` style: page keys that no strip or plain editor binds.
+  {
+    "context": "Modal > Minibuffer > Picker > Editor",
+    "bindings": {
+      "pageup": "minibuffer::PageUp",
+      "pagedown": "minibuffer::PageDown",
+    },
+  },
   // The find in files picker (the `FindInFiles` context of its session).
   {
     "context": "FindInFiles > Editor",

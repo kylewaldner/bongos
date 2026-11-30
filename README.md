@@ -1192,7 +1192,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "set_style"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1203,6 +1203,27 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Modal minibuffer
+
+By default (`minibuffer.style` is `"modal"`) pickers open in a centered dialog over a dimmed window
+instead of in the strip. Go to file, find in files and the other pickers with a preview open a large
+dialog (900 px wide, a title, the list on the left and the preview on the right); M-x and the other
+pickers without a preview open a compact one (560 px). A yes/no question is a compact dialog with
+the question and two buttons, `y` and `n` answer, and Enter picks the safe default. The dialog keeps
+the same rows, count, key hints and keys as the strip, Esc, C-g or a click on the dim closes it and
+focus returns where it was, and it never covers the status bar. Inline prompts (isearch and query
+replace) still use the one-line strip.
+
+To get the strip for every prompt, run `minibuffer: set style` from the command palette and pick
+`minibuffer`, or set it yourself:
+
+```json
+{ "minibuffer": { "style": "minibuffer" } }
+```
+
+`ctrl-shift-p` opens the command palette from anywhere in the window under every keymap profile
+(`cmd-shift-p` on macOS), next to `M-x` under the Emacs keymap.
 
 ## Inbox items
 
