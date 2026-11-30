@@ -2554,6 +2554,7 @@ name = "bongos_graph"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_engine_host",
  "bongos_graph_model",
  "bongos_lanes",
  "bongos_lanes_model",
@@ -2564,6 +2565,7 @@ dependencies = [
  "bongos_workflow",
  "bongos_workflow_model",
  "chrono",
+ "command_palette_hooks",
  "futures 0.3.32",
  "gpui",
  "log",
@@ -2571,7 +2573,9 @@ dependencies = [
  "settings",
  "tempfile",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "util",
+ "workspace",
 ]
 
 [[package]]

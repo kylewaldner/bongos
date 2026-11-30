@@ -237,11 +237,11 @@ impl BuiltinNode for RebalanceNode {
 }
 
 /// What a try of either built-in reads of its run.
-struct Job {
-    repo: ProjectRepo,
-    change: TreeRef,
-    master: TreeRef,
-    landing: bool,
+pub(crate) struct Job {
+    pub(crate) repo: ProjectRepo,
+    pub(crate) change: TreeRef,
+    pub(crate) master: TreeRef,
+    pub(crate) landing: bool,
 }
 
 impl Job {
@@ -388,22 +388,33 @@ fn last_proposal(state: &RunState, own: &str) -> Option<String> {
 
 /// What both built-ins load: the definitions and work trees of the change and master, the
 /// change's summary, the lane table, the settings and the live facts.
-struct Loaded {
-    definitions: DefinitionTree,
-    change: WorkTree,
-    master: WorkTree,
-    summary: ChangeSummary,
-    table: Option<LaneTable>,
-    settings: RebalanceSettings,
-    facts: RepoFacts,
+pub(crate) struct Loaded {
+    pub(crate) definitions: DefinitionTree,
+    pub(crate) change: WorkTree,
+    pub(crate) master: WorkTree,
+    pub(crate) summary: ChangeSummary,
+    pub(crate) table: Option<LaneTable>,
+    pub(crate) settings: RebalanceSettings,
+    pub(crate) facts: RepoFacts,
 }
 
 impl Job {
+    /// The job of a full rebalance of `repo`'s master at `commit`: every task is the
+    /// rebalancer's to judge.
+    pub(crate) fn full_at(repo: ProjectRepo, commit: CommitId) -> Self {
+        Self {
+            repo,
+            change: TreeRef::Commit(commit.clone()),
+            master: TreeRef::Commit(commit),
+            landing: false,
+        }
+    }
+
     fn load(&self) -> Result<Loaded> {
         futures::executor::block_on(self.load_async())
     }
 
-    async fn load_async(&self) -> Result<Loaded> {
+    pub(crate) async fn load_async(&self) -> Result<Loaded> {
         let repository = &self.repo.location().repository;
         let git = self.repo.git();
         let definitions = load_definition_tree(git, repository, &self.change).await?;

@@ -225,7 +225,11 @@ impl GraphEditSink for GraphEdits {
                 for landing in earlier {
                     landing.await.ok();
                 }
-                let result = run_end(request, &projects, &pending, now, cx).await;
+                let result = if request.verified.is_some() {
+                    crate::rebalance_land::run(request, &projects, &pending, now, cx).await
+                } else {
+                    run_end(request, &projects, &pending, now, cx).await
+                };
                 ending.borrow_mut().remove(&ended);
                 cx.update(|cx| {
                     bongos_work::NeedsYouRegistry::changed(cx);
@@ -376,7 +380,7 @@ fn body(batch: &GraphEditBatch) -> String {
 }
 
 /// `run-<short id>-<step>`, made free with `-2`, `-3` and on when an earlier copy kept the name.
-async fn working_copy(
+pub(crate) async fn working_copy(
     repo: &ProjectRepo,
     run_id: &str,
     step: &str,
@@ -414,12 +418,12 @@ async fn working_copy(
 }
 
 /// What `graph/submitted/<change id>` says of the change's run.
-struct SubmittedRow<'a> {
-    run_id: &'a str,
-    node: &'a str,
-    decl: Option<&'a GraphEditsDecl>,
-    definition_hash: &'a str,
-    layer: &'a str,
+pub(crate) struct SubmittedRow<'a> {
+    pub(crate) run_id: &'a str,
+    pub(crate) node: &'a str,
+    pub(crate) decl: Option<&'a GraphEditsDecl>,
+    pub(crate) definition_hash: &'a str,
+    pub(crate) layer: &'a str,
 }
 
 impl<'a> SubmittedRow<'a> {
@@ -435,7 +439,7 @@ impl<'a> SubmittedRow<'a> {
 }
 
 /// Writes `graph/submitted/<change id>` in the run's project state.
-fn write_submitted_row(
+pub(crate) fn write_submitted_row(
     run_repo: &ProjectRepo,
     change_id: &str,
     request: SubmittedRow<'_>,
@@ -460,7 +464,7 @@ fn write_submitted_row(
 }
 
 /// The cause of a landing that did not land.
-fn landing_cause(result: &Result<LandingResult>) -> String {
+pub(crate) fn landing_cause(result: &Result<LandingResult>) -> String {
     match result {
         Ok(LandingResult::Refused { reasons }) => reasons.join("; "),
         Ok(LandingResult::Conflict { files }) => format!("conflict in {}", files.join(", ")),
@@ -507,7 +511,7 @@ fn landing_end(event: LandingEvent) -> Option<LandingResult> {
 }
 
 /// Abandons `change_id`, so no working copy remains. A refusal to abandon is logged.
-async fn abandon(repo: &ProjectRepo, change_id: &str, cx: &mut AsyncApp) {
+pub(crate) async fn abandon(repo: &ProjectRepo, change_id: &str, cx: &mut AsyncApp) {
     let task = cx.update(|cx| repo.abandon(change_id, cx));
     if let Err(error) = task.await {
         log::error!("graph edits: abandoning change {change_id}: {error}");
@@ -580,7 +584,7 @@ async fn land_change(
 }
 
 /// The author of a change of `workflow`'s run `run_id` at `step`.
-fn workflow_author(workflow: &str, run_id: &str, step: &str) -> Author {
+pub(crate) fn workflow_author(workflow: &str, run_id: &str, step: &str) -> Author {
     let mut author = Author::workflow(workflow.to_string());
     author.run = Some(run_id.to_string());
     author.step = Some(step.to_string());
@@ -694,7 +698,7 @@ async fn submit(
 }
 
 /// The repository of the run's project, else `fallback`.
-fn run_repo(
+pub(crate) fn run_repo(
     run_project: Option<&str>,
     projects: &[OpenProject],
     fallback: &ProjectRepo,
@@ -779,7 +783,10 @@ fn one_project(a: &OpenProject, b: &OpenProject) -> String {
 }
 
 /// The open project holding the change `change_id`, with its row.
-fn find_change(projects: &[OpenProject], change_id: &str) -> Option<(OpenProject, ChangeRow)> {
+pub(crate) fn find_change(
+    projects: &[OpenProject],
+    change_id: &str,
+) -> Option<(OpenProject, ChangeRow)> {
     projects.iter().find_map(|project| {
         project
             .repo
@@ -791,7 +798,7 @@ fn find_change(projects: &[OpenProject], change_id: &str) -> Option<(OpenProject
 }
 
 /// The step a run-end change is authored at: the run's last key, else `end`.
-fn end_step(request: &RunEndRequest) -> String {
+pub(crate) fn end_step(request: &RunEndRequest) -> String {
     request
         .last_key
         .as_ref()
@@ -984,7 +991,7 @@ async fn run_end(
 /// Lands the run-end change `change_id` and awaits it, shown under the run's last key while it
 /// waits. A landing that did not land is abandoned (unless a person abandoned it) and gives the
 /// cause.
-async fn await_run_end(
+pub(crate) async fn await_run_end(
     request: &RunEndRequest,
     project: &OpenProject,
     change_id: &str,

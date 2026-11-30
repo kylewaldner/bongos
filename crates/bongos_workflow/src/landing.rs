@@ -198,6 +198,8 @@ pub struct LandingRunReport {
     /// The last result of the node `result_of` names, whether that try succeeded or not; `None`
     /// when it never returned one.
     pub result: Option<serde_json::Value>,
+    /// Whether the run failed by reaching a failure end of its definition (not at a node).
+    pub failure_end: bool,
 }
 
 impl LandingRunReport {
@@ -207,6 +209,7 @@ impl LandingRunReport {
             run: None,
             end,
             result: None,
+            failure_end: false,
         }
     }
 }
