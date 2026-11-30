@@ -1300,6 +1300,11 @@ fn a_run_on_a_task_in_one_repository_records_no_trees() {
 fn a_task_worktree_missing_in_a_further_repository_refuses_the_start() {
     let mut world = World::new();
     let worktrees = real_git(&mut world);
+    let docs = docs_repository(&mut world, &worktrees);
+    let git = GitWorktrees {
+        git: worktrees.git.clone(),
+        free_space: Arc::new(|_| None),
+    };
     let mut lifecycle = Lifecycle::new(FakeRunner::new(), Box::new(worktrees), world.settings());
     let gone = RepoTree {
         repo: "docs".to_string(),
@@ -1311,7 +1316,42 @@ fn a_task_worktree_missing_in_a_further_repository_refuses_the_start() {
         .unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::NoTaskWorktree);
     assert!(refusal.message.contains("docs"), "{}", refusal.message);
+
+    // The tree is there but its branch is not: the primary's run worktree was made first, and
+    // the refusal removes it again.
+    let no_branch = RepoTree {
+        branch: "task/none".to_string(),
+        ..docs.clone()
+    };
+    let refusal = world
+        .start_in_repos(&mut lifecycle, with_workflow("single"), vec![no_branch])
+        .unwrap_err();
+    assert!(refusal.message.contains("docs"), "{}", refusal.message);
     assert!(lifecycle.all_runs().is_empty(), "no run is recorded");
+
+    // Nothing is left on disk: no run directory, no run worktree, no run branch, in either
+    // repository.
+    let task_tree = world.root.join("task-git");
+    for (repository, tree) in [
+        (world.root.join("repo"), &task_tree),
+        (world.root.join("docs-repo"), &docs.path),
+    ] {
+        let runs = crate::worktrees::runs_dir(&repository, None);
+        let left: Vec<_> = fs::read_dir(&runs)
+            .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+        let listing =
+            futures::executor::block_on(git.git.run(tree, &["worktree", "list", "--porcelain"]))
+                .unwrap();
+        assert_eq!(listing.matches("worktree ").count(), 2, "{listing}");
+        let branches = futures::executor::block_on(
+            git.git
+                .run(tree, &["branch", "--list", "--format=%(refname:short)"]),
+        )
+        .unwrap();
+        assert!(!branches.contains("-run-"), "{branches}");
+    }
 }
 
 #[test]

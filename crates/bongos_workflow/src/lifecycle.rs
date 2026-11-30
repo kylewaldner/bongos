@@ -426,6 +426,12 @@ pub trait RunWorktrees: Send {
         settings: &WorkflowsSettings,
     ) -> Result<RunWorktree, WorktreeError>;
 
+    /// Undoes a [`Self::create`] of `made` from `task` whose start was then refused
+    /// ([`worktrees::discard_run`]). By default nothing is undone.
+    fn discard(&mut self, _task: &TaskCheckout, _made: &RunWorktree) -> Result<(), WorktreeError> {
+        Ok(())
+    }
+
     /// The branch checked out in the repository `repo`'s main checkout, which a run on the
     /// repository with no base named starts from; `None` when it cannot tell.
     fn base_branch(&mut self, _repo: &Path) -> Option<String> {
@@ -488,6 +494,10 @@ impl RunWorktrees for GitWorktrees {
             settings,
             &move |path: &Path| free_space(path),
         ))
+    }
+
+    fn discard(&mut self, task: &TaskCheckout, made: &RunWorktree) -> Result<(), WorktreeError> {
+        futures::executor::block_on(worktrees::discard_run(&self.git, task, made))
     }
 
     fn base_branch(&mut self, repo: &Path) -> Option<String> {
@@ -717,6 +727,23 @@ fn read_cleared(dir: &Path, checkout: &TaskCheckout) -> Result<Option<ClearedRun
         status,
         finished,
     }))
+}
+
+/// Refuses a fresh task run whose task has no tree in one of its further repositories, before any
+/// run worktree is made: each of `repos` must be a directory.
+fn check_repo_sources(repos: &[RepoTree]) -> Result<(), Refusal> {
+    match repos.iter().find(|source| !source.path.is_dir()) {
+        Some(source) => Err(Refusal::new(
+            RefusalKind::NoTaskWorktree,
+            format!(
+                "This task has no worktree in {}: {} is missing.",
+                source.repo,
+                source.path.display()
+            ),
+            "Start the task again so each of its repositories gets its worktree.",
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The trees of a task run in a lane's tree, from the request's `trees` (the job's trees, the
@@ -1815,7 +1842,10 @@ impl<R: Runner> Lifecycle<R> {
                 };
                 (worktree, Some(record))
             }
-            _ => (self.create_worktree(&checkout, &id, 1)?, None),
+            _ => {
+                check_repo_sources(&context.repos)?;
+                (self.create_worktree(&checkout, &id, 1)?, None)
+            }
         };
         let primary_repo = bongos_graph_model::repos::task_repositories(file)
             .into_iter()
@@ -3067,6 +3097,7 @@ impl<R: Runner> Lifecycle<R> {
         let worktree = if self.runs[index].setup.branchless() {
             self.runs[index].worktree.clone()
         } else {
+            check_repo_sources(&self.runs[index].record.repos)?;
             self.create_worktree(&checkout, run, attempt)?
         };
         // The further repositories get fresh run worktrees too, from the task's own trees the
@@ -3265,7 +3296,8 @@ impl<R: Runner> Lifecycle<R> {
     /// repository (`repos` empty); else the run worktree `primary` of `primary_repo`, then a run
     /// worktree of each repository of `repos`, made from the task's own tree there as the
     /// primary's is ([`worktrees::create_run`]), in a run directory of its own named for the
-    /// repository. A refusal leaves the trees made before it, as a refused primary leaves its own.
+    /// repository. A refusal removes every tree made for the attempt, the primary's included, so
+    /// nothing is left behind ([`RunWorktrees::discard`]).
     fn fresh_repo_trees(
         &mut self,
         checkout: &TaskCheckout,
@@ -3278,18 +3310,50 @@ impl<R: Runner> Lifecycle<R> {
         if repos.is_empty() {
             return Ok(Vec::new());
         }
-        let mut trees = vec![RepoTree {
-            repo: primary_repo.to_string(),
-            path: primary.path.clone(),
-            branch: primary.branch.clone(),
-        }];
+        let mut made = vec![(checkout.clone(), primary.clone())];
+        let result = self.further_repo_trees(checkout, run, attempt, repos, &mut made);
+        match result {
+            Ok(further) => {
+                let mut trees = vec![RepoTree {
+                    repo: primary_repo.to_string(),
+                    path: primary.path.clone(),
+                    branch: primary.branch.clone(),
+                }];
+                trees.extend(further);
+                Ok(trees)
+            }
+            Err(refusal) => {
+                for (task, tree) in made.iter().rev() {
+                    if let Err(error) = self.worktrees.discard(task, tree) {
+                        log::warn!(
+                            "removing the run worktree {} of a refused start: {error}",
+                            tree.path.display()
+                        );
+                    }
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    /// The run worktree of each repository of `repos` for [`Self::fresh_repo_trees`]; each one
+    /// made is pushed to `made` with the task checkout it was made from.
+    fn further_repo_trees(
+        &mut self,
+        checkout: &TaskCheckout,
+        run: &str,
+        attempt: u32,
+        repos: &[RepoTree],
+        made: &mut Vec<(TaskCheckout, RunWorktree)>,
+    ) -> Result<Vec<RepoTree>, Refusal> {
+        let mut trees = Vec::new();
         for source in repos {
             let task = TaskCheckout {
                 slug: format!("{}-{}", checkout.slug, source.repo),
                 worktree: Some(source.path.clone()),
                 branch: Some(source.branch.clone()),
             };
-            let made = self
+            let tree = self
                 .worktrees
                 .create(&task, run, attempt, &self.settings)
                 .map_err(|error| match error {
@@ -3306,9 +3370,10 @@ impl<R: Runner> Lifecycle<R> {
                 })?;
             trees.push(RepoTree {
                 repo: source.repo.clone(),
-                path: made.path,
-                branch: made.branch,
+                path: tree.path.clone(),
+                branch: tree.branch.clone(),
             });
+            made.push((task, tree));
         }
         Ok(trees)
     }
