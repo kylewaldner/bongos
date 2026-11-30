@@ -29,9 +29,7 @@ pub use client::{
     ANSWER_TIMEOUT, ClientOptions, HostClient, MOVING_RETRY, MOVING_TIMEOUT, Welcomed,
     not_answering,
 };
-pub use commands::{
-    HostCommands, HostHandler, STUB_NAMESPACES, VerbHandler, local_identity, register_stub_commands,
-};
+pub use commands::{HostCommands, HostHandler, VerbHandler, local_identity};
 pub use ensure::{
     Attach, ENGINE_HOST_FLAG, EnsureHost, HostSpawner, POLL_INTERVAL, ProgramSpawner, SpawnedHost,
     ensure_host,
@@ -72,7 +70,6 @@ pub fn init(cx: &mut gpui::App) {
     register_checks(cx);
     register_workflow(cx);
     install_workflow_remote(cx);
-    register_stub_commands(cx);
 }
 
 #[cfg(test)]

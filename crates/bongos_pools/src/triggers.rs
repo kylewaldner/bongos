@@ -142,7 +142,7 @@ impl FiringResult {
     }
 }
 
-/// `RecordResult { name, run, result }` of the `triggers` host commands: the result of trigger
+/// `RecordResult { name, run, result }` of the `trigger` host commands: the result of trigger
 /// `name`'s firing that reserved `run`, recorded by the writer. A `dispatcher` firing whose lanes
 /// start failed after its window handed the writer over sends it from the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,15 +152,29 @@ pub struct RecordResult {
     pub result: FiringResult,
 }
 
-/// The commands of the `triggers` namespace of the host commands, as their payload.
+/// The commands of the `trigger` namespace of the host commands, as their payload (`verb` names
+/// the command, as the command line sends it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
+#[serde(tag = "verb", rename_all = "snake_case")]
 pub enum TriggersCommand {
+    /// `trigger fire`: fires trigger `name` by hand, or with `scheduled` as its timer does, at
+    /// the latest slot within the tolerance.
+    Fire {
+        name: String,
+        #[serde(default)]
+        scheduled: bool,
+        /// The person at the sending window's keyboard; taken only from a window of this
+        /// executable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+    /// `trigger list`: the declared triggers and their records.
+    List,
     RecordResult(RecordResult),
 }
 
 /// The namespace of the triggers' host commands.
-pub const TRIGGERS_COMMANDS: &str = "triggers";
+pub const TRIGGERS_COMMANDS: &str = "trigger";
 
 /// The kind of a history entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -731,6 +745,9 @@ impl TriggerLimits {
         }
     }
 }
+
+/// The note of a scheduled firing from outside the scheduler that found no slot in its window.
+pub const OUTSIDE_SLOT: &str = "scheduled firing outside its slot";
 
 /// Why a firing is refused while the writer drains.
 pub const DRAINING: &str = "the engine is moving to the host";
@@ -1441,6 +1458,34 @@ impl Triggers {
     pub fn record_result(&self, name: &str, run: &str, result: &FiringResult) -> Result<bool> {
         let now = self.queues().map(|queues| (queues.now)());
         self.settler().rewrite(name, run, result, now.as_deref())
+    }
+
+    /// Records, in the history of trigger `name`, that a scheduled firing from outside the
+    /// scheduler found no slot of the trigger within the tolerance: nothing fired and no slot is
+    /// dealt with, so the next sweep or call is not affected.
+    pub fn note_outside_slot(&self, name: &str) -> Result<()> {
+        let writer = self
+            .writer()
+            .context("this process no longer writes the project")?;
+        let at = stamp(&self.now());
+        let limit = self.limits().history_limit;
+        writer.transact(|tx| {
+            let mut record = get_record(tx, name)?.unwrap_or_default();
+            record.push_history(
+                HistoryEntry {
+                    at,
+                    firing: FiringKind::Missed,
+                    slot: None,
+                    key: None,
+                    by: None,
+                    run: None,
+                    result: None,
+                    note: Some(OUTSIDE_SLOT.to_string()),
+                },
+                limit,
+            );
+            put_record(tx, name, &record)
+        })
     }
 
     /// The writer start's settle of the `firing` markers a dead writer left (D13 step 0), run

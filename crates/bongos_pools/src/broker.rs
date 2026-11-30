@@ -441,6 +441,14 @@ enum Op {
         holds: Vec<HoldId>,
         process: ProcRef,
     },
+    /// A person released `hold` by hand: whoever holds it in this project loses it. `done` is told
+    /// the label of the holder that lost it, `None` when it was no longer held; it stays with the
+    /// op while the op waits for a retry.
+    ReleaseByHand {
+        hold: HoldId,
+        by: String,
+        done: Rc<Cell<Option<oneshot::Sender<Option<HolderLabel>>>>>,
+    },
     /// The holds move to request `request` with no process, at another level when `change` says.
     Rehold {
         holds: Vec<HoldId>,
@@ -764,6 +772,59 @@ impl PoolBroker {
                 held: *held,
             })
             .collect()
+    }
+
+    /// Releases by hand the hold `hold` (`pool#ticket`, as the pool status names it) of one of
+    /// this project's holders, which loses it: the waiters behind it are granted by the same
+    /// transaction. Refused when no such hold stands or it belongs to another project. The task
+    /// resolves to the label of the holder that lost it.
+    pub fn release_by_hand(&self, hold: &str, by: &str) -> Result<Task<Result<String>>> {
+        let (pool, ticket) = hold
+            .rsplit_once('#')
+            .and_then(|(pool, ticket)| Some((pool, ticket.parse::<u64>().ok()?)))
+            .ok_or_else(|| anyhow!("{hold} is not a hold (like gpu#3)"))?;
+        let store = {
+            let state = self.shared.state.borrow();
+            let held_in = |table: &PoolTable| {
+                table.pools.get(pool).and_then(|state| {
+                    state
+                        .holds
+                        .iter()
+                        .find(|held| held.ticket == ticket)
+                        .map(|held| held.holder.project.clone())
+                })
+            };
+            [
+                (StoreKind::Project, held_in(&state.project_table)),
+                (StoreKind::Machine, held_in(&state.machine_table)),
+            ]
+            .into_iter()
+            .find_map(|(store, holder)| holder.map(|project| (store, project)))
+        };
+        let Some((store, project)) = store else {
+            return Err(anyhow!("no hold {hold} stands"));
+        };
+        if project != self.shared.parts.project.id {
+            return Err(anyhow!("{hold} is held for another project"));
+        }
+        let (done, released) = oneshot::channel();
+        self.shared.push(Op::ReleaseByHand {
+            hold: HoldId {
+                store,
+                pool: pool.to_string(),
+                ticket,
+            },
+            by: by.to_string(),
+            done: Rc::new(Cell::new(Some(done))),
+        });
+        let hold = hold.to_string();
+        Ok(self.shared.parts.foreground.spawn(async move {
+            match released.await {
+                Ok(Some(label)) => Ok(label.0),
+                Ok(None) => Err(anyhow!("{hold} is not held any more")),
+                Err(_) => Err(anyhow!("the pool broker closed before {hold} was released")),
+            }
+        }))
     }
 
     /// Whether the broker refuses new requests (it is draining or closed).
@@ -2101,6 +2162,58 @@ impl Shared {
                     }
                 }
                 self.after(result, Op::Release { request, holds });
+            }
+            Op::ReleaseByHand { hold, by, done } => {
+                let project_id = self.parts.project.id.clone();
+                let target = hold.clone();
+                let result = self
+                    .tx(
+                        Stores::of(hold.store),
+                        BTreeSet::new(),
+                        Box::new(move |machine, project| {
+                            let table = match target.store {
+                                StoreKind::Machine => machine,
+                                StoreKind::Project => project,
+                            };
+                            let Some(table) = table else {
+                                return Ok(None);
+                            };
+                            let mine = table.pools.get(&target.pool).is_some_and(|pool| {
+                                pool.holds.iter().any(|held| {
+                                    held.ticket == target.ticket
+                                        && held.holder.project == project_id
+                                })
+                            });
+                            if !mine {
+                                return Ok(None);
+                            }
+                            Ok(table.release(&target.pool, target.ticket))
+                        }),
+                    )
+                    .await;
+                if let Ok(Done {
+                    value: Some(released),
+                    ..
+                }) = &result
+                {
+                    if let Some(held) = released {
+                        log::info!(
+                            "pools: released {} by hand ({by}): held by {}",
+                            hold.pool,
+                            held.holder.label.0
+                        );
+                        self.emit(&PoolsEvent::Released {
+                            pool: hold.pool.clone(),
+                            owner: held.holder.path.owner.clone(),
+                            why: ReleaseWhy::ByHand { by: by.clone() },
+                        });
+                    }
+                    if let Some(done) = done.take() {
+                        done.send(released.as_ref().map(|held| held.holder.label.clone()))
+                            .ok();
+                    }
+                }
+                self.after(result, Op::ReleaseByHand { hold, by, done });
             }
             Op::Bind { holds, process } => {
                 let tickets = holds.clone();

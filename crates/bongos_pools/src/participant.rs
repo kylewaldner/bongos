@@ -30,7 +30,7 @@ use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
 use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work::OpenProjectRepos;
-use bongos_workflow::WorkflowEngine;
+use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt as _, Stream, StreamExt as _};
 use gpui::{App, AsyncApp, BackgroundExecutor, Task};
@@ -287,6 +287,7 @@ impl WriterParticipant for PoolsParticipant {
             // The claims are reconciled once the first verified commit's queues are in the book
             // ([`QueueWatch::commit`]), before any pick can take an item of them.
             watch_queues(queues.clone(), cx);
+            watch_cancelled_claims(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
         let triggers = self.triggers_of(&project, writer.as_ref(), cx);
@@ -728,6 +729,80 @@ impl QueueWatch {
         }
         drop(writer);
         (self.wake)(&self.project, cx);
+    }
+}
+
+/// Settles the item a lane claimed when a person cancels its run while no lane holds the run
+/// ([`QueueWatch::run_cancelled`]), from every cancel the run engine tells from now on, while the
+/// writer lives.
+pub(crate) fn watch_cancelled_claims(queues: QueueWatch, cx: &mut App) {
+    let Some(engine) = queues.engine.clone() else {
+        return;
+    };
+    engine.observe(
+        Box::new(move |event, cx| {
+            let WorkflowEvent::Changed { run, state, .. } = event;
+            if *state == RunStatus::Cancelled {
+                queues.run_cancelled(run, cx);
+            }
+        }),
+        cx,
+    );
+}
+
+impl QueueWatch {
+    /// What run `run` being cancelled means for a queue item: when a lane claimed the item and no
+    /// lane holds the run (a lane that does settles the item with its job's end), the claim is
+    /// settled now, so the item reopens (or counts its attempt) without waiting for the next
+    /// writer start's reconcile.
+    pub(crate) fn run_cancelled(&self, run: &str, cx: &mut App) {
+        let (Some(pulls), Some(engine), Some(writer)) =
+            (&self.pulls, &self.engine, self.writer.upgrade())
+        else {
+            return;
+        };
+        if engine
+            .run_project(run)
+            .is_some_and(|project| project != self.project)
+        {
+            return;
+        }
+        match writer.read(bongos_lanes::read_state) {
+            Ok(state) => {
+                let held = state
+                    .lanes
+                    .values()
+                    .any(|lane| lane.job.as_ref().is_some_and(|job| job.run_id == run));
+                if held {
+                    return;
+                }
+            }
+            Err(error) => {
+                log::error!(
+                    "queues: reading the lanes of {} for the cancel of run {run}: {error:#}",
+                    self.project
+                );
+                return;
+            }
+        }
+        match pulls.settle_cancelled_unheld(&self.project, &writer, run, engine.run_failure(run)) {
+            Ok(Some(item)) => {
+                log::info!(
+                    "queues: run {run} was cancelled and no lane held it; item {} of {} is {:?}",
+                    item.seq,
+                    item.queue,
+                    item.state
+                );
+                self.send_notices(&writer, cx);
+                drop(writer);
+                (self.wake)(&self.project, cx);
+            }
+            Ok(None) => {}
+            Err(error) => log::error!(
+                "queues: settling the item of the cancelled run {run} of {}: {error:#}",
+                self.project
+            ),
+        }
     }
 }
 

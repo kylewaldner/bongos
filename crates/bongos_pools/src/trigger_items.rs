@@ -21,7 +21,9 @@
 //!   transaction that records the action, and a failure of it reopens the item that way. A failed
 //!   run that still holds its item (its close failed) keeps the consumer from taking the next.
 //! - A `run_ended` trigger fires once per run of its workflow that ends with its result, keyed
-//!   `run <run id>` in its history, so an event told again does not fire it again.
+//!   `run <run id>` in its history, so an event told again does not fire it again. An end that
+//!   comes while the writer is drained is kept as a pending row and fires after the drain (see
+//!   `trigger_conditions`).
 
 use std::rc::Rc;
 
@@ -228,6 +230,12 @@ impl Triggers {
                 .as_ref()
                 .is_some_and(|named| workflow.as_ref() != Some(named))
             {
+                continue;
+            }
+            if self.is_drained() {
+                // Refused for good while the writer moves, the end would never fire: it is kept
+                // for the writer that takes over, or for this one's take-back.
+                self.defer_run_ended(&decl.name, run);
                 continue;
             }
             let firing = Firing::Event {

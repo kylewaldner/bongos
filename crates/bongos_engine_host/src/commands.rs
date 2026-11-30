@@ -22,6 +22,11 @@ pub type HostHandler =
 pub type VerbHandler<V> =
     Rc<dyn Fn(V, serde_json::Value, &PeerIdentity, &mut App) -> Task<Result<serde_json::Value>>>;
 
+/// The project an extension command is dispatched for ([`HostCommands::dispatching_project`]).
+struct DispatchProject(String);
+
+impl Global for DispatchProject {}
+
 /// The commands this process serves while it holds a project's writer.
 #[derive(Default)]
 pub struct HostCommands {
@@ -40,15 +45,6 @@ impl HostCommands {
             .insert(namespace.into(), handler);
     }
 
-    /// Serves the extension commands of `namespace` with `handler` unless one is registered
-    /// already, so a stand-in never replaces the real handler whichever registers first.
-    pub fn register_default(namespace: impl Into<String>, handler: HostHandler, cx: &mut App) {
-        cx.default_global::<Self>()
-            .extensions
-            .entry(namespace.into())
-            .or_insert(handler);
-    }
-
     /// Serves the workflow engine's commands with `handler`.
     pub fn serve_workflow(handler: VerbHandler<WorkflowVerb>, cx: &mut App) {
         cx.default_global::<Self>().workflow = Some(handler);
@@ -57,6 +53,14 @@ impl HostCommands {
     /// Serves the `lanes:` commands with `handler`.
     pub fn serve_lanes(handler: VerbHandler<LanesVerb>, cx: &mut App) {
         cx.default_global::<Self>().lanes = Some(handler);
+    }
+
+    /// The project whose writer is serving the extension command being dispatched now: a handler
+    /// reads it, before it returns, to know which of this process's writers the command is for.
+    /// `None` outside a dispatch.
+    pub fn dispatching_project(cx: &App) -> Option<String> {
+        cx.try_global::<DispatchProject>()
+            .map(|project| project.0.clone())
     }
 
     pub fn handler(namespace: &str, cx: &App) -> Option<HostHandler> {
@@ -75,35 +79,6 @@ impl HostCommands {
     }
 }
 
-/// The namespaces of the command line words whose real commands later features define (`bongos
-/// trigger`, `bongos queue`, `bongos pool`).
-pub const STUB_NAMESPACES: [&str; 3] = ["trigger", "queue", "pool"];
-
-/// Stands in for the commands of [`STUB_NAMESPACES`] until the feature that owns a namespace
-/// registers its own handler with [`HostCommands::register`]; that is the seam a later feature
-/// replaces. The stand-in does nothing but answer, so the command line's dispatch and its
-/// handling of a writer, a window and a host start can be used and tested already.
-pub fn register_stub_commands(cx: &mut App) {
-    for namespace in STUB_NAMESPACES {
-        HostCommands::register_default(
-            namespace,
-            Rc::new(move |payload, _peer, _cx| {
-                let verb = payload
-                    .get("verb")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("?")
-                    .to_string();
-                Task::ready(Ok(serde_json::json!({
-                    "message": format!("{namespace} {verb}: not implemented yet"),
-                    "stub": true,
-                    "echo": payload,
-                })))
-            }),
-            cx,
-        );
-    }
-}
-
 /// The identity of this process as its own peer: a window running this executable. Read through
 /// a socket pair, so it is what `peer_identity` reports for this process, not assumed.
 pub fn local_identity() -> Result<PeerIdentity> {
@@ -115,6 +90,19 @@ pub fn local_identity() -> Result<PeerIdentity> {
         })
         .clone()
         .ok_or_else(|| anyhow!("could not read this process's own identity"))
+}
+
+/// Runs the extension `handler` for the writer of `repo`, which it can ask for with
+/// [`HostCommands::dispatching_project`] before it returns.
+pub(crate) fn call_extension(
+    handler: &HostHandler,
+    repo: &ProjectRepo,
+    payload: serde_json::Value,
+    peer: &PeerIdentity,
+    cx: &mut App,
+) -> Task<Result<serde_json::Value>> {
+    cx.set_global(DispatchProject(repo.location().id.clone()));
+    handler(payload, peer, cx)
 }
 
 /// Runs `command` from `peer` in the process that holds `repo`'s writer. `status` answers
@@ -148,7 +136,7 @@ pub(crate) fn dispatch(
         }
         HostCommand::Extension { namespace, payload } => {
             match HostCommands::handler(&namespace, cx) {
-                Some(handler) => handler(payload, peer, cx),
+                Some(handler) => call_extension(&handler, repo, payload, peer, cx),
                 None => Task::ready(Err(anyhow!(
                     "this engine host serves no {namespace} commands"
                 ))),
