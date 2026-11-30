@@ -70,6 +70,8 @@ pub enum KeyLookup {
     },
     /// Listed, but with no valid chain of signatures to the root.
     NoValidChain,
+    /// The trusted approvers' root is not the root this machine pinned, so no key is trusted.
+    RootChanged,
     /// Not listed.
     Unknown,
 }

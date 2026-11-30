@@ -134,6 +134,7 @@ pub fn verify(
             retired_at,
         } => (approver, public_key, Some(retired_at)),
         KeyLookup::NoValidChain => return unverified(UnverifiedReason::NoValidChain),
+        KeyLookup::RootChanged => return unverified(UnverifiedReason::RootChanged),
         KeyLookup::Unknown => return unverified(UnverifiedReason::UnknownKey),
     };
     if crate::key_id(&public_key) != statement.key_id {

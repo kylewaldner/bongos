@@ -225,9 +225,18 @@ pub mod project {
             /// machine. Makes the key the first time.
             ShowApprovalKey,
             /// Asks for the line `project: show approval key` showed on another machine, checks
-            /// it, and adds that key to the trusted approvers. A key already trusted is left as
-            /// it is.
+            /// it, and adds that key to the trusted approvers, signed by this machine's trusted
+            /// key. A key already trusted is left as it is.
             TrustApprovalKey,
+            /// Makes this machine's approval key when there is none and enrolls it as the root
+            /// of the trusted approvers when they have no root yet.
+            EnrollApprovalKey,
+            /// Accepts the trusted approvers' current root, which must be this machine's
+            /// approval key, as the pinned root. The only way to change the pinned root.
+            ReEnrollApprovalRoot,
+            /// Asks for the id of a trusted approval key and retires it, signed by this
+            /// machine's trusted key. The key stays listed.
+            RetireApprovalKey,
         ]
     );
 }

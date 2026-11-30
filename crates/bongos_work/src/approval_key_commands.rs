@@ -1,17 +1,18 @@
-//! `project: show approval key` and `project: trust approval key`: a person at a window shows the
-//! line naming this machine's approval key, and pastes another machine's line to trust its key.
-//! Both are unbound; the work lives in `bongos_approvals::window`.
+//! The approval key commands: a person at a window shows the line naming this machine's approval
+//! key, pastes another machine's line to trust its key, enrolls this machine's key as the root,
+//! re-enrolls the root, and retires a key. All are unbound; the work lives in
+//! `bongos_approvals::window`.
 
 use std::any::TypeId;
 use std::rc::Rc;
 
-use bongos_approvals::window::{self as approval_keys, Trusted};
-use gpui::{ClipboardItem, Context, Window};
+use bongos_approvals::window::{self as approval_keys, Enrollment, Retired, Trusted};
+use gpui::{AppContext as _, ClipboardItem, Context, Task, Window};
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::actions::project;
-use crate::commands::{keyboard_author, show_toast};
+use crate::commands::{keyboard_author, keyboard_context, show_toast};
 use crate::modals;
 
 pub fn register(workspace: &mut Workspace) {
@@ -21,6 +22,15 @@ pub fn register(workspace: &mut Workspace) {
         })
         .register_action(|w, _: &project::TrustApprovalKey, window, cx| {
             trust_approval_key(w, window, cx)
+        })
+        .register_action(|w, _: &project::EnrollApprovalKey, window, cx| {
+            enroll_approval_key(w, window, cx)
+        })
+        .register_action(|w, _: &project::ReEnrollApprovalRoot, window, cx| {
+            re_enroll_approval_root(w, window, cx)
+        })
+        .register_action(|w, _: &project::RetireApprovalKey, window, cx| {
+            retire_approval_key(w, window, cx)
         });
 }
 
@@ -29,7 +39,21 @@ pub fn action_types() -> Vec<TypeId> {
     vec![
         TypeId::of::<project::ShowApprovalKey>(),
         TypeId::of::<project::TrustApprovalKey>(),
+        TypeId::of::<project::EnrollApprovalKey>(),
+        TypeId::of::<project::ReEnrollApprovalRoot>(),
+        TypeId::of::<project::RetireApprovalKey>(),
     ]
+}
+
+/// Shows the message `task` ends with as a toast.
+fn toast_when_done(task: Task<String>, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.spawn_in(window, async move |workspace, cx| {
+        let message = task.await;
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .log_err();
+    })
+    .detach();
 }
 
 fn show_approval_key(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -66,9 +90,14 @@ fn trust_approval_key(workspace: &mut Workspace, window: &mut Window, cx: &mut C
         "",
         check,
         Box::new(|line, _, window, cx| {
-            let trusting = approval_keys::trust_approval_key(line, cx);
-            cx.spawn_in(window, async move |workspace, cx| {
-                let message = match trusting.await {
+            let mut person = keyboard_context(window, cx);
+            let approver = person.author.name.clone();
+            let Some(marker) = person.take_attestation() else {
+                return;
+            };
+            let trusting = approval_keys::trust_approval_key(marker, approver, line, cx);
+            let message = cx.background_spawn(async move {
+                match trusting.await {
                     Ok(Trusted::Added(entry)) => format!(
                         "Trusted the approval key {} of {}",
                         entry.key_id, entry.approver
@@ -77,12 +106,95 @@ fn trust_approval_key(workspace: &mut Workspace, window: &mut Window, cx: &mut C
                         format!("The approval key {key_id} is already trusted")
                     }
                     Err(error) => format!("{error}"),
-                };
-                workspace
-                    .update(cx, |workspace, cx| show_toast(workspace, message, cx))
-                    .log_err();
-            })
-            .detach();
+                }
+            });
+            toast_when_done(message, window, cx);
+        }),
+        window,
+        cx,
+    );
+}
+
+fn enroll_approval_key(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let mut person = keyboard_context(window, cx);
+    let approver = person.author.name.clone();
+    let Some(marker) = person.take_attestation() else {
+        return;
+    };
+    let enrolling = approval_keys::enroll_approval_key(marker, approver, cx);
+    let message = cx.background_spawn(async move {
+        match enrolling.await {
+            Ok(Enrollment::Enrolled(entry)) => format!(
+                "Enrolled the approval key {} of {} as the root",
+                entry.key_id, entry.approver
+            ),
+            Ok(Enrollment::Pinned) => "This machine's approval key is the pinned root".into(),
+            Ok(Enrollment::AlreadyEnrolled) => "This machine's approval key is already trusted".into(),
+            Ok(Enrollment::OtherRoot { root_key_id }) => format!(
+                "The trusted approvers have another root {root_key_id}; trust this machine's key from a machine whose key is trusted"
+            ),
+            Err(error) => format!("{error}"),
+        }
+    });
+    toast_when_done(message, window, cx);
+}
+
+fn re_enroll_approval_root(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let mut person = keyboard_context(window, cx);
+    let approver = person.author.name.clone();
+    let Some(marker) = person.take_attestation() else {
+        return;
+    };
+    let re_enrolling = approval_keys::re_enroll_approval_root(marker, approver, cx);
+    let message = cx.background_spawn(async move {
+        match re_enrolling.await {
+            Ok(re_enrolled) => format!(
+                "The approval root {} is now the pinned root",
+                re_enrolled.root_key_id
+            ),
+            Err(error) => format!("{error}"),
+        }
+    });
+    toast_when_done(message, window, cx);
+}
+
+fn retire_approval_key(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let check: modals::Check = Rc::new(|text: &str| {
+        let id = text.trim();
+        if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            Ok(format!("Retire the approval key {id}"))
+        } else {
+            Err("an approval key id is 16 hex digits".to_string())
+        }
+    });
+    modals::ask_checked(
+        workspace,
+        "Id of the approval key to retire",
+        "",
+        check,
+        Box::new(|key_id, _, window, cx| {
+            let mut person = keyboard_context(window, cx);
+            let approver = person.author.name.clone();
+            let Some(marker) = person.take_attestation() else {
+                return;
+            };
+            let retiring = approval_keys::retire_approval_key(marker, approver, key_id, cx);
+            let message = cx.background_spawn(async move {
+                match retiring.await {
+                    Ok(Retired::Retired(entry)) => {
+                        format!("Retired the approval key {}", entry.key_id)
+                    }
+                    Ok(Retired::AlreadyRetired { retired_at }) => {
+                        format!("The approval key was already retired at {retired_at}")
+                    }
+                    Err(error) => format!("{error}"),
+                }
+            });
+            toast_when_done(message, window, cx);
         }),
         window,
         cx,

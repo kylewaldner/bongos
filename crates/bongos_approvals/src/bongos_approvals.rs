@@ -28,6 +28,8 @@ pub mod keys;
 pub mod window;
 
 #[cfg(test)]
+mod approvers_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod window_tests;
