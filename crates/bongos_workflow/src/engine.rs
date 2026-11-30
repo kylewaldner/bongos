@@ -52,7 +52,7 @@ use crate::definitions::{
 };
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
 use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
-use crate::landing::{ChangeRun, LandingRunEnd, LandingRuns, set_landing_runs};
+use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, set_landing_runs};
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
     RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
@@ -202,13 +202,40 @@ type LandingWaiters = Arc<Mutex<BTreeMap<RunId, LandingWaiter>>>;
 /// A landing check waiting on a run: who hears its end, and the output field whose text a failure
 /// end's detail carries ([`ChangeRun::failure_text`]).
 pub(crate) struct LandingWaiter {
-    pub(crate) reply: futures::channel::oneshot::Sender<LandingRunEnd>,
+    pub(crate) reply: LandingReply,
     pub(crate) failure_text: Option<String>,
+    /// The node whose last result a report carries ([`ChangeRun::result_of`]).
+    pub(crate) result_of: Option<String>,
+}
+
+/// Who hears how a landing check's run ended: the end alone, or a report with the run's id and
+/// a node's last result.
+pub(crate) enum LandingReply {
+    End(futures::channel::oneshot::Sender<LandingRunEnd>),
+    Report(futures::channel::oneshot::Sender<LandingRunReport>),
+}
+
+impl From<futures::channel::oneshot::Sender<LandingRunEnd>> for LandingReply {
+    fn from(sender: futures::channel::oneshot::Sender<LandingRunEnd>) -> Self {
+        Self::End(sender)
+    }
 }
 
 impl LandingWaiter {
+    /// Tells the check `end` of a run that never started.
     fn send(self, end: LandingRunEnd) {
-        self.reply.send(end).ok();
+        self.send_report(LandingRunReport::of_end(end));
+    }
+
+    fn send_report(self, report: LandingRunReport) {
+        match self.reply {
+            LandingReply::End(reply) => {
+                reply.send(report.end).ok();
+            }
+            LandingReply::Report(reply) => {
+                reply.send(report).ok();
+            }
+        }
     }
 }
 
@@ -1697,7 +1724,46 @@ impl WorkflowEngine {
                 LandingRunEnd::Failed(detail)
             }
         };
-        waiter.send(end);
+        let result = waiter
+            .result_of
+            .as_deref()
+            .and_then(|node| self.last_result_of(run, node));
+        waiter.send_report(LandingRunReport {
+            run: Some(run.to_string()),
+            end,
+            result,
+        });
+    }
+
+    /// The last result of the node `node` of `run` names: the node of that name, else the
+    /// program node whose `use` is `node`.
+    fn last_result_of(&self, run: &str, node: &str) -> Option<serde_json::Value> {
+        let lifecycle = self.lifecycle();
+        let name = lifecycle
+            .shown_definition(run)
+            .and_then(|definition| {
+                definition
+                    .nodes
+                    .iter()
+                    .find(|candidate| candidate.name == node)
+                    .or_else(|| {
+                        definition.nodes.iter().find(|candidate| {
+                            candidate
+                                .use_node
+                                .as_ref()
+                                .is_some_and(|used| used.value == node)
+                        })
+                    })
+                    .map(|found| found.name.clone())
+            })
+            .unwrap_or_else(|| node.to_string());
+        let state = lifecycle.shown_state(run)?;
+        state
+            .finished
+            .iter()
+            .rev()
+            .find(|finished| finished.key.node == name && finished.result.is_some())
+            .and_then(|finished| finished.result.clone())
     }
 
     /// Makes the engine start the runs of `workflow` landing checks ([`crate::landing`]): each
@@ -1717,13 +1783,14 @@ impl WorkflowEngine {
     }
 
     pub(crate) fn start_landing_run(&self, request: LandingRequest, cx: &mut App) {
-        let (start, failure_text) = match request.target {
+        let (start, failure_text, result_of) = match request.target {
             LandingTarget::Task(task_id) => (
                 StartRequest {
                     workflow: Some(request.workflow),
                     started_by: StartedBy::Landing,
                     ..StartRequest::new(task_id)
                 },
+                None,
                 None,
             ),
             LandingTarget::Change(change) => {
@@ -1739,12 +1806,14 @@ impl WorkflowEngine {
                         ..StartRequest::project(project)
                     },
                     change.failure_text,
+                    change.result_of,
                 )
             }
         };
         let mut reply = Some(LandingWaiter {
             reply: request.reply,
             failure_text,
+            result_of,
         });
         if let Err(refusal) = self.start_waited(start, &mut reply, cx) {
             if let Some(reply) = reply {
@@ -1963,7 +2032,7 @@ impl WorkflowEngine {
 pub(crate) struct LandingRequest {
     pub(crate) workflow: String,
     pub(crate) target: LandingTarget,
-    pub(crate) reply: futures::channel::oneshot::Sender<LandingRunEnd>,
+    pub(crate) reply: LandingReply,
 }
 
 /// What a landing check's run is on.
@@ -2013,6 +2082,28 @@ impl LandingRuns for EngineLandingRuns {
     ) -> futures::future::BoxFuture<'static, LandingRunEnd> {
         self.send(workflow, LandingTarget::Change(change))
     }
+
+    fn run_on_change_report(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> futures::future::BoxFuture<'static, LandingRunReport> {
+        let (reply, report) = futures::channel::oneshot::channel();
+        let request = LandingRequest {
+            workflow: workflow.to_string(),
+            target: LandingTarget::Change(change),
+            reply: LandingReply::Report(reply),
+        };
+        let stopped = || {
+            LandingRunReport::of_end(LandingRunEnd::NotStarted(
+                "the workflow engine stopped".to_string(),
+            ))
+        };
+        if self.requests.unbounded_send(request).is_err() {
+            return Box::pin(std::future::ready(stopped()));
+        }
+        Box::pin(async move { report.await.unwrap_or_else(|_| stopped()) })
+    }
 }
 
 impl EngineLandingRuns {
@@ -2025,7 +2116,7 @@ impl EngineLandingRuns {
         let request = LandingRequest {
             workflow: workflow.to_string(),
             target,
-            reply,
+            reply: LandingReply::End(reply),
         };
         if self.requests.unbounded_send(request).is_err() {
             return Box::pin(std::future::ready(LandingRunEnd::NotStarted(

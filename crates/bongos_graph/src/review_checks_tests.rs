@@ -342,27 +342,31 @@ fn graph_settings_refuses_wrong_types_unknown_keys_and_sizes_not_above_zero() {
         ("\ngraph = true\n", "[graph] must be a table"),
         (
             "\n[rebalance]\nmax_size = 0\n",
-            "[rebalance] max_size must be an integer above 0",
+            "project.toml [rebalance] max_size: must be a whole number of at least 1",
         ),
         (
             "\n[rebalance]\nreport_top_tags = -2\n",
-            "[rebalance] report_top_tags must be an integer above 0",
+            "project.toml [rebalance] report_top_tags: must be a whole number of at least 0",
         ),
         (
             "\n[rebalance]\nmax_size = 1.5\n",
-            "[rebalance] max_size must be an integer above 0",
+            "project.toml [rebalance] max_size: must be a whole number of at least 1",
         ),
         (
             "\n[rebalance]\non_landing = 1\n",
-            "[rebalance] on_landing must be true or false",
+            "project.toml [rebalance] on_landing: must be true or false",
         ),
         (
             "\n[rebalance]\nworkflow = false\n",
-            "[rebalance] workflow must be the name of a workflow",
+            "project.toml [rebalance] workflow: must be a workflow name",
         ),
         (
             "\n[rebalance]\nsize = 3\n",
-            "[rebalance] has no key \"size\"; it takes on_landing, max_size, workflow, report_top_tags",
+            "project.toml [rebalance] size: is not a key of this table",
+        ),
+        (
+            "\nrebalance = 3\n",
+            "project.toml [rebalance]: must be a table",
         ),
     ];
     for (tables, expected) in cases {

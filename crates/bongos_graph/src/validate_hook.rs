@@ -88,3 +88,26 @@ pub fn check_projects_against(
         })
         .collect()
 }
+
+/// The `workflow: validate` check of a project's own rebalancer: a workflow named `rebalance`,
+/// which a project layer may define to override the shipped one, keeps the contract the
+/// `rebalance` amending check reads, a node using `rebalance-verify`.
+pub fn check_rebalancer(definition: &Definition, _dir: &Path) -> Vec<Diagnostic> {
+    if definition.name != bongos_workflow::shipped::REBALANCE {
+        return Vec::new();
+    }
+    let verifies = definition.nodes.iter().any(|node| {
+        node.use_node
+            .as_ref()
+            .is_some_and(|used| used.value == bongos_graph_model::REBALANCE_VERIFY)
+    });
+    if verifies {
+        return Vec::new();
+    }
+    vec![Diagnostic {
+        node: None,
+        line: 1,
+        severity: Severity::Error,
+        message: crate::rebalance_check::NO_VERIFY_NODE.to_string(),
+    }]
+}

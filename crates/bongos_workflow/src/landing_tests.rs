@@ -884,7 +884,7 @@ fn a_landing_run_that_ends_while_it_starts_still_gives_the_check_its_verdict(
             crate::engine::LandingRequest {
                 workflow: "single".to_string(),
                 target: crate::engine::LandingTarget::Task(LEAF.to_string()),
-                reply,
+                reply: reply.into(),
             },
             cx,
         );
@@ -920,8 +920,8 @@ reason = "the review asks for changes"
 "#;
 
 /// Starts `reviewing` on a change of the world's project, its `judge` answering `verdict`; the
-/// run's record and how the check heard it end.
-fn review_a_change(verdict: &str, cx: &mut TestAppContext) -> (RunToml, LandingRunEnd) {
+/// run's record and the report the check heard: how it ended, its id and `judge`'s last result.
+fn review_a_change(verdict: &str, cx: &mut TestAppContext) -> (RunToml, landing::LandingRunReport) {
     let world = World::new();
     write_definition(world.profile(), "reviewing", REVIEWING);
     let snapshot = world.root.join("change-snapshot");
@@ -951,13 +951,14 @@ fn review_a_change(verdict: &str, cx: &mut TestAppContext) -> (RunToml, LandingR
         .into_iter()
         .collect(),
         failure_text: Some("notes".to_string()),
+        result_of: Some("judge".to_string()),
     };
     cx.update(|cx| {
         linked.engine.start_landing_run(
             crate::engine::LandingRequest {
                 workflow: "reviewing".to_string(),
                 target: crate::engine::LandingTarget::Change(change),
-                reply,
+                reply: crate::engine::LandingReply::Report(reply),
             },
             cx,
         );
@@ -970,14 +971,16 @@ fn review_a_change(verdict: &str, cx: &mut TestAppContext) -> (RunToml, LandingR
         Some(RunTreeRecord::Snapshot { path: snapshot }),
         "the review reads the change's tree"
     );
-    (record, block_on(end).unwrap())
+    let report = block_on(end).unwrap();
+    assert_eq!(report.run.as_deref(), Some(run.as_str()));
+    (record, report)
 }
 
 #[gpui::test]
 fn a_review_of_a_change_runs_on_its_snapshot_and_its_revise_carries_the_notes(
     cx: &mut TestAppContext,
 ) {
-    let (record, end) = review_a_change("revise", cx);
+    let (record, report) = review_a_change("revise", cx);
     assert_eq!(record.started_by, StartedBy::Landing);
     assert_eq!(
         record.subject,
@@ -992,17 +995,30 @@ fn a_review_of_a_change_runs_on_its_snapshot_and_its_revise_carries_the_notes(
         .unwrap();
     assert_eq!(input.value, Some(InputValue::Text("tree-1".to_string())));
     assert_eq!(
-        end,
+        report.end,
         LandingRunEnd::Failed(
             "revise: the review asks for changes: split task b first".to_string()
         )
+    );
+    // The report carries the last result of the node it names, even on a failure.
+    assert_eq!(
+        report
+            .result
+            .and_then(|result| result.get("verdict").cloned()),
+        Some(serde_json::json!("revise"))
     );
 }
 
 #[gpui::test]
 fn a_review_of_a_change_that_ships_succeeds(cx: &mut TestAppContext) {
-    let (_, end) = review_a_change("ship", cx);
-    assert_eq!(end, LandingRunEnd::Succeeded);
+    let (_, report) = review_a_change("ship", cx);
+    assert_eq!(report.end, LandingRunEnd::Succeeded);
+    assert_eq!(
+        report
+            .result
+            .and_then(|result| result.get("verdict").cloned()),
+        Some(serde_json::json!("ship"))
+    );
 }
 
 /// Takes the restore's hold on the project while the run's worktree is made, which is after
