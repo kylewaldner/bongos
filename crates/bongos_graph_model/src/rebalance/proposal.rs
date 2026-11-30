@@ -22,7 +22,7 @@ use bongos_work_model::derive::child_order;
 use bongos_work_model::rules::{self, Place};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
-use bongos_work_model::{Edge, Extra, StackedOn, TaskId};
+use bongos_work_model::{Edge, Extra, StackedOn, TaskFile, TaskId};
 use serde::{Deserialize, Serialize};
 
 use crate::apply::StartedFacts;
@@ -278,14 +278,18 @@ pub fn apply_proposal(
 /// becomes their group. A child's id is new and its goal is its todos' names joined with "; ";
 /// it copies `kind`, `work_kind`, `repository`, `repositories`, `merge_is_ship`, `checks`,
 /// `schema`, `created`, `areas` and `size` from the leaf, and only `areas` and `size` may differ
-/// (by the part's `areas` and `size`). In an amendment only a leaf the change adds splits.
+/// (by the part's `areas` and `size`). In an amendment only a leaf the change adds splits. A
+/// leaf in a stack (stacked on a sibling, or with a sibling stacked on it) is refused, because a
+/// group is never stackable. The new children have no edges between them: todos that ran in
+/// order in the leaf run in parallel after the split, unless the same proposal adds edges.
 ///
 /// With [`Bound::Full`] a group splits by children into two parts: its head, which stays, and a
 /// contiguous tail of its children in child order, which moves into a new sibling group created
 /// after it (an `after` edge on the new group naming the original, which keeps its id). The
-/// tail's edges to the head are dropped (the new group's edge covers them), and every sibling
-/// with an edge to the original gains the same edge to the new group. The planner never adds or
-/// drops a check entry.
+/// tail's `after` edges to the head are dropped (the new group's edge covers them), and every
+/// sibling with an edge to the original gains the same edge to the new group. A tail child
+/// stacked on a head child, and an `after` edge the same proposal adds from a tail child to a
+/// head child, are refused. The planner never adds or drops a check entry.
 pub fn plan_split(
     tree: &DefinitionTree,
     task: &str,
@@ -406,6 +410,59 @@ impl<'c, 'a> Work<'c, 'a> {
             .ok_or_else(|| format!("unknown task {id}"))
     }
 
+    /// Runs the Work model rule `check` on the task `id` and its file, at its place in the tree as
+    /// the entries so far left it: its siblings and its ancestors, parent first. The top group's
+    /// single repository, when it names one in `repositories`, stands in for the project's.
+    fn at_place<R>(
+        &self,
+        id: &str,
+        check: impl FnOnce(&Place, &TaskFile) -> R,
+    ) -> Result<R, String> {
+        let mut chain = Vec::new();
+        let found = self
+            .tree
+            .top
+            .as_ref()
+            .is_some_and(|top| path_to(top, id, &mut chain));
+        let Some((node, above)) = chain.split_last().filter(|_| found) else {
+            return Err(format!("unknown task {id}"));
+        };
+        let siblings: Vec<Task> = match above.last() {
+            Some(parent) => parent.children.iter().map(as_task).collect(),
+            None => vec![as_task(node)],
+        };
+        let ancestors: Vec<Task> = above
+            .iter()
+            .rev()
+            .map(|ancestor| {
+                let mut task = as_task(ancestor);
+                if ancestor.folder.is_empty()
+                    && let Some(file) = task.file.as_mut()
+                    && file.repository.is_none()
+                    && let [only] = ancestor.definition.repositories.as_slice()
+                {
+                    file.repository = Some(only.clone());
+                }
+                task
+            })
+            .collect();
+        let task = siblings
+            .iter()
+            .find(|task| task.id() == Some(id))
+            .ok_or_else(|| format!("unknown task {id}"))?;
+        let file = task
+            .file
+            .as_ref()
+            .ok_or_else(|| format!("task {id} has no definition"))?;
+        let place = Place {
+            task,
+            siblings: &siblings,
+            ancestors: ancestors.iter().collect(),
+            project: None,
+        };
+        Ok(check(&place, file))
+    }
+
     fn parent_id(&self, id: &str) -> Option<TaskId> {
         self.tree
             .nodes()
@@ -437,6 +494,14 @@ impl<'c, 'a> Work<'c, 'a> {
     fn set_areas(&mut self, entry: &ProposedAreas) -> Result<(), String> {
         self.changeable(&entry.task)?;
         check_tags(&entry.areas)?;
+        let mut subtree = Vec::new();
+        collect_ids(self.node(&entry.task)?, &mut subtree);
+        if let Some(started) = subtree.iter().find(|task| self.ctx.live.started(task)) {
+            return Err(format!(
+                "task {} has the started descendant {started}, so its areas cannot change",
+                entry.task
+            ));
+        }
         self.node_mut(&entry.task)?.definition.areas = entry.areas.clone();
         Ok(())
     }
@@ -461,11 +526,28 @@ impl<'c, 'a> Work<'c, 'a> {
             return Err(format!("edges join siblings only: {from} and {to}"));
         }
         let kind = entry.kind;
-        let definition = &mut self.node_mut(from)?.definition;
         if entry.add {
-            if holds_edge_to(definition, &target) {
+            let current = &self.node(from)?.definition;
+            if holds_edge_to(current, &target) {
                 return Err(format!("{from} already has an edge to {to}"));
             }
+            if let EdgeKind::StackedOn = kind {
+                if current.stacked_on.is_some() {
+                    return Err(format!(
+                        "{from} is already stacked on a sibling; a task has at most one"
+                    ));
+                }
+                // Both ends stackable and in one repository, by the Work model's rules.
+                self.at_place(from, |place, file| {
+                    let sibling = place
+                        .sibling(&target)
+                        .ok_or_else(|| format!("unknown task {to}"))?;
+                    rules::check_edge(place, file, sibling, kind.to_rules())
+                })??;
+            }
+        }
+        let definition = &mut self.node_mut(from)?.definition;
+        if entry.add {
             let unblock = default_unblock(kind.to_rules());
             match kind {
                 EdgeKind::After => definition.after.push(Edge {
@@ -474,11 +556,6 @@ impl<'c, 'a> Work<'c, 'a> {
                     extra: Extra::new(),
                 }),
                 EdgeKind::StackedOn => {
-                    if definition.stacked_on.is_some() {
-                        return Err(format!(
-                            "{from} is already stacked on a sibling; a task has at most one"
-                        ));
-                    }
                     definition.stacked_on = Some(StackedOn {
                         task: target.clone(),
                         unblock,
@@ -544,6 +621,8 @@ impl<'c, 'a> Work<'c, 'a> {
         if !node.children.is_empty() {
             return Err(format!("task {id} is a group; a group splits by children"));
         }
+        // The leaf becomes a group, and a group is never stackable.
+        self.at_place(id, rules::check_not_stacked)??;
         if self.ctx.bound == Bound::Amendment && !self.added.contains(id) {
             return Err(format!(
                 "an amendment splits only a leaf the change adds, and the change does not add {id}"
@@ -691,6 +770,35 @@ impl<'c, 'a> Work<'c, 'a> {
                     child.definition.id
                 ));
             }
+            if !tail_ids.contains(&child.definition.id) {
+                continue;
+            }
+            let child_id = &child.definition.id;
+            if let Some(edge) = child
+                .definition
+                .stacked_on
+                .as_ref()
+                .filter(|edge| head_slugs.contains(&edge.task))
+            {
+                return Err(format!(
+                    "{child_id} is stacked on {}, which stays in {id} while {child_id} would \
+                     move to the new group; remove that edge first",
+                    edge.task
+                ));
+            }
+            for edge in &child.definition.after {
+                let proposed = self
+                    .new_edges
+                    .iter()
+                    .any(|(holder, target)| holder == child_id && target == &edge.task);
+                if head_slugs.contains(&edge.task) && proposed {
+                    return Err(format!(
+                        "the proposal adds an edge {child_id} -> {}, which the split would drop \
+                         as {child_id} moves to the new group",
+                        edge.task
+                    ));
+                }
+            }
         }
         let parent = self
             .parent_id(id)
@@ -748,14 +856,6 @@ impl<'c, 'a> Work<'c, 'a> {
             kid.definition
                 .after
                 .retain(|edge| !head_slugs.contains(&edge.task));
-            if kid
-                .definition
-                .stacked_on
-                .as_ref()
-                .is_some_and(|edge| head_slugs.contains(&edge.task))
-            {
-                kid.definition.stacked_on = None;
-            }
             let from = kid.folder.clone();
             let to = child_folder(&folder, &kid.slug);
             refolder(&mut kid, to.clone());
@@ -1035,6 +1135,16 @@ fn find_mut<'n>(node: &'n mut DefinitionNode, id: &str) -> Option<&'n mut Defini
     node.children
         .iter_mut()
         .find_map(|child| find_mut(child, id))
+}
+
+/// Pushes the nodes from `node` down to the task `id` onto `chain`; whether it found `id`.
+fn path_to<'n>(node: &'n DefinitionNode, id: &str, chain: &mut Vec<&'n DefinitionNode>) -> bool {
+    chain.push(node);
+    if node.definition.id == id || node.children.iter().any(|child| path_to(child, id, chain)) {
+        return true;
+    }
+    chain.pop();
+    false
 }
 
 fn detach(node: &mut DefinitionNode, id: &str) -> Option<DefinitionNode> {

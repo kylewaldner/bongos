@@ -689,6 +689,166 @@ fn a_group_split_refuses_a_started_tail_or_a_cut_out_of_order() {
     }
 }
 
+/// A leaf's definition with a produces-branch todo and a ships todo after `extra`.
+fn stackable(extra: &str) -> String {
+    format!(
+        "{extra}[[todos]]\nid = \"p\"\nname = \"Push\"\nrole = \"produces-branch\"\n\
+         [[todos]]\nid = \"s\"\nname = \"Ship\"\nrole = \"ships\"\n"
+    )
+}
+
+/// The change plus stackable leaves: `s1` and `s4` in `app`, `s2` in `app` stacked on `s1`, and
+/// `s3` in `other`.
+fn stack_files() -> BTreeMap<String, String> {
+    let mut files = change_files();
+    let app = "repository = \"app\"\n";
+    for (id, extra) in [
+        ("s1", app.to_string()),
+        (
+            "s2",
+            format!("{app}stacked_on = {{ task = \"s1\", unblock = \"review\" }}\n"),
+        ),
+        ("s3", "repository = \"other\"\n".to_string()),
+        ("s4", app.to_string()),
+    ] {
+        files.insert(
+            format!("tasks/{id}/task.toml"),
+            task_toml(id, &format!("Goal {id}"), &stackable(&extra)),
+        );
+    }
+    files
+}
+
+/// Asserts that `value` is refused with Full bound over `files`, saying `problem`.
+fn assert_refused(files: BTreeMap<String, String>, value: serde_json::Value, problem: &str) {
+    assert_refused_with(files, value, &Facts::default(), problem);
+}
+
+fn assert_refused_with(
+    files: BTreeMap<String, String>,
+    value: serde_json::Value,
+    facts: &Facts,
+    problem: &str,
+) {
+    let fixture = fixture_of(files);
+    let proposal = proposal(value);
+    let result = with_ctx(Bound::Full, &fixture.summary, facts, |ctx| {
+        apply_proposal(&fixture.change, &proposal, ctx)
+    });
+    let refusal = result.expect_err("the proposal is refused and returns no op");
+    assert!(
+        refusal.problems.iter().any(|text| text.contains(problem)),
+        "{refusal} does not say {problem}"
+    );
+}
+
+#[test]
+fn a_stacked_on_edge_needs_both_ends_stackable_and_in_one_repository() {
+    // A valid entry alongside each refused one: still nothing is returned.
+    let valid = json!({ "from": "n1", "to": "b", "kind": "after", "add": true, "reason": "r" });
+    for (from, to, problem) in [
+        (
+            "n1",
+            "s1",
+            "n1 needs a produces-branch todo and a ships todo",
+        ),
+        ("s4", "a", "a needs a produces-branch todo and a ships todo"),
+        (
+            "s4",
+            "s3",
+            "stacked on needs both tasks in one repository; s4 is in app, s3 in other",
+        ),
+    ] {
+        let edge =
+            json!({ "from": from, "to": to, "kind": "stacked_on", "add": true, "reason": "r" });
+        assert_refused(stack_files(), json!({ "edges": [valid, edge] }), problem);
+    }
+
+    let fixture = fixture_of(stack_files());
+    let value = json!({
+        "edges": [{ "from": "s4", "to": "s1", "kind": "stacked_on", "add": true, "reason": "r" }],
+    });
+    let applied = with_ctx(Bound::Full, &fixture.summary, &Facts::default(), |ctx| {
+        apply_proposal(&fixture.change, &proposal(value), ctx)
+    })
+    .expect("two stackable leaves of one repository stack");
+    let after = parse(&landed(stack_files(), &applied.ops));
+    let edge = after.task("s4").expect("s4").stacked_on.clone();
+    assert_eq!(edge.expect("s4 is stacked").task, "s1");
+}
+
+#[test]
+fn a_leaf_in_a_stack_does_not_split() {
+    let split = |task: &str| json!({ "task": task, "parts": [{ "todos": ["p"] }, { "todos": ["s"] }], "reason": "r" });
+    // s2 is stacked on s1: neither end may become a group.
+    for task in ["s1", "s2"] {
+        assert_refused(
+            stack_files(),
+            json!({ "splits": [split(task)] }),
+            "s2 is stacked on s1, and a group cannot be stacked",
+        );
+    }
+    // An edge the same proposal adds counts too.
+    assert_refused(
+        stack_files(),
+        json!({
+            "edges": [{ "from": "s4", "to": "s1", "kind": "stacked_on", "add": true, "reason": "r" }],
+            "splits": [split("s4")],
+        }),
+        "s4 is stacked on s1, and a group cannot be stacked",
+    );
+}
+
+#[test]
+fn a_group_split_refuses_to_drop_a_stack_or_a_proposed_edge() {
+    let mut files = change_files();
+    let app = "repository = \"app\"\n";
+    files.insert(
+        "tasks/g/tasks/x/task.toml".to_string(),
+        task_toml("x", "Goal x", &stackable(app)),
+    );
+    files.insert(
+        "tasks/g/tasks/y/task.toml".to_string(),
+        task_toml(
+            "y",
+            "Goal y",
+            &stackable(&format!(
+                "{app}stacked_on = {{ task = \"x\", unblock = \"review\" }}\n"
+            )),
+        ),
+    );
+    let split = json!({
+        "task": "g",
+        "parts": [{ "children": ["x"] }, { "children": ["y", "z"] }],
+        "reason": "r",
+    });
+    assert_refused(
+        files,
+        json!({ "splits": [split] }),
+        "y is stacked on x, which stays in g while y would move to the new group",
+    );
+
+    // An edge the proposal adds from the tail to the head would be dropped.
+    assert_refused(
+        change_files(),
+        json!({
+            "edges": [{ "from": "z", "to": "x", "kind": "after", "add": true, "reason": "r" }],
+            "splits": [split],
+        }),
+        "the proposal adds an edge z -> x, which the split would drop",
+    );
+}
+
+#[test]
+fn a_group_with_a_started_descendant_keeps_its_areas() {
+    assert_refused_with(
+        change_files(),
+        json!({ "areas": [{ "task": "g", "areas": ["editor"], "reason": "r" }] }),
+        &Facts::started(&["y"]),
+        "task g has the started descendant y",
+    );
+}
+
 #[test]
 fn full_bound_returns_lane_rules_to_write_later() {
     let fixture = fixture_of(change_files());
