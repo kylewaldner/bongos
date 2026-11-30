@@ -42,10 +42,15 @@ impl Clock for FakeClock {
 #[derive(Default)]
 struct RecordingHost {
     sent: Mutex<Vec<RepoCommand>>,
+    /// When set, every send fails with this message and records nothing.
+    failure: Option<String>,
 }
 
 impl GrantHost for RecordingHost {
-    fn send(&self, command: RepoCommand) -> BoxFuture<'static, Result<()>> {
+    fn send(&self, command: RepoCommand, _now: DateTime<Utc>) -> BoxFuture<'static, Result<()>> {
+        if let Some(message) = &self.failure {
+            return futures::future::ready(Err(anyhow::anyhow!(message.clone()))).boxed();
+        }
         self.sent.lock().unwrap().push(command);
         futures::future::ready(Ok(())).boxed()
     }
@@ -236,4 +241,30 @@ fn a_store_without_a_key_offers_pairing_instead_of_signing() {
     assert!(error.to_string().contains(GRANT_PAIRING_OFFER));
     assert!(host.sent.lock().unwrap().is_empty(), "nothing is sent");
     assert_eq!(store.created(), 0, "no key is made for the grant");
+}
+
+#[test]
+fn a_failed_send_is_returned_and_nothing_is_stored() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (store, _) = store_with_key();
+    let host = RecordingHost {
+        failure: Some("the host is gone".to_string()),
+        ..RecordingHost::default()
+    };
+    let shared: SharedKeyStore = store;
+
+    let error = block_on(grant_approval(
+        person(),
+        ProcessKind::Window,
+        shared,
+        dir.path(),
+        &host,
+        &clock,
+        request(class()),
+    ))
+    .unwrap_err();
+
+    assert_eq!(error, GrantError::Send("the host is gone".to_string()));
+    assert!(host.sent.lock().unwrap().is_empty(), "nothing is sent");
 }

@@ -58,21 +58,23 @@ impl Clock for SystemClock {
 
 /// Where a grant command is sent: the project's host.
 pub trait GrantHost: Send + Sync {
-    fn send(&self, command: RepoCommand) -> BoxFuture<'static, Result<()>>;
+    /// Sends one `AddGrant` or `RevokeGrant`; `now` is the clock's now.
+    fn send(&self, command: RepoCommand, now: DateTime<Utc>) -> BoxFuture<'static, Result<()>>;
 }
 
 impl GrantHost for ProjectRepo {
-    fn send(&self, command: RepoCommand) -> BoxFuture<'static, Result<()>> {
-        match self.sink() {
-            Some(sink) => {
-                let sent = sink.repo(command);
-                async move { sent.await.map(drop) }.boxed()
+    /// Goes through the repo's own grant writes, which use this process's writer when it holds
+    /// one and the host's sink otherwise.
+    fn send(&self, command: RepoCommand, now: DateTime<Utc>) -> BoxFuture<'static, Result<()>> {
+        let repo = self.clone();
+        async move {
+            match command {
+                RepoCommand::AddGrant { signed } => repo.add_grant(&signed, now).await,
+                RepoCommand::RevokeGrant { grant_id } => repo.revoke_grant(&grant_id, now).await,
+                other => Err(anyhow::anyhow!("not a grant command: {other:?}")),
             }
-            None => futures::future::ready(Err(anyhow::anyhow!(
-                "this project is open in another bongos process; work there or close it"
-            )))
-            .boxed(),
         }
+        .boxed()
     }
 }
 
@@ -208,9 +210,12 @@ pub async fn grant_approval(
             SignError::NoKeyStore(_) => GrantError::OfferPairing,
             other => GrantError::Sign(other.to_string()),
         })?;
-    host.send(RepoCommand::AddGrant {
-        signed: signed.to_line(),
-    })
+    host.send(
+        RepoCommand::AddGrant {
+            signed: signed.to_line(),
+        },
+        now,
+    )
     .await
     .map_err(|error| GrantError::Send(format!("{error:#}")))?;
     Ok(signed)
@@ -311,10 +316,17 @@ pub fn revoke_menu(live: Vec<LiveGrant>) -> RevokeMenu {
 
 /// `project: revoke approval grant` of the grant the person picked: one `RevokeGrant`. A failed
 /// send is returned.
-pub async fn revoke_approval_grant(host: &dyn GrantHost, grant_id: &str) -> Result<(), GrantError> {
-    host.send(RepoCommand::RevokeGrant {
-        grant_id: grant_id.to_string(),
-    })
+pub async fn revoke_approval_grant(
+    host: &dyn GrantHost,
+    clock: &dyn Clock,
+    grant_id: &str,
+) -> Result<(), GrantError> {
+    host.send(
+        RepoCommand::RevokeGrant {
+            grant_id: grant_id.to_string(),
+        },
+        clock.now(),
+    )
     .await
     .map_err(|error| GrantError::Send(format!("{error:#}")))
 }
@@ -343,5 +355,5 @@ pub fn revoke_approval_grant_in_window(
     grant_id: String,
     cx: &App,
 ) -> Task<Result<(), GrantError>> {
-    cx.background_spawn(async move { revoke_approval_grant(&repo, &grant_id).await })
+    cx.background_spawn(async move { revoke_approval_grant(&repo, &SystemClock, &grant_id).await })
 }
