@@ -76,6 +76,8 @@
       "ctrl-c y": "emacs::DuplicateLine", // duplicate-line
       "ctrl-c Y": "emacs::DuplicateAndComment", // duplicate-and-comment
       "ctrl-c a": "emacs::CopyFromAbove", // copy-from-above
+      "ctrl-c space": "emacs::JustOneSpace", // just-one-space, the stand-in for M-SPC on macOS
+      "ctrl-c %": "query_replace::QueryReplace", // query-replace, the stand-in for M-% on macOS
       "ctrl-backspace": "emacs::DeleteHorizontalSpace", // delete-horizontal-space
       "alt-space": "emacs::JustOneSpace", // just-one-space
       "ctrl-x ctrl-o": "emacs::DeleteBlankLines", // delete-blank-lines

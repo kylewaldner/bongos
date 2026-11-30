@@ -39,6 +39,8 @@ mod markdown_keymap_tests;
 mod meanings_tests;
 #[cfg(test)]
 mod meta_key_keymap_tests;
+#[cfg(test)]
+mod meta_key_stand_in_tests;
 mod migrate;
 #[cfg(test)]
 mod minibuffer_keymap_tests;

@@ -116,6 +116,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `prompts::UseDefault` (`ctrl-d`, in `Editor && prompts`) | `ctrl-c ctrl-d` / `ctrl-c ctrl-d` | `ctrl-k b ctrl-d`, `space ctrl-d` / `cmd-k b ctrl-d`, `space ctrl-d` | `ctrl-k b ctrl-d` / `cmd-k b ctrl-d` |
 | `prompts::UseFile` (`ctrl-u`, in `Editor && prompts`) | `ctrl-c ctrl-u` / `ctrl-c ctrl-u` | `ctrl-k b ctrl-u`, `space ctrl-u` / `cmd-k b ctrl-u`, `space ctrl-u` | `ctrl-k b ctrl-u` / `cmd-k b ctrl-u` |
 
+## query_replace
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `query_replace::QueryReplace` (`%`, in `Editor`) | `ctrl-c %` / `ctrl-c %` | `ctrl-k b %`, `space %` / `cmd-k b %`, `space %` | `ctrl-k b %` / `cmd-k b %` |
+
 ## queue
 
 | Command | Emacs | Vim | VS Code |
