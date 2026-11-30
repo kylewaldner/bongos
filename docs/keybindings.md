@@ -190,6 +190,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ChatList` | `r` | `chat::Rename` |
 | `ChatList` | `t` | `chat::ToggleAllTasks` |
 | `ChatList` | `u` | `chat::Restore` |
+| `GraphEditsView` | `enter` | `menu::Confirm` |
+| `GraphEditsView` | `g` | `graph::RefreshEdits` |
+| `GraphEditsView` | `l` | `graph::ShowEditLanding` |
 | `LandingView` | `r` | `project::ResolveSplit` |
 | `LanesView` | `S` | `lanes_view::StopLane` |
 | `LanesView` | `c` | `lanes_view::ContinueLane` |
