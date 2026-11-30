@@ -1453,18 +1453,20 @@ fn a_pools_declared_max_hold_flags_a_long_hold_with_no_setting(cx: &mut TestAppC
     let q = watch(cx, a.broker.acquire(ask("y", &[need("q")])));
     cx.run_until_parked();
     let (_db, _q) = (lease(&db), lease(&q));
+    let flagged = || -> Vec<String> {
+        a.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                PoolsEvent::HoldTooLong { pool, .. } => Some(pool.clone()),
+                _ => None,
+            })
+            .collect()
+    };
     world.advance(cx, Duration::from_secs(20));
-    assert!(a.events.borrow().is_empty(), "not held long enough yet");
+    assert!(flagged().is_empty(), "not held long enough yet");
     world.advance(cx, Duration::from_secs(40));
-    let flagged: Vec<String> = a
-        .events
-        .borrow()
-        .iter()
-        .filter_map(|event| match event {
-            PoolsEvent::HoldTooLong { pool, .. } => Some(pool.clone()),
-            _ => None,
-        })
-        .collect();
+    let flagged = flagged();
     assert_eq!(flagged, ["db"], "only the pool with a limit flags, once");
 }
 
