@@ -23,8 +23,71 @@ use futures::StreamExt as _;
 use gpui::{App, AppContext as _};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 
+pub mod approvers;
+pub mod keys;
+
 #[cfg(test)]
 mod tests;
+
+/// The name of the lock file in the approvals directory that serializes key creation and
+/// changes to the trusted approvers file.
+pub const KEYS_LOCK: &str = "keys.lock";
+
+/// Takes the exclusive lock on [`KEYS_LOCK`] in `approvals_dir`, making the directory first.
+/// Blocks until the lock is free; it is held until the returned file is dropped, and the
+/// operating system releases it if the holder exits.
+pub(crate) fn lock_keys(approvals_dir: &Path) -> std::io::Result<std::fs::File> {
+    make_private_dir(approvals_dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(approvals_dir.join(KEYS_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Replaces `path` with `contents`: written to a temporary file in the same directory, synced,
+/// renamed over `path`, then the directory synced. Owner-only on unix.
+pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let dir = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path has no directory",
+        )
+    })?;
+    std::fs::create_dir_all(dir)?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = dir.join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let written = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    })();
+    if let Err(error) = written {
+        std::fs::remove_file(&temp).ok();
+        return Err(error);
+    }
+    std::fs::File::open(dir)?.sync_all()
+}
 
 /// The `approval_integrity` settings this crate reads.
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
