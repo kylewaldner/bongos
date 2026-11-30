@@ -37,6 +37,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## hook
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `hook::Show` (`f shift-l h`) | `ctrl-c f shift-l h` / `ctrl-c f shift-l h` | `ctrl-k b f shift-l h`, `space f shift-l h` / `cmd-k b f shift-l h`, `space f shift-l h` | `ctrl-k b f shift-l h` / `cmd-k b f shift-l h` |
+
 ## inbox
 
 | Command | Emacs | Vim | VS Code |
@@ -56,6 +62,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `lanes::Show` (`f shift-l shift-l`) | `ctrl-c f shift-l shift-l` / `ctrl-c f shift-l shift-l` | `ctrl-k b f shift-l shift-l`, `space f shift-l shift-l` / `cmd-k b f shift-l shift-l`, `space f shift-l shift-l` | `ctrl-k b f shift-l shift-l` / `cmd-k b f shift-l shift-l` |
 | `lanes::Start` (`f shift-l s`) | `ctrl-c f shift-l s` / `ctrl-c f shift-l s` | `ctrl-k b f shift-l s`, `space f shift-l s` / `cmd-k b f shift-l s`, `space f shift-l s` | `ctrl-k b f shift-l s` / `cmd-k b f shift-l s` |
 | `lanes::Stop` (`f shift-l shift-s`) | `ctrl-c f shift-l shift-s` / `ctrl-c f shift-l shift-s` | `ctrl-k b f shift-l shift-s`, `space f shift-l shift-s` / `cmd-k b f shift-l shift-s`, `space f shift-l shift-s` | `ctrl-k b f shift-l shift-s` / `cmd-k b f shift-l shift-s` |
+
+## pool
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `pool::Release` (`f shift-l z`) | `ctrl-c f shift-l z` / `ctrl-c f shift-l z` | `ctrl-k b f shift-l z`, `space f shift-l z` / `cmd-k b f shift-l z`, `space f shift-l z` | `ctrl-k b f shift-l z` / `cmd-k b f shift-l z` |
 
 ## project
 
@@ -93,6 +105,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `prompts::ToggleAutoSubmit` (`ctrl-a`, in `Editor && prompts`) | `ctrl-c ctrl-a` / `ctrl-c ctrl-a` | `ctrl-k b ctrl-a`, `space ctrl-a` / `cmd-k b ctrl-a`, `space ctrl-a` | `ctrl-k b ctrl-a` / `cmd-k b ctrl-a` |
 | `prompts::UseDefault` (`ctrl-d`, in `Editor && prompts`) | `ctrl-c ctrl-d` / `ctrl-c ctrl-d` | `ctrl-k b ctrl-d`, `space ctrl-d` / `cmd-k b ctrl-d`, `space ctrl-d` | `ctrl-k b ctrl-d` / `cmd-k b ctrl-d` |
 | `prompts::UseFile` (`ctrl-u`, in `Editor && prompts`) | `ctrl-c ctrl-u` / `ctrl-c ctrl-u` | `ctrl-k b ctrl-u`, `space ctrl-u` / `cmd-k b ctrl-u`, `space ctrl-u` | `ctrl-k b ctrl-u` / `cmd-k b ctrl-u` |
+
+## queue
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `queue::Requeue` (`f shift-l shift-q`) | `ctrl-c f shift-l shift-q` / `ctrl-c f shift-l shift-q` | `ctrl-k b f shift-l shift-q`, `space f shift-l shift-q` / `cmd-k b f shift-l shift-q`, `space f shift-l shift-q` | `ctrl-k b f shift-l shift-q` / `cmd-k b f shift-l shift-q` |
+| `queue::Show` (`f shift-l q`) | `ctrl-c f shift-l q` / `ctrl-c f shift-l q` | `ctrl-k b f shift-l q`, `space f shift-l q` / `cmd-k b f shift-l q`, `space f shift-l q` | `ctrl-k b f shift-l q` / `cmd-k b f shift-l q` |
 
 ## task
 
@@ -143,6 +162,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `todo::SetWorkflow` (`w d w`) | `ctrl-c w d w` / `ctrl-c w d w` | `ctrl-k b w d w`, `space w d w` / `cmd-k b w d w`, `space w d w` | `ctrl-k b w d w` / `cmd-k b w d w` |
 | `todo::Skip` (`w d s`) | `ctrl-c w d s` / `ctrl-c w d s` | `ctrl-k b w d s`, `space w d s` / `cmd-k b w d s`, `space w d s` | `ctrl-k b w d s` / `cmd-k b w d s` |
 | `todo::Start` (`w d b`) | `ctrl-c w d b` / `ctrl-c w d b` | `ctrl-k b w d b`, `space w d b` / `cmd-k b w d b`, `space w d b` | `ctrl-k b w d b` / `cmd-k b w d b` |
+
+## trigger
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `trigger::Fire` (`f shift-l f`) | `ctrl-c f shift-l f` / `ctrl-c f shift-l f` | `ctrl-k b f shift-l f`, `space f shift-l f` / `cmd-k b f shift-l f`, `space f shift-l f` | `ctrl-k b f shift-l f` / `cmd-k b f shift-l f` |
+| `trigger::Show` (`f shift-l t`) | `ctrl-c f shift-l t` / `ctrl-c f shift-l t` | `ctrl-k b f shift-l t`, `space f shift-l t` / `cmd-k b f shift-l t`, `space f shift-l t` | `ctrl-k b f shift-l t` / `cmd-k b f shift-l t` |
 
 ## window
 
@@ -197,6 +223,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ChatList` | `t` | `chat::ToggleAllTasks` |
 | `ChatList` | `u` | `chat::Restore` |
 | `LandingView` | `r` | `project::ResolveSplit` |
+| `LanesPoolsSection` | `z` | `pool::Release` |
 | `LanesView` | `S` | `lanes_view::StopLane` |
 | `LanesView` | `c` | `lanes_view::ContinueLane` |
 | `LanesView` | `d` | `lanes_view::DryRun` |
@@ -208,6 +235,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `LanesView` | `t` | `lanes_view::OpenTask` |
 | `ProposalView` | `^` | `proposal::Up` |
 | `ProposalView` | `enter` | `proposal::Descend` |
+| `QueueView` | `Q` | `queue::Requeue` |
+| `QueueView` | `a` | `queue::Push` |
+| `QueueView` | `enter` | `queue::ToggleItem` |
+| `QueueView` | `g` | `queue::Refresh` |
+| `QueueView` | `k` | `queue::Close` |
+| `QueueView` | `n` | `menu::SelectNext` |
+| `QueueView` | `o` | `queue::OpenRun` |
+| `QueueView` | `p` | `menu::SelectPrevious` |
 | `RunView` | `a` | `workflow::Approve` |
 | `RunView` | `enter` | `workflow::OpenLogs` |
 | `RunView` | `g` | `workflow::ToggleGraph` |
