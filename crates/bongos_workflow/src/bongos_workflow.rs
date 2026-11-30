@@ -52,7 +52,10 @@ pub use actions::{WorkflowToast, action_types, init_palette, register, workflow}
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
-pub use engine::{EngineRoots, EngineRunner, LiveRun, SharedLifecycle, WorkflowEngine};
+pub use engine::{
+    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, WorkflowEngine,
+    live_run_index,
+};
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
     Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
@@ -62,6 +65,7 @@ pub use remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, Workf
 pub use runs_panel::{RunsPanel, init_panel};
 pub use settings::WorkflowsSettings;
 pub use status_item::WorkflowStatus;
+pub use summary::{SummaryFacts, SummaryLine, SummaryLines};
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].

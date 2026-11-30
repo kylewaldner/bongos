@@ -1437,15 +1437,15 @@ impl WorkflowEngine {
     /// Run `run` as it is live in this engine: its record, its current attempt and its replayed
     /// state. `None` for a run this engine does not hold.
     pub fn live_run(&self, run: &str) -> Option<LiveRun> {
-        let lifecycle = self.lifecycle();
-        let record = lifecycle.record(run)?.clone();
-        let attempt = record.attempts.last()?.clone();
-        let state = lifecycle.state(run)?;
-        Some(LiveRun {
-            record,
-            attempt,
-            state,
-        })
+        self.live_run_index().live_run(run)
+    }
+
+    /// The handle [`Self::live_run`] reads, which any thread may hold.
+    pub fn live_run_index(&self) -> LiveRunIndex {
+        LiveRunIndex {
+            runs: self.runs.clone(),
+            projects: self.projects.clone(),
+        }
     }
 
     /// How many of `runs` have a node process in flight.
@@ -1700,6 +1700,9 @@ impl WorkflowEngine {
     /// Registers what runs tell a project repository: the live source of active runs and the
     /// activity source a restore waits on.
     pub(crate) fn register_project_sources(&self, cx: &mut App) {
+        *LIVE_RUN_INDEX
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(self.live_run_index());
         LiveSources::register(Arc::new(self.live_source()), cx);
         ActivitySources::global().register(Arc::new(self.activity_source()));
     }
@@ -1726,6 +1729,56 @@ pub struct LiveRun {
     /// The current attempt.
     pub attempt: Attempt,
     pub state: RunState,
+    /// The definition the attempt runs: its copy in the attempt, at its current revision.
+    pub definition: Definition,
+}
+
+/// What [`WorkflowEngine::live_run`] reads, shared with the engine: a landing engine's thread may
+/// look a run up through it while the engine goes on.
+#[derive(Clone)]
+pub struct LiveRunIndex {
+    runs: SharedLifecycle,
+    projects: RunProjects,
+}
+
+impl LiveRunIndex {
+    /// Run `run` as it is live in the engine: its record, its current attempt, its replayed state
+    /// and its definition. `None` for a run the engine does not hold.
+    pub fn live_run(&self, run: &str) -> Option<LiveRun> {
+        let lifecycle = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = lifecycle.record(run)?.clone();
+        let attempt = record.attempts.last()?.clone();
+        let state = lifecycle.state(run)?;
+        let definition = lifecycle.runtime().definition(run)?.clone();
+        Some(LiveRun {
+            record,
+            attempt,
+            state,
+            definition,
+        })
+    }
+
+    /// The project repository run `run` was started in; `None` for a run of an old-format
+    /// project or one the engine does not hold.
+    pub fn project_of(&self, run: &str) -> Option<ProjectRepo> {
+        self.projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .cloned()
+    }
+}
+
+/// The index of the engine of this process, set once the engine is made.
+static LIVE_RUN_INDEX: Mutex<Option<LiveRunIndex>> = Mutex::new(None);
+
+/// The live runs of this process's engine; `None` before the engine is made (with workflows off
+/// no run is live).
+pub fn live_run_index() -> Option<LiveRunIndex> {
+    LIVE_RUN_INDEX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 impl WorkflowEngine {

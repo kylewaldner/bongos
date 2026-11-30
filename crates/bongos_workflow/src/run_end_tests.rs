@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use bongos_workflow_model::FailureReason;
+use bongos_workflow_model::definition::Scope;
 use futures::channel::oneshot;
 use gpui::{App, Task as GpuiTask, TestAppContext};
 
@@ -328,5 +329,123 @@ fn a_run_waiting_on_its_merge_after_the_landing_no_longer_shows_the_landing(
     assert_eq!(
         cx.update(|cx| crate::graph_edits::run_end_line(&lifecycle, &run, cx)),
         None
+    );
+}
+
+const STEPPER: &str = r#"
+schema = 1
+name = "stepper"
+start = "work"
+
+[graph_edits]
+scope = "own-subtree"
+
+[nodes.work]
+kind = "agent"
+prompt = "work.md"
+output = { edits = { type = "graph_edits" }, summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// What a per-step request told the sink.
+#[derive(Debug, PartialEq)]
+struct Told {
+    run: String,
+    attempt: u32,
+    node: NodeKey,
+    workflow: String,
+    scope: Option<Scope>,
+    hash: String,
+    layer: String,
+    task: String,
+}
+
+/// A sink that answers each per-step request with a landing.
+#[derive(Default)]
+struct LandingSink {
+    asked: RefCell<Vec<Told>>,
+}
+
+impl GraphEditSink for LandingSink {
+    fn submit(&self, mut request: GraphEditRequest, _cx: &mut App) -> GpuiTask<GraphEditReceipt> {
+        self.asked.borrow_mut().push(Told {
+            run: request.run_id.clone(),
+            attempt: request.attempt,
+            node: request.node.clone(),
+            workflow: request.workflow.clone(),
+            scope: request.decl.as_ref().map(|decl| decl.scope.value),
+            hash: request.definition_hash.clone(),
+            layer: request.layer.clone(),
+            task: request.run_task.clone(),
+        });
+        request.tell_submitted(crate::graph_edits::SubmittedChange {
+            project: "p".to_string(),
+            change_id: "change-1".to_string(),
+        });
+        GpuiTask::ready(GraphEditReceipt::Landed {
+            project: "p".to_string(),
+            change_id: "change-1".to_string(),
+            commit: "c0ffee".to_string(),
+            created: BTreeMap::new(),
+        })
+    }
+}
+
+// The engine hands a step's graph edits to the sink with what its record says of the run (its
+// attempt, workflow, declaration, definition hash, layer and task), records the submission and
+// the landing, and `live_run` reads the same run: its record, current attempt, state and
+// definition. A run it does not hold reads as none.
+#[gpui::test]
+fn the_engine_submits_a_steps_graph_edits_and_live_run_reads_the_run(cx: &mut TestAppContext) {
+    let world = World::new();
+    write_definition(world.profile(), "stepper", STEPPER);
+    let sink = Rc::new(LandingSink::default());
+    cx.update(|cx| GraphEditSinks::set(sink.clone(), cx));
+    let linked = linked(&world, edits_runner(), cx);
+    linked
+        .engine
+        .lifecycle()
+        .runtime_mut()
+        .set_graph_edits(true);
+    let run = linked.start(with_workflow("stepper"), cx);
+    linked.drive(cx);
+
+    let live = linked.engine.live_run(&run).expect("the run is live");
+    assert_eq!(live.record.id, run);
+    assert_eq!(live.record.workflow, "stepper");
+    assert_eq!(live.record.layer, "profile");
+    assert_eq!(live.attempt.n, 1);
+    assert!(live.attempt.definition_hash.starts_with("fnv1a64:"));
+    assert_eq!(live.definition.name, "stepper");
+    assert!(live.definition.graph_edits.is_some());
+    // The receipt ended the hold: the landing is recorded for later nodes to read.
+    assert_eq!(live.state.graph_edits["work"].commit, "c0ffee");
+    assert!(live.state.running.is_empty());
+    assert_eq!(
+        *sink.asked.borrow(),
+        vec![Told {
+            run: run.clone(),
+            attempt: 1,
+            node: work_key(),
+            workflow: "stepper".to_string(),
+            scope: Some(Scope::OwnSubtree),
+            hash: live.attempt.definition_hash.clone(),
+            layer: "profile".to_string(),
+            task: LEAF.to_string(),
+        }]
+    );
+    // The index any thread may hold reads the same; a run of an old-format project has no
+    // project repository, and a run the engine does not hold reads as none.
+    let index = linked.engine.live_run_index();
+    assert_eq!(index.live_run(&run), Some(live));
+    assert!(index.project_of(&run).is_none());
+    assert!(
+        linked
+            .engine
+            .live_run("01900000-0000-7000-8000-000000000999")
+            .is_none()
     );
 }
