@@ -42,6 +42,7 @@ pub fn action_types() -> Vec<TypeId> {
     vec![TypeId::of::<Rebalance>()]
         .into_iter()
         .chain(crate::edits_view::action_types())
+        .chain(crate::trees_view::action_types())
         .collect()
 }
 
@@ -121,6 +122,7 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Cont
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(rebalance_action);
     crate::edits_view::register(workspace);
+    crate::trees_view::register(workspace);
 }
 
 fn rebalance_action(

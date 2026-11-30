@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use crate::RepoTree;
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::builtin_run::MergeNode;
-use crate::merge_repos::{check_definition, declared_repos};
+use crate::merge_repos::{check_definition, declared_repos, partly_landed};
 use crate::runtime::fake::FakeRunner;
 use crate::runtime::{RunBinding, RunSetup, RunSpec, Runtime};
 use crate::worktrees::{Git, RunWorktree, TaskCheckout};
@@ -572,4 +572,37 @@ fn a_repository_merge_is_kept_by_replay_even_after_a_cancel() {
         serde_json::from_str::<Event>(line.trim_end()).unwrap(),
         merged("docs", "d1")
     );
+}
+
+#[test]
+fn partly_landed_names_what_merged_and_what_failed() {
+    let definition = definition("{}", PLAIN);
+    let task = ["app".to_string(), "docs".to_string()];
+    let key = NodeKey::new("merge", 1);
+    let mut state = RunState::default();
+    assert_eq!(partly_landed(&state, &definition, &task), None);
+
+    state.repos_merged.insert(
+        key.clone(),
+        vec![RepoMerge {
+            repo: "app".into(),
+            head: "abc".into(),
+        }],
+    );
+    state.ended = Some((EndState::Failed, None));
+    let landed = partly_landed(&state, &definition, &task).unwrap();
+    assert_eq!(landed.text(), "app merged, docs failed");
+    assert!(landed.failed);
+
+    state.ended = None;
+    assert_eq!(
+        partly_landed(&state, &definition, &task).unwrap().text(),
+        "app merged, docs pending"
+    );
+
+    state.repos_merged.get_mut(&key).unwrap().push(RepoMerge {
+        repo: "docs".into(),
+        head: "def".into(),
+    });
+    assert_eq!(partly_landed(&state, &definition, &task), None);
 }
