@@ -3,7 +3,9 @@
 //! repositories the change's `project.toml` lists and this machine's `work.repositories` knows,
 //! with `repository` (when set) the first of them, each once. A task that has started keeps its
 //! repositories: adding or removing one is refused with "<task> has started; change its
-//! repositories before it starts". A task with only `repository` is not judged here.
+//! repositories before it starts", and reordering them so another comes first with "<task> has
+//! started; change its primary repository before it starts". A task with only `repository` is not
+//! judged here.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -124,12 +126,18 @@ pub fn refusals(
         }
         if let Some(before) = before
             && started(&task.id)
-            && effective(before) != effective(task)
         {
-            refusals.push(format!(
-                "{} has started; change its repositories before it starts",
-                task.id
-            ));
+            if effective(before) != effective(task) {
+                refusals.push(format!(
+                    "{} has started; change its repositories before it starts",
+                    task.id
+                ));
+            } else if primary(before) != primary(task) {
+                refusals.push(format!(
+                    "{} has started; change its primary repository before it starts",
+                    task.id
+                ));
+            }
         }
     }
     refusals
@@ -137,6 +145,13 @@ pub fn refusals(
 
 fn same_repositories(a: &TaskDefinition, b: &TaskDefinition) -> bool {
     a.repository == b.repository && a.repositories == b.repositories
+}
+
+/// The primary repository of a definition: the first it works in.
+fn primary(definition: &TaskDefinition) -> Option<String> {
+    repositories_of(definition.repository.as_deref(), &definition.repositories)
+        .into_iter()
+        .next()
 }
 
 /// The set of repositories a definition works in.

@@ -519,6 +519,12 @@ fn a_started_task_keeps_its_repositories_while_an_unstarted_one_changes_them() {
     assert_eq!(outcome(&repo, &change_id), refusal);
     let change_id = change(&repo, "goal-only", &format!("{added}size = 2\n"));
     assert_eq!(outcome(&repo, &change_id), CheckOutcome::Pass);
+    // Reordering them so docs comes first changes the primary: refused.
+    let change_id = change(&repo, "reordered", "repositories = [\"docs\", \"app\"]\n");
+    assert_eq!(
+        outcome(&repo, &change_id),
+        CheckOutcome::fail("other has started; change its primary repository before it starts")
+    );
 
     // Started with the list [app]: naming the same primary as `repository` passes, another
     // primary is refused.
