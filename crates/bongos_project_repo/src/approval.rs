@@ -667,12 +667,14 @@ impl ProjectRepo {
                 author_patch_id: part.patch_id.clone(),
                 basis: statement.basis,
             };
+            let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
             let state = row_state(
                 Some(line),
                 name,
                 &part.amend_patch_id,
                 now,
                 self.approval_verifiers().as_deref(),
+                pinned_root.as_deref(),
                 &expected,
             );
             if let RowState::Unverified { reason, .. } = state {
