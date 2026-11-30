@@ -12323,7 +12323,7 @@ mod tests {
         let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
         let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
         let keys: Vec<&String> = default["work"].as_object().unwrap().keys().collect();
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12393,7 +12393,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_workflows_settings() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12427,7 +12427,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_repositories_and_add_repository() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         assert_eq!(page.title, "Work");
         let titles: Vec<String> = page
             .items
@@ -12465,7 +12465,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_task_builder_settings() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12507,7 +12507,7 @@ mod tests {
                 .collect()
         };
         for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
-            let page = work_page(set, (false, true));
+            let page = work_page(set, (false, true), None);
             let paths: Vec<&str> = page
                 .items
                 .iter()
@@ -12626,7 +12626,7 @@ mod task_checks_tests {
     fn work_page_lists_every_task_checks_setting_with_its_default() {
         let defaults =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let mut listed = Vec::new();
         for item in page.items.iter() {
             if let SettingsPageItem::SettingItem(item) = item {
@@ -12663,7 +12663,7 @@ mod task_checks_tests {
     #[test]
     fn work_page_confinement_notes_follow_the_switches() {
         let notes = |switches: (bool, bool)| -> Vec<String> {
-            work_page(false, switches)
+            work_page(false, switches, None)
                 .items
                 .iter()
                 .filter_map(|item| match item {
@@ -12683,5 +12683,77 @@ mod task_checks_tests {
         );
         assert!(notes((true, true)).is_empty());
         assert_eq!(notes((false, false)).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod pools_page_tests {
+    use super::*;
+
+    fn headers(page: &SettingsPage) -> Vec<&'static str> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SectionHeader(title) => Some(*title),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(page: &SettingsPage) -> Vec<String> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::ActionLink(link) => Some(link.title.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // The Pools, Queues and Triggers sections follow the Lanes section; each lists the user's
+    // settings and, for the focused project, its effective values with their layers as text.
+    #[test]
+    fn work_page_has_pools_queues_and_triggers_sections_after_lanes() {
+        let effective = bongos_pools::EffectiveLines {
+            project: "p".to_string(),
+            pools: vec!["jobs: slots, project, size 2 (declaration)".to_string()],
+            queues: vec!["fixes: 3 attempts (user setting queues.max_attempts)".to_string()],
+            triggers: Vec::new(),
+        };
+        let page = work_page(false, (false, true), Some(effective));
+        let headers = headers(&page);
+        let lanes = headers.iter().position(|title| *title == "Lanes").unwrap();
+        assert_eq!(headers[lanes..], ["Lanes", "Pools", "Queues", "Triggers"]);
+        let texts = texts(&page);
+        assert!(texts.contains(&"jobs: slots, project, size 2 (declaration)".to_string()));
+        assert!(
+            texts.contains(&"fixes: 3 attempts (user setting queues.max_attempts)".to_string())
+        );
+        assert!(texts.contains(&"No trigger is declared; none fires.".to_string()));
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| {
+                ["pools.", "queues.", "triggers."]
+                    .iter()
+                    .any(|p| path.starts_with(p))
+            })
+            .collect();
+        assert!(paths.contains(&"pools.enabled"));
+        assert!(paths.contains(&"queues.max_attempts"));
+        assert!(paths.contains(&"triggers.history_limit"));
+
+        // With no single project open the sections say so and list only the user's values.
+        let page = work_page(false, (false, true), None);
+        let none = "Focused project: none open".to_string();
+        assert_eq!(texts_of(&page, &none), 3);
+    }
+
+    fn texts_of(page: &SettingsPage, wanted: &String) -> usize {
+        texts(page).iter().filter(|text| *text == wanted).count()
     }
 }
