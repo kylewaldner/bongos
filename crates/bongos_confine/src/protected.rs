@@ -141,7 +141,7 @@ impl std::fmt::Display for ProtectedOverlap {
             ),
             OverlapReason::Unresolvable => write!(
                 f,
-                "the directory {} cannot be resolved, so it may overlap {} {}",
+                "the directory {} is relative or cannot be resolved, so it may overlap {} {}",
                 self.dir.display(),
                 self.kind.noun(),
                 self.protected.display()

@@ -317,7 +317,7 @@ fn overlaps_reports_a_dir_equal_to_run_state() {
     let (_temp, base) = base();
     let state = dir(&base, "data/state");
     let locations = [location(state.clone(), ProtectedKind::RunState)];
-    let result = protected::overlaps(&[state.clone()], &locations);
+    let result = protected::overlaps(std::slice::from_ref(&state), &locations);
     assert_eq!(result.len(), 1);
     assert_eq!(
         result[0].to_string(),
@@ -356,7 +356,7 @@ fn overlaps_reports_a_symlink_into_the_hosts_directory() {
         ProtectedKind::HostSocket,
     )];
     assert_eq!(
-        found(&[link.clone()], &locations),
+        found(std::slice::from_ref(&link), &locations),
         vec![(link, ProtectedKind::HostSocket, OverlapReason::Overlaps)]
     );
 }
@@ -376,13 +376,13 @@ fn overlaps_reports_an_unresolvable_dir() {
     let state = dir(&base, "data/state");
     let locations = [location(state.clone(), ProtectedKind::RunState)];
     let relative = PathBuf::from("some/relative/dir");
-    let result = protected::overlaps(&[relative.clone()], &locations);
+    let result = protected::overlaps(std::slice::from_ref(&relative), &locations);
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].reason, OverlapReason::Unresolvable);
     assert_eq!(
         result[0].to_string(),
         format!(
-            "the directory some/relative/dir cannot be resolved, so it may overlap the run-state database {}",
+            "the directory some/relative/dir is relative or cannot be resolved, so it may overlap the run-state database {}",
             state.display()
         )
     );
@@ -442,12 +442,8 @@ fn overlaps_resolves_a_missing_protected_path_ending_in_dotdot() {
     // `lane/gone/..` is `lane` once resolved; as given it is outside `sibling`.
     let locations = [location(lane.join("gone/.."), ProtectedKind::RunState)];
     assert_eq!(
-        found(&[lane.clone()], &locations),
-        vec![(
-            lane.clone(),
-            ProtectedKind::RunState,
-            OverlapReason::Overlaps
-        )]
+        found(std::slice::from_ref(&lane), &locations),
+        vec![(lane, ProtectedKind::RunState, OverlapReason::Overlaps)]
     );
     let sibling = dir(&base, "sibling");
     assert!(protected::overlaps(&[sibling], &locations).is_empty());
