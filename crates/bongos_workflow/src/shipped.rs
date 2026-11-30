@@ -3,7 +3,8 @@
 //! prompts and scripts, embedded in the binary with `include_str!` and written to
 //! `<data dir>/workflows/shipped/<version>/` by [`crate::definitions::materialize`]. They are also
 //! the templates `workflow: new` copies into the profile layer to be edited. The `lanes`
-//! dispatcher ships beside them ([`DISPATCHERS`]) and is no template.
+//! dispatcher ships beside them ([`DISPATCHERS`]) and is no template, and so do the workflows
+//! landing checks start on a change ([`LANDING_WORKFLOWS`]).
 
 use crate::definitions::ShippedFile;
 
@@ -48,6 +49,19 @@ pub const DISPATCHERS: &[Template] = &[Template {
     description: "Run the project's lanes",
 }];
 
+/// The name of the shipped review a project's `graph-review` landing check starts by default.
+pub const REVIEW_GRAPH_EDIT: &str = "review graph edit";
+
+/// The shipped definitions landing checks start on a change itself, as a project run in the
+/// change's tree ([`crate::landing::run_on_change`]). They are in the shipped layer like the
+/// others, but are not templates: `workflow: new` never copies one, and they take their inputs
+/// from the landing, so none starts on a task.
+pub const LANDING_WORKFLOWS: &[Template] = &[Template {
+    name: REVIEW_GRAPH_EDIT,
+    dir: "review-graph-edit",
+    description: "Review a workflow's change to a project's tasks before it lands",
+}];
+
 macro_rules! shipped_file {
     ($dir:literal, $file:literal) => {
         ShippedFile {
@@ -82,6 +96,8 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("babysit-pr", "merge_pr.py"),
     shipped_file!("babysit-pr", "push.py"),
     shipped_file!("lanes", "workflow.toml"),
+    shipped_file!("review-graph-edit", "workflow.toml"),
+    shipped_file!("review-graph-edit", "review.md"),
 ];
 
 /// The template whose workflow name or directory is `key`.
