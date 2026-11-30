@@ -8,7 +8,9 @@ use std::ops::Range;
 
 use bongos_markdown_model::{MarkdownIndex, TextSlices};
 use editor::display_map::DisplayRow;
-use editor::{Bias, DisplayPoint, Editor};
+use editor::{
+    Anchor, Bias, DisplayPoint, Editor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
+};
 use gpui::Context;
 use language::Point;
 
@@ -83,6 +85,43 @@ pub fn window(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> {
         buffer.point_to_offset(end).0
     };
     start..end.max(start)
+}
+
+/// `range` anchored so that text typed at either end stays outside it.
+pub(crate) fn anchor_range(snapshot: &MultiBufferSnapshot, range: &Range<usize>) -> Range<Anchor> {
+    snapshot.anchor_after(MultiBufferOffset(range.start))
+        ..snapshot.anchor_before(MultiBufferOffset(range.end))
+}
+
+/// Whether the anchors [`anchor_range`] gives for sorted `ranges` are in buffer order, start to
+/// end, so [`offsets`] can resolve them in one pass: no range is empty or overlaps the next.
+/// Anchors keep their order as the text changes, so this holds for as long as they live.
+pub(crate) fn in_order(ranges: &[Range<usize>]) -> bool {
+    ranges.iter().all(|range| !range.is_empty())
+        && ranges.windows(2).all(|pair| pair[0].end <= pair[1].start)
+}
+
+/// The offsets of `ranges` in `snapshot`: in one pass when `in_order` (see [`in_order`]), one at
+/// a time otherwise.
+pub(crate) fn offsets<'a>(
+    snapshot: &MultiBufferSnapshot,
+    ranges: impl IntoIterator<Item = &'a Range<Anchor>>,
+    in_order: bool,
+) -> Vec<Range<usize>> {
+    if !in_order {
+        return ranges
+            .into_iter()
+            .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
+            .collect();
+    }
+    let ends = snapshot.summaries_for_anchors::<MultiBufferOffset, _>(
+        ranges
+            .into_iter()
+            .flat_map(|range| [&range.start, &range.end]),
+    );
+    ends.chunks_exact(2)
+        .map(|pair| pair[0].0..pair[1].0)
+        .collect()
 }
 
 /// The whole lines of `snapshot` that `ranges` touch, read once each, for the model's planning.

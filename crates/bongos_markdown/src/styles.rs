@@ -5,10 +5,7 @@
 use std::ops::Range;
 
 use bongos_markdown_model::{Element, ElementKind, TableRow, row_pipes};
-use editor::{
-    Anchor, Editor, HighlightKey, MultiBufferOffset, MultiBufferSnapshot, RowHighlightOptions,
-    ToOffset as _,
-};
+use editor::{Anchor, Editor, HighlightKey, MultiBufferSnapshot, RowHighlightOptions};
 use gpui::{
     App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle,
     px,
@@ -16,7 +13,7 @@ use gpui::{
 use language::Point;
 use theme::ActiveTheme as _;
 
-use crate::layers::{LiveContext, LiveLayer};
+use crate::layers::{LiveContext, LiveLayer, anchor_range, in_order, offsets};
 
 /// The row highlight type of code block rows.
 pub enum MarkdownCodeBlock {}
@@ -241,6 +238,8 @@ fn first_line_text(element: &Element, snapshot: &language::BufferSnapshot) -> Ra
 struct Applied {
     ranges: Vec<Range<Anchor>>,
     style: HighlightStyle,
+    /// See [`in_order`].
+    in_order: bool,
 }
 
 /// The style layer.
@@ -248,28 +247,34 @@ struct Applied {
 pub struct StyleLayer {
     applied: [Option<Applied>; Style::ALL.len()],
     code_blocks: Vec<Range<Anchor>>,
+    code_blocks_in_order: bool,
     /// The index generation, buffer version and window of the last refresh.
     last: Option<(u64, clock::Global, Range<usize>)>,
 }
 
-fn anchors(snapshot: &MultiBufferSnapshot, ranges: &[Range<usize>]) -> Vec<Range<Anchor>> {
-    ranges
+/// Anchors for `wanted` (sorted), reusing the anchor of each range that `old` (the offsets
+/// `old_anchors` resolve to now, sorted) already holds.
+fn anchors(
+    snapshot: &MultiBufferSnapshot,
+    wanted: &[Range<usize>],
+    old: &[Range<usize>],
+    old_anchors: &[Range<Anchor>],
+) -> Vec<Range<Anchor>> {
+    let key = |range: &Range<usize>| (range.start, range.end);
+    let mut i = 0;
+    wanted
         .iter()
         .map(|range| {
-            snapshot.anchor_after(MultiBufferOffset(range.start))
-                ..snapshot.anchor_before(MultiBufferOffset(range.end))
+            while old.get(i).is_some_and(|o| key(o) < key(range)) {
+                i += 1;
+            }
+            if old.get(i) == Some(range) {
+                i += 1;
+                old_anchors[i - 1].clone()
+            } else {
+                anchor_range(snapshot, range)
+            }
         })
-        .collect()
-}
-
-fn offsets(snapshot: &MultiBufferSnapshot, ranges: &[Range<Anchor>]) -> Vec<Range<usize>> {
-    let offset = |anchor: &Anchor| {
-        let MultiBufferOffset(offset) = anchor.to_offset(snapshot);
-        offset
-    };
-    ranges
-        .iter()
-        .map(|range| offset(&range.start)..offset(&range.end))
         .collect()
 }
 
@@ -290,9 +295,13 @@ impl LiveLayer for StyleLayer {
             let wanted = &plan.styles[style as usize];
             let look = style.highlight(cx);
             let slot = &mut self.applied[style as usize];
-            let same = slot.as_ref().is_some_and(|applied| {
-                applied.style == look && offsets(&snapshot, &applied.ranges) == *wanted
-            });
+            let old = slot
+                .as_ref()
+                .map(|applied| offsets(&snapshot, &applied.ranges, applied.in_order))
+                .unwrap_or_default();
+            let same = slot
+                .as_ref()
+                .is_some_and(|applied| applied.style == look && old == *wanted);
             if same || (slot.is_none() && wanted.is_empty()) {
                 continue;
             }
@@ -301,16 +310,20 @@ impl LiveLayer for StyleLayer {
                 *slot = None;
                 continue;
             }
-            let ranges = anchors(&snapshot, wanted);
+            let old_anchors = slot.as_ref().map_or(&[][..], |applied| &applied.ranges);
+            let ranges = anchors(&snapshot, wanted, &old, old_anchors);
             editor.highlight_text(style.key(), ranges.clone(), look, cx);
             *slot = Some(Applied {
                 ranges,
                 style: look,
+                in_order: in_order(wanted),
             });
         }
-        if offsets(&snapshot, &self.code_blocks) != plan.code_blocks {
+        let old = offsets(&snapshot, &self.code_blocks, self.code_blocks_in_order);
+        if old != plan.code_blocks {
             editor.clear_row_highlights::<MarkdownCodeBlock>();
-            let ranges = anchors(&snapshot, &plan.code_blocks);
+            let ranges = anchors(&snapshot, &plan.code_blocks, &old, &self.code_blocks);
+            self.code_blocks_in_order = in_order(&plan.code_blocks);
             for range in &ranges {
                 editor.highlight_rows::<MarkdownCodeBlock>(
                     range.clone(),
@@ -334,6 +347,7 @@ impl LiveLayer for StyleLayer {
         }
         editor.clear_row_highlights::<MarkdownCodeBlock>();
         self.code_blocks.clear();
+        self.code_blocks_in_order = false;
         cx.notify();
         self.last = None;
     }

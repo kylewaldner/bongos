@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use bongos_markdown_model::{Conceal, ConcealKind, RevealSelection, plan, revealed};
 use collections::HashSet;
 use editor::display_map::{Crease, FoldId, FoldPlaceholder};
-use editor::{Anchor, Editor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use editor::{Anchor, Editor, MultiBufferOffset, MultiBufferSnapshot};
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -25,7 +25,7 @@ use gpui::{
 };
 use theme::ActiveTheme as _;
 
-use crate::layers::{LiveContext, LiveLayer, held_text};
+use crate::layers::{LiveContext, LiveLayer, anchor_range, held_text, in_order, offsets};
 use crate::tables::{PIPE_GAP, PIPE_WIDTH, TablePads};
 
 /// The fold type tag of the markdown conceals.
@@ -96,6 +96,8 @@ pub struct ConcealLayer {
     /// The conceals put on the editor, as anchors, with each one's drawn width (as `f32` bits;
     /// 0 when it is not a table pipe).
     applied: Vec<(Range<Anchor>, ConcealKind, u32)>,
+    /// Whether `applied`'s anchors are in buffer order (see [`in_order`]).
+    in_order: bool,
     look: Option<Look>,
     /// The text area width in pixels (as `f32` bits), read by rules when they draw.
     width: Arc<AtomicU32>,
@@ -114,6 +116,7 @@ impl ConcealLayer {
             images,
             pads,
             applied: Vec::new(),
+            in_order: true,
             look: None,
             width: Arc::new(AtomicU32::new(FALLBACK_RULE_WIDTH.to_bits())),
         }
@@ -129,9 +132,6 @@ fn whole(snapshot: &MultiBufferSnapshot) -> Range<Anchor> {
     snapshot.anchor_before(MultiBufferOffset(0))..snapshot.anchor_after(snapshot.len())
 }
 
-fn offsets(snapshot: &MultiBufferSnapshot, range: &Range<Anchor>) -> Range<usize> {
-    range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0
-}
 
 /// How many conceal folds the editor holds. Other commands only ever remove conceals (an unfold,
 /// isearch), and the ones left move with the text as the layer's own anchors do, so the count
@@ -279,13 +279,15 @@ impl LiveLayer for ConcealLayer {
 
         let look = Look::current(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let applied: Vec<Conceal> = self
-            .applied
-            .iter()
-            .map(|(range, kind, _)| Conceal {
-                range: offsets(&snapshot, range),
-                kind: *kind,
-            })
+        let resolved = offsets(
+            &snapshot,
+            self.applied.iter().map(|(range, ..)| range),
+            self.in_order,
+        );
+        let applied: Vec<Conceal> = resolved
+            .into_iter()
+            .zip(&self.applied)
+            .map(|(range, (_, kind, _))| Conceal { range, kind: *kind })
             .collect();
         let widths: Vec<u32> = wanted
             .iter()
@@ -327,13 +329,26 @@ impl LiveLayer for ConcealLayer {
         let handle = cx.entity().downgrade();
         let mut creases = Vec::new();
         let mut kept = Vec::with_capacity(next.len());
+        // Outside the changed span the old and new lists hold the same conceals in the same
+        // order, so those keep their anchors instead of being anchored again.
+        let mut unchanged = current
+            .iter()
+            .zip(&self.applied)
+            .filter(|((conceal, _), _)| {
+                span.as_ref()
+                    .is_some_and(|span| !overlaps(&conceal.range, span))
+            })
+            .map(|(_, (range, ..))| range);
         for (conceal, width) in &next {
-            let range = snapshot.anchor_after(MultiBufferOffset(conceal.range.start))
-                ..snapshot.anchor_before(MultiBufferOffset(conceal.range.end));
-            if span
+            let changed = span
                 .as_ref()
-                .is_none_or(|span| overlaps(&conceal.range, span))
-            {
+                .is_none_or(|span| overlaps(&conceal.range, span));
+            let old = if changed { None } else { unchanged.next() };
+            let range = match old {
+                Some(range) => range.clone(),
+                None => anchor_range(&snapshot, &conceal.range),
+            };
+            if changed {
                 creases.push(Crease::simple(
                     range.clone(),
                     placeholder(
@@ -347,8 +362,13 @@ impl LiveLayer for ConcealLayer {
             }
             kept.push((range, conceal.kind, *width));
         }
+        let ranges: Vec<Range<usize>> = next
+            .iter()
+            .map(|(conceal, _)| conceal.range.clone())
+            .collect();
         editor.set_conceals(conceal_tag(), within, creases, cx);
         self.applied = kept;
+        self.in_order = in_order(&ranges);
         self.look = Some(look);
     }
 

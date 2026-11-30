@@ -27,8 +27,8 @@ perf-timing = { max-threads = 1 }
 #   bongos_markdown_model perf_tests: parsing a generated 5 MB document must stay under 500 ms,
 #     best of three runs.
 #   bongos_markdown perf_tests: a keystroke in a live buffer at the 5 MB limit must stay under 8 ms,
-#     and typing 100 characters in a 50,000-line live buffer within 1.2 times source mode, best of
-#     several runs.
+#     and typing 100 characters in a live buffer of 50,000 lines and of 300 must average under 2 ms
+#     a keystroke, best of several runs.
 #   editor perf_tests: shaping lines with no monospace highlight must stay within 5 percent of the
 #     same shaping through the plain path, and shaping with row text scales within 5 percent of no
 #     scales, best of several runs.
