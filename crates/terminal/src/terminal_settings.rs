@@ -3,6 +3,7 @@ use gpui::{FontFallbacks, FontFeatures, FontWeight, Pixels, px};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use crate::mappings::keys::TerminalMeta;
 pub use settings::AlternateScroll;
 
 use settings::{
@@ -32,7 +33,7 @@ pub struct TerminalSettings {
     pub cursor_shape: CursorShape,
     pub blinking: TerminalBlink,
     pub alternate_scroll: AlternateScroll,
-    pub option_as_meta: bool,
+    pub option_as_meta: Option<bool>,
     pub copy_on_select: bool,
     pub keep_selection_on_copy: bool,
     pub button: bool,
@@ -102,7 +103,7 @@ impl settings::Settings for TerminalSettings {
             cursor_shape: user_content.cursor_shape.unwrap().into(),
             blinking: user_content.blinking.unwrap(),
             alternate_scroll: user_content.alternate_scroll.unwrap(),
-            option_as_meta: user_content.option_as_meta.unwrap(),
+            option_as_meta: user_content.option_as_meta,
             copy_on_select: user_content.copy_on_select.unwrap(),
             keep_selection_on_copy: user_content.keep_selection_on_copy.unwrap(),
             button: user_content.button.unwrap(),
@@ -157,6 +158,79 @@ impl From<settings::CursorShapeContent> for CursorShape {
             settings::CursorShapeContent::Underline => CursorShape::Underline,
             settings::CursorShapeContent::Bar => CursorShape::Bar,
             settings::CursorShapeContent::Hollow => CursorShape::Hollow,
+        }
+    }
+}
+
+/// Which chord the terminal sends as Meta. Off macOS it is always `Alt`; on
+/// macOS an explicit `option_as_meta` wins, and unset follows the Meta key.
+pub fn effective_terminal_meta(
+    macos: bool,
+    option_as_meta: Option<bool>,
+    meta: settings::MetaModifier,
+) -> TerminalMeta {
+    if !macos {
+        return TerminalMeta::Alt;
+    }
+    match (option_as_meta, meta) {
+        (Some(true), _) => TerminalMeta::Option,
+        (Some(false), _) => TerminalMeta::None,
+        (None, settings::MetaModifier::Command) => TerminalMeta::Command,
+        (None, settings::MetaModifier::Alt) => TerminalMeta::Option,
+    }
+}
+
+pub fn terminal_meta(cx: &gpui::App) -> TerminalMeta {
+    effective_terminal_meta(
+        cfg!(target_os = "macos"),
+        <TerminalSettings as settings::Settings>::get_global(cx).option_as_meta,
+        settings::effective_meta_modifier(cx),
+    )
+}
+
+#[cfg(test)]
+mod meta_tests {
+    use super::*;
+    use settings::MetaModifier::{Alt, Command};
+
+    #[test]
+    fn explicit_true_wins() {
+        assert_eq!(
+            effective_terminal_meta(true, Some(true), Command),
+            TerminalMeta::Option
+        );
+    }
+
+    #[test]
+    fn explicit_false_wins() {
+        assert_eq!(
+            effective_terminal_meta(true, Some(false), Command),
+            TerminalMeta::None
+        );
+        assert_eq!(
+            effective_terminal_meta(true, Some(false), Alt),
+            TerminalMeta::None
+        );
+    }
+
+    #[test]
+    fn unset_follows_meta() {
+        assert_eq!(
+            effective_terminal_meta(true, None, Command),
+            TerminalMeta::Command
+        );
+        assert_eq!(
+            effective_terminal_meta(true, None, Alt),
+            TerminalMeta::Option
+        );
+    }
+
+    #[test]
+    fn linux_is_alt() {
+        for opt in [None, Some(true), Some(false)] {
+            for meta in [Alt, Command] {
+                assert_eq!(effective_terminal_meta(false, opt, meta), TerminalMeta::Alt);
+            }
         }
     }
 }
