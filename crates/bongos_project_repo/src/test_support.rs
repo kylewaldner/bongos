@@ -166,6 +166,20 @@ impl bongos_approvals_model::ApprovalSigner for FakeSigner {
         };
         Box::pin(futures::future::ready(result))
     }
+
+    fn sign_grant(
+        &self,
+        grant: bongos_approvals_model::ApprovalGrant,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<bongos_approvals_model::SignedGrant, bongos_approvals_model::SignError>,
+    > {
+        let result = match &self.error {
+            Some(error) => Err(error.clone()),
+            None => bongos_approvals_model::sign_grant_with(&self.key, grant),
+        };
+        Box::pin(futures::future::ready(result))
+    }
 }
 
 /// Trusted approvers holding [`test_key`] for the person at the keyboard, as `edit` leaves it

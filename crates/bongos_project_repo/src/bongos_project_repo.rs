@@ -51,8 +51,8 @@ pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
-    MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW, OwnSubtreeHook,
-    PresignedRefused,
+    MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW,
+    OwnSubtreeHook, PresignedRefused,
 };
 pub use approval_audit::{
     AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding, COULD_NOT_READ_COMMIT,

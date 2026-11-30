@@ -91,6 +91,17 @@ pub struct MoveRecord {
     pub problem: Option<String>,
     pub plan: MovePlan,
     pub author: Author,
+    /// The change ids the source's removal and the target's addition take, in that order, chosen
+    /// when a person confirmed the move so the grants signed then can name them; empty when no
+    /// grant was signed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planned_changes: Vec<String>,
+    /// The one-shot grants (signed lines) of the person who confirmed the move, one for each
+    /// project whose approvals are enforced, each naming exactly the move's two changes. Each
+    /// side's landing presents its project's; a lapsed one approves nothing, and the move asks
+    /// the person to confirm it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
     /// The target's row only: the moved tasks' state rows, imported when the target lands.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<String, TaskStateRecord>,
