@@ -24,6 +24,7 @@ use gpui::{App, AppContext as _};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 
 pub mod approvers;
+pub mod grants;
 pub mod keys;
 pub mod pairing;
 pub mod verify_view;
@@ -31,6 +32,8 @@ pub mod window;
 
 #[cfg(test)]
 mod approvers_tests;
+#[cfg(test)]
+mod grants_tests;
 #[cfg(test)]
 mod pairing_tests;
 #[cfg(test)]
