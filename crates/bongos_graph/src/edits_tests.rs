@@ -4,10 +4,16 @@
 //! copy; changes of two runs land one at a time and a conflicting one is refused and abandoned;
 //! a later node reads a created id; a planning run's task that gains children still completes its
 //! todo; with no sink the node fails; a change waits for a person without the test hook, and the
-//! hook approves only a change the engine submitted.
+//! hook approves only a change the engine submitted; a landing with no verdict keeps the change
+//! until a later landing lands it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH};
-use bongos_project_repo::{LandMode, LandRequest};
+use bongos_project_repo::{
+    CheckInput, CheckOutcome, CheckPhase, LandMode, LandRequest, LandingCheck, LandingResult,
+};
 use bongos_project_repo_model::Author;
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work::NeedsYouSource as _;
@@ -16,6 +22,8 @@ use bongos_workflow::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt};
 use bongos_workflow_model::record::{EndState, Event, TodoRef};
 use bongos_workflow_model::template::{Scope as TemplateScope, render};
 use bongos_workflow_model::{FailureReason, NodeKey};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::TestAppContext;
 use serde_json::json;
 
@@ -506,6 +514,92 @@ async fn without_the_hook_the_change_waits_for_a_person_and_the_step_stays_held(
     assert_eq!(reason, FailureReason::GraphEditRefused);
     assert_eq!(detail, "graph edit refused: the change was abandoned");
     assert!(world.runtime.landing_graph_edits(&run).is_empty());
+    assert!(pending.borrow().is_empty());
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
+}
+
+/// A landing check with no verdict on its first call, then a pass.
+struct NoVerdictOnce(AtomicBool);
+
+impl LandingCheck for NoVerdictOnce {
+    fn name(&self) -> &str {
+        "flaky"
+    }
+
+    fn phase(&self) -> CheckPhase {
+        CheckPhase::BeforeQueue
+    }
+
+    fn run(&self, _input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
+        let outcome = if self.0.swap(true, Ordering::SeqCst) {
+            CheckOutcome::Pass
+        } else {
+            CheckOutcome::no_verdict("not sure")
+        };
+        async move { outcome }.boxed()
+    }
+}
+
+// 46's no verdict is neither landed nor refused: the change stays open and the step held with the
+// reason, and a later landing of the change (`c`) completes the step.
+#[gpui::test]
+async fn a_landing_with_no_verdict_keeps_the_change_until_a_later_landing_lands_it(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    world
+        .repo
+        .add_landing_check(Arc::new(NoVerdictOnce(AtomicBool::new(false))));
+    let mut events = world.repo.landing_events();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Land me later" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let receipt = world.submit(submission, cx);
+    let (change_id, _) = wait_for_event(&mut events, |_, event| {
+        matches!(event, LandingEvent::Ended { .. })
+    })
+    .await;
+    world.record_submitted();
+    for _ in 0..5 {
+        world.runtime.tick();
+    }
+
+    assert_eq!(world.runtime.landing_graph_edits(&run), vec![plan_key()]);
+    assert!(failure_of(&world, &run, &plan_key()).is_none());
+    assert_eq!(open_changes(&world, &run), 1);
+    assert!(working_copies_left(&world));
+    let pending = world.sink.pending();
+    let line = cx.update(|cx| LandingStatus(pending.clone()).status(&run, &plan_key(), cx));
+    assert_eq!(line.unwrap().line, "landing: no verdict: flaky: not sure");
+
+    let mut author = Author::workflow("planner");
+    author.run = Some(run.clone());
+    author.step = Some("plan".to_string());
+    let again = LandRequest {
+        meta: ChangeMeta::new("graph: again", author),
+        mode: LandMode::Land,
+    };
+    let landed = cx
+        .update(|cx| world.repo.land(&change_id, again, cx))
+        .await
+        .unwrap();
+    assert!(matches!(landed, LandingResult::Landed { .. }), "{landed:?}");
+    let receipt = receipt.await;
+    assert!(
+        matches!(&receipt, GraphEditReceipt::Landed { change_id: landed, .. } if *landed == change_id),
+        "{receipt:?}"
+    );
+    world.end(&run, &plan_key(), receipt);
+    for _ in 0..20 {
+        if !world.runtime.tick() {
+            break;
+        }
+    }
+
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
     assert!(pending.borrow().is_empty());
     assert_eq!(open_changes(&world, &run), 0);
     assert!(!working_copies_left(&world));

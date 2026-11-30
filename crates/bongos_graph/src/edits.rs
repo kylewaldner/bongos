@@ -5,7 +5,8 @@
 //! `graph/submitted/<change id>` in the run's project state; then land it. The receipt says
 //! `Landed` only once 46's landing reported it. A refused, conflicting or check-failed landing
 //! is abandoned first, so no working copy remains, and the receipt carries the cause; the engine
-//! never retries it.
+//! never retries it. A landing with no verdict is neither: the change stays open and the key held
+//! ("landing: no verdict: <reason>") until a later landing of it ends.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -104,6 +105,8 @@ impl PendingLanding {
             Some(LandingEvent::Queued { .. }) => {
                 format!("landing: in the landing queue of {project}")
             }
+            // The landing gave no verdict: the change waits for a later landing of it.
+            Some(LandingEvent::Ended { reason }) => format!("landing: no verdict: {reason}"),
             _ => bongos_workflow::graph_edits::LANDING_GRAPH_EDITS.to_string(),
         }
     }
@@ -342,6 +345,38 @@ fn landing_cause(result: &Result<LandingResult>) -> String {
     }
 }
 
+/// The next end of a landing of `change_id` heard on `events`, as a landing result: an end with
+/// no verdict (or a failed landing) is `NoVerdict`, an abandoned change `Abandoned`.
+async fn next_end(
+    events: &mut futures::channel::mpsc::UnboundedReceiver<(String, LandingEvent)>,
+    change_id: &str,
+) -> Result<LandingResult> {
+    while let Some((id, event)) = events.next().await {
+        if id != change_id {
+            continue;
+        }
+        match landing_end(event) {
+            Some(result) => return Ok(result),
+            None => continue,
+        }
+    }
+    Err(anyhow::anyhow!("the landing events of the project ended"))
+}
+
+/// The landing result a landing event ends with; `None` for an event of a landing that goes on.
+fn landing_end(event: LandingEvent) -> Option<LandingResult> {
+    match event {
+        LandingEvent::Landed { commit } => Some(LandingResult::Landed { commit }),
+        LandingEvent::Refused { reasons } => Some(LandingResult::Refused { reasons }),
+        LandingEvent::Conflict { files } => Some(LandingResult::Conflict { files }),
+        LandingEvent::Ended { reason } if reason == bongos_project_repo::LANDING_ABANDONED => {
+            Some(LandingResult::Abandoned)
+        }
+        LandingEvent::Ended { reason } => Some(LandingResult::NoVerdict { reason }),
+        LandingEvent::Queued { .. } | LandingEvent::Checking | LandingEvent::Waiting { .. } => None,
+    }
+}
+
 /// Abandons `change_id`, so no working copy remains. A refusal to abandon is logged.
 async fn abandon(repo: &ProjectRepo, change_id: &str, cx: &mut AsyncApp) {
     let task = cx.update(|cx| repo.abandon(change_id, cx));
@@ -481,7 +516,14 @@ async fn submit(
         meta,
         mode: LandMode::Land,
     };
-    let result = cx.update(|cx| repo.land(&copy.change_id, land, cx)).await;
+    // Taken before the landing starts, so no end of a later landing of the change is missed.
+    let mut ends = repo.landing_events();
+    let mut result = cx.update(|cx| repo.land(&copy.change_id, land, cx)).await;
+    // No verdict (or another landing of it runs) is neither landed nor refused: the change stays
+    // open and the key held, until a later landing of it (by `c` or a stamp change) ends.
+    while let Ok(LandingResult::NoVerdict { .. }) = &result {
+        result = next_end(&mut ends, &copy.change_id).await;
+    }
     drop(watch);
     match result {
         Ok(LandingResult::Landed { commit }) => GraphEditReceipt::Landed {

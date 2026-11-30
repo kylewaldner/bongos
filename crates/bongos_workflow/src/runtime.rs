@@ -402,6 +402,8 @@ struct Landing {
     finish: Finish,
     /// The fields still to submit, in order, after the one landing now.
     rest: VecDeque<(String, Value)>,
+    /// The changes of earlier fields whose landing ended: a late word of one is not recorded.
+    ended: BTreeSet<String>,
 }
 
 /// One `graph_edits` field of a held try, for the engine to hand to the graph edit sink.
@@ -1878,7 +1880,11 @@ impl<R: Runner> Runtime<R> {
         let Some(index) = self.find(id) else {
             return false;
         };
-        if !self.runs[index].landing.contains_key(key) {
+        let held = self.runs[index]
+            .landing
+            .get(key)
+            .is_some_and(|landing| !landing.ended.contains(change_id));
+        if !held {
             return false;
         }
         let change = (project.to_string(), change_id.to_string());
@@ -1922,6 +1928,7 @@ impl<R: Runner> Runtime<R> {
                 created,
             } => {
                 self.graph_edits_submitted_for(index, key, &project, &change_id);
+                landing.ended.insert(change_id.clone());
                 self.runs[index].append(Event::GraphEditsLanded {
                     key: key.clone(),
                     project,
@@ -2004,7 +2011,14 @@ impl<R: Runner> Runtime<R> {
             batch,
             refs,
         });
-        run.landing.insert(key, Landing { finish, rest });
+        run.landing.insert(
+            key,
+            Landing {
+                finish,
+                rest,
+                ended: BTreeSet::new(),
+            },
+        );
     }
 
     /// Appends `NodeFinished` for `finish` of run `index`.
