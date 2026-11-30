@@ -120,8 +120,9 @@ fn unblock_merged() -> UnblockPoint {
 }
 
 /// A dependency edge to a task anywhere in the project, stored on the dependent task and naming
-/// the other task by id. In TOML: `depends_on = [{ id = "0196f1c2-...", unblock = "merged" }]`.
-/// An absent `unblock` reads as `merged`; keys this crate does not know are kept in `extra`.
+/// the other task by id. In TOML: a `depends_on` list of tables, each with an `id` and an
+/// `unblock` of `merged`, `review` or `implemented` (inline or as `[[depends_on]]` sections; both
+/// read the same). An absent `unblock` reads as `merged`; keys this crate does not know are kept in `extra`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CrossEdge {
     pub id: String,
