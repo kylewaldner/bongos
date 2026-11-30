@@ -969,6 +969,14 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             .current_attempt()
             .map(|attempt| attempt.trees.clone())
             .unwrap_or_default(),
+        repositories: record
+            .subject
+            .task_id()
+            .and_then(|id| tree.task_by_id(id))
+            .and_then(|task| task.file.as_ref())
+            .map(bongos_graph_model::repos::task_repositories)
+            .unwrap_or_default(),
+        repos: record.repos.clone(),
     }
 }
 
@@ -1836,9 +1844,15 @@ impl<R: Runner> Lifecycle<R> {
                 "Start the task first (task: start).",
             )
         })?;
-        crate::repo_trees::check_worktree_variables(
-            &bongos_graph_model::repos::task_repositories(file),
-        )?;
+        let repositories = bongos_graph_model::repos::task_repositories(file);
+        crate::repo_trees::check_worktree_variables(&repositories)?;
+        crate::merge_repos::check_definition(&definition, &repositories).map_err(|message| {
+            Refusal::new(
+                RefusalKind::Invalid,
+                format!("The workflow {name} cannot merge this task: {message}."),
+                "Name only the task's repositories in the merge node's with.repos.",
+            )
+        })?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {

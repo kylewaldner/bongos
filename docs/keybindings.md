@@ -205,6 +205,8 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `LanesView` | `t` | `lanes_view::OpenTask` |
 | `ProposalView` | `^` | `proposal::Up` |
 | `ProposalView` | `enter` | `proposal::Descend` |
+| `RepositoryTreesView` | `enter` | `menu::Confirm` |
+| `RepositoryTreesView` | `g` | `repository::RefreshTrees` |
 | `RunView` | `a` | `workflow::Approve` |
 | `RunView` | `enter` | `workflow::OpenLogs` |
 | `RunView` | `g` | `workflow::ToggleGraph` |

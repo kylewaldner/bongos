@@ -269,6 +269,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change_id: Option<String>,
     },
+    /// The merge node `key` merged its run branch of the repository `repo` into the task's branch
+    /// there, whose new head is `head`. Appended after each repository's merge succeeded, so a
+    /// retry step of `key` skips the repositories already merged in this attempt and nothing
+    /// merged is merged again or undone.
+    RepoMerged {
+        key: NodeKey,
+        repo: String,
+        head: String,
+    },
 }
 
 impl Event {
@@ -891,6 +900,16 @@ pub struct RunState {
     /// The change id of every `Ending` of the attempt, in log order, kept after `Ended`: a
     /// change that landed is never made again.
     pub ending_changes: Vec<String>,
+    /// The repositories each merge key merged in this attempt (`RepoMerged`), in log order with
+    /// the new head of each; a repository is listed once, with its last head.
+    pub repos_merged: BTreeMap<NodeKey, Vec<RepoMerge>>,
+}
+
+/// One repository a merge key merged (`RepoMerged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoMerge {
+    pub repo: String,
+    pub head: String,
 }
 
 /// The graph edits one try staged for the run's end (`GraphEditsStaged`).
@@ -950,9 +969,9 @@ impl RunState {
 ///
 /// After a failed `Ended` every event still applies, and a `NodeStarted` (retry step) or
 /// `DefinitionReloaded` (retry step fresh) makes the run live again; a `Cancelled` closes it.
-/// Once the attempt is over ([`RunState::is_over`]) only `NodeFinished` still applies, so a
-/// try's cost is never lost; the lifecycle stays as it closed, and every other event is counted
-/// in `ignored_after_end`.
+/// Once the attempt is over ([`RunState::is_over`]) only `NodeFinished` and `RepoMerged` still
+/// apply, so a try's cost and a merge that happened are never lost; the lifecycle stays as it
+/// closed, and every other event is counted in `ignored_after_end`.
 pub fn replay(events: &[Event]) -> RunState {
     let mut state = RunState::default();
     // Set when a failed end is reopened; the next start is the key the retry step reruns.
@@ -960,8 +979,9 @@ pub fn replay(events: &[Event]) -> RunState {
     for event in events {
         if state.is_over() {
             // A finish touches only the running, finished and cost fields, never the lifecycle.
+            // A repository merged by a try stopped by the cancel is merged all the same.
             match event {
-                Event::NodeFinished { .. } => apply(&mut state, event),
+                Event::NodeFinished { .. } | Event::RepoMerged { .. } => apply(&mut state, event),
                 _ => state.ignored_after_end += 1,
             }
             continue;
@@ -1166,6 +1186,16 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::Cancelled => state.cancelled = true,
         Event::HandedOver { .. } => {}
+        Event::RepoMerged { key, repo, head } => {
+            let merged = state.repos_merged.entry(key.clone()).or_default();
+            match merged.iter_mut().find(|merge| &merge.repo == repo) {
+                Some(merge) => merge.head = head.clone(),
+                None => merged.push(RepoMerge {
+                    repo: repo.clone(),
+                    head: head.clone(),
+                }),
+            }
+        }
         Event::GraphEditsSubmitted {
             key,
             project,

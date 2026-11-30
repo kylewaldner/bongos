@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_workflow_model::definition::NodeKind;
 use bongos_workflow_model::unsandboxed::{Mode, Permit};
-use bongos_workflow_model::{Definition, Failure, NodeKey, RunState};
+use bongos_workflow_model::{Definition, Event, Failure, NodeKey, RunState};
 use gpui::{App, Global};
 
 use crate::runtime::{Finish, RunBinding};
@@ -60,6 +60,13 @@ pub trait BuiltinNode: Send + Sync + 'static {
     /// Stops the tries of these keys, as `(run, key)`. From this call on, none of them is
     /// reported by [`BuiltinNode::poll`].
     fn stop(&self, tries: &[(String, NodeKey)]);
+
+    /// The events the built-in recorded for its runs since the last call, as `(run, event)` in
+    /// order, each appended to its run's log. A try records its events before its finish, and they
+    /// are kept even when the try was stopped meanwhile: what they record already happened.
+    fn take_events(&self) -> Vec<(String, Event)> {
+        Vec::new()
+    }
 
     /// After a relaunch: these keys of `run` were started by an earlier process and never
     /// finished. Stops whatever that process left running for them; their next try resumes.

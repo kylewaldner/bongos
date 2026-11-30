@@ -15,7 +15,9 @@
 //! Whatever the setting says, a task with several code repositories is started in each
 //! ([`repos_start`]), a lane job on it gets a tree of each ([`repos_jobs`]), the repositories
 //! tasks name are checked at landing ([`repos_check`]), and the work in them is exported with a
-//! project's state ([`repos_export`]).
+//! project's state ([`repos_export`]). The `repos` row chip says when a task landed only some of
+//! its repositories ([`repos_chip`]), and `repository: show trees` lists a task's trees
+//! ([`trees_view`]).
 
 pub mod confirm;
 pub mod edits;
@@ -29,13 +31,16 @@ pub mod rebalance_land;
 pub mod rebalance_nodes;
 pub mod rebalance_run;
 pub mod repos_check;
+pub mod repos_chip;
 pub mod repos_export;
 pub mod repos_jobs;
 pub mod repos_start;
+pub mod repository;
 pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
 pub mod status;
+pub mod trees_view;
 pub mod validate_hook;
 
 use std::rc::Rc;
@@ -81,6 +86,7 @@ pub fn init(cx: &mut App) {
     TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
     JobRepositories::register(repos_jobs::job_repositories, cx);
     StateExporters::global().register(Arc::new(repos_export::ReposExporter));
+    repos_chip::install(cx);
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();
@@ -197,6 +203,8 @@ mod rebalance_land_tests;
 #[cfg(test)]
 mod rebalance_run_tests;
 #[cfg(test)]
+mod repos_chip_tests;
+#[cfg(test)]
 mod repos_jobs_tests;
 #[cfg(test)]
 mod repos_tests;
@@ -208,5 +216,7 @@ mod run_end_tests;
 mod scope_hook_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod trees_view_tests;
 #[cfg(test)]
 mod validate_hook_tests;

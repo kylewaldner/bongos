@@ -1279,6 +1279,56 @@ fn a_run_on_a_task_in_two_repositories_gets_a_run_worktree_of_each_and_a_restart
     assert_eq!(lifecycle.binding(&run).unwrap().setup.trees, second);
 }
 
+/// A workflow whose merge node merges the repositories `repos` names.
+fn merging(repos: &str) -> String {
+    format!(
+        r#"
+schema = 1
+name = "merging"
+start = "merge"
+
+[nodes.merge]
+kind = "program"
+use = "merge"
+with = {{ repos = {repos} }}
+output = {{ result = {{ type = "choice", values = ["merged"] }} }}
+routes = [{{ to = "done" }}]
+
+[ends.done]
+kind = "success"
+"#
+    )
+}
+
+#[test]
+fn a_merge_naming_a_repository_the_task_does_not_list_is_refused_at_start() {
+    let mut world = World::new();
+    let worktrees = real_git(&mut world);
+    let docs = docs_repository(&mut world, &worktrees);
+    let mut lifecycle = Lifecycle::new(FakeRunner::new(), Box::new(worktrees), world.settings());
+    write_definition(world.profile(), "merging", &merging(r#"["app", "wiki"]"#));
+    let refusal = world
+        .start_in_repos(&mut lifecycle, with_workflow("merging"), vec![docs.clone()])
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::Invalid);
+    assert!(
+        refusal.message.contains(
+            "`with.repos` names wiki, which is not one of the task's repositories (app, docs)"
+        ),
+        "{refusal:?}"
+    );
+    assert!(lifecycle.active_run(LEAF).is_none());
+
+    // The task's own repositories in any order start, and the run knows them in the task's order.
+    write_definition(world.profile(), "merging", &merging(r#"["docs", "app"]"#));
+    let run = world
+        .start_in_repos(&mut lifecycle, with_workflow("merging"), vec![docs.clone()])
+        .unwrap();
+    let setup = lifecycle.binding(&run).unwrap().setup;
+    assert_eq!(setup.repositories, ["app", "docs"]);
+    assert_eq!(setup.repos, [docs]);
+}
+
 #[test]
 fn a_run_on_a_task_in_one_repository_records_no_trees() {
     let world = World::new();
