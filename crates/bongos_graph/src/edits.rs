@@ -15,28 +15,28 @@
 //! The batches stay in the tries' recorded results and the ids in `GraphEditsStaged`, so the
 //! working copy is never the only copy of the run's edits.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
 use bongos_graph_model::{ApplyCtx, EditRefusal, GraphEditBatch, GraphOp, apply};
 use bongos_project_repo::{
-    ChangeRow, ChangeState, LandMode, LandRequest, LandingEvent, LandingResult, ProjectRepo,
-    TreeRef, WAITING_MASTER_SPLIT, WorkingCopy,
+    AbandonRefused, ChangeFilter, ChangeRow, ChangeState, LandMode, LandRequest, LandingEvent,
+    LandingResult, ProjectRepo, TreeRef, WAITING_MASTER_SPLIT, WorkingCopy,
 };
 use bongos_project_repo_model::{ChangeMeta, DefinitionTree};
 use bongos_work_model::{Author, new_id};
 use bongos_workflow::graph_edits::{
-    GraphEditReceipt, GraphEditRequest, GraphEditSink, RUN_END_STOPPED, RunEndRequest,
-    SubmittedChange,
+    GraphEditReceipt, GraphEditRequest, GraphEditSink, RUN_END_HANDED_OVER, RUN_END_STOPPED,
+    RunEndRequest, SubmittedChange,
 };
 use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::definition::{GraphEditsDecl, LandAt, Scope};
 use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
 use futures::StreamExt as _;
-use futures::future::Shared;
+use futures::future::{AbortHandle, Abortable, Shared};
 use gpui::{App, AppContext as _, AsyncApp, Task};
 use serde_json::json;
 
@@ -101,6 +101,9 @@ pub struct PendingLanding {
     /// The change of a run's end (`before_end`): the run shows the wait as its own reason, so
     /// the `graph` needs-you source does not repeat it.
     pub run_end: bool,
+    /// Set once the sink asked to abandon the change because its run stopped (a cancel or a
+    /// restart): an abandoned landing is then the run's own doing, not a person's.
+    pub stopped: Rc<Cell<bool>>,
 }
 
 impl PendingLanding {
@@ -142,6 +145,22 @@ pub fn approval_wait_line(project: &str) -> String {
     format!("landing: waits for approval in {project}")
 }
 
+/// Why a run-end landing ended when `person` abandoned its change (`project: abandon`) while the
+/// run waited at its end.
+pub fn landing_abandoned_by(person: &str) -> String {
+    format!("landing abandoned by {person}")
+}
+
+/// The person at this process, who runs `project: abandon` here: the OS user name, else
+/// "a person". 46 records no name with an abandon, so this is the best name the sink has.
+pub fn person_name() -> String {
+    ["USER", "LOGNAME"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "a person".to_string())
+}
+
 /// The fields whose change is landing, by run and key.
 pub type PendingLandings = Rc<RefCell<BTreeMap<(String, NodeKey), PendingLanding>>>;
 
@@ -150,12 +169,22 @@ pub type PendingLandings = Rc<RefCell<BTreeMap<(String, NodeKey), PendingLanding
 /// before it starts, so two attempts of one run never land at once.
 type RunEnds = Rc<RefCell<BTreeMap<(String, u32), Shared<Task<std::result::Result<(), String>>>>>>;
 
+/// The run-end changes `run_stopped` asked to abandon, by run: once the landings of the earlier
+/// attempts ended, a later attempt checks whether one landed anyway (it held the landing lock).
+type StoppedChanges = Rc<RefCell<BTreeMap<String, Vec<(ProjectRepo, String)>>>>;
+
 /// The graph edit sink.
 pub struct GraphEdits {
     projects: ProjectList,
     pending: PendingLandings,
     now: Rc<dyn Fn() -> DateTime<Utc>>,
     ending: RunEnds,
+    /// How to drop each run-end landing in flight, by run and attempt (a handover drops them).
+    aborts: Rc<RefCell<BTreeMap<(String, u32), AbortHandle>>>,
+    stopped: StoppedChanges,
+    /// The attempts that found an earlier attempt's change landed after it was stopped, with
+    /// the cause: a retry of that attempt fails the same way; only a new attempt lands.
+    superseded: Rc<RefCell<BTreeMap<(String, u32), String>>>,
 }
 
 impl GraphEdits {
@@ -165,6 +194,9 @@ impl GraphEdits {
             pending: PendingLandings::default(),
             now: Rc::new(Utc::now),
             ending: RunEnds::default(),
+            aborts: Rc::default(),
+            stopped: StoppedChanges::default(),
+            superseded: Rc::default(),
         }
     }
 
@@ -218,19 +250,37 @@ impl GraphEditSink for GraphEdits {
         let pending = self.pending.clone();
         let now = (self.now)();
         let ending = self.ending.clone();
+        let aborts = self.aborts.clone();
+        let stopped = self.stopped.clone();
+        let superseded = self.superseded.clone();
         let ended = key.clone();
+        let (abort, registration) = AbortHandle::new_pair();
         let landing = cx
             .spawn(async move |cx| {
-                // An earlier attempt's landing ends first (`run_stopped` abandoned its change).
-                for landing in earlier {
-                    landing.await.ok();
-                }
-                let result = if request.verified.is_some() {
-                    crate::rebalance_land::run(request, &projects, &pending, now, cx).await
-                } else {
-                    run_end(request, &projects, &pending, now, cx).await
+                let landing = async {
+                    // An earlier attempt's landing ends first (`run_stopped` abandoned its change).
+                    for landing in earlier {
+                        landing.await.ok();
+                    }
+                    // One that held the landing lock may have landed all the same: this attempt's
+                    // batches were staged without it, so no second change is built on top.
+                    if let Some(cause) = superseded_cause(&request, &stopped, &superseded) {
+                        return Err(cause);
+                    }
+                    if request.verified.is_some() {
+                        crate::rebalance_land::run(request, &projects, &pending, now, cx).await
+                    } else {
+                        run_end(request, &projects, &pending, now, cx).await
+                    }
+                };
+                // A handover drops the landing here, leaving the change to the other process; it
+                // removed this landing's entries itself, and a later landing of the run (the run
+                // came back) may stand under the same key.
+                let Ok(result) = Abortable::new(landing, registration).await else {
+                    return Err(RUN_END_HANDED_OVER.to_string());
                 };
                 ending.borrow_mut().remove(&ended);
+                aborts.borrow_mut().remove(&ended);
                 cx.update(|cx| {
                     bongos_work::NeedsYouRegistry::changed(cx);
                     bongos_workflow::NodeStatusSources::changed(cx);
@@ -238,14 +288,19 @@ impl GraphEditSink for GraphEdits {
                 result
             })
             .shared();
-        self.ending.borrow_mut().insert(key, landing.clone());
+        self.ending
+            .borrow_mut()
+            .insert(key.clone(), landing.clone());
+        self.aborts.borrow_mut().insert(key, abort);
         cx.spawn(async move |_| landing.await)
     }
 
     /// Abandons every change still landing for the run, per step or at its end: their waits end
     /// with the change abandoned. A change 46 no longer lets go (it holds the landing lock or
-    /// landed) is left to its landing. A run-end landing still building its change finds the
-    /// attempt no longer current (`RunEndRequest::current`) and abandons it before it lands.
+    /// landed) is left to its landing; a later attempt of the run that reaches its end finds it
+    /// landed and fails instead of building a second change. A run-end landing still building its
+    /// change finds the attempt no longer current (`RunEndRequest::current`) and abandons it
+    /// before it lands.
     fn run_stopped(&self, run_id: &str, cx: &mut App) {
         let open: Vec<PendingLanding> = self
             .pending
@@ -255,6 +310,14 @@ impl GraphEditSink for GraphEdits {
             .map(|(_, landing)| landing.clone())
             .collect();
         for landing in open {
+            landing.stopped.set(true);
+            if landing.run_end {
+                self.stopped
+                    .borrow_mut()
+                    .entry(run_id.to_string())
+                    .or_default()
+                    .push((landing.repo.clone(), landing.change_id.clone()));
+            }
             let task = landing.repo.abandon(&landing.change_id, cx);
             let change_id = landing.change_id.clone();
             cx.background_spawn(async move {
@@ -265,6 +328,63 @@ impl GraphEditSink for GraphEdits {
             .detach();
         }
     }
+
+    /// Drops the run's run-end landings in this process without touching their change: the
+    /// process the run was handed to re-enters `before_end` and lands it (path (a) or (b)), or
+    /// abandons and rebuilds a change never asked to land (path (c)).
+    fn run_handed_over(&self, run_id: &str, _cx: &mut App) {
+        let keys: Vec<(String, u32)> = self
+            .aborts
+            .borrow()
+            .keys()
+            .filter(|(run, _)| run == run_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(abort) = self.aborts.borrow_mut().remove(&key) {
+                abort.abort();
+            }
+            self.ending.borrow_mut().remove(&key);
+        }
+        self.pending
+            .borrow_mut()
+            .retain(|(run, _), landing| run != run_id || !landing.run_end);
+        self.stopped.borrow_mut().remove(run_id);
+    }
+}
+
+/// When an earlier attempt of the request's run was stopped while its run-end change held the
+/// landing lock and that change landed all the same: the cause this attempt fails with, also on
+/// a retry of it. Only a new attempt (`workflow: restart`, which reruns every node on the master
+/// that holds those edits) lands again.
+fn superseded_cause(
+    request: &RunEndRequest,
+    stopped: &StoppedChanges,
+    superseded: &Rc<RefCell<BTreeMap<(String, u32), String>>>,
+) -> Option<String> {
+    let key = (request.run_id.clone(), request.attempt);
+    if let Some(cause) = superseded.borrow().get(&key) {
+        return Some(cause.clone());
+    }
+    let changes = stopped
+        .borrow_mut()
+        .remove(&request.run_id)
+        .unwrap_or_default();
+    let landed = changes.into_iter().find(|(repo, change_id)| {
+        !request.earlier_changes.contains(change_id)
+            && repo
+                .change(change_id)
+                .ok()
+                .flatten()
+                .is_some_and(|row| row.state == ChangeState::Landed)
+    })?;
+    let cause = format!(
+        "the graph edits of an earlier attempt of the run landed as change {} after it was \
+         stopped; workflow: restart re-runs every node",
+        landed.1
+    );
+    superseded.borrow_mut().insert(key, cause.clone());
+    Some(cause)
 }
 
 fn refused(cause: impl Into<String>) -> GraphEditReceipt {
@@ -379,14 +499,9 @@ fn body(batch: &GraphEditBatch) -> String {
         .unwrap_or_else(|_| serde_json::to_string_pretty(batch).unwrap_or_default())
 }
 
-/// `run-<short id>-<step>`, made free with `-2`, `-3` and on when an earlier copy kept the name.
-pub(crate) async fn working_copy(
-    repo: &ProjectRepo,
-    run_id: &str,
-    step: &str,
-    author: &Author,
-    now: DateTime<Utc>,
-) -> Result<WorkingCopy> {
+/// `run-<short id>-<step>`: the name of a working copy of run `run_id` at `step` before
+/// [`working_copy`] makes it free.
+pub(crate) fn copy_base(run_id: &str, step: &str) -> String {
     let short: String = run_id
         .chars()
         .rev()
@@ -396,7 +511,30 @@ pub(crate) async fn working_copy(
         .into_iter()
         .rev()
         .collect();
-    let base = format!("run-{short}-{step}");
+    format!("run-{short}-{step}")
+}
+
+/// Whether `name` is a working copy name [`working_copy`] gives for `base`: `base` itself, or
+/// `base` with a `-<n>` it was made free with.
+fn named_after(name: &str, base: &str) -> bool {
+    match name.strip_prefix(base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit())),
+        None => false,
+    }
+}
+
+/// `run-<short id>-<step>`, made free with `-2`, `-3` and on when an earlier copy kept the name.
+pub(crate) async fn working_copy(
+    repo: &ProjectRepo,
+    run_id: &str,
+    step: &str,
+    author: &Author,
+    now: DateTime<Utc>,
+) -> Result<WorkingCopy> {
+    let base = copy_base(run_id, step);
     let prefix = repo.land_options().branch_prefix;
     let mut last = None;
     for attempt in 1..=20 {
@@ -417,6 +555,20 @@ pub(crate) async fn working_copy(
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no free working copy name for {base}")))
 }
 
+/// The step part of the working copy name of `key`'s change: the node, then each fan-out level
+/// and a pass after the first, so fan-out siblings making their copies at once never race for
+/// one name.
+fn copy_step(key: &NodeKey) -> String {
+    let mut step = key.node.clone();
+    for (fan, index) in &key.branch {
+        step.push_str(&format!("-{fan}-{index}"));
+    }
+    if key.pass > 1 {
+        step.push_str(&format!("-pass-{}", key.pass));
+    }
+    step
+}
+
 /// What `graph/submitted/<change id>` says of the change's run.
 pub(crate) struct SubmittedRow<'a> {
     pub(crate) run_id: &'a str,
@@ -424,18 +576,73 @@ pub(crate) struct SubmittedRow<'a> {
     pub(crate) decl: Option<&'a GraphEditsDecl>,
     pub(crate) definition_hash: &'a str,
     pub(crate) layer: &'a str,
+    /// What a per-step submission is of; `None` for a run-end change.
+    pub(crate) submission: Option<StepSubmission<'a>>,
+}
+
+/// The node key, run attempt and output field a per-step change was submitted for, with the ids
+/// its creates got: what a re-submission of the field matches, and what it records when the
+/// change landed already.
+pub(crate) struct StepSubmission<'a> {
+    pub(crate) key: &'a NodeKey,
+    pub(crate) attempt: u32,
+    pub(crate) field: &'a str,
+    pub(crate) created: &'a BTreeMap<String, String>,
 }
 
 impl<'a> SubmittedRow<'a> {
-    fn of(request: &'a GraphEditRequest) -> Self {
+    fn of(request: &'a GraphEditRequest, created: &'a BTreeMap<String, String>) -> Self {
         Self {
             run_id: &request.run_id,
             node: &request.node.node,
             decl: request.decl.as_ref(),
             definition_hash: &request.definition_hash,
             layer: &request.layer,
+            submission: Some(StepSubmission {
+                key: &request.node,
+                attempt: request.attempt,
+                field: &request.field,
+                created,
+            }),
         }
     }
+}
+
+/// The `graph/submitted` row of `change_id` in `run_repo`, `None` when it has none. A state that
+/// cannot be read is an error, never "no row".
+fn submitted_row(
+    run_repo: &ProjectRepo,
+    change_id: &str,
+) -> std::result::Result<Option<toml::Value>, String> {
+    run_repo
+        .state()
+        .context("the run's project state is not open")
+        .and_then(|state| {
+            state.read(|read| read.kv(GRAPH_NAMESPACE).get(&submitted_key(change_id)))
+        })
+        .map_err(|error| format!("reading the submitted row of change {change_id}: {error:#}"))
+}
+
+/// Whether `row` (a `graph/submitted` row) records a per-step submission of exactly the key,
+/// attempt and field of `request`.
+fn submitted_as(row: &toml::Value, request: &GraphEditRequest) -> bool {
+    let key = request.node.to_string();
+    row.get("key").and_then(toml::Value::as_str) == Some(key.as_str())
+        && row.get("attempt").and_then(toml::Value::as_integer) == Some(i64::from(request.attempt))
+        && row.get("field").and_then(toml::Value::as_str) == Some(request.field.as_str())
+}
+
+/// The ids by ref the creates of the change of `row` got, as its submission recorded them.
+fn row_created(row: &toml::Value) -> BTreeMap<String, String> {
+    row.get("created")
+        .and_then(toml::Value::as_table)
+        .map(|created| {
+            created
+                .iter()
+                .filter_map(|(name, id)| Some((name.clone(), id.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Writes `graph/submitted/<change id>` in the run's project state.
@@ -450,7 +657,7 @@ pub(crate) fn write_submitted_row(
         .and_then(|state| state.writer())
         .context("the run's project is open in another bongos process")?;
     let decl_digest = request.decl.map(|decl| decl.digest()).unwrap_or_default();
-    let row = json!({
+    let mut row = json!({
         "run_id": request.run_id,
         "node": request.node,
         "target_project": target,
@@ -458,6 +665,12 @@ pub(crate) fn write_submitted_row(
         "definition_hash": request.definition_hash,
         "layer": request.layer,
     });
+    if let Some(submission) = request.submission {
+        row["key"] = json!(submission.key.to_string());
+        row["attempt"] = json!(submission.attempt);
+        row["field"] = json!(submission.field);
+        row["created"] = json!(submission.created);
+    }
     let value: toml::Value =
         toml::Value::try_from(row).context("the submitted row is not a TOML value")?;
     writer.transact(|tx| tx.kv(GRAPH_NAMESPACE).put(&submitted_key(change_id), value))
@@ -612,6 +825,20 @@ async fn submit(
     let project_id = target.id().to_string();
     batch.project = Some(project_id.clone());
     let repo = target.repo.clone();
+    let run_repo = run_repo(request.run_project.as_deref(), projects, &repo);
+    match let_go_of_earlier_submissions(&repo, &run_repo, &request, pending, cx).await {
+        Ok(None) => {}
+        // It landed before the engine recorded it: recorded now, never applied a second time.
+        Ok(Some(landed)) => {
+            return GraphEditReceipt::Landed {
+                project: project_id,
+                change_id: landed.change_id,
+                commit: landed.commit,
+                created: landed.created,
+            };
+        }
+        Err(cause) => return refused(cause),
+    }
 
     let (tree, facts) = match master(&target, cx).await {
         Ok(master) => master,
@@ -633,7 +860,8 @@ async fn submit(
     let created: BTreeMap<String, String> = applied.created.iter().cloned().collect();
 
     let author = workflow_author(&request.workflow, &request.run_id, &request.node.node);
-    let copy = match working_copy(&repo, &request.run_id, &request.node.node, &author, now).await {
+    let step = copy_step(&request.node);
+    let copy = match working_copy(&repo, &request.run_id, &step, &author, now).await {
         Ok(copy) => copy,
         Err(error) => return refused(format!("making the working copy: {error:#}")),
     };
@@ -645,12 +873,11 @@ async fn submit(
         change: Some(change.clone()),
         cause,
     };
-    let run_repo = run_repo(request.run_project.as_deref(), projects, &repo);
     let staged = write_ops(&copy.path, &applied.ops).and_then(|()| {
         write_submitted_row(
             &run_repo,
             &copy.change_id,
-            SubmittedRow::of(&request),
+            SubmittedRow::of(&request, &created),
             &project_id,
         )
     });
@@ -665,11 +892,16 @@ async fn submit(
         change_id: copy.change_id.clone(),
         task_id: request.run_task.clone(),
         run_end: false,
+        stopped: Rc::default(),
     };
     pending
         .borrow_mut()
         .insert((request.run_id.clone(), request.node.clone()), landing);
-    request.tell_submitted(change.clone());
+    // Landed only once the record names it, so a crash in between always finds it as submitted.
+    if let Err(cause) = request.tell_submitted(change.clone()).await {
+        abandon(&repo, &copy.change_id, cx).await;
+        return refuse_change(cause);
+    }
 
     let meta = ChangeMeta {
         body: body(&batch),
@@ -695,6 +927,117 @@ async fn submit(
             refuse_change(cause)
         }
     }
+}
+
+/// Before a node's field is submitted again (a resume after a crash left its key interrupted
+/// while its change was open or asked to land, and no landing of it runs now), every earlier
+/// change submitted for exactly the same key (node, branch and pass), attempt and field that is
+/// still open or requested is abandoned, so one submission never leaves two changes; so is an
+/// open change of the key's working copy name with no submitted row (a crash between making the
+/// copy and writing its row). One that holds the landing lock is waited for.
+///
+/// One of them that landed (before the crash, with its landing never recorded, or while it was
+/// waited for) is the submission's landing: it is given back, and the batch is not applied a
+/// second time. A landed change counts only when the record names it as submitted since the
+/// key's last finish ([`GraphEditRequest::submitted_since_finish`]), landed or not, so a landing of
+/// an earlier finished try (a retry of the step) is never taken again, while one of a try rerun
+/// after a crash is. A change of another key, attempt or field (a loop's next pass, a fan-out
+/// sibling, a restart) is never touched. A run state that cannot be read refuses.
+async fn let_go_of_earlier_submissions(
+    repo: &ProjectRepo,
+    run_repo: &ProjectRepo,
+    request: &GraphEditRequest,
+    pending: &PendingLandings,
+    cx: &mut AsyncApp,
+) -> std::result::Result<Option<LandedEarlier>, String> {
+    let list = |state: Option<ChangeState>| {
+        let filter = ChangeFilter {
+            run: Some(request.run_id.clone()),
+            state,
+            ..ChangeFilter::default()
+        };
+        repo.changes(&filter)
+            .map_err(|error| format!("listing the run's changes: {error:#}"))
+    };
+    let of_step = |row: &ChangeRow| {
+        row.author.step.as_deref() == Some(request.node.node.as_str())
+            && !pending
+                .borrow()
+                .values()
+                .any(|landing| landing.change_id == row.change_id)
+    };
+
+    // Landed before the try finished: only a change the record names as submitted since the key's
+    // last finish, so a landing of a finished try (a retry of the step) is never taken again.
+    for row in list(Some(ChangeState::Landed))? {
+        if !of_step(&row) || !request.submitted_since_finish.contains(&row.change_id) {
+            continue;
+        }
+        let Some(submitted) = submitted_row(run_repo, &row.change_id)? else {
+            continue;
+        };
+        if submitted_as(&submitted, request) {
+            return Ok(Some(LandedEarlier {
+                commit: row.commit.clone().unwrap_or_default(),
+                change_id: row.change_id,
+                created: row_created(&submitted),
+            }));
+        }
+    }
+
+    let base = copy_base(&request.run_id, &copy_step(&request.node));
+    let mut earlier = Vec::new();
+    for row in list(None)? {
+        if !of_step(&row) {
+            continue;
+        }
+        let ours = match submitted_row(run_repo, &row.change_id)? {
+            Some(submitted) => submitted_as(&submitted, request).then_some(submitted),
+            // A crash between making the key's working copy and writing its row left it open.
+            None if row.state == ChangeState::Open && named_after(&row.name, &base) => {
+                Some(toml::Value::Table(toml::Table::new()))
+            }
+            None => None,
+        };
+        if let Some(submitted) = ours {
+            earlier.push((row.change_id, submitted));
+        }
+    }
+    for (id, submitted) in earlier {
+        let mut events = repo.landing_events();
+        loop {
+            let task = cx.update(|cx| repo.abandon(&id, cx));
+            match task.await {
+                Ok(()) | Err(AbandonRefused::Unknown(_)) => break,
+                // Its landing ended as landed while it was waited for: its edits are in master,
+                // so that landing is the submission's.
+                Err(AbandonRefused::Landed { commit }) => {
+                    return Ok(Some(LandedEarlier {
+                        change_id: id,
+                        commit,
+                        created: row_created(&submitted),
+                    }));
+                }
+                // It holds the landing lock: its landing ends first, then it is let go of.
+                Err(AbandonRefused::Landing) => {
+                    next_end(&mut events, &id)
+                        .await
+                        .map_err(|error| format!("{error:#}"))?;
+                }
+                Err(AbandonRefused::Failed(error)) => {
+                    return Err(format!("abandoning the earlier change {id}: {error}"));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// An earlier change of the same submission that landed: its commit and the ids its creates got.
+struct LandedEarlier {
+    change_id: String,
+    commit: String,
+    created: BTreeMap<String, String>,
 }
 
 /// The repository of the run's project, else `fallback`.
@@ -732,7 +1075,9 @@ async fn stage(
 ) -> GraphEditReceipt {
     let run = RunFacts::of(request);
     let mut ops = Vec::new();
-    for earlier in &request.earlier {
+    // Where each earlier batch's ops end in `ops`, with its node.
+    let mut ends: Vec<(usize, &str)> = Vec::new();
+    for (position, earlier) in request.earlier.iter().enumerate() {
         let earlier: GraphEditBatch = match serde_json::from_value(earlier.clone()) {
             Ok(earlier) => earlier,
             Err(error) => return refused(format!("invalid earlier graph edits: {error}")),
@@ -742,6 +1087,11 @@ async fn stage(
             Ok(project) => return refused(one_project(&project, target)),
             Err(cause) => return refused(cause),
         }
+        let node = request
+            .earlier_nodes
+            .get(position)
+            .map_or("an earlier node", String::as_str);
+        ends.push((ops.len(), node));
     }
     let names = create_refs(&batch);
     ops.extend(batch.ops);
@@ -771,8 +1121,32 @@ async fn stage(
                 .filter(|(name, _)| names.contains(name))
                 .collect(),
         },
-        Err(refusal) => refused(refusal.to_string()),
+        Err(refusal) => {
+            // An earlier node's batch that no longer applies on master is named: only
+            // `workflow: restart` reruns it.
+            let earlier = ends.iter().find_map(|(end, node)| {
+                let prefix = GraphEditBatch {
+                    project: combined.project.clone(),
+                    ops: combined.ops[..*end].to_vec(),
+                };
+                apply(&tree, &prefix, &ctx)
+                    .err()
+                    .map(|error| (*node, error))
+            });
+            match earlier {
+                Some((node, error)) => refused(no_longer_applies(node, &error)),
+                None => refused(refusal.to_string()),
+            }
+        }
     }
+}
+
+/// The refusal of a run-end batch of `node`, staged earlier, that no longer applies on master.
+fn no_longer_applies(node: &str, refusal: &EditRefusal) -> String {
+    format!(
+        "graph edits of node {node} no longer apply: {refusal}; workflow: restart re-runs every \
+         node"
+    )
 }
 
 fn one_project(a: &OpenProject, b: &OpenProject) -> String {
@@ -854,12 +1228,16 @@ async fn run_end(
     now: DateTime<Utc>,
     cx: &mut AsyncApp,
 ) -> std::result::Result<(), String> {
-    // (a) Landed once: never made again.
-    let landed = request.earlier_changes.iter().any(|id| {
-        find_change(projects, id).is_some_and(|(_, row)| row.state == ChangeState::Landed)
+    // (a) Landed once: never made again. A batch that came after it (a retry of a node once the
+    // change landed) cannot join it, which the run is told instead of losing it unsaid.
+    let landed = request.earlier_changes.iter().find_map(|id| {
+        find_change(projects, id).filter(|(_, row)| row.state == ChangeState::Landed)
     });
-    if landed {
-        return Ok(());
+    if let Some((project, row)) = landed {
+        return match unlanded_batches(&request, projects, &project, &row.change_id) {
+            Some(cause) => Err(cause),
+            None => Ok(()),
+        };
     }
     let parsed = run_end_target(&request, projects)?;
     let step = end_step(&request);
@@ -938,16 +1316,21 @@ async fn run_end(
         Ok(applied) => applied,
         Err(refusal) => {
             // Name the first node whose batch no longer applies on top of the ones before it.
-            let node = (1..=batches.len())
-                .find(|count| apply(&tree, &combined(*count), &ctx).is_err())
-                .map_or_else(|| step.clone(), |count| batches[count - 1].0.node.clone());
-            return Err(format!(
-                "graph edits of node {node} no longer apply: {refusal}; workflow: restart re-runs \
-                 every node"
-            ));
+            let (node, refusal) = (1..=batches.len())
+                .find_map(|count| {
+                    apply(&tree, &combined(count), &ctx)
+                        .err()
+                        .map(|error| (batches[count - 1].0.node.clone(), error))
+                })
+                .unwrap_or_else(|| (step.clone(), refusal));
+            return Err(no_longer_applies(&node, &refusal));
         }
     };
     let repo = target.repo.clone();
+    // A change of the run made but never asked to land and never recorded (a quit, crash or
+    // handover between making the working copy and recording `Ending`) is abandoned first, so
+    // two working copies never exist.
+    abandon_unrecorded(&repo, &request, pending, cx).await?;
     let copy = working_copy(&repo, &request.run_id, &step, &author, now)
         .await
         .map_err(|error| format!("making the working copy: {error:#}"))?;
@@ -958,9 +1341,12 @@ async fn run_end(
         decl: request.decl.as_ref(),
         definition_hash: &request.definition_hash,
         layer: &request.layer,
+        submission: None,
     };
+    let all_body = body(&all);
     let written = write_ops(&copy.path, &applied.ops)
         .and_then(|()| write_submitted_row(&run_repo, &copy.change_id, row, target.id()))
+        .and_then(|()| write_run_end_body(&run_repo, &copy.change_id, &all_body))
         .map_err(|error| format!("{error:#}"));
     // Recorded before its landing is asked for, so a restart finds the change again; never for an
     // attempt that stopped while the change was built.
@@ -979,13 +1365,113 @@ async fn run_end(
         return Err(cause);
     }
     let meta = ChangeMeta {
-        body: body(&all),
+        body: all_body,
         ..ChangeMeta::new(
             subject(&all, applied.touched.len(), &request.workflow),
             author,
         )
     };
     await_run_end(&request, &target, &copy.change_id, meta, pending, cx).await
+}
+
+/// The key of the row holding the batches a run-end change was built from, as TOML.
+fn run_end_body_key(change_id: &str) -> String {
+    format!("run-end/{change_id}")
+}
+
+/// Writes `graph/run-end/<change id>`: the batches the run-end change was built from.
+fn write_run_end_body(run_repo: &ProjectRepo, change_id: &str, text: &str) -> Result<()> {
+    let writer = run_repo
+        .state()
+        .and_then(|state| state.writer())
+        .context("the run's project is open in another bongos process")?;
+    writer.transact(|tx| {
+        tx.kv(GRAPH_NAMESPACE).put(
+            &run_end_body_key(change_id),
+            toml::Value::String(text.to_string()),
+        )
+    })
+}
+
+/// For a run whose run-end change `change_id` landed: the cause when its batches now are not
+/// the ones that landed (a node ran again after the landing and its new edits cannot join it),
+/// naming the node that finished last. `None` when they are the same, when nothing is staged,
+/// or when the landed change has no record of its batches.
+fn unlanded_batches(
+    request: &RunEndRequest,
+    projects: &[OpenProject],
+    project: &OpenProject,
+    change_id: &str,
+) -> Option<String> {
+    let (target, batches) = run_end_target(request, projects).ok().flatten()?;
+    let run_repo = run_repo(request.run_project.as_deref(), projects, &project.repo);
+    let landed = run_repo
+        .state()?
+        .read(|read| read.kv(GRAPH_NAMESPACE).get(&run_end_body_key(change_id)))
+        .ok()
+        .flatten()?;
+    let now = body(&GraphEditBatch {
+        project: Some(target.id().to_string()),
+        ops: batches
+            .iter()
+            .flat_map(|(_, batch)| batch.ops.clone())
+            .collect(),
+    });
+    if landed.as_str() == Some(now.as_str()) {
+        return None;
+    }
+    let node = batches.last().map(|(key, _)| key.node.clone())?;
+    Some(format!(
+        "graph edits of node {node} came after the run's graph edits landed as change \
+         {change_id} and did not land; workflow: restart re-runs every node"
+    ))
+}
+
+/// Abandons each change of the request's run in `repo` that is open (made, never asked to land)
+/// and is not landing in this process: what a quit, crash or handover left between making a
+/// run-end working copy and recording or landing it. A failed listing or abandon gives the cause,
+/// so a second working copy is never made beside one that could not be let go of.
+async fn abandon_unrecorded(
+    repo: &ProjectRepo,
+    request: &RunEndRequest,
+    pending: &PendingLandings,
+    cx: &mut AsyncApp,
+) -> std::result::Result<(), String> {
+    let filter = ChangeFilter {
+        run: Some(request.run_id.clone()),
+        state: Some(ChangeState::Open),
+        ..ChangeFilter::default()
+    };
+    let open = repo.changes(&filter).map_err(|error| {
+        format!(
+            "listing the open changes of run {}: {error:#}",
+            request.run_id
+        )
+    })?;
+    for row in open {
+        let live = pending
+            .borrow()
+            .values()
+            .any(|landing| landing.change_id == row.change_id);
+        if !live {
+            log::info!(
+                "graph edits: abandoning change {} of run {}, made but never landed",
+                row.change_id,
+                request.run_id
+            );
+            let task = cx.update(|cx| repo.abandon(&row.change_id, cx));
+            match task.await {
+                Ok(()) | Err(AbandonRefused::Unknown(_)) => {}
+                Err(error) => {
+                    return Err(format!(
+                        "abandoning the unrecorded change {} of the run: {error}",
+                        row.change_id
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Lands the run-end change `change_id` and awaits it, shown under the run's last key while it
@@ -1006,6 +1492,7 @@ pub(crate) async fn await_run_end(
         abandon(&project.repo, change_id, cx).await;
         return Err(RUN_END_STOPPED.to_string());
     }
+    let stopped = Rc::new(Cell::new(false));
     pending.borrow_mut().insert(
         key.clone(),
         PendingLanding {
@@ -1014,6 +1501,7 @@ pub(crate) async fn await_run_end(
             change_id: change_id.to_string(),
             task_id: request.run_task.clone(),
             run_end: true,
+            stopped: stopped.clone(),
         },
     );
     cx.update(|cx| {
@@ -1031,7 +1519,12 @@ pub(crate) async fn await_run_end(
     }
     match result {
         Ok(LandingResult::Landed { .. }) => Ok(()),
-        Ok(LandingResult::Abandoned) => Err(bongos_project_repo::LANDING_ABANDONED.to_string()),
+        // The run stopped (a cancel or a restart abandoned it).
+        Ok(LandingResult::Abandoned) if stopped.get() => {
+            Err(bongos_project_repo::LANDING_ABANDONED.to_string())
+        }
+        // Nothing of the run abandoned it: a person did (`project: abandon`).
+        Ok(LandingResult::Abandoned) => Err(landing_abandoned_by(&person_name())),
         other => {
             let cause = landing_cause(&other);
             abandon(&project.repo, change_id, cx).await;

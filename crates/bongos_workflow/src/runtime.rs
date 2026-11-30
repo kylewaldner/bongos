@@ -439,6 +439,8 @@ pub struct GraphEditSubmission {
     pub refs: BTreeMap<String, String>,
     /// For a run that lands at its end: the batches staged before this one, in order.
     pub earlier: Vec<Value>,
+    /// The node of each of `earlier`, in the same order.
+    pub earlier_nodes: Vec<String>,
 }
 
 impl LiveRun {
@@ -846,6 +848,16 @@ impl<R: Runner> Runtime<R> {
     /// Ends or holds a run taken with [`Runtime::take_settling`]. Refused when the run is over
     /// (cancelled meanwhile, say) or the scheduler would no longer end it succeeded.
     pub fn settle(&mut self, id: &str, settlement: Settlement) -> Result<(), RuntimeError> {
+        self.settle_noted(id, settlement, None)
+    }
+
+    /// [`Self::settle`], with `note` on the `Ended` it appends (a gate it opens has none).
+    pub fn settle_noted(
+        &mut self,
+        id: &str,
+        settlement: Settlement,
+        note: Option<String>,
+    ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         let free = self.limits.free_sessions(self.sessions_in_flight());
@@ -876,10 +888,12 @@ impl<R: Runner> Runtime<R> {
             Settlement::Succeed => run.append(Event::Ended {
                 state: record::EndState::Succeeded,
                 failure: None,
+                note,
             }),
             Settlement::Fail(failure) => run.append(Event::Ended {
                 state: record::EndState::Failed,
                 failure: Some(failure),
+                note,
             }),
             Settlement::Wait { key, question } => run.append(Event::GateOpened { key, question }),
         }
@@ -1740,7 +1754,11 @@ impl<R: Runner> Runtime<R> {
                 return false;
             }
             Command::End { state, failure } => {
-                self.runs[index].append(Event::Ended { state, failure });
+                self.runs[index].append(Event::Ended {
+                    state,
+                    failure,
+                    note: None,
+                });
             }
         }
         true
@@ -1929,40 +1947,53 @@ impl<R: Runner> Runtime<R> {
             .unwrap_or_default()
     }
 
-    /// Records that the change of a field of held key `key` is made and its landing asked for
-    /// (`GraphEditsSubmitted`). Whether it was recorded: not for a key no longer held, nor twice.
+    /// Records that the change of a field of held key `key` is made, before its landing is asked
+    /// for (`GraphEditsSubmitted`). `Ok(true)` when recorded now, `Ok(false)` when the record had
+    /// it already; `Err` with the cause for a key no longer held (or a change whose landing ended)
+    /// and for a write that failed, so the sink does not land a change the record does not name.
     pub fn graph_edits_submitted(
         &mut self,
         id: &str,
         key: &NodeKey,
         project: &str,
         change_id: &str,
-    ) -> bool {
-        let Some(index) = self.find(id) else {
-            return false;
-        };
+    ) -> Result<bool, String> {
+        let not_held = || format!("{key} no longer lands graph edits");
+        let index = self.find(id).ok_or_else(not_held)?;
         let held = self.runs[index]
             .landing
             .get(key)
             .is_some_and(|landing| !landing.ended.contains(change_id));
         if !held {
-            return false;
+            return Err(not_held());
         }
         let change = (project.to_string(), change_id.to_string());
-        let known = self.runs[index]
-            .state()
-            .graph_edits_submitted
-            .get(key)
-            .is_some_and(|submitted| submitted.contains(&change));
-        if known {
-            return false;
+        if self.submitted_since_finish(index, key, &change) {
+            return Ok(false);
         }
-        self.runs[index].append(Event::GraphEditsSubmitted {
-            key: key.clone(),
-            project: change.0,
-            change_id: change.1,
-        });
-        true
+        self.runs[index]
+            .try_append(Event::GraphEditsSubmitted {
+                key: key.clone(),
+                project: change.0,
+                change_id: change.1,
+            })
+            .map_err(|error| format!("recording the submission of change {change_id}: {error}"))?;
+        Ok(true)
+    }
+
+    /// Whether the record of run `index` names `change` as submitted for `key` since its last
+    /// finish.
+    fn submitted_since_finish(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        change: &(String, String),
+    ) -> bool {
+        self.runs[index]
+            .state()
+            .graph_edits_since_finish
+            .get(key)
+            .is_some_and(|submitted| submitted.contains(change))
     }
 
     /// Ends the landing of the current field of held key `key` with `receipt`. Landed: appends
@@ -2060,12 +2091,7 @@ impl<R: Runner> Runtime<R> {
         change_id: &str,
     ) {
         let change = (project.to_string(), change_id.to_string());
-        let known = self.runs[index]
-            .state()
-            .graph_edits_submitted
-            .get(key)
-            .is_some_and(|submitted| submitted.contains(&change));
-        if !known {
+        if !self.submitted_since_finish(index, key, &change) {
             self.runs[index].append(Event::GraphEditsSubmitted {
                 key: key.clone(),
                 project: change.0,
@@ -2111,12 +2137,14 @@ impl<R: Runner> Runtime<R> {
         let run = &self.runs[index];
         let state = run.state();
         let mut refs = refs_of_others(&state, &key.node);
-        let mut earlier: Vec<Value> = run_end_batches(&run.definition, &state)
-            .into_iter()
-            .filter(|staged| staged.key != *key)
-            .map(|staged| staged.batch)
-            .collect();
+        let (mut earlier, mut earlier_nodes): (Vec<Value>, Vec<String>) =
+            run_end_batches(&run.definition, &state)
+                .into_iter()
+                .filter(|staged| staged.key != *key)
+                .map(|staged| (staged.batch, staged.key.node))
+                .unzip();
         earlier.extend(landing.staged.iter().cloned());
+        earlier_nodes.extend(landing.staged.iter().map(|_| key.node.clone()));
         refs.extend(landing.staged_created.clone());
         GraphEditSubmission {
             run: run.id.clone(),
@@ -2125,6 +2153,7 @@ impl<R: Runner> Runtime<R> {
             batch,
             refs,
             earlier,
+            earlier_nodes,
         }
     }
 

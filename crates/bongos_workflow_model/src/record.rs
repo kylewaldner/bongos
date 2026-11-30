@@ -205,6 +205,10 @@ pub enum Event {
         state: EndState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<Failure>,
+        /// What a person should know about how the run ended, beside its state: a succeeded run
+        /// whose cancel arrived after its graph edits landed says so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Cancelled,
     /// The app handed the run to the app process `to_pid` after a drain. Informational: replay
@@ -888,6 +892,11 @@ pub struct RunState {
     /// order: `(project, change id)`. A `GraphEditsLanded` of the change or a later finish of the
     /// key removes it.
     pub graph_edits_submitted: BTreeMap<NodeKey, Vec<(String, String)>>,
+    /// Every graph edit change submitted for each key since its last finish, landed or not, in
+    /// order: `(project, change id)`. Only a finish of the key removes it, so a try rerun after a
+    /// crash (a later `NodeStarted` with no finish between) still finds the changes its earlier
+    /// fields landed and gives them back instead of applying their batches again.
+    pub graph_edits_since_finish: BTreeMap<NodeKey, Vec<(String, String)>>,
     /// The graph edits that landed, by node name: what a later node reads as
     /// `nodes.<node>.graph_edits`.
     pub graph_edits: BTreeMap<String, LandedGraphEdits>,
@@ -900,6 +909,8 @@ pub struct RunState {
     /// The change id of every `Ending` of the attempt, in log order, kept after `Ended`: a
     /// change that landed is never made again.
     pub ending_changes: Vec<String>,
+    /// The note of the run's `Ended`, if it has one.
+    pub end_note: Option<String>,
     /// The repositories each merge key merged in this attempt (`RepoMerged`), in log order with
     /// the new head of each; a repository is listed once, with its last head.
     pub repos_merged: BTreeMap<NodeKey, Vec<RepoMerge>>,
@@ -1073,6 +1084,7 @@ fn apply(state: &mut RunState, event: &Event) {
             };
             // The try's landing ended with its finish (a refusal fails it).
             state.graph_edits_submitted.remove(key);
+            state.graph_edits_since_finish.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),
@@ -1151,9 +1163,11 @@ fn apply(state: &mut RunState, event: &Event) {
         Event::Ended {
             state: end,
             failure,
+            note,
         } => {
             state.ended = Some((*end, failure.clone()));
             state.ending = None;
+            state.end_note = note.clone();
         }
         Event::GraphEditsStaged {
             key,
@@ -1185,6 +1199,8 @@ fn apply(state: &mut RunState, event: &Event) {
             }
         }
         Event::Cancelled => state.cancelled = true,
+        // Informational: a run handed over while it waits at its end (`Ending`) keeps `ending`, so
+        // the process that loads it parks it and lands its graph edits from where they were.
         Event::HandedOver { .. } => {}
         Event::RepoMerged { key, repo, head } => {
             let merged = state.repos_merged.entry(key.clone()).or_default();
@@ -1201,10 +1217,15 @@ fn apply(state: &mut RunState, event: &Event) {
             project,
             change_id,
         } => {
-            let submitted = state.graph_edits_submitted.entry(key.clone()).or_default();
             let change = (project.clone(), change_id.clone());
-            if !submitted.contains(&change) {
-                submitted.push(change);
+            for submitted in [
+                &mut state.graph_edits_submitted,
+                &mut state.graph_edits_since_finish,
+            ] {
+                let submitted = submitted.entry(key.clone()).or_default();
+                if !submitted.contains(&change) {
+                    submitted.push(change.clone());
+                }
             }
         }
         Event::GraphEditsLanded {

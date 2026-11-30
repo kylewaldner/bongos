@@ -55,6 +55,7 @@ struct Asked {
 struct WaitingSink {
     asked: RefCell<Vec<Asked>>,
     stopped: RefCell<Vec<String>>,
+    handed: RefCell<Vec<String>>,
 }
 
 impl GraphEditSink for WaitingSink {
@@ -83,6 +84,10 @@ impl GraphEditSink for WaitingSink {
 
     fn run_stopped(&self, run_id: &str, _cx: &mut App) {
         self.stopped.borrow_mut().push(run_id.to_string());
+    }
+
+    fn run_handed_over(&self, run_id: &str, _cx: &mut App) {
+        self.handed.borrow_mut().push(run_id.to_string());
     }
 }
 
@@ -218,9 +223,73 @@ fn a_cancel_while_the_run_end_landing_waits_tells_the_sink(cx: &mut TestAppConte
 
     cx.update(|cx| linked.engine.cancel(&run, cx)).unwrap();
     assert_eq!(*sink.stopped.borrow(), std::slice::from_ref(&run));
+    // The cancel waits for the landing's end: the change may hold the landing lock.
+    linked.drive(cx);
+    assert_eq!(linked.status(&run), RunStatus::WaitingOnYou);
     answer(&sink, Err("the change was abandoned".to_string()));
     linked.drive(cx);
     assert_eq!(linked.status(&run), RunStatus::Cancelled);
+    let state = linked.engine.lifecycle().state(&run).unwrap();
+    assert_eq!(state.end_note, None);
+    assert!(linked.merges.lock().unwrap().is_empty());
+}
+
+// A cancel that came once the change held the landing lock (46 refused to abandon it), whose
+// change then landed: the run ends Succeeded with the note, and nothing else of its settlement
+// runs (no merge offered).
+#[gpui::test]
+fn a_cancel_whose_change_lands_anyway_ends_the_run_succeeded_with_the_note(
+    cx: &mut TestAppContext,
+) {
+    let world = world_with_ender();
+    let sink = with_sink(cx);
+    let linked = linked(&world, edits_runner(), cx);
+    let run = start_ender(&linked, cx);
+
+    cx.update(|cx| linked.engine.cancel(&run, cx)).unwrap();
+    answer(&sink, Ok(()));
+    linked.drive(cx);
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+    let state = linked.engine.lifecycle().state(&run).unwrap();
+    assert_eq!(
+        state.end_note.as_deref(),
+        Some(crate::graph_edits::RUN_END_CANCEL_NOTE)
+    );
+    assert_eq!(
+        crate::graph_edits::RUN_END_CANCEL_NOTE,
+        "cancel arrived after the graph edits landed"
+    );
+    assert!(!state.cancelled);
+    assert!(linked.open_gates(&run).is_empty());
+    assert!(linked.merges.lock().unwrap().is_empty());
+}
+
+// 48's handover of a run waiting at its end: the engine tells the sink, which drops its landing
+// here, and the run leaves this engine without being interrupted; the landing's late end settles
+// nothing here.
+#[gpui::test]
+fn a_handover_of_an_ending_run_tells_the_sink_and_settles_nothing_here(cx: &mut TestAppContext) {
+    let world = world_with_ender();
+    let sink = with_sink(cx);
+    let linked = linked(&world, edits_runner(), cx);
+    let run = start_ender(&linked, cx);
+    assert_eq!(sink.asked.borrow().len(), 1);
+
+    cx.update(|cx| {
+        linked
+            .engine
+            .hand_over_runs(4242, std::slice::from_ref(&run), cx)
+    });
+    assert_eq!(*sink.handed.borrow(), std::slice::from_ref(&run));
+    assert!(sink.stopped.borrow().is_empty(), "never abandoned here");
+    assert!(linked.engine.live_run(&run).is_none());
+    answer(
+        &sink,
+        Err(crate::graph_edits::RUN_END_HANDED_OVER.to_string()),
+    );
+    linked.drive(cx);
+    assert!(linked.engine.live_run(&run).is_none());
+    assert!(linked.merges.lock().unwrap().is_empty());
 }
 
 // A run whose definition lands per step settles as today: the sink is never asked.
@@ -381,10 +450,11 @@ impl GraphEditSink for LandingSink {
             layer: request.layer.clone(),
             task: request.run_task.clone(),
         });
-        request.tell_submitted(crate::graph_edits::SubmittedChange {
+        // The answer is not awaited: the receipt is ready at once.
+        drop(request.tell_submitted(crate::graph_edits::SubmittedChange {
             project: "p".to_string(),
             change_id: "change-1".to_string(),
-        });
+        }));
         GpuiTask::ready(GraphEditReceipt::Landed {
             project: "p".to_string(),
             change_id: "change-1".to_string(),

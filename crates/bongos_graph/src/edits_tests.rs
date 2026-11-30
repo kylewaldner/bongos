@@ -5,7 +5,8 @@
 //! a later node reads a created id; a planning run's task that gains children still completes its
 //! todo; with no sink the node fails; a change waits for a person without the approval hook, and the
 //! hook approves only a change the engine submitted; a landing with no verdict keeps the change
-//! until a later landing lands it.
+//! until a later landing lands it; a field submitted again lets go of its own earlier change only,
+//! never one of another pass, attempt or fan-out branch.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +19,10 @@ use bongos_project_repo_model::Author;
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
-use bongos_workflow::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt};
+use bongos_workflow::graph_edits::{
+    GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedNote,
+};
+use bongos_workflow::runtime::GraphEditSubmission;
 use bongos_workflow_model::record::{EndState, Event, TodoRef};
 use bongos_workflow_model::template::{Scope as TemplateScope, render};
 use bongos_workflow_model::{FailureReason, NodeKey};
@@ -696,5 +700,437 @@ kind = "success"
         Some(FailureReason::NodeOutputInvalid)
     );
     assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert!(!working_copies_left(&world));
+}
+
+// A node's field submitted again (a crash left its key interrupted while its change waited for
+// approval, and the resume submits anew in a new process): the earlier change, still asked to
+// land with no landing of it running, is abandoned first, so one submission never leaves two
+// changes, and the new one lands once.
+#[gpui::test]
+async fn a_field_submitted_again_abandons_its_earlier_change_and_lands_once(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::ClosedHook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let mut events = world.repo.landing_events();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, once" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = world.submit(submission.clone(), cx);
+    let (earlier, _) = wait_for_event(&mut events, |_, event| {
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+    })
+    .await;
+    // The process ends: its wait is gone, and a new one serves the resumed key.
+    drop(first);
+    world.new_sink();
+
+    world.open_hook();
+    let receipt = world.submit(submission, cx).await;
+    let GraphEditReceipt::Landed { change_id, .. } = &receipt else {
+        panic!("landed: {receipt:?}");
+    };
+    assert_ne!(*change_id, earlier);
+    assert_eq!(
+        world.repo.change(&earlier).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "1"
+    );
+}
+
+/// `submission` with `key` and the batch setting task `task`'s goal to `goal`.
+fn resubmission(
+    submission: &GraphEditSubmission,
+    key: NodeKey,
+    task: &str,
+    goal: &str,
+) -> GraphEditSubmission {
+    GraphEditSubmission {
+        key,
+        batch: json!({ "ops": [{ "op": "set", "task": task, "goal": goal }] }),
+        ..submission.clone()
+    }
+}
+
+/// The receipt of `request`, handed straight to the world's sink.
+async fn submit_request(
+    world: &World,
+    request: GraphEditRequest,
+    cx: &mut TestAppContext,
+) -> GraphEditReceipt {
+    let sink = world.sink.clone();
+    cx.update(|cx| sink.submit(request, cx)).await
+}
+
+/// The change id of a landed receipt.
+fn landed_change(receipt: &GraphEditReceipt) -> String {
+    match receipt {
+        GraphEditReceipt::Landed { change_id, .. } => change_id.clone(),
+        other => panic!("landed: {other:?}"),
+    }
+}
+
+// A loop's second pass of a node submits after the first pass's change landed: the landed change
+// of the other pass neither blocks the new submission nor is touched, and both land.
+#[gpui::test]
+async fn a_loops_second_pass_lands_after_the_first_passs_change_landed(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, pass 1" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = landed_change(&world.submit(submission.clone(), cx).await);
+
+    let second = resubmission(&submission, NodeKey::new("plan", 2), "a", "Goal a, pass 2");
+    let second = landed_change(&world.submit(second, cx).await);
+
+    assert_ne!(first, second);
+    assert_eq!(
+        world.repo.change(&first).unwrap().unwrap().state,
+        ChangeState::Landed
+    );
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, pass 2")
+    );
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "2"
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// `workflow: restart` re-runs a node whose per-step change landed in the earlier attempt: the new
+// attempt's submission of the same key lands, and the earlier attempt's landed change is left
+// alone.
+#[gpui::test]
+async fn a_new_attempt_lands_after_the_earlier_attempts_step_change_landed(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, attempt 1" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = landed_change(&world.submit(submission.clone(), cx).await);
+
+    let again = resubmission(&submission, plan_key(), "a", "Goal a, attempt 2");
+    let mut request = world.request(again);
+    request.attempt = 2;
+    let second = landed_change(&submit_request(&world, request, cx).await);
+
+    assert_ne!(first, second);
+    assert_eq!(
+        world.repo.change(&first).unwrap().unwrap().state,
+        ChangeState::Landed
+    );
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, attempt 2")
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// Two fan-out branches of one node submit at once: each lands its own change, and neither
+// abandons the other's working copy while it is being made or waits to land.
+#[gpui::test]
+async fn two_fan_out_branches_of_a_node_land_their_own_changes(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, unused" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let branch = |index| NodeKey::new("plan", 1).in_branch("fan", index);
+    let left = resubmission(&submission, branch(0), "a", "Goal a, branch 0");
+    let right = resubmission(&submission, branch(1), "c", "Goal c, branch 1");
+
+    let left = world.submit(left, cx);
+    let right = world.submit(right, cx);
+    let (left, right) = futures::join!(left, right);
+    let (left, right) = (landed_change(&left), landed_change(&right));
+
+    assert_ne!(left, right);
+    for change in [&left, &right] {
+        assert_eq!(
+            world.repo.change(change).unwrap().unwrap().state,
+            ChangeState::Landed
+        );
+    }
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, branch 0")
+    );
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/c/task.toml")
+            .unwrap()
+            .contains("Goal c, branch 1")
+    );
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "2"
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// A crash after a field's change landed but before its landing was recorded: the resumed key
+// submits the field again, and the record names the change as submitted and not landed. The
+// landed change is given back as the field's landing with the ids its creates got; the batch is
+// not applied a second time, so no task is created twice, and the step ends landed.
+#[gpui::test]
+async fn a_field_whose_landing_was_never_recorded_lands_once_when_submitted_again(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "ref": "api", "parent": RUN_TASK, "goal": "Design the API" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = world.submit(submission.clone(), cx).await;
+    let first_change = landed_change(&first);
+    // `GraphEditsSubmitted` is recorded; the process ends before `GraphEditsLanded`.
+    world.record_submitted();
+    world.new_sink();
+
+    let again = world.submit(submission, cx).await;
+
+    assert_eq!(landed_change(&again), first_change);
+    assert_eq!(created(&again), created(&first));
+    assert_eq!(created(&again).len(), 1);
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "1"
+    );
+    let tasks = git(
+        &world.repo,
+        &[
+            "ls-tree",
+            "--name-only",
+            MAIN_BRANCH,
+            "definitions/tasks/run/tasks/",
+        ],
+    );
+    assert_eq!(
+        tasks
+            .lines()
+            .filter(|path| path.contains("design-the-api"))
+            .count(),
+        1,
+        "{tasks}"
+    );
+    world.end(&run, &plan_key(), again);
+    for _ in 0..20 {
+        if !world.runtime.tick() {
+            break;
+        }
+    }
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
+    assert!(world.state(&run).graph_edits_submitted.is_empty());
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// A retry of a step whose change landed and was recorded: the same key and attempt submit again,
+// and the record no longer names the landed change, so the new batch lands as a second change.
+#[gpui::test]
+async fn a_retry_after_a_recorded_landing_lands_a_new_change(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, try 1" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = world.submit(submission.clone(), cx).await;
+    let first_change = landed_change(&first);
+    world.end(&run, &plan_key(), first);
+
+    let retry = resubmission(&submission, plan_key(), "a", "Goal a, try 2");
+    let second = landed_change(&world.submit(retry, cx).await);
+
+    assert_ne!(second, first_change);
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, try 2")
+    );
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "2"
+    );
+}
+
+// A crash between making a field's working copy and writing its submitted row left an open
+// change with no row: the field submitted again abandons it, so two open copies never exist.
+#[gpui::test]
+async fn a_field_submitted_again_abandons_its_copy_left_without_a_row(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, once" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let mut author = Author::workflow("planner");
+    author.run = Some(run.clone());
+    author.step = Some("plan".to_string());
+    let prefix = world.repo.land_options().branch_prefix;
+    let left = world
+        .repo
+        .create_working_copy(
+            &crate::edits::copy_base(&run, "plan"),
+            &prefix,
+            &author,
+            now(),
+        )
+        .await
+        .unwrap();
+
+    let landed = landed_change(&world.submit(submission, cx).await);
+
+    assert_ne!(landed, left.change_id);
+    assert_eq!(
+        world.repo.change(&left.change_id).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+/// The number of tasks under the run's task at main whose folder names `slug`.
+fn tasks_named(world: &World, slug: &str) -> usize {
+    git(
+        &world.repo,
+        &[
+            "ls-tree",
+            "--name-only",
+            MAIN_BRANCH,
+            "definitions/tasks/run/tasks/",
+        ],
+    )
+    .lines()
+    .filter(|path| path.contains(slug))
+    .count()
+}
+
+// A node with two graph edit fields: the first lands and its landing is recorded, then the
+// process crashes while the second is being made. The try rerun after the reload submits the
+// first field again: the record still names its change as submitted since the key's last finish,
+// so the landed change is given back and its batch is not applied a second time.
+#[gpui::test]
+async fn a_try_rerun_after_a_crash_during_its_second_field_lands_the_first_once(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let text = planner_text("own-subtree", "").replace(
+        "edits = { type = \"graph_edits\" },",
+        "edits = { type = \"graph_edits\" }, more = { type = \"graph_edits\" },",
+    );
+    let run = world.add_run(bongos_workflow_model::parse(&text).unwrap(), json!(null));
+    world.runtime.runner_mut().script(
+        "plan",
+        json!({
+            "edits": { "ops": [{ "op": "create", "ref": "api", "parent": RUN_TASK, "goal": "Design the API" }] },
+            "more": { "ops": [{ "op": "create", "ref": "ui", "parent": RUN_TASK, "goal": "Design the UI" }] },
+            "summary": "planned",
+        }),
+    );
+    let [first] = world.tick_to_submissions().try_into().unwrap();
+    assert_eq!(first.field, "edits");
+    let landed = world.submit(first.clone(), cx).await;
+    let first_change = landed_change(&landed);
+    world.end(&run, &plan_key(), landed.clone());
+    let [second] = world.tick_to_submissions().try_into().unwrap();
+    assert_eq!(second.field, "more");
+    assert!(world.state(&run).graph_edits_submitted.is_empty());
+
+    // The process crashes before the second field's change is made; the reload reads the log.
+    world.restart();
+    assert_eq!(
+        world.state(&run).graph_edits_since_finish[&plan_key()],
+        vec![(PROJECT_ID.to_string(), first_change.clone())]
+    );
+    let again = world.submit(first, cx).await;
+
+    assert_eq!(landed_change(&again), first_change);
+    assert_eq!(created(&again), created(&landed));
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "1"
+    );
+    assert_eq!(tasks_named(&world, "design-the-api"), 1);
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// The record does not take a field's submission (its write failed, or the key was let go): the
+// sink never lands the change; it abandons it and refuses the field, and main is untouched.
+#[gpui::test]
+async fn a_submission_the_record_does_not_take_is_refused_and_never_lands(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, never" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let mut request = world.request(submission);
+    let (sender, receiver) = futures::channel::oneshot::channel::<SubmittedNote>();
+    request.submitted = Some(sender);
+    cx.foreground_executor()
+        .spawn(async move {
+            if let Ok(note) = receiver.await {
+                note.recorded.send(Err("the disk is full".to_string())).ok();
+            }
+        })
+        .detach();
+
+    let receipt = submit_request(&world, request, cx).await;
+
+    let GraphEditReceipt::Refused {
+        change: Some(change),
+        cause,
+    } = &receipt
+    else {
+        panic!("refused with its change: {receipt:?}");
+    };
+    assert_eq!(cause, "the disk is full");
+    assert_eq!(
+        world.repo.change(&change.change_id).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert_eq!(open_changes(&world, &run), 0);
     assert!(!working_copies_left(&world));
 }

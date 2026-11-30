@@ -70,10 +70,29 @@ pub struct GraphEditRequest {
     /// For a run that lands at its end: the batches staged before this one, in the order the
     /// run-end change applies them, so this batch is checked on top of them.
     pub earlier: Vec<Value>,
-    /// Told once the change is made and its landing asked for, so the runtime records
-    /// `GraphEditsSubmitted` while the landing waits. The sink takes it.
-    pub submitted: Option<oneshot::Sender<SubmittedChange>>,
+    /// The node of each of `earlier`, in the same order: a batch of one that no longer applies on
+    /// master is named by its node.
+    pub earlier_nodes: Vec<String>,
+    /// The changes the run's record names as submitted for this key since its last finish,
+    /// landed or not (`RunState::graph_edits_since_finish`). A resumed submission that finds one
+    /// of them landed (a crash after its landing, recorded or not, before the try's finish) gives
+    /// that landing back instead of applying the batch again.
+    pub submitted_since_finish: Vec<String>,
+    /// Told once the change is made, before its landing is asked for, so the runtime records
+    /// `GraphEditsSubmitted` first. The sink takes it.
+    pub submitted: Option<oneshot::Sender<SubmittedNote>>,
 }
+
+/// What a sink tells the runtime once a field's change is made: the change, and where to answer
+/// whether `GraphEditsSubmitted` is in the record (`Err` with the cause when it is not).
+#[derive(Debug)]
+pub struct SubmittedNote {
+    pub change: SubmittedChange,
+    pub recorded: oneshot::Sender<Result<(), String>>,
+}
+
+/// Why a change is not landed when nothing answered whether its submission was recorded.
+pub const SUBMISSION_NOT_RECORDED: &str = "the run's record did not take the submission";
 
 impl GraphEditRequest {
     /// The declared scope: `none` without a declaration.
@@ -83,10 +102,27 @@ impl GraphEditRequest {
             .map_or(Scope::None, |decl| decl.scope.value)
     }
 
-    /// Tells the runtime the change is made and its landing asked for. Once at most.
-    pub fn tell_submitted(&mut self, change: SubmittedChange) {
-        if let Some(sender) = self.submitted.take() {
-            sender.send(change).ok();
+    /// Tells the runtime the change is made, at once; the future ends once the record has
+    /// `GraphEditsSubmitted` (`Ok`), or with the cause when it does not, so the sink lands the
+    /// change only after the record names it. Told once at most: a request told already, or with
+    /// no one to tell, is `Ok` at once.
+    pub fn tell_submitted(
+        &mut self,
+        change: SubmittedChange,
+    ) -> impl Future<Output = Result<(), String>> + use<> {
+        let acked = self.submitted.take().map(|sender| {
+            let (recorded, acked) = oneshot::channel();
+            // A note that cannot be sent drops `recorded`, which answers `Err` below.
+            sender.send(SubmittedNote { change, recorded }).ok();
+            acked
+        });
+        async move {
+            match acked {
+                None => Ok(()),
+                Some(acked) => acked
+                    .await
+                    .unwrap_or_else(|_| Err(SUBMISSION_NOT_RECORDED.to_string())),
+            }
         }
     }
 }
@@ -190,7 +226,22 @@ pub trait GraphEditSink: 'static {
     fn run_stopped(&self, run_id: &str, cx: &mut App) {
         let _ = (run_id, cx);
     }
+
+    /// Run `run_id` was handed over to another process (48's handover): the sink drops its
+    /// run-end landing of the run without touching the change, so only the process that loads
+    /// the run lands it (it re-enters `before_end`). The dropped landing's wait ends with
+    /// [`RUN_END_HANDED_OVER`].
+    fn run_handed_over(&self, run_id: &str, cx: &mut App) {
+        let _ = (run_id, cx);
+    }
 }
+
+/// Why a run-end landing ended in a process that handed its run over: the other process lands.
+pub const RUN_END_HANDED_OVER: &str = "the run was handed over to another process";
+
+/// The note of a run that ends succeeded although it was cancelled while its graph edits landed:
+/// the cancel came once the change held the landing lock, and the change landed.
+pub const RUN_END_CANCEL_NOTE: &str = "cancel arrived after the graph edits landed";
 
 /// The reason a run waiting at its end while its graph edits land shows, until the sink says how
 /// the landing waits.
