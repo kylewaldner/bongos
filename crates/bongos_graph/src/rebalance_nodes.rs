@@ -17,7 +17,7 @@
 //!   JSON, or `result = "revise"` with every problem.
 //!
 //! Like every built-in they run in the process with no OS process of their own (pid 0); the
-//! work, which reads git and the project state, is handed to a thread so `start` returns at once.
+//! work, which reads git and the project state, is handed to the app's background executor so `start` returns at once.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -68,7 +68,7 @@ pub fn register(projects: bongos_work::OpenProjectRepos, cx: &mut gpui::App) {
             .find(|loaded| loaded.repo().location().id == id)
             .map(|loaded| loaded.repo().clone())
     });
-    let (analyze, verify) = nodes(repos, Spawn::Thread);
+    let (analyze, verify) = nodes(repos, Spawn::Background(cx.background_executor().clone()));
     BuiltinNodes::register(REBALANCE_ANALYZE, analyze, cx);
     BuiltinNodes::register(REBALANCE_VERIFY, verify, cx);
 }
@@ -78,7 +78,7 @@ pub fn nodes(repos: RepoLookup, spawn: Spawn) -> (Arc<dyn BuiltinNode>, Arc<dyn 
     let analyze = RebalanceNode {
         kind: Kind::Analyze,
         repos: repos.clone(),
-        tries: Tries::new(spawn),
+        tries: Tries::new(spawn.clone()),
     };
     let verify = RebalanceNode {
         kind: Kind::Verify,
@@ -89,10 +89,10 @@ pub fn nodes(repos: RepoLookup, spawn: Spawn) -> (Arc<dyn BuiltinNode>, Arc<dyn 
 }
 
 /// Where a try's work runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Spawn {
-    /// On a thread of its own; `start` returns at once.
-    Thread,
+    /// On the background executor of the app; `start` returns at once.
+    Background(gpui::BackgroundExecutor),
     /// On a thread `start` waits for, so the try has ended when it returns: for tests that drive
     /// a runtime by hand, from inside an executor of their own.
     Inline,
@@ -144,7 +144,7 @@ impl Tries {
                 state.finished.push(finish);
             }
         };
-        match self.spawn {
+        match &self.spawn {
             Spawn::Inline => std::thread::scope(|scope| {
                 scope.spawn(job).join().map_err(|_| {
                     Failure::new(
@@ -154,17 +154,10 @@ impl Tries {
                     )
                 })
             }),
-            Spawn::Thread => std::thread::Builder::new()
-                .name("workflow-rebalance".to_string())
-                .spawn(job)
-                .map(|_| ())
-                .map_err(|error| {
-                    Failure::new(
-                        FailureReason::ProgramExitedNonzero,
-                        Some(key),
-                        format!("could not start a thread: {error}"),
-                    )
-                }),
+            Spawn::Background(executor) => {
+                executor.spawn(async move { job() }).detach();
+                Ok(())
+            }
         }
     }
 
@@ -237,11 +230,11 @@ impl BuiltinNode for RebalanceNode {
 }
 
 /// What a try of either built-in reads of its run.
-struct Job {
-    repo: ProjectRepo,
-    change: TreeRef,
-    master: TreeRef,
-    landing: bool,
+pub(crate) struct Job {
+    pub(crate) repo: ProjectRepo,
+    pub(crate) change: TreeRef,
+    pub(crate) master: TreeRef,
+    pub(crate) landing: bool,
 }
 
 impl Job {
@@ -388,22 +381,33 @@ fn last_proposal(state: &RunState, own: &str) -> Option<String> {
 
 /// What both built-ins load: the definitions and work trees of the change and master, the
 /// change's summary, the lane table, the settings and the live facts.
-struct Loaded {
-    definitions: DefinitionTree,
-    change: WorkTree,
-    master: WorkTree,
-    summary: ChangeSummary,
-    table: Option<LaneTable>,
-    settings: RebalanceSettings,
-    facts: RepoFacts,
+pub(crate) struct Loaded {
+    pub(crate) definitions: DefinitionTree,
+    pub(crate) change: WorkTree,
+    pub(crate) master: WorkTree,
+    pub(crate) summary: ChangeSummary,
+    pub(crate) table: Option<LaneTable>,
+    pub(crate) settings: RebalanceSettings,
+    pub(crate) facts: RepoFacts,
 }
 
 impl Job {
+    /// The job of a full rebalance of `repo`'s master at `commit`: every task is the
+    /// rebalancer's to judge.
+    pub(crate) fn full_at(repo: ProjectRepo, commit: CommitId) -> Self {
+        Self {
+            repo,
+            change: TreeRef::Commit(commit.clone()),
+            master: TreeRef::Commit(commit),
+            landing: false,
+        }
+    }
+
     fn load(&self) -> Result<Loaded> {
         futures::executor::block_on(self.load_async())
     }
 
-    async fn load_async(&self) -> Result<Loaded> {
+    pub(crate) async fn load_async(&self) -> Result<Loaded> {
         let repository = &self.repo.location().repository;
         let git = self.repo.git();
         let definitions = load_definition_tree(git, repository, &self.change).await?;
