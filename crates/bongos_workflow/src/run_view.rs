@@ -126,7 +126,7 @@ impl RunData {
         cx: &App,
     ) -> Option<Self> {
         let mut data = Self::of(engine, run, session_limit)?;
-        let (in_flight, waiting) = {
+        let (in_flight, landing, waiting) = {
             let lifecycle = engine.lifecycle();
             let runtime = lifecycle.runtime();
             let waiting: Vec<NodeKey> = runtime
@@ -134,9 +134,15 @@ impl RunData {
                 .into_iter()
                 .map(|(key, _)| key)
                 .collect();
-            (runtime.in_flight(run), waiting)
+            (
+                runtime.in_flight(run),
+                runtime.landing_graph_edits(run),
+                waiting,
+            )
         };
         data.node_status = NodeStatusSources::running(&data.definition, &data.run, &in_flight, cx);
+        data.node_status
+            .extend(NodeStatusSources::landing(&data.run, &landing, cx));
         data.node_status
             .extend(NodeStatusSources::waiting(&data.run, &waiting, cx));
         Some(data)

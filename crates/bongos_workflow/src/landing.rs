@@ -1,9 +1,11 @@
 //! Workflows in the landing of a project repository: check 5, `workflow-valid`, which refuses a
 //! change that leaves a workflow invalid, and the `workflow` check kind, which starts a workflow
 //! on a change and takes its end for the check's verdict. Both are registered with the landing
-//! checks of `bongos_project_repo` by [`register`].
+//! checks of `bongos_project_repo` by [`register`]. Other crates' checks start a workflow on the
+//! change itself, as a project run in its materialized tree, with [`run_on_change`].
 
-use std::path::{Component, Path};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use bongos_project_repo::{CheckInput, CheckKinds, CheckOutcome, CheckPhase, LandingCheck};
@@ -12,7 +14,9 @@ use bongos_project_repo_model::ChangeSummary;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, WORKFLOWS_DIR};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::layers::resolve;
-use bongos_workflow_model::{Layer, LayerDirs, Resolved, Severity, ValidationContext, parse};
+use bongos_workflow_model::{
+    InputValue, Layer, LayerDirs, Resolved, Severity, ValidationContext, parse,
+};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::App;
@@ -168,12 +172,144 @@ pub enum LandingRunEnd {
     NotStarted(String),
 }
 
+/// The input of a run on a change that holds the id of the change's tree.
+pub const CHANGE_TREE_INPUT: &str = "change_tree";
+/// The input of a run on a change that holds the master commit the change is based on.
+pub const CHANGE_MASTER_INPUT: &str = "change_master";
+/// The input of a run on a change that holds the change's subject.
+pub const CHANGE_SUBJECT_INPUT: &str = "change_subject";
+/// The input of a run on a change that holds what the change does, as the landing view says it.
+pub const CHANGE_SUMMARY_INPUT: &str = "change_summary";
+
+/// A run a landing check starts on the change itself rather than on a task: a project run with
+/// `StartedBy::Landing` on the project `project`, in the change's materialized tree `snapshot`,
+/// which it reads and never writes, with `inputs` given as overrides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangeRun {
+    /// The project's id: its `project.toml` id or its top task's id.
+    pub project: String,
+    pub snapshot: PathBuf,
+    pub inputs: BTreeMap<String, InputValue>,
+    /// The output field of the node that routed to a failure end whose text follows the end's
+    /// own reason in [`LandingRunEnd::Failed`]: how a review's text reaches the landing.
+    pub failure_text: Option<String>,
+    /// The node whose last result [`LandingRuns::run_on_change_report`] reports: a node of that
+    /// name, or the program node whose `use` it names.
+    pub result_of: Option<String>,
+}
+
+/// How a run on a change ended, with its id and the last result of [`ChangeRun::result_of`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LandingRunReport {
+    /// The run's id; `None` when no run started.
+    pub run: Option<String>,
+    pub end: LandingRunEnd,
+    /// The last result of the node `result_of` names, whether that try succeeded or not; `None`
+    /// when it never returned one.
+    pub result: Option<serde_json::Value>,
+    /// Whether the run failed by reaching a failure end of its definition (not at a node).
+    pub failure_end: bool,
+}
+
+impl LandingRunReport {
+    /// A report of `end` that knows no run and no result.
+    pub fn of_end(end: LandingRunEnd) -> Self {
+        Self {
+            run: None,
+            end,
+            result: None,
+            failure_end: false,
+        }
+    }
+}
+
+impl ChangeRun {
+    /// A run on the change `input` checks, in its materialized tree, with the change's tree,
+    /// master, subject and summary as its inputs ([`CHANGE_TREE_INPUT`] and the others). `None`
+    /// when the project has no id.
+    pub fn of(input: &CheckInput) -> Option<Self> {
+        let project = input.project.id.clone()?;
+        let inputs = [
+            (CHANGE_TREE_INPUT, input.tree.0.clone()),
+            (CHANGE_MASTER_INPUT, input.master.0.clone()),
+            (CHANGE_SUBJECT_INPUT, input.meta.subject.clone()),
+            (CHANGE_SUMMARY_INPUT, input.summary.row_text()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), InputValue::Text(value)))
+        .collect();
+        Some(Self {
+            project,
+            snapshot: input.root.to_path_buf(),
+            inputs,
+            failure_text: None,
+            result_of: None,
+        })
+    }
+}
+
 /// Starts workflow runs for landing checks. The app's implementation hands each request to the
 /// engine on the main thread ([`crate::engine`]); tests give their own.
 pub trait LandingRuns: Send + Sync + 'static {
     /// Starts `workflow` on the task `task_id` with `StartedBy::Landing` and resolves when the
     /// run ends.
     fn run(&self, workflow: &str, task_id: &str) -> BoxFuture<'static, LandingRunEnd>;
+
+    /// Starts `workflow` on a change as `change` says and resolves when the run ends. The
+    /// snapshot must stay materialized until then.
+    fn run_on_change(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> BoxFuture<'static, LandingRunEnd> {
+        let _ = (workflow, change);
+        Box::pin(std::future::ready(LandingRunEnd::NotStarted(
+            "this engine cannot start a run on a change".to_string(),
+        )))
+    }
+
+    /// [`Self::run_on_change`], resolving with the run's id and the last result of the node
+    /// `change.result_of` names besides its end.
+    fn run_on_change_report(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> BoxFuture<'static, LandingRunReport> {
+        let end = self.run_on_change(workflow, change);
+        Box::pin(async move { LandingRunReport::of_end(end.await) })
+    }
+}
+
+/// Starts `workflow` on a change for a landing check ([`LandingRuns::run_on_change`]); `None`
+/// when the workflow engine is not running.
+pub fn run_on_change(
+    workflow: &str,
+    change: ChangeRun,
+) -> Option<BoxFuture<'static, LandingRunEnd>> {
+    Some(landing_runs()?.run_on_change(workflow, change))
+}
+
+/// Who starts the runs of landing checks now; `None` while the workflow engine is not running.
+pub fn current_landing_runs() -> Option<Arc<dyn LandingRuns>> {
+    landing_runs()
+}
+
+/// The verdict of a landing check whose run of `workflow` ended as `end`: a success passes, a
+/// failure fails with what the run says, and a cancelled run or one that did not start has no
+/// verdict.
+pub fn verdict(workflow: &str, end: LandingRunEnd) -> CheckOutcome {
+    match end {
+        LandingRunEnd::Succeeded => CheckOutcome::Pass,
+        LandingRunEnd::Failed(detail) => {
+            CheckOutcome::fail(format!("workflow {workflow} failed: {detail}"))
+        }
+        LandingRunEnd::Cancelled => {
+            CheckOutcome::no_verdict(format!("workflow {workflow} was cancelled"))
+        }
+        LandingRunEnd::NotStarted(why) => {
+            CheckOutcome::no_verdict(format!("workflow {workflow} did not start: {why}"))
+        }
+    }
 }
 
 static LANDING_RUNS: RwLock<Option<Arc<dyn LandingRuns>>> = RwLock::new(None);
@@ -250,18 +386,7 @@ impl LandingCheck for WorkflowCheck {
                     "the change adds or redefines no task for workflow {workflow} to run on"
                 ));
             };
-            match runs.run(&workflow, &task).await {
-                LandingRunEnd::Succeeded => CheckOutcome::Pass,
-                LandingRunEnd::Failed(detail) => {
-                    CheckOutcome::fail(format!("workflow {workflow} failed: {detail}"))
-                }
-                LandingRunEnd::Cancelled => {
-                    CheckOutcome::no_verdict(format!("workflow {workflow} was cancelled"))
-                }
-                LandingRunEnd::NotStarted(why) => {
-                    CheckOutcome::no_verdict(format!("workflow {workflow} did not start: {why}"))
-                }
-            }
+            verdict(&workflow, runs.run(&workflow, &task).await)
         }
         .boxed()
     }

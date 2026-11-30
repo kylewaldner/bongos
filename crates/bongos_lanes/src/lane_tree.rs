@@ -68,7 +68,8 @@ pub struct LastRun {
 pub struct Forbidden {
     /// The primary checkout of every repository, and the project's own repository.
     pub checkouts: Vec<PathBuf>,
-    /// The worktree of every task that records one.
+    /// The worktree of every task that records one, and every task worktree its start made in a
+    /// further repository (its `repos` row).
     pub task_worktrees: Vec<PathBuf>,
     /// Every location of every other lane.
     pub other_lanes: Vec<PathBuf>,

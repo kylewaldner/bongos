@@ -273,3 +273,91 @@ fn an_old_format_task_reads_its_projects_folder() {
     let outside = at("/elsewhere/login");
     assert_eq!(crate::engine::old_format_layer(root, &outside), None);
 }
+
+/// Adds one line naming the definition and its hash, and counts the confirmations it hears.
+struct NamingLine(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::summary::SummaryLine for NamingLine {
+    fn lines(&self, facts: &crate::summary::SummaryFacts, _cx: &gpui::App) -> Vec<String> {
+        vec![format!(
+            "{} of {} in {}",
+            facts.definition.name,
+            facts.layer.label(),
+            facts.project_id.as_deref().unwrap_or("no project")
+        )]
+    }
+
+    fn confirm(
+        &self,
+        _facts: &crate::summary::SummaryFacts,
+        ctx: &bongos_work_model::commands::Context,
+        _cx: &mut gpui::App,
+    ) {
+        assert!(ctx.has_attestation());
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+// A registered summary line reads the facts of the review's definition, whose hash is the one its
+// attempt would record, and the summary shows its lines before the graph.
+#[gpui::test]
+fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
+    let world = World::new();
+    let confirmed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    cx.update(|cx| {
+        crate::summary::SummaryLines::register(
+            std::sync::Arc::new(NamingLine(confirmed.clone())),
+            cx,
+        )
+    });
+    let review = Review::new(LEAF, "single");
+    let facts = review
+        .facts(&world.dirs, Some("project-1".to_string()))
+        .unwrap();
+    assert_eq!(facts.definition.name, "single");
+    assert_eq!(
+        facts.definition_hash,
+        crate::definitions::definition_hash(&world.profile().join("single"))
+    );
+    let mut summary = review_summary(&world, &review, &SandboxState::Sandboxed);
+    summary.notes = cx.update(|cx| crate::summary::SummaryLines::lines(&facts, cx));
+    let text = summary.text();
+    let note = text
+        .find("single of profile in project-1")
+        .expect("the line");
+    assert!(note < text.find("Graph (start:").unwrap(), "{text}");
+
+    let ctx = bongos_work_model::commands::Context::at_keyboard(
+        bongos_work_model::PersonAtKeyboard::for_test(),
+    );
+    cx.update(|cx| {
+        for line in crate::summary::SummaryLines::all(cx) {
+            line.confirm(&facts, &ctx, cx);
+        }
+    });
+    assert_eq!(confirmed.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// The shipped text of a definition is found by its name and the hash an attempt copied from the
+// shipped directory records, and by nothing else.
+#[test]
+fn a_shipped_definition_is_found_by_the_hash_of_its_copy() {
+    let root = tempfile::TempDir::new().unwrap();
+    crate::definitions::materialize(root.path(), crate::definitions::SHIPPED_FILES).unwrap();
+    let resolution = bongos_workflow_model::layers::resolve(&LayerDirs {
+        shipped: Some(root.path().to_path_buf()),
+        ..LayerDirs::default()
+    });
+    assert!(!resolution.resolved.is_empty());
+    for resolved in &resolution.resolved {
+        let hash = crate::definitions::definition_hash(&resolved.dir);
+        let text = crate::definitions::shipped_definition_text(&resolved.name, &hash)
+            .unwrap_or_else(|| panic!("{} is found by its hash", resolved.name));
+        assert_eq!(
+            text,
+            fs::read_to_string(resolved.dir.join(DEFINITION_FILE)).unwrap()
+        );
+        assert!(crate::definitions::shipped_definition_text(&resolved.name, "fnv1a64:0").is_none());
+        assert!(crate::definitions::shipped_definition_text("not-shipped", &hash).is_none());
+    }
+}

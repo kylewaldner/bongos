@@ -183,6 +183,7 @@ fn add_results(scope: &mut Scope, state: &RunState) {
             scope.set(format!("nodes.{}.{field}", finished.key.node), text);
         }
     }
+    crate::graph_edits::add_to_scope(scope, state);
 }
 
 /// `item`: for a key inside a fan-out branch, the item of its innermost fan, read from the list

@@ -205,6 +205,10 @@ pub enum Event {
         state: EndState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<Failure>,
+        /// What a person should know about how the run ended, beside its state: a succeeded run
+        /// whose cancel arrived after its graph edits landed says so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Cancelled,
     /// The app handed the run to the app process `to_pid` after a drain. Informational: replay
@@ -231,6 +235,52 @@ pub enum Event {
         allowed: bool,
         by: String,
         at: String,
+    },
+    /// The graph edits of a `graph_edits` field of `key`'s try were made into the change
+    /// `change_id` of the project `project` and its landing was asked for. The key stays running
+    /// (holding no session slot) until its landing ends.
+    GraphEditsSubmitted {
+        key: NodeKey,
+        project: String,
+        change_id: String,
+    },
+    /// The change `change_id` landed as `commit` of `project`. `created` maps each ref of a
+    /// create to the id it got. Appended only after the landing reported `Landed`, before the
+    /// key's `NodeFinished`.
+    GraphEditsLanded {
+        key: NodeKey,
+        project: String,
+        change_id: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        created: BTreeMap<String, String>,
+    },
+    /// The graph edits of try `try` of `key` (a run that lands at its end) were checked against
+    /// master and staged for the run's end: `created` maps each ref of a create to the id it got,
+    /// which a rebuild of the run-end change gives it again. Appended before the try's
+    /// `NodeFinished`; the batch itself stays in the try's recorded result.
+    GraphEditsStaged {
+        key: NodeKey,
+        #[serde(rename = "try")]
+        try_number: u32,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        created: BTreeMap<String, String>,
+    },
+    /// The run reached its success end and its staged graph edits land before it ends:
+    /// `change_id` is the change they were made into, `None` until it is made. Cleared only by
+    /// `Ended`.
+    Ending {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
+    },
+    /// The merge node `key` merged its run branch of the repository `repo` into the task's branch
+    /// there, whose new head is `head`. Appended after each repository's merge succeeded, so a
+    /// retry step of `key` skips the repositories already merged in this attempt and nothing
+    /// merged is merged again or undone.
+    RepoMerged {
+        key: NodeKey,
+        repo: String,
+        head: String,
     },
 }
 
@@ -480,6 +530,20 @@ pub struct Attempt {
     /// sets no `max_passes`. A relaunch keeps it; `None` for records older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_bound: Option<u32>,
+    /// The tree of each repository of the attempt, the primary (`worktree`) first, when the run
+    /// works in more than one repository; empty for a run in one repository, as records older
+    /// than the field read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trees: Vec<RepoTree>,
+}
+
+/// The tree of one repository of a run: where it is and the branch it has out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RepoTree {
+    /// The repository's name, as `work.repositories` and the task name it.
+    pub repo: String,
+    pub path: PathBuf,
+    pub branch: String,
 }
 
 /// `runs/<run id>/run.toml`: the run's identity, written at create and when an attempt is added.
@@ -528,6 +592,11 @@ pub struct RunToml {
     /// The todo the run completes; `None` for a project subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<TodoRef>,
+    /// The task's own tree of each repository after the primary, with the task's branch there,
+    /// which each attempt's fresh run worktree of that repository is made from; empty for a run
+    /// in one repository, as records older than the field read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoTree>,
     #[serde(default)]
     pub inputs: Vec<RecordedInput>,
     #[serde(default)]
@@ -589,6 +658,8 @@ struct RunTomlFile {
     #[serde(default)]
     todo: Option<TodoRef>,
     #[serde(default)]
+    repos: Vec<RepoTree>,
+    #[serde(default)]
     inputs: Vec<RecordedInput>,
     #[serde(default)]
     attempts: Vec<Attempt>,
@@ -617,6 +688,7 @@ impl From<RunTomlFile> for RunToml {
             env: file.env,
             lane_dirs: file.lane_dirs,
             todo: file.todo,
+            repos: file.repos,
             inputs: file.inputs,
             attempts: file.attempts,
         }
@@ -838,6 +910,56 @@ pub struct RunState {
     pub consent_pending: Option<ConsentPending>,
     /// Every `ConsentAnswered` in log order.
     pub consent_history: Vec<ConsentAnswer>,
+    /// The graph edits submitted for each key whose landing has not ended yet in the log, in
+    /// order: `(project, change id)`. A `GraphEditsLanded` of the change or a later finish of the
+    /// key removes it.
+    pub graph_edits_submitted: BTreeMap<NodeKey, Vec<(String, String)>>,
+    /// Every graph edit change submitted for each key since its last finish, landed or not, in
+    /// order: `(project, change id)`. Only a finish of the key removes it, so a try rerun after a
+    /// crash (a later `NodeStarted` with no finish between) still finds the changes its earlier
+    /// fields landed and gives them back instead of applying their batches again.
+    pub graph_edits_since_finish: BTreeMap<NodeKey, Vec<(String, String)>>,
+    /// The graph edits that landed, by node name: what a later node reads as
+    /// `nodes.<node>.graph_edits`.
+    pub graph_edits: BTreeMap<String, LandedGraphEdits>,
+    /// Every `GraphEditsStaged`, in log order.
+    pub graph_edits_staged: Vec<StagedGraphEdits>,
+    /// Set by `Ending`, cleared only by `Ended`: the run waits at its success end while its
+    /// staged graph edits land. The inner value is the change they were made into, once made (a
+    /// later `Ending` with an id replaces `None`, never the other way).
+    pub ending: Option<Option<String>>,
+    /// The change id of every `Ending` of the attempt, in log order, kept after `Ended`: a
+    /// change that landed is never made again.
+    pub ending_changes: Vec<String>,
+    /// The note of the run's `Ended`, if it has one.
+    pub end_note: Option<String>,
+    /// The repositories each merge key merged in this attempt (`RepoMerged`), in log order with
+    /// the new head of each; a repository is listed once, with its last head.
+    pub repos_merged: BTreeMap<NodeKey, Vec<RepoMerge>>,
+}
+
+/// One repository a merge key merged (`RepoMerged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoMerge {
+    pub repo: String,
+    pub head: String,
+}
+
+/// The graph edits one try staged for the run's end (`GraphEditsStaged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedGraphEdits {
+    pub key: NodeKey,
+    pub try_number: u32,
+    pub created: BTreeMap<String, String>,
+}
+
+/// The graph edits of one node that landed: the project and commit of the last landing, and the
+/// ids its creates got by ref, across every landing of the node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LandedGraphEdits {
+    pub project: String,
+    pub commit: String,
+    pub created: BTreeMap<String, String>,
 }
 
 impl RunState {
@@ -880,9 +1002,9 @@ impl RunState {
 ///
 /// After a failed `Ended` every event still applies, and a `NodeStarted` (retry step) or
 /// `DefinitionReloaded` (retry step fresh) makes the run live again; a `Cancelled` closes it.
-/// Once the attempt is over ([`RunState::is_over`]) only `NodeFinished` still applies, so a
-/// try's cost is never lost; the lifecycle stays as it closed, and every other event is counted
-/// in `ignored_after_end`.
+/// Once the attempt is over ([`RunState::is_over`]) only `NodeFinished` and `RepoMerged` still
+/// apply, so a try's cost and a merge that happened are never lost; the lifecycle stays as it
+/// closed, and every other event is counted in `ignored_after_end`.
 pub fn replay(events: &[Event]) -> RunState {
     let mut state = RunState::default();
     // Set when a failed end is reopened; the next start is the key the retry step reruns.
@@ -890,8 +1012,9 @@ pub fn replay(events: &[Event]) -> RunState {
     for event in events {
         if state.is_over() {
             // A finish touches only the running, finished and cost fields, never the lifecycle.
+            // A repository merged by a try stopped by the cancel is merged all the same.
             match event {
-                Event::NodeFinished { .. } => apply(&mut state, event),
+                Event::NodeFinished { .. } | Event::RepoMerged { .. } => apply(&mut state, event),
                 _ => state.ignored_after_end += 1,
             }
             continue;
@@ -981,6 +1104,9 @@ fn apply(state: &mut RunState, event: &Event) {
                 }
                 _ => false,
             };
+            // The try's landing ended with its finish (a refusal fails it).
+            state.graph_edits_submitted.remove(key);
+            state.graph_edits_since_finish.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),
@@ -1059,11 +1185,91 @@ fn apply(state: &mut RunState, event: &Event) {
         Event::Ended {
             state: end,
             failure,
+            note,
         } => {
             state.ended = Some((*end, failure.clone()));
+            state.ending = None;
+            state.end_note = note.clone();
+        }
+        Event::GraphEditsStaged {
+            key,
+            try_number,
+            created,
+        } => {
+            // Staged ids are what later nodes name, as landed ones are.
+            state
+                .graph_edits
+                .entry(key.node.clone())
+                .or_default()
+                .created
+                .extend(created.iter().map(|(name, id)| (name.clone(), id.clone())));
+            state.graph_edits_staged.push(StagedGraphEdits {
+                key: key.clone(),
+                try_number: *try_number,
+                created: created.clone(),
+            });
+        }
+        Event::Ending { change_id } => {
+            match (&state.ending, change_id) {
+                (Some(Some(_)), None) => {}
+                _ => state.ending = Some(change_id.clone()),
+            }
+            if let Some(id) = change_id
+                && !state.ending_changes.contains(id)
+            {
+                state.ending_changes.push(id.clone());
+            }
         }
         Event::Cancelled => state.cancelled = true,
+        // Informational: a run handed over while it waits at its end (`Ending`) keeps `ending`, so
+        // the process that loads it parks it and lands its graph edits from where they were.
         Event::HandedOver { .. } => {}
+        Event::RepoMerged { key, repo, head } => {
+            let merged = state.repos_merged.entry(key.clone()).or_default();
+            match merged.iter_mut().find(|merge| &merge.repo == repo) {
+                Some(merge) => merge.head = head.clone(),
+                None => merged.push(RepoMerge {
+                    repo: repo.clone(),
+                    head: head.clone(),
+                }),
+            }
+        }
+        Event::GraphEditsSubmitted {
+            key,
+            project,
+            change_id,
+        } => {
+            let change = (project.clone(), change_id.clone());
+            for submitted in [
+                &mut state.graph_edits_submitted,
+                &mut state.graph_edits_since_finish,
+            ] {
+                let submitted = submitted.entry(key.clone()).or_default();
+                if !submitted.contains(&change) {
+                    submitted.push(change.clone());
+                }
+            }
+        }
+        Event::GraphEditsLanded {
+            key,
+            project,
+            change_id,
+            commit,
+            created,
+        } => {
+            if let Some(submitted) = state.graph_edits_submitted.get_mut(key) {
+                submitted.retain(|(_, id)| id != change_id);
+                if submitted.is_empty() {
+                    state.graph_edits_submitted.remove(key);
+                }
+            }
+            let landed = state.graph_edits.entry(key.node.clone()).or_default();
+            landed.project = project.clone();
+            landed.commit = commit.clone();
+            landed
+                .created
+                .extend(created.iter().map(|(name, id)| (name.clone(), id.clone())));
+        }
         Event::ChecksDrained { key } => {
             state.running.remove(key);
         }

@@ -133,6 +133,21 @@ impl NodeKind for ProgramNodes {
         let worktree = node_worktree(key, binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let scratch = scratch_dir(binding, key, node.try_number);
+        // The run's tree of each repository; the primary's is the node's own worktree.
+        let trees: Vec<(String, PathBuf)> = binding
+            .setup
+            .trees
+            .iter()
+            .enumerate()
+            .map(|(index, tree)| {
+                let path = if index == 0 {
+                    worktree.clone()
+                } else {
+                    tree.path.clone()
+                };
+                (tree.repo.clone(), path)
+            })
+            .collect();
         let state = state_doc::build(
             &binding.inputs,
             node.state,
@@ -149,7 +164,7 @@ impl NodeKind for ProgramNodes {
             Paths {
                 worktree: worktree.clone(),
                 scratch: scratch.clone(),
-                trees: Default::default(),
+                trees: trees.iter().cloned().collect(),
             },
         );
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
@@ -186,6 +201,7 @@ impl NodeKind for ProgramNodes {
             try_dir,
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
+            trees,
         };
         self.runner_for(interpreter, inputs)
             .start(node.run, key, node.try_number, program_node)

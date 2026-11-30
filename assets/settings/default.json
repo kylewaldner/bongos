@@ -3031,6 +3031,15 @@
       "log_max_bytes": 1048576,
     },
   },
+  "graph_edits": {
+    // Whether a workflow step may change the task graph. On by default. A project with no
+    // `[graph_edits]` table in a workflow and no lane table runs as it does with it off. While
+    // it is off, a step that returns graph edits fails with "graph edits are off
+    // (graph_edits.enabled)".
+    "enabled": true,
+    // The most landed graph edits `graph: show edits` lists.
+    "show_limit": 50,
+  },
   // Pools, queues and triggers are declared by a project in definitions/pools, queues and
   // triggers; with nothing declared nothing waits.
   "pools": {

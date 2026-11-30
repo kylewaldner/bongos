@@ -251,6 +251,7 @@ impl World {
             checks: &Checks,
             definition_commit: None,
             definitions: None,
+            repos: Vec::new(),
         };
         lifecycle.start(request, &self.dirs, &context).unwrap()
     }
