@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_engine_host::HostCommands;
+use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
 use bongos_lanes_model::short_run;
 use bongos_pools_model::{Action, Item, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{PeerIdentity, ProjectRepositorySettings, StateWriter};
@@ -511,9 +511,10 @@ fn handle_pool(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task
     pools_enabled(cx)?;
     let command: PoolCommand = parse(payload, "pool")?;
     let project = serving_project(cx)?;
+    // The pools open a moment after the writer starts: a command that comes first is asked again.
     let broker = crate::pools_for_checks(cx)
         .and_then(|brokers| brokers.broker(&project))
-        .ok_or_else(|| anyhow!("the pools of this project are not open in this process"))?;
+        .ok_or_else(|| anyhow!(MOVING_REFUSAL))?;
     pool_reply(&broker, command, peer.may_attest_person())
 }
 
@@ -542,9 +543,8 @@ fn handle_trigger(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<V
     let project = serving_project(cx)?;
     let triggers = trigger_book(cx)
         .and_then(|book| book.get(&project))
-        .ok_or_else(|| {
-            anyhow!("the triggers of project {project} are not running in this process")
-        })?;
+        // The triggers start a moment after the writer: a command that comes first is asked again.
+        .ok_or_else(|| anyhow!(MOVING_REFUSAL))?;
     trigger_reply(&triggers, command, peer.may_attest_person(), cx)
 }
 
