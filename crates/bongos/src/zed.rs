@@ -2425,7 +2425,11 @@ pub fn handle_keymap_file_changes(
                         });
                     });
                 }
-                let load_result = KeymapFile::load(&user_keymap_content, cx);
+                let load_result = KeymapFile::load_with_meta(
+                    &user_keymap_content,
+                    Some(settings::effective_meta_modifier(cx)),
+                    cx,
+                );
                 match load_result {
                     KeymapFileLoadResult::Success { key_bindings } => {
                         reload_keymaps(cx, key_bindings);
