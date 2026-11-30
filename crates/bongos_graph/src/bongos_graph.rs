@@ -3,9 +3,10 @@
 //! `graph` needs-you source, the `workflow: validate` check of a `projects` scope, the
 //! `graph-edits-scope` approval hook ([`scope_hook`]) and the summary lines a person confirms a
 //! definition's graph edits with ([`confirm`]), and the `graph-review` and `graph-settings`
-//! landing checks a project's `[graph]` table configures ([`review_checks`]). While
-//! `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and the
-//! landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
+//! landing checks a project's `[graph]` table configures ([`review_checks`]), and the `rebalance`
+//! amending check that keeps the lane stamp of a landing change current ([`rebalance_check`]).
+//! While `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and
+//! the landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
 //! validation check, and a step that returns graph edits fails "graph edits are off
 //! (graph_edits.enabled)".
 //!
@@ -20,6 +21,7 @@ pub mod ops_writer;
 pub mod repos_check;
 pub mod repos_export;
 pub mod repos_start;
+pub mod rebalance_check;
 pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
@@ -81,12 +83,18 @@ fn register_approval(cx: &mut App) {
     SummarySections::register(Arc::new(confirm::LanesSummarySection), cx);
 }
 
-/// The `graph-review` and `graph-settings` landing checks, once, whatever `graph_edits.enabled`
-/// says: they judge by the project's own `[graph]` table, the same in every app
-/// ([`review_checks`]).
+/// The `graph-review` and `graph-settings` landing checks and the `rebalance` amending check,
+/// once, whatever `graph_edits.enabled` says: they judge by the project's own `[graph]` and
+/// `[rebalance]` tables and lane table, the same in every app ([`review_checks`],
+/// [`rebalance_check`]).
 fn register_landing_checks(cx: &mut App) {
     LandingChecks::register(Arc::new(review_checks::GraphReview), cx);
     LandingChecks::register(Arc::new(review_checks::GraphSettingsCheck), cx);
+    let projects = bongos_work::OpenProjectRepos::global(cx);
+    LandingChecks::register_amending(
+        Arc::new(rebalance_check::RebalanceCheck::over(projects)),
+        cx,
+    );
 }
 
 /// The names of this machine's `work.repositories`, following the settings.
@@ -155,6 +163,7 @@ mod confirm_tests;
 mod edits_tests;
 #[cfg(test)]
 mod repos_tests;
+mod rebalance_check_tests;
 #[cfg(test)]
 mod review_checks_tests;
 #[cfg(test)]
