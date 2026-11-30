@@ -1141,7 +1141,8 @@ fn an_agent_chat_sent_by_a_peer_is_never_trusted_by_own_subtree() {
     assert_eq!(main_commit(&repo), before);
     block_on(repo.abandon_now(&change_id, start())).unwrap();
 
-    // A peer's `land` of an agent's change, claiming the chat in its request, waits too.
+    // A peer's `land` of an agent's change, claiming the chat in its request, waits too: the host
+    // answers a verified window as soon as the landing waits, and the landing goes on there.
     let edit = rename_edit(&loaded, &Author::agent("agent"));
     let started = block_on(repo.quick_edit(edit, None, start())).unwrap();
     let command = RepoCommand::Land {
@@ -1155,26 +1156,16 @@ fn an_agent_chat_sent_by_a_peer_is_never_trusted_by_own_subtree() {
     let command: RepoCommand =
         serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap();
     let boundary = HostBoundary::new(repo.clone());
-    block_on(async {
-        let mut landing = boundary
-            .accept_now(command, &window, start())
-            .boxed()
-            .fuse();
-        loop {
-            futures::select! {
-                result = landing => panic!("the peer's land ended before it waited: {result:?}"),
-                next = events.next() => {
-                    let (id, event) = next.expect("the landing events");
-                    if id == started.change_id
-                        && matches!(&event, LandingEvent::Waiting { reason, .. } if reason.contains("unknown chat"))
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        repo.abandon_now(&started.change_id, start()).await.unwrap();
-        landing.await.unwrap();
+    let reply = block_on(boundary.accept_now(command, &window, start())).unwrap();
+    let RepoReply::Waiting { change_id, reason } = reply else {
+        panic!("the peer's land did not wait: {reply:?}");
+    };
+    assert_eq!(change_id, started.change_id);
+    assert!(reason.starts_with("waiting for approval"), "{reason}");
+    assert!(reason.contains("unknown chat"), "{reason}");
+    block_on(repo.abandon_now(&started.change_id, start())).unwrap();
+    until_landing_event(&mut events, &started.change_id, |event| {
+        matches!(event, LandingEvent::Ended { .. })
     });
     assert_eq!(main_commit(&repo), before);
 }

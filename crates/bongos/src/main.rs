@@ -277,7 +277,9 @@ fn main() {
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
-    // Before any project opens: the locations no job may write, and the approval keys' directory.
+    // Before any project opens: the locations no job may write, the approval keys' directory, and
+    // the trusted approvers approvals are verified against. This runs before the engine host
+    // starts below, so a headless host, which never signs, still verifies windows' approvals.
     bongos_approvals::init();
 
     #[cfg(target_os = "windows")]

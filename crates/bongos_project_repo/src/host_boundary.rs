@@ -4,15 +4,22 @@
 //! attest a person: a window running this executable. Otherwise the command is applied with its
 //! author as a claimed person, which approves nothing, and the change waits for `project:
 //! approve` from a verified window.
+//!
+//! The host never signs. A window's `Approve` carries the line the window signed over the
+//! statement `ApprovalStatement` returned, which the host checks against the statement it
+//! computes now. A line for any other approval is refused, and so, while signed approvals are
+//! enforced, is an approval without a line or with one that does not verify.
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo_model::{Author, AuthorKind};
 use chrono::{DateTime, Utc};
+use futures::StreamExt as _;
+use futures::future::Either;
 
 use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
 use crate::backup::SnapshotReason;
 use crate::create::ProjectRepo;
-use crate::landing::{LandMode, LandRequest};
+use crate::landing::{ALREADY_LANDING, LandMode, LandRequest, LandingEvent, LandingResult};
 use crate::peer::PeerIdentity;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state_ops::StateOp;
@@ -86,12 +93,32 @@ impl HostBoundary {
         now: DateTime<Utc>,
     ) -> Result<RepoReply> {
         match command {
-            RepoCommand::Approve { change_id, person } => {
-                let grant = grant(Some(person), peer).ok_or_else(|| {
+            RepoCommand::Approve {
+                change_id,
+                person,
+                basis,
+                signed,
+            } => {
+                // The claim names the person; the approval counts only by the line the window
+                // signed, which the host checks and never makes.
+                let name = person.name.clone();
+                grant(Some(person), peer).ok_or_else(|| {
                     anyhow!("{NEEDS_A_WINDOW}; the request did not come from a verified window")
                 })?;
-                self.repo.approve_with(&change_id, grant, now).await?;
+                self.repo
+                    .approve_for_peer(&change_id, name, basis, signed.as_deref(), now)
+                    .await?;
                 Ok(RepoReply::Done)
+            }
+            RepoCommand::ApprovalStatement { change_id, basis } => {
+                let row = self
+                    .repo
+                    .change(&change_id)?
+                    .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+                let (statement, _) = self.repo.approval_statement(&row, basis, "", now).await?;
+                Ok(RepoReply::ApprovalStatement {
+                    statement: String::from_utf8(statement.signing_bytes())?,
+                })
             }
             RepoCommand::Land {
                 change_id,
@@ -100,10 +127,13 @@ impl HostBoundary {
             } => {
                 request.meta.author = as_received(&request.meta.author)?;
                 let grant = grant(person, peer);
-                self.repo
-                    .land_granted(&change_id, request, grant, now)
-                    .await?;
-                Ok(RepoReply::Done)
+                if !peer.may_attest_person() {
+                    self.repo
+                        .land_granted(&change_id, request, grant, now)
+                        .await?;
+                    return Ok(RepoReply::Done);
+                }
+                self.land_for_window(change_id, request, grant, now).await
             }
             RepoCommand::QuickEdit { mut edit, person } => {
                 edit.meta.author = as_received(&edit.meta.author)?;
@@ -222,6 +252,69 @@ impl HostBoundary {
                 Ok(RepoReply::Stopping {
                     problems: self.repo.stop_at_job_boundary(),
                 })
+            }
+        }
+    }
+
+    /// A verified window's landing of `change_id`: answered when it ends, or as soon as it waits
+    /// (for approval or a split master), while it goes on here; a change already landing here
+    /// is answered with what that landing waits for now. The window sends the person's signed
+    /// approval of a landing that waits for one.
+    async fn land_for_window(
+        &self,
+        change_id: String,
+        request: LandRequest,
+        grant: Option<PersonGrant>,
+        now: DateTime<Utc>,
+    ) -> Result<RepoReply> {
+        // Listening before the landing starts, so its first wait is never missed.
+        let mut events = self.repo.landing_events();
+        let repo = self.repo.clone();
+        let landing_id = change_id.clone();
+        let mut landing = smol::spawn(async move {
+            let ended = repo.land_granted(&landing_id, request, grant, now).await;
+            if let Err(error) = &ended {
+                log::error!("landing {landing_id} for a window: {error:#}");
+            }
+            ended
+        });
+        let waits = async {
+            while let Some((id, event)) = events.next().await {
+                if id == change_id
+                    && let LandingEvent::Waiting { reason, .. } = event
+                {
+                    return Some(reason);
+                }
+            }
+            None
+        };
+        futures::pin_mut!(waits);
+        let first = match futures::future::select(&mut landing, waits).await {
+            Either::Left((ended, _)) => Either::Left(ended),
+            Either::Right((waiting, _)) => Either::Right(waiting),
+        };
+        match first {
+            // The change was already landing here: that landing goes on and reports its end, so
+            // the window is told what it waits for now (for approval, the window then sends the
+            // person's signed approval), never that it ended.
+            Either::Left(Ok(LandingResult::NoVerdict { reason })) if reason == ALREADY_LANDING => {
+                let reason = match self.repo.landing_status(&change_id) {
+                    Some(LandingEvent::Waiting { reason, .. }) => reason,
+                    _ => reason,
+                };
+                Ok(RepoReply::Waiting { change_id, reason })
+            }
+            Either::Left(ended) => {
+                ended?;
+                Ok(RepoReply::Done)
+            }
+            Either::Right(Some(reason)) => {
+                landing.detach();
+                Ok(RepoReply::Waiting { change_id, reason })
+            }
+            Either::Right(None) => {
+                landing.await?;
+                Ok(RepoReply::Done)
             }
         }
     }

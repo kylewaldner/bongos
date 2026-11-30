@@ -479,6 +479,11 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        if self.writer_or_error().is_err() && self.sink().is_some() {
+            // Another process holds the writer: it lands, and the person's approval follows
+            // signed from here.
+            return self.land_through_host(change_id, request, grant, now).await;
+        }
         self.land_granted(change_id, request, Some(grant), now)
             .await
     }

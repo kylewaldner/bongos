@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo_model::Author;
+use bongos_project_repo_model::checks::ApprovalBasis;
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -23,16 +24,30 @@ use crate::state_ops::StateOp;
 #[serde(tag = "command", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum RepoCommand {
-    /// `project: land` of a change.
+    /// `project: land` of a change. A window sends no claim: once the host answers that the
+    /// landing waits, it sends the person's signed `PersonLand` approval with
+    /// [`RepoCommand::Approve`].
     Land {
         change_id: String,
         request: LandRequest,
         person: Option<PersonClaim>,
     },
-    /// `project: approve` of a change.
+    /// A person's approval of a change: `project: approve` (`PersonApprove`), or a person's
+    /// `project: land` of the person's own change (`PersonLand`). `signed` is the line the
+    /// window signed over the statement [`RepoCommand::ApprovalStatement`] returned; the host
+    /// checks it against the statement it computes now and never signs one itself.
     Approve {
         change_id: String,
         person: PersonClaim,
+        basis: ApprovalBasis,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed: Option<String>,
+    },
+    /// The statement a person signs to approve `change_id` with `basis`, as the host computes
+    /// it from its repository now. Changes nothing.
+    ApprovalStatement {
+        change_id: String,
+        basis: ApprovalBasis,
     },
     /// A quick edit, landed at once; a person's claim stands for the `PersonEdit` approval.
     QuickEdit {
@@ -40,7 +55,8 @@ pub enum RepoCommand {
         person: Option<PersonClaim>,
     },
     /// `project: revert` of a landed change: makes a change that undoes it and lands it. The
-    /// claim stands for the person's own landing only when `author` is a person.
+    /// claim stands for the person's own landing only when `author` is a person. A window sends
+    /// no claim and approves the revert's landing with [`RepoCommand::Approve`] once it started.
     Revert {
         change_id: String,
         author: Author,
@@ -84,6 +100,16 @@ pub struct PersonClaim {
 #[non_exhaustive]
 pub enum RepoReply {
     Done,
+    /// The statement to sign, in its signed form (`ApprovalStatement::signing_bytes`), with
+    /// no approver: the window names its person.
+    ApprovalStatement {
+        statement: String,
+    },
+    /// The landing of a verified window's `Land` waits (`reason`) and goes on in the host.
+    Waiting {
+        change_id: String,
+        reason: String,
+    },
     /// The quick edit's change, whose landing runs on.
     Started {
         change_id: String,
