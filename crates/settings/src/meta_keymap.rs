@@ -22,6 +22,16 @@ pub fn meta_modifier(macos: bool, base: BaseKeymap, choice: MacMetaKey) -> MetaM
     }
 }
 
+/// The modifier `meta` stands for right now: the platform, base keymap and macOS setting.
+pub fn effective_meta_modifier(cx: &gpui::App) -> MetaModifier {
+    use crate::Settings as _;
+    meta_modifier(
+        cfg!(target_os = "macos"),
+        *BaseKeymap::get_global(cx),
+        *MacMetaKey::get_global(cx),
+    )
+}
+
 const MODIFIERS: [&str; 8] = [
     "ctrl",
     "alt",
@@ -96,6 +106,41 @@ pub fn alt_to_cmd(keystrokes: &str) -> String {
     keystrokes
         .split(' ')
         .map(alt_to_cmd_keystroke)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn resolve_meta_keystroke(keystroke: &str, word: &str) -> String {
+    let mut out = String::new();
+    let mut rest = keystroke;
+    'outer: loop {
+        for modifier in MODIFIERS.iter().copied().chain(["meta"]) {
+            if let Some(after) = rest
+                .strip_prefix(modifier)
+                .and_then(|after| after.strip_prefix('-'))
+                && !after.is_empty()
+            {
+                out.push_str(if modifier == "meta" { word } else { modifier });
+                out.push('-');
+                rest = after;
+                continue 'outer;
+            }
+        }
+        out.push_str(rest);
+        return out;
+    }
+}
+
+/// Replaces the modifier word `meta` with `alt` or `cmd` in each keystroke of a space
+/// separated sequence. Only modifier position counts: a key named `meta` is left alone.
+pub fn resolve_meta_word(keystrokes: &str, meta: MetaModifier) -> String {
+    let word = match meta {
+        MetaModifier::Alt => "alt",
+        MetaModifier::Command => "cmd",
+    };
+    keystrokes
+        .split(' ')
+        .map(|keystroke| resolve_meta_keystroke(keystroke, word))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -240,3 +285,39 @@ pub const MACOS_RESERVED_CHORDS: &[ReservedChord] = &[
         stand_in_keys: None,
     },
 ];
+
+#[cfg(test)]
+mod resolve_meta_tests {
+    use super::{MetaModifier, resolve_meta_word};
+    use gpui::Keystroke;
+
+    #[test]
+    fn meta_is_alt_or_cmd() {
+        assert_eq!(resolve_meta_word("meta-x", MetaModifier::Alt), "alt-x");
+        assert_eq!(resolve_meta_word("meta-x", MetaModifier::Command), "cmd-x");
+        assert_eq!(
+            resolve_meta_word("ctrl-meta-x meta-y", MetaModifier::Command),
+            "ctrl-cmd-x cmd-y"
+        );
+        assert_eq!(
+            resolve_meta_word("ctrl-meta", MetaModifier::Alt),
+            "ctrl-meta"
+        );
+        assert_eq!(resolve_meta_word("meta", MetaModifier::Alt), "meta");
+    }
+
+    #[test]
+    fn physical_words_pass_through() {
+        for meta in [MetaModifier::Alt, MetaModifier::Command] {
+            assert_eq!(resolve_meta_word("alt-x", meta), "alt-x");
+            assert_eq!(resolve_meta_word("cmd-x", meta), "cmd-x");
+        }
+    }
+
+    #[test]
+    fn unknown_word_still_errors() {
+        let resolved = resolve_meta_word("bogus-x", MetaModifier::Alt);
+        assert_eq!(resolved, "bogus-x");
+        assert!(Keystroke::parse(&resolved).is_err());
+    }
+}
