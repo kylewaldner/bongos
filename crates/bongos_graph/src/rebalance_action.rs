@@ -43,6 +43,7 @@ pub fn action_types() -> Vec<TypeId> {
         .into_iter()
         .chain(crate::edits_view::action_types())
         .chain(crate::trees_view::action_types())
+        .chain([TypeId::of::<crate::graph_dump::Dump>()])
         .collect()
 }
 
@@ -123,6 +124,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(rebalance_action);
     crate::edits_view::register(workspace);
     crate::trees_view::register(workspace);
+    workspace.register_action(crate::graph_dump::dump_action);
 }
 
 fn rebalance_action(
