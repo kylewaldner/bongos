@@ -980,6 +980,10 @@ fn a_review_of_a_change_runs_on_its_snapshot_and_its_revise_carries_the_notes(
 ) {
     let (record, report) = review_a_change("revise", cx);
     assert_eq!(record.started_by, StartedBy::Landing);
+    assert!(
+        report.failure_end,
+        "the run failed by reaching a failure end"
+    );
     assert_eq!(
         record.subject,
         RunSubject::Project {
@@ -1011,6 +1015,7 @@ fn a_review_of_a_change_runs_on_its_snapshot_and_its_revise_carries_the_notes(
 fn a_review_of_a_change_that_ships_succeeds(cx: &mut TestAppContext) {
     let (_, report) = review_a_change("ship", cx);
     assert_eq!(report.end, LandingRunEnd::Succeeded);
+    assert!(!report.failure_end);
     assert_eq!(
         report
             .result

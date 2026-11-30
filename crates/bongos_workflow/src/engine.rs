@@ -1694,6 +1694,7 @@ impl WorkflowEngine {
         let Some(waiter) = waiter else {
             return;
         };
+        let mut failure_end = false;
         let end = match state {
             RunStatus::Succeeded => LandingRunEnd::Succeeded,
             RunStatus::Cancelled => LandingRunEnd::Cancelled,
@@ -1703,6 +1704,9 @@ impl WorkflowEngine {
                     .as_ref()
                     .and_then(|state| state.ended.clone())
                     .and_then(|(_, failure)| failure);
+                failure_end = failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.reason == FailureReason::FailureEndReached);
                 let mut detail = failure
                     .as_ref()
                     .map(|failure| failure.detail.clone())
@@ -1725,6 +1729,7 @@ impl WorkflowEngine {
             run: Some(run.to_string()),
             end,
             result,
+            failure_end,
         });
     }
 
@@ -1817,7 +1822,7 @@ impl WorkflowEngine {
 
     /// The id a project run on `project` is started with: the id of the loaded project's top
     /// task, found by that id or by its repository's id (a `project.toml` id), else `project`.
-    fn landing_project(&self, project: &str, cx: &App) -> String {
+    pub fn landing_project(&self, project: &str, cx: &App) -> String {
         let Some(tree) = self.writes.tree(cx) else {
             return project.to_string();
         };
@@ -2344,6 +2349,7 @@ impl WorkflowEngine {
                 .map_err(|refusal| refusal.to_string())?;
             let state = lifecycle.state(run).unwrap_or_default();
             let batches = crate::graph_edits::run_end_batches(&definition, &state);
+            let verified = crate::graph_edits::rebalance_verified(&definition, &state);
             let engine = self.clone();
             let recorded_run = run.to_string();
             let current_engine = self.clone();
@@ -2376,13 +2382,17 @@ impl WorkflowEngine {
                         .map_err(|refusal| refusal.to_string())
                 }),
                 current: Box::new(move |_cx| current_engine.still_ending(&current_run, attempt)),
+                verified,
             }
         };
         LiveModesRegistry::changed(cx);
         NeedsYouRegistry::changed(cx);
         match GraphEditSinks::get(cx) {
             Some(sink) => Ok(Some(sink.before_end(request, cx))),
-            None if request.batches.is_empty() && request.change_id.is_none() => {
+            None if request.batches.is_empty()
+                && request.change_id.is_none()
+                && request.verified.is_none() =>
+            {
                 Ok(Some(gpui::Task::ready(Ok(()))))
             }
             None => Err(GRAPH_EDITS_OFF.to_string()),

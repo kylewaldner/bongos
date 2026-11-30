@@ -19,9 +19,13 @@
 pub mod confirm;
 pub mod edits;
 pub mod facts;
+pub mod lane_rules;
 pub mod ops_writer;
+pub mod rebalance_action;
 pub mod rebalance_check;
+pub mod rebalance_land;
 pub mod rebalance_nodes;
+pub mod rebalance_run;
 pub mod repos_check;
 pub mod repos_export;
 pub mod repos_start;
@@ -43,6 +47,8 @@ use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, Validatio
 use gpui::App;
 
 pub use edits::{GraphEdits, OpenProject, PendingLanding, ProjectList, app_projects};
+pub use rebalance_action::{Rebalance, init_palette, register};
+pub use rebalance_run::{GraphRebalance, RebalanceBy, RebalanceOutcome};
 pub use repos_check::{MachineRepositories, RepositoriesValid};
 pub use scope_hook::{EngineRuns, GraphEditsScope, GraphRun, RunLookup};
 pub use settings::GraphEditsSettings;
@@ -64,6 +70,7 @@ pub fn init(cx: &mut App) {
     register_approval(cx);
     register_landing_checks(cx);
     register_rebalancer(cx);
+    rebalance_action::register_host_command(cx);
     LandingChecks::register(
         Arc::new(RepositoriesValid::new(machine_repositories(cx))),
         cx,
@@ -174,9 +181,13 @@ mod confirm_tests;
 #[cfg(test)]
 mod edits_tests;
 #[cfg(test)]
+mod rebalance_action_tests;
+#[cfg(test)]
 mod rebalance_agent_tests;
 #[cfg(test)]
 mod rebalance_check_tests;
+#[cfg(test)]
+mod rebalance_land_tests;
 #[cfg(test)]
 mod repos_tests;
 #[cfg(test)]
