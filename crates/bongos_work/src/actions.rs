@@ -237,6 +237,11 @@ pub mod project {
             /// Asks for the id of a trusted approval key and retires it, signed by this
             /// machine's trusted key. The key stays listed.
             RetireApprovalKey,
+            /// Asks for the pairing request line a machine without an approval key store
+            /// showed, shows the project, change, approver and code it names, and on yes signs
+            /// the approval with this machine's key (made the first time) and shows the response
+            /// line to paste back there.
+            ConfirmPairing,
         ]
     );
 }

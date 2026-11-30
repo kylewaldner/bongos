@@ -33,6 +33,7 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

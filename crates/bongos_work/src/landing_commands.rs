@@ -3,9 +3,13 @@
 //! [`LandingView::command`].
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use bongos_approvals_model::Tone;
-use bongos_project_repo::{AuthorFilter, EndedState, LandMode};
+use bongos_approvals::pairing::{PAIRING_OFFER, PairingRequest, host_name};
+use bongos_approvals_model::{ApprovalStatement, Tone};
+use bongos_project_repo::{
+    ApprovalVerifiers, AuthorFilter, ChangeRow, EndedState, LandMode, PresignedRefused,
+};
 use bongos_project_repo::{
     ChangeState, HistoryEntry, HistoryFilter, ProjectRepo, ProjectRepositorySettings,
     SplitResolution,
@@ -13,8 +17,8 @@ use bongos_project_repo::{
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use chrono::Utc;
 use gpui::{
-    App, AppContext as _, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, Render, WeakEntity, Window,
+    App, AppContext as _, ClipboardItem, Context, DismissEvent, EventEmitter, FocusHandle,
+    Focusable, KeyDownEvent, Render, WeakEntity, Window,
 };
 use settings::Settings as _;
 use ui::{Label, LabelCommon as _, prelude::*};
@@ -187,6 +191,199 @@ pub(crate) fn execute(
             revert_change(repo, change_id, workspace, window, cx)
         }
     }
+}
+
+/// Approving `row` needs a signature this machine cannot make: offers to approve by pairing with
+/// a machine that holds the person's key. On yes, the request for `statement` is made, its line
+/// copied, and the response asked for. Declining writes nothing.
+pub(crate) fn offer_pairing(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    statement: ApprovalStatement,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    modals::pick(
+        workspace,
+        PAIRING_OFFER,
+        vec!["Yes, approve by pairing".to_string(), "No".to_string()],
+        1,
+        Box::new(move |choice, workspace, window, cx| {
+            if choice != 0 {
+                return;
+            }
+            let request = match PairingRequest::new(statement, &host_name()) {
+                Ok(request) => request,
+                Err(error) => {
+                    return show_toast(workspace, format!("Cannot pair: {error}"), cx);
+                }
+            };
+            start_pairing(repo, row, request, workspace, window, cx);
+        }),
+        window,
+        cx,
+    );
+}
+
+/// How many times one response is sent before the person is asked to approve again: a send
+/// that keeps failing is not a transient failure.
+const MAX_PAIRING_SENDS: u32 = 3;
+
+/// Copies `request`'s line and asks for its response.
+fn start_pairing(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    request: PairingRequest,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(request.line().to_string()));
+    ask_pairing_response(
+        repo,
+        row,
+        Rc::new(request),
+        String::new(),
+        0,
+        workspace,
+        window,
+        cx,
+    );
+}
+
+/// Shows the pairing `request`'s code and line and asks for the response, starting with
+/// `initial`, after `sends` failed sends of it. A response is taken only when it answers the
+/// request and verifies against the trusted approvers; it is then sent as the person's signed
+/// approval. A send that fails for a transient reason asks again with the same response, so
+/// nothing has to be signed twice, up to [`MAX_PAIRING_SENDS`] sends. A response refused because
+/// the request is too old makes a new request (a new date and code) to sign; any other refusal
+/// ends the pairing.
+fn ask_pairing_response(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    request: Rc<PairingRequest>,
+    initial: String,
+    sends: u32,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(trusted) = ApprovalVerifiers::get() else {
+        return show_toast(
+            workspace,
+            "Cannot pair: this process has no trusted approvers to verify against".to_string(),
+            cx,
+        );
+    };
+    let title = format!(
+        "Code {}. On the machine with your key run project: confirm pairing with this request \
+         (copied): {} Then paste its response here",
+        request.code(),
+        request.line()
+    );
+    let check: modals::Check = {
+        let request = request.clone();
+        let trusted = trusted.clone();
+        Rc::new(move |text: &str| {
+            if text.is_empty() {
+                return Err("Paste the response line (bar1...)".to_string());
+            }
+            request
+                .accept(text, &*trusted)
+                .map(|_| "Approve by pairing (weaker verification)".to_string())
+                .map_err(|error| error.to_string())
+        })
+    };
+    modals::ask_checked(
+        workspace,
+        title,
+        &initial,
+        check,
+        Box::new(move |line, workspace, window, cx| {
+            let signed = match request.accept(&line, &*trusted) {
+                Ok(signed) => signed,
+                Err(error) => return show_toast(workspace, format!("{error}"), cx),
+            };
+            let ctx = keyboard_context(window, cx);
+            cx.spawn_in(window, async move |workspace, cx| {
+                match repo
+                    .approve_presigned(&row.change_id, ctx, signed, now())
+                    .await
+                {
+                    Ok(approval) => {
+                        let message = format!(
+                            "Approved change {} on {} at {} ({}) by pairing, with weaker verification",
+                            row.change_id,
+                            row.branch,
+                            short_commit(&approval.commit),
+                            approval.name
+                        );
+                        toast_error(&workspace, message, cx);
+                    }
+                    Err(error) => {
+                        let refused = error.downcast_ref::<PresignedRefused>().cloned();
+                        workspace
+                            .update_in(cx, |workspace, window, cx| match refused {
+                                Some(PresignedRefused::Expired { .. }) => {
+                                    match request.renewed(now()) {
+                                        Ok(renewed) => {
+                                            show_toast(
+                                                workspace,
+                                                "The pairing request is too old to be taken; a \
+                                                 new one was made and copied, confirm it again"
+                                                    .to_string(),
+                                                cx,
+                                            );
+                                            start_pairing(repo, row, renewed, workspace, window, cx);
+                                        }
+                                        Err(error) => show_toast(
+                                            workspace,
+                                            format!("Cannot pair: {error}"),
+                                            cx,
+                                        ),
+                                    }
+                                }
+                                Some(refused) => show_toast(
+                                    workspace,
+                                    format!("The paired approval was refused: {refused}"),
+                                    cx,
+                                ),
+                                None if sends + 1 >= MAX_PAIRING_SENDS => show_toast(
+                                    workspace,
+                                    format!(
+                                        "Sending the paired approval failed {MAX_PAIRING_SENDS} \
+                                         times: {error:#}. Approve the change again to pair anew"
+                                    ),
+                                    cx,
+                                ),
+                                None => {
+                                    show_toast(
+                                        workspace,
+                                        format!("Sending the paired approval failed: {error:#}"),
+                                        cx,
+                                    );
+                                    ask_pairing_response(
+                                        repo,
+                                        row,
+                                        request,
+                                        line,
+                                        sends + 1,
+                                        workspace,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })
+                            .log_err();
+                    }
+                }
+            })
+            .detach();
+        }),
+        window,
+        cx,
+    );
 }
 
 /// `project: resolve split`: asks how, then resolves with the person at the keyboard.

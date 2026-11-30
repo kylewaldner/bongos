@@ -27,12 +27,17 @@ fn clock() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(0)
 }
 
-fn keyboard() -> Context {
+pub(crate) fn keyboard() -> Context {
     Context::at_keyboard(PersonAtKeyboard::for_test())
 }
 
 /// A project in a real git repository inside `root`, with its state store's writer.
 fn project(root: &TempDir) -> ProjectRepo {
+    project_with(root, "")
+}
+
+/// [`project`] whose `project.toml` ends with `policy`.
+pub(crate) fn project_with(root: &TempDir, policy: &str) -> ProjectRepo {
     let folder = root.path().join("project");
     let location = Location {
         id: "project-1".to_string(),
@@ -50,7 +55,7 @@ fn project(root: &TempDir) -> ProjectRepo {
     std::fs::create_dir_all(&definitions).unwrap();
     std::fs::write(
         definitions.join("project.toml"),
-        "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n",
+        format!("schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n{policy}"),
     )
     .unwrap();
     std::fs::write(
