@@ -838,6 +838,38 @@ impl Queues {
         })
     }
 
+    /// The project these queues belong to.
+    pub fn project(&self) -> &str {
+        &self.parts.project
+    }
+
+    /// Every item of every queue, by queue and then push order.
+    pub fn all_items(&self) -> Result<Vec<Item>> {
+        self.parts
+            .writer
+            .read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE)))
+    }
+
+    /// The queue and sequence number a person's reference names: `<queue>#<seq>` (as the lists
+    /// show it), `<queue>/<seq>`, or the item's id.
+    pub fn find_item(&self, reference: &str) -> Result<(String, u64)> {
+        for separator in ['#', '/'] {
+            if let Some((queue, seq)) = reference.rsplit_once(separator)
+                && let Ok(seq) = seq.parse::<u64>()
+                && !queue.is_empty()
+            {
+                return Ok((queue.to_string(), seq));
+            }
+        }
+        self.all_items()?
+            .into_iter()
+            .find(|item| item.id == reference)
+            .map(|item| (item.queue, item.seq))
+            .with_context(|| {
+                format!("{reference} names no queue item (like fixes#3, or an item id)")
+            })
+    }
+
     /// The items of `queue`, in push order.
     pub fn items(&self, queue: &str) -> Result<Vec<Item>> {
         self.parts
@@ -846,7 +878,7 @@ impl Queues {
     }
 }
 
-fn state_name(state: ItemState) -> &'static str {
+pub(crate) fn state_name(state: ItemState) -> &'static str {
     match state {
         ItemState::Open => "open",
         ItemState::Claimed => "claimed",

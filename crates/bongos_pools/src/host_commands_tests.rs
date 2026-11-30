@@ -1,0 +1,731 @@
+//! The host commands of `pool`, `queue` and `trigger`: each command over its real store (a state
+//! store in a temporary directory, the broker over real pool stores, the triggers over the fake run
+//! engine of the trigger tests), and the registered handlers reached through
+//! `EngineAccess::extension`. The clock is the test's; nothing sleeps.
+
+use std::sync::Arc;
+
+use bongos_engine_host::{EngineAccess, HostCommands};
+use bongos_pools_model::{ItemState, PoolKind};
+use bongos_project_repo::StateWriter;
+use bongos_workflow::RunStatus;
+use gpui::TestAppContext;
+use serde_json::{Value, json};
+use settings::Settings as _;
+use tempfile::TempDir;
+
+use crate::broker_tests::{POLL, World, ask, lease, need, pool, watch};
+use crate::host_commands::{
+    POOLS_OFF, POOLS_SCHEMA, PoolCommand, QUEUE_ITEMS_SCHEMA, QueueCommand, TRIGGERS_SCHEMA, by_of,
+    pool_reply, queue_reply, trigger_reply,
+};
+use crate::queues_tests::{FIXES, book, fields, queues};
+use crate::store_test_support::{host, writer};
+use crate::trigger_scheduler_tests::{project_with, use_pools_settings};
+use crate::triggers_tests::{Bench, base, days, entry, file, hours, minutes, nightly};
+use crate::{
+    FiringKind, FiringResult, PoolsEvent, PoolsSettings, QUEUES_FILE, Queues, RecordResult,
+    ReleaseWhy, TriggersCommand,
+};
+
+fn queue_writer(root: &TempDir) -> Arc<StateWriter> {
+    writer(&crate::broker_tests::location(root.path(), "p"))
+}
+
+fn push(queues: &Queues, text: &str, person: Option<&str>, attest: bool) -> Value {
+    queue_reply(
+        queues,
+        QueueCommand::Push {
+            queue: "fixes".to_string(),
+            fields: fields(&[("test", text)]),
+            unattended: None,
+            person: person.map(str::to_string),
+        },
+        attest,
+    )
+    .unwrap()
+}
+
+fn list(queues: &Queues, queue: Option<&str>, state: Option<&str>) -> Value {
+    queue_reply(
+        queues,
+        QueueCommand::List {
+            queue: queue.map(str::to_string),
+            state: state.map(str::to_string),
+        },
+        false,
+    )
+    .unwrap()["items"]
+        .clone()
+}
+
+fn refs(doc: &Value) -> Vec<&str> {
+    doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["ref"].as_str().unwrap())
+        .collect()
+}
+
+// ---- queue ----
+
+// A push answers with its item, and a list in the same writer shows it at once.
+#[test]
+fn a_pushed_item_is_in_the_next_list() {
+    let root = TempDir::new().unwrap();
+    let writer = queue_writer(&root);
+    let queues = queues("p", &writer, &book("p", FIXES));
+    assert_eq!(refs(&list(&queues, None, None)), Vec::<&str>::new());
+
+    let pushed = push(&queues, "cargo test", None, false);
+    assert_eq!(pushed["message"], "pushed item fixes#1");
+    assert_eq!(pushed["item"]["ref"], "fixes#1");
+    push(&queues, "second", None, false);
+
+    let doc = list(&queues, None, None);
+    assert_eq!(doc["schema"], QUEUE_ITEMS_SCHEMA);
+    assert_eq!(doc["project"], "p");
+    assert_eq!(refs(&doc), ["fixes#1", "fixes#2"]);
+    assert_eq!(doc["items"][0]["fields"]["test"], "cargo test");
+    assert_eq!(doc["items"][0]["state"], "open");
+    assert_eq!(refs(&list(&queues, Some("fixes"), Some("open"))).len(), 2);
+    assert!(refs(&list(&queues, Some("other"), None)).is_empty());
+    assert!(refs(&list(&queues, None, Some("done"))).is_empty());
+}
+
+// `by` is the person's name only from a peer that may speak for one; else `cli`.
+#[test]
+fn a_person_is_named_only_by_a_peer_that_may_attest_one() {
+    assert_eq!(by_of(Some("kim"), true), "kim");
+    assert_eq!(by_of(Some("kim"), false), "cli");
+    assert_eq!(by_of(None, true), "cli");
+    assert_eq!(by_of(Some("  "), true), "cli");
+
+    let root = TempDir::new().unwrap();
+    let queues = queues("p", &queue_writer(&root), &book("p", FIXES));
+    assert_eq!(
+        push(&queues, "a", Some("kim"), true)["item"]["pushed"]["by"],
+        "kim"
+    );
+    assert_eq!(
+        push(&queues, "b", Some("kim"), false)["item"]["pushed"]["by"],
+        "cli"
+    );
+    assert_eq!(
+        push(&queues, "c", None, true)["item"]["pushed"]["by"],
+        "cli"
+    );
+}
+
+#[test]
+fn a_push_the_queue_refuses_writes_nothing() {
+    let root = TempDir::new().unwrap();
+    let queues = queues("p", &queue_writer(&root), &book("p", FIXES));
+    let refused = |queue: &str, pairs: &[(&str, &str)]| {
+        queue_reply(
+            &queues,
+            QueueCommand::Push {
+                queue: queue.to_string(),
+                fields: fields(pairs),
+                unattended: None,
+                person: None,
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert!(refused("nope", &[("test", "x")]).contains("no queue `nope`"));
+    assert!(refused("fixes", &[]).contains("test"));
+    assert!(refused("fixes", &[("test", "token=abc")]).contains("secret"));
+    assert!(refs(&list(&queues, None, None)).is_empty());
+}
+
+#[test]
+fn the_payload_the_command_line_sends_is_read() {
+    let push: QueueCommand = serde_json::from_value(json!({
+        "verb": "push",
+        "queue": "fixes",
+        "fields": { "test": "x" },
+        "unattended": "off",
+    }))
+    .unwrap();
+    assert_eq!(
+        push,
+        QueueCommand::Push {
+            queue: "fixes".to_string(),
+            fields: fields(&[("test", "x")]),
+            unattended: Some(false),
+            person: None,
+        }
+    );
+    let on: QueueCommand =
+        serde_json::from_value(json!({ "verb": "push", "queue": "q", "unattended": "on" }))
+            .unwrap();
+    assert!(matches!(
+        on,
+        QueueCommand::Push {
+            unattended: Some(true),
+            ..
+        }
+    ));
+    let none: QueueCommand =
+        serde_json::from_value(json!({ "verb": "push", "queue": "q", "unattended": null }))
+            .unwrap();
+    assert!(matches!(
+        none,
+        QueueCommand::Push {
+            unattended: None,
+            ..
+        }
+    ));
+    assert!(
+        serde_json::from_value::<QueueCommand>(
+            json!({ "verb": "push", "queue": "q", "unattended": "maybe" })
+        )
+        .is_err()
+    );
+    assert_eq!(
+        serde_json::from_value::<QueueCommand>(json!({ "verb": "list" })).unwrap(),
+        QueueCommand::List {
+            queue: None,
+            state: None
+        }
+    );
+    assert!(serde_json::from_value::<QueueCommand>(json!({ "verb": "frob" })).is_err());
+}
+
+// Close and requeue take `<queue>#<seq>` or an item id; a closed item is open again with no
+// attempt; a list filters by state.
+#[test]
+fn close_and_requeue_name_an_item_by_reference_or_id() {
+    let root = TempDir::new().unwrap();
+    let queues = queues("p", &queue_writer(&root), &book("p", FIXES));
+    let first = push(&queues, "a", None, false);
+    push(&queues, "b", None, false);
+    let id = first["item"]["id"].as_str().unwrap().to_string();
+
+    let close = |item: &str, reason: &str, attest: bool| {
+        queue_reply(
+            &queues,
+            QueueCommand::Close {
+                item: item.to_string(),
+                reason: reason.to_string(),
+                person: Some("kim".to_string()),
+            },
+            attest,
+        )
+    };
+    let closed = close(&id, "not needed", true).unwrap();
+    assert_eq!(closed["message"], "item fixes#1 is closed");
+    assert_eq!(closed["item"]["ended"]["by"], "kim");
+    assert_eq!(closed["item"]["ended"]["why"], "not needed");
+    assert_eq!(refs(&list(&queues, None, Some("closed"))), ["fixes#1"]);
+    assert_eq!(refs(&list(&queues, None, Some("open"))), ["fixes#2"]);
+
+    assert!(
+        close("fixes#2", "  ", false)
+            .unwrap_err()
+            .to_string()
+            .contains("why")
+    );
+    assert!(close("fixes#9", "x", false).is_err());
+    assert!(close("not an item", "x", false).is_err());
+    let by_cli = close("fixes/2", "dup", false).unwrap();
+    assert_eq!(by_cli["item"]["ended"]["by"], "cli");
+
+    let requeue = |item: &str| {
+        queue_reply(
+            &queues,
+            QueueCommand::Requeue {
+                item: item.to_string(),
+                person: None,
+            },
+            false,
+        )
+    };
+    let reopened = requeue("fixes#1").unwrap();
+    assert_eq!(reopened["message"], "item fixes#1 is open again");
+    assert_eq!(reopened["item"]["state"], "open");
+    assert_eq!(reopened["item"]["attempts"], 0);
+    assert!(requeue("fixes#1").is_err(), "an open item is not requeued");
+    assert_eq!(refs(&list(&queues, None, Some("open"))), ["fixes#1"]);
+    assert!(
+        queue_reply(
+            &queues,
+            QueueCommand::List {
+                queue: None,
+                state: Some("sleeping".to_string())
+            },
+            false
+        )
+        .is_err()
+    );
+}
+
+// A claimed item is not closed: its run is cancelled first.
+#[test]
+fn a_claimed_item_is_not_closed() {
+    let root = TempDir::new().unwrap();
+    let writer = queue_writer(&root);
+    let queues = queues("p", &writer, &book("p", FIXES));
+    crate::queues_tests::put_item(&writer, 1, &[("test", "a")]);
+    writer
+        .transact(|tx| {
+            let key = bongos_pools_model::item_key("fixes", 1);
+            let mut item: bongos_pools_model::Item = tx
+                .kv(bongos_pools_model::QUEUES_NAMESPACE)
+                .get(&key)?
+                .unwrap()
+                .try_into()?;
+            item.state = ItemState::Claimed;
+            item.claim = Some(bongos_pools_model::Claim {
+                by: bongos_pools_model::ClaimBy::Lane("build-1".to_string()),
+                run: "run-1".to_string(),
+                since: crate::queues_tests::NOW.to_string(),
+            });
+            tx.kv(bongos_pools_model::QUEUES_NAMESPACE)
+                .put(&key, toml::Value::try_from(&item)?)
+        })
+        .unwrap();
+    let error = queue_reply(
+        &queues,
+        QueueCommand::Close {
+            item: "fixes#1".to_string(),
+            reason: "x".to_string(),
+            person: None,
+        },
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("cancel its run first"),
+        "{error}"
+    );
+    assert_eq!(refs(&list(&queues, None, Some("claimed"))), ["fixes#1"]);
+}
+
+// ---- trigger ----
+
+fn fire(name: &str, scheduled: bool, person: Option<&str>) -> TriggersCommand {
+    TriggersCommand::Fire {
+        name: name.to_string(),
+        scheduled,
+        person: person.map(str::to_string),
+    }
+}
+
+fn send(
+    bench: &Bench,
+    command: TriggersCommand,
+    attest: bool,
+    cx: &mut TestAppContext,
+) -> anyhow::Result<Value> {
+    let answer = cx.update(|cx| trigger_reply(&bench.triggers, command, attest, cx));
+    cx.run_until_parked();
+    answer
+}
+
+#[test]
+fn the_payload_the_command_line_sends_to_a_trigger_is_read() {
+    assert_eq!(
+        serde_json::from_value::<TriggersCommand>(
+            json!({ "verb": "fire", "name": "nightly", "scheduled": true })
+        )
+        .unwrap(),
+        fire("nightly", true, None)
+    );
+    assert_eq!(
+        serde_json::from_value::<TriggersCommand>(json!({ "verb": "fire", "name": "n" })).unwrap(),
+        fire("n", false, None)
+    );
+    assert_eq!(
+        serde_json::from_value::<TriggersCommand>(json!({ "verb": "list" })).unwrap(),
+        TriggersCommand::List
+    );
+    let record = TriggersCommand::RecordResult(RecordResult {
+        name: "n".to_string(),
+        run: "r".to_string(),
+        result: FiringResult::Skipped { why: "x".into() },
+    });
+    let sent = serde_json::to_value(&record).unwrap();
+    assert_eq!(sent["verb"], "record_result");
+    assert_eq!(
+        serde_json::from_value::<TriggersCommand>(sent).unwrap(),
+        record
+    );
+}
+
+// A firing by hand names the person only from a peer that may speak for one.
+#[gpui::test]
+fn a_manual_firing_is_by_the_person_or_by_the_command_line(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let fired = send(&bench, fire("nightly", false, Some("kim")), true, cx).unwrap();
+    assert_eq!(fired["outcome"], "claimed");
+    let run = fired["run"].as_str().unwrap().to_string();
+    assert_eq!(bench.last_run("nightly"), run);
+    let entry = bench.record("nightly").history.pop().unwrap();
+    assert_eq!(
+        (entry.firing, entry.by.as_deref()),
+        (FiringKind::Manual, Some("kim"))
+    );
+
+    // The first run ended: a second firing by a peer that may not speak for a person is by `cli`.
+    bench.engine.set(&run, RunStatus::Succeeded);
+    let again = send(&bench, fire("nightly", false, Some("kim")), false, cx).unwrap();
+    assert_eq!(again["outcome"], "claimed", "{again}");
+    let entry = bench.record("nightly").history.pop().unwrap();
+    assert_eq!(
+        (entry.firing, entry.by.as_deref()),
+        (FiringKind::Manual, Some("cli"))
+    );
+}
+
+#[gpui::test]
+fn a_firing_of_an_undeclared_trigger_or_while_drained_is_refused(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let error = send(&bench, fire("nope", false, None), false, cx).unwrap_err();
+    assert!(error.to_string().contains("no trigger nope"), "{error}");
+    bench.triggers.set_drained(true);
+    let error = send(&bench, fire("nightly", false, None), false, cx).unwrap_err();
+    assert!(
+        error.to_string().contains(crate::triggers::DRAINING),
+        "{error}"
+    );
+    assert!(bench.engine.requests().is_empty());
+    assert_eq!(bench.record("nightly"), Default::default());
+}
+
+// A scheduled firing outside every slot records a note and does nothing; at a slot it fires once,
+// and the same slot is not fired again.
+#[gpui::test]
+fn a_scheduled_firing_fires_only_within_its_slot(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    bench.at(hours(1));
+    let answer = send(&bench, fire("nightly", true, None), false, cx).unwrap();
+    assert_eq!(answer["outcome"], "outside_slot");
+    assert_eq!(
+        answer["message"],
+        "nightly: scheduled firing outside its slot; nothing fired"
+    );
+    assert!(bench.engine.requests().is_empty());
+    let record = bench.record("nightly");
+    assert_eq!(record.last_slot, None, "no slot was dealt with");
+    assert_eq!(record.last_run, None);
+    let note = record.history.last().unwrap();
+    assert_eq!(note.firing, FiringKind::Missed);
+    assert_eq!(note.note.as_deref(), Some(crate::OUTSIDE_SLOT));
+    assert_eq!(note.run, None);
+
+    // 31 minutes after the 03:00 slot is outside the tolerance of 30.
+    bench.at(hours(3) + minutes(31));
+    let late = send(&bench, fire("nightly", true, None), false, cx).unwrap();
+    assert_eq!(late["outcome"], "outside_slot");
+    assert!(bench.engine.requests().is_empty());
+
+    bench.at(hours(3) + minutes(5));
+    let fired = send(&bench, fire("nightly", true, None), false, cx).unwrap();
+    assert_eq!(fired["outcome"], "claimed", "{fired}");
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(
+        bench.record("nightly").last_slot,
+        Some(crate::triggers::stamp(&(base() + hours(3))))
+    );
+
+    for _ in 0..2 {
+        let duplicate = send(&bench, fire("nightly", true, None), false, cx).unwrap();
+        assert_eq!(duplicate["outcome"], "duplicate");
+    }
+    assert_eq!(bench.engine.requests().len(), 1, "the slot fired once");
+
+    // The next day's slot is a new one.
+    bench.at(days(1) + hours(3));
+    let next = send(&bench, fire("nightly", true, None), false, cx).unwrap();
+    assert!(
+        matches!(next["outcome"].as_str(), Some("claimed" | "skipped")),
+        "{next}"
+    );
+}
+
+// A scheduled firing of a trigger with no timer is refused.
+#[gpui::test]
+fn a_scheduled_firing_needs_a_timer(cx: &mut TestAppContext) {
+    let text = file(&[entry(
+        "after",
+        "{ run_ended = { workflow = \"check\", result = \"failed\" } }",
+        "{ workflow = \"fix\" }",
+        "",
+    )]);
+    let bench = Bench::new("p", &text, cx);
+    let error = send(&bench, fire("after", true, None), false, cx).unwrap_err();
+    assert!(error.to_string().contains("has no timer"), "{error}");
+    assert!(bench.record("after").history.is_empty());
+    // By hand it fires.
+    let fired = send(&bench, fire("after", false, None), false, cx).unwrap();
+    assert_eq!(fired["outcome"], "claimed");
+}
+
+#[gpui::test]
+fn trigger_list_names_the_schema_and_each_trigger(cx: &mut TestAppContext) {
+    let text = file(&[
+        nightly(""),
+        entry(
+            "after",
+            "{ run_ended = { workflow = \"check\", result = \"failed\" } }",
+            "{ workflow = \"fix\" }",
+            "",
+        ),
+    ]);
+    let bench = Bench::new("p", &text, cx);
+    bench.at(hours(1));
+    let listed = send(&bench, TriggersCommand::List, false, cx).unwrap();
+    let doc = &listed["triggers"];
+    assert_eq!(doc["schema"], TRIGGERS_SCHEMA);
+    assert_eq!(doc["project"], "p");
+    let triggers = doc["triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 2);
+    assert_eq!(triggers[0]["name"], "nightly");
+    assert_eq!(triggers[0]["on"]["kind"], "timer");
+    assert_eq!(
+        triggers[0]["next_slot"],
+        crate::triggers::stamp(&(base() + hours(3)))
+    );
+    assert_eq!(triggers[0]["last_result"], Value::Null);
+    assert_eq!(triggers[1]["on"]["kind"], "run_ended");
+    assert_eq!(triggers[1]["next_slot"], Value::Null);
+
+    bench.at(hours(3));
+    let fired = send(&bench, fire("nightly", true, None), false, cx).unwrap();
+    let run = fired["run"].as_str().unwrap();
+    let listed = send(&bench, TriggersCommand::List, false, cx).unwrap();
+    let nightly = &listed["triggers"]["triggers"][0];
+    assert_eq!(nightly["last_run"], run);
+    assert!(
+        nightly["last_result"]
+            .as_str()
+            .unwrap()
+            .starts_with("started run"),
+        "{nightly}"
+    );
+    assert_eq!(nightly["history"].as_array().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn a_recorded_result_replaces_the_one_a_firing_left(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let fired = send(&bench, fire("nightly", false, None), false, cx).unwrap();
+    let run = fired["run"].as_str().unwrap().to_string();
+    let record = |run: &str| {
+        TriggersCommand::RecordResult(RecordResult {
+            name: "nightly".to_string(),
+            run: run.to_string(),
+            result: FiringResult::Failed {
+                why: "the lanes did not start".to_string(),
+            },
+        })
+    };
+    let answer = send(&bench, record(&run), false, cx).unwrap();
+    assert_eq!(answer["recorded"], true);
+    assert_eq!(
+        bench.record("nightly").last_result,
+        Some(FiringResult::Failed {
+            why: "the lanes did not start".to_string()
+        })
+    );
+    let none = send(&bench, record("another-run"), false, cx).unwrap();
+    assert_eq!(none["recorded"], false);
+}
+
+// ---- pool ----
+
+#[gpui::test]
+fn pool_status_lists_holds_and_waiters_and_release_frees_the_next(cx: &mut TestAppContext) {
+    let world = World::new();
+    let a = world.project(
+        cx,
+        "a",
+        host(1),
+        vec![pool("db", PoolKind::Mutex, 1)],
+        vec![pool("gpu", PoolKind::Slots, 2)],
+    );
+    let first = watch(cx, a.broker.acquire(ask("job-1", &[need("db")])));
+    cx.run_until_parked();
+    let held = lease(&first);
+    let second = watch(cx, a.broker.acquire(ask("job-2", &[need("db")])));
+    cx.run_until_parked();
+
+    let status = |cx: &mut TestAppContext| {
+        let task = pool_reply(&a.broker, PoolCommand::Status, false).unwrap();
+        cx.run_until_parked();
+        cx.foreground_executor().block_on(task).unwrap()["status"].clone()
+    };
+    let doc = status(cx);
+    assert_eq!(doc["schema"], POOLS_SCHEMA);
+    assert_eq!(doc["project"], "a");
+    let pools = doc["pools"].as_array().unwrap();
+    let named = |name: &str| {
+        pools
+            .iter()
+            .find(|pool| pool["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let db = named("db");
+    assert_eq!(
+        (db["scope"].as_str(), db["kind"].as_str()),
+        (Some("project"), Some("mutex"))
+    );
+    assert_eq!(db["holds"].as_array().unwrap().len(), 1);
+    assert_eq!(db["holds"][0]["owner"], "job-1");
+    assert_eq!(db["waiters"][0]["position"], 1);
+    assert_eq!(db["waiters"][0]["owner"], "job-2");
+    assert_eq!(named("gpu")["scope"], "machine");
+    let hold = db["holds"][0]["id"].as_str().unwrap().to_string();
+    assert!(hold.starts_with("db#"), "{hold}");
+
+    // Releasing by hand frees the next waiter in the same transaction.
+    let release = |hold: &str, cx: &mut TestAppContext| {
+        let task = pool_reply(
+            &a.broker,
+            PoolCommand::Release {
+                hold: hold.to_string(),
+                person: Some("kim".to_string()),
+            },
+            true,
+        )?;
+        cx.run_until_parked();
+        cx.foreground_executor().block_on(task)
+    };
+    let answer = release(&hold, cx).unwrap();
+    assert_eq!(
+        answer["message"],
+        format!("released {hold} (it was held by holder job-1)")
+    );
+    cx.run_until_parked();
+    let next = lease(&second);
+    let doc = status(cx);
+    let db = doc["pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pool| pool["name"] == "db")
+        .unwrap();
+    assert_eq!(db["holds"][0]["owner"], "job-2");
+    assert!(db["waiters"].as_array().unwrap().is_empty());
+    assert!(a.events.borrow().iter().any(|event| matches!(
+        event,
+        PoolsEvent::Released { why: ReleaseWhy::ByHand { by }, .. } if by == "kim"
+    )));
+
+    // A released hold is not released twice, and the lease that lost it drops quietly.
+    assert!(release(&hold, cx).is_err());
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(
+        crate::broker_tests::holds(&crate::broker_tests::read(&a).0, "db"),
+        ["job-2"],
+        "the lease that lost the hold released nothing of the next one"
+    );
+    assert!(release("db", cx).is_err());
+    assert!(release("db#x", cx).is_err());
+    drop(next);
+    world.advance(cx, POLL);
+}
+
+// ---- the registered handlers ----
+
+#[gpui::test]
+async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let machine = TempDir::new().unwrap();
+    let repo = project_with(root.path(), &[(QUEUES_FILE, FIXES)]).await;
+    use_pools_settings(cx, machine.path(), &repo);
+    cx.update(|cx| {
+        crate::host_commands::register(cx);
+        cx.set_global(crate::Registration {
+            queues: Some(book("p", FIXES)),
+            ..Default::default()
+        });
+        for namespace in ["pool", "queue", "trigger"] {
+            assert!(
+                HostCommands::handler(namespace, cx).is_some(),
+                "{namespace}"
+            );
+        }
+        for namespace in ["pools", "queues", "triggers"] {
+            assert!(
+                HostCommands::handler(namespace, cx).is_none(),
+                "{namespace}"
+            );
+        }
+    });
+    let access = EngineAccess::Local(repo.clone());
+    let ask = |payload: Value, cx: &mut TestAppContext| {
+        cx.update(|cx| access.extension("queue", payload, cx))
+    };
+
+    // A push and the list that follows it, in the same writer.
+    let pushed = ask(
+        json!({ "verb": "push", "queue": "fixes", "fields": { "test": "x" }, "person": "kim" }),
+        cx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pushed["item"]["pushed"]["by"], "kim",
+        "a window may name a person"
+    );
+    let listed = ask(json!({ "verb": "list" }), cx).await.unwrap();
+    assert_eq!(listed["items"]["schema"], QUEUE_ITEMS_SCHEMA);
+    assert_eq!(refs(&listed["items"]), ["fixes#1"]);
+
+    let error = ask(json!({ "verb": "frob" }), cx).await.unwrap_err();
+    assert!(
+        error.to_string().contains("reading the queue command"),
+        "{error}"
+    );
+
+    // No broker and no triggers run in this process, and the answer says so.
+    let error = cx
+        .update(|cx| access.extension("pool", json!({ "verb": "status" }), cx))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not open"), "{error}");
+    let error = cx
+        .update(|cx| access.extension("trigger", json!({ "verb": "list" }), cx))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not running"), "{error}");
+
+    // With pools off every namespace refuses and nothing is written.
+    cx.update(|cx| {
+        let mut off = PoolsSettings::get_global(cx).clone();
+        off.enabled = false;
+        PoolsSettings::override_global(off, cx);
+    });
+    for (namespace, payload) in [
+        ("pool", json!({ "verb": "status" })),
+        (
+            "queue",
+            json!({ "verb": "push", "queue": "fixes", "fields": { "test": "y" } }),
+        ),
+        ("trigger", json!({ "verb": "list" })),
+    ] {
+        let error = cx
+            .update(|cx| access.extension(namespace, payload, cx))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), POOLS_OFF, "{namespace}");
+    }
+    let writer = repo
+        .state()
+        .and_then(|state| state.writer())
+        .unwrap()
+        .clone();
+    let items: Vec<_> = writer
+        .read(|read| crate::queues::read_all_items(&read.kv(bongos_pools_model::QUEUES_NAMESPACE)))
+        .unwrap();
+    assert_eq!(items.len(), 1, "a refused push writes nothing");
+}

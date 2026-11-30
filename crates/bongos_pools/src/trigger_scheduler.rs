@@ -177,6 +177,20 @@ impl Triggers {
         slots.last().cloned()
     }
 
+    /// The next slot of trigger `name`'s effective schedule after now; `None` for a trigger with no
+    /// timer or no next slot.
+    pub fn next_slot(&self, name: &str) -> Option<DateTime<Utc>> {
+        let decl = self.decl(name)?;
+        let schedule = self.effective(&decl)?;
+        let record = self.record(name).ok().flatten().unwrap_or_default();
+        let now = self.now();
+        let anchor = record
+            .last_fired()
+            .or(record.first_evaluated())
+            .unwrap_or(now);
+        slot_after(&schedule.schedule, &now, &anchor, self.0.parts.zone)
+    }
+
     fn tolerance(&self) -> chrono::Duration {
         chrono::Duration::minutes(i64::from(self.limits().tolerance_minutes))
     }

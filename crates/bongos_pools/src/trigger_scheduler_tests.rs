@@ -342,7 +342,7 @@ async fn trigger_project(root: &std::path::Path, triggers: &str) -> ProjectRepo 
 }
 
 /// A project `p` whose one commit, the verified one, has `files` in its definitions.
-async fn project_with(root: &std::path::Path, files: &[(&str, &str)]) -> ProjectRepo {
+pub(crate) async fn project_with(root: &std::path::Path, files: &[(&str, &str)]) -> ProjectRepo {
     let location = crate::broker_tests::location(root, "p");
     let definitions = location.repository.join(DEFINITIONS_DIR);
     let project = ("project.toml", "schema = 1\nid = \"p\"\ntitle = \"P\"\n");
@@ -371,7 +371,11 @@ async fn project_with(root: &std::path::Path, files: &[(&str, &str)]) -> Project
 }
 
 /// Pools on, the machine store in `machine`, and `repo` the only open project.
-fn use_pools_settings(cx: &mut TestAppContext, machine: &std::path::Path, repo: &ProjectRepo) {
+pub(crate) fn use_pools_settings(
+    cx: &mut TestAppContext,
+    machine: &std::path::Path,
+    repo: &ProjectRepo,
+) {
     cx.update(|cx| {
         let store = SettingsStore::test(cx);
         cx.set_global(store);

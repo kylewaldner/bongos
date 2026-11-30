@@ -28,6 +28,7 @@ mod goals;
 mod guards;
 pub mod hooks;
 mod hooks_system;
+pub mod host_commands;
 pub mod lanes;
 mod machine_store;
 mod mixed;
@@ -36,6 +37,7 @@ mod participant;
 mod project_store;
 pub mod queues;
 mod queues_exporter;
+mod read_modes;
 mod references;
 mod settings;
 mod store;
@@ -116,10 +118,10 @@ pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, t
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, FiredItem, Firing, FiringKind, FiringMarker,
-    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, PreflightCheck,
-    RecordResult, SettledMarkers, TRIGGERS_COMMANDS, TRIGGERS_NAMESPACE, TriggerClock,
-    TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight, TriggerQueues,
-    TriggerRecord, Triggers, TriggersCommand, TriggersParts, consumer_unattended,
+    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, OUTSIDE_SLOT,
+    PreflightCheck, RecordResult, SettledMarkers, TRIGGERS_COMMANDS, TRIGGERS_NAMESPACE,
+    TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight,
+    TriggerQueues, TriggerRecord, Triggers, TriggersCommand, TriggersParts, consumer_unattended,
     preflight_refusal_text, preflight_timeout_text, push_fields, read_trigger, source_text,
     system_trigger_clock, trigger_overrides,
 };
@@ -169,6 +171,9 @@ pub fn init(cx: &mut App) {
     TriggersSettings::register(cx);
     HooksSettings::register(cx);
     cx.set_global(Registration::default());
+    // The handlers refuse while `pools.enabled` is off, so they are served from the start.
+    host_commands::register(cx);
+    read_modes::register(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
@@ -499,6 +504,8 @@ mod guard_tests;
 mod handover_tests;
 #[cfg(test)]
 mod hooks_tests;
+#[cfg(test)]
+mod host_commands_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
