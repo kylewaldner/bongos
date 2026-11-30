@@ -22,7 +22,7 @@ use crate::window::{
     show_key_line, trust_key_line,
 };
 
-pub(crate) fn clock() -> DateTime<Utc> {
+fn clock() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(0)
 }
 

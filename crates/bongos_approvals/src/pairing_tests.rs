@@ -1,27 +1,39 @@
 //! Approving by pairing between two machines: one whose key store cannot be reached and one that
 //! holds the person's key, each an in-memory key store (never a keyring), with real git and a real
-//! state store in temporary directories, and one clock read per test that every time is derived
-//! from.
+//! state store in temporary directories, and a fixed clock (never the wall clock) that every time
+//! is derived from.
 
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use anyhow::anyhow;
 use bongos_approvals_model::{
-    ApprovalStatement, ApproverState, FixedApprovers, FixedKey, Method, RowState, WeakerReason,
-    pairing_code,
+    ApprovalStatement, ApproverState, FixedApprovers, FixedKey, Method, PairingError, RowState,
+    SignedApproval, UnverifiedReason, WeakerReason, pairing_code,
 };
 use bongos_project_repo::{
-    Identity, LandMode, LandRequest, LandingResult, NeedsSignature, ProjectRepo,
+    ClientKind, HostBoundary, Identity, LandMode, LandRequest, LandingResult, NeedsSignature,
+    PeerIdentity, PresignedRefused, ProjectRepo, RepoCommand, RepoReply, StateHandle, StateOp,
+    StateSink, StateStore, peer_identity,
 };
-use bongos_project_repo_model::ChangeMeta;
 use bongos_project_repo_model::checks::{APPROVAL_CHECK, CheckOutcome};
-use chrono::{DateTime, Utc};
+use bongos_project_repo_model::{Author, ChangeMeta};
+use chrono::{DateTime, Duration, Utc};
 use futures::executor::block_on;
 use tempfile::TempDir;
 
 use crate::keys::{ApprovalKeyStore as _, FakeKeyStore};
 use crate::pairing::{AcceptError, ConfirmScreen, PairingRequest, confirm_request, read_request};
 use crate::window::{ProcessKind, SharedKeyStore, process_signer};
-use crate::window_tests::{clock, keyboard, project_with};
+use crate::window_tests::{keyboard, project_with};
+
+/// The time every pairing test runs at.
+const NOW_SECONDS: i64 = 1_772_452_800; // 2026-03-02T12:00:00Z
+
+fn fixed_now() -> DateTime<Utc> {
+    DateTime::from_timestamp(NOW_SECONDS, 0).expect("a valid time")
+}
 
 /// The machine without a usable key store: a project whose signer cannot reach its store, with
 /// signed approvals enforced, and an open change of the person at the keyboard.
@@ -32,7 +44,7 @@ struct Requesting {
 }
 
 fn requesting(root: &TempDir, policy: &str) -> Requesting {
-    let now = clock();
+    let now = fixed_now();
     let repo = project_with(root, policy);
     let store = Arc::new(FakeKeyStore::new());
     store.set_unavailable(true);
@@ -251,18 +263,18 @@ fn a_response_to_another_request_is_refused() {
     // A response signed with a key the requesting machine does not trust is refused too.
     let stranger = KeyMachine::new();
     let unknown = stranger.confirm(mine.line());
-    assert!(matches!(
+    assert_eq!(
         mine.accept(&unknown, &trusted),
-        Err(AcceptError::Unverified(_))
-    ));
+        Err(AcceptError::Unverified(UnverifiedReason::UnknownKey.text()))
+    );
     // And so is a line that is not a response.
-    assert!(matches!(
+    assert_eq!(
         mine.accept(mine.line(), &trusted),
-        Err(AcceptError::Malformed(_))
-    ));
-    assert!(
-        mine.accept(&response.replacen("bar1.", "ba1.", 1), &trusted)
-            .is_err()
+        Err(AcceptError::Malformed(PairingError::BadPrefix))
+    );
+    assert_eq!(
+        mine.accept(&response.replacen("bar1.", "ba1.", 1), &trusted),
+        Err(AcceptError::Malformed(PairingError::BadPrefix))
     );
     assert_eq!(side.rows(), 0);
     assert!(theirs.accept(&response, &trusted).is_ok());
@@ -289,12 +301,16 @@ fn a_paired_approval_waits_when_the_policy_refuses_weaker_ones() {
     assert_eq!(side.rows(), 1);
 
     let outcome = side.check();
-    assert_ne!(outcome, CheckOutcome::Pass);
-    let shown = format!("{outcome:?}");
-    assert!(
-        shown.contains("weaker verification (confirmed by pairing from another machine)")
-            && shown.contains("which the project's policy refuses"),
-        "{shown}"
+    let CheckOutcome::NoVerdict { reason, .. } = &outcome else {
+        panic!("the change should wait, not {outcome:?}");
+    };
+    assert_eq!(
+        reason,
+        &format!(
+            "waiting for approval: the approval by {person} has weaker verification \
+             (confirmed by pairing from another machine), which the project's policy refuses; \
+             no person approved this version of the change; run project: approve"
+        )
     );
 }
 
@@ -351,4 +367,229 @@ fn the_confirm_screen_shows_the_change_id_and_the_code() {
             .any(|line| line.starts_with("Subject"))
     );
     assert_eq!(unknown.code, request.code());
+}
+
+/// The host end of a window's socket in this process, at the fixed clock, whose first
+/// `failures` commands are lost in transit (as a dropped connection loses them) before reaching
+/// the host.
+struct FlakyHost {
+    host: ProjectRepo,
+    peer: PeerIdentity,
+    now: DateTime<Utc>,
+    failures: AtomicUsize,
+}
+
+impl StateSink for FlakyHost {
+    fn apply(&self, _ops: Vec<StateOp>, _origin: Author) -> gpui::Task<anyhow::Result<()>> {
+        gpui::Task::ready(Err(anyhow!("the pairing tests write no state ops")))
+    }
+
+    fn repo(&self, command: RepoCommand) -> gpui::Task<anyhow::Result<RepoReply>> {
+        let lost = self
+            .failures
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if lost {
+            return gpui::Task::ready(Err(anyhow!("the connection to the host was reset")));
+        }
+        let boundary = HostBoundary::new(self.host.clone());
+        let reply = std::thread::scope(|scope| {
+            scope
+                .spawn(|| block_on(boundary.accept_now(command, &self.peer, self.now)))
+                .join()
+                .expect("the host thread")
+        });
+        gpui::Task::ready(reply)
+    }
+}
+
+/// A window of another process on `host`'s project (it holds no writer), whose first `failures`
+/// commands to the host are lost, verifying against `trusted`.
+fn window_of(host: &ProjectRepo, failures: usize, trusted: FixedApprovers) -> ProjectRepo {
+    let (stream, _other_end) = UnixStream::pair().unwrap();
+    let peer = peer_identity(&stream, ClientKind::Window).unwrap();
+    assert!(peer.may_attest_person(), "{peer:?}");
+    let reader = StateStore::open_reader(host.location()).unwrap();
+    let window = ProjectRepo::new(host.location().clone(), host.git().clone())
+        .with_state(StateHandle::Reader(Arc::new(reader)));
+    window.replace_sink(Arc::new(FlakyHost {
+        host: host.clone(),
+        peer,
+        now: fixed_now(),
+        failures: AtomicUsize::new(failures),
+    }));
+    window.set_approval_verifiers(Arc::new(trusted));
+    window.set_approval_integrity_enforced(true);
+    window
+}
+
+#[test]
+fn a_send_lost_in_transit_is_sent_again_with_the_same_response() {
+    let root = TempDir::new().unwrap();
+    let side = requesting(&root, "");
+    let keys = KeyMachine::new();
+    let person = keyboard().author.name;
+
+    let request = side.request();
+    let response = keys.confirm(request.line());
+    let trusted = keys.trusted(&person);
+    side.repo
+        .set_approval_verifiers(Arc::new(keys.trusted(&person)));
+    let window = window_of(&side.repo, 1, keys.trusted(&person));
+
+    let signed = request.accept(&response, &trusted).unwrap();
+    let error = block_on(window.approve_presigned(&side.change_id, keyboard(), signed, side.now))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the connection to the host was reset"),
+        "{error:#}"
+    );
+    assert!(error.downcast_ref::<PresignedRefused>().is_none());
+    assert_eq!(side.rows(), 0);
+
+    // The same response, taken again, is sent and written by the host.
+    let signed = request.accept(&response, &trusted).unwrap();
+    let row =
+        block_on(window.approve_presigned(&side.change_id, keyboard(), signed.clone(), side.now))
+            .unwrap();
+    assert_eq!(row.signed.as_deref(), Some(signed.to_line().as_str()));
+    assert_eq!(side.rows(), 1);
+    assert_eq!(side.check(), CheckOutcome::Pass);
+}
+
+#[test]
+fn an_expired_pairing_is_refused_and_a_renewed_request_is_taken() {
+    let root = TempDir::new().unwrap();
+    let side = requesting(&root, "");
+    let keys = KeyMachine::new();
+    let person = keyboard().author.name;
+    let trusted = keys.trusted_after_confirming(&side);
+    side.repo.set_approval_verifiers(Arc::new(trusted.clone()));
+
+    // The response comes back eleven minutes after the request was made.
+    let request = side.request();
+    let signed = request
+        .accept(&keys.confirm(request.line()), &trusted)
+        .unwrap();
+    let later = side.now + Duration::minutes(11);
+    let error = block_on(
+        side.repo
+            .approve_presigned(&side.change_id, keyboard(), signed, later),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<PresignedRefused>(),
+        Some(&PresignedRefused::Expired { at: side.now })
+    );
+    assert_eq!(side.rows(), 0);
+
+    // Through the host the window refuses it too, before sending anything.
+    let window = window_of(&side.repo, 0, keys.trusted(&person));
+    let signed = request
+        .accept(&keys.confirm(request.line()), &trusted)
+        .unwrap();
+    let error =
+        block_on(window.approve_presigned(&side.change_id, keyboard(), signed, later)).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<PresignedRefused>(),
+        Some(&PresignedRefused::Expired { at: side.now })
+    );
+    assert_eq!(side.rows(), 0);
+
+    // A renewed request has a new date and code, and its response is taken.
+    let renewed = request.renewed(later).unwrap();
+    assert_eq!(renewed.statement().at, later);
+    assert_ne!(renewed.code(), request.code());
+    assert_ne!(renewed.line(), request.line());
+    assert_eq!(renewed.statement().method, request.statement().method);
+    let signed = renewed
+        .accept(&keys.confirm(renewed.line()), &trusted)
+        .unwrap();
+    block_on(
+        side.repo
+            .approve_presigned(&side.change_id, keyboard(), signed, later),
+    )
+    .unwrap();
+    assert_eq!(side.rows(), 1);
+}
+
+#[test]
+fn an_untrusted_or_forged_signed_approval_writes_no_row() {
+    let root = TempDir::new().unwrap();
+    let side = requesting(&root, "");
+    let keys = KeyMachine::new();
+    let trusted = keys.trusted_after_confirming(&side);
+    side.repo.set_approval_verifiers(Arc::new(trusted));
+
+    // Signed by a key the requesting machine does not trust, bypassing the response check.
+    let request = side.request();
+    let stranger = KeyMachine::new();
+    let untrusted = signed_of(&stranger.confirm(request.line()));
+    let error =
+        block_on(
+            side.repo
+                .approve_presigned(&side.change_id, keyboard(), untrusted, side.now),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<PresignedRefused>(),
+        Some(&PresignedRefused::Unverified(
+            UnverifiedReason::UnknownKey.text()
+        ))
+    );
+
+    // Signed by the trusted key, then altered: the signature no longer covers it.
+    let mut forged = signed_of(&keys.confirm(request.line()));
+    forged.statement.method = Method::Keyring;
+    let error =
+        block_on(
+            side.repo
+                .approve_presigned(&side.change_id, keyboard(), forged, side.now),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<PresignedRefused>(),
+            Some(PresignedRefused::Unverified(_))
+        ),
+        "{error:#}"
+    );
+
+    // Signed by the trusted key for another approver.
+    let mut other = request.statement().clone();
+    other.approver = "someone else".to_string();
+    let theirs = PairingRequest::new(other, "laptop").unwrap();
+    let error = block_on(side.repo.approve_presigned(
+        &side.change_id,
+        keyboard(),
+        signed_of(&keys.confirm(theirs.line())),
+        side.now,
+    ))
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<PresignedRefused>(),
+        Some(&PresignedRefused::OtherApprover {
+            signed: "someone else".to_string(),
+            name: keyboard().author.name,
+        })
+    );
+    assert_eq!(side.rows(), 0);
+}
+
+/// The signed approval a pairing response line carries, read without checking it.
+fn signed_of(response: &str) -> SignedApproval {
+    let rest = response.strip_prefix("bar1.").expect("a response line");
+    SignedApproval::from_line(&format!("ba1.{rest}")).unwrap()
+}
+
+impl KeyMachine {
+    /// The trusted approvers of `side`'s person, once this machine made the person's key by
+    /// confirming a request of `side`.
+    fn trusted_after_confirming(&self, side: &Requesting) -> FixedApprovers {
+        let request = side.request();
+        self.confirm(request.line());
+        self.trusted(&keyboard().author.name)
+    }
 }
