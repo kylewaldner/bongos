@@ -1239,7 +1239,7 @@ fn a_run_on_a_task_in_two_repositories_gets_a_run_worktree_of_each_and_a_restart
 
     let primary = lifecycle.worktree(&run).unwrap().clone();
     let record = lifecycle.record(&run).unwrap().clone();
-    assert_eq!(record.repos, [docs.clone()]);
+    assert_eq!(record.repos, std::slice::from_ref(&docs));
     let first = record.attempts[0].trees.clone();
     assert_eq!(first.len(), 2);
     assert_eq!(
@@ -1365,7 +1365,7 @@ fn a_lane_run_takes_the_trees_of_its_job_and_refuses_a_missing_one() {
             RepoTree {
                 repo: "app".to_string(),
                 path: lane_app.clone(),
-                branch: primary.branch.clone(),
+                branch: primary.branch,
             },
             RepoTree {
                 repo: "docs".to_string(),
@@ -1379,7 +1379,7 @@ fn a_lane_run_takes_the_trees_of_its_job_and_refuses_a_missing_one() {
     let fresh = StartRequest {
         trees: vec![RepoTree {
             repo: "docs".to_string(),
-            path: lane_docs.clone(),
+            path: lane_docs,
             branch: "run-branch".to_string(),
         }],
         ..with_workflow("single")

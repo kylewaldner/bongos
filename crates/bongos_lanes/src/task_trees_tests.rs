@@ -547,7 +547,7 @@ async fn a_prepared_job_in_two_repositories_holds_both_trees_and_its_run_gets_bo
     let app_tip = fixture.tip();
     let lib_tip = path_of(&fixture, "tree:lib");
     let run_branch = run_branch_name(TASK_BRANCH, RUN_1, 1);
-    let job_trees = setup.trees.clone().unwrap();
+    let job_trees = setup.trees.unwrap();
     assert_eq!(job_trees.primary(), app_tip);
     assert_eq!(job_trees.tip("lib"), Some(lib_tip.as_path()));
     assert_eq!(job_trees.branch("lib"), Some(run_branch.as_str()));
@@ -564,7 +564,7 @@ async fn a_prepared_job_in_two_repositories_holds_both_trees_and_its_run_gets_bo
             bongos_workflow::RepoTree {
                 repo: "lib".to_string(),
                 path: lib_tip.clone(),
-                branch: run_branch.clone(),
+                branch: run_branch,
             },
         ]
     );
