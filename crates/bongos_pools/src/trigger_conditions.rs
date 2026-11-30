@@ -22,6 +22,9 @@
 //! - The writer fires each pending row ([`Triggers::fire_pending`]) and deletes it in the
 //!   transaction that records the firing's result; a firing handed back leaves it, so the
 //!   condition fires again.
+//! - A `run_ended` trigger whose run ended while the writer was drained is not refused for good:
+//!   the end is kept as a pending row `pending/<name>/run-<run id>`, and the next writer start or
+//!   take-back fires it, keyed `run <run id>` as a live end is, so it fires once, never twice.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -53,6 +56,17 @@ pub const PENDING_PREFIX: &str = "pending/";
 /// The key of trigger `name`'s pending row of the transaction that commits as `generation`.
 pub fn pending_key(name: &str, generation: u64) -> String {
     format!("{PENDING_PREFIX}{name}/{generation:020}")
+}
+
+/// The key of trigger `name`'s pending row for the end of run `run` (`run_ended` triggers), kept
+/// while a drain refuses the firing; the run's id follows `run-` in the last segment.
+pub fn run_ended_key(name: &str, run: &str) -> String {
+    format!("{PENDING_PREFIX}{name}/run-{run}")
+}
+
+/// The run a pending row key names, when it is a `run_ended` trigger's row.
+fn run_of_pending(key: &str) -> Option<&str> {
+    key.rsplit('/').next()?.strip_prefix("run-")
 }
 
 /// The condition triggers each project declares, by project id. Cheap to clone; clones share.
@@ -525,6 +539,44 @@ impl Triggers {
         }
     }
 
+    /// Keeps the end of run `run` for `run_ended` trigger `name`, which a drain refuses to fire
+    /// now, as a pending row that [`Triggers::fire_pending`] fires once the drain is over. Writes
+    /// nothing when the trigger fired for that run already.
+    pub(crate) fn defer_run_ended(&self, name: &str, run: &str) {
+        let Some(writer) = self.writer() else {
+            return;
+        };
+        let key = run_ended_key(name, run);
+        let fired = format!("run {run}");
+        let written = writer.transact(|tx| {
+            let done = get_record(tx, name)?.is_some_and(|record| {
+                record
+                    .history
+                    .iter()
+                    .any(|entry| entry.key.as_deref() == Some(fired.as_str()))
+            });
+            if done {
+                return Ok(false);
+            }
+            let mut row = toml::Table::new();
+            row.insert("run".to_string(), toml::Value::String(run.to_string()));
+            tx.kv(TRIGGERS_NAMESPACE)
+                .put(&key, toml::Value::Table(row))?;
+            Ok(true)
+        });
+        match written {
+            Ok(true) => log::info!(
+                "triggers: {}: {name}: the end of run {run} came while the writer drains; it fires                  after the drain",
+                self.project()
+            ),
+            Ok(false) => {}
+            Err(error) => log::error!(
+                "triggers: {}: {name}: keeping the end of run {run}: {error:#}",
+                self.project()
+            ),
+        }
+    }
+
     /// Fires the oldest pending row of each condition trigger whose last firing is settled: the
     /// row is deleted in the transaction that records the firing's result (or at once when the
     /// firing is a duplicate or skipped). A trigger no longer declared keeps its rows.
@@ -544,7 +596,10 @@ impl Triggers {
                 continue;
             }
             seen.push(name.clone());
-            let Some(decl) = self.decl(&name).filter(|decl| is_condition(&decl.on)) else {
+            let Some(decl) = self
+                .decl(&name)
+                .filter(|decl| is_condition(&decl.on) || matches!(decl.on, On::RunEnded { .. }))
+            else {
                 log::debug!(
                     "triggers: {}: the pending row {key} names no condition trigger",
                     self.project()
@@ -561,7 +616,10 @@ impl Triggers {
             }
             let generation = key.rsplit('/').next().unwrap_or_default().to_string();
             let firing = Firing::Event {
-                key: format!("condition {generation}"),
+                key: match run_of_pending(&key) {
+                    Some(run) if matches!(decl.on, On::RunEnded { .. }) => format!("run {run}"),
+                    _ => format!("condition {generation}"),
+                },
             };
             let with = FireWith {
                 pending: Some(key.clone()),

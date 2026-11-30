@@ -386,6 +386,95 @@ fn a_run_ended_trigger_fires_once_per_run(cx: &mut TestAppContext) {
     assert_eq!(keys, [format!("run {run}")]);
 }
 
+/// The pending rows of the project's triggers, by key.
+fn pending_rows(bench: &Bench) -> Vec<String> {
+    bench
+        .writer
+        .read(|read| read.kv(crate::TRIGGERS_NAMESPACE).scan("pending/"))
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+fn run_ended_trigger() -> String {
+    file(&[entry(
+        "after-check",
+        "{ run_ended = { workflow = \"check\", result = \"failed\" } }",
+        "{ workflow = \"report\" }",
+        "",
+    )])
+}
+
+// A run that ends while the writer is drained is not refused for good: the end is kept as a
+// pending row, however often it is told, and the take-back fires it once.
+#[gpui::test]
+fn a_run_ended_while_drained_fires_once_after_the_take_back(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &run_ended_trigger(), cx);
+    let book = start(&bench, cx);
+    let run = "0193chek-0000-7000-8000-000000000001";
+    bench.engine.insert_run(run, "check", RunStatus::Running);
+
+    assert!(book.stop("p"));
+    change(&bench, run, RunStatus::Failed, cx);
+    change(&bench, run, RunStatus::Failed, cx);
+    assert!(
+        bench.engine.requests().is_empty(),
+        "nothing fires while drained"
+    );
+    assert_eq!(
+        pending_rows(&bench),
+        [format!("pending/after-check/run-{run}")],
+        "the end is kept once"
+    );
+    assert_eq!(bench.record("after-check"), Default::default());
+
+    assert!(cx.update(|cx| book.take_back("p", cx)));
+    cx.run_until_parked();
+    assert_eq!(bench.engine.requests().len(), 1, "it fires after the drain");
+    assert_eq!(
+        bench.engine.requests()[0].workflow.as_deref(),
+        Some("report")
+    );
+    assert!(pending_rows(&bench).is_empty(), "the row is consumed");
+    let keys: Vec<_> = bench
+        .record("after-check")
+        .history
+        .iter()
+        .filter_map(|entry| entry.key.clone())
+        .collect();
+    assert_eq!(keys, [format!("run {run}")]);
+
+    // Told again, after the fact, it does not fire again.
+    let started = bench.engine.requests()[0].run_id.clone().unwrap();
+    bench.engine.set(&started, RunStatus::Succeeded);
+    change(&bench, run, RunStatus::Failed, cx);
+    cx.update(|cx| book.take_back("p", cx));
+    cx.run_until_parked();
+    assert_eq!(bench.engine.requests().len(), 1, "never twice");
+    assert!(pending_rows(&bench).is_empty());
+}
+
+// An end that fired already, told again while drained, leaves no row for the take-back to fire.
+#[gpui::test]
+fn a_fired_end_told_again_while_drained_is_not_kept(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &run_ended_trigger(), cx);
+    let book = start(&bench, cx);
+    let run = "0193chek-0000-7000-8000-000000000001";
+    bench.engine.insert_run(run, "check", RunStatus::Running);
+    change(&bench, run, RunStatus::Failed, cx);
+    assert_eq!(bench.engine.requests().len(), 1);
+    let started = bench.engine.requests()[0].run_id.clone().unwrap();
+    bench.engine.set(&started, RunStatus::Succeeded);
+
+    assert!(book.stop("p"));
+    change(&bench, run, RunStatus::Failed, cx);
+    assert!(pending_rows(&bench).is_empty());
+    assert!(cx.update(|cx| book.take_back("p", cx)));
+    cx.run_until_parked();
+    assert_eq!(bench.engine.requests().len(), 1);
+}
+
 fn items_of(bench: &Bench, queue: &str) -> Vec<Item> {
     items(bench)
         .into_iter()
