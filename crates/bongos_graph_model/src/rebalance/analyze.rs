@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_lanes_model::{
-    LaneTable, LiveFacts, PickGraph, Shape, TaskId as PickId, TaskState, critical_path,
+    Chains, LaneTable, LiveFacts, PickGraph, Shape, TaskId as PickId, TaskState, critical_path,
     from_work_tree, parallel,
 };
 use bongos_project_repo_model::ChangeSummary;
@@ -140,6 +140,8 @@ pub fn analyze(
                 .is_some_and(|task| !task.started && !task.is_finished())
     };
     let areas_on = table.kinds.iter().any(|kind| kind.areas);
+    // A group's size is the sum over its unfinished children.
+    let chains = Chains::compute(&graph);
 
     let mut needs = Vec::new();
     let mut oversized = Vec::new();
@@ -164,7 +166,11 @@ pub fn analyze(
                 task: id.to_string(),
             });
         }
-        if let (Some(limit), Some(size)) = (settings.max_size, task.size)
+        let size = match task.shape {
+            Shape::Leaf => task.size,
+            Shape::Group => Some(chains.remaining(&key)),
+        };
+        if let (Some(limit), Some(size)) = (settings.max_size, size)
             && size > limit
         {
             let open_todos = tasks.get(id).map_or(0, |task| open_todos(task));
