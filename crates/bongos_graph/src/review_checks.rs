@@ -9,7 +9,8 @@
 //!   as the declared checks are, so a change cannot turn its own review off.
 //! - `graph-settings` (in the queue): the `[graph]` and `[rebalance]` tables of the change's
 //!   `project.toml` must be well formed. `[graph]` is validated strictly; `[rebalance]` by the
-//!   local table [`REBALANCE_KEYS`] of its key names and types.
+//!   rebalancer's own reading of it ([`RebalanceSettings::from_project`]), so the check refuses
+//!   exactly what the rebalancer cannot read.
 //!
 //! Both are registered whatever `graph_edits.enabled` says: whether a project wants its graph
 //! edits reviewed, and whether its tables are well formed, is the project's to say, the same in
@@ -17,6 +18,7 @@
 
 use std::path::Path;
 
+use bongos_graph_model::rebalance::RebalanceSettings;
 use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck, Stamp};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{AuthorKind, ChangeSummary};
@@ -38,7 +40,6 @@ pub const REVIEW_TEXT_FIELD: &str = "review";
 const GRAPH_TABLE: &str = "graph";
 const REQUIRE_REVIEW: &str = "require_review";
 const REVIEW_WORKFLOW: &str = "review_workflow";
-const REBALANCE_TABLE: &str = "rebalance";
 
 /// The type a key of a settings table holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,15 +50,6 @@ pub enum KeyType {
     /// A non-empty string.
     Name,
 }
-
-/// The keys of `[rebalance]` and their types. Kept here rather than read from the rebalancer's
-/// own settings, so this check stands alone.
-pub const REBALANCE_KEYS: &[(&str, KeyType)] = &[
-    ("on_landing", KeyType::Bool),
-    ("max_size", KeyType::Positive),
-    ("workflow", KeyType::Name),
-    ("report_top_tags", KeyType::Positive),
-];
 
 /// The keys of `[graph]` and their types.
 const GRAPH_KEYS: &[(&str, KeyType)] = &[
@@ -138,7 +130,9 @@ pub fn graph_problems(project: &ProjectFile) -> Vec<String> {
 /// What is wrong with the `[graph]` and `[rebalance]` tables of `project`, one line each.
 pub fn settings_problems(project: &ProjectFile) -> Vec<String> {
     let mut problems = graph_problems(project);
-    problems.extend(table_problems(project, REBALANCE_TABLE, REBALANCE_KEYS));
+    if let Err(refusal) = RebalanceSettings::from_project(project) {
+        problems.push(refusal.to_string());
+    }
     problems
 }
 

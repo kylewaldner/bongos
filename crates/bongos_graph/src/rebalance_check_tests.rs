@@ -1,9 +1,9 @@
 //! The `rebalance` amending check through real landings of a project repository: a complete
 //! change lands with the lane stamp refreshed and its report recorded, and with no agent; a project
 //! without a lane table or with `on_landing = false` gets no stamp; a state write never runs the
-//! check; a pin edit refreshes the stamp; a change that needs rebalancing waits; of two concurrent
-//! changes the second goes back and lands with the stamp of both; and with the check off the
-//! picker refuses a hand-landed change until `lanes: accept graph`.
+//! check; a pin edit refreshes the stamp; a change that needs rebalancing waits while the workflow
+//! engine is off; of two concurrent changes the second goes back and lands with the stamp of both;
+//! and with the check off the picker refuses a hand-landed change until `lanes: accept graph`.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,7 +31,7 @@ use tempfile::TempDir;
 
 use crate::edits::GRAPH_NAMESPACE;
 use crate::rebalance_check::{
-    NO_REBALANCER, REBALANCE_CHECK, RebalanceCheck, rebalance_key, stamp_path,
+    NO_ENGINE, REBALANCE_CHECK, RebalanceCheck, rebalance_key, stamp_path,
 };
 use crate::test_support::{
     PROJECT_ID, PROJECT_TITLE, file_at_main, git, now, project_with, task_toml, wait_for_event,
@@ -268,10 +268,10 @@ fn a_project_without_a_lane_table_or_with_on_landing_off_gets_no_stamp() {
     assert_eq!(counts.amended.load(Ordering::SeqCst), 0);
 }
 
-// A change that leaves the rebalancer something to do waits with no verdict until the rebalancer
-// workflow exists, and master does not move.
+// A change that leaves the rebalancer something to do waits with no verdict while the workflow
+// engine is off, and master does not move.
 #[test]
-fn a_change_that_needs_rebalancing_waits() {
+fn a_change_that_needs_rebalancing_waits_without_the_workflow_engine() {
     let root = TempDir::new().unwrap();
     let (repo, _counts) = project(&root, &[("lanes/lanes.toml", TABLE)]);
     let master = main_commit(&repo);
@@ -284,7 +284,7 @@ fn a_change_that_needs_rebalancing_waits() {
     let LandingResult::NoVerdict { reason } = result else {
         panic!("expected no verdict, got {result:?}");
     };
-    assert_eq!(reason, format!("{REBALANCE_CHECK}: {NO_REBALANCER}"));
+    assert_eq!(reason, format!("{REBALANCE_CHECK}: {NO_ENGINE}"));
     assert_eq!(main_commit(&repo), master);
 }
 

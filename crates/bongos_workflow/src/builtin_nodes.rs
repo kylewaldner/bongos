@@ -39,6 +39,15 @@ pub struct BuiltinStart<'a> {
     pub mode: Mode,
 }
 
+impl BuiltinStart<'_> {
+    /// The scratch directory of this try, as a program node gets it; `None` for a run with no
+    /// binding.
+    pub fn scratch(&self) -> Option<std::path::PathBuf> {
+        self.binding
+            .map(|binding| crate::dispatch_program::scratch_dir(binding, self.key, self.try_number))
+    }
+}
+
 /// A program node the app supplies in code. Its methods are called with the runtime locked, so
 /// none may wait or lock the workflow engine: each hands the work on and returns.
 pub trait BuiltinNode: Send + Sync + 'static {

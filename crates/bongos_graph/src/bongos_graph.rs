@@ -4,7 +4,9 @@
 //! `graph-edits-scope` approval hook ([`scope_hook`]) and the summary lines a person confirms a
 //! definition's graph edits with ([`confirm`]), and the `graph-review` and `graph-settings`
 //! landing checks a project's `[graph]` table configures ([`review_checks`]), and the `rebalance`
-//! amending check that keeps the lane stamp of a landing change current ([`rebalance_check`]).
+//! amending check that keeps the lane stamp of a landing change current ([`rebalance_check`]), with
+//! the rebalancer's built-in nodes ([`rebalance_nodes`]) and the validation of a project's own
+//! rebalancer ([`validate_hook::check_rebalancer`]).
 //! While `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and
 //! the landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
 //! validation check, and a step that returns graph edits fails "graph edits are off
@@ -19,6 +21,7 @@ pub mod edits;
 pub mod facts;
 pub mod ops_writer;
 pub mod rebalance_check;
+pub mod rebalance_nodes;
 pub mod repos_check;
 pub mod repos_export;
 pub mod repos_start;
@@ -60,6 +63,7 @@ pub fn init(cx: &mut App) {
     GraphEditsSettings::register(cx);
     register_approval(cx);
     register_landing_checks(cx);
+    register_rebalancer(cx);
     LandingChecks::register(
         Arc::new(RepositoriesValid::new(machine_repositories(cx))),
         cx,
@@ -95,6 +99,14 @@ fn register_landing_checks(cx: &mut App) {
         Arc::new(rebalance_check::RebalanceCheck::over(projects)),
         cx,
     );
+}
+
+/// The rebalancer's built-in nodes and the check that a workflow named `rebalance` keeps its
+/// `rebalance-verify` node, whatever `graph_edits.enabled` says: the `rebalance` amending check
+/// runs the rebalancer in every app.
+fn register_rebalancer(cx: &mut App) {
+    rebalance_nodes::register(bongos_work::OpenProjectRepos::global(cx), cx);
+    ValidationHooks::register(validate_hook::check_rebalancer);
 }
 
 /// The names of this machine's `work.repositories`, following the settings.
@@ -161,6 +173,8 @@ fn check_projects_when_on(
 mod confirm_tests;
 #[cfg(test)]
 mod edits_tests;
+#[cfg(test)]
+mod rebalance_agent_tests;
 #[cfg(test)]
 mod rebalance_check_tests;
 #[cfg(test)]

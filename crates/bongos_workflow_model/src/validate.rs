@@ -16,7 +16,19 @@ use crate::definition::{
 };
 
 /// The program nodes bongos ships, named by `use`.
-pub const SHIPPED_PROGRAMS: &[&str] = &["merge", "wait", CHECKS_PROGRAM];
+pub const SHIPPED_PROGRAMS: &[&str] = &[
+    "merge",
+    "wait",
+    CHECKS_PROGRAM,
+    REBALANCE_ANALYZE,
+    REBALANCE_VERIFY,
+];
+
+/// The built-in that analyzes a project's task graph for its rebalancer and writes the agent's
+/// brief.
+pub const REBALANCE_ANALYZE: &str = "rebalance-analyze";
+/// The built-in that checks a rebalancer's proposal against its bounds.
+pub const REBALANCE_VERIFY: &str = "rebalance-verify";
 
 /// The `with` keys a checks node takes.
 const CHECKS_WITH_KEYS: &[&str] = &["checks", "items", "items_from", "item", "repeat", "tree"];
@@ -616,6 +628,24 @@ impl<'a> Validator<'a> {
         }
 
         let agent = own.agent.or(defaults.agent).unwrap_or(AgentKind::Claude);
+        // Codex's strict output schema has no `oneOf` and wants every nested property required,
+        // which the schema of a graph_edits field cannot be made into without changing what it
+        // accepts; such a node uses the claude agent kind.
+        if agent == AgentKind::Codex {
+            for field in &node.output {
+                if field.field_type == FieldType::GraphEdits {
+                    self.error(
+                        Some(name),
+                        field.line,
+                        format!(
+                            "output {} is graph_edits, which the codex agent kind cannot return; \
+                             use agent = \"claude\" for this node",
+                            field.name
+                        ),
+                    );
+                }
+            }
+        }
         let (tools, lines) = match &own.allowed_tools {
             Some(tools) => (tools, &own.lines.allowed_tools),
             None => match &defaults.allowed_tools {

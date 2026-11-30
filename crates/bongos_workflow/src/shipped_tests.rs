@@ -20,8 +20,8 @@ use crate::definitions::{
     DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
 };
 use crate::shipped::{
-    DISPATCHERS, FILES, LANDING_WORKFLOWS, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of,
-    template,
+    DISPATCHERS, FILES, LANDING_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template,
+    files_of, template,
 };
 
 /// The templates and the workflows landing checks start: every shipped definition with nodes.
@@ -699,7 +699,7 @@ fn the_shipped_graph_edit_review_validates_reads_only_the_landing_and_ends_in_sh
             .iter()
             .map(|shipped| shipped.name)
             .collect::<Vec<_>>(),
-        [REVIEW_GRAPH_EDIT]
+        [REVIEW_GRAPH_EDIT, REBALANCE]
     );
     let shipped = &LANDING_WORKFLOWS[0];
     assert!(
@@ -758,8 +758,160 @@ fn the_shipped_graph_edit_review_validates_reads_only_the_landing_and_ends_in_sh
     );
 }
 
+/// The shipped rebalancer: a landing workflow, no template, a project run whose inputs are all
+/// optional, built-ins around one read-only agent, and a loop back through `analyze` bounded at
+/// two passes (the first proposal and one revision) that ends at `stuck`.
 #[test]
-fn only_three_shipped_workflows_run_programs_or_waits() {
+fn the_shipped_rebalancer_validates_and_revises_once_before_it_is_stuck() {
+    let shipped = LANDING_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == REBALANCE)
+        .expect("the rebalancer is a landing workflow");
+    assert!(
+        template(REBALANCE).is_none(),
+        "workflow: new never copies it"
+    );
+    assert!(
+        !DISPATCHERS
+            .iter()
+            .any(|dispatcher| dispatcher.name == REBALANCE)
+    );
+    let rebalance = definition(shipped.dir);
+    assert_eq!(rebalance.name, REBALANCE);
+    assert!(bongos_workflow_model::project_subject_problems(&rebalance).is_empty());
+    assert!(rebalance.inputs.iter().all(|input| !input.required));
+    let inputs: Vec<&str> = rebalance
+        .inputs
+        .iter()
+        .map(|input| input.name.as_str())
+        .collect();
+    assert_eq!(inputs, ["change_tree", "master"]);
+    let uses: Vec<Option<&str>> = rebalance
+        .nodes
+        .iter()
+        .map(|node| node.use_node.as_ref().map(|used| used.value.as_str()))
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            Some(bongos_workflow_model::validate::REBALANCE_ANALYZE),
+            None,
+            Some(bongos_workflow_model::validate::REBALANCE_VERIFY),
+        ]
+    );
+    let propose = rebalance.node("propose").unwrap();
+    assert_eq!(
+        propose
+            .settings
+            .permission_mode
+            .as_deref()
+            .or(rebalance.defaults.permission_mode.as_deref()),
+        Some("plan")
+    );
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, Some(REBALANCE)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+
+    let analyzed = || ok(json!({ "brief": "needs", "problems": "none" }));
+    let proposed = || ok(json!({ "proposal": "{}" }));
+    let mut run = runner(shipped.dir);
+    run.script("analyze", [analyzed()]);
+    run.script("propose", [proposed()]);
+    run.script(
+        "verify",
+        [ok(
+            json!({ "result": "ok", "problems": "", "proposal": "{}" }),
+        )],
+    );
+    assert_succeeded(&run.run());
+
+    let revise =
+        || ok(json!({ "result": "revise", "problems": "task a is started", "proposal": "{}" }));
+    let mut run = runner(shipped.dir);
+    run.script("analyze", [analyzed(), analyzed()]);
+    run.script("propose", [proposed(), proposed()]);
+    run.script("verify", [revise(), revise()]);
+    let state = run.run();
+    let proposals = state
+        .finished
+        .iter()
+        .filter(|finished| finished.key.node == "propose")
+        .count();
+    assert_eq!(proposals, 2, "the first proposal and one revision");
+    assert_eq!(
+        failed_end(&state),
+        "stuck: the proposal stayed outside its bounds"
+    );
+}
+
+/// The rebalancer's prompt is the same for every project: it names no tag, size, lane, project
+/// or person, and holds no number.
+#[test]
+fn the_shipped_rebalancer_prompt_names_no_tag_size_lane_or_project() {
+    let prompt = contents("rebalance", "propose.md");
+    assert!(
+        !prompt.chars().any(|character| character.is_ascii_digit()),
+        "the prompt names a number"
+    );
+    let lower = prompt.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|character: char| !character.is_alphanumeric() && character != '-')
+        .collect();
+    for name in [
+        "bongos", "zed", "kotlin", "editor", "gpui", "search", "build", "feature", "kyle",
+    ] {
+        assert!(
+            !words
+                .iter()
+                .any(|word| *word == name || word.starts_with(&format!("{name}-"))),
+            "the prompt names '{name}'"
+        );
+    }
+    // Every placeholder in angle brackets is a kind of value, never a value.
+    for placeholder in prompt.split('<').skip(1) {
+        let name = placeholder.split('>').next().unwrap_or_default();
+        assert!(
+            ["task id", "tag", "todo id", "jobs", "lane kind"].contains(&name),
+            "the prompt names '<{name}>'"
+        );
+    }
+}
+
+/// A project's own `rebalance` shadows the shipped one: the name resolves to the project layer.
+#[test]
+fn a_project_layer_rebalance_overrides_the_shipped_one() {
+    let (temp, mut dirs) = shipped_dir_on_disk();
+    let project = temp.path().join("project");
+    let own = project.join("rebalance");
+    fs::create_dir_all(&own).unwrap();
+    let text = contents("rebalance", DEFINITION_FILE).replace(
+        "description = \"Refine dependency edges, area tags and sizes after the task list changes\"",
+        "description = \"Our own rebalancer\"",
+    );
+    fs::write(own.join(DEFINITION_FILE), text).unwrap();
+    fs::write(
+        own.join("propose.md"),
+        "Propose.\n{{nodes.analyze.brief}}\n",
+    )
+    .unwrap();
+    dirs.project = Some(project);
+    let resolution = bongos_workflow_model::layers::resolve(&dirs);
+    let resolved = resolution.get(REBALANCE).expect("rebalance resolves");
+    assert_eq!(
+        resolved.layer,
+        bongos_workflow_model::layers::Layer::Project
+    );
+    assert_eq!(
+        resolved.overrides,
+        [bongos_workflow_model::layers::Layer::Shipped]
+    );
+    let report = validate_definitions(&dirs, Some(REBALANCE)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+}
+
+#[test]
+fn only_four_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -780,7 +932,7 @@ fn only_three_shipped_workflows_run_programs_or_waits() {
     }
     assert_eq!(
         running,
-        ["babysit-pr", "implement-pr", "ship-pr"]
+        ["babysit-pr", "implement-pr", "rebalance", "ship-pr"]
             .map(String::from)
             .into_iter()
             .collect::<BTreeSet<_>>()
