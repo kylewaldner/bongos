@@ -201,6 +201,18 @@ impl Engine {
         started.max(now)
     }
 
+    /// The clock's time when one was set, else `now` (the caller's reading of the real clock).
+    pub(crate) fn clock_or(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> chrono::DateTime<chrono::Utc> {
+        let clock = self.clock.lock().clone();
+        match clock {
+            Some(clock) => clock(),
+            None => now,
+        }
+    }
+
     /// The change holding the landing lock in this process.
     pub(crate) fn holder_id(&self) -> Option<String> {
         self.holder

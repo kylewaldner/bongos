@@ -28,6 +28,10 @@ pub enum ApprovalBasis {
     PersonLand,
     /// `project: approve`.
     PersonApprove,
+    /// A person's earlier signed grant that covered the change when the landing check judged it.
+    /// The row names the grant and carries no signature (the grant does), and never counts by
+    /// itself: the landing check judges the grant again each time.
+    Grant,
 }
 
 impl ApprovalBasis {
@@ -37,6 +41,7 @@ impl ApprovalBasis {
             ApprovalBasis::PersonEdit => "edited by",
             ApprovalBasis::PersonLand => "landed by",
             ApprovalBasis::PersonApprove => "approved by",
+            ApprovalBasis::Grant => "granted by",
         }
     }
 }
@@ -291,6 +296,8 @@ pub fn judge(input: &Judgment) -> ApprovalVerdict {
             input.policy.person == PersonRule::OnLand
                 && input.author_kind != AuthorKind::Unattributed
         }
+        // A grant's row only records that a grant covered the change once.
+        ApprovalBasis::Grant => false,
     };
     let usable: Vec<&PersonApproval> = input.rows.iter().filter(counts).collect();
     let mut needs: Vec<String> = input

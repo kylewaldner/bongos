@@ -253,6 +253,15 @@ impl HostBoundary {
                     problems: self.repo.stop_at_job_boundary(),
                 })
             }
+            // The grant's signature is what is trusted, never the peer that sends it.
+            RepoCommand::AddGrant { signed } => {
+                self.repo.add_grant_here(&signed, now)?;
+                Ok(RepoReply::Done)
+            }
+            RepoCommand::RevokeGrant { grant_id } => {
+                self.repo.revoke_grant_here(&grant_id, now)?;
+                Ok(RepoReply::Done)
+            }
         }
     }
 

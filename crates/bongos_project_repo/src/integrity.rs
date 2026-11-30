@@ -94,6 +94,7 @@ pub(crate) fn statement_basis(basis: ApprovalBasis) -> Basis {
         ApprovalBasis::PersonEdit => Basis::Edit,
         ApprovalBasis::PersonLand => Basis::Land,
         ApprovalBasis::PersonApprove => Basis::Approve,
+        ApprovalBasis::Grant => Basis::Grant,
     }
 }
 

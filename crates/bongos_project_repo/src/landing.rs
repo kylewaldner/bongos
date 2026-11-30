@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_approvals_model::{LandedApproval, LandedEvidence, trailer_text};
+use bongos_approvals_model::{LandedApproval, LandedEvidence, SignedGrant, trailer_text};
 use bongos_project_repo_model::checks::{CheckPhase, SizeLimits, strip_move_meta};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, LANDING_LOCK_FILE};
 use bongos_project_repo_model::{
@@ -690,7 +690,7 @@ impl ProjectRepo {
                     checks.extend(self.run_registered(&writer, &mut run, phase).await?.0);
                 }
                 let (_, approval, _) = self
-                    .judge_approval(&writer, &row, &mut run, &checked_tip, now)
+                    .judge_approval(&writer, &row, &mut run, &checked_tip, now, true)
                     .await?;
                 checks.push(approval);
                 return Ok(LandingResult::Checked {
@@ -737,7 +737,7 @@ impl ProjectRepo {
                 // verifies.
                 let judged_at = self.engine.judged_at(now);
                 let (approval, result, _) = self
-                    .judge_approval(&writer, &row, &mut run, &checked_tip, judged_at)
+                    .judge_approval(&writer, &row, &mut run, &checked_tip, judged_at, false)
                     .await?;
                 if approval.is_approved() {
                     break result;
@@ -861,7 +861,7 @@ impl ProjectRepo {
             // the rebase kept the author part, and anything else goes back to wait at step 4.
             let judged_at = self.engine.judged_at(now);
             let (approval, _, landed_approval) = self
-                .judge_approval(&writer, &row, &mut run, &tip, judged_at)
+                .judge_approval(&writer, &row, &mut run, &tip, judged_at, false)
                 .await?;
             let Some(approval_line) = approved_line(&approval) else {
                 drop(run);
@@ -946,7 +946,7 @@ impl ProjectRepo {
 
             // Steps 8 and 9.
             log::info!("{change_id}: {approval_line}");
-            return self
+            match self
                 .finish_landing(
                     &writer,
                     slot,
@@ -957,7 +957,13 @@ impl ProjectRepo {
                     (&evidence, enforced),
                     now,
                 )
-                .await;
+                .await?
+            {
+                Some(ended) => return Ok(ended),
+                // The grant that approved it was revoked after it was judged: back to step 2,
+                // where approval is judged again.
+                None => continue,
+            }
         }
     }
 
@@ -1178,6 +1184,8 @@ impl ProjectRepo {
     /// same transaction, so it lands or rolls back with the landing. The first landing that
     /// records evidence while signed approvals are `enforced`, against trusted approvers with a
     /// root, sets when evidence started and pins that root; nothing changes either afterwards.
+    /// `None` when a grant approved it and the transaction finds that grant revoked: nothing
+    /// changed, and approval is to be judged again.
     #[allow(clippy::too_many_arguments)]
     async fn finish_landing(
         &self,
@@ -1189,8 +1197,17 @@ impl ProjectRepo {
         approval: String,
         (evidence, enforced): (&LandedEvidence, bool),
         now: DateTime<Utc>,
-    ) -> Result<LandingResult> {
+    ) -> Result<Option<LandingResult>> {
         let evidence_text = trailer_text(evidence);
+        let grant_id = match &evidence.approval {
+            Some(LandedApproval::Grant { grant, .. }) => Some(
+                SignedGrant::from_line(grant)
+                    .map_err(|error| anyhow!("the approving grant does not read: {error}"))?
+                    .grant
+                    .grant_id,
+            ),
+            _ => None,
+        };
         let change_id = row.change_id.clone();
         let repository = self.location.repository.clone();
         let definitions = Arc::new(
@@ -1211,9 +1228,9 @@ impl ProjectRepo {
             .iter()
             .try_for_each(|op| check_file_op(&self.location.files, op))
         {
-            return Ok(LandingResult::Refused {
+            return Ok(Some(LandingResult::Refused {
                 reasons: vec![format!("{error:#}")],
-            });
+            }));
         }
         let in_flight = InFlight {
             change_id: change_id.clone(),
@@ -1232,7 +1249,7 @@ impl ProjectRepo {
             // Read again inside the transaction: an abandon that committed first wins.
             let current = tx.change(&change_id)?;
             if current.as_ref().map(|row| row.state) != Some(ChangeState::Requested) {
-                return Ok(Some(match current {
+                return Ok(Some(Some(match current {
                     Some(ChangeRow {
                         state: ChangeState::Landed,
                         commit,
@@ -1245,7 +1262,13 @@ impl ProjectRepo {
                         ..
                     }) => LandingResult::NotRequested,
                     _ => LandingResult::Abandoned,
-                }));
+                })));
+            }
+            // A revocation that committed after the grant was judged wins too.
+            if let Some(grant_id) = &grant_id
+                && crate::grants::grant_withdrawn(tx, grant_id)?
+            {
+                return Ok(Some(None));
             }
             let notes = if staged.is_empty() {
                 Vec::new()
@@ -1301,9 +1324,9 @@ impl ProjectRepo {
             Ok(Some(ended)) => return Ok(ended),
             Err(error) => {
                 // Rolled back: `main` never moved and the verified commit is still `old`.
-                return Ok(LandingResult::NoVerdict {
+                return Ok(Some(LandingResult::NoVerdict {
                     reason: format!("{error:#}"),
-                });
+                }));
             }
         }
         *row = landed;
@@ -1336,9 +1359,9 @@ impl ProjectRepo {
                     log::error!("recording the split master: {error:#}");
                 }
                 self.remove_working_copy(row).await;
-                return Ok(LandingResult::Landed {
+                return Ok(Some(LandingResult::Landed {
                     commit: new.to_string(),
-                });
+                }));
             }
             RefMove::Unknown(error) => {
                 // The marker of the landing in flight stays and the lock is released: the
@@ -1346,9 +1369,9 @@ impl ProjectRepo {
                 // the move, and nothing lands on top before it did.
                 log::error!("moving master to {new} for {change_id}: {error}");
                 drop(slot);
-                return Ok(LandingResult::Landed {
+                return Ok(Some(LandingResult::Landed {
                     commit: new.to_string(),
-                });
+                }));
             }
         }
         if self.probe(ProbePoint::AfterRefMove, &change_id).await {
@@ -1361,9 +1384,9 @@ impl ProjectRepo {
         drop(slot);
         self.remove_working_copy(row).await;
         self.push_main().await;
-        Ok(LandingResult::Landed {
+        Ok(Some(LandingResult::Landed {
             commit: new.to_string(),
-        })
+        }))
     }
 
     /// Makes the file ops recorded for the landings (under [`LANDING_FILE_MOVES_KEY`]), and

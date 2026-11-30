@@ -86,6 +86,12 @@ pub enum RepoCommand {
     },
     /// Asks the project's running work to stop at its next job boundary, for a restore.
     StopAtJobBoundary { person: PersonClaim },
+    /// A person's signed approval grant, as its line (`bag1.…`). The host takes it only once it
+    /// verifies against the trusted approvers, names this project and is valid on the host's
+    /// clock, and only while signed approvals are enforced.
+    AddGrant { signed: String },
+    /// Revokes an approval grant. Anyone may.
+    RevokeGrant { grant_id: String },
 }
 
 /// A window's claim that a person at its keyboard asked for a command, by the person's name.
