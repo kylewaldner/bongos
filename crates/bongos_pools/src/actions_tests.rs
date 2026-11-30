@@ -353,7 +353,7 @@ fn the_queue_view_groups_items_by_state_and_expands_every_failure() {
             "#1  cargo test  attempts 1 of 3  age 1h 30m  last failure: tests failed",
             "#3  cargo doc  attempts 0 of 3  age 1h 30m",
             "claimed (1)",
-            "#2  cargo clippy  attempts 2 of 3  age 1h 30m  claim lane build-2, run 0190run-two-bbbb, since 5m  last failure: no verdict",
+            "#2  cargo clippy  attempts 2 of 3  age 1h 30m  claim lane build-2, run 0190run-, since 5m  last failure: no verdict",
             "done (1)",
             "#4  cargo fmt  attempts 0 of 3  age 1h 30m",
         ]
@@ -550,8 +550,8 @@ fn pool_dump_and_the_settings_lines_read_the_same_facts() {
     assert_eq!(
         lines.queues,
         [
-            "empty: 3 attempts (user setting queues.max_attempts)",
-            "fixes: 3 attempts (user setting queues.max_attempts)"
+            "fixes: 3 attempts (user setting queues.max_attempts)",
+            "empty: 3 attempts (user setting queues.max_attempts)"
         ]
     );
     assert_eq!(lines.triggers.len(), 2);

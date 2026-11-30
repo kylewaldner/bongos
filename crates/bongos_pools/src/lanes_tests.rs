@@ -27,6 +27,7 @@ use bongos_workflow_model::NodeKey;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use gpui::{App, Task, TestAppContext};
+use settings::Settings as _;
 use tempfile::TempDir;
 
 use crate::broker_tests::{Project, START, World, holder, lease, location, pool, timing, watch};
@@ -968,6 +969,50 @@ async fn a_binding_with_no_pools_starts_as_without_pools(cx: &mut TestAppContext
     assert!(jobs.held_jobs().is_empty());
     assert!(jobs.waiting_jobs().is_empty());
     assert_eq!(jobs_rows(&project).0, ["release-run"]);
+}
+
+// A fresh home, with pools on by default and nothing declared: the lane runs its job at once with
+// no pool, queue, trigger or hook, and nothing waits.
+#[gpui::test]
+async fn with_nothing_declared_a_lane_runs_with_nothing_to_wait_on(cx: &mut TestAppContext) {
+    let world = World::new();
+    let project = world.project(cx, "p", host(1), vec![], vec![]);
+    let brokers = PoolsForChecks::new();
+    brokers.insert(project.broker.clone());
+    let table = no_pools(1);
+    let jobs = JobPools::new(
+        brokers,
+        Rc::new(move |_project, _commit, _cx| Task::ready(Ok(Some(table.clone())))),
+        cx.foreground_executor().clone(),
+    );
+    cx.update(|cx| {
+        jobs.install(cx);
+        let store = settings::SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        crate::PoolsSettings::register(cx);
+        assert!(
+            crate::PoolsSettings::get_global(cx).enabled,
+            "pools are on by default"
+        );
+        assert!(
+            crate::queue_book(cx).is_none(),
+            "no queue is kept until one is declared"
+        );
+        assert!(
+            crate::trigger_book(cx).is_none(),
+            "no trigger is kept until one is declared"
+        );
+        assert!(crate::hooks(cx).is_none());
+    });
+    let bench = LaneBench::new("p", &no_pools(1), &["a"]);
+    let _started = bench.start(cx).await;
+    assert_eq!(bench.engine.job_tasks(), ["a"]);
+    assert_eq!(bench.lane(1).state, LaneState::Running);
+    assert!(bench.lane(1).reason.is_none());
+    assert!(jobs.held_jobs().is_empty());
+    assert!(jobs.waiting_jobs().is_empty());
+    assert!(project.broker.tables().0.pools.is_empty());
+    assert!(project.broker.tables().1.pools.is_empty());
 }
 
 #[gpui::test]
