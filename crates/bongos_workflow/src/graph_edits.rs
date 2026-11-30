@@ -150,6 +150,10 @@ pub struct RunEndRequest {
     /// Records `Ending { change_id: Some(id) }`, before the change's landing is asked for. An
     /// error (the event could not be written) abandons the change and fails the landing.
     pub record_change: Box<dyn FnOnce(&str, &mut App) -> Result<(), String>>,
+    /// Whether the attempt is still at its end: false once it was cancelled, restarted or
+    /// settled. Asked right before `Ending` is recorded and right before the landing is asked
+    /// for, so a stop while the change is built lands nothing.
+    pub current: Box<dyn Fn(&App) -> bool>,
 }
 
 impl RunEndRequest {
@@ -177,8 +181,8 @@ pub trait GraphEditSink: 'static {
         Task::ready(Ok(()))
     }
 
-    /// Run `run_id` was cancelled: the changes the sink holds open for it are abandoned and their
-    /// waits end.
+    /// The attempt of run `run_id` the sink served was cancelled or restarted: the changes the
+    /// sink holds open for it are abandoned and their waits end.
     fn run_stopped(&self, run_id: &str, cx: &mut App) {
         let _ = (run_id, cx);
     }
@@ -187,6 +191,9 @@ pub trait GraphEditSink: 'static {
 /// The reason a run waiting at its end while its graph edits land shows, until the sink says how
 /// the landing waits.
 pub const RUN_END_LANDING: &str = "landing: the run's graph edits wait to land";
+
+/// Why a run-end landing of an attempt that was cancelled or restarted ended with nothing landed.
+pub const RUN_END_STOPPED: &str = "the run stopped before its graph edits landed";
 
 /// The prefix of the failure detail of a run whose run-end landing failed.
 pub const RUN_END_FAILED_PREFIX: &str = "graph edits did not land";
@@ -251,7 +258,10 @@ pub fn run_end_line<R: crate::runtime::Runner>(
     cx: &App,
 ) -> Option<String> {
     let state = lifecycle.state(run)?;
-    state.ending.as_ref()?;
+    // An open gate is what a run whose landing ended waits on now.
+    if state.ending.is_none() || !state.open_gates.is_empty() {
+        return None;
+    }
     let key = last_key(&state)?;
     crate::NodeStatusSources::landing(run, [&key], cx)
         .into_values()

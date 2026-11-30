@@ -15,7 +15,9 @@ use bongos_project_repo::{
 };
 use bongos_work::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
-use bongos_workflow::graph_edits::{RUN_END_FAILED_PREFIX, RUN_END_LANDING};
+use bongos_workflow::graph_edits::{
+    GraphEditReceipt, RUN_END_FAILED_PREFIX, RUN_END_LANDING, RUN_END_STOPPED,
+};
 use bongos_workflow::lifecycle::RunStatus;
 use bongos_workflow_model::record::{EndState, Event};
 use bongos_workflow_model::{FailureReason, NodeKey};
@@ -530,4 +532,137 @@ async fn two_before_ends_of_one_run_land_one_change_once(cx: &mut TestAppContext
     assert_eq!(endings_with_change(&world, &run), 1);
     assert_eq!(commits_since(&world, &before), "1");
     assert_eq!(files_with_goal(&world, "Design the API").len(), 1);
+}
+
+// `workflow: restart` while the run-end landing waits for approval: the earlier attempt's change
+// is abandoned, and when the new attempt reaches its end exactly one change lands, holding the new
+// attempt's edits, recorded on the new attempt, and the run settles.
+#[gpui::test]
+async fn a_workflow_restart_while_the_run_end_landing_waits_lands_the_new_attempt_once(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::holding_ends(cx, Approval::ClosedHook);
+    script(&mut world, "Write the user docs");
+    let before = main_head(&world);
+    let mut events = world.repo.landing_events();
+    let run = world.add_scripted_run(run_end_definition());
+    assert_eq!(world.drive_to_end(cx).await, std::slice::from_ref(&run));
+    let old = world.before_end_of(&run, 1, cx);
+    let old_change = approval_wait(&mut events).await;
+    world.record_endings();
+
+    world.restart_run(&run, 2, cx);
+    script(&mut world, "Write the final docs");
+    assert_eq!(world.drive_to_end(cx).await, std::slice::from_ref(&run));
+    world.open_hook();
+    let new = world.before_end_of(&run, 2, cx);
+    assert_eq!(new.await, Ok(()));
+    assert_eq!(
+        old.await,
+        Err(bongos_project_repo::LANDING_ABANDONED.to_string())
+    );
+    world.record_endings();
+
+    assert_eq!(
+        commits_since(&world, &before),
+        "1",
+        "exactly one change landed"
+    );
+    assert_eq!(
+        world.repo.change(&old_change).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    let state = world.state(&run);
+    assert_eq!(state.ending_changes.len(), 1);
+    assert_ne!(state.ending_changes[0], old_change);
+    let message = git(&world.repo, &["log", "-1", "--format=%B", MAIN_BRANCH]);
+    assert!(
+        message.contains(&format!("Bongos-Change: {}", state.ending_changes[0])),
+        "{message}"
+    );
+    assert_eq!(files_with_goal(&world, "Design the API").len(), 1);
+    assert!(files_with_goal(&world, "Write the user docs").is_empty());
+    let docs = file_at_main(&world.repo, DOCS).expect("the new attempt's docs landed");
+    assert!(docs.contains("goal = \"Write the final docs\""), "{docs}");
+    assert!(open_changes(&world, &run).is_empty());
+    world.settle_end(&run, Ok(()));
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
+}
+
+// A run stopped while its run-end change is built lands nothing: stopped before `Ending` is
+// recorded, the change is abandoned unrecorded; stopped after it is recorded but before its
+// landing is asked for, the recorded change is abandoned unlanded.
+#[gpui::test]
+async fn a_run_stopped_while_its_run_end_change_is_built_lands_nothing(cx: &mut TestAppContext) {
+    let mut world = World::holding_ends(cx, Approval::Hook);
+    script(&mut world, "Write the user docs");
+    let before = main_head(&world);
+
+    let run = world.add_scripted_run(run_end_definition());
+    assert_eq!(world.drive_to_end(cx).await, std::slice::from_ref(&run));
+    world.current_checks.set(0);
+    assert_eq!(
+        world.before_end(&run, cx).await,
+        Err(RUN_END_STOPPED.to_string())
+    );
+    world.record_endings();
+    assert_eq!(endings_with_change(&world, &run), 0, "never recorded");
+    assert!(open_changes(&world, &run).is_empty(), "abandoned");
+    assert_eq!(main_head(&world), before);
+
+    let second = world.add_scripted_run(run_end_definition());
+    assert_eq!(world.drive_to_end(cx).await, std::slice::from_ref(&second));
+    world.current_checks.set(1);
+    assert_eq!(
+        world.before_end(&second, cx).await,
+        Err(RUN_END_STOPPED.to_string())
+    );
+    world.record_endings();
+    assert_eq!(endings_with_change(&world, &second), 1);
+    let change = world.state(&second).ending_changes[0].clone();
+    assert_eq!(
+        world.repo.change(&change).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    assert!(open_changes(&world, &second).is_empty());
+    assert_eq!(main_head(&world), before, "nothing landed");
+}
+
+// Staging follows the engine's word, not only `land_at`: a run whose earlier key was staged (as a
+// rebalancer's verify run is with no `land_at = "run-end"`) checks its next batch on top of it,
+// with the ids its creates got.
+#[gpui::test]
+async fn a_run_staged_by_the_engine_checks_each_batch_after_the_earlier_ones(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    script(&mut world, "Write the user docs");
+    let mut definition = run_end_definition();
+    definition.graph_edits.as_mut().unwrap().land_at =
+        bongos_workflow_model::definition::LandAt::Step;
+    let run = world.add_scripted_run(definition);
+
+    let plan = world.tick_to_submissions();
+    assert_eq!(plan.len(), 1);
+    assert!(plan[0].earlier.is_empty());
+    let plan_batch = plan[0].batch.clone();
+    let created: std::collections::BTreeMap<String, String> =
+        [("api".to_string(), "id-api".to_string())].into();
+    world.end(
+        &run,
+        &plan[0].key,
+        GraphEditReceipt::Staged {
+            project: PROJECT_ID.to_string(),
+            created,
+        },
+    );
+
+    let refine = world.tick_to_submissions();
+    assert_eq!(refine.len(), 1);
+    assert_eq!(refine[0].key.node, "refine");
+    assert_eq!(refine[0].earlier, [plan_batch]);
+    assert_eq!(
+        refine[0].refs.get("api").map(String::as_str),
+        Some("id-api")
+    );
 }

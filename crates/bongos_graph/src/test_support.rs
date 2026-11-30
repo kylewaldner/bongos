@@ -1,7 +1,7 @@
 //! A real project repository in a temporary directory, the test-only approval hook, and runs of
 //! the engine runtime over the scripted runner whose graph edits land through [`GraphEdits`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -320,6 +320,9 @@ pub struct World {
     specs: Vec<RunSpec>,
     /// The changes run-end landings made, `(run, change id)`, not yet recorded as `Ending`.
     endings: Rc<RefCell<Vec<(String, String)>>>,
+    /// How many more times a run-end landing finds its attempt current (`RunEndRequest::current`)
+    /// before it finds it stopped; unbounded by default.
+    pub current_checks: Rc<Cell<usize>>,
 }
 
 impl World {
@@ -360,6 +363,7 @@ impl World {
             projects,
             specs: Vec::new(),
             endings: Rc::default(),
+            current_checks: Rc::new(Cell::new(usize::MAX)),
         }
     }
 
@@ -401,6 +405,16 @@ impl World {
         run: &str,
         cx: &mut TestAppContext,
     ) -> gpui::Task<Result<(), String>> {
+        self.before_end_of(run, 1, cx)
+    }
+
+    /// [`World::before_end`] of attempt `attempt` of `run`.
+    pub fn before_end_of(
+        &mut self,
+        run: &str,
+        attempt: u32,
+        cx: &mut TestAppContext,
+    ) -> gpui::Task<Result<(), String>> {
         self.runtime.begin_ending(run).unwrap();
         let definition = self.runtime.definition(run).unwrap().clone();
         let state = self.state(run);
@@ -408,7 +422,7 @@ impl World {
         let recorded_run = run.to_string();
         let request = RunEndRequest {
             run_id: run.to_string(),
-            attempt: 1,
+            attempt,
             workflow: definition.name.clone(),
             run_project: Some(PROJECT_ID.to_string()),
             run_task: self.run_task.clone(),
@@ -425,6 +439,14 @@ impl World {
                     .push((recorded_run, change_id.to_string()));
                 Ok(())
             }),
+            current: {
+                let checks = self.current_checks.clone();
+                Box::new(move |_| {
+                    let left = checks.get();
+                    checks.set(left.saturating_sub(1));
+                    left > 0
+                })
+            },
         };
         let sink = self.sink.clone();
         cx.update(|cx| sink.before_end(request, cx))
@@ -463,6 +485,31 @@ impl World {
         self.runtime = runtime;
         self.sink = sink_over(&self.projects);
         self.endings.borrow_mut().clear();
+    }
+
+    /// `workflow: restart` of `run`, as the engine does it: the attempt is cancelled, the sink is
+    /// told it stopped, and the run starts over as attempt `attempt` with the same id and no
+    /// earlier results.
+    pub fn restart_run(&mut self, run: &str, attempt: u32, cx: &mut TestAppContext) {
+        self.runtime.cancel(run).unwrap();
+        let sink = self.sink.clone();
+        cx.update(|cx| sink.run_stopped(run, cx));
+        self.runtime.remove(run);
+        let mut spec = self
+            .specs
+            .iter()
+            .find(|spec| spec.id == run)
+            .cloned()
+            .expect("the run was added");
+        spec.attempt_dir = self
+            .root
+            .path()
+            .join("runs")
+            .join(run)
+            .join(attempt.to_string());
+        self.specs.retain(|earlier| earlier.id != run);
+        self.specs.push(spec.clone());
+        self.runtime.add(spec).unwrap();
     }
 
     pub fn open_hook(&self) {

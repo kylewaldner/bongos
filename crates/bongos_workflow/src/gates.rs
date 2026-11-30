@@ -59,7 +59,9 @@ pub fn reasons(state: &RunState) -> Vec<String> {
             .values()
             .map(|failure| format!("check had no verdict: {}", failure.detail.trim())),
     );
-    if state.ending.is_some() {
+    // Waiting at its end while its graph edits land. A gate opens only once they landed (the
+    // final merge), so with one open the run waits on that, not on the landing.
+    if state.ending.is_some() && state.open_gates.is_empty() {
         found.push(crate::graph_edits::RUN_END_LANDING.to_string());
     }
     if let Some(pending) = &state.consent_pending {

@@ -75,7 +75,6 @@ use crate::graph_edits::{
 };
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
-use bongos_workflow_model::definition::LandAt;
 
 /// The name of the checkpoint log in an attempt directory (D5).
 pub const EVENTS_FILE: &str = "events.jsonl";
@@ -2072,9 +2071,11 @@ impl<R: Runner> Runtime<R> {
         self.runs[index].landing.insert(key, landing);
     }
 
-    /// The submission of `field` of held key `key`: the refs of the run's other nodes, and for a
-    /// run that lands at its end the batches staged before it (the other keys' latest tries, then
-    /// the earlier fields of this try) with the ids those fields' creates got.
+    /// The submission of `field` of held key `key`: the refs of the run's other nodes, and the
+    /// batches staged before it for the run's end (the other keys' latest tries, then the earlier
+    /// fields of this try) with the ids those fields' creates got. Whether a run stages is the
+    /// engine's word (`lands_at_end` of its definition and record), told by the receipts: a run
+    /// that lands per step stages nothing, so it gets no earlier batch.
     fn submission(
         &self,
         index: usize,
@@ -2086,21 +2087,13 @@ impl<R: Runner> Runtime<R> {
         let run = &self.runs[index];
         let state = run.state();
         let mut refs = refs_of_others(&state, &key.node);
-        let run_end = run
-            .definition
-            .graph_edits
-            .as_ref()
-            .is_some_and(|decl| decl.land_at == LandAt::RunEnd);
-        let mut earlier = Vec::new();
-        if run_end {
-            earlier = run_end_batches(&run.definition, &state)
-                .into_iter()
-                .filter(|staged| staged.key != *key)
-                .map(|staged| staged.batch)
-                .collect();
-            earlier.extend(landing.staged.iter().cloned());
-            refs.extend(landing.staged_created.clone());
-        }
+        let mut earlier: Vec<Value> = run_end_batches(&run.definition, &state)
+            .into_iter()
+            .filter(|staged| staged.key != *key)
+            .map(|staged| staged.batch)
+            .collect();
+        earlier.extend(landing.staged.iter().cloned());
+        refs.extend(landing.staged_created.clone());
         GraphEditSubmission {
             run: run.id.clone(),
             key: key.clone(),

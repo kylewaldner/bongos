@@ -28,7 +28,8 @@ use bongos_project_repo::{
 use bongos_project_repo_model::{ChangeMeta, DefinitionTree};
 use bongos_work_model::{Author, new_id};
 use bongos_workflow::graph_edits::{
-    GraphEditReceipt, GraphEditRequest, GraphEditSink, RunEndRequest, SubmittedChange,
+    GraphEditReceipt, GraphEditRequest, GraphEditSink, RUN_END_STOPPED, RunEndRequest,
+    SubmittedChange,
 };
 use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::definition::{GraphEditsDecl, LandAt, Scope};
@@ -144,8 +145,10 @@ pub fn approval_wait_line(project: &str) -> String {
 /// The fields whose change is landing, by run and key.
 pub type PendingLandings = Rc<RefCell<BTreeMap<(String, NodeKey), PendingLanding>>>;
 
-/// The run-end landings in flight, by run: a second `before_end` of a run joins the first.
-type RunEnds = Rc<RefCell<BTreeMap<String, Shared<Task<std::result::Result<(), String>>>>>>;
+/// The run-end landings in flight, by run and attempt: a second `before_end` of an attempt joins
+/// the first, and one of a later attempt (after a restart) waits for the earlier attempt's to end
+/// before it starts, so two attempts of one run never land at once.
+type RunEnds = Rc<RefCell<BTreeMap<(String, u32), Shared<Task<std::result::Result<(), String>>>>>>;
 
 /// The graph edit sink.
 pub struct GraphEdits {
@@ -199,20 +202,31 @@ impl GraphEditSink for GraphEdits {
         request: RunEndRequest,
         cx: &mut App,
     ) -> Task<std::result::Result<(), String>> {
-        let run_id = request.run_id.clone();
-        let running = self.ending.borrow().get(&run_id).cloned();
+        let key = (request.run_id.clone(), request.attempt);
+        let running = self.ending.borrow().get(&key).cloned();
         if let Some(running) = running {
             return cx.spawn(async move |_| running.await);
         }
+        let earlier: Vec<_> = self
+            .ending
+            .borrow()
+            .iter()
+            .filter(|((run, attempt), _)| *run == key.0 && *attempt < key.1)
+            .map(|(_, landing)| landing.clone())
+            .collect();
         let projects = (self.projects)(cx);
         let pending = self.pending.clone();
         let now = (self.now)();
         let ending = self.ending.clone();
-        let ended_run = run_id.clone();
+        let ended = key.clone();
         let landing = cx
             .spawn(async move |cx| {
+                // An earlier attempt's landing ends first (`run_stopped` abandoned its change).
+                for landing in earlier {
+                    landing.await.ok();
+                }
                 let result = run_end(request, &projects, &pending, now, cx).await;
-                ending.borrow_mut().remove(&ended_run);
+                ending.borrow_mut().remove(&ended);
                 cx.update(|cx| {
                     bongos_work::NeedsYouRegistry::changed(cx);
                     bongos_workflow::NodeStatusSources::changed(cx);
@@ -220,13 +234,14 @@ impl GraphEditSink for GraphEdits {
                 result
             })
             .shared();
-        self.ending.borrow_mut().insert(run_id, landing.clone());
+        self.ending.borrow_mut().insert(key, landing.clone());
         cx.spawn(async move |_| landing.await)
     }
 
     /// Abandons every change still landing for the run, per step or at its end: their waits end
     /// with the change abandoned. A change 46 no longer lets go (it holds the landing lock or
-    /// landed) is left to its landing.
+    /// landed) is left to its landing. A run-end landing still building its change finds the
+    /// attempt no longer current (`RunEndRequest::current`) and abandons it before it lands.
     fn run_stopped(&self, run_id: &str, cx: &mut App) {
         let open: Vec<PendingLanding> = self
             .pending
@@ -940,9 +955,18 @@ async fn run_end(
     let written = write_ops(&copy.path, &applied.ops)
         .and_then(|()| write_submitted_row(&run_repo, &copy.change_id, row, target.id()))
         .map_err(|error| format!("{error:#}"));
-    // Recorded before its landing is asked for, so a restart finds the change again.
+    // Recorded before its landing is asked for, so a restart finds the change again; never for an
+    // attempt that stopped while the change was built.
     let record = std::mem::replace(&mut request.record_change, Box::new(|_, _| Ok(())));
-    let recorded = written.and_then(|()| cx.update(|cx| record(&copy.change_id, cx)));
+    let recorded = written.and_then(|()| {
+        cx.update(|cx| {
+            if (request.current)(cx) {
+                record(&copy.change_id, cx)
+            } else {
+                Err(RUN_END_STOPPED.to_string())
+            }
+        })
+    });
     if let Err(cause) = recorded {
         abandon(&repo, &copy.change_id, cx).await;
         return Err(cause);
@@ -969,6 +993,12 @@ async fn await_run_end(
     cx: &mut AsyncApp,
 ) -> std::result::Result<(), String> {
     let key = (request.run_id.clone(), end_key(request));
+    // Shown (and so abandoned by `run_stopped`) from here on; an attempt that stopped while the
+    // change was built or read is abandoned here instead, before its landing is asked for.
+    if !cx.update(|cx| (request.current)(cx)) {
+        abandon(&project.repo, change_id, cx).await;
+        return Err(RUN_END_STOPPED.to_string());
+    }
     pending.borrow_mut().insert(
         key.clone(),
         PendingLanding {
@@ -984,7 +1014,14 @@ async fn await_run_end(
         bongos_workflow::NodeStatusSources::changed(cx);
     });
     let result = land_change(&project.repo, change_id, meta, cx).await;
-    pending.borrow_mut().remove(&key);
+    // Only this change's entry: a later attempt's may stand under the same key.
+    let ours = pending
+        .borrow()
+        .get(&key)
+        .is_some_and(|landing| landing.change_id == change_id);
+    if ours {
+        pending.borrow_mut().remove(&key);
+    }
     match result {
         Ok(LandingResult::Landed { .. }) => Ok(()),
         Ok(LandingResult::Abandoned) => Err(bongos_project_repo::LANDING_ABANDONED.to_string()),
