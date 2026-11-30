@@ -7,7 +7,7 @@ use FailureClass::{Definition, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 25] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 26] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -45,6 +45,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 25] = [
     (CheckNoVerdict, "check had no verdict", Task),
     (SandboxRequired, "needs an answer: no OS sandbox", Task),
     (SandboxRefused, "refused: no OS sandbox", Task),
+    (GraphEditRefused, "graph edit refused", Task),
 ];
 
 #[test]
