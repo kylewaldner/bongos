@@ -61,10 +61,13 @@ pub enum FailureReason {
     /// failed check), or graph edits are off. The change was abandoned; never retried
     /// automatically, a retry step submits anew.
     GraphEditRefused,
+    /// A merge in several repositories failed after merging at least one of them, and the node
+    /// declares no `partial` route. What merged stays merged; a retry step merges the rest.
+    PartlyMerged,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 26] = [
+    pub const ALL: [FailureReason; 27] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -91,6 +94,7 @@ impl FailureReason {
         Self::SandboxRequired,
         Self::SandboxRefused,
         Self::GraphEditRefused,
+        Self::PartlyMerged,
     ];
 
     /// The text the run view and the run record show.
@@ -122,6 +126,7 @@ impl FailureReason {
             Self::SandboxRequired => "needs an answer: no OS sandbox",
             Self::SandboxRefused => crate::unsandboxed::REFUSED_TEXT,
             Self::GraphEditRefused => "graph edit refused",
+            Self::PartlyMerged => "partly merged",
         }
     }
 
@@ -157,7 +162,8 @@ impl FailureReason {
             | Self::InterruptedNotResumed
             | Self::FailureEndReached
             | Self::CheckNoVerdict
-            | Self::GraphEditRefused => FailureClass::Task,
+            | Self::GraphEditRefused
+            | Self::PartlyMerged => FailureClass::Task,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,

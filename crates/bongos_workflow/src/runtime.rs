@@ -191,6 +191,14 @@ pub struct RunSetup {
     /// The tree of each repository of the current attempt, the primary (the run worktree) first,
     /// for a run in more than one repository; empty for a run in one.
     pub trees: Vec<record::RepoTree>,
+    /// The task's repositories in its order (`task_repositories`), the primary first: the order
+    /// the `merge` node merges in unless its `with.repos` names one. Empty when the task names
+    /// none or was not read.
+    pub repositories: Vec<String>,
+    /// The task's own tree of each repository after the primary, with its branch there, as the
+    /// run's record keeps it (`RunToml::repos`): where the `merge` node merges each of them. Empty
+    /// for a lane run, whose further repositories were started branch-only.
+    pub repos: Vec<record::RepoTree>,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -1405,8 +1413,21 @@ impl<R: Runner> Runtime<R> {
     fn take_finishes(&mut self) -> bool {
         let mut changed = false;
         let mut finishes = self.runner.poll();
-        for builtin in self.builtins.all() {
+        let builtins = self.builtins.all();
+        for builtin in &builtins {
             finishes.extend(builtin.poll());
+        }
+        // Taken after the finishes: a built-in records its events before its try's finish, so
+        // every event of a finish taken here is taken too, and is appended before it.
+        for builtin in &builtins {
+            for (run, event) in builtin.take_events() {
+                let Some(index) = self.find(&run) else {
+                    log::warn!("workflows: an event of unknown run {run} was dropped: {event:?}");
+                    continue;
+                };
+                self.runs[index].append(event);
+                changed = true;
+            }
         }
         for mut finish in finishes {
             let Some(index) = self.find(&finish.run) else {
