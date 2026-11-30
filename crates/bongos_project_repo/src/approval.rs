@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::changes::{ChangeRow, ChangeState};
 use crate::check_run::{CheckResult, CheckRun};
 use crate::create::ProjectRepo;
+use crate::grants::grant_line;
 use crate::integrity::{
     APPROVAL_ROOT_KEY_ID_KEY, NeedsSignature, not_counted_reason, row_state, same_approval,
     statement_basis,
@@ -244,20 +245,24 @@ pub struct ApprovalRow {
     /// The person's signed approval line; `None` in a row written unsigned or before rows were
     /// signed.
     pub signed: Option<String>,
+    /// The id of the grant a row of basis `Grant` was written from; `None` in every other row.
+    pub grant: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ApprovalRecord {
-    author_patch_id: String,
+pub(crate) struct ApprovalRecord {
+    pub(crate) author_patch_id: String,
     #[serde(default)]
-    amend_patch_id: String,
+    pub(crate) amend_patch_id: String,
     #[serde(default)]
-    commit: String,
-    basis: ApprovalBasis,
-    name: String,
-    at: String,
+    pub(crate) commit: String,
+    pub(crate) basis: ApprovalBasis,
+    pub(crate) name: String,
+    pub(crate) at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    signed: Option<String>,
+    pub(crate) signed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) grant: Option<String>,
 }
 
 /// A change's author part: its last author commit (the branch tip without the amend commits the
@@ -364,6 +369,7 @@ impl ProjectRepo {
                         .context("reading the time of an approval")?
                         .with_timezone(&Utc),
                     signed: stored.signed,
+                    grant: stored.grant,
                 })
             })
             .collect()
@@ -420,6 +426,7 @@ impl ProjectRepo {
             name: grant.name.clone(),
             at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
             signed: signed.clone(),
+            grant: None,
         };
         let text = toml::to_string(&record).context("serializing an approval")?;
         Ok((
@@ -433,6 +440,7 @@ impl ProjectRepo {
                 name: grant.name,
                 at: now,
                 signed,
+                grant: None,
             },
         ))
     }
@@ -577,6 +585,9 @@ impl ProjectRepo {
             .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
         if basis == ApprovalBasis::PersonEdit {
             bail!("a quick edit's approval travels with the edit");
+        }
+        if basis == ApprovalBasis::Grant {
+            bail!("a grant's row is written only by the landing check");
         }
         let enforced = self.approval_integrity_enforced();
         let grant = match line {
@@ -937,7 +948,8 @@ impl ProjectRepo {
         let mut signed = Vec::new();
         let mut not_counted = Vec::new();
         for approval in self.approvals(&row.change_id)? {
-            if approval.author_patch_id != part.patch_id {
+            // A grant's row never counts by itself: the grant is judged again every time.
+            if approval.author_patch_id != part.patch_id || approval.basis == ApprovalBasis::Grant {
                 continue;
             }
             if enforced {
@@ -1008,6 +1020,8 @@ impl ProjectRepo {
         let active = policy.rule_for(kind);
         let mut rule_opinions = Vec::new();
         let mut hook_opinions = Vec::new();
+        let enforced = self.approval_integrity_enforced();
+        let mut granted = None;
         let verdict = match (&run.facts.master.definitions, &run.facts.new.definitions) {
             (Ok(master_tree), Ok(change_tree)) => {
                 let (master_tree, change_tree) = (master_tree.clone(), change_tree.clone());
@@ -1038,7 +1052,14 @@ impl ProjectRepo {
                     }
                 }
                 let rollback = self.rollback(row, &part, &master).await?;
-                judge(&Judgment {
+                // A hook that implements no rule, or the move rollback rule, holding the change
+                // for a person is satisfied by a person's row alone, never by a grant.
+                let held = hook_opinions
+                    .iter()
+                    .map(|(_, opinion)| opinion)
+                    .chain(rollback.as_ref())
+                    .any(|opinion| matches!(opinion, ApprovalOpinion::NeedsPerson(_)));
+                let verdict = judge(&Judgment {
                     policy: &policy,
                     author_kind: kind,
                     rows: &rows,
@@ -1046,7 +1067,29 @@ impl ProjectRepo {
                     rule_opinions: &rule_opinions,
                     hook_opinions: &hook_opinions,
                     rollback,
-                })
+                });
+                // With no person's row that counts, a person's earlier grant may stand in for
+                // one, while signed approvals are enforced.
+                match verdict {
+                    ApprovalVerdict::NeedsPerson { reasons } if enforced && !held => {
+                        match self.covering_grant(
+                            &row.change_id,
+                            kind,
+                            &run.facts.summary,
+                            &master_tree,
+                            &change_tree,
+                            now,
+                        )? {
+                            Some(signed) => {
+                                let line = grant_line(&signed.grant);
+                                granted = Some(signed);
+                                ApprovalVerdict::Approved { line }
+                            }
+                            None => ApprovalVerdict::NeedsPerson { reasons },
+                        }
+                    }
+                    verdict => verdict,
+                }
             }
             _ => ApprovalVerdict::NeedsPerson {
                 reasons: vec!["the definitions do not parse".to_string()],
@@ -1074,14 +1117,18 @@ impl ProjectRepo {
             outcome,
         };
         self.store_result(writer, &row.change_id, &result)?;
-        let landed = match &verdict {
-            ApprovalVerdict::Approved { line } => Some(landed_approval(
-                line,
-                &rows,
-                &signed,
-                self.approval_integrity_enforced(),
-            )),
-            ApprovalVerdict::NeedsPerson { .. } => None,
+        let landed = match (&verdict, granted) {
+            (ApprovalVerdict::Approved { .. }, Some(signed)) => {
+                let text = self.record_grant_row(writer, row, &part, tip, &signed, now)?;
+                Some(LandedApproval::Grant {
+                    grant: signed.to_line(),
+                    row: text,
+                })
+            }
+            (ApprovalVerdict::Approved { line }, None) => {
+                Some(landed_approval(line, &rows, &signed, enforced))
+            }
+            (ApprovalVerdict::NeedsPerson { .. }, _) => None,
         };
         Ok((verdict, result, landed))
     }

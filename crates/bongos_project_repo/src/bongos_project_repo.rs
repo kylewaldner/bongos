@@ -13,6 +13,7 @@ mod create;
 mod declared_checks;
 mod diffs;
 mod git;
+mod grants;
 mod history;
 mod host_boundary;
 mod integrity;
@@ -83,6 +84,7 @@ pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity,
     RebaseOutcome, TreeEntry, TreeId, TreeRef,
 };
+pub use grants::{APPROVAL_GRANTS_NAMESPACE, GRANTS_NEED_ENFORCEMENT};
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
 pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
@@ -163,6 +165,8 @@ mod create_tests;
 mod evidence_tests;
 #[cfg(test)]
 mod git_tests;
+#[cfg(test)]
+mod grants_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]

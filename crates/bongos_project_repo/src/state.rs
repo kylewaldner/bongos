@@ -1166,7 +1166,8 @@ impl<'a> StateTx<'a> {
     }
 
     /// One of the namespaces only the engine writes (the moves' rows and claims, the move
-    /// rollbacks). Only the move coordinator and the landing's step 8 call it.
+    /// rollbacks, the approval grants). Only the move coordinator, the landing's step 8 and the
+    /// grant commands call it.
     pub(crate) fn engine_kv(&mut self, namespace: &str) -> KvTx<'_, 'a> {
         debug_assert!(ENGINE_NAMESPACES.contains(&namespace));
         KvTx {
@@ -1231,6 +1232,7 @@ const ENGINE_NAMESPACES: &[&str] = &[
     MOVE_ROLLBACK_NAMESPACE,
     crate::moves::MOVES_NAMESPACE,
     crate::moves::MOVE_CLAIMS_NAMESPACE,
+    crate::grants::APPROVAL_GRANTS_NAMESPACE,
 ];
 
 impl KvTx<'_, '_> {
