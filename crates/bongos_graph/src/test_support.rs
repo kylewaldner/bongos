@@ -663,6 +663,14 @@ impl World {
     /// The request the engine makes of `submission`.
     pub fn request(&self, submission: GraphEditSubmission) -> GraphEditRequest {
         let definition = self.runtime.definition(&submission.run).unwrap();
+        let submitted_unlanded = self
+            .runtime
+            .state(&submission.run)
+            .and_then(|state| state.graph_edits_submitted.get(&submission.key).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, change_id)| change_id)
+            .collect();
         GraphEditRequest {
             run_id: submission.run,
             attempt: 1,
@@ -684,6 +692,7 @@ impl World {
             refs: submission.refs,
             earlier: submission.earlier,
             earlier_nodes: submission.earlier_nodes,
+            submitted_unlanded,
             submitted: None,
         }
     }

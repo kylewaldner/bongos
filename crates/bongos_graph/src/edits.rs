@@ -499,14 +499,9 @@ fn body(batch: &GraphEditBatch) -> String {
         .unwrap_or_else(|_| serde_json::to_string_pretty(batch).unwrap_or_default())
 }
 
-/// `run-<short id>-<step>`, made free with `-2`, `-3` and on when an earlier copy kept the name.
-pub(crate) async fn working_copy(
-    repo: &ProjectRepo,
-    run_id: &str,
-    step: &str,
-    author: &Author,
-    now: DateTime<Utc>,
-) -> Result<WorkingCopy> {
+/// `run-<short id>-<step>`: the name of a working copy of run `run_id` at `step` before
+/// [`working_copy`] makes it free.
+pub(crate) fn copy_base(run_id: &str, step: &str) -> String {
     let short: String = run_id
         .chars()
         .rev()
@@ -516,7 +511,30 @@ pub(crate) async fn working_copy(
         .into_iter()
         .rev()
         .collect();
-    let base = format!("run-{short}-{step}");
+    format!("run-{short}-{step}")
+}
+
+/// Whether `name` is a working copy name [`working_copy`] gives for `base`: `base` itself, or
+/// `base` with a `-<n>` it was made free with.
+fn named_after(name: &str, base: &str) -> bool {
+    match name.strip_prefix(base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit())),
+        None => false,
+    }
+}
+
+/// `run-<short id>-<step>`, made free with `-2`, `-3` and on when an earlier copy kept the name.
+pub(crate) async fn working_copy(
+    repo: &ProjectRepo,
+    run_id: &str,
+    step: &str,
+    author: &Author,
+    now: DateTime<Utc>,
+) -> Result<WorkingCopy> {
+    let base = copy_base(run_id, step);
     let prefix = repo.land_options().branch_prefix;
     let mut last = None;
     for attempt in 1..=20 {
@@ -558,37 +576,73 @@ pub(crate) struct SubmittedRow<'a> {
     pub(crate) decl: Option<&'a GraphEditsDecl>,
     pub(crate) definition_hash: &'a str,
     pub(crate) layer: &'a str,
-    /// The node key and run attempt of a per-step submission; `None` for a run-end change.
-    pub(crate) submission: Option<(&'a NodeKey, u32)>,
+    /// What a per-step submission is of; `None` for a run-end change.
+    pub(crate) submission: Option<StepSubmission<'a>>,
+}
+
+/// The node key, run attempt and output field a per-step change was submitted for, with the ids
+/// its creates got: what a re-submission of the field matches, and what it records when the
+/// change landed already.
+pub(crate) struct StepSubmission<'a> {
+    pub(crate) key: &'a NodeKey,
+    pub(crate) attempt: u32,
+    pub(crate) field: &'a str,
+    pub(crate) created: &'a BTreeMap<String, String>,
 }
 
 impl<'a> SubmittedRow<'a> {
-    fn of(request: &'a GraphEditRequest) -> Self {
+    fn of(request: &'a GraphEditRequest, created: &'a BTreeMap<String, String>) -> Self {
         Self {
             run_id: &request.run_id,
             node: &request.node.node,
             decl: request.decl.as_ref(),
             definition_hash: &request.definition_hash,
             layer: &request.layer,
-            submission: Some((&request.node, request.attempt)),
+            submission: Some(StepSubmission {
+                key: &request.node,
+                attempt: request.attempt,
+                field: &request.field,
+                created,
+            }),
         }
     }
 }
 
-/// Whether the `graph/submitted` row of `change_id` in `run_repo` records a per-step submission
-/// of exactly `key` in attempt `attempt`.
-fn submitted_as(run_repo: &ProjectRepo, change_id: &str, key: &NodeKey, attempt: u32) -> bool {
-    let Some(row) = run_repo.state().and_then(|state| {
-        state
-            .read(|read| read.kv(GRAPH_NAMESPACE).get(&submitted_key(change_id)))
-            .ok()
-            .flatten()
-    }) else {
-        return false;
-    };
-    let key = key.to_string();
+/// The `graph/submitted` row of `change_id` in `run_repo`, `None` when it has none. A state that
+/// cannot be read is an error, never "no row".
+fn submitted_row(
+    run_repo: &ProjectRepo,
+    change_id: &str,
+) -> std::result::Result<Option<toml::Value>, String> {
+    run_repo
+        .state()
+        .context("the run's project state is not open")
+        .and_then(|state| {
+            state.read(|read| read.kv(GRAPH_NAMESPACE).get(&submitted_key(change_id)))
+        })
+        .map_err(|error| format!("reading the submitted row of change {change_id}: {error:#}"))
+}
+
+/// Whether `row` (a `graph/submitted` row) records a per-step submission of exactly the key,
+/// attempt and field of `request`.
+fn submitted_as(row: &toml::Value, request: &GraphEditRequest) -> bool {
+    let key = request.node.to_string();
     row.get("key").and_then(toml::Value::as_str) == Some(key.as_str())
-        && row.get("attempt").and_then(toml::Value::as_integer) == Some(i64::from(attempt))
+        && row.get("attempt").and_then(toml::Value::as_integer) == Some(i64::from(request.attempt))
+        && row.get("field").and_then(toml::Value::as_str) == Some(request.field.as_str())
+}
+
+/// The ids by ref the creates of the change of `row` got, as its submission recorded them.
+fn row_created(row: &toml::Value) -> BTreeMap<String, String> {
+    row.get("created")
+        .and_then(toml::Value::as_table)
+        .map(|created| {
+            created
+                .iter()
+                .filter_map(|(name, id)| Some((name.clone(), id.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Writes `graph/submitted/<change id>` in the run's project state.
@@ -611,9 +665,11 @@ pub(crate) fn write_submitted_row(
         "definition_hash": request.definition_hash,
         "layer": request.layer,
     });
-    if let Some((key, attempt)) = request.submission {
-        row["key"] = json!(key.to_string());
-        row["attempt"] = json!(attempt);
+    if let Some(submission) = request.submission {
+        row["key"] = json!(submission.key.to_string());
+        row["attempt"] = json!(submission.attempt);
+        row["field"] = json!(submission.field);
+        row["created"] = json!(submission.created);
     }
     let value: toml::Value =
         toml::Value::try_from(row).context("the submitted row is not a TOML value")?;
@@ -769,6 +825,20 @@ async fn submit(
     let project_id = target.id().to_string();
     batch.project = Some(project_id.clone());
     let repo = target.repo.clone();
+    let run_repo = run_repo(request.run_project.as_deref(), projects, &repo);
+    match let_go_of_earlier_submissions(&repo, &run_repo, &request, pending, cx).await {
+        Ok(None) => {}
+        // It landed before the engine recorded it: recorded now, never applied a second time.
+        Ok(Some(landed)) => {
+            return GraphEditReceipt::Landed {
+                project: project_id,
+                change_id: landed.change_id,
+                commit: landed.commit,
+                created: landed.created,
+            };
+        }
+        Err(cause) => return refused(cause),
+    }
 
     let (tree, facts) = match master(&target, cx).await {
         Ok(master) => master,
@@ -790,11 +860,6 @@ async fn submit(
     let created: BTreeMap<String, String> = applied.created.iter().cloned().collect();
 
     let author = workflow_author(&request.workflow, &request.run_id, &request.node.node);
-    let run_repo = run_repo(request.run_project.as_deref(), projects, &repo);
-    if let Err(cause) = let_go_of_earlier_submissions(&repo, &run_repo, &request, pending, cx).await
-    {
-        return refused(cause);
-    }
     let step = copy_step(&request.node);
     let copy = match working_copy(&repo, &request.run_id, &step, &author, now).await {
         Ok(copy) => copy,
@@ -812,7 +877,7 @@ async fn submit(
         write_submitted_row(
             &run_repo,
             &copy.change_id,
-            SubmittedRow::of(&request),
+            SubmittedRow::of(&request, &created),
             &project_id,
         )
     });
@@ -862,50 +927,91 @@ async fn submit(
 
 /// Before a node's field is submitted again (a resume after a crash left its key interrupted
 /// while its change was open or asked to land, and no landing of it runs now), every earlier
-/// change submitted for exactly the same key (node, branch and pass) in the same attempt that is
-/// still open or requested is abandoned, so one submission never leaves two changes. One that
-/// holds the landing lock is waited for; one that then landed refuses the new submission, since
-/// its edits are in master already. A change of another key or attempt (a loop's next pass, a
-/// fan-out sibling, a restart), one with no submitted row yet (a sibling still making its working
-/// copy), and one that had landed already (a retry of the step) is never touched.
+/// change submitted for exactly the same key (node, branch and pass), attempt and field that is
+/// still open or requested is abandoned, so one submission never leaves two changes; so is an
+/// open change of the key's working copy name with no submitted row (a crash between making the
+/// copy and writing its row). One that holds the landing lock is waited for.
+///
+/// One of them that landed (before the crash, with its landing never recorded, or while it was
+/// waited for) is the submission's landing: it is given back, and the batch is not applied a
+/// second time. A landed change counts only when the record names it as submitted and not landed
+/// ([`GraphEditRequest::submitted_unlanded`]), so a landing the record has (a retry of the step)
+/// is never taken again. A change of another key, attempt or field (a loop's next pass, a fan-out
+/// sibling, a restart) is never touched. A run state that cannot be read refuses.
 async fn let_go_of_earlier_submissions(
     repo: &ProjectRepo,
     run_repo: &ProjectRepo,
     request: &GraphEditRequest,
     pending: &PendingLandings,
     cx: &mut AsyncApp,
-) -> std::result::Result<(), String> {
-    let filter = ChangeFilter {
-        run: Some(request.run_id.clone()),
-        ..ChangeFilter::default()
+) -> std::result::Result<Option<LandedEarlier>, String> {
+    let list = |state: Option<ChangeState>| {
+        let filter = ChangeFilter {
+            run: Some(request.run_id.clone()),
+            state,
+            ..ChangeFilter::default()
+        };
+        repo.changes(&filter)
+            .map_err(|error| format!("listing the run's changes: {error:#}"))
     };
-    let earlier: Vec<ChangeRow> = repo
-        .changes(&filter)
-        .map_err(|error| format!("listing the run's changes: {error:#}"))?
-        .into_iter()
-        .filter(|row| matches!(row.state, ChangeState::Open | ChangeState::Requested))
-        .filter(|row| row.author.step.as_deref() == Some(request.node.node.as_str()))
-        .filter(|row| {
-            !pending
+    let of_step = |row: &ChangeRow| {
+        row.author.step.as_deref() == Some(request.node.node.as_str())
+            && !pending
                 .borrow()
                 .values()
                 .any(|landing| landing.change_id == row.change_id)
-        })
-        .filter(|row| submitted_as(run_repo, &row.change_id, &request.node, request.attempt))
-        .collect();
-    for row in earlier {
-        let id = row.change_id;
+    };
+
+    // Landed before the engine recorded its landing: only a change the record names as submitted
+    // and not landed, so a landing the record has (a retry of the step) is never taken again.
+    for row in list(Some(ChangeState::Landed))? {
+        if !of_step(&row) || !request.submitted_unlanded.contains(&row.change_id) {
+            continue;
+        }
+        let Some(submitted) = submitted_row(run_repo, &row.change_id)? else {
+            continue;
+        };
+        if submitted_as(&submitted, request) {
+            return Ok(Some(LandedEarlier {
+                commit: row.commit.clone().unwrap_or_default(),
+                change_id: row.change_id,
+                created: row_created(&submitted),
+            }));
+        }
+    }
+
+    let base = copy_base(&request.run_id, &copy_step(&request.node));
+    let mut earlier = Vec::new();
+    for row in list(None)? {
+        if !of_step(&row) {
+            continue;
+        }
+        let ours = match submitted_row(run_repo, &row.change_id)? {
+            Some(submitted) => submitted_as(&submitted, request).then_some(submitted),
+            // A crash between making the key's working copy and writing its row left it open.
+            None if row.state == ChangeState::Open && named_after(&row.name, &base) => {
+                Some(toml::Value::Table(toml::Table::new()))
+            }
+            None => None,
+        };
+        if let Some(submitted) = ours {
+            earlier.push((row.change_id, submitted));
+        }
+    }
+    for (id, submitted) in earlier {
         let mut events = repo.landing_events();
         loop {
             let task = cx.update(|cx| repo.abandon(&id, cx));
             match task.await {
                 Ok(()) | Err(AbandonRefused::Unknown(_)) => break,
-                Err(AbandonRefused::Landed { .. }) => {
-                    return Err(format!(
-                        "an earlier submission of node {} landed as change {id}; its graph \
-                         edits are in master already",
-                        request.node
-                    ));
+                // Its landing ended as landed while it was waited for: its edits are in master,
+                // so that landing is the submission's.
+                Err(AbandonRefused::Landed { commit }) => {
+                    return Ok(Some(LandedEarlier {
+                        change_id: id,
+                        commit,
+                        created: row_created(&submitted),
+                    }));
                 }
                 // It holds the landing lock: its landing ends first, then it is let go of.
                 Err(AbandonRefused::Landing) => {
@@ -919,7 +1025,14 @@ async fn let_go_of_earlier_submissions(
             }
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// An earlier change of the same submission that landed: its commit and the ids its creates got.
+struct LandedEarlier {
+    change_id: String,
+    commit: String,
+    created: BTreeMap<String, String>,
 }
 
 /// The repository of the run's project, else `fallback`.

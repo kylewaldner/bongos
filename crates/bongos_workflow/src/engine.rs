@@ -2078,6 +2078,14 @@ impl WorkflowEngine {
         } else {
             bongos_workflow_model::definition::LandAt::Step
         };
+        let submitted_unlanded = lifecycle
+            .runtime()
+            .state(&submission.run)
+            .and_then(|state| state.graph_edits_submitted.get(&submission.key).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, change_id)| change_id)
+            .collect();
         Some(GraphEditRequest {
             run_id: submission.run.clone(),
             attempt: attempt.n,
@@ -2094,6 +2102,7 @@ impl WorkflowEngine {
             refs: submission.refs,
             earlier: submission.earlier,
             earlier_nodes: submission.earlier_nodes,
+            submitted_unlanded,
             submitted: None,
         })
     }

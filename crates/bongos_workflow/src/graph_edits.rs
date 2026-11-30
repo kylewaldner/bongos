@@ -73,6 +73,11 @@ pub struct GraphEditRequest {
     /// The node of each of `earlier`, in the same order: a batch of one that no longer applies on
     /// master is named by its node.
     pub earlier_nodes: Vec<String>,
+    /// The changes the run's record names as submitted for this key and not landed
+    /// (`GraphEditsSubmitted` with no `GraphEditsLanded`). A resumed submission that finds one of
+    /// them landed (a crash between its landing and the record) gives that landing back instead of
+    /// applying the batch again.
+    pub submitted_unlanded: Vec<String>,
     /// Told once the change is made and its landing asked for, so the runtime records
     /// `GraphEditsSubmitted` while the landing waits. The sink takes it.
     pub submitted: Option<oneshot::Sender<SubmittedChange>>,
