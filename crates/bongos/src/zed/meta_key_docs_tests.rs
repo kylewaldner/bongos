@@ -8,7 +8,7 @@ const PAGE: &str = include_str!("../../../../docs/macos-meta-key.md");
 const BEGIN: &str = "<!-- chords:begin -->\n";
 const END: &str = "<!-- chords:end -->\n";
 
-/// The chord list as the page prints it: one line per Command chord that starts a Meta binding.
+/// The chord list as the page prints it: one line per first keystroke of every binding that uses Meta.
 fn generated_block() -> String {
     let mut chords = std::collections::BTreeSet::new();
     for part in profile_keymap_for_platform(BaseKeymap::Emacs, false, true, MetaModifier::Command) {

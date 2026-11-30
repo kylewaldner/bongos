@@ -48,6 +48,15 @@ async fn shows_once_under_command_on_macos(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn shows_on_a_fresh_install(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let kvp = KeyValueStore::open_test_db("meta_key_notice_fresh").await;
+    choose(None, cx);
+
+    assert!(call(true, &kvp, cx), "no choice made shows the notice");
+}
+
+#[gpui::test]
 async fn never_shows_under_option(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let kvp = KeyValueStore::open_test_db("meta_key_notice_option").await;

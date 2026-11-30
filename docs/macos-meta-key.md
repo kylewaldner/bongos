@@ -41,7 +41,8 @@ the Meta command instead of its usual macOS action. The macOS action is still re
 | Command-0 to 9, Command-- | digit and negative argument | font size and tabs through `M-x` |
 | Command-Left, Right, Up, Down, Backspace, Delete | word moves, line moves, backward kill word | `C-a`, `C-e`, `C-Home`, `C-End` |
 
-The first keystrokes of every such chord, generated from `assets/keymaps/macos/emacs.json` and
+The first keystrokes of every binding that uses Meta (so a `ctrl-x` line appears for `C-x M-o`
+style bindings), generated from `assets/keymaps/macos/emacs.json` and
 `assets/keymaps/specific-overrides-macos.json` (a test fails when this list and the keymaps differ):
 
 <!-- chords:begin -->
@@ -118,8 +119,9 @@ The first keystrokes of every such chord, generated from `assets/keymaps/macos/e
 
 ## Chords that stay free
 
-These keep their macOS action: Command-A, Command-E, Command-H (Hide), Command-K, Command-O,
-Command-, (Settings), Command-/, Command-` and Command-Tab.
+These keep their macOS action: Command-A, Command-H (Hide), Command-K, Command-,
+(Settings), Command-/, Command-` and Command-Tab. Command-E and Command-O are free in the editor
+but taken inside incremental search and the minibuffer.
 
 macOS keeps Command-Space, Command-Tab, Command-Shift-Tab, Command-Shift-3, Command-Shift-4,
 Command-Control-Q and Command-Option-Escape for itself, so a Meta binding on them cannot fire. The
