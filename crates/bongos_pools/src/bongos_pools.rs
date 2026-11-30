@@ -93,7 +93,7 @@ pub use declare::{
 };
 pub use goals::TaskGoals;
 pub use guards::{GuardReaders, ScriptOutput, ScriptRun, SystemGuardReaders};
-pub use hooks::{HookPoints, Hooks, PoolsProfileSource};
+pub use hooks::{HookPoints, Hooks, PoolsProfileSource, PoolsProfiles};
 pub use lanes::{
     AfterGrant, JobEndStep, JobPools, LaneTableAt, TreeCreatedStep, binding_needs, clock_text,
     pool_wait_text, repository_lane_table, wait_detail,

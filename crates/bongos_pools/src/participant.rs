@@ -40,7 +40,7 @@ use crate::broker::{BrokerParts, BrokerTiming, MachineStores, PoolBroker};
 use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
-use crate::hooks::Hooks;
+use crate::hooks::{Hooks, PoolsProfileSource, PoolsProfiles};
 use crate::queues::{
     QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, clear_refused,
     clear_refused_of_queues, pulled_queues, take_exhausted_notices,
@@ -219,15 +219,28 @@ pub fn keeps_broker_on_start(broker: &PoolBroker) -> bool {
     !broker.is_draining()
 }
 
-/// The project and machine pools declared by `pools/pools.toml` text `text`.
-pub fn pool_configs(text: &str, defaults: DeclDefaults) -> (Vec<PoolConfig>, Vec<PoolConfig>) {
+/// The project and machine pools declared by `pools/pools.toml` text `text` of project
+/// `project`, each with the size and guard figure `profile` gives it over the declared ones.
+pub fn pool_configs(
+    text: &str,
+    defaults: DeclDefaults,
+    project: &str,
+    profile: Option<&dyn PoolsProfileSource>,
+) -> (Vec<PoolConfig>, Vec<PoolConfig>) {
     let decls = parse_pools(text)
         .map(|parsed| parsed.decls)
         .unwrap_or_default();
-    (
-        PoolConfig::of_scope(&decls, PoolScope::Project, |_| None, defaults),
-        PoolConfig::of_scope(&decls, PoolScope::Machine, |_| None, defaults),
-    )
+    let size = |pool: &str| profile.and_then(|profile| profile.pool_size(project, pool));
+    let of_scope = |scope: PoolScope| -> Vec<PoolConfig> {
+        PoolConfig::of_scope(&decls, scope, size, defaults)
+            .into_iter()
+            .map(|config| {
+                let figure = profile.and_then(|profile| profile.guard(project, &config.name));
+                config.with_guard_figure(figure)
+            })
+            .collect()
+    };
+    (of_scope(PoolScope::Project), of_scope(PoolScope::Machine))
 }
 
 impl WriterParticipant for PoolsParticipant {
@@ -273,6 +286,8 @@ impl WriterParticipant for PoolsParticipant {
         };
         cx.default_global::<RetriedStarts>().0.remove(project);
         let settings = PoolsSettings::get_global(cx).clone();
+        // The machine's sizes and guard figures for the project's pools.
+        let profile = PoolsProfiles::get(cx);
         let checks = self.checks.clone();
         let hooks = self.hooks.clone();
         let foreground = cx.foreground_executor().clone();
@@ -315,7 +330,14 @@ impl WriterParticipant for PoolsParticipant {
             .spawn(async move {
                 let read = read_commit(repo.clone(), background.clone());
                 let changed = sweep_on_change(project.clone(), hooks, async_cx);
-                match open_broker(repo.clone(), settings.clone(), foreground, background).await {
+                let opened = open_broker(
+                    repo.clone(),
+                    settings.clone(),
+                    profile.clone(),
+                    foreground,
+                    background,
+                );
+                match opened.await {
                     Ok(broker) => {
                         // The firings' starts are kept in the broker, which a drain awaits.
                         let triggers = triggers.map(|(book, make)| (book, make(broker.starts())));
@@ -337,6 +359,7 @@ impl WriterParticipant for PoolsParticipant {
                             &broker,
                             events,
                             settings,
+                            profile,
                             read.clone(),
                             on_commit.clone(),
                         );
@@ -429,7 +452,11 @@ impl PoolsParticipant {
         let limits = TriggersSettings::try_get(cx)
             .map(TriggerLimits::from_settings)
             .unwrap_or_default();
-        let profile = self.hooks.as_ref().and_then(Hooks::profile);
+        let profile = self
+            .hooks
+            .as_ref()
+            .and_then(Hooks::profile)
+            .or_else(|| PoolsProfiles::get(cx));
         let project = project.to_string();
         let foreground = cx.foreground_executor().clone();
         let background = cx.background_executor().clone();
@@ -482,6 +509,7 @@ fn title(definitions: &std::path::Path) -> Option<String> {
 async fn open_broker(
     repo: ProjectRepo,
     settings: PoolsSettings,
+    profile: Option<Rc<dyn PoolsProfileSource>>,
     foreground: gpui::ForegroundExecutor,
     background: gpui::BackgroundExecutor,
 ) -> Result<Rc<PoolBroker>> {
@@ -520,8 +548,12 @@ async fn open_broker(
         );
     }
     let machine = MachineStores::from_settings(&settings, context, &location.id)?;
-    let (project_configs, machine_configs) =
-        pool_configs(&text, DeclDefaults::from_settings(&settings));
+    let (project_configs, machine_configs) = pool_configs(
+        &text,
+        DeclDefaults::from_settings(&settings),
+        &location.id,
+        profile.as_deref(),
+    );
     let broker = Rc::new(PoolBroker::new(BrokerParts {
         project,
         project_store: Arc::new(project_store),
@@ -979,6 +1011,7 @@ pub(crate) fn redeclare_on_new_commits(
     broker: &Rc<PoolBroker>,
     mut events: impl Stream<Item = RepoEvent> + Unpin + 'static,
     settings: PoolsSettings,
+    profile: Option<Rc<dyn PoolsProfileSource>>,
     read: ReadCommit,
     changed: OnCommit,
 ) {
@@ -1008,8 +1041,12 @@ pub(crate) fn redeclare_on_new_commits(
                 if let Some(pin) = &texts.definitions {
                     broker.set_definitions(Some(pin.path.clone()), Some(pin.keep.clone()));
                 }
-                let (project, machine) =
-                    pool_configs(&texts.pools, DeclDefaults::from_settings(&settings));
+                let (project, machine) = pool_configs(
+                    &texts.pools,
+                    DeclDefaults::from_settings(&settings),
+                    &broker.project().id,
+                    profile.as_deref(),
+                );
                 let declared = broker.declare(project, machine);
                 drop(broker);
                 if let Err(error) = declared.await {

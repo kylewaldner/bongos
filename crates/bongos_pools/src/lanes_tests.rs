@@ -1165,7 +1165,7 @@ fn a_start_keeps_only_a_broker_that_was_never_drained_or_was_taken_back(cx: &mut
 fn a_new_commits_pools_file_gives_its_project_and_machine_pools() {
     let text = "schema = 1\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n\n[[pool]]\nname = \"gpu\"\nkind = \"mutex\"\nscope = \"machine\"\n";
     let defaults = crate::DeclDefaults { settle_seconds: 5 };
-    let (project, machine) = crate::pool_configs(text, defaults);
+    let (project, machine) = crate::pool_configs(text, defaults, "p", None);
     assert_eq!(
         project
             .iter()
@@ -1180,5 +1180,74 @@ fn a_new_commits_pools_file_gives_its_project_and_machine_pools() {
             .collect::<Vec<_>>(),
         ["gpu"]
     );
-    assert_eq!(crate::pool_configs("", defaults), (vec![], vec![]));
+    assert_eq!(crate::pool_configs("", defaults, "p", None), (vec![], vec![]));
+}
+
+/// A profile that sizes `jobs` and moves the `disk` guard's figure and path, for project `p`
+/// only.
+struct SizingProfile;
+
+impl crate::PoolsProfileSource for SizingProfile {
+    fn name(&self, project: &str) -> Option<String> {
+        (project == "p").then(|| "work".to_string())
+    }
+
+    fn pool_size(&self, project: &str, pool: &str) -> Option<u32> {
+        (project == "p" && pool == "jobs").then_some(4)
+    }
+
+    fn guard(&self, project: &str, pool: &str) -> Option<bongos_pools_model::GuardFigure> {
+        (project == "p").then(|| bongos_pools_model::GuardFigure {
+            figure: if pool == "disk" { 50.0 } else { 9.0 },
+            path: (pool == "disk").then(|| "/scratch".to_string()),
+        })
+    }
+}
+
+#[test]
+fn the_profile_sizes_pools_and_moves_guard_figures_over_the_declaration() {
+    use bongos_pools_model::GuardCheck;
+    let text = "schema = 1\n[[pool]]\nname = \"jobs\"\nkind = \"slots\"\nsize = 2\nguard = { free_memory_gb = 4 }\n\n[[pool]]\nname = \"disk\"\nkind = \"slots\"\nsize = 1\nguard = { free_disk_gb = 20, path = \"/data\" }\n\n[[pool]]\nname = \"swap\"\nkind = \"slots\"\nsize = 3\nguard = { script = \"pools/scripts/enough-swap\" }\n";
+    let defaults = crate::DeclDefaults { settle_seconds: 5 };
+    let profile = SizingProfile;
+    let (configs, _) = crate::pool_configs(text, defaults, "p", Some(&profile));
+    let of = |name: &str| configs.iter().find(|config| config.name == name).unwrap();
+    assert_eq!(of("jobs").size, 4);
+    assert_eq!(of("jobs").guard, Some(GuardCheck::FreeMemoryGb(9.0)));
+    assert_eq!(of("disk").size, 1);
+    assert_eq!(
+        of("disk").guard,
+        Some(GuardCheck::FreeDiskGb {
+            gb: 50.0,
+            path: Some("/scratch".to_string()),
+        })
+    );
+    assert_eq!(of("swap").size, 3);
+    assert_eq!(
+        of("swap").guard,
+        Some(GuardCheck::Script("pools/scripts/enough-swap".to_string()))
+    );
+
+    // Another project, or no profile, keeps the declared values.
+    for (project, profile) in [
+        ("q", Some(&profile as &dyn crate::PoolsProfileSource)),
+        ("p", None),
+    ] {
+        let (configs, _) = crate::pool_configs(text, defaults, project, profile);
+        let jobs = configs.iter().find(|config| config.name == "jobs").unwrap();
+        assert_eq!(jobs.size, 2);
+        assert_eq!(jobs.guard, Some(GuardCheck::FreeMemoryGb(4.0)));
+    }
+}
+
+#[gpui::test]
+fn nothing_is_registered_until_a_profile_registers(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert!(crate::PoolsProfiles::get(cx).is_none());
+        crate::PoolsProfiles::register(Rc::new(SizingProfile), cx);
+        let registered = crate::PoolsProfiles::get(cx).unwrap();
+        assert_eq!(registered.name("p"), Some("work".to_string()));
+        assert_eq!(registered.pool_size("p", "jobs"), Some(4));
+        assert_eq!(registered.pool_size("q", "jobs"), None);
+    });
 }

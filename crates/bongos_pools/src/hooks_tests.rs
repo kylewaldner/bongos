@@ -437,6 +437,26 @@ async fn a_profile_script_replaces_the_declared_one_and_is_asked_only_for_declar
     assert_eq!(*profile.asked.borrow(), ["before_job"]);
 }
 
+// A profile registered for the machine, with none set on the hooks, gives the script.
+#[gpui::test]
+async fn a_registered_profile_gives_the_hook_script(cx: &mut TestAppContext) {
+    let bench = Bench::new(cx);
+    let lanes = bench.project("p", &table(1, &[&before("")]), &["a"]);
+    let machine = TempDir::new().unwrap();
+    let script = machine.path().join("my-preflight");
+    executable(&script);
+    let profile = Rc::new(Profile {
+        script: script.clone(),
+        asked: RefCell::default(),
+    });
+    cx.update(|cx| crate::PoolsProfiles::register(profile.clone(), cx));
+
+    let _started = lanes.start(cx).await;
+    assert_eq!(bench.runner.count(), 1);
+    assert_eq!(bench.runner.launch(0).script, script);
+    assert_eq!(*profile.asked.borrow(), ["before_job"]);
+}
+
 // A profile path that is missing fails a before-job hook like a non-zero exit: the job does not
 // start and the lane waits naming the path.
 #[gpui::test]
@@ -1455,7 +1475,7 @@ async fn each_new_verified_commit_declares_its_pools(cx: &mut TestAppContext) {
     });
     let sink = seen.clone();
     let changed: OnCommit = Rc::new(move |texts| sink.borrow_mut().push(texts.clone()));
-    redeclare_on_new_commits(&project.broker, receiver, settings(), read, changed);
+    redeclare_on_new_commits(&project.broker, receiver, settings(), None, read, changed);
 
     sender
         .unbounded_send(RepoEvent::MasterSplit {

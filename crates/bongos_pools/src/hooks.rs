@@ -45,8 +45,8 @@ use anyhow::Result;
 use bongos_lanes::{BEFORE_JOB, JobEnd};
 use bongos_lanes_model::{EnvEdit, JobRecord, LaneId, RunSubject, WaitReason};
 use bongos_pools_model::{
-    Holder, HolderLabel, HolderPath, HostRef, Level, Need, OwnerKey, ProfileSchedule, lane_fields,
-    parse_duration, parse_every, parse_need,
+    GuardFigure, Holder, HolderLabel, HolderPath, HostRef, Level, Need, OwnerKey, ProfileSchedule,
+    lane_fields, parse_duration, parse_every, parse_need,
 };
 use bongos_project_repo::StateWriter;
 use bongos_workflow::process::ProcessRecord;
@@ -94,8 +94,25 @@ impl HookPoints {
     }
 }
 
-/// What this machine says about a project's lane hooks, timers and trigger runs.
-pub trait PoolsProfileSource {
+/// What this machine says about a project's pools, lane hooks, timers and trigger runs. Every
+/// method answers nothing when no profile applies to the project.
+pub trait PoolsProfileSource: 'static {
+    /// The name of the profile that applies to `project`.
+    fn name(&self, _project: &str) -> Option<String> {
+        None
+    }
+
+    /// This machine's size for pool `pool` of `project`, which wins over the declared one.
+    fn pool_size(&self, _project: &str, _pool: &str) -> Option<u32> {
+        None
+    }
+
+    /// This machine's guard figure (and, for a disk guard, path) for pool `pool` of `project`,
+    /// which wins over the declared one. A script guard keeps its script.
+    fn guard(&self, _project: &str, _pool: &str) -> Option<GuardFigure> {
+        None
+    }
+
     /// This machine's script for `point` of `lane`: an absolute path, run as it is instead of the
     /// declaration's. Asked only for a point the lane's binding declares.
     fn hook_script(&self, _project: &str, _lane: &LaneId, _point: &str) -> Option<PathBuf> {
@@ -112,6 +129,28 @@ pub trait PoolsProfileSource {
     /// starts, applied in order.
     fn trigger_env(&self, _project: &str, _trigger: &str) -> Vec<EnvEdit> {
         Vec::new()
+    }
+}
+
+/// The machine's registered [`PoolsProfileSource`], which the project profile feature
+/// registers. Nothing is registered by default, and then every answer is nothing.
+#[derive(Default)]
+pub struct PoolsProfiles {
+    source: Option<Rc<dyn PoolsProfileSource>>,
+}
+
+impl Global for PoolsProfiles {}
+
+impl PoolsProfiles {
+    /// Makes `source` the machine's profile, in place of any registered before.
+    pub fn register(source: Rc<dyn PoolsProfileSource>, cx: &mut App) {
+        cx.default_global::<Self>().source = Some(source);
+    }
+
+    /// The registered profile, if any.
+    pub fn get(cx: &App) -> Option<Rc<dyn PoolsProfileSource>> {
+        cx.try_global::<Self>()
+            .and_then(|profiles| profiles.source.clone())
     }
 }
 
@@ -549,7 +588,7 @@ impl Hooks {
         }));
     }
 
-    /// Makes `source` the machine's say over hook scripts.
+    /// Makes `source` the machine's say over hook scripts, over the one [`PoolsProfiles`] holds.
     pub fn set_profile(&self, source: Rc<dyn PoolsProfileSource>) {
         *self.inner.profile.borrow_mut() = Some(source);
     }
@@ -916,12 +955,18 @@ impl Inner {
         }
     }
 
-    /// The script to run: the machine's, else the declaration's.
-    fn script_of(&self, spec: &Spec) -> Result<PathBuf, String> {
+    /// The script to run: the machine's (the profile set on the hooks, else the registered
+    /// one), else the declaration's.
+    fn script_of(
+        &self,
+        spec: &Spec,
+        registered: Option<Rc<dyn PoolsProfileSource>>,
+    ) -> Result<PathBuf, String> {
         let from_profile = self
             .profile
             .borrow()
-            .as_ref()
+            .clone()
+            .or(registered)
             .and_then(|profile| profile.hook_script(&spec.project, &spec.lane, &spec.point));
         let script = match from_profile {
             Some(path) => {
@@ -966,7 +1011,8 @@ impl Inner {
     }
 
     async fn attempt(&self, spec: &Spec, cx: &mut AsyncApp) -> Attempt {
-        let script = match self.script_of(spec) {
+        let registered = cx.update(|cx| PoolsProfiles::get(cx));
+        let script = match self.script_of(spec, registered) {
             Ok(script) => script,
             Err(message) => return Attempt::failed(message),
         };

@@ -2,13 +2,15 @@
 //! machine pool.
 //!
 //! A pool's effective values, last wins: the user setting (only `settle_seconds`, when the
-//! declaration omits it), the declaration, the project profile (only `size`, passed by the
-//! caller). A pool declared again keeps its holds, waiters and guard reading; only its kind, size
+//! declaration omits it), the declaration, the project profile (`size` and the guard figure,
+//! passed by the caller). A pool declared again keeps its holds, waiters and guard reading; only its kind, size
 //! and guard check change.
 
 use std::time::Duration;
 
-use bongos_pools_model::{GuardCheck, PoolDecl, PoolKind, PoolScope, PoolState, parse_duration};
+use bongos_pools_model::{
+    GuardCheck, GuardFigure, PoolDecl, PoolKind, PoolScope, PoolState, parse_duration,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::PoolsSettings;
@@ -87,6 +89,24 @@ impl PoolConfig {
             .filter(|decl| decl.scope == scope)
             .map(|decl| PoolConfig::from_decl(decl, profile_size(&decl.name), defaults))
             .collect()
+    }
+
+    /// These values with the profile's guard figure `figure` in place of the declared one: the
+    /// threshold of a memory or disk guard and, when given, a disk guard's path. A script guard
+    /// and a pool with no guard keep theirs.
+    pub fn with_guard_figure(mut self, figure: Option<GuardFigure>) -> PoolConfig {
+        let Some(figure) = figure else {
+            return self;
+        };
+        self.guard = match self.guard {
+            Some(GuardCheck::FreeMemoryGb(_)) => Some(GuardCheck::FreeMemoryGb(figure.figure)),
+            Some(GuardCheck::FreeDiskGb { path, .. }) => Some(GuardCheck::FreeDiskGb {
+                gb: figure.figure,
+                path: figure.path.or(path),
+            }),
+            other => other,
+        };
+        self
     }
 
     /// A new, empty pool with these values.
