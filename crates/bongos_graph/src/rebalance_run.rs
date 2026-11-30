@@ -110,8 +110,16 @@ impl GraphRebalance {
     }
 }
 
-/// Holds `snapshot` until the run `run_id` succeeds or is cancelled (a failed run may be retried
-/// and reads it again).
+/// Whether a run in `state` has ended, so nothing reads its snapshot again.
+pub(crate) fn releases_snapshot(state: RunStatus) -> bool {
+    matches!(
+        state,
+        RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+    )
+}
+
+/// Holds `snapshot` until the run `run_id` ends: succeeds, fails or is cancelled (nothing reads it
+/// afterwards).
 fn keep(run_id: String, snapshot: PinGuard, cx: &mut App) {
     let snapshots = cx.default_global::<Snapshots>();
     snapshots.held.borrow_mut().insert(run_id, snapshot);
@@ -122,7 +130,7 @@ fn keep(run_id: String, snapshot: PinGuard, cx: &mut App) {
     let held = snapshots.held.clone();
     WorkflowEngine::observe(cx, move |event, _| {
         let WorkflowEvent::Changed { run, state, .. } = event;
-        if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
+        if releases_snapshot(*state) {
             held.borrow_mut().remove(run);
         }
     });

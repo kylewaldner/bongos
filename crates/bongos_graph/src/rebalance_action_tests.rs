@@ -11,7 +11,8 @@ use serde_json::json;
 use crate::edits::GraphEdits;
 use crate::rebalance_action::{GRAPH_NAMESPACE, OFF_MESSAGE, register_host_command};
 use crate::rebalance_check::NO_ENGINE;
-use crate::rebalance_run::RebalanceBy;
+use crate::rebalance_run::{RebalanceBy, releases_snapshot};
+use bongos_workflow::RunStatus;
 
 async fn ask(
     payload: serde_json::Value,
@@ -53,4 +54,12 @@ fn a_window_starts_the_run_as_a_person_and_the_command_line_as_the_host() {
     let cli = peer_identity(&ours, ClientKind::Cli).unwrap();
     assert_eq!(RebalanceBy::of(&window), RebalanceBy::Person);
     assert_eq!(RebalanceBy::of(&cli), RebalanceBy::Host);
+}
+
+#[test]
+fn a_run_that_ends_in_any_way_releases_its_snapshot() {
+    assert!(releases_snapshot(RunStatus::Succeeded));
+    assert!(releases_snapshot(RunStatus::Cancelled));
+    assert!(releases_snapshot(RunStatus::Failed));
+    assert!(!releases_snapshot(RunStatus::Running));
 }

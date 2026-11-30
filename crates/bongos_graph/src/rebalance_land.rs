@@ -215,7 +215,8 @@ pub(crate) async fn run(
     if let Some(digest) = digest
         && let Err(error) = write_row(&repo, &digest, true, report.clone())
     {
-        log::error!("recording the rebalance of {digest}: {error:#}");
+        abandon(&repo, &copy.change_id, cx).await;
+        return Err(format!("recording the rebalance of {digest}: {error:#}"));
     }
     let meta = ChangeMeta {
         body: report,
