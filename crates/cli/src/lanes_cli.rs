@@ -1,17 +1,17 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
-//! words later features fill in: `bongos trigger`, `bongos queue`, `bongos pool` and `bongos
-//! profile`.
+//! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool` and
+//! `bongos profile`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
-//! `run`, `trigger`, `queue` and `pool` start an engine host; `status`, `dry-run`, `pick` and
-//! `profile` run the app binary once in its read mode; the other commands say no lanes are
-//! running. `trigger`, `queue` and `pool` carry their subcommands to the writer as an extension
-//! command of the same name (`HostCommands::register` in the writer serves it; the engine host
-//! has a stand-in until the feature that owns the word registers its own), so a feature adds
-//! subcommands here and a handler there without changing how the words are dispatched.
-//! `profile` needs only `work.enabled` and `project_repository.enabled`; every other word needs
-//! `lanes.enabled`. Everything that touches the machine
+//! `run`, `trigger fire` and `queue push` start an engine host; `status`, `dry-run`, `pick`,
+//! `profile`, `trigger list`, `queue list` and `pool status` run the app binary once in its read
+//! mode and start nothing; the other commands say no lanes are running (or, for `queue requeue`
+//! and `queue close`, that nothing was changed). `trigger`, `queue` and `pool` carry their
+//! subcommands to the writer as an extension command of the same name (`HostCommands::register`
+//! in the writer serves it). `profile` needs only `work.enabled` and
+//! `project_repository.enabled`; `trigger`, `queue` and `pool` need `lanes.enabled` and
+//! `pools.enabled`; every other word needs `lanes.enabled`. Everything that touches the machine
 //! (settings, project list, `host.json`, the socket, the app binary) goes through [`Env`], so the
 //! dispatch is tested with fakes and no display. This module links only serde and the wire
 //! format of the project socket, never the app.
@@ -36,6 +36,9 @@ pub const MOVING_REFUSAL: &str = "the writer is moving; retry";
 /// The text of the refusal when `lanes.enabled` is off.
 pub const LANES_OFF: &str = "lanes are off (lanes.enabled); open the project in a window";
 
+/// The text of the refusal when `pools.enabled` is off.
+pub const POOLS_OFF: &str = "pools are off (pools.enabled)";
+
 /// The text of the refusal when `work.enabled` is off.
 pub const WORK_OFF: &str = "work is off (work.enabled)";
 
@@ -49,6 +52,15 @@ pub const MISSES_FILE: &str = "scheduled-misses.jsonl";
 
 /// The schema a `status --json` document names.
 pub const STATUS_SCHEMA: &str = "lanes-status 1";
+
+/// The schema a `pool status --json` document names.
+pub const POOLS_SCHEMA: &str = "pools-status 1";
+
+/// The schema a `queue list --json` document names.
+pub const QUEUE_ITEMS_SCHEMA: &str = "queue-items 1";
+
+/// The schema a `trigger list --json` document names.
+pub const TRIGGERS_SCHEMA: &str = "triggers 1";
 
 pub const EXIT_DONE: i32 = 0;
 pub const EXIT_REFUSED: i32 = 1;
@@ -119,34 +131,65 @@ enum Word {
     },
 }
 
-// The subcommands of `trigger`, `queue` and `pool` are stand-ins that only reach the writer; the
-// features that own the words replace them with their real subcommands.
 #[derive(Subcommand, Debug)]
 enum TriggerWord {
-    /// Fire a trigger by hand, or from a timer with `--scheduled`.
+    /// Fire a trigger by hand, or as its timer does with `--scheduled`.
     Fire {
         name: String,
-        /// The firing comes from a timer: with lanes off it starts nothing, and a project that
-        /// is not on this machine is recorded as a miss.
+        /// The firing comes from a timer: it fires the latest slot within the tolerance, and
+        /// does nothing (but is recorded) outside every slot. A project that is not on this
+        /// machine is recorded as a miss.
         #[arg(long)]
         scheduled: bool,
+    },
+    /// The declared triggers with their last firings.
+    List {
+        #[arg(long)]
+        json: bool,
     },
 }
 
 #[derive(Subcommand, Debug)]
 enum QueueWord {
-    /// Put a workflow in the queue.
+    /// Push an item onto a queue.
     Push {
-        name: String,
-        /// The push comes from a timer; the same rules as `trigger fire --scheduled`.
+        queue: String,
+        /// A field of the item; repeat it for each field.
+        #[arg(long = "field", value_name = "name=value")]
+        fields: Vec<String>,
+        /// Whether the item's job runs unattended, in place of the queue's choice.
+        #[arg(long, value_enum)]
+        unattended: Option<OnOff>,
+    },
+    /// The items of a queue, or of every queue.
+    List {
+        queue: Option<String>,
+        /// Only the items in this state.
+        #[arg(long, value_parser = ["open", "claimed", "done", "exhausted", "closed"])]
+        state: Option<String>,
         #[arg(long)]
-        scheduled: bool,
+        json: bool,
+    },
+    /// Open an exhausted or closed item again.
+    Requeue {
+        /// The item, as `queue list` names it (like fixes#3), or its id.
+        item: String,
+    },
+    /// Close an open or exhausted item.
+    Close {
+        item: String,
+        #[arg(long)]
+        reason: String,
     },
 }
 
 #[derive(Subcommand, Debug)]
 enum PoolWord {
-    Status,
+    /// The holds and waiters of the pools.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -275,6 +318,8 @@ pub struct ReadOutput {
 pub trait Env {
     /// `lanes.enabled` of the user settings.
     fn lanes_enabled(&self) -> bool;
+    /// `pools.enabled` of the user settings.
+    fn pools_enabled(&self) -> bool;
     fn projects(&self) -> Result<Vec<ProjectRef>, String>;
     fn current_dir(&self) -> PathBuf;
     /// The live writer of the project, if any.
@@ -348,7 +393,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             };
         }
     };
-    if let Err(text) = check_lanes(&parsed.word) {
+    if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word)) {
         return Outcome::fail(EXIT_USAGE, text);
     }
     if let Some(text) = setting_off(&parsed.word, env) {
@@ -378,24 +423,22 @@ fn setting_off(word: &Word, env: &dyn Env) -> Option<&'static str> {
             None
         };
     }
-    // Seam (the pools feature): `queue` and `pool` also check `pools.enabled` here and name it
-    // when it is off.
-    (!env.lanes_enabled()).then_some(LANES_OFF)
+    if !env.lanes_enabled() {
+        return Some(LANES_OFF);
+    }
+    let needs_pools = matches!(
+        word,
+        Word::Trigger { .. } | Word::Queue { .. } | Word::Pool { .. }
+    );
+    (needs_pools && !env.pools_enabled()).then_some(POOLS_OFF)
 }
 
-/// The name of the trigger or workflow a timer fires, for a scheduled word.
+/// The name of the trigger a timer fires, for a scheduled word.
 fn scheduled_firing(word: &Word) -> Option<&str> {
     match word {
         Word::Trigger {
             verb:
                 TriggerWord::Fire {
-                    name,
-                    scheduled: true,
-                },
-        }
-        | Word::Queue {
-            verb:
-                QueueWord::Push {
                     name,
                     scheduled: true,
                 },
@@ -462,6 +505,33 @@ fn check_lanes(word: &Word) -> Result<(), String> {
     Ok(())
 }
 
+/// The `--field name=value` arguments of a push, as a map; a field with no name, no `=` or a name
+/// given twice is a usage error.
+fn parse_fields(fields: &[String]) -> Result<serde_json::Map<String, Value>, String> {
+    let mut parsed = serde_json::Map::new();
+    for field in fields {
+        let Some((name, value)) = field.split_once('=') else {
+            return Err(format!("--field {field}: write it name=value"));
+        };
+        if name.is_empty() {
+            return Err(format!("--field {field}: the field has no name"));
+        }
+        if parsed.insert(name.to_string(), json!(value)).is_some() {
+            return Err(format!("--field {name} is given twice"));
+        }
+    }
+    Ok(parsed)
+}
+
+fn check_fields(word: &Word) -> Result<(), String> {
+    match word {
+        Word::Queue {
+            verb: QueueWord::Push { fields, .. },
+        } => parse_fields(fields).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
 /// What a parsed command asks for.
 #[derive(Debug)]
 enum Command {
@@ -483,9 +553,61 @@ enum Command {
         namespace: &'static str,
         verb: &'static str,
         payload: Value,
+        /// What to do when no process holds the writer.
+        no_writer: NoWriter,
+        /// The document the answer carries, for a command that lists.
+        doc: Option<Doc>,
+        /// Print the document as JSON instead of as text.
+        json: bool,
     },
     /// A read mode of the app binary, whatever holds the writer.
     Read(Vec<String>),
+}
+
+/// What an extension command does with no process holding the writer.
+#[derive(Debug, Clone)]
+enum NoWriter {
+    /// Start an engine host, which holds the writer, and send to it.
+    StartHost,
+    /// Run the app's read mode with these arguments, starting nothing.
+    Read(Vec<String>),
+    /// Change nothing and say so.
+    Refuse,
+}
+
+/// The documents a listing command prints: which key of the answer holds it, the schema it names
+/// and the read mode that prints it with no writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doc {
+    Pools,
+    Queue,
+    Triggers,
+}
+
+impl Doc {
+    fn key(self) -> &'static str {
+        match self {
+            Doc::Pools => "status",
+            Doc::Queue => "items",
+            Doc::Triggers => "triggers",
+        }
+    }
+
+    fn schema(self) -> &'static str {
+        match self {
+            Doc::Pools => POOLS_SCHEMA,
+            Doc::Queue => QUEUE_ITEMS_SCHEMA,
+            Doc::Triggers => TRIGGERS_SCHEMA,
+        }
+    }
+
+    fn render(self, doc: &Value) -> String {
+        match self {
+            Doc::Pools => render_pools(doc),
+            Doc::Queue => render_queue_items(doc),
+            Doc::Triggers => render_triggers(doc),
+        }
+    }
 }
 
 fn command_of(word: &Word) -> Command {
@@ -526,23 +648,55 @@ fn command_of(word: &Word) -> Command {
         },
         // A run started this way is a hand-started run, never a lane run: nothing here names a
         // lane.
-        Word::Trigger {
-            verb: TriggerWord::Fire { name, scheduled },
-        } => extension(
-            "trigger",
-            "fire",
-            json!({ "name": name, "scheduled": scheduled }),
-        ),
-        Word::Queue {
-            verb: QueueWord::Push { name, scheduled },
-        } => extension(
-            "queue",
-            "push",
-            json!({ "name": name, "scheduled": scheduled }),
-        ),
+        Word::Trigger { verb } => match verb {
+            TriggerWord::Fire { name, scheduled } => extension(
+                "trigger",
+                "fire",
+                json!({ "name": name, "scheduled": scheduled }),
+            ),
+            TriggerWord::List { json } => {
+                extension("trigger", "list", json!({})).listing(Doc::Triggers, *json, &[])
+            }
+        },
+        Word::Queue { verb } => {
+            match verb {
+                QueueWord::Push {
+                    queue,
+                    fields,
+                    unattended,
+                } => extension(
+                    "queue",
+                    "push",
+                    json!({
+                        "queue": queue,
+                        // Checked before this: a malformed field is a usage error.
+                        "fields": parse_fields(fields).unwrap_or_default(),
+                        "unattended": unattended.map(OnOff::text),
+                    }),
+                ),
+                QueueWord::List { queue, state, json } => {
+                    let mut args = Vec::new();
+                    if let Some(queue) = queue {
+                        args.extend(["--queue".to_string(), queue.clone()]);
+                    }
+                    if let Some(state) = state {
+                        args.extend(["--state".to_string(), state.clone()]);
+                    }
+                    extension("queue", "list", json!({ "queue": queue, "state": state }))
+                        .listing_with(Doc::Queue, *json, args)
+                }
+                QueueWord::Requeue { item } => {
+                    extension("queue", "requeue", json!({ "item": item })).refusing()
+                }
+                QueueWord::Close { item, reason } => {
+                    extension("queue", "close", json!({ "item": item, "reason": reason }))
+                        .refusing()
+                }
+            }
+        }
         Word::Pool {
-            verb: PoolWord::Status,
-        } => extension("pool", "status", json!({})),
+            verb: PoolWord::Status { json },
+        } => extension("pool", "status", json!({})).listing(Doc::Pools, *json, &[]),
         Word::Profile { args } => Command::Read(
             std::iter::once("profile".to_string())
                 .chain(args.clone())
@@ -557,6 +711,51 @@ fn extension(namespace: &'static str, verb: &'static str, mut payload: Value) ->
         namespace,
         verb,
         payload,
+        no_writer: NoWriter::StartHost,
+        doc: None,
+        json: false,
+    }
+}
+
+impl Command {
+    /// A listing: with no writer the read mode prints the document and nothing starts. The read
+    /// mode is named like the namespace's document; `extra` are the arguments after its name.
+    fn listing(self, doc: Doc, as_json: bool, extra: &[&str]) -> Command {
+        self.listing_with(
+            doc,
+            as_json,
+            extra.iter().map(ToString::to_string).collect(),
+        )
+    }
+
+    fn listing_with(mut self, doc: Doc, as_json: bool, mut args: Vec<String>) -> Command {
+        if let Command::Extension {
+            no_writer,
+            doc: shown,
+            json,
+            ..
+        } = &mut self
+        {
+            let mode = match doc {
+                Doc::Pools => "pools",
+                Doc::Queue => "queues",
+                Doc::Triggers => "triggers",
+            };
+            args.retain(|arg| arg != "--json");
+            args.insert(0, mode.to_string());
+            *no_writer = NoWriter::Read(args);
+            *shown = Some(doc);
+            *json = as_json;
+        }
+        self
+    }
+
+    /// A change that needs a writer: with none nothing is changed and no host starts.
+    fn refusing(mut self) -> Command {
+        if let Command::Extension { no_writer, .. } = &mut self {
+            *no_writer = NoWriter::Refuse;
+        }
+        self
     }
 }
 
@@ -685,21 +884,41 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             namespace,
             verb,
             payload,
+            no_writer,
+            doc,
+            json: as_json,
         } => {
-            // A live writer, a window or a host, gets the command; with none a host starts.
-            let writer = match writer {
-                Some(writer) => writer,
-                None => match env.start_host(project, &format!("bongos {namespace} {verb}"), false)
-                {
-                    Ok(writer) => writer,
-                    Err(failure) => return start_failed(&failure),
-                },
+            // A live writer, a window or a host, gets the command; with none the command starts
+            // a host, reads the project's store, or changes nothing, as `no_writer` says.
+            let writer = match (writer, no_writer) {
+                (Some(writer), _) => writer,
+                (None, NoWriter::StartHost) => {
+                    match env.start_host(project, &format!("bongos {namespace} {verb}"), false) {
+                        Ok(writer) => writer,
+                        Err(failure) => return start_failed(&failure),
+                    }
+                }
+                (None, NoWriter::Read(args)) => {
+                    return read_document(env, project, &args, doc, as_json);
+                }
+                (None, NoWriter::Refuse) => {
+                    return Outcome::fail(
+                        EXIT_REFUSED,
+                        format!(
+                            "no process holds the writer of {}, so nothing was changed (start one with bongos lanes start)",
+                            project.name
+                        ),
+                    );
+                }
             };
             send(
                 env,
                 &writer,
                 json!({ "extension": { "namespace": namespace, "payload": payload } }),
-                |reply| message_of(&reply),
+                |reply| match doc {
+                    Some(doc) => render_document(doc, reply.get(doc.key()), as_json),
+                    None => message_of(&reply),
+                },
             )
         }
         Command::Read(args) => read_outcome(env, project, &args),
@@ -928,6 +1147,192 @@ pub fn render_status(doc: &Value) -> String {
     out.trim_end().to_string()
 }
 
+/// The text or JSON of the document `found` of the answer of a listing command; a document that
+/// is missing or names another schema comes from a host of another version.
+fn render_document(doc: Doc, found: Option<&Value>, as_json: bool) -> Result<String, String> {
+    let schema = doc.schema();
+    let document = found.ok_or_else(|| {
+        format!(
+            "the engine host sent no {schema} document; use the same bongos version as the host"
+        )
+    })?;
+    if document.get("schema").and_then(Value::as_str) != Some(schema) {
+        return Err(format!(
+            "the engine host's document is not {schema}; use the same bongos version as the host"
+        ));
+    }
+    if as_json {
+        serde_json::to_string_pretty(document).map_err(|error| error.to_string())
+    } else {
+        Ok(doc.render(document))
+    }
+}
+
+/// Runs the read mode `args` (its name first) that prints a listing's document with no writer.
+fn read_document(
+    env: &dyn Env,
+    project: &ProjectRef,
+    args: &[String],
+    doc: Option<Doc>,
+    as_json: bool,
+) -> Outcome {
+    let output = match env.read_mode(project, args) {
+        Ok(output) => output,
+        Err(text) => return Outcome::fail(EXIT_REFUSED, text),
+    };
+    let Some(doc) = doc.filter(|_| output.code == EXIT_DONE) else {
+        return Outcome {
+            code: output.code,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        };
+    };
+    let parsed: Result<Value, _> = serde_json::from_str(&output.stdout);
+    let rendered = match parsed {
+        Ok(document) => render_document(doc, Some(&document), as_json),
+        Err(error) => Err(format!("reading the read mode's document: {error}")),
+    };
+    match rendered {
+        Ok(text) => Outcome {
+            code: EXIT_DONE,
+            stdout: line(text),
+            stderr: output.stderr,
+        },
+        Err(text) => Outcome::fail(EXIT_PROTOCOL, text),
+    }
+}
+
+fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// The plain text of a `pools-status 1` document.
+pub fn render_pools(doc: &Value) -> String {
+    let mut out = String::new();
+    let pools = doc["pools"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if pools.is_empty() {
+        return "no pools".to_string();
+    }
+    for pool in pools {
+        let holds = pool["holds"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let waiters = pool["waiters"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        writeln!(
+            out,
+            "{} ({}, {}, size {}): {} held, {} waiting",
+            text_of(pool, "name").unwrap_or("?"),
+            text_of(pool, "scope").unwrap_or("?"),
+            text_of(pool, "kind").unwrap_or("?"),
+            pool["size"].as_u64().unwrap_or(0),
+            holds.len(),
+            waiters.len(),
+        )
+        .ok();
+        for hold in holds {
+            writeln!(
+                out,
+                "  held {}  {}",
+                text_of(hold, "id").unwrap_or("?"),
+                text_of(hold, "holder").unwrap_or("?"),
+            )
+            .ok();
+        }
+        for waiter in waiters {
+            writeln!(
+                out,
+                "  waiting {}  {}",
+                waiter["position"].as_u64().unwrap_or(0),
+                text_of(waiter, "holder").unwrap_or("?"),
+            )
+            .ok();
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// The plain text of a `queue-items 1` document.
+pub fn render_queue_items(doc: &Value) -> String {
+    let mut out = String::new();
+    let items = doc["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if items.is_empty() {
+        return "no items".to_string();
+    }
+    for item in items {
+        let fields: Vec<String> = item["fields"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| format!("{name}={}", value.as_str().unwrap_or_default()))
+            .collect();
+        let mut row = format!(
+            "{}  {}  attempts {}",
+            text_of(item, "ref").unwrap_or("?"),
+            text_of(item, "state").unwrap_or("?"),
+            item["attempts"].as_u64().unwrap_or(0),
+        );
+        if let Some(run) = item["claim"].get("run").and_then(Value::as_str) {
+            write!(row, "  run {run}").ok();
+        }
+        if !fields.is_empty() {
+            write!(row, "  {}", fields.join(" ")).ok();
+        }
+        if let Some(why) = item["ended"].get("why").and_then(Value::as_str) {
+            write!(row, "  ({why})").ok();
+        }
+        writeln!(out, "{row}").ok();
+    }
+    out.trim_end().to_string()
+}
+
+/// The plain text of a `triggers 1` document.
+pub fn render_triggers(doc: &Value) -> String {
+    let mut out = String::new();
+    let triggers = doc["triggers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if triggers.is_empty() {
+        return "no triggers".to_string();
+    }
+    for trigger in triggers {
+        let mut row = format!(
+            "{}  {}",
+            text_of(trigger, "name").unwrap_or("?"),
+            text_of(&trigger["on"], "kind").unwrap_or("?"),
+        );
+        if let Some(next) = text_of(trigger, "next_slot") {
+            write!(row, "  next {next}").ok();
+        }
+        if trigger["firing"].as_bool() == Some(true) {
+            write!(row, "  firing now").ok();
+        }
+        match text_of(trigger, "last_result") {
+            Some(result) => {
+                write!(row, "  last: {result}").ok();
+                if let Some(fired) = text_of(trigger, "last_fired") {
+                    write!(row, " at {fired}").ok();
+                }
+            }
+            None => {
+                write!(row, "  never fired").ok();
+            }
+        }
+        writeln!(out, "{row}").ok();
+    }
+    out.trim_end().to_string()
+}
+
 /// The usage text of the lanes words, for `bongos --help`.
 pub fn usage() -> String {
     LanesCli::command().render_help().to_string()
@@ -1054,6 +1459,13 @@ pub(crate) mod real {
             user_settings()["lanes"]["enabled"]
                 .as_bool()
                 .unwrap_or(true)
+        }
+
+        fn pools_enabled(&self) -> bool {
+            // Off in the default settings, unlike lanes.
+            user_settings()["pools"]["enabled"]
+                .as_bool()
+                .unwrap_or(false)
         }
 
         fn work_enabled(&self) -> bool {

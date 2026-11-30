@@ -24,6 +24,7 @@ impl Session for FakeSession {
 /// that reaches past the settings, in order.
 struct Fake {
     enabled: bool,
+    pools: bool,
     work: bool,
     repository: bool,
     misses: RefCell<Vec<String>>,
@@ -67,6 +68,7 @@ impl Fake {
     fn new() -> Self {
         Self {
             enabled: true,
+            pools: true,
             work: true,
             repository: true,
             misses: RefCell::new(Vec::new()),
@@ -116,6 +118,10 @@ impl Fake {
 impl Env for Fake {
     fn lanes_enabled(&self) -> bool {
         self.enabled
+    }
+
+    fn pools_enabled(&self) -> bool {
+        self.pools
     }
 
     fn projects(&self) -> Result<Vec<ProjectRef>, String> {
@@ -672,12 +678,68 @@ fn extension_of(command: &Value) -> (&str, &Value) {
     )
 }
 
+fn pools_doc() -> Value {
+    json!({
+        "schema": POOLS_SCHEMA,
+        "project": "p1",
+        "pools": [{
+            "name": "db", "scope": "project", "kind": "mutex", "size": 1,
+            "holds": [{ "id": "db#3", "holder": "lane build-1, job on Invoice" }],
+            "waiters": [{ "position": 1, "holder": "lane build-2" }],
+        }],
+    })
+}
+
+fn items_doc() -> Value {
+    json!({
+        "schema": QUEUE_ITEMS_SCHEMA,
+        "project": "p1",
+        "items": [
+            { "ref": "fixes#1", "state": "open", "attempts": 0, "fields": { "test": "cargo test" } },
+            { "ref": "fixes#2", "state": "claimed", "attempts": 1, "fields": {},
+              "claim": { "by": { "lane": "build-1" }, "run": "r2", "since": "t" } },
+            { "ref": "fixes#3", "state": "closed", "attempts": 0, "fields": {},
+              "ended": { "by": "cli", "at": "t", "why": "duplicate" } },
+        ],
+    })
+}
+
+fn triggers_doc() -> Value {
+    json!({
+        "schema": TRIGGERS_SCHEMA,
+        "project": "p1",
+        "triggers": [
+            { "name": "nightly", "on": { "kind": "timer" }, "next_slot": "2026-03-02T03:00:00Z",
+              "last_fired": "2026-03-01T03:00:00Z", "last_result": "started run 0193abcd", "firing": false },
+            { "name": "after", "on": { "kind": "run_ended" }, "next_slot": null,
+              "last_result": null, "firing": false },
+        ],
+    })
+}
+
+/// The answers of a writer to the listing commands.
+fn listing_replies(command: &Value) -> Result<Value, RequestError> {
+    let (namespace, payload) = extension_of(command);
+    Ok(match (namespace, payload["verb"].as_str().unwrap()) {
+        ("pool", "status") => json!({ "message": "1 pools", "status": pools_doc() }),
+        ("queue", "list") => json!({ "message": "3 items", "items": items_doc() }),
+        ("trigger", "list") => json!({ "message": "2 triggers", "triggers": triggers_doc() }),
+        (_, verb) => json!({ "message": format!("{namespace} {verb} done") }),
+    })
+}
+
 #[test]
 fn trigger_queue_and_pool_reach_the_writer_as_extension_commands() {
-    let fake = Fake::new().with_writer(host_writer());
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(listing_replies);
     for (words, namespace, verb) in [
         ("trigger fire nightly", "trigger", "fire"),
-        ("queue push build", "queue", "push"),
+        ("trigger list", "trigger", "list"),
+        ("queue push build --field test=x", "queue", "push"),
+        ("queue list", "queue", "list"),
+        ("queue requeue fixes#3", "queue", "requeue"),
+        ("queue close fixes#1 --reason dup", "queue", "close"),
         ("pool status", "pool", "status"),
     ] {
         let outcome = fake.run(words);
@@ -686,29 +748,266 @@ fn trigger_queue_and_pool_reach_the_writer_as_extension_commands() {
         let (sent_namespace, payload) = extension_of(sent.last().unwrap());
         assert_eq!(
             (sent_namespace, payload["verb"].as_str()),
-            (namespace, Some(verb))
+            (namespace, Some(verb)),
+            "{words}"
         );
     }
     let sent = fake.sent();
     assert_eq!(extension_of(&sent[0]).1["name"], "nightly");
     assert_eq!(extension_of(&sent[0]).1["scheduled"], false);
-    assert_eq!(fake.log(), vec!["connect /hosts/p1.sock".to_string(); 3]);
+    assert_eq!(fake.log(), vec!["connect /hosts/p1.sock".to_string(); 7]);
+    assert_eq!(fake.sent().len(), 7);
 }
 
 #[test]
-fn the_stand_in_words_need_a_subcommand_and_a_name() {
+fn a_push_carries_its_fields_and_its_unattended_choice() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("queue push build --field test=cargo --field note=a=b --unattended off");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["queue"], "build");
+    assert_eq!(payload["fields"], json!({ "test": "cargo", "note": "a=b" }));
+    assert_eq!(payload["unattended"], "off");
+
+    let outcome = fake.run("queue push build");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[1]);
+    assert_eq!(payload["fields"], json!({}));
+    assert_eq!(payload["unattended"], Value::Null);
+}
+
+#[test]
+fn the_pools_words_need_a_subcommand_and_their_arguments() {
     let fake = Fake::new();
     for words in [
         "trigger",
         "trigger fire",
+        "trigger frob",
         "queue",
         "queue push",
+        "queue push q --field novalue",
+        "queue push q --field =x",
+        "queue push q --field a=1 --field a=2",
+        "queue push q --unattended maybe",
+        "queue list --state bogus",
+        "queue requeue",
+        "queue close fixes#1",
+        "queue close --reason x",
         "pool",
         "pool frob",
+        "pool status --bogus",
     ] {
-        assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_USAGE, "{words}: {outcome:?}");
+        assert!(!outcome.stderr.is_empty(), "{words}");
     }
     assert!(fake.log().is_empty());
+}
+
+#[test]
+fn listings_render_the_documents_as_text_and_as_json() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(listing_replies);
+    let pools = fake.run("pool status");
+    assert_eq!(
+        pools.stdout,
+        "db (project, mutex, size 1): 1 held, 1 waiting\n  held db#3  lane build-1, job on Invoice\n  waiting 1  lane build-2\n"
+    );
+    let items = fake.run("queue list");
+    assert_eq!(
+        items.stdout,
+        "fixes#1  open  attempts 0  test=cargo test\nfixes#2  claimed  attempts 1  run r2\nfixes#3  closed  attempts 0  (duplicate)\n"
+    );
+    let triggers = fake.run("trigger list");
+    assert_eq!(
+        triggers.stdout,
+        "nightly  timer  next 2026-03-02T03:00:00Z  last: started run 0193abcd at 2026-03-01T03:00:00Z\nafter  run_ended  never fired\n"
+    );
+    for (words, schema) in [
+        ("pool status --json", "pools-status 1"),
+        ("queue list --json", "queue-items 1"),
+        ("trigger list --json", "triggers 1"),
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_DONE, "{words}");
+        let doc: Value = serde_json::from_str(&outcome.stdout).unwrap();
+        assert_eq!(doc["schema"], schema, "{words}");
+    }
+    // A list names the queue and the state it filters by.
+    fake.run("queue list fixes --state open");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(sent.last().unwrap());
+    assert_eq!(
+        (payload["queue"].as_str(), payload["state"].as_str()),
+        (Some("fixes"), Some("open"))
+    );
+}
+
+#[test]
+fn a_listing_of_another_schema_is_a_protocol_mismatch() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Ok(json!({ "status": { "schema": "pools-status 9", "pools": [] } })));
+    let outcome = fake.run("pool status");
+    assert_eq!(outcome.code, EXIT_PROTOCOL, "{outcome:?}");
+    assert!(outcome.stderr.contains("pools-status 1"));
+    let none = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Ok(json!({ "message": "no document" })));
+    assert_eq!(none.run("queue list").code, EXIT_PROTOCOL);
+}
+
+fn read_json(doc: Value) -> Result<ReadOutput, String> {
+    Ok(ReadOutput {
+        code: 0,
+        stdout: format!("{}\n", serde_json::to_string_pretty(&doc).unwrap()),
+        stderr: String::new(),
+    })
+}
+
+// With no writer a listing runs the read mode and starts nothing; the text is rendered here.
+#[test]
+fn with_no_writer_listings_use_the_read_mode_and_start_nothing() {
+    for (words, mode_args, doc, first_line) in [
+        (
+            "pool status",
+            "pools",
+            pools_doc(),
+            "db (project, mutex, size 1)",
+        ),
+        ("queue list", "queues", items_doc(), "fixes#1  open"),
+        (
+            "queue list fixes --state open",
+            "queues --queue fixes --state open",
+            items_doc(),
+            "fixes#1  open",
+        ),
+        ("trigger list", "triggers", triggers_doc(), "nightly  timer"),
+    ] {
+        let mut fake = Fake::new();
+        fake.read = read_json(doc);
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
+        assert!(
+            outcome.stdout.starts_with(first_line),
+            "{words}: {}",
+            outcome.stdout
+        );
+        assert_eq!(
+            fake.log(),
+            vec![format!("read_mode p1 {mode_args}")],
+            "{words}"
+        );
+        assert!(fake.sent().is_empty());
+    }
+    for (words, schema) in [
+        ("pool status --json", "pools-status 1"),
+        ("queue list --json", "queue-items 1"),
+        ("trigger list --json", "triggers 1"),
+    ] {
+        let mut fake = Fake::new();
+        fake.read = read_json(match schema {
+            "pools-status 1" => pools_doc(),
+            "queue-items 1" => items_doc(),
+            _ => triggers_doc(),
+        });
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_DONE, "{words}");
+        let doc: Value = serde_json::from_str(&outcome.stdout).unwrap();
+        assert_eq!(doc["schema"], schema);
+        assert_eq!(fake.log().len(), 1, "no host starts: {:?}", fake.log());
+    }
+    // The app's exit code and message pass through, and a document of another schema is exit 4.
+    let mut failing = Fake::new();
+    failing.read = Ok(ReadOutput {
+        code: 1,
+        stdout: String::new(),
+        stderr: "pools are off (pools.enabled)\n".to_string(),
+    });
+    let outcome = failing.run("pool status");
+    assert_eq!(
+        (outcome.code, outcome.stderr.as_str()),
+        (1, "pools are off (pools.enabled)\n")
+    );
+    let mut other = Fake::new();
+    other.read = read_json(json!({ "schema": "pools-status 2" }));
+    assert_eq!(other.run("pool status").code, EXIT_PROTOCOL);
+    let mut garbage = Fake::new();
+    garbage.read = Ok(ReadOutput {
+        code: 0,
+        stdout: "not json\n".to_string(),
+        stderr: String::new(),
+    });
+    assert_eq!(garbage.run("queue list").code, EXIT_PROTOCOL);
+}
+
+// Requeue and close change an item: with no writer they change nothing and start nothing.
+#[test]
+fn with_no_writer_requeue_and_close_change_nothing() {
+    let fake = Fake::new();
+    for words in ["queue requeue fixes#1", "queue close fixes#1 --reason dup"] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}");
+        assert!(outcome.stderr.contains("nothing was changed"), "{words}");
+    }
+    assert!(fake.log().is_empty());
+    assert!(fake.sent().is_empty());
+}
+
+// A push and a firing by hand start a host (a headless start) when nothing holds the writer.
+#[test]
+fn a_push_and_a_firing_with_no_writer_start_a_host_and_send_to_it() {
+    for (words, reason) in [
+        ("queue push build --field test=x", "bongos queue push"),
+        ("trigger fire nightly", "bongos trigger fire"),
+    ] {
+        let fake = Fake::new();
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
+        assert_eq!(
+            fake.log(),
+            vec![
+                format!("start_host p1 {reason} hand_over=false"),
+                "connect /hosts/p1.sock".to_string()
+            ],
+            "{words}"
+        );
+        assert_eq!(fake.sent().len(), 1);
+    }
+}
+
+// The setting that is off is named, and nothing starts, reads or connects.
+#[test]
+fn with_pools_off_the_pools_words_say_so_and_start_nothing() {
+    let mut fake = Fake::new();
+    fake.pools = false;
+    for words in [
+        "pool status",
+        "pool status --json",
+        "queue push build --field test=x",
+        "queue list",
+        "queue requeue fixes#1",
+        "queue close fixes#1 --reason dup",
+        "trigger fire nightly",
+        "trigger fire nightly --scheduled",
+        "trigger list",
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}");
+        assert_eq!(outcome.stderr, "pools are off (pools.enabled)\n", "{words}");
+        assert!(outcome.stdout.is_empty(), "{words}");
+    }
+    assert!(fake.log().is_empty());
+    assert!(fake.sent().is_empty());
+    assert!(fake.misses.borrow().is_empty());
+
+    // The lanes' words do not need pools, and with lanes off lanes are named first.
+    assert_eq!(fake.run("lanes status").code, EXIT_DONE);
+    fake.enabled = false;
+    assert_eq!(fake.run("pool status").stderr, format!("{LANES_OFF}\n"));
 }
 
 #[test]
@@ -731,32 +1030,16 @@ fn a_scheduled_firing_with_no_writer_starts_a_host_and_sends_to_it() {
     // A run started this way is a hand-started run: nothing names a lane.
     assert!(payload.get("lane").is_none());
     assert!(fake.misses.borrow().is_empty());
-
-    let queued = Fake::new();
-    assert_eq!(queued.run("queue push build --scheduled").code, EXIT_DONE);
-    assert_eq!(
-        queued.log()[0],
-        "start_host p1 bongos queue push hand_over=false"
-    );
 }
 
 #[test]
 fn a_scheduled_firing_goes_to_a_window_or_a_host_that_holds_the_writer_and_starts_none() {
     for writer in [window_writer(), host_writer()] {
-        for words in [
-            "trigger fire nightly --scheduled",
-            "queue push build --scheduled",
-        ] {
-            let fake = Fake::new().with_writer(writer.clone());
-            let outcome = fake.run(words);
-            assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
-            assert_eq!(
-                fake.log(),
-                vec!["connect /hosts/p1.sock".to_string()],
-                "{words}"
-            );
-            assert_eq!(fake.sent().len(), 1, "{words}");
-        }
+        let fake = Fake::new().with_writer(writer.clone());
+        let outcome = fake.run("trigger fire nightly --scheduled");
+        assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+        assert_eq!(fake.log(), vec!["connect /hosts/p1.sock".to_string()]);
+        assert_eq!(fake.sent().len(), 1);
     }
 }
 
@@ -766,7 +1049,7 @@ fn a_scheduled_firing_with_lanes_off_names_the_setting_and_starts_nothing() {
     fake.enabled = false;
     for words in [
         "trigger fire nightly --scheduled",
-        "queue push build --scheduled",
+        "queue push build",
         "pool status",
     ] {
         let outcome = fake.run(words);
@@ -812,21 +1095,60 @@ fn a_scheduled_firing_for_a_project_not_on_this_machine_records_one_miss_and_is_
     assert_eq!(line.as_object().unwrap().len(), 4);
     drop(misses);
 
-    // A project that cannot be told apart is as missing, and the queue's push follows the rule.
+    // A project that cannot be told apart is as missing.
     let mut none = Fake::new();
     none.projects.clear();
-    assert_eq!(none.run("queue push build --scheduled").code, EXIT_USAGE);
+    assert_eq!(none.run("trigger fire build --scheduled").code, EXIT_USAGE);
     let line: Value = serde_json::from_str(&none.misses.borrow()[0]).unwrap();
     assert_eq!(line["project"], Value::Null);
     assert_eq!(line["trigger"], "build");
 
-    // A firing by hand records nothing.
+    // A firing by hand, and every other pools word, records nothing.
     let by_hand = Fake::new();
-    assert_eq!(
-        by_hand.run("trigger fire nightly --project elsewhere").code,
-        EXIT_USAGE
-    );
+    for words in [
+        "trigger fire nightly --project elsewhere",
+        "queue push build --project elsewhere",
+        "queue list --project elsewhere",
+        "pool status --project elsewhere",
+    ] {
+        assert_eq!(by_hand.run(words).code, EXIT_USAGE, "{words}");
+    }
     assert!(by_hand.misses.borrow().is_empty());
+}
+
+// Several projects: the project is named by `--project` (name, id or folder), or by the current
+// directory; otherwise it is ambiguous (exit 2, listing them) and nothing starts.
+#[test]
+fn the_pools_words_pick_their_project_and_refuse_an_ambiguous_one() {
+    let mut fake = Fake::new();
+    fake.projects = vec![project("p1", "/work/one"), project("p2", "/work/two")];
+    fake.cwd = PathBuf::from("/elsewhere");
+    for words in [
+        "pool status",
+        "queue push build --field test=x",
+        "trigger fire nightly",
+        "trigger fire nightly --scheduled",
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_USAGE, "{words}: {outcome:?}");
+        for id in ["p1", "p2"] {
+            assert!(outcome.stderr.contains(id), "{words}: {}", outcome.stderr);
+        }
+    }
+    // Only the scheduled one is recorded as a miss.
+    assert_eq!(fake.misses.borrow().len(), 1);
+    assert!(fake.log().is_empty());
+
+    let outcome = fake.run("queue push build --field test=x --project two");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(
+        fake.log()[0],
+        "start_host p2 bongos queue push hand_over=false"
+    );
+    fake.log.borrow_mut().clear();
+    fake.cwd = PathBuf::from("/work/one/src");
+    assert_eq!(fake.run("pool status").code, EXIT_DONE);
+    assert_eq!(fake.log(), vec!["read_mode p1 pools".to_string()]);
 }
 
 #[test]
@@ -1064,6 +1386,9 @@ mod socket {
         fn lanes_enabled(&self) -> bool {
             true
         }
+        fn pools_enabled(&self) -> bool {
+            true
+        }
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
             Ok(vec![self.project.clone()])
         }
@@ -1204,6 +1529,9 @@ fi
 
     impl Env for FakeSocketEnv {
         fn lanes_enabled(&self) -> bool {
+            true
+        }
+        fn pools_enabled(&self) -> bool {
             true
         }
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
