@@ -17,6 +17,7 @@ base64.workspace = true
 bongos_approvals_model.workspace = true
 bongos_confine.workspace = true
 bongos_project_repo.workspace = true
+bongos_work_model.workspace = true
 chrono.workspace = true
 fs.workspace = true
 futures.workspace = true

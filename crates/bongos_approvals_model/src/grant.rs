@@ -265,6 +265,7 @@ pub fn verify_grant(
             retired_at,
         } => (approver, public_key, Some(retired_at)),
         KeyLookup::NoValidChain => return Err(UnverifiedReason::NoValidChain),
+        KeyLookup::RootChanged => return Err(UnverifiedReason::RootChanged),
         KeyLookup::Unknown => return Err(UnverifiedReason::UnknownKey),
     };
     if crate::key_id(&public_key) != grant.key_id {

@@ -2,9 +2,10 @@
 //! keyring), real git and a real state store in temporary directories, and one clock read per
 //! test that every time is derived from.
 
+use std::path::Path;
 use std::sync::Arc;
 
-use bongos_approvals_model::{FixedApprovers, FixedKey, SignedApproval};
+use bongos_approvals_model::{FixedApprovers, FixedKey, SignedApproval, TrustedApprovers as _};
 use bongos_project_repo::{
     Git, Identity, LandMode, LandRequest, LandingResult, Location, MAIN_BRANCH, NeedsSignature,
     ProjectRepo, StateApplyHooks, StateHandle, StateStore,
@@ -15,11 +16,11 @@ use chrono::{DateTime, SubsecRound as _, Utc};
 use futures::executor::block_on;
 use tempfile::TempDir;
 
-use crate::approvers::{FileApprovers, approvers_path};
+use crate::approvers::{FileApprovers, approvers_path, root_pin_path};
 use crate::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use crate::window::{
-    ProcessKind, SharedKeyStore, TrustError, Trusted, key_line, parse_key_line, process_signer,
-    show_key_line, trust_key_line,
+    Enrollment, ProcessKind, SharedKeyStore, TrustError, Trusted, enroll_key, key_line,
+    parse_key_line, process_signer, show_key_line, trust_key_line,
 };
 
 fn clock() -> DateTime<Utc> {
@@ -114,14 +115,16 @@ fn an_approve_action_in_a_window_signs_through_the_key_store_and_lands() {
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
     assert_eq!(store.created(), 0);
 
-    // The first approval makes the key and signs with it; the key is not trusted by that.
+    // The first approval makes the key, enrolls it as the self-signed root and signs with it.
     store.set_unavailable(false);
     let row = block_on(repo.approve(&copy.change_id, keyboard(), now)).unwrap();
     assert_eq!(store.created(), 1);
-    assert!(!approvers_path(&approvals).exists());
     let key = block_on(store.load(&person.name))
         .unwrap()
         .expect("the key was made");
+    let enrolled = FileApprovers::load(&approvals).unwrap();
+    assert_eq!(enrolled.root_key_id().as_deref(), Some(key.key_id()));
+    assert!(root_pin_path(&approvals).exists());
     let signed = SignedApproval::from_line(row.signed.as_deref().expect("a signed row")).unwrap();
     assert_eq!(signed.statement.key_id, key.key_id());
     assert_eq!(signed.statement.approver, person.name);
@@ -176,19 +179,44 @@ fn show_prints_the_line_of_the_key() {
     assert_eq!(store.created(), 1);
 }
 
+/// Trusts `line` as the person `ROOT_PERSON` of `store` in a window.
+fn trust(
+    store: &FakeKeyStore,
+    dir: &Path,
+    line: &str,
+    now: DateTime<Utc>,
+) -> Result<Trusted, TrustError> {
+    block_on(trust_key_line(
+        PersonAtKeyboard::for_test(),
+        ProcessKind::Window,
+        store,
+        dir,
+        ROOT_PERSON,
+        line,
+        now,
+    ))
+}
+
+const ROOT_PERSON: &str = "Grace Hopper";
+
 #[test]
 fn trust_adds_a_key_and_a_second_trust_of_it_is_a_no_op() {
     let root = TempDir::new().unwrap();
     let now = clock();
+    let store = FakeKeyStore::new();
+    let enrolled = block_on(enroll_key(
+        PersonAtKeyboard::for_test(),
+        ProcessKind::Window,
+        &store,
+        root.path(),
+        ROOT_PERSON,
+        now,
+    ))
+    .unwrap();
+    assert!(matches!(enrolled, Enrollment::Enrolled(_)), "{enrolled:?}");
     let (line, key) = fresh_line("Ada Lovelace");
 
-    let first = trust_key_line(
-        ProcessKind::Window,
-        root.path(),
-        &format!("  {line}\n"),
-        now,
-    );
-    let entry = match first {
+    let entry = match trust(&store, root.path(), &format!("  {line}\n"), now) {
         Ok(Trusted::Added(entry)) => entry,
         other => panic!("{other:?}"),
     };
@@ -196,12 +224,13 @@ fn trust_adds_a_key_and_a_second_trust_of_it_is_a_no_op() {
     assert_eq!(entry.approver, "Ada Lovelace");
     assert_eq!(entry.added_at, now);
     let listed = FileApprovers::load(root.path()).unwrap();
-    assert_eq!(listed.entries(), &[entry]);
+    assert_eq!(listed.entries().len(), 2);
+    assert_eq!(listed.entries()[1], entry);
     let written = std::fs::read(approvers_path(root.path())).unwrap();
 
     let later = now + chrono::Duration::minutes(5);
     assert_eq!(
-        trust_key_line(ProcessKind::Window, root.path(), &line, later),
+        trust(&store, root.path(), &line, later),
         Ok(Trusted::AlreadyTrusted {
             key_id: key.key_id().to_string()
         })
@@ -231,8 +260,9 @@ fn a_malformed_pasted_line_is_refused_before_anything_is_written() {
         // An empty name.
         format!("bak1.{}..{}", parts[1], parts[3]),
     ];
+    let store = FakeKeyStore::new();
     for text in malformed {
-        let result = trust_key_line(ProcessKind::Window, root.path(), &text, now);
+        let result = trust(&store, root.path(), &text, now);
         assert!(
             matches!(result, Err(TrustError::Malformed(_))),
             "{text:?}: {result:?}"
@@ -245,8 +275,17 @@ fn a_malformed_pasted_line_is_refused_before_anything_is_written() {
 fn trust_from_a_non_window_context_is_refused() {
     let root = TempDir::new().unwrap();
     let (line, _) = fresh_line("Ada Lovelace");
+    let store = FakeKeyStore::new();
     assert_eq!(
-        trust_key_line(ProcessKind::Headless, root.path(), &line, clock()),
+        block_on(trust_key_line(
+            PersonAtKeyboard::for_test(),
+            ProcessKind::Headless,
+            &store,
+            root.path(),
+            ROOT_PERSON,
+            &line,
+            clock(),
+        )),
         Err(TrustError::NotAWindow)
     );
     assert!(!approvers_path(root.path()).exists());
