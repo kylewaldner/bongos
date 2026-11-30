@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use bongos_graph_model::repos::{RepoWork, repo_key};
+use bongos_work_model::store::Task;
+use bongos_work_model::{Kind, TaskFile};
 use bongos_workflow_model::record::RepoTree;
 
-use super::{sources_from_rows, worktree_variable};
-use crate::lifecycle::RefusalKind;
+use super::{sources_from_rows, task_repo_sources, worktree_variable};
+use crate::lifecycle::{RefusalKind, RunTree};
 
 #[test]
 fn the_variable_of_a_repository_is_its_name_upper_cased_with_other_characters_as_underscores() {
@@ -44,11 +47,13 @@ fn the_sources_of_further_repositories_come_from_their_rows() {
                 repo: "docs".to_string(),
                 path: "/w/docs".into(),
                 branch: "feature".to_string(),
+                git_dir: None,
             },
             RepoTree {
                 repo: "wiki".to_string(),
                 path: "/w/wiki".into(),
                 branch: "feature".to_string(),
+                git_dir: None,
             },
         ]
     );
@@ -68,6 +73,53 @@ fn a_further_repository_with_no_row_or_no_worktree_is_refused() {
         branch_only.message.contains("cut the branch alone"),
         "{}",
         branch_only.message
+    );
+}
+
+fn two_repository_task() -> Task {
+    let mut file = TaskFile::new("Add login", Kind::PrShip);
+    file.repositories = vec!["app".to_string(), "docs".to_string()];
+    Task {
+        slug: "add-login".to_string(),
+        dir: PathBuf::from("/w/add-login"),
+        file: Some(file),
+        artifacts: None,
+        errors: Vec::new(),
+        definition: None,
+        pending: None,
+        needs_conversion: false,
+        done_hold: None,
+        broken_edges: Vec::new(),
+        files: BTreeMap::new(),
+        hashes: BTreeMap::new(),
+        children: Vec::new(),
+    }
+}
+
+#[test]
+fn a_lane_run_of_a_task_in_two_repositories_reads_no_task_trees() {
+    let task = two_repository_task();
+    // With no project state here, a fresh run cannot know the task's further trees and is
+    // refused; a lane run takes its trees from its job and is not.
+    let fresh = task_repo_sources("t-1", &task, &RunTree::default(), None).unwrap_err();
+    assert_eq!(fresh.kind, RefusalKind::NoTaskWorktree);
+    let lane = RunTree::Lane {
+        path: PathBuf::from("/lanes/l1/app"),
+        common_dir: None,
+        base: None,
+        start: None,
+        merge_into: None,
+    };
+    assert_eq!(
+        task_repo_sources("t-1", &task, &lane, None).unwrap(),
+        Vec::new()
+    );
+    let snapshot = RunTree::Snapshot {
+        path: PathBuf::from("/snap"),
+    };
+    assert_eq!(
+        task_repo_sources("t-1", &task, &snapshot, None).unwrap(),
+        Vec::new()
     );
 }
 

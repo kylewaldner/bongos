@@ -1196,6 +1196,7 @@ fn docs_repository(world: &mut World, worktrees: &GitWorktrees) -> RepoTree {
         repo: "docs".to_string(),
         path: task_worktree,
         branch: TASK_BRANCH.to_string(),
+        git_dir: None,
     }
 }
 
@@ -1248,8 +1249,10 @@ fn a_run_on_a_task_in_two_repositories_gets_a_run_worktree_of_each_and_a_restart
             repo: "app".to_string(),
             path: primary.path.clone(),
             branch: primary.branch.clone(),
+            git_dir: Some(primary.git_dir.clone()),
         }
     );
+    assert!(first[1].git_dir.is_some(), "the made tree's git directory is recorded");
     assert_eq!(first[1].repo, "docs");
     assert_ne!(
         first[1].path, docs.path,
@@ -1305,6 +1308,7 @@ fn a_task_worktree_missing_in_a_further_repository_refuses_the_start() {
         repo: "docs".to_string(),
         path: world.root.join("gone"),
         branch: TASK_BRANCH.to_string(),
+        git_dir: None,
     };
     let refusal = world
         .start_in_repos(&mut lifecycle, with_workflow("single"), vec![gone])
@@ -1339,11 +1343,13 @@ fn a_lane_run_takes_the_trees_of_its_job_and_refuses_a_missing_one() {
                 repo: "app".to_string(),
                 path: lane_app.clone(),
                 branch: "run-branch".to_string(),
+                git_dir: None,
             },
             RepoTree {
                 repo: "docs".to_string(),
                 path: docs.to_path_buf(),
                 branch: "run-branch".to_string(),
+                git_dir: None,
             },
         ],
         ..with_workflow("single")
@@ -1366,11 +1372,13 @@ fn a_lane_run_takes_the_trees_of_its_job_and_refuses_a_missing_one() {
                 repo: "app".to_string(),
                 path: lane_app.clone(),
                 branch: primary.branch,
+                git_dir: Some(primary.git_dir),
             },
             RepoTree {
                 repo: "docs".to_string(),
                 path: lane_docs.clone(),
                 branch: "run-branch".to_string(),
+                git_dir: None,
             },
         ]
     );
@@ -1381,6 +1389,7 @@ fn a_lane_run_takes_the_trees_of_its_job_and_refuses_a_missing_one() {
             repo: "docs".to_string(),
             path: lane_docs,
             branch: "run-branch".to_string(),
+            git_dir: None,
         }],
         ..with_workflow("single")
     };

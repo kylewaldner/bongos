@@ -54,9 +54,11 @@ use crate::runtime::Finish;
 pub const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
-/// `BONGOS_RUN_ID`. A program of a run in more than one repository gets one more per repository,
-/// `BONGOS_WORKTREE_<REPO>` ([`crate::repo_trees::worktree_variable`]), its run's tree there;
-/// `BONGOS_WORKTREE` stays the primary's.
+/// `BONGOS_RUN_ID`. A node (agent or program) of a run in more than one repository gets one more
+/// per repository, `BONGOS_WORKTREE_<REPO>` ([`crate::repo_trees::worktree_variable`], every name
+/// starting with [`crate::repo_trees::WORKTREE_VARIABLE_PREFIX`]), its run's tree there, set after
+/// the run's edits so no edit changes it; `BONGOS_WORKTREE` stays the primary's. Those names
+/// depend on the run's repositories, so they are not in this fixed list.
 pub const ENV_NAMES: &[&str] = &[
     "BONGOS_RUN_ID",
     "BONGOS_RUN_NODE",
@@ -220,6 +222,10 @@ pub struct ClaudeNode {
     pub confinement: Option<AgentJob>,
     /// The run's edits to the environment ([`crate::runtime::RunSetup::env_edits`]).
     pub env: Vec<EnvEdit>,
+    /// The run's tree of each repository by name, the primary (the node's worktree) first, each
+    /// set as `BONGOS_WORKTREE_<REPO>`; empty for a run in one repository
+    /// ([`crate::runtime::RunSetup::node_trees`]).
+    pub trees: Vec<(String, PathBuf)>,
 }
 
 /// The Claude CLI as the runner uses it: the configured command (04's `chats.agents.claude`), the
@@ -374,7 +380,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
-            trees: &[],
+            trees: &node.trees,
         },
     )
 }

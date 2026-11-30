@@ -552,7 +552,14 @@ async fn a_prepared_job_in_two_repositories_holds_both_trees_and_its_run_gets_bo
     assert_eq!(job_trees.tip("lib"), Some(lib_tip.as_path()));
     assert_eq!(job_trees.branch("lib"), Some(run_branch.as_str()));
     assert_eq!(git(&lib_tip, &["branch", "--show-current"]), run_branch);
-    // The run gets both trees, the primary first, each on its run branch.
+    let lib_git_dir = PathBuf::from(git(
+        &lib_tip,
+        &["rev-parse", "--path-format=absolute", "--git-dir"],
+    ))
+    .canonicalize()
+    .unwrap();
+    // The run gets both trees, the primary first, each on its run branch, the further one with
+    // the git directory its repository records for it (the run worktree reads the primary's).
     assert_eq!(
         job_trees.run_trees(),
         vec![
@@ -560,11 +567,13 @@ async fn a_prepared_job_in_two_repositories_holds_both_trees_and_its_run_gets_bo
                 repo: "app".to_string(),
                 path: app_tip.clone(),
                 branch: run_branch.clone(),
+                git_dir: None,
             },
             bongos_workflow::RepoTree {
                 repo: "lib".to_string(),
                 path: lib_tip.clone(),
                 branch: run_branch,
+                git_dir: Some(lib_git_dir),
             },
         ]
     );

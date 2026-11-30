@@ -941,7 +941,16 @@ impl ProjectLanesHost {
             None => None,
         };
         let extra = match &primary {
-            Some(primary) => job_extra_repositories(job, &tree, primary, &inputs, cx)?,
+            Some(primary) => {
+                // Each further repository's branch is the one the task's start recorded there.
+                let branch_of = |name: &str| match &job.subject {
+                    RunSubject::Task(task_id) => bongos_workflow::repo_trees::task_repo_branch(
+                        &self.repo, &task_id.0, name,
+                    ),
+                    _ => None,
+                };
+                job_extra_repositories(job, &tree, primary, &inputs, branch_of, cx)?
+            }
             None => Vec::new(),
         };
         let values = TokenValues {
@@ -1047,15 +1056,17 @@ impl ProjectLanesHost {
 }
 
 /// The further repositories of `job` ([`JobRepositories::extra`]), each with its run branch named
-/// and started as the primary's: the task's branch has the same name in every repository of the
-/// task. The last run of a further tree is not looked up, so a reset saves whatever it holds as
-/// left by an unrecorded run and never lets work go. A repository this machine's
-/// `work.repositories` does not list makes the job wait.
+/// and started from the task's branch there, which `branch_of` reads from the task's `repos` row;
+/// with no row readable here, the primary's task branch, the name the task's start gives the
+/// branch in every repository. The last run of a further tree is not looked up, so a reset saves
+/// whatever it holds as left by an unrecorded run and never lets work go. A repository this
+/// machine's `work.repositories` does not list makes the job wait.
 fn job_extra_repositories(
     job: &JobRecord,
     tree: &WorkTree,
     primary: &JobRepository,
     inputs: &LocationInputs,
+    branch_of: impl Fn(&str) -> Option<String>,
     cx: &App,
 ) -> Result<Vec<JobRepository>, WaitReason> {
     JobRepositories::extra(job, tree, &primary.name, cx)
@@ -1070,10 +1081,11 @@ fn job_extra_repositories(
                         "the task works in {name}, which work.repositories does not list"
                     ))
                 })?;
+            let branch = branch_of(&name).unwrap_or_else(|| primary.add_from.clone());
             Ok(JobRepository::for_task(
                 name,
                 place.path.clone(),
-                &primary.add_from,
+                &branch,
                 &job.run_id,
                 1,
                 None,
