@@ -175,6 +175,38 @@ fn evidence_edited_after_landing_fails_as_evidence_differs() {
 }
 
 #[test]
+fn a_squashed_landing_whose_commit_lost_its_trailers_fails_as_evidence_differs() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    let change_id = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let mut landing = record(&repo, &change_id);
+    assert_eq!(landing.squash, Some(true));
+
+    // The landed commit rewritten with other content and a message without any trailers.
+    let git = repo.git();
+    let repository = &repo.location().repository;
+    let tree = block_on(git.rev_parse(repository, &format!("{}^{{tree}}", landing.old))).unwrap();
+    let rewritten = block_on(git.commit_tree(
+        repository,
+        &tree,
+        &[&landing.old],
+        "add alpha\n",
+        &crate::Identity::default(),
+    ))
+    .unwrap();
+    landing.commit = rewritten;
+    let text = toml::to_string(&landing).unwrap();
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| tx.replace_landing(&change_id, &text))
+        .unwrap();
+
+    let audit = audit(&repo);
+    assert_eq!(state_of(&audit, &change_id), failing(EVIDENCE_DIFFERS));
+    assert_eq!((audit.checked, audit.failing), (1, 1));
+}
+
+#[test]
 fn evidence_deleted_after_since_fails_as_recorded_outside_the_verified_path() {
     let root = TempDir::new().unwrap();
     let repo = enforced_project(&root);
@@ -339,7 +371,16 @@ fn it_runs_while_a_writer_holds_the_store() {
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
 
+    /// Releases the holder when dropped, so a panic in the scope cannot leave it waiting.
+    struct Release(std::sync::mpsc::Sender<()>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.send(()).ok();
+        }
+    }
+
     let audit = std::thread::scope(|scope| {
+        let release = Release(release_tx);
         let holder = scope.spawn(move || {
             writer.transact(|tx| {
                 tx.set_meta("audit-test-held", "yes")?;
@@ -351,7 +392,7 @@ fn it_runs_while_a_writer_holds_the_store() {
         held_rx.recv().unwrap();
         // The writer is inside a transaction it has not committed.
         let audit = audit(&repo);
-        release_tx.send(()).unwrap();
+        drop(release);
         holder.join().unwrap().unwrap();
         audit
     });

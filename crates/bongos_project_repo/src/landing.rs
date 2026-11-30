@@ -262,6 +262,10 @@ pub(crate) struct LandingRecord {
     /// ([`trailer_text`]). `None` for landings made before evidence was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) evidence: Option<String>,
+    /// Whether the landing squashed the change into one commit of its own, which then carries
+    /// the evidence trailers. `None` for landings made before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) squash: Option<bool>,
     /// The store's generation when it landed, which orders the history.
     pub(crate) generation: u64,
 }
@@ -955,6 +959,7 @@ impl ProjectRepo {
                     (&based_on, &new),
                     approval_line,
                     (&evidence, enforced),
+                    options.squash,
                     now,
                 )
                 .await?
@@ -1196,6 +1201,7 @@ impl ProjectRepo {
         (old, new): (&str, &str),
         approval: String,
         (evidence, enforced): (&LandedEvidence, bool),
+        squash: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<LandingResult>> {
         let evidence_text = trailer_text(evidence);
@@ -1286,6 +1292,7 @@ impl ProjectRepo {
                 notes,
                 approval: Some(approval.clone()),
                 evidence: Some(evidence_text.clone()),
+                squash: Some(squash),
                 generation: tx.generation()?,
             };
             tx.add_landing(

@@ -107,6 +107,8 @@ struct StoredLanding {
     old: String,
     /// `Err` when a landing record or its evidence text is there but does not read.
     evidence: Result<Option<LandedEvidence>, ()>,
+    /// Whether the landing record says it squashed; `None` for an older record or none.
+    squash: Option<bool>,
     /// The approval rows of the change that read.
     approvals: Vec<ApprovalRecord>,
     generation: u64,
@@ -182,6 +184,7 @@ fn read_snapshot(read: &StateRead) -> Result<AuditSnapshot> {
                 .map(|record| record.old.clone())
                 .unwrap_or_default(),
             generation: record.as_ref().map_or(0, |record| record.generation),
+            squash: record.as_ref().and_then(|record| record.squash),
             evidence,
             approvals,
             row,
@@ -294,6 +297,8 @@ impl ProjectRepo {
         message: Option<&str>,
         trusted: Option<&dyn TrustedApprovers>,
     ) -> AuditedLanding {
+        // The landing transaction sets the row's `updated` to the landing time, so the row
+        // carries it and the landing record need not.
         let landed_at = landing.row.updated;
         let entry = |state, approvers| AuditedLanding {
             change_id: landing.row.change_id.clone(),
@@ -317,22 +322,34 @@ impl ProjectRepo {
             return entry(could_not_read(), Vec::new());
         };
         let trailers = parse_trailers(message);
-        // Only a squashed landing writes the evidence trailers into the commit it makes.
-        let squashed = has_format_trailer(&trailers);
-        let any_approval_trailer = trailers.iter().any(|(key, _)| {
-            key.starts_with("Bongos-Approval") || key.starts_with("Bongos-Approvers")
-        });
-        let (has_format_trailer, trailer_matches_record) = match evidence {
+        let format_trailer = has_format_trailer(&trailers);
+        let matches = |evidence: &LandedEvidence| from_trailer(&trailers).as_ref() == Ok(evidence);
+        // Only a squashed landing writes the evidence trailers into the commit it makes, so a
+        // record that says it squashed needs them there, matching. A record from before the
+        // record said so is told apart by the trailers alone.
+        let squashed = landing.squash.unwrap_or(format_trailer);
+        let (has_format_trailer, trailer_matches_record) = match (landing.squash, evidence) {
+            (Some(true), Some(evidence)) => (format_trailer, matches(evidence)),
             // A landing without squash lands the branch's own commits, which carry no evidence:
             // its record is all there is to judge.
-            Some(_) if !any_approval_trailer => (true, true),
-            Some(evidence) => (squashed, from_trailer(&trailers).as_ref() == Ok(evidence)),
-            None => (squashed, false),
+            (Some(false), Some(_)) => (true, true),
+            (None, Some(_))
+                if !trailers.iter().any(|(key, _)| {
+                    key.starts_with("Bongos-Approval") || key.starts_with("Bongos-Approvers")
+                }) =>
+            {
+                (true, true)
+            }
+            (None, Some(evidence)) => (format_trailer, matches(evidence)),
+            (_, None) => (format_trailer, false),
         };
         let judged = match evidence {
             Some(evidence) => self.judge(snapshot, landing, evidence, trusted),
             None => Judged::default(),
         };
+        // The patch id is checked again only for a squashed landing: a landing without squash
+        // may land several commits, one per approved part, which one patch id of the whole
+        // landing cannot be compared with. So an older record without trailers is not checked.
         let squashed_without_amendments = squashed
             && landing.row.amend_commits.is_empty()
             && !judged.approved.is_empty()
@@ -379,6 +396,9 @@ impl ProjectRepo {
         trusted: Option<&dyn TrustedApprovers>,
     ) -> Judged {
         // The evidence's root must be the one the project pinned, and the trusted approvers'.
+        // Only the root key id is compared: the approvers fingerprint is of the trusted entries
+        // as they were at landing, which a later approver added or retired changes, and the
+        // entries of that time are not kept to compute it from.
         let root_moved = snapshot
             .pinned_root
             .as_deref()
