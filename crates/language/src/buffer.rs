@@ -4813,8 +4813,7 @@ impl BufferSnapshot {
             let chunk_range = chunk.anchor_range();
             let chunk_range = chunk_range.to_offset(&self);
 
-            if let Some(cached_brackets) = &tree_sitter_chunks.brackets_by_chunks.lock()[chunk.id]
-            {
+            if let Some(cached_brackets) = &tree_sitter_chunks.brackets_by_chunks.lock()[chunk.id] {
                 all_bracket_matches.insert(chunk.row_range(), cached_brackets.clone());
                 continue;
             }
@@ -5055,8 +5054,7 @@ impl BufferSnapshot {
                 (bracket_match.open_range.start, bracket_match.open_range.end)
             });
 
-            if let empty_slot @ None = &mut tree_sitter_chunks.brackets_by_chunks.lock()[chunk.id]
-            {
+            if let empty_slot @ None = &mut tree_sitter_chunks.brackets_by_chunks.lock()[chunk.id] {
                 *empty_slot = Some(all_brackets.clone());
             }
             all_bracket_matches.insert(chunk.row_range(), all_brackets);
