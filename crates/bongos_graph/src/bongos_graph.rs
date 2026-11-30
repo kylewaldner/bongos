@@ -18,10 +18,10 @@ pub mod confirm;
 pub mod edits;
 pub mod facts;
 pub mod ops_writer;
+pub mod rebalance_check;
 pub mod repos_check;
 pub mod repos_export;
 pub mod repos_start;
-pub mod rebalance_check;
 pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
@@ -161,9 +161,9 @@ fn check_projects_when_on(
 mod confirm_tests;
 #[cfg(test)]
 mod edits_tests;
+mod rebalance_check_tests;
 #[cfg(test)]
 mod repos_tests;
-mod rebalance_check_tests;
 #[cfg(test)]
 mod review_checks_tests;
 #[cfg(test)]
