@@ -4,6 +4,7 @@
 //! file formats live in `bongos_work_model`, which has no UI dependency.
 
 pub mod actions;
+mod approval_key_commands;
 mod approval_rows;
 mod artifacts;
 mod backup_commands;

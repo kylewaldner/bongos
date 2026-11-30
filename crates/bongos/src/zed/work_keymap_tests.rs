@@ -100,6 +100,8 @@ const UNBOUND: &[&str] = &[
     "project::ResolveSplit",
     "project::RestoreFrom",
     "project::ConvertAll",
+    "project::ShowApprovalKey",
+    "project::TrustApprovalKey",
 ];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
