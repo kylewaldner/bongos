@@ -58,7 +58,7 @@ pub const NEEDS_A_SIGNED_APPROVAL: &str =
 /// How far past the host's clock a window's signed approval may be dated: the window and the
 /// host run on one machine, so this only absorbs the seconds between their two reads of the
 /// clock. A line dated later is refused.
-const SIGNED_LINE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
+pub(crate) const SIGNED_LINE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
 
 /// How old a window's signed approval may be when the host takes it: long enough for a person
 /// to answer a keyring prompt between the statement and the approval, short enough that a line
@@ -242,6 +242,16 @@ impl PersonGrant {
     /// its changes as that person's own.
     pub(crate) fn into_name(self) -> String {
         self.name
+    }
+
+    /// The name of the person.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Where the grant came from, which decides how its approval is signed.
+    pub(crate) fn origin(&self) -> &GrantOrigin {
+        &self.origin
     }
 
     #[cfg(test)]
@@ -499,7 +509,10 @@ impl ProjectRepo {
     /// Signs `statement` with the registered signer and returns the signed line. With no signer
     /// or no key store this is [`NeedsSignature`] while signed approvals are enforced, and an
     /// unsigned row (`None`) otherwise, as before rows were signed. A failed signing is returned.
-    async fn sign_approval(&self, statement: ApprovalStatement) -> Result<Option<String>> {
+    pub(crate) async fn sign_approval(
+        &self,
+        statement: ApprovalStatement,
+    ) -> Result<Option<String>> {
         let enforced = self.approval_integrity_enforced();
         let unsigned = |statement: ApprovalStatement, why: &str| -> Result<Option<String>> {
             if enforced {

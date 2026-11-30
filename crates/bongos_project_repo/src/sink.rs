@@ -49,6 +49,21 @@ pub enum RepoCommand {
         change_id: String,
         basis: ApprovalBasis,
     },
+    /// The statement a person signs to adopt `commit`, master's tip: an outside change, or the
+    /// outside commits of a split master when `split`, as the host computes it from its
+    /// repository now. Changes nothing.
+    AdoptStatement { commit: String, split: bool },
+    /// A person's approval of the adoption of `commit` (`project: approve` of an outside change,
+    /// or keeping bongos over a split master when `split`). `signed` is the line the window
+    /// signed over the statement [`RepoCommand::AdoptStatement`] returned; the host checks it
+    /// against the statement it computes now and never signs one itself.
+    Adopt {
+        commit: String,
+        split: bool,
+        person: PersonClaim,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed: Option<String>,
+    },
     /// A quick edit, landed at once; a person's claim stands for the `PersonEdit` approval.
     QuickEdit {
         edit: QuickEdit,
@@ -110,6 +125,10 @@ pub enum RepoReply {
     /// no approver: the window names its person.
     ApprovalStatement {
         statement: String,
+    },
+    /// The verified commit an adoption made: the adopted tip, or a split resolution's merge.
+    Adopted {
+        commit: String,
     },
     /// The landing of a verified window's `Land` waits (`reason`) and goes on in the host.
     Waiting {

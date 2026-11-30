@@ -13,6 +13,8 @@ use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::adoption::{adoption_row, record_adoption};
+use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
 use crate::changes::ChangeState;
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::git::{CommitId, Identity, TreeRef};
@@ -473,13 +475,52 @@ impl ProjectRepo {
     }
 
     /// `project: approve` of an outside commit: once its checks passed, it becomes the verified
-    /// commit in one state transaction that runs the state apply hooks. A hook error adopts
-    /// nothing. Needs a person at the keyboard.
-    pub async fn approve_outside(&self, marker: PersonAtKeyboard) -> Result<String> {
+    /// commit in one state transaction that runs the state apply hooks and records the person's
+    /// approval of the adoption. A hook error or a signer failure adopts nothing; while signed
+    /// approvals are enforced, so does the lack of a signature. Needs a person at the keyboard.
+    /// From a window that does not hold the writer, the adoption is signed here and sent to the
+    /// process that does.
+    pub async fn approve_outside(
+        &self,
+        marker: PersonAtKeyboard,
+        now: DateTime<Utc>,
+    ) -> Result<String> {
+        let mut ctx = WorkContext::at_keyboard(marker);
+        let author = ctx.author.clone();
+        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        if self.writer_or_error().is_err() && self.sink().is_some() {
+            let outside = self
+                .outside_change()?
+                .context("master has no outside change to approve")?;
+            return self
+                .adopt_through_host(&outside.commit, false, grant.into_name(), now)
+                .await;
+        }
+        self.approve_outside_as(&author, grant, now, None).await
+    }
+
+    /// [`Self::approve_outside`] by `author` with `grant`, of the outside change at `expected`
+    /// when one is named.
+    pub(crate) async fn approve_outside_as(
+        &self,
+        author: &bongos_project_repo_model::Author,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
+    ) -> Result<String> {
         let writer = self.writer_or_error()?;
         let MasterStatus::Outside(outside) = self.check_master().await? else {
             bail!("master has no outside change to approve");
         };
+        if let Some(expected) = expected
+            && expected != outside.commit
+        {
+            bail!(
+                "the outside change on master is {}, not {}",
+                short(&outside.commit),
+                short(expected)
+            );
+        }
         if !outside.passed {
             bail!(
                 "the outside commit {} fails the checks: {}",
@@ -489,7 +530,9 @@ impl ProjectRepo {
         }
         const APPROVAL: &str = "approval of an outside change";
         self.take_lock_for(APPROVAL)?;
-        let adopted = self.adopt_outside(&writer, &outside, marker).await;
+        let adopted = self
+            .adopt_outside(&writer, &outside, author, grant, now)
+            .await;
         self.release_lock(APPROVAL);
         adopted?;
         self.engine.emit_repo(RepoEvent::VerifiedCommitChanged {
@@ -503,10 +546,17 @@ impl ProjectRepo {
         &self,
         writer: &StateWriter,
         outside: &OutsideChange,
-        marker: PersonAtKeyboard,
+        author: &bongos_project_repo_model::Author,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
     ) -> Result<()> {
-        let author = WorkContext::at_keyboard(marker).author;
         let verified = self.shown_commit().await?;
+        let statement = self
+            .adoption_statement_over(&verified.0, &outside.commit, grant.name(), now)
+            .await?;
+        // Signed before anything is written: a refused or failed signature adopts nothing.
+        let signed = self.adoption_line(grant.origin(), &statement).await?;
+        let row = adoption_row(&statement, signed, now);
         self.ensure_definitions(writer, &verified.0).await?;
         let definitions = std::sync::Arc::new(
             load_definition_tree(
@@ -516,7 +566,8 @@ impl ProjectRepo {
             )
             .await?,
         );
-        writer.transact_as(&author, |tx| {
+        writer.transact_as(author, |tx| {
+            record_adoption(tx, &statement, &row, None)?;
             tx.set_verified_commit(&outside.commit, definitions.clone())?;
             tx.delete_meta(OUTSIDE_CHANGE_KEY)
         })?;
@@ -529,18 +580,61 @@ impl ProjectRepo {
     /// `project: resolve split`: keeps bongos' state over the outside commits with an "ours"
     /// merge whose first parent is bongos' commit and whose tree is exactly its tree, so `main`
     /// fast-forwards from the outside tip to it and nothing is rewritten. The outside commits are
-    /// saved on `refs/bongos/outside/`. Needs a person at the keyboard.
+    /// saved on `refs/bongos/outside/`. The person's approval of the adoption is recorded in the
+    /// resolution's transaction, as for an outside change. Needs a person at the keyboard. From a
+    /// window that does not hold the writer, only keeping bongos is sent to the process that
+    /// does; bringing the outside change in is done there.
     pub async fn resolve_split(
         &self,
         keep: SplitResolution,
         marker: PersonAtKeyboard,
         now: DateTime<Utc>,
     ) -> Result<Resolved> {
+        let mut ctx = WorkContext::at_keyboard(marker);
+        let author = ctx.author.clone();
+        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        if self.writer_or_error().is_err() && self.sink().is_some() {
+            if keep != SplitResolution::KeepBongos {
+                bail!(
+                    "bringing the outside change in runs in the bongos process that holds the project"
+                );
+            }
+            let split = self.split_master()?.context("master is not split")?;
+            let repository = &self.location.repository;
+            let tip = self.git.rev_parse(repository, MAIN_BRANCH).await?;
+            let merge = self
+                .adopt_through_host(&tip, true, grant.into_name(), now)
+                .await?;
+            let saved = self
+                .git
+                .commits_between(repository, &split.old, &tip)
+                .await?;
+            return Ok(Resolved {
+                merge,
+                outside: tip,
+                saved,
+                brought_in: None,
+            });
+        }
+        self.resolve_split_as(keep, &author, grant, now, None).await
+    }
+
+    /// [`Self::resolve_split`] by `author` with `grant`, over the outside tip `expected` when one
+    /// is named.
+    pub(crate) async fn resolve_split_as(
+        &self,
+        keep: SplitResolution,
+        author: &bongos_project_repo_model::Author,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
+    ) -> Result<Resolved> {
         let writer = self.writer_or_error()?;
         let split = self.split_master()?.context("master is not split")?;
-        let author = WorkContext::at_keyboard(marker).author;
         self.take_lock_for(&split.change_id)?;
-        let resolved = self.resolve_locked(&writer, &split, keep, &author).await;
+        let resolved = self
+            .resolve_locked(&writer, &split, keep, author, &grant, now, expected)
+            .await;
         self.release_lock(&split.change_id);
         let (merge, outside, saved) = resolved?;
         self.engine.emit_repo(RepoEvent::VerifiedCommitChanged {
@@ -561,12 +655,16 @@ impl ProjectRepo {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_locked(
         &self,
         writer: &StateWriter,
         split: &SplitMaster,
         keep: SplitResolution,
         author: &bongos_project_repo_model::Author,
+        grant: &PersonGrant,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
     ) -> Result<(String, String, Vec<String>)> {
         let repository = &self.location.repository;
         let new = &split.verified;
@@ -578,6 +676,22 @@ impl ProjectRepo {
                 backoff(REF_MOVE_BACKOFF[round - 1]).await;
             }
             let tip = self.git.rev_parse(repository, MAIN_BRANCH).await?;
+            if let Some(expected) = expected
+                && expected != tip
+            {
+                bail!(
+                    "master moved to {} since the resolution over {} was approved; resolve it again",
+                    short(&tip),
+                    short(expected)
+                );
+            }
+            // The adoption is approved for this tip before anything is saved or written: a
+            // refused or failed signature resolves nothing.
+            let statement = self
+                .adoption_statement_over(new, &tip, grant.name(), now)
+                .await?;
+            let signed = self.adoption_line(grant.origin(), &statement).await?;
+            let row = adoption_row(&statement, signed, now);
             let saved = self
                 .git
                 .commits_between(repository, &split.old, &tip)
@@ -626,6 +740,7 @@ impl ProjectRepo {
                     &merge,
                     &toml::to_string(&record).context("serializing a resolution")?,
                 )?;
+                record_adoption(tx, &statement, &row, Some(&merge))?;
                 tx.set_verified_commit(&merge, definitions.clone())?;
                 tx.set_meta(LANDING_IN_FLIGHT_KEY, &in_flight_text)
             })?;
