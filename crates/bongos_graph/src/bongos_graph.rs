@@ -13,8 +13,9 @@
 //! (graph_edits.enabled)".
 //!
 //! Whatever the setting says, a task with several code repositories is started in each
-//! ([`repos_start`]), the repositories tasks name are checked at landing ([`repos_check`]), and
-//! the work in them is exported with a project's state ([`repos_export`]).
+//! ([`repos_start`]), a lane job on it gets a tree of each ([`repos_jobs`]), the repositories
+//! tasks name are checked at landing ([`repos_check`]), and the work in them is exported with a
+//! project's state ([`repos_export`]).
 
 pub mod confirm;
 pub mod edits;
@@ -28,6 +29,7 @@ pub mod rebalance_nodes;
 pub mod rebalance_run;
 pub mod repos_check;
 pub mod repos_export;
+pub mod repos_jobs;
 pub mod repos_start;
 pub mod review_checks;
 pub mod scope_hook;
@@ -40,7 +42,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
-use bongos_lanes::SummarySections;
+use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{ApprovalHooks, LandingChecks, StateExporters};
 use bongos_work::{NeedsYouRegistry, TaskStartHooks};
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, ValidationHooks};
@@ -76,6 +78,7 @@ pub fn init(cx: &mut App) {
         cx,
     );
     TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
+    JobRepositories::register(repos_jobs::job_repositories, cx);
     StateExporters::global().register(Arc::new(repos_export::ReposExporter));
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
@@ -188,6 +191,8 @@ mod rebalance_agent_tests;
 mod rebalance_check_tests;
 #[cfg(test)]
 mod rebalance_land_tests;
+#[cfg(test)]
+mod repos_jobs_tests;
 #[cfg(test)]
 mod repos_tests;
 #[cfg(test)]

@@ -30,6 +30,7 @@ pub mod picker;
 pub mod process;
 pub mod project_sources;
 pub mod remote;
+pub mod repo_trees;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -49,6 +50,7 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use actions::{WorkflowToast, action_types, init_palette, register, workflow};
+pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};

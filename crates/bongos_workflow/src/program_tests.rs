@@ -212,6 +212,7 @@ impl Fixture {
             // setting allows that. The decision itself is tested apart, from `start_with` on.
             permit: Permit::Allowed(AllowedBy::Setting),
             mode: Mode::Allow,
+            trees: Vec::new(),
         }
     }
 
@@ -684,6 +685,111 @@ fn the_environment_is_clean() {
     );
     assert!(env["TMPDIR"].ends_with("scratch/check/tmp"));
     assert!(env["BONGOS_RESULT"].ends_with("scratch/check/result.json"));
+}
+
+/// `fixture`'s node running `script` in a run of two repositories: `app` (its own worktree) and
+/// `docs`, whose run tree is `docs-tree`.
+fn two_repository_node(fixture: &Fixture, script: &str) -> ProgramNode {
+    let docs = fixture.path("docs-tree");
+    std::fs::create_dir_all(&docs).unwrap();
+    let mut node = fixture.node(script);
+    node.trees = vec![
+        ("app".to_string(), node.worktree.clone()),
+        ("docs".to_string(), docs),
+    ];
+    node
+}
+
+#[test]
+fn a_program_of_a_run_in_two_repositories_declares_both_trees_writable() {
+    let root = TempDir::new().unwrap();
+    let interpreter = Interpreter {
+        program: PathBuf::from("python3"),
+        version: (3, 12),
+    };
+    let fixture = Fixture {
+        runner: ProgramRunner::new(interpreter, base_env(root.path())),
+        root,
+        clock: FakeClock::new(),
+    };
+    let node = two_repository_node(&fixture, "");
+    let declaration = node.declaration();
+    let trees: Vec<(PathBuf, TreeAccess, TreeGit)> = declaration
+        .trees
+        .iter()
+        .map(|tree| (tree.path.clone(), tree.access, tree.git))
+        .collect();
+    assert_eq!(
+        trees,
+        [
+            (
+                fixture.path("run-worktree"),
+                TreeAccess::Writable,
+                TreeGit::None
+            ),
+            (
+                fixture.path("docs-tree"),
+                TreeAccess::Writable,
+                TreeGit::ReadOnly
+            ),
+        ]
+    );
+    // A run in one repository declares its own worktree alone, as before.
+    assert_eq!(fixture.node("").declaration().trees.len(), 1);
+}
+
+#[test]
+fn a_program_of_a_run_in_two_repositories_sees_and_writes_both_trees() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let node = two_repository_node(
+        &fixture,
+        &script(
+            "app = os.environ['BONGOS_WORKTREE_APP']\n\
+             docs = os.environ['BONGOS_WORKTREE_DOCS']\n\
+             assert app == os.environ['BONGOS_WORKTREE'], app\n\
+             open(os.path.join(app, 'a.txt'), 'w').write('a')\n\
+             open(os.path.join(docs, 'd.txt'), 'w').write('d')",
+            "'done'",
+        ),
+    );
+    let finish = fixture.run_node(node);
+    assert_eq!(finish.outcome, Ok(json!({ "status": "done" })));
+    assert!(fixture.path("run-worktree/a.txt").is_file());
+    assert_eq!(
+        std::fs::read_to_string(fixture.path("docs-tree/d.txt")).unwrap(),
+        "d"
+    );
+}
+
+#[test]
+fn a_program_never_writes_a_tree_of_another_run() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let other = fixture.path("other-run-docs");
+    std::fs::create_dir_all(&other).unwrap();
+    let target = other.join("x.txt");
+    let node = two_repository_node(
+        &fixture,
+        &script(
+            &format!(
+                "try:\n    open({target:?}, 'w').write('theirs')\nexcept PermissionError:\n    pass",
+                target = target.to_string_lossy()
+            ),
+            "'done'",
+        ),
+    );
+    let finish = fixture.run_node(node);
+    let failure = failure(&finish);
+    assert_eq!(failure.reason, FailureReason::PermissionDenied);
+    assert!(
+        failure.detail.contains("other-run-docs"),
+        "{}",
+        failure.detail
+    );
+    assert!(!target.exists());
 }
 
 #[test]

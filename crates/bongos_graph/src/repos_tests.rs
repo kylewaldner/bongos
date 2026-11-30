@@ -165,6 +165,7 @@ impl World {
             project: Some(self.repo.clone()),
             repositories,
             default_worktree_root: None,
+            root_overrides: Default::default(),
             home: self.home.clone(),
             central: self.central(),
         }
@@ -215,6 +216,32 @@ fn task_start_makes_the_branch_and_worktree_in_each_repository_and_records_them(
     // Only the repositories after the primary get a row; the primary keeps its own fields.
     assert_eq!(world.rows().len(), 1);
     assert_eq!(world.worktree_count(&app), 1, "the primary is not touched");
+}
+
+#[test]
+fn a_resolver_root_places_a_further_repository_worktree_over_its_own_root() {
+    let world = World::new();
+    let app = world.code_repository("app", false);
+    world.code_repository("docs", false);
+    world.git(&app, &["branch", SLUG]);
+    let lane_root = world.base().join("lane-roots").join("{repo}");
+    let mut started = world.started(BOTH, true);
+    for repository in &mut started.repositories {
+        repository.worktree_root = Some(world.base().join("own").to_string_lossy().into_owned());
+    }
+    started.root_overrides =
+        [("docs".to_string(), lane_root.to_string_lossy().into_owned())].into();
+
+    block_on(world.hook.start(&started)).unwrap();
+
+    let worktree = world.row("docs").unwrap().worktree.unwrap();
+    assert!(
+        worktree.starts_with(world.base().join("lane-roots").join("docs")),
+        "{}",
+        worktree.display()
+    );
+    assert_eq!(world.git(&worktree, &["branch", "--show-current"]), SLUG);
+    assert!(!world.base().join("own").exists());
 }
 
 #[test]

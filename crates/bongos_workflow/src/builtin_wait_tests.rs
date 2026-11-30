@@ -1117,6 +1117,7 @@ impl World {
             checks: &Checks,
             definition_commit: None,
             definitions: None,
+            repos: Vec::new(),
         };
         let request = StartRequest {
             workflow: Some(workflow.to_string()),

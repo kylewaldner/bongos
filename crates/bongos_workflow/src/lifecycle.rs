@@ -27,7 +27,7 @@ use bongos_work_model::{TodoState, new_id, now};
 use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{
-    Attempt, EndState, RUN_SCHEMA, RecordedInput, StartedBy, TodoRef, is_uuid_v7,
+    Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
     Definition, EnvEdit, InputValue, LaneRef, Layer, LayerDirs, NodeKey, RunState, RunSubject,
@@ -146,6 +146,11 @@ pub struct StartRequest {
     /// programs. Only a lane run may name any.
     pub lane_dirs: BTreeMap<String, PathBuf>,
     pub tree: RunTree,
+    /// For a task run in a lane's tree: the job's tree of each repository, the primary (the
+    /// lane's tree of `tree`) first, each on its run branch. Empty for any other run, and for a
+    /// lane run in one repository, which works in `tree` alone as it always did. A run in a fresh
+    /// worktree makes the tree of each further repository itself ([`StartContext::repos`]).
+    pub trees: Vec<RepoTree>,
     /// Edits to the environment of the run's nodes, applied in order.
     pub env: Vec<EnvEdit>,
     pub unattended: Option<UnattendedChoice>,
@@ -186,6 +191,7 @@ impl StartRequest {
             lane: None,
             lane_dirs: BTreeMap::new(),
             tree: RunTree::default(),
+            trees: Vec::new(),
             env: Vec::new(),
             unattended: None,
             definition_commit: None,
@@ -420,6 +426,12 @@ pub trait RunWorktrees: Send {
         settings: &WorkflowsSettings,
     ) -> Result<RunWorktree, WorktreeError>;
 
+    /// Undoes a [`Self::create`] of `made` from `task` whose start was then refused
+    /// ([`worktrees::discard_run`]). By default nothing is undone.
+    fn discard(&mut self, _task: &TaskCheckout, _made: &RunWorktree) -> Result<(), WorktreeError> {
+        Ok(())
+    }
+
     /// The branch checked out in the repository `repo`'s main checkout, which a run on the
     /// repository with no base named starts from; `None` when it cannot tell.
     fn base_branch(&mut self, _repo: &Path) -> Option<String> {
@@ -484,6 +496,10 @@ impl RunWorktrees for GitWorktrees {
         ))
     }
 
+    fn discard(&mut self, task: &TaskCheckout, made: &RunWorktree) -> Result<(), WorktreeError> {
+        futures::executor::block_on(worktrees::discard_run(&self.git, task, made))
+    }
+
     fn base_branch(&mut self, repo: &Path) -> Option<String> {
         futures::executor::block_on(worktrees::checked_out_branch(&self.git, repo))
     }
@@ -524,6 +540,10 @@ pub struct StartContext<'a> {
     /// snapshot: the project repository's checkout of them. `None` points them at the project's
     /// own folder.
     pub definitions: Option<PathBuf>,
+    /// The task's own tree of each of its repositories after the primary, with the task's branch
+    /// there, as the task's start recorded it: a task run in a fresh worktree gets a run worktree
+    /// of each, made as the primary's is. Empty for a task in one repository.
+    pub repos: Vec<RepoTree>,
 }
 
 /// What the success end of a run with no task does ([`Lifecycle::project_end`]).
@@ -709,6 +729,69 @@ fn read_cleared(dir: &Path, checkout: &TaskCheckout) -> Result<Option<ClearedRun
     }))
 }
 
+/// Refuses a fresh task run whose task has no tree in one of its further repositories, before any
+/// run worktree is made: each of `repos` must be a directory.
+fn check_repo_sources(repos: &[RepoTree]) -> Result<(), Refusal> {
+    match repos.iter().find(|source| !source.path.is_dir()) {
+        Some(source) => Err(Refusal::new(
+            RefusalKind::NoTaskWorktree,
+            format!(
+                "This task has no worktree in {}: {} is missing.",
+                source.repo,
+                source.path.display()
+            ),
+            "Start the task again so each of its repositories gets its worktree.",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The trees of a task run in a lane's tree, from the request's `trees` (the job's trees, the
+/// primary first): none when it names one tree or none; else the run worktree `primary` (the
+/// lane's tree, which the first of `trees` must be), then each further tree as named, which must
+/// be a directory. Nothing is made or changed: the lane made and reset each tree.
+fn lane_repo_trees(trees: &[RepoTree], primary: &RunWorktree) -> Result<Vec<RepoTree>, Refusal> {
+    let Some((first, rest)) = trees.split_first() else {
+        return Ok(Vec::new());
+    };
+    if rest.is_empty() {
+        return Ok(Vec::new());
+    }
+    if first.path != primary.path {
+        return Err(Refusal::new(
+            RefusalKind::BadRequest,
+            format!(
+                "The first of the run's trees, {}, is not its lane tree {}.",
+                first.path.display(),
+                primary.path.display()
+            ),
+            "Name the lane's tree of the primary repository first.",
+        ));
+    }
+    let mut out = vec![RepoTree {
+        repo: first.repo.clone(),
+        path: primary.path.clone(),
+        branch: primary.branch.clone(),
+    }];
+    for tree in rest {
+        if out.iter().any(|seen| seen.repo == tree.repo) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!("The run names the tree of {} twice.", tree.repo),
+                "Name each repository's tree once.",
+            ));
+        }
+        if !tree.path.is_dir() {
+            return Err(worktree_refusal(WorktreeError::Io {
+                path: tree.path.clone(),
+                message: format!("the lane's tree of {} is missing", tree.repo),
+            }));
+        }
+        out.push(tree.clone());
+    }
+    Ok(out)
+}
+
 /// The refusal of a start whose run worktree was not made.
 fn worktree_refusal(error: WorktreeError) -> Refusal {
     match error {
@@ -882,6 +965,10 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             unattended: record.unattended.is_some_and(|choice| choice.value),
             started_by: Some(record.started_by),
         },
+        trees: record
+            .current_attempt()
+            .map(|attempt| attempt.trees.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -1742,6 +1829,9 @@ impl<R: Runner> Lifecycle<R> {
                 "Start the task first (task: start).",
             )
         })?;
+        crate::repo_trees::check_worktree_variables(
+            &bongos_graph_model::repos::task_repositories(file),
+        )?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
@@ -1755,7 +1845,20 @@ impl<R: Runner> Lifecycle<R> {
                 };
                 (worktree, Some(record))
             }
-            _ => (self.create_worktree(&checkout, &id, 1)?, None),
+            _ => {
+                check_repo_sources(&context.repos)?;
+                (self.create_worktree(&checkout, &id, 1)?, None)
+            }
+        };
+        let primary_repo = bongos_graph_model::repos::task_repositories(file)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let trees = match &request.tree {
+            RunTree::Lane { .. } => lane_repo_trees(&request.trees, &worktree)?,
+            _ => {
+                self.fresh_repo_trees(&checkout, &id, 1, &primary_repo, &worktree, &context.repos)?
+            }
         };
         let dir = task.dir.join(RUNS_DIR).join(&id);
         let created = now().to_string();
@@ -1781,6 +1884,7 @@ impl<R: Runner> Lifecycle<R> {
                 index: todo_index,
                 name: todo.name.clone(),
             }),
+            repos: context.repos.clone(),
             inputs: inputs
                 .into_iter()
                 .map(|input| RecordedInput {
@@ -1791,7 +1895,8 @@ impl<R: Runner> Lifecycle<R> {
                 .collect(),
             attempts: Vec::new(),
         };
-        let setup = setup_of(&record, tree, &task.dir);
+        let mut setup = setup_of(&record, tree, &task.dir);
+        setup.trees = trees;
         let mut entry = RunEntry {
             id: id.clone(),
             task_id,
@@ -1970,6 +2075,13 @@ impl<R: Runner> Lifecycle<R> {
                     "A task run works in its own run worktree, not on a snapshot.",
                 ));
             }
+        }
+        if !request.trees.is_empty() && !matches!(request.tree, RunTree::Lane { .. }) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "The run names the trees of its repositories but no lane tree.",
+                "Name the lane's tree too, or no trees.",
+            ));
         }
         if !request.lane_dirs.is_empty() && request.lane.is_none() {
             return Err(Refusal::new(
@@ -2229,6 +2341,7 @@ impl<R: Runner> Lifecycle<R> {
             env: request.env.clone(),
             lane_dirs: request.lane_dirs,
             todo: None,
+            repos: Vec::new(),
             inputs: inputs
                 .into_iter()
                 .map(|input| RecordedInput {
@@ -2987,7 +3100,22 @@ impl<R: Runner> Lifecycle<R> {
         let worktree = if self.runs[index].setup.branchless() {
             self.runs[index].worktree.clone()
         } else {
+            check_repo_sources(&self.runs[index].record.repos)?;
             self.create_worktree(&checkout, run, attempt)?
+        };
+        // The further repositories get fresh run worktrees too, from the task's own trees the
+        // first attempt recorded; the primary keeps its name.
+        let primary_repo = self.runs[index]
+            .setup
+            .trees
+            .first()
+            .map(|tree| tree.repo.clone())
+            .unwrap_or_default();
+        let repos = self.runs[index].record.repos.clone();
+        let trees = if self.runs[index].setup.branchless() {
+            Vec::new()
+        } else {
+            self.fresh_repo_trees(&checkout, run, attempt, &primary_repo, &worktree, &repos)?
         };
         let old_definition = self.runtime.definition(run).cloned();
         let old_loop_bound = self.runtime.run_limits(run).loop_bound;
@@ -2997,9 +3125,14 @@ impl<R: Runner> Lifecycle<R> {
         }
         self.runtime.remove(run);
         let mut entry = self.runs.remove(index);
-        let (old_record, old_worktree, old_rev) =
-            (entry.record.clone(), entry.worktree.clone(), entry.rev);
+        let (old_record, old_worktree, old_rev, old_trees) = (
+            entry.record.clone(),
+            entry.worktree.clone(),
+            entry.rev,
+            entry.setup.trees.clone(),
+        );
         entry.worktree = worktree;
+        entry.setup.trees = trees;
         entry.record.layer = resolved.layer.label().to_string();
         let commit = commit.filter(|_| resolved.layer == Layer::Project);
         let result = self.begin_attempt(
@@ -3015,6 +3148,7 @@ impl<R: Runner> Lifecycle<R> {
             entry.record = old_record;
             entry.worktree = old_worktree;
             entry.rev = old_rev;
+            entry.setup.trees = old_trees;
             self.runtime.remove(run);
             if let Some(definition) = old_definition {
                 self.runtime
@@ -3161,6 +3295,92 @@ impl<R: Runner> Lifecycle<R> {
             .map_err(worktree_refusal)
     }
 
+    /// The trees of attempt `attempt` of a task run in fresh worktrees: none for a task in one
+    /// repository (`repos` empty); else the run worktree `primary` of `primary_repo`, then a run
+    /// worktree of each repository of `repos`, made from the task's own tree there as the
+    /// primary's is ([`worktrees::create_run`]), in a run directory of its own named for the
+    /// repository. A refusal removes every tree made for the attempt, the primary's included, so
+    /// nothing is left behind ([`RunWorktrees::discard`]).
+    fn fresh_repo_trees(
+        &mut self,
+        checkout: &TaskCheckout,
+        run: &str,
+        attempt: u32,
+        primary_repo: &str,
+        primary: &RunWorktree,
+        repos: &[RepoTree],
+    ) -> Result<Vec<RepoTree>, Refusal> {
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut made = vec![(checkout.clone(), primary.clone())];
+        let result = self.further_repo_trees(checkout, run, attempt, repos, &mut made);
+        match result {
+            Ok(further) => {
+                let mut trees = vec![RepoTree {
+                    repo: primary_repo.to_string(),
+                    path: primary.path.clone(),
+                    branch: primary.branch.clone(),
+                }];
+                trees.extend(further);
+                Ok(trees)
+            }
+            Err(refusal) => {
+                for (task, tree) in made.iter().rev() {
+                    if let Err(error) = self.worktrees.discard(task, tree) {
+                        log::warn!(
+                            "removing the run worktree {} of a refused start: {error}",
+                            tree.path.display()
+                        );
+                    }
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    /// The run worktree of each repository of `repos` for [`Self::fresh_repo_trees`]; each one
+    /// made is pushed to `made` with the task checkout it was made from.
+    fn further_repo_trees(
+        &mut self,
+        checkout: &TaskCheckout,
+        run: &str,
+        attempt: u32,
+        repos: &[RepoTree],
+        made: &mut Vec<(TaskCheckout, RunWorktree)>,
+    ) -> Result<Vec<RepoTree>, Refusal> {
+        let mut trees = Vec::new();
+        for source in repos {
+            let task = TaskCheckout {
+                slug: format!("{}-{}", checkout.slug, source.repo),
+                worktree: Some(source.path.clone()),
+                branch: Some(source.branch.clone()),
+            };
+            let tree = self
+                .worktrees
+                .create(&task, run, attempt, &self.settings)
+                .map_err(|error| match error {
+                    WorktreeError::NotStarted => Refusal::new(
+                        RefusalKind::NoTaskWorktree,
+                        format!("This task has no worktree in {}.", source.repo),
+                        "Start the task again so each of its repositories gets its worktree.",
+                    ),
+                    error => {
+                        let mut refusal = worktree_refusal(error);
+                        refusal.message = format!("{}: {}", source.repo, refusal.message);
+                        refusal
+                    }
+                })?;
+            trees.push(RepoTree {
+                repo: source.repo.clone(),
+                path: tree.path.clone(),
+                branch: tree.branch.clone(),
+            });
+            made.push((task, tree));
+        }
+        Ok(trees)
+    }
+
     /// The first attempt's run worktree in the lane's tree at `path`.
     fn lane_worktree(
         &mut self,
@@ -3200,6 +3420,7 @@ impl<R: Runner> Lifecycle<R> {
             git_dir: Some(entry.worktree.git_dir.to_string_lossy().into_owned())
                 .filter(|git_dir| !git_dir.is_empty()),
             loop_bound: Some(loop_bound),
+            trees: entry.setup.trees.clone(),
         });
         entry.rev = 0;
         write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;

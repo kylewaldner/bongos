@@ -38,7 +38,7 @@ use crate::dispatcher::{
     AheadLanding, Dispatcher, JobSetup, PendingJob, RefreshFirst, environment_refusal, held_task,
 };
 use crate::hooks::{BeforeJob, JobEnd as HookEnd, JobHookCx, JobHooks, after_job_of};
-use crate::job_trees::CurrentJobTrees;
+use crate::job_trees::{CurrentJobTrees, JobTrees};
 use crate::pick_extension::{
     JobChange, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
     lane_after_unstarted, with_engine,
@@ -641,6 +641,11 @@ impl Dispatcher {
             }),
             lane_dirs: setup.lane_dirs,
             tree: setup.tree,
+            trees: setup
+                .trees
+                .as_ref()
+                .map(JobTrees::run_trees)
+                .unwrap_or_default(),
             env: setup.env,
             unattended: Some(unattended),
             definition_commit: pending.job.definition_commit.clone().map(CommitId),

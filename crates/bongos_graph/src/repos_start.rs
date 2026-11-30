@@ -380,12 +380,15 @@ fn missing_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Where the task's worktree of `repository` goes: its own `worktree_root`, else
+/// Where the task's worktree of `repository` goes: the root a registered resolver gave it (the
+/// project's, a profile's or a lane's, as the primary's own), else its own `worktree_root`, else
 /// `work.default_worktree_root`, else the central directory.
 fn worktree_path(started: &TaskStarted, repository: &Repository) -> Result<PathBuf, String> {
-    let template = repository
-        .worktree_root
-        .as_deref()
+    let template = started
+        .root_overrides
+        .get(&repository.name)
+        .map(String::as_str)
+        .or(repository.worktree_root.as_deref())
         .map(|text| Configured {
             text,
             layer: TemplateLayer::Own,
