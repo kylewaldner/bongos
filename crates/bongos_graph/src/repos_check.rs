@@ -28,7 +28,10 @@ impl MachineRepositories {
     }
 
     pub fn set(&self, names: Vec<String>) {
-        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = names;
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = names;
     }
 
     pub fn names(&self) -> Vec<String> {

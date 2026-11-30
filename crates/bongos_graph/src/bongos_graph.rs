@@ -58,7 +58,10 @@ pub fn init(cx: &mut App) {
     GraphEditsSettings::register(cx);
     register_approval(cx);
     register_landing_checks(cx);
-    LandingChecks::register(Arc::new(RepositoriesValid::new(machine_repositories(cx))), cx);
+    LandingChecks::register(
+        Arc::new(RepositoriesValid::new(machine_repositories(cx))),
+        cx,
+    );
     TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()));
     StateExporters::global().register(Arc::new(repos_export::ReposExporter));
     follow_enabled(cx);

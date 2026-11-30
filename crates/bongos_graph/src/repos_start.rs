@@ -37,7 +37,10 @@ impl ExtraRepositories {
 }
 
 impl TaskStartHook for ExtraRepositories {
-    fn after_start(&self, started: TaskStarted) -> BoxFuture<'static, Result<(), StartHookFailure>> {
+    fn after_start(
+        &self,
+        started: TaskStarted,
+    ) -> BoxFuture<'static, Result<(), StartHookFailure>> {
         let hook = self.clone();
         async move { hook.start(&started).await }.boxed()
     }
@@ -113,7 +116,15 @@ impl ExtraRepositories {
             .ok_or_else(|| format!("it has no branch {base} to start from"))?;
         let branch = started.branch.as_str();
         if self
-            .git(&path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+            .git(
+                &path,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
             .await
             .is_ok()
         {
@@ -142,14 +153,28 @@ impl ExtraRepositories {
                 let worktree_text = worktree.to_string_lossy().into_owned();
                 self.git(
                     &path,
-                    &["worktree", "add", "-b", branch, "--", &worktree_text, &base_sha],
+                    &[
+                        "worktree",
+                        "add",
+                        "-b",
+                        branch,
+                        "--",
+                        &worktree_text,
+                        &base_sha,
+                    ],
                 )
                 .await?;
             }
             None => {
                 self.git(
                     &path,
-                    &["branch", "--no-track", "--end-of-options", branch, &base_sha],
+                    &[
+                        "branch",
+                        "--no-track",
+                        "--end-of-options",
+                        branch,
+                        &base_sha,
+                    ],
                 )
                 .await?;
             }
@@ -189,7 +214,10 @@ impl ExtraRepositories {
             if let Some(worktree) = &made.worktree {
                 let text = worktree.to_string_lossy().into_owned();
                 if let Err(error) = self
-                    .git(&made.repository, &["worktree", "remove", "--force", "--", &text])
+                    .git(
+                        &made.repository,
+                        &["worktree", "remove", "--force", "--", &text],
+                    )
                     .await
                 {
                     left.push(format!("the worktree {text} stays: {error}"));
@@ -220,7 +248,12 @@ impl ExtraRepositories {
         if let Ok(head) = self
             .git(
                 repository,
-                &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
             )
             .await
             && let Some(name) = head.strip_prefix("origin/")
@@ -240,7 +273,12 @@ impl ExtraRepositories {
     async fn has_local_branch(&self, repository: &Path, name: &str) -> bool {
         self.git(
             repository,
-            &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ],
         )
         .await
         .is_ok()
@@ -315,10 +353,13 @@ fn worktree_path(started: &TaskStarted, repository: &Repository) -> Result<PathB
             layer: TemplateLayer::Own,
         })
         .or_else(|| {
-            started.default_worktree_root.as_deref().map(|text| Configured {
-                text,
-                layer: TemplateLayer::Default,
-            })
+            started
+                .default_worktree_root
+                .as_deref()
+                .map(|text| Configured {
+                    text,
+                    layer: TemplateLayer::Default,
+                })
         });
     let resolved = resolve(&ResolveInput {
         template,

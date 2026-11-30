@@ -295,7 +295,10 @@ impl RecordingHook {
 }
 
 impl TaskStartHook for RecordingHook {
-    fn after_start(&self, started: TaskStarted) -> BoxFuture<'static, Result<(), StartHookFailure>> {
+    fn after_start(
+        &self,
+        started: TaskStarted,
+    ) -> BoxFuture<'static, Result<(), StartHookFailure>> {
         self.told.lock().push(started);
         let result = self.failure.clone().map_or(Ok(()), Err);
         Box::pin(async move { result })

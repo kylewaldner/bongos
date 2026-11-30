@@ -19,7 +19,9 @@ fn names(list: &[&str]) -> Vec<String> {
 #[test]
 fn the_list_wins_then_the_single_repository_then_none() {
     assert_eq!(
-        task_repositories(&file("repository = \"app\"\nrepositories = [\"app\", \"docs\"]\n")),
+        task_repositories(&file(
+            "repository = \"app\"\nrepositories = [\"app\", \"docs\"]\n"
+        )),
         ["app", "docs"]
     );
     assert_eq!(

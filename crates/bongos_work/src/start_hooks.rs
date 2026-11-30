@@ -78,7 +78,8 @@ pub struct StartHookFailure {
 /// Work done after a start succeeded.
 pub trait TaskStartHook: Send + Sync {
     /// Runs after `started` succeeded; an `Err` is reported with the start and does not undo it.
-    fn after_start(&self, started: TaskStarted) -> BoxFuture<'static, Result<(), StartHookFailure>>;
+    fn after_start(&self, started: TaskStarted)
+    -> BoxFuture<'static, Result<(), StartHookFailure>>;
 }
 
 /// The hooks registered in this process.

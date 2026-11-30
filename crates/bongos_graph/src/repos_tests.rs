@@ -33,7 +33,10 @@ const SLUG: &str = "backfill";
 fn git_env(home: &Path) -> Vec<(OsString, OsString)> {
     vec![
         ("HOME".into(), home.as_os_str().to_owned()),
-        ("XDG_CONFIG_HOME".into(), home.join(".config").into_os_string()),
+        (
+            "XDG_CONFIG_HOME".into(),
+            home.join(".config").into_os_string(),
+        ),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
     ]
@@ -104,7 +107,12 @@ impl World {
         try_git(
             &self.home,
             dir,
-            &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
         )
         .is_ok()
     }
@@ -132,7 +140,12 @@ impl World {
             .into_iter()
             .map(|name| Repository {
                 name: name.to_string(),
-                path: self.base().join("code").join(name).to_string_lossy().into_owned(),
+                path: self
+                    .base()
+                    .join("code")
+                    .join(name)
+                    .to_string_lossy()
+                    .into_owned(),
                 setup_command: None,
                 merge_is_ship: true,
                 deployments: true,
@@ -211,10 +224,11 @@ fn a_branch_only_start_cuts_the_branch_in_every_repository_and_makes_no_worktree
     let docs = world.code_repository("docs", false);
     let wiki = world.code_repository("wiki", false);
 
-    block_on(world.hook.start(&world.started(
-        "repositories = [\"app\", \"docs\", \"wiki\"]\n",
-        false,
-    )))
+    block_on(
+        world
+            .hook
+            .start(&world.started("repositories = [\"app\", \"docs\", \"wiki\"]\n", false)),
+    )
     .unwrap();
 
     for repository in [&docs, &wiki] {
@@ -236,10 +250,9 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
     let docs = world.code_repository("docs", true);
     TaskStartHooks::register(Arc::new(world.hook.clone()));
 
-    let message = block_on(TaskStartHooks::run(world.started(
-        "repositories = [\"app\", \"wiki\", \"docs\"]\n",
-        true,
-    )));
+    let message = block_on(TaskStartHooks::run(
+        world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true),
+    ));
 
     assert_eq!(
         message.as_deref(),
@@ -254,10 +267,9 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
 
     // Once docs can start, a retry makes both.
     world.git(&docs, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    let retried = block_on(TaskStartHooks::run(world.started(
-        "repositories = [\"app\", \"wiki\", \"docs\"]\n",
-        true,
-    )));
+    let retried = block_on(TaskStartHooks::run(
+        world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true),
+    ));
     assert_eq!(retried, None);
     assert!(world.has_branch(&wiki, SLUG) && world.has_branch(&docs, SLUG));
     assert_eq!(world.rows().len(), 2);
@@ -310,10 +322,11 @@ fn the_rows_round_trip_through_the_exporter() {
     world.code_repository("app", false);
     world.code_repository("docs", false);
     world.code_repository("wiki", false);
-    block_on(world.hook.start(&world.started(
-        "repositories = [\"app\", \"docs\", \"wiki\"]\n",
-        true,
-    )))
+    block_on(
+        world
+            .hook
+            .start(&world.started("repositories = [\"app\", \"docs\", \"wiki\"]\n", true)),
+    )
     .unwrap();
     let before = world.rows();
     assert_eq!(before.len(), 2);
@@ -338,7 +351,11 @@ fn the_rows_round_trip_through_the_exporter() {
     // A malformed snapshot changes nothing.
     let mut bad = files.clone();
     bad[0].1 = "[\"t/docs\"]\nbranch = 3\n".to_string();
-    assert!(writer.transact(|tx| ReposExporter.import(tx, &bad)).is_err());
+    assert!(
+        writer
+            .transact(|tx| ReposExporter.import(tx, &bad))
+            .is_err()
+    );
     assert_eq!(world.rows(), before);
 }
 
@@ -434,7 +451,9 @@ fn failing_checks(repo: &ProjectRepo, change_id: &str) -> Vec<String> {
     results(repo, change_id)
         .into_iter()
         .filter_map(|(check, outcome)| {
-            outcome.message().map(|message| format!("{check}: {message}"))
+            outcome
+                .message()
+                .map(|message| format!("{check}: {message}"))
         })
         .collect()
 }
@@ -498,11 +517,7 @@ fn a_started_task_keeps_its_repositories_while_an_unstarted_one_changes_them() {
     mark_started(&repo, "other");
     let change_id = change(&repo, "remove-started", removed);
     assert_eq!(outcome(&repo, &change_id), refusal);
-    let change_id = change(
-        &repo,
-        "goal-only",
-        &format!("{added}size = 2\n"),
-    );
+    let change_id = change(&repo, "goal-only", &format!("{added}size = 2\n"));
     assert_eq!(outcome(&repo, &change_id), CheckOutcome::Pass);
 
     // Started with the list [app]: naming the same primary as `repository` passes, another
@@ -518,6 +533,12 @@ fn a_started_task_keeps_its_repositories_while_an_unstarted_one_changes_them() {
     // A started task that never listed repositories is not judged: its `repository` may change
     // as before.
     mark_started(&repo, "a");
-    let single = change_task(&repo, "single", "tasks/run/tasks/a", "a", "repository = \"docs\"\n");
+    let single = change_task(
+        &repo,
+        "single",
+        "tasks/run/tasks/a",
+        "a",
+        "repository = \"docs\"\n",
+    );
     assert_eq!(outcome(&repo, &single), CheckOutcome::Pass);
 }
