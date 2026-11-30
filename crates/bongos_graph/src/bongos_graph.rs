@@ -161,6 +161,7 @@ fn check_projects_when_on(
 mod confirm_tests;
 #[cfg(test)]
 mod edits_tests;
+#[cfg(test)]
 mod rebalance_check_tests;
 #[cfg(test)]
 mod repos_tests;
