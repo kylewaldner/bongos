@@ -1373,10 +1373,7 @@ fn repositories_whose_tree_variables_collide_refuse_the_start() {
         assert!(refusal.message.contains(named), "{}", refusal.message);
     }
     assert!(lifecycle.all_runs().is_empty(), "no run is recorded");
-    assert!(
-        !world.root.join("runs").exists(),
-        "no run worktree is made"
-    );
+    assert!(!world.root.join("runs").exists(), "no run worktree is made");
 }
 
 #[test]
