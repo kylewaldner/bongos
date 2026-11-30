@@ -825,7 +825,9 @@ async fn an_extension_handler_is_told_the_project_it_serves(cx: &mut TestAppCont
         HostCommands::register(
             "probe",
             Rc::new(|_, _, cx: &mut App| {
-                Task::ready(Ok(json!({ "project": HostCommands::dispatching_project(cx) })))
+                Task::ready(Ok(
+                    json!({ "project": HostCommands::dispatching_project(cx) }),
+                ))
             }),
             cx,
         );
