@@ -121,9 +121,15 @@ pub fn last_verify_dir(data_dir: &Path) -> PathBuf {
     approvals_dir(data_dir).join("last-verify")
 }
 
-/// A project id as a file name: anything but letters, digits, `-` and `_` becomes `_`.
+/// A project id as a file name: anything but letters, digits, `-` and `_` becomes `_`, then a
+/// hash of the raw id follows so that distinct ids never share a file.
 fn file_stem(project_id: &str) -> String {
-    project_id
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in project_id.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let sanitized: String = project_id
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -132,7 +138,8 @@ fn file_stem(project_id: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    format!("{sanitized}-{hash:016x}")
 }
 
 /// The path of `project_id`'s last result.
@@ -338,7 +345,13 @@ mod tests {
         let audit = audit(vec![LandingState::Ok, failing()]);
         let path = write_dump(dir.path(), "p/1", &audit, at(5)).unwrap();
         assert!(path.starts_with(approvals_dir(dir.path()).join("dumps")));
-        assert_eq!(path.file_name().unwrap(), "p_1-20300101T000500Z.toml");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("p_1-") && name.ends_with("-20300101T000500Z.toml"));
+        assert_ne!(file_stem("p/1"), file_stem("p_1"));
+        assert_ne!(
+            last_verify_path(dir.path(), "p/1"),
+            last_verify_path(dir.path(), "p_1")
+        );
         let value: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let landings = value["landing"].as_array().unwrap();
         assert_eq!(landings.len(), 2);

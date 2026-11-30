@@ -4,12 +4,14 @@
 //! and the dump come from `bongos_approvals::verify_view`.
 
 use std::any::TypeId;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use bongos_approvals::verify_view::{self, progress_line};
 use bongos_project_repo::{ApprovalAudit, ProjectRepo};
-use gpui::{App, AppContext as _, Context, Global, Window};
+use gpui::{App, AppContext as _, Context, Window};
 use parking_lot::Mutex;
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -19,17 +21,58 @@ use crate::commands::show_toast;
 use crate::text_views::{open_file_at_line, open_following_text};
 use crate::working_copy_commands::{now, with_repo};
 
-/// The cancel flag of the verify running in this process, when one is.
-struct RunningVerify(Arc<AtomicBool>);
+/// The cancel flags of the verifies running in this process, by project id.
+type Running = Mutex<HashMap<String, Arc<AtomicBool>>>;
 
-impl Global for RunningVerify {}
+static RUNNING: LazyLock<Running> = LazyLock::new(Default::default);
+
+/// A running verify's entry in `running`; dropping it removes the entry, whatever ended the walk.
+struct RunningVerify<'a> {
+    running: &'a Running,
+    project_id: String,
+}
+
+impl<'a> RunningVerify<'a> {
+    /// Registers `cancel` for `project_id`; `None` when that project already has a verify running.
+    fn start(running: &'a Running, project_id: &str, cancel: Arc<AtomicBool>) -> Option<Self> {
+        match running.lock().entry(project_id.to_string()) {
+            Entry::Occupied(_) => None,
+            Entry::Vacant(slot) => {
+                slot.insert(cancel);
+                Some(Self {
+                    running,
+                    project_id: project_id.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Asks the project's running verify to stop; whether there was one.
+    fn cancel(running: &Running, project_id: &str) -> bool {
+        match running.lock().get(project_id) {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for RunningVerify<'_> {
+    fn drop(&mut self) {
+        self.running.lock().remove(&self.project_id);
+    }
+}
 
 pub fn register(workspace: &mut Workspace) {
     workspace
         .register_action(|w, _: &project::VerifyApprovals, window, cx| {
             with_repo(w, window, cx, verify)
         })
-        .register_action(|w, _: &project::CancelVerifyApprovals, _, cx| cancel(w, cx))
+        .register_action(|w, _: &project::CancelVerifyApprovals, window, cx| {
+            with_repo(w, window, cx, cancel)
+        })
         .register_action(|w, _: &project::DumpApprovals, window, cx| {
             with_repo(w, window, cx, dump)
         });
@@ -44,14 +87,16 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-fn cancel(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    let running = cx.try_global::<RunningVerify>().map(|r| r.0.clone());
-    match running {
-        Some(flag) => {
-            flag.store(true, Ordering::SeqCst);
-            show_toast(workspace, "Cancelling the approval check".to_string(), cx);
-        }
-        None => show_toast(workspace, "No approval check is running".to_string(), cx),
+fn cancel(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    _: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if RunningVerify::cancel(&RUNNING, &repo.location().id) {
+        show_toast(workspace, "Cancelling the approval check".to_string(), cx);
+    } else {
+        show_toast(workspace, "No approval check is running".to_string(), cx);
     }
 }
 
@@ -61,15 +106,15 @@ fn verify(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if cx.has_global::<RunningVerify>() {
+    let project_id = repo.location().id.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let Some(running) = RunningVerify::start(&RUNNING, &project_id, cancel.clone()) else {
         return show_toast(
             workspace,
             "An approval check is already running".to_string(),
             cx,
         );
-    }
-    let cancel = Arc::new(AtomicBool::new(false));
-    cx.set_global(RunningVerify(cancel.clone()));
+    };
     // The buffer follows this text: the progress line, then the result.
     let shown = Arc::new(Mutex::new((
         "Verifying approvals: starting (run project: cancel verify approvals to stop)\n"
@@ -85,9 +130,10 @@ fn verify(
         window,
         cx,
     );
-    let project_id = repo.location().id.clone();
     let progress = shown.clone();
     let walking = cx.background_spawn(async move {
+        // Dropped when the walk ends, even if the window that started it is gone.
+        let _running = running;
         repo.verify_approvals(
             move |judged, total| {
                 progress.lock().0 = format!("{}\n", progress_line(judged, total));
@@ -96,7 +142,7 @@ fn verify(
         )
         .await
     });
-    cx.spawn_in(window, async move |_, cx| {
+    cx.spawn_in(window, async move |_, _| {
         let text = match walking.await {
             Ok(audit) => {
                 if let Err(error) =
@@ -109,12 +155,6 @@ fn verify(
             Err(error) => format!("Cannot verify approvals: {error:#}\n"),
         };
         *shown.lock() = (text, true);
-        cx.update(|_, cx| {
-            if cx.has_global::<RunningVerify>() {
-                cx.remove_global::<RunningVerify>();
-            }
-        })
-        .log_err();
     })
     .detach();
 }
@@ -153,6 +193,28 @@ fn dump(repo: ProjectRepo, _: &mut Workspace, window: &mut Window, cx: &mut Cont
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{Running, RunningVerify};
+
+    #[test]
+    fn a_running_verify_is_removed_on_drop_and_projects_are_independent() {
+        let running = Running::default();
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = RunningVerify::start(&running, "a", flag.clone()).unwrap();
+        assert!(RunningVerify::start(&running, "a", Arc::default()).is_none());
+        let other = RunningVerify::start(&running, "b", Arc::default()).unwrap();
+        assert!(RunningVerify::cancel(&running, "a"));
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!RunningVerify::cancel(&running, "c"));
+        drop(first);
+        assert!(!RunningVerify::cancel(&running, "a"));
+        assert!(RunningVerify::cancel(&running, "b"));
+        drop(other);
+        assert!(running.lock().is_empty());
+        assert!(RunningVerify::start(&running, "a", Arc::default()).is_some());
+    }
 
     use editor::Editor;
     use gpui::TestAppContext;
