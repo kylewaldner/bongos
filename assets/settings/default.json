@@ -3008,9 +3008,11 @@
     },
   },
   "graph_edits": {
-    // Whether a workflow step may change the task graph. Off by default. While it is off, a
-    // step that returns graph edits fails with "graph edits are off (graph_edits.enabled)".
-    "enabled": false,
+    // Whether a workflow step may change the task graph. On by default. A project with no
+    // `[graph_edits]` table in a workflow and no lane table runs as it does with it off. While
+    // it is off, a step that returns graph edits fails with "graph edits are off
+    // (graph_edits.enabled)".
+    "enabled": true,
     // The most landed graph edits `graph: show edits` lists.
     "show_limit": 50,
   },

@@ -3,7 +3,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 /// The `graph_edits` settings (user level only).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct GraphEditsSettings {
-    /// Whether a workflow step may change the task graph (off by default). While false nothing
+    /// Whether a workflow step may change the task graph (on by default). While false nothing
     /// of graph edits is registered, and a step that returns graph edits fails with "graph edits
     /// are off (graph_edits.enabled)".
     pub enabled: bool,

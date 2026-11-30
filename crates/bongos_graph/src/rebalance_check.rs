@@ -287,6 +287,12 @@ pub(crate) fn write_row(
     row.insert("digest".to_string(), digest.into());
     row.insert("agent".to_string(), agent.into());
     row.insert("report".to_string(), report.into());
+    row.insert(
+        "at".to_string(),
+        chrono::Utc::now()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            .into(),
+    );
     writer.transact(|tx| {
         tx.kv(GRAPH_NAMESPACE)
             .put(&rebalance_key(digest), toml::Value::Table(row))

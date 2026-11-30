@@ -48,9 +48,9 @@ const OFF: &str = "\n[rebalance]\non_landing = false\n";
 
 /// The rebalance check, counting what it does.
 #[derive(Default)]
-struct Counts {
-    amends: AtomicUsize,
-    amended: AtomicUsize,
+pub(crate) struct Counts {
+    pub(crate) amends: AtomicUsize,
+    pub(crate) amended: AtomicUsize,
     spent: Mutex<Duration>,
 }
 
@@ -99,7 +99,7 @@ fn project_toml(tables: &str) -> String {
 
 /// The test project with `extra` on master, the lanes folder known to its landings and the
 /// rebalance check, whose rows go to the project itself.
-fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, Arc<Counts>) {
+pub(crate) fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, Arc<Counts>) {
     let repo = project_with(root, extra);
     repo.add_definition_folder(LANES_FOLDER, validate_folder);
     let rows = repo.clone();
@@ -119,7 +119,7 @@ pub(crate) fn keyboard() -> WorkContext {
 }
 
 /// A task under `run` with a size and an edge to its sibling `after`: nothing left to rebalance.
-fn complete(id: &str, after: &str) -> (String, String) {
+pub(crate) fn complete(id: &str, after: &str) -> (String, String) {
     (
         format!("tasks/run/tasks/{id}/task.toml"),
         task_toml(

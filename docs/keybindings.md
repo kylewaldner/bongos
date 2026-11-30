@@ -37,6 +37,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## graph
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `graph::Rebalance` (`f shift-l b`) | `ctrl-c f shift-l b` / `ctrl-c f shift-l b` | `ctrl-k b f shift-l b`, `space f shift-l b` / `cmd-k b f shift-l b`, `space f shift-l b` | `ctrl-k b f shift-l b` / `cmd-k b f shift-l b` |
+| `graph::ShowEdits` (`f shift-l e`) | `ctrl-c f shift-l e` / `ctrl-c f shift-l e` | `ctrl-k b f shift-l e`, `space f shift-l e` / `cmd-k b f shift-l e`, `space f shift-l e` | `ctrl-k b f shift-l e` / `cmd-k b f shift-l e` |
+
 ## lanes
 
 | Command | Emacs | Vim | VS Code |
@@ -87,6 +94,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `prompts::ToggleAutoSubmit` (`ctrl-a`, in `Editor && prompts`) | `ctrl-c ctrl-a` / `ctrl-c ctrl-a` | `ctrl-k b ctrl-a`, `space ctrl-a` / `cmd-k b ctrl-a`, `space ctrl-a` | `ctrl-k b ctrl-a` / `cmd-k b ctrl-a` |
 | `prompts::UseDefault` (`ctrl-d`, in `Editor && prompts`) | `ctrl-c ctrl-d` / `ctrl-c ctrl-d` | `ctrl-k b ctrl-d`, `space ctrl-d` / `cmd-k b ctrl-d`, `space ctrl-d` | `ctrl-k b ctrl-d` / `cmd-k b ctrl-d` |
 | `prompts::UseFile` (`ctrl-u`, in `Editor && prompts`) | `ctrl-c ctrl-u` / `ctrl-c ctrl-u` | `ctrl-k b ctrl-u`, `space ctrl-u` / `cmd-k b ctrl-u`, `space ctrl-u` | `ctrl-k b ctrl-u` / `cmd-k b ctrl-u` |
+
+## repository
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
 
 ## task
 

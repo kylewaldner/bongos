@@ -23,6 +23,7 @@ pub mod confirm;
 pub mod edits;
 pub mod edits_view;
 pub mod facts;
+pub mod graph_dump;
 pub mod lane_rules;
 pub mod ops_writer;
 pub mod rebalance_action;
@@ -192,6 +193,8 @@ mod confirm_tests;
 mod edits_tests;
 #[cfg(test)]
 mod edits_view_tests;
+#[cfg(test)]
+mod graph_dump_tests;
 #[cfg(test)]
 mod rebalance_action_tests;
 #[cfg(test)]

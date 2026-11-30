@@ -3,16 +3,24 @@
 //! change shows first; the selected row names the run `enter` opens; the order, the limit and the
 //! lines are checked on rows built by hand.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use bongos_project_repo::{LandMode, LandRequest, LandingResult};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_workflow::graph_edits::GraphEditReceipt;
 use chrono::{Duration, TimeZone as _, Utc};
-use gpui::{AppContext as _, TestAppContext};
+use gpui::{AppContext as _, Focusable as _, TestAppContext};
 use serde_json::json;
 
 use crate::edits::OpenProject;
 use crate::edits_view::{
-    EditRow, EditsView, RowState, SummaryCache, TaskIds, load_rows, order_rows, task_ids,
+    EditRow, EditsView, RowState, SummaryCache, TaskIds, follow_up_of, load_rows, order_rows,
+    projects_shown, task_ids,
+};
+use crate::rebalance_check_tests::{
+    TABLE, change, complete, land, landed, project as rebalanced_project, row as rebalance_row,
+    stamp_at_main,
 };
 use crate::test_support::*;
 
@@ -204,4 +212,88 @@ async fn enter_opens_the_run_of_the_selected_row(cx: &mut TestAppContext) {
         );
         assert_eq!(view.lines().len(), 2);
     });
+}
+
+// `enter` is `menu::Confirm`: dispatched to the focused view it opens the run of the selected row,
+// and does nothing on a row that has no run.
+#[gpui::test]
+async fn confirm_opens_the_run_of_the_selected_row(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut first = row("a", RowState::Pending, 0);
+    first.run = None;
+    let mut second = row("b", RowState::Landed, 1);
+    second.run = Some("01900000-0000-7000-8000-000000001234".to_string());
+    let record = opened.clone();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        EditsView::with_rows(vec![first, second], cx).opening_runs_with(Rc::new(
+            move |run: &str, _, _| record.borrow_mut().push(run.to_string()),
+        ))
+    });
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx);
+    });
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert!(
+        opened.borrow().is_empty(),
+        "a row with no run opens nothing"
+    );
+
+    cx.dispatch_action(menu::SelectNext);
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(
+        *opened.borrow(),
+        ["01900000-0000-7000-8000-000000001234".to_string()]
+    );
+}
+
+// A landing the rebalancer amended gets the first line of the report row under its stamp digest.
+#[test]
+fn a_rebalanced_landing_shows_the_follow_up_line_of_its_report_row() {
+    let root = tempfile::TempDir::new().unwrap();
+    let (repo, _) = rebalanced_project(&root, &[("lanes/lanes.toml", TABLE)]);
+    let change_id = change(&repo, "complete", &[complete("d", "c")]);
+    let commit = landed(land(&repo, &change_id));
+    let digest = stamp_at_main(&repo).unwrap().digest;
+    let report = rebalance_row(&repo, &digest).unwrap();
+    let report = report.get("report").and_then(toml::Value::as_str).unwrap();
+    let first = report.lines().find(|line| !line.trim().is_empty()).unwrap();
+
+    let change = repo.change(&change_id).unwrap().unwrap();
+    let line = futures::executor::block_on(follow_up_of(&repo, &change, &commit));
+    assert_eq!(line, Some(format!("rebalanced: {}", first.trim())));
+
+    // The line ends the row's text.
+    let mut shown = row("x", RowState::Landed, 0);
+    shown.follow_up = line;
+    assert!(
+        shown
+            .line()
+            .ends_with(&format!("rebalanced: {}", first.trim()))
+    );
+}
+
+// The prefix argument lists every open project; without it only the focused one.
+#[test]
+fn the_prefix_argument_lists_every_open_project() {
+    let root = tempfile::TempDir::new().unwrap();
+    let open = |name: &str, id: &str| OpenProject {
+        repo: project_in(&root, name, id, name, &[]),
+        title: name.to_string(),
+    };
+    let projects = vec![open("one", "p1"), open("two", "p2")];
+    let ids = |shown: Vec<OpenProject>| -> Vec<String> {
+        shown
+            .iter()
+            .map(|project| project.id().to_string())
+            .collect()
+    };
+    assert_eq!(ids(projects_shown(false, projects.clone())), ["p1"]);
+    assert_eq!(ids(projects_shown(true, projects)), ["p1", "p2"]);
 }

@@ -10,6 +10,7 @@
 
 use std::any::TypeId;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -247,7 +248,11 @@ async fn ids_of_commit(repo: &ProjectRepo, commit: &str, cx: &mut AsyncApp) -> R
 
 /// The follow-up line of the landing `commit` when the rebalancer amended the change: the first
 /// line of its report row, under the stamp digest the landed tree records.
-async fn follow_up_of(repo: &ProjectRepo, change: &ChangeRow, commit: &str) -> Option<String> {
+pub(crate) async fn follow_up_of(
+    repo: &ProjectRepo,
+    change: &ChangeRow,
+    commit: &str,
+) -> Option<String> {
     if !change
         .amend_commits
         .iter()
@@ -325,6 +330,18 @@ pub async fn load_rows(
     Ok(order_rows(rows, limit))
 }
 
+/// The projects the list reads: the focused one (the only open one, else the first), or with a
+/// prefix argument every open project.
+pub fn projects_shown(all_projects: bool, mut open: Vec<OpenProject>) -> Vec<OpenProject> {
+    if !all_projects {
+        open.truncate(1);
+    }
+    open
+}
+
+/// Opens a run in the workspace of the window; the view's `enter`.
+type OpenRun = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
 /// The list as a workspace item.
 pub struct EditsView {
     rows: Vec<EditRow>,
@@ -332,6 +349,8 @@ pub struct EditsView {
     all_projects: bool,
     error: Option<String>,
     workspace: WeakEntity<Workspace>,
+    /// What `enter` does with the run of the selected row; the run view when unset.
+    open_run: Option<OpenRun>,
     cache: SummaryCache,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
@@ -348,6 +367,7 @@ impl EditsView {
             all_projects,
             error: None,
             workspace,
+            open_run: None,
             cache: SummaryCache::default(),
             focus_handle: cx.focus_handle(),
             scroll_handle: UniformListScrollHandle::new(),
@@ -366,6 +386,7 @@ impl EditsView {
             all_projects: false,
             error: None,
             workspace: WeakEntity::new_invalid(),
+            open_run: None,
             cache: SummaryCache::default(),
             focus_handle: cx.focus_handle(),
             scroll_handle: UniformListScrollHandle::new(),
@@ -378,10 +399,7 @@ impl EditsView {
     /// Reads the rows again, for the focused project (the only open one, else the first), or for
     /// every open project.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let mut projects = app_projects()(cx);
-        if !self.all_projects {
-            projects.truncate(1);
-        }
+        let projects = projects_shown(self.all_projects, app_projects()(cx));
         let limit = GraphEditsSettings::get_global(cx).show_limit as usize;
         let cache = self.cache.clone();
         self.loading = Some(cx.spawn(async move |this, cx| {
@@ -399,6 +417,13 @@ impl EditsView {
             })
             .ok();
         }));
+    }
+
+    /// A view whose `enter` calls `open` with the run of the selected row.
+    #[cfg(test)]
+    pub(crate) fn opening_runs_with(mut self, open: OpenRun) -> Self {
+        self.open_run = Some(open);
+        self
     }
 
     /// The rows now shown.
@@ -432,6 +457,10 @@ impl EditsView {
         let Some(run) = self.selected_run() else {
             return;
         };
+        if let Some(open) = self.open_run.clone() {
+            window.defer(cx, move |window, cx| open(&run, window, cx));
+            return;
+        }
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
             let Some(engine) = WorkflowEngine::ensure(cx) else {
