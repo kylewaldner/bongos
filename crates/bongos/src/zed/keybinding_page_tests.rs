@@ -29,6 +29,7 @@ const PROMPTS_VIM_NORMAL: [&str; 3] = [
 fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match context {
         "Workspace" => Some((&WORKSPACE, &VIM_NORMAL)),
+        "Editor" => Some((&EDITOR, &VIM_NORMAL)),
         "Editor && prompts" => Some((&PROMPTS_EDITOR, &PROMPTS_VIM_NORMAL)),
         _ => None,
     }

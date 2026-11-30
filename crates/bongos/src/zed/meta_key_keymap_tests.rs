@@ -37,7 +37,7 @@ fn load(base: BaseKeymap, macos: bool, meta: MetaModifier, cx: &TestAppContext) 
     cx.update(|cx| super::profile_key_bindings(base, false, macos, meta, cx))
 }
 
-fn mac_emacs(meta: MetaModifier, cx: &TestAppContext) -> Vec<KeyBinding> {
+pub(super) fn mac_emacs(meta: MetaModifier, cx: &TestAppContext) -> Vec<KeyBinding> {
     load(BaseKeymap::Emacs, true, meta, cx)
 }
 
@@ -50,7 +50,7 @@ fn row(binding: &KeyBinding) -> (String, String, String) {
     )
 }
 
-fn rows(bindings: &[KeyBinding]) -> Vec<(String, String, String)> {
+pub(super) fn rows(bindings: &[KeyBinding]) -> Vec<(String, String, String)> {
     bindings.iter().map(row).collect()
 }
 
@@ -87,7 +87,7 @@ fn printed_context(context: &str) -> String {
         .to_string()
 }
 
-fn normalize_keys(keys: &str) -> String {
+pub(super) fn normalize_keys(keys: &str) -> String {
     keys.split(' ')
         .map(|keystroke| gpui::Keystroke::parse(keystroke).unwrap().unparse())
         .collect::<Vec<_>>()
