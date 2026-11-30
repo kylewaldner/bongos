@@ -67,8 +67,9 @@ pub struct RunInfo {
 pub struct Paths {
     pub worktree: PathBuf,
     pub scratch: PathBuf,
-    /// The repository trees of the run besides `worktree`, by repository. A run on a snapshot
-    /// has no repository tree, so it is always empty there.
+    /// The run's tree of each repository by name (the primary's is `worktree`), for a run in more
+    /// than one repository; empty for a run in one, and always for a run on a snapshot, which has
+    /// no repository tree.
     pub trees: BTreeMap<String, PathBuf>,
 }
 

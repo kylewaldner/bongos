@@ -188,6 +188,9 @@ pub struct RunSetup {
     /// Who started the run and whether it runs unattended, which decide whether a program may
     /// ever run without the OS sandbox.
     pub facts: RunFacts,
+    /// The tree of each repository of the current attempt, the primary (the run worktree) first,
+    /// for a run in more than one repository; empty for a run in one.
+    pub trees: Vec<record::RepoTree>,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and

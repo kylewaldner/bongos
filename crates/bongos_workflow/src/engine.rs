@@ -1101,6 +1101,12 @@ impl WorkflowEngine {
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
         }
+        let repos = match (&request.subject, subject_task) {
+            (StartSubject::Task { id, .. }, Some(task)) => {
+                crate::repo_trees::task_repo_sources(id, task, task_dirs.repo.as_ref())?
+            }
+            _ => Vec::new(),
+        };
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
@@ -1115,6 +1121,7 @@ impl WorkflowEngine {
                         .repository
                         .join(bongos_project_repo_model::layout::DEFINITIONS_DIR)
                 }),
+                repos,
             };
             lifecycle.start(request, &task_dirs.dirs, &context)
         };

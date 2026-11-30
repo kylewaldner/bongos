@@ -502,6 +502,20 @@ pub struct Attempt {
     /// sets no `max_passes`. A relaunch keeps it; `None` for records older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_bound: Option<u32>,
+    /// The tree of each repository of the attempt, the primary (`worktree`) first, when the run
+    /// works in more than one repository; empty for a run in one repository, as records older
+    /// than the field read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trees: Vec<RepoTree>,
+}
+
+/// The tree of one repository of a run: where it is and the branch it has out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RepoTree {
+    /// The repository's name, as `work.repositories` and the task name it.
+    pub repo: String,
+    pub path: PathBuf,
+    pub branch: String,
 }
 
 /// `runs/<run id>/run.toml`: the run's identity, written at create and when an attempt is added.
@@ -546,6 +560,11 @@ pub struct RunToml {
     /// The todo the run completes; `None` for a project subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<TodoRef>,
+    /// The task's own tree of each repository after the primary, with the task's branch there,
+    /// which each attempt's fresh run worktree of that repository is made from; empty for a run
+    /// in one repository, as records older than the field read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoTree>,
     #[serde(default)]
     pub inputs: Vec<RecordedInput>,
     #[serde(default)]
@@ -605,6 +624,8 @@ struct RunTomlFile {
     #[serde(default)]
     todo: Option<TodoRef>,
     #[serde(default)]
+    repos: Vec<RepoTree>,
+    #[serde(default)]
     inputs: Vec<RecordedInput>,
     #[serde(default)]
     attempts: Vec<Attempt>,
@@ -632,6 +653,7 @@ impl From<RunTomlFile> for RunToml {
             env: file.env,
             lane_dirs: file.lane_dirs,
             todo: file.todo,
+            repos: file.repos,
             inputs: file.inputs,
             attempts: file.attempts,
         }

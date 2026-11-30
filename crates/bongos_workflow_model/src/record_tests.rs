@@ -777,6 +777,7 @@ fn run_toml() -> RunToml {
             index: 0,
             name: "implement".to_string(),
         }),
+        repos: Vec::new(),
         inputs: vec![
             RecordedInput {
                 name: "goal".to_string(),
@@ -809,6 +810,7 @@ fn run_toml() -> RunToml {
                 branch: "run/1".to_string(),
                 git_dir: Some("/repo/.git/worktrees/1".to_string()),
                 loop_bound: Some(7),
+                trees: Vec::new(),
             },
             Attempt {
                 n: 2,
@@ -819,9 +821,57 @@ fn run_toml() -> RunToml {
                 branch: "run/2".to_string(),
                 git_dir: None,
                 loop_bound: None,
+                trees: Vec::new(),
             },
         ],
     }
+}
+
+fn two_repository_run() -> RunToml {
+    let mut run = run_toml();
+    run.repos = vec![RepoTree {
+        repo: "docs".to_string(),
+        path: "/t/docs-task".into(),
+        branch: "task-1".to_string(),
+    }];
+    run.attempts[1].trees = vec![
+        RepoTree {
+            repo: "app".to_string(),
+            path: "/w/2".into(),
+            branch: "run/2".to_string(),
+        },
+        RepoTree {
+            repo: "docs".to_string(),
+            path: "/w/2-docs".into(),
+            branch: "run/2".to_string(),
+        },
+    ];
+    run
+}
+
+#[test]
+fn the_trees_of_a_run_in_two_repositories_round_trip() {
+    let run = two_repository_run();
+    let text = run.to_toml();
+    assert!(text.contains("repo = \"docs\""), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap(), run);
+}
+
+#[test]
+fn a_run_in_one_repository_writes_no_trees_and_an_old_record_reads_with_none() {
+    let run = run_toml();
+    let text = run.to_toml();
+    for written in ["[[attempts.trees]]", "trees = ", "[[repos]]", "repos = "] {
+        assert!(!text.contains(written), "{written}: {text}");
+    }
+    let parsed = RunToml::parse(&text).unwrap();
+    assert!(parsed.repos.is_empty());
+    assert!(
+        parsed
+            .attempts
+            .iter()
+            .all(|attempt| attempt.trees.is_empty())
+    );
 }
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
