@@ -14,11 +14,15 @@ use bongos_lanes_model::{
 use bongos_work_model::store::WorkTree;
 use gpui::TestAppContext;
 
+use bongos_workflow::worktrees::run_branch_name;
+
 use crate::job_trees::{
-    CurrentJobTrees, JobRepositories, JobRepository, JobStart, StartedTrees, start_job_trees,
+    CurrentJobTrees, JobRepositories, JobRepository, JobStart, StartedTrees, prepare_lane_job,
+    start_job_trees,
 };
+use crate::job_trees_tests::lane_job_with;
 use crate::lane_tree::reset_tree;
-use crate::lane_tree_tests::{Fixture, RUN_1, RUN_2, RUN_3, git};
+use crate::lane_tree_tests::{Fixture, RUN_1, RUN_2, RUN_3, TASK_BRANCH, git};
 use crate::locations::{Place, binding_of};
 use crate::locations_tests::table;
 use crate::runs::LaneRuns;
@@ -521,6 +525,84 @@ async fn tip_and_env_answer_per_repository_with_the_profiles_edits(cx: &mut Test
     assert_eq!(shared.tip("leaf", "app"), None);
     assert!(shared.env("leaf", "app").is_empty());
     assert_eq!(Path::new(leased.path()), path_of(&fixture, "tree:app:base"));
+}
+
+#[gpui::test]
+async fn a_prepared_job_in_two_repositories_holds_both_trees_and_its_run_gets_both(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::build(TABLE, |_| None);
+    // The task's branch has the same name in each of its repositories.
+    git(&fixture.lib, &["branch", TASK_BRANCH, "main"]);
+    let extra = JobRepository::for_task("lib", fixture.lib.clone(), TASK_BRANCH, RUN_1, 1, None);
+    let request = lane_job_with(
+        &fixture,
+        TABLE,
+        Some(fixture.task_job(RUN_1, None)),
+        vec![extra],
+    );
+    let setup = cx.update(|cx| prepare_lane_job(request, cx)).await.unwrap();
+
+    let app_tip = fixture.tip();
+    let lib_tip = path_of(&fixture, "tree:lib");
+    let run_branch = run_branch_name(TASK_BRANCH, RUN_1, 1);
+    let job_trees = setup.trees.clone().unwrap();
+    assert_eq!(job_trees.primary(), app_tip);
+    assert_eq!(job_trees.tip("lib"), Some(lib_tip.as_path()));
+    assert_eq!(job_trees.branch("lib"), Some(run_branch.as_str()));
+    assert_eq!(git(&lib_tip, &["branch", "--show-current"]), run_branch);
+    // The run gets both trees, the primary first, each on its run branch.
+    assert_eq!(
+        job_trees.run_trees(),
+        vec![
+            bongos_workflow::RepoTree {
+                repo: "app".to_string(),
+                path: app_tip.clone(),
+                branch: run_branch.clone(),
+            },
+            bongos_workflow::RepoTree {
+                repo: "lib".to_string(),
+                path: lib_tip.clone(),
+                branch: run_branch.clone(),
+            },
+        ]
+    );
+
+    // The checks ask the task's trees of each repository.
+    let runs = LaneRuns::default();
+    runs.set(PROJECT, state(OwnerState::Active, "leaf"));
+    let jobs = cx.update(CurrentJobTrees::global);
+    let env = process(&[("HOME", "/home/u"), ("PATH", "/usr/bin")]);
+    let trees = trees(&fixture, &runs, &jobs, Vec::new(), env);
+    cx.update(|cx| CurrentJobTrees::set(build(1), job_trees, cx));
+    let shared: &dyn TaskTrees = &trees;
+    assert_eq!(shared.tip("leaf", "app"), Some(app_tip));
+    assert_eq!(shared.tip("leaf", "lib"), Some(lib_tip));
+    assert_eq!(
+        value(&shared.env("leaf", "lib"), "REPO").as_deref(),
+        Some("lib")
+    );
+    assert_eq!(
+        value(&shared.env("leaf", "app"), "REPO").as_deref(),
+        Some("app")
+    );
+}
+
+#[gpui::test]
+async fn a_job_in_one_repository_gives_its_run_no_trees(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::build(TABLE, |_| None);
+    let request = lane_job_with(
+        &fixture,
+        TABLE,
+        Some(fixture.task_job(RUN_1, None)),
+        Vec::new(),
+    );
+    let setup = cx.update(|cx| prepare_lane_job(request, cx)).await.unwrap();
+    let job_trees = setup.trees.unwrap();
+    assert_eq!(job_trees.iter().count(), 1);
+    assert!(job_trees.run_trees().is_empty());
 }
 
 /// Adds a linked worktree of `repository` at `path`, detached.
