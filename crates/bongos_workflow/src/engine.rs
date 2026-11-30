@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 
 use bongos_chat::model::Agent;
 use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
-use bongos_project_repo::{ActivitySources, CommitId, LiveSources, ProjectRepo, SnapshotReason};
+use bongos_project_repo::{
+    ActivitySources, CommitId, LiveSources, PinGuard, ProjectRepo, SnapshotReason,
+};
 use bongos_work::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::WORKFLOWS_DIR;
@@ -135,6 +137,9 @@ pub struct WorkflowEngine {
     misread: Arc<Mutex<BTreeSet<RunId>>>,
     /// How a loaded run's project and its `runs.unsandboxed` are read.
     lookup: ProjectLookup,
+    /// The snapshots the engine gave runs that named none, held until the run succeeds or is
+    /// cancelled (a failed run may be retried on it).
+    pinned: Arc<Mutex<BTreeMap<RunId, PinGuard>>>,
     /// The projects a restore holds new work back in.
     holds: WorkHolds,
     /// The runs a landing check started and waits for.
@@ -416,6 +421,7 @@ impl WorkflowEngine {
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
+            pinned: Arc::default(),
             holds: WorkHolds::default(),
             landing_waiters: Arc::default(),
             mcp: McpState::default(),
@@ -1096,7 +1102,7 @@ impl WorkflowEngine {
 
     fn start_with_waiter(
         &self,
-        request: StartRequest,
+        mut request: StartRequest,
         tree: &WorkTree,
         reply: &mut Option<LandingWaiter>,
         cx: &mut App,
@@ -1138,6 +1144,30 @@ impl WorkflowEngine {
             }
             _ => Vec::new(),
         };
+        // A rebalancer started on a project with no snapshot (a trigger, `workflow: run` on a
+        // project) runs on the snapshot of the verified commit its definitions were read from.
+        let mut snapshot = None;
+        if matches!(request.subject, StartSubject::Project { .. })
+            && request.tree == RunTree::default()
+            && let (Some(repo), Some(commit)) = (&task_dirs.repo, &task_dirs.commit)
+            && crate::lifecycle::names_rebalancer(&task_dirs.dirs, &request, &checks)
+        {
+            match futures::executor::block_on(repo.materialize(commit)) {
+                Ok(pin) => {
+                    request.tree = RunTree::Snapshot {
+                        path: pin.path().to_path_buf(),
+                    };
+                    snapshot = Some(pin);
+                }
+                Err(error) => {
+                    return Err(Refusal::new(
+                        RefusalKind::Io,
+                        format!("Could not materialize the project's master: {error:#}."),
+                        "Check the project repository, then try again.",
+                    ));
+                }
+            }
+        }
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
@@ -1186,6 +1216,12 @@ impl WorkflowEngine {
             }
         }
         drop(task_dirs);
+        if let (Ok(run), Some(pin)) = (&result, snapshot) {
+            self.pinned
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run.clone(), pin);
+        }
         if let Ok(run) = &result {
             self.link_start(run, cx);
             self.keep_mcp_fresh(cx);
@@ -1434,6 +1470,13 @@ impl WorkflowEngine {
                     unplaced.remove(run);
                 }
             }
+            {
+                // A failed run keeps its snapshot for a retry; clearing it ends that.
+                let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
+                for run in &outcome.cleared {
+                    pinned.remove(run);
+                }
+            }
             LiveModesRegistry::changed(cx);
             NeedsYouRegistry::changed(cx);
             // The Runs panel and the status chip redraw on this.
@@ -1618,6 +1661,12 @@ impl WorkflowEngine {
             } = event;
             self.export_run(run, *state, cx);
             self.end_landing_wait(run, *state);
+            if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
+                self.pinned
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(run);
+            }
             let failure = match state {
                 RunStatus::Failed => self
                     .lifecycle()

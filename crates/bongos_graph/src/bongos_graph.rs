@@ -195,6 +195,8 @@ mod rebalance_check_tests;
 #[cfg(test)]
 mod rebalance_land_tests;
 #[cfg(test)]
+mod rebalance_run_tests;
+#[cfg(test)]
 mod repos_jobs_tests;
 #[cfg(test)]
 mod repos_tests;
