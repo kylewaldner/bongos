@@ -1,22 +1,14 @@
-//! How a change row and a history entry show who approved it. Pure functions over the approval
-//! states already read; nothing here reads a file or touches the UI. The landing view and the
-//! history both call [`approver_lines`], so they use one set of words.
+//! How a change row and a history entry show who approved it. The rendering is pure functions
+//! over the approval states already read; [`read_approvals`] reads them from the repository
+//! (read only). The landing view and the history both call [`approver_lines`], so they use one
+//! set of words.
 
 use std::collections::HashMap;
 
+pub use bongos_approvals_model::ApproverState;
 use bongos_approvals_model::{ApprovalView, RowState, Tone, words};
-
-/// What was read about one approver of a change.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ApproverState {
-    Row(RowState),
-    /// A row written from the person's earlier grant that verified.
-    Grant {
-        approver: String,
-    },
-    /// Landed before approvals were signed.
-    PreFeature,
-}
+use bongos_project_repo::ProjectRepo;
+use chrono::{DateTime, Utc};
 
 /// What was read about a change's approvals: the approvers, or that the read failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,3 +92,34 @@ pub fn history_label_with_approvals(label: &str, read: Option<&ApprovalRead>) ->
 
 /// Approvals by change id, as read when the listing was built.
 pub type ApprovalsByChange = HashMap<String, ApprovalRead>;
+
+/// Reads the approvers of each change in `change_ids` from `repo`, read only. A change the
+/// repository has nothing to show for (signed approvals not enforced, an abandoned change) has no
+/// entry, so its row reads as before. A state that cannot be read is
+/// [`ApprovalRead::Unavailable`], never an approval.
+pub async fn read_approvals(
+    repo: &ProjectRepo,
+    change_ids: impl IntoIterator<Item = String>,
+    now: DateTime<Utc>,
+) -> ApprovalsByChange {
+    let mut approvals = ApprovalsByChange::new();
+    for change_id in change_ids {
+        let read = match repo.change(&change_id) {
+            Ok(Some(row)) => match repo.approver_states(&row, now).await {
+                Ok(Some(states)) => ApprovalRead::Approvers(states),
+                Ok(None) => continue,
+                Err(error) => {
+                    log::error!("reading the approvals of {change_id}: {error:#}");
+                    ApprovalRead::Unavailable
+                }
+            },
+            Ok(None) => continue,
+            Err(error) => {
+                log::error!("reading the change {change_id}: {error:#}");
+                ApprovalRead::Unavailable
+            }
+        };
+        approvals.insert(change_id, read);
+    }
+    approvals
+}

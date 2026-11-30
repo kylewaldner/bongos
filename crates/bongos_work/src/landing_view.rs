@@ -267,7 +267,6 @@ impl LandingView {
 
     /// The view with each change's approvers appended to its row; a change without an entry in
     /// `approvals` keeps its text.
-    #[allow(dead_code)] // called once approval states are loaded for the view
     pub fn with_approvals(mut self, approvals: &crate::approval_rows::ApprovalsByChange) -> Self {
         for block in &mut self.sections {
             for row in &mut block.rows {

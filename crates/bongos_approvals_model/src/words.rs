@@ -21,6 +21,18 @@ pub enum ApprovalView<'a> {
     PreFeature,
 }
 
+/// What was read about one approver of a change: the owned form of an [`ApprovalView`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApproverState {
+    Row(RowState),
+    /// A row written from the person's earlier grant that verified.
+    Grant {
+        approver: String,
+    },
+    /// Landed before approvals were signed.
+    PreFeature,
+}
+
 /// The one set of words for an approval's state, used by every surface. Unverified words never
 /// say "approved by" and never carry a check mark.
 pub fn words(view: &ApprovalView) -> (String, Tone) {

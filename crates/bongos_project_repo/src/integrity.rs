@@ -7,15 +7,19 @@
 
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use bongos_approvals_model::{
-    ApprovalSigner, ApprovalStatement, ApprovalView, Basis, Expected, KeyLookup, RowState,
-    SignedApproval, TrustedApprovers, UnverifiedReason, words,
+    ApprovalSigner, ApprovalStatement, ApprovalView, ApproverState, Basis, Expected, KeyLookup,
+    LandedApproval, RowState, SignedApproval, SignedGrant, TrustedApprovers, UnverifiedReason,
+    from_trailer, parse_trailer_text, verify_grant, words,
 };
 use bongos_project_repo_model::checks::ApprovalBasis;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 
-use crate::create::ProjectRepo;
+use crate::changes::{ChangeRow, ChangeState};
+use crate::create::{MAIN_BRANCH, ProjectRepo};
+use crate::landing::LandingRecord;
 
 /// The `meta` key of when the project's landings started recording verified approval evidence
 /// (RFC 3339). Written once, by the first such landing, and never changed.
@@ -198,6 +202,139 @@ impl ProjectRepo {
     /// Overrides the `approval_integrity.enforce` setting for this project.
     pub fn set_approval_integrity_enforced(&self, enforce: bool) {
         self.engine.integrity.lock().enforce = Some(enforce);
+    }
+
+    /// What the views show beside `row` about who approved it, read only (nothing is written).
+    /// `None` while signed approvals are not enforced and for an abandoned change: there is
+    /// nothing to show, and the rows read as they did before. A waiting change lists the state of
+    /// each approval row of its current author part. A landed one lists what its landing record
+    /// holds, verified again against the trusted approvers; a landing with no record of evidence
+    /// is pre-feature. An error means the state could not be read: show it as unavailable, never
+    /// as approved. `now` is the clock a waiting row's key is checked at.
+    pub async fn approver_states(
+        &self,
+        row: &ChangeRow,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Option<Vec<ApproverState>>> {
+        if !self.approval_integrity_enforced() {
+            return Ok(None);
+        }
+        let trusted = self.approval_verifiers();
+        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
+        let project_id = &self.location.id;
+        match row.state {
+            ChangeState::Abandoned => Ok(None),
+            ChangeState::Open | ChangeState::Requested => {
+                let repository = &self.location.repository;
+                let tip = self.branch_tip(row).await?;
+                let master = self.git.rev_parse(repository, MAIN_BRANCH).await?;
+                let part = self.author_part(row, &tip, &master).await?;
+                let mut states = Vec::new();
+                for approval in self.approvals(&row.change_id)? {
+                    if approval.author_patch_id != part.patch_id {
+                        continue;
+                    }
+                    let expected = Expected {
+                        project_id: project_id.clone(),
+                        change_id: row.change_id.clone(),
+                        author_patch_id: part.patch_id.clone(),
+                        basis: statement_basis(approval.basis),
+                    };
+                    states.push(ApproverState::Row(row_state(
+                        approval.signed.as_deref(),
+                        &approval.name,
+                        &approval.amend_patch_id,
+                        now,
+                        trusted.as_deref(),
+                        pinned_root.as_deref(),
+                        &expected,
+                    )));
+                }
+                Ok(Some(states))
+            }
+            ChangeState::Landed => {
+                let landings = self.read_state(|read| read.landings())?;
+                let Some((_, text)) = landings.iter().find(|(id, _)| *id == row.change_id) else {
+                    return Ok(Some(vec![ApproverState::PreFeature]));
+                };
+                let record: LandingRecord = toml::from_str(text)
+                    .with_context(|| format!("reading the landing {}", row.change_id))?;
+                // A landing with no evidence text predates evidence; one whose text does not read
+                // is an error, never "no approval".
+                let Some(text) = &record.evidence else {
+                    return Ok(Some(vec![ApproverState::PreFeature]));
+                };
+                let evidence = from_trailer(&parse_trailer_text(text)).map_err(|error| {
+                    anyhow::anyhow!(
+                        "the approval evidence of {} cannot be read: {error}",
+                        row.change_id
+                    )
+                })?;
+                let unverified = |claimed_by: String, reason| {
+                    ApproverState::Row(RowState::Unverified { claimed_by, reason })
+                };
+                let mut states = Vec::new();
+                match evidence.approval {
+                    None | Some(LandedApproval::Automatic { .. }) => {}
+                    Some(LandedApproval::Unsigned { names }) => {
+                        states.extend(
+                            names
+                                .iter()
+                                .map(|name| ApproverState::Row(RowState::unsigned(name))),
+                        );
+                    }
+                    Some(LandedApproval::Person { rows }) => {
+                        for line in rows {
+                            let Ok(signed) = SignedApproval::from_line(&line) else {
+                                states.push(unverified(
+                                    "unknown".to_string(),
+                                    UnverifiedReason::SignatureMismatch,
+                                ));
+                                continue;
+                            };
+                            let statement = &signed.statement;
+                            let expected = Expected {
+                                project_id: statement.project_id.clone(),
+                                change_id: statement.change_id.clone(),
+                                author_patch_id: statement.author_patch_id.clone(),
+                                basis: statement.basis,
+                            };
+                            states.push(ApproverState::Row(row_state(
+                                Some(&line),
+                                &statement.approver,
+                                &statement.amend_patch_id,
+                                statement.at,
+                                trusted.as_deref(),
+                                pinned_root.as_deref(),
+                                &expected,
+                            )));
+                        }
+                    }
+                    Some(LandedApproval::Grant { grant, .. }) => {
+                        states.push(match SignedGrant::from_line(&grant) {
+                            Err(_) => unverified(
+                                "unknown".to_string(),
+                                UnverifiedReason::SignatureMismatch,
+                            ),
+                            Ok(signed) => match trusted.as_deref() {
+                                None => {
+                                    unverified(signed.grant.approver, UnverifiedReason::UnknownKey)
+                                }
+                                Some(trusted) => match verify_grant(&signed, trusted) {
+                                    Ok(()) => ApproverState::Grant {
+                                        approver: signed.grant.approver.clone(),
+                                    },
+                                    Err(reason) => {
+                                        unverified(signed.grant.approver.clone(), reason)
+                                    }
+                                },
+                            },
+                        });
+                    }
+                }
+                Ok(Some(states))
+            }
+        }
     }
 
     /// Reads the `approval_integrity.enforce` setting, when the app has it.
