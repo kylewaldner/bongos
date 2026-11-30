@@ -160,6 +160,8 @@ mod convert_tests;
 #[cfg(test)]
 mod create_tests;
 #[cfg(test)]
+mod evidence_tests;
+#[cfg(test)]
 mod git_tests;
 #[cfg(test)]
 mod history_tests;

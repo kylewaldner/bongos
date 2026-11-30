@@ -81,6 +81,8 @@ pub enum UnverifiedReason {
     KeyRetired,
     OtherChange,
     ApproverMismatch,
+    /// The trusted approvers' root is not the one the project pinned.
+    RootChanged,
 }
 
 impl UnverifiedReason {
@@ -93,6 +95,7 @@ impl UnverifiedReason {
             UnverifiedReason::KeyRetired => "key retired before the approval",
             UnverifiedReason::OtherChange => "statement is for another change",
             UnverifiedReason::ApproverMismatch => "approver does not match the key",
+            UnverifiedReason::RootChanged => "root changed",
         }
     }
 }

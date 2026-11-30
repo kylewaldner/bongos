@@ -20,7 +20,7 @@ pub use amendment::{AmendmentInput, OUT_OF_BOUNDS, amendment_bounds, bound_amend
 pub use approval::{
     APPROVAL_TABLE, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
     Judgment, PersonApproval, PersonRule, WeakerRule, approval_policy_problems, judge, own_subtree,
-    rollback_opinion,
+    person_line, rollback_opinion,
 };
 pub use declared::{
     APPROVAL_CHECK, CANNOT_DISABLE, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
