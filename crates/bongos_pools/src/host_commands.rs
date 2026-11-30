@@ -522,8 +522,13 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Val
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;
     let project = serving_project(cx)?;
-    let writer = writer_of(&project, cx)?;
     let book = queue_book(cx).ok_or_else(|| anyhow!(POOLS_OFF))?;
+    // The queues are read in a moment after the writer starts: a command that comes first is
+    // asked again.
+    let writer = writer_of(&project, cx).map_err(|_| anyhow!(MOVING_REFUSAL))?;
+    if !book.is_set(&project) {
+        bail!(MOVING_REFUSAL);
+    }
     let secret_patterns = ProjectRepositorySettings::try_get(cx)
         .map(|settings| settings.secret_patterns.clone())
         .unwrap_or_default();

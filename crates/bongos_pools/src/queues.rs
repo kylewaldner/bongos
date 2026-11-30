@@ -107,6 +107,11 @@ impl QueueBook {
             .insert(project.to_string(), Arc::new(decls));
     }
 
+    /// Whether the queues of `project` were set since it was last forgotten.
+    pub fn is_set(&self, project: &str) -> bool {
+        self.0.lock().unwrap().contains_key(project)
+    }
+
     /// Forgets the queues of `project`, which then declares none until it is set again.
     pub fn forget(&self, project: &str) {
         self.0.lock().unwrap().remove(project);

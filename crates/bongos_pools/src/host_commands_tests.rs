@@ -642,10 +642,11 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
     let machine = TempDir::new().unwrap();
     let repo = project_with(root.path(), &[(QUEUES_FILE, FIXES)]).await;
     use_pools_settings(cx, machine.path(), &repo);
+    let queues = book("p", FIXES);
     cx.update(|cx| {
         crate::host_commands::register(cx);
         cx.set_global(crate::Registration {
-            queues: Some(book("p", FIXES)),
+            queues: Some(queues.clone()),
             ..Default::default()
         });
         for namespace in ["pool", "queue", "trigger"] {
@@ -698,6 +699,20 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), bongos_engine_host::MOVING_REFUSAL);
+
+    // Until the writer's start reads its queues in, a push is asked again, not refused as naming
+    // an undeclared queue, and nothing is written.
+    queues.forget("p");
+    let error = ask(
+        json!({ "verb": "push", "queue": "fixes", "fields": { "test": "early" } }),
+        cx,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), bongos_engine_host::MOVING_REFUSAL);
+    queues.set_text("p", FIXES);
+    let listed = ask(json!({ "verb": "list" }), cx).await.unwrap();
+    assert_eq!(refs(&listed["items"]), ["fixes#1"]);
 
     // With pools off every namespace refuses and nothing is written.
     cx.update(|cx| {
