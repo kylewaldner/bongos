@@ -5,14 +5,14 @@
 # Setup: `"base_keymap": "Emacs"`, `graph_edits.enabled`, `workflows.programs.unsandboxed = "allow"`, a
 # fake headless Claude (`chats.agents.claude.command`, the fixture of scenario 40 behind a wrapper
 # that answers the rebalancer from $RUN/proposal-52.json), one code repository $HOME/src/storefront,
-# and a new-format project "storefront" (a two-kind lane table, fake workflows, four tasks, the
-# rebalance check off and a project copy of the rebalancer) added with `project: add existing` from
+# and a new-format project "storefront" (a two-kind lane table, fake workflows, four tasks and the
+# rebalance check off) added with `project: add existing` from
 # a local bare remote and all four tasks started. The check is turned on by a landing, the window
 # is reopened and stays open as the writer, and `bongos run "<workflow>" --task <id>` reaches it.
 # Every fake workflow is a Python program node that returns a graph edit; no model runs.
 #   1. "plan feature" (own-subtree, [graph_edits]) runs on "Search index": eight children with edges
 #      and sizes land in master and the rebalancer takes the fast path (the stamp is written);
-#      `graph: show edits` (C-c f L e) is drawn and `graph: dump` says agent false, stamp matches.
+#      `graph: show edits` (C-c f L e) and `repository: show trees` (C-c f L r) are drawn and `graph: dump` says agent false, stamp matches.
 #   2. "cleanup" (no declaration) is refused when the run is started; "tangle" (declared) returns a
 #      cycle and the failure names the chain; neither leaves a working copy.
 #   4. The rebalance check is turned off, a hand edit lands, `bongos lanes dry-run` says "graph changed
@@ -24,11 +24,8 @@
 # Gaps, each forced by what the build offers today (reported, no workaround stage added):
 # - Stage 5 (a task with repositories app and docs, a fake conflict in `docs`, "partly landed",
 #   `workflow: retry step`): no seam fakes a merge conflict in one of several repositories.
-# - `graph: rebalance` on a project that uses the shipped `rebalance` workflow fails "the rebalancer
-#   has no change and no pinned master to read": a run of a shipped workflow records no
-#   definition_commit. The project here carries its own copy ([rebalance] workflow).
-# - `graph: show edits` and `repository: show trees` are read-only buffers with no dump; they are
-#   checked from a screenshot and the landed result is checked in master.
+# - `graph: show edits` and `repository: show trees` are read-only buffers with no dump; each is only
+#   opened and drawn (a screenshot and a rendered frame), and the landed result is checked in master.
 # - The dry run after the rebalance picks nothing: every task waits on the plan feature run, which
 #   stays at its merge gate; the scenario asserts only that the stale reason is gone.
 # The scenario leaves the app quit and restores settings.json.
@@ -355,12 +352,7 @@ build_seed() {
   printf '* text=auto\n' >"$SEED/.gitattributes"
   : >"$SEED/definitions/plan.md"
   PROJECT_ID=$(new_id)
-  printf 'schema = 1\nid = "%s"\ntitle = "Storefront"\nrepositories = ["storefront"]\n\n[rebalance]\nworkflow = "rebalance mine"\non_landing = false\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
-  # The project's own copy of the shipped rebalancer: a run of a shipped workflow pins no master, so
-  # `graph: rebalance` cannot read one (a finding, reported with the scenario).
-  mkdir -p "$SEED/definitions/workflows/rebalance-mine"
-  cp "$BONGOS_ROOT/crates/bongos_workflow/shipped/rebalance/propose.md" "$SEED/definitions/workflows/rebalance-mine/propose.md"
-  sed 's/^name = "rebalance"/name = "rebalance mine"/' "$BONGOS_ROOT/crates/bongos_workflow/shipped/rebalance/workflow.toml" >"$SEED/definitions/workflows/rebalance-mine/workflow.toml"
+  printf 'schema = 1\nid = "%s"\ntitle = "Storefront"\nrepositories = ["storefront"]\n\n[rebalance]\non_landing = false\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
   cat >"$SEED/definitions/task.toml" <<TOML
 schema = 1
 id = "$PROJECT_ID"
@@ -494,6 +486,13 @@ grep -q '^  matches: true' "$GRAPH_DUMP" || fail "the stamp does not match after
 grep -q '^  agent: false' "$GRAPH_DUMP" || fail "the rebalance row of the fast path says an agent ran: $(cat "$GRAPH_DUMP")"
 grep -q 'plan feature (layer .*scope own-subtree' "$GRAPH_DUMP" || fail "the dump lists no plan feature declaration: $(cat "$GRAPH_DUMP")"
 say "smoke: plan feature landed eight children; stamp.toml written without an agent (graph: dump says agent false, stamp matches); graph: show edits drawn"
+lkeys r
+sleep 2
+wait_for_settled
+shot repository-show-trees
+frame_has_ui repository-show-trees
+act keys ctrl+g
+say "smoke: repository: show trees drawn"
 
 # ---------------------------------------------------------------------------------------------
 step "Graph edits 2: an undeclared edit and a cycle are refused and leave no working copy"
@@ -508,7 +507,7 @@ in_master "Loop a" && fail "the cycle edit landed"
 say "smoke: cleanup refused (not declared); tangle refused naming the chain; no working copy left"
 
 # ---------------------------------------------------------------------------------------------
-step "Graph edits 4: with the check off a hand edit makes the graph stale; graph: rebalance lands; the dry run picks"
+step "Graph edits 4: with the check off a hand edit makes the graph stale; graph: rebalance lands; the dry run no longer says stale"
 HAND_ID=$(new_id)
 # What the fake rebalancer answers: the new task gets an edge to its sibling.
 printf '{"edges": [{"from": "%s", "to": "%s", "kind": "after", "add": true, "reason": "tidy first"}]}' "$HAND_ID" "$TIDY_ID" >"$RUN/proposal-52.json"
@@ -535,7 +534,7 @@ dump_graph
 grep -q '^  agent: true' "$GRAPH_DUMP" || fail "the rebalance row does not say the agent ran: $(cat "$GRAPH_DUMP")"
 grep -q '^  matches: true' "$GRAPH_DUMP" || fail "the stamp does not match after graph: rebalance: $(cat "$GRAPH_DUMP")"
 git -C "$REPO" grep -qF 'task = "tidy-up"' main -- definitions/tasks/hand-edit || fail "the proposed edge is not in the hand edit task of master"
-say "smoke: stale-graph dry run answered; graph: rebalance landed; the dry run picks again"
+say "smoke: stale-graph dry run answered; graph: rebalance landed; the dry run no longer says the graph is stale"
 
 # ---------------------------------------------------------------------------------------------
 step "Graph edits 3: sync website edits another project after a confirmation"
@@ -547,8 +546,6 @@ poll 90 "the clone in $WPROJ" test -d "$WPROJ/repository/.git"
 # Enter on Start confirms it (the command line never confirms).
 focus_center
 wkeys f
-act type_text zzz
-act keys BackSpace BackSpace BackSpace
 choose "sync target"
 focus_center
 act keys ctrl+c f r
@@ -556,6 +553,8 @@ choose "sync website"
 sleep 4
 wait_for_settled
 shot sync-website-summary
+# The click focuses the summary (without it the Return changes nothing on screen: smoke run
+# 20261130-150053 timed out there); the Return then confirms.
 click_confirm
 act keys Return
 website_has() { git -C "$WREPO" grep -qF -- "Publish changelog" main -- definitions; }

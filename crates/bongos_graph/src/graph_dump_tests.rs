@@ -220,13 +220,13 @@ fn a_project_with_no_declaration_and_no_lane_table_runs_as_with_lanes_alone() {
 
     let data = block_on(gather(&repo, PROJECT_TITLE, &LayerDirs::default())).unwrap();
     assert!(data.declarations.is_empty() && data.rebalance.is_empty() && data.submitted.is_empty());
-    // No commit is verified in a fixture that landed nothing through the state store, or the
-    // stamp is read and has no digest on either side.
-    if let StampData::Read {
-        recorded, current, ..
-    } = &data.stamp
-    {
-        assert_eq!((recorded, current), (&None, &None));
+    // The fixture landed nothing through the state store, so no commit is verified and the stamp is
+    // read with no digest on either side.
+    match &data.stamp {
+        StampData::Read {
+            recorded, current, ..
+        } => assert_eq!((recorded, current), (&None, &None)),
+        StampData::Unavailable(why) => panic!("the stamp is unavailable: {why}"),
     }
 }
 

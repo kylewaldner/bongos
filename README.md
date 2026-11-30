@@ -715,8 +715,8 @@ you start them, and they stop at a job boundary, never in the middle of a job.
 ## Graph edits and the rebalancer
 
 A workflow can change the task graph of a project: create, change, move and remove tasks, and add
-or remove the edges between them. Everything here is off until `graph_edits.enabled` is true (user
-settings; the default is off).
+or remove the edges between them. Everything here is on by default; set `graph_edits.enabled` to
+false in user settings to turn it off.
 
 - **The declaration.** A workflow that edits the graph says so in its `workflow.toml`, in a
   `[graph_edits]` table with `scope`, `land_at` and `projects`. `scope` is `none` (the default when
