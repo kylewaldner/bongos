@@ -733,26 +733,13 @@ jq_true 'len(P["jobs"]["holds"]) == 1' || fail "jobs is not held by the check al
 release release-check
 poll 90 "the failed check to push a fixes item" queue_true 'any(i["ref"] == "fixes#1" for i in I)' || fail "no fixes item after the check failed: $(cat "$CLI_OUT")"
 rm -f "$SCRATCH/fail-release-check"
-# The lanes had picked their next tasks before they waited, so they resume with those and keep them
-# (the item does not jump ahead of a pick already made); the item is taken at a lane's next pick,
-# before the last code task.
-poll 90 "both lanes to resume" st_true 'L["build-1"]["state"] == "running" and L["build-2"]["state"] == "running"' || fail "the lanes did not resume: $(cat "$CLI_OUT")"
-queue_true '[i for i in I if i["ref"] == "fixes#1"][0]["state"] == "open"' || fail "the item is not open while both lanes run their picked tasks: $(cat "$CLI_OUT")"
-cli_ok lanes status --json
-GOAL3=$(jq_get 'L["build-1"]["goal"]')
-GOAL4=$(jq_get 'L["build-2"]["goal"]')
-say "smoke: the lanes resumed with the tasks they had picked ($GOAL3 and $GOAL4); fixes#1 is open"
-LEFT=()
-for goal in "${GOALS[@]}"; do
-  [ "$goal" = "$GOAL1" ] || [ "$goal" = "$GOAL2" ] || [ "$goal" = "$GOAL3" ] || [ "$goal" = "$GOAL4" ] || LEFT+=("$goal")
-done
-[ "${#LEFT[@]}" = 1 ] || fail "not one code task left: ${LEFT[*]}"
-hold fake-job "${LEFT[@]}"
+# A lane that waited on `jobs` while the item arrived drops the task it had picked and takes the
+# item first (the dropped task stays a task and is picked again later).
 poll 90 "one lane to take the item" queue_true '[i for i in I if i["ref"] == "fixes#1"][0]["state"] == "claimed"' || fail "the fixes item is not claimed: $(cat "$CLI_OUT")"
 item_taken() { st_true '[l["workflow"] for l in L.values()].count("fix release") == 1'; }
 poll 60 "exactly one lane to run the fix" item_taken || fail "the lanes do not show one fix job: $(cat "$CLI_OUT")"
 FIX_LANE=$(jq_get '[i for i, l in L.items() if l["workflow"] == "fix release"][0]')
-say "smoke: the release check failed and pushed fixes#1; $FIX_LANE took it at its next pick, before ${LEFT[0]}: $(jq_get 'json.dumps({i: [l["workflow"], l["goal"]] for i, l in L.items()})')"
+say "smoke: the release check failed and pushed fixes#1; $FIX_LANE took it ahead of its picked task: $(jq_get 'json.dumps({i: [l["workflow"], l["goal"]] for i, l in L.items()})')"
 
 # ---------------------------------------------------------------------------------------------
 step "Pools 3: the fix job fails twice; the item is exhausted with two failures; requeue reopens it with attempts 0"
