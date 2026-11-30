@@ -3173,6 +3173,7 @@ dependencies = [
  "bongos_builder_model",
  "bongos_chat",
  "bongos_confine",
+ "bongos_graph_model",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",

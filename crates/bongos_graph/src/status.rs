@@ -35,7 +35,9 @@ impl NeedsYouSource for GraphNeedsYou {
         self.0
             .borrow()
             .values()
-            .filter(|landing| !landing.task_id.is_empty() && landing.waits_for_approval())
+            .filter(|landing| {
+                !landing.task_id.is_empty() && !landing.run_end && landing.waits_for_approval()
+            })
             .map(|landing| NeedsYou {
                 task_id: landing.task_id.clone(),
                 reason: approval_wait_line(&landing.project_title),
