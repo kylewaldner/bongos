@@ -4,6 +4,7 @@
 mod add_existing;
 mod amending;
 mod approval;
+mod approval_audit;
 mod backup;
 mod builtin_checks;
 mod changes;
@@ -49,6 +50,9 @@ pub use amending::KEEPS_AMENDING;
 pub use approval::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
     MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW, OwnSubtreeHook,
+};
+pub use approval_audit::{
+    AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding, COULD_NOT_READ_COMMIT,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
@@ -151,6 +155,8 @@ pub fn init(cx: &mut gpui::App) {
 mod add_existing_tests;
 #[cfg(test)]
 mod amending_tests;
+#[cfg(test)]
+mod approval_audit_tests;
 #[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
