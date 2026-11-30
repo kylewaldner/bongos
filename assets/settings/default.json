@@ -1939,7 +1939,8 @@
     // May take 2 values:
     //  1. Rely on default platform handling of option key, on macOS
     //     this means generating certain unicode characters
-    //         //  2. Make the option keys behave as a 'meta' key, e.g. for emacs
+    //         "option_as_meta": false,
+    //  2. Make the option keys behave as a 'meta' key, e.g. for emacs
     //         "option_as_meta": true,
     // Whether or not selecting text in the terminal will automatically
     // copy to the system clipboard.
