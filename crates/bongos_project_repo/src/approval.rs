@@ -581,12 +581,14 @@ impl ProjectRepo {
     /// The approval rows of `row`'s current author part that count, and the waiting reason of
     /// each one that does not. While signed approvals are enforced, a row counts only when its
     /// signature verifies against the trusted approvers, a weaker one unless the policy refuses
-    /// weaker ones; otherwise every row of the author part counts, as before rows were signed.
+    /// weaker ones, and its signed statement names the row's amendments; otherwise every row of
+    /// the author part counts, as before rows were signed. `now` is the landing check's clock.
     fn counted_rows(
         &self,
         row: &ChangeRow,
         part: &AuthorPart,
         policy: &ApprovalPolicy,
+        now: DateTime<Utc>,
     ) -> Result<(Vec<PersonApproval>, Vec<String>)> {
         let enforced = self.approval_integrity_enforced();
         let trusted = if enforced {
@@ -610,7 +612,8 @@ impl ProjectRepo {
                 let state = row_state(
                     approval.signed.as_deref(),
                     &approval.name,
-                    approval.at,
+                    &approval.amend_patch_id,
+                    now,
                     trusted.as_deref(),
                     &expected,
                 );
@@ -634,13 +637,14 @@ impl ProjectRepo {
     }
 
     /// Check 9 on the change `row` whose branch is at `tip`, checked by `run`: its result (stored
-    /// under the author patch id) and the verdict.
+    /// under the author patch id) and the verdict, at `now`.
     pub(crate) async fn judge_approval(
         &self,
         writer: &StateWriter,
         row: &ChangeRow,
         run: &mut CheckRun,
         tip: &str,
+        now: DateTime<Utc>,
     ) -> Result<(ApprovalVerdict, CheckResult)> {
         let master = run.facts.master_commit.clone();
         let part = self.author_part(row, tip, &master).await?;
@@ -658,7 +662,7 @@ impl ProjectRepo {
             );
             ApprovalPolicy::strict()
         });
-        let (rows, not_counted) = self.counted_rows(row, &part, &policy)?;
+        let (rows, not_counted) = self.counted_rows(row, &part, &policy, now)?;
         let kind = row.author.kind();
         let active = policy.rule_for(kind);
         let mut rule_opinions = Vec::new();

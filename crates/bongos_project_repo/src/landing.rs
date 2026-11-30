@@ -665,7 +665,7 @@ impl ProjectRepo {
                     checks.extend(self.run_registered(&writer, &mut run, phase).await?.0);
                 }
                 let (_, approval) = self
-                    .judge_approval(&writer, &row, &mut run, &checked_tip)
+                    .judge_approval(&writer, &row, &mut run, &checked_tip, now)
                     .await?;
                 checks.push(approval);
                 return Ok(LandingResult::Checked {
@@ -709,7 +709,7 @@ impl ProjectRepo {
                 // judgment did not see.
                 let rows = self.approvals(change_id)?;
                 let (approval, result) = self
-                    .judge_approval(&writer, &row, &mut run, &checked_tip)
+                    .judge_approval(&writer, &row, &mut run, &checked_tip, now)
                     .await?;
                 if approval.is_approved() {
                     break result;
@@ -831,7 +831,9 @@ impl ProjectRepo {
             }
             // Approval is judged again on the tree that lands: a person's row still counts when
             // the rebase kept the author part, and anything else goes back to wait at step 4.
-            let (approval, _) = self.judge_approval(&writer, &row, &mut run, &tip).await?;
+            let (approval, _) = self
+                .judge_approval(&writer, &row, &mut run, &tip, now)
+                .await?;
             let Some(approval_line) = approved_line(&approval) else {
                 drop(run);
                 drop(slot);

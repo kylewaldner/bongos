@@ -78,22 +78,26 @@ pub(crate) fn statement_basis(basis: ApprovalBasis) -> Basis {
 }
 
 /// Whether `signed` is about the same approval as `statement`: project, change, author part,
-/// basis and approver.
+/// amendments, branch tip, basis and approver.
 pub(crate) fn same_approval(signed: &ApprovalStatement, statement: &ApprovalStatement) -> bool {
     signed.project_id == statement.project_id
         && signed.change_id == statement.change_id
         && signed.author_patch_id == statement.author_patch_id
+        && signed.amend_patch_id == statement.amend_patch_id
+        && signed.commit == statement.commit
         && signed.basis == statement.basis
         && signed.approver == statement.approver
 }
 
-/// The state of an approval row: its signed line verified against `trusted`, for `expected`.
-/// The statement's own time is the signer's choice, so a key retired by the time the row was
-/// written (`row_at`, the writer's clock) does not verify either.
+/// The state of an approval row: its signed line verified against `trusted`, for `expected` and
+/// the row's amendments (`amend_patch_id`, which the signed statement must name too). The row's
+/// fields and the statement's own time are not signed or are the signer's choice, so a key
+/// retired by `now` (the landing check's clock) does not verify either.
 pub(crate) fn row_state(
     line: Option<&str>,
     claimed_by: &str,
-    row_at: DateTime<Utc>,
+    amend_patch_id: &str,
+    now: DateTime<Utc>,
     trusted: Option<&dyn TrustedApprovers>,
     expected: &Expected,
 ) -> RowState {
@@ -113,8 +117,14 @@ pub(crate) fn row_state(
     let Some(signed) = line.and_then(|line| SignedApproval::from_line(line).ok()) else {
         return state;
     };
-    match trusted.lookup(&signed.statement.key_id, row_at) {
-        KeyLookup::Retired { retired_at, .. } if retired_at <= row_at => RowState::Unverified {
+    if signed.statement.amend_patch_id != amend_patch_id {
+        return RowState::Unverified {
+            claimed_by: claimed_by.to_string(),
+            reason: UnverifiedReason::OtherChange,
+        };
+    }
+    match trusted.lookup(&signed.statement.key_id, now) {
+        KeyLookup::Retired { retired_at, .. } if retired_at <= now => RowState::Unverified {
             claimed_by: claimed_by.to_string(),
             reason: UnverifiedReason::KeyRetired,
         },
