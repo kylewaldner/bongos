@@ -5,7 +5,8 @@
 //! a later node reads a created id; a planning run's task that gains children still completes its
 //! todo; with no sink the node fails; a change waits for a person without the approval hook, and the
 //! hook approves only a change the engine submitted; a landing with no verdict keeps the change
-//! until a later landing lands it.
+//! until a later landing lands it; a field submitted again lets go of its own earlier change only,
+//! never one of another pass, attempt or fan-out branch.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +19,10 @@ use bongos_project_repo_model::Author;
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
-use bongos_workflow::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt};
+use bongos_workflow::graph_edits::{
+    GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSink as _,
+};
+use bongos_workflow::runtime::GraphEditSubmission;
 use bongos_workflow_model::record::{EndState, Event, TodoRef};
 use bongos_workflow_model::template::{Scope as TemplateScope, render};
 use bongos_workflow_model::{FailureReason, NodeKey};
@@ -742,4 +746,152 @@ async fn a_field_submitted_again_abandons_its_earlier_change_and_lands_once(
         ),
         "1"
     );
+}
+
+/// `submission` with `key` and the batch setting task `task`'s goal to `goal`.
+fn resubmission(
+    submission: &GraphEditSubmission,
+    key: NodeKey,
+    task: &str,
+    goal: &str,
+) -> GraphEditSubmission {
+    GraphEditSubmission {
+        key,
+        batch: json!({ "ops": [{ "op": "set", "task": task, "goal": goal }] }),
+        ..submission.clone()
+    }
+}
+
+/// The receipt of `request`, handed straight to the world's sink.
+async fn submit_request(
+    world: &World,
+    request: GraphEditRequest,
+    cx: &mut TestAppContext,
+) -> GraphEditReceipt {
+    let sink = world.sink.clone();
+    cx.update(|cx| sink.submit(request, cx)).await
+}
+
+/// The change id of a landed receipt.
+fn landed_change(receipt: &GraphEditReceipt) -> String {
+    match receipt {
+        GraphEditReceipt::Landed { change_id, .. } => change_id.clone(),
+        other => panic!("landed: {other:?}"),
+    }
+}
+
+// A loop's second pass of a node submits after the first pass's change landed: the landed change
+// of the other pass neither blocks the new submission nor is touched, and both land.
+#[gpui::test]
+async fn a_loops_second_pass_lands_after_the_first_passs_change_landed(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, pass 1" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = landed_change(&world.submit(submission.clone(), cx).await);
+
+    let second = resubmission(&submission, NodeKey::new("plan", 2), "a", "Goal a, pass 2");
+    let second = landed_change(&world.submit(second, cx).await);
+
+    assert_ne!(first, second);
+    assert_eq!(
+        world.repo.change(&first).unwrap().unwrap().state,
+        ChangeState::Landed
+    );
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, pass 2")
+    );
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "2"
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// `workflow: restart` re-runs a node whose per-step change landed in the earlier attempt: the new
+// attempt's submission of the same key lands, and the earlier attempt's landed change is left
+// alone.
+#[gpui::test]
+async fn a_new_attempt_lands_after_the_earlier_attempts_step_change_landed(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, attempt 1" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = landed_change(&world.submit(submission.clone(), cx).await);
+
+    let again = resubmission(&submission, plan_key(), "a", "Goal a, attempt 2");
+    let mut request = world.request(again);
+    request.attempt = 2;
+    let second = landed_change(&submit_request(&world, request, cx).await);
+
+    assert_ne!(first, second);
+    assert_eq!(
+        world.repo.change(&first).unwrap().unwrap().state,
+        ChangeState::Landed
+    );
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, attempt 2")
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// Two fan-out branches of one node submit at once: each lands its own change, and neither
+// abandons the other's working copy while it is being made or waits to land.
+#[gpui::test]
+async fn two_fan_out_branches_of_a_node_land_their_own_changes(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, unused" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let branch = |index| NodeKey::new("plan", 1).in_branch("fan", index);
+    let left = resubmission(&submission, branch(0), "a", "Goal a, branch 0");
+    let right = resubmission(&submission, branch(1), "c", "Goal c, branch 1");
+
+    let left = world.submit(left, cx);
+    let right = world.submit(right, cx);
+    let (left, right) = futures::join!(left, right);
+    let (left, right) = (landed_change(&left), landed_change(&right));
+
+    assert_ne!(left, right);
+    for change in [&left, &right] {
+        assert_eq!(
+            world.repo.change(change).unwrap().unwrap().state,
+            ChangeState::Landed
+        );
+    }
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, branch 0")
+    );
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/c/task.toml")
+            .unwrap()
+            .contains("Goal c, branch 1")
+    );
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "2"
+    );
+    assert_eq!(open_changes(&world, &run), 0);
 }

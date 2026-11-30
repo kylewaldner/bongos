@@ -291,6 +291,7 @@ fn build(
         decl: request.decl.as_ref(),
         definition_hash: &request.definition_hash,
         layer: &request.layer,
+        submission: None,
     };
     write_submitted_row(&run_repo, change_id, row, repo.location().id.as_str())?;
     let after = analyze(

@@ -537,6 +537,20 @@ pub(crate) async fn working_copy(
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no free working copy name for {base}")))
 }
 
+/// The step part of the working copy name of `key`'s change: the node, then each fan-out level
+/// and a pass after the first, so fan-out siblings making their copies at once never race for
+/// one name.
+fn copy_step(key: &NodeKey) -> String {
+    let mut step = key.node.clone();
+    for (fan, index) in &key.branch {
+        step.push_str(&format!("-{fan}-{index}"));
+    }
+    if key.pass > 1 {
+        step.push_str(&format!("-pass-{}", key.pass));
+    }
+    step
+}
+
 /// What `graph/submitted/<change id>` says of the change's run.
 pub(crate) struct SubmittedRow<'a> {
     pub(crate) run_id: &'a str,
@@ -544,6 +558,8 @@ pub(crate) struct SubmittedRow<'a> {
     pub(crate) decl: Option<&'a GraphEditsDecl>,
     pub(crate) definition_hash: &'a str,
     pub(crate) layer: &'a str,
+    /// The node key and run attempt of a per-step submission; `None` for a run-end change.
+    pub(crate) submission: Option<(&'a NodeKey, u32)>,
 }
 
 impl<'a> SubmittedRow<'a> {
@@ -554,8 +570,25 @@ impl<'a> SubmittedRow<'a> {
             decl: request.decl.as_ref(),
             definition_hash: &request.definition_hash,
             layer: &request.layer,
+            submission: Some((&request.node, request.attempt)),
         }
     }
+}
+
+/// Whether the `graph/submitted` row of `change_id` in `run_repo` records a per-step submission
+/// of exactly `key` in attempt `attempt`.
+fn submitted_as(run_repo: &ProjectRepo, change_id: &str, key: &NodeKey, attempt: u32) -> bool {
+    let Some(row) = run_repo.state().and_then(|state| {
+        state
+            .read(|read| read.kv(GRAPH_NAMESPACE).get(&submitted_key(change_id)))
+            .ok()
+            .flatten()
+    }) else {
+        return false;
+    };
+    let key = key.to_string();
+    row.get("key").and_then(toml::Value::as_str) == Some(key.as_str())
+        && row.get("attempt").and_then(toml::Value::as_integer) == Some(i64::from(attempt))
 }
 
 /// Writes `graph/submitted/<change id>` in the run's project state.
@@ -570,7 +603,7 @@ pub(crate) fn write_submitted_row(
         .and_then(|state| state.writer())
         .context("the run's project is open in another bongos process")?;
     let decl_digest = request.decl.map(|decl| decl.digest()).unwrap_or_default();
-    let row = json!({
+    let mut row = json!({
         "run_id": request.run_id,
         "node": request.node,
         "target_project": target,
@@ -578,6 +611,10 @@ pub(crate) fn write_submitted_row(
         "definition_hash": request.definition_hash,
         "layer": request.layer,
     });
+    if let Some((key, attempt)) = request.submission {
+        row["key"] = json!(key.to_string());
+        row["attempt"] = json!(attempt);
+    }
     let value: toml::Value =
         toml::Value::try_from(row).context("the submitted row is not a TOML value")?;
     writer.transact(|tx| tx.kv(GRAPH_NAMESPACE).put(&submitted_key(change_id), value))
@@ -753,10 +790,13 @@ async fn submit(
     let created: BTreeMap<String, String> = applied.created.iter().cloned().collect();
 
     let author = workflow_author(&request.workflow, &request.run_id, &request.node.node);
-    if let Err(cause) = let_go_of_earlier_submissions(&repo, &request, pending, cx).await {
+    let run_repo = run_repo(request.run_project.as_deref(), projects, &repo);
+    if let Err(cause) = let_go_of_earlier_submissions(&repo, &run_repo, &request, pending, cx).await
+    {
         return refused(cause);
     }
-    let copy = match working_copy(&repo, &request.run_id, &request.node.node, &author, now).await {
+    let step = copy_step(&request.node);
+    let copy = match working_copy(&repo, &request.run_id, &step, &author, now).await {
         Ok(copy) => copy,
         Err(error) => return refused(format!("making the working copy: {error:#}")),
     };
@@ -768,7 +808,6 @@ async fn submit(
         change: Some(change.clone()),
         cause,
     };
-    let run_repo = run_repo(request.run_project.as_deref(), projects, &repo);
     let staged = write_ops(&copy.path, &applied.ops).and_then(|()| {
         write_submitted_row(
             &run_repo,
@@ -823,11 +862,15 @@ async fn submit(
 
 /// Before a node's field is submitted again (a resume after a crash left its key interrupted
 /// while its change was open or asked to land, and no landing of it runs now), every earlier
-/// change of the same run and step that is still open or requested is abandoned, so one
-/// submission never leaves two changes. One that holds the landing lock is waited for; one that
-/// landed refuses the new submission, since its edits are in master already.
+/// change submitted for exactly the same key (node, branch and pass) in the same attempt that is
+/// still open or requested is abandoned, so one submission never leaves two changes. One that
+/// holds the landing lock is waited for; one that then landed refuses the new submission, since
+/// its edits are in master already. A change of another key or attempt (a loop's next pass, a
+/// fan-out sibling, a restart), one with no submitted row yet (a sibling still making its working
+/// copy), and one that had landed already (a retry of the step) is never touched.
 async fn let_go_of_earlier_submissions(
     repo: &ProjectRepo,
+    run_repo: &ProjectRepo,
     request: &GraphEditRequest,
     pending: &PendingLandings,
     cx: &mut AsyncApp,
@@ -840,6 +883,7 @@ async fn let_go_of_earlier_submissions(
         .changes(&filter)
         .map_err(|error| format!("listing the run's changes: {error:#}"))?
         .into_iter()
+        .filter(|row| matches!(row.state, ChangeState::Open | ChangeState::Requested))
         .filter(|row| row.author.step.as_deref() == Some(request.node.node.as_str()))
         .filter(|row| {
             !pending
@@ -847,6 +891,7 @@ async fn let_go_of_earlier_submissions(
                 .values()
                 .any(|landing| landing.change_id == row.change_id)
         })
+        .filter(|row| submitted_as(run_repo, &row.change_id, &request.node, request.attempt))
         .collect();
     for row in earlier {
         let id = row.change_id;
@@ -859,7 +904,7 @@ async fn let_go_of_earlier_submissions(
                     return Err(format!(
                         "an earlier submission of node {} landed as change {id}; its graph \
                          edits are in master already",
-                        request.node.node
+                        request.node
                     ));
                 }
                 // It holds the landing lock: its landing ends first, then it is let go of.
@@ -1167,7 +1212,7 @@ async fn run_end(
     // A change of the run made but never asked to land and never recorded (a quit, crash or
     // handover between making the working copy and recording `Ending`) is abandoned first, so
     // two working copies never exist.
-    abandon_unrecorded(&repo, &request, pending, cx).await;
+    abandon_unrecorded(&repo, &request, pending, cx).await?;
     let copy = working_copy(&repo, &request.run_id, &step, &author, now)
         .await
         .map_err(|error| format!("making the working copy: {error:#}"))?;
@@ -1178,6 +1223,7 @@ async fn run_end(
         decl: request.decl.as_ref(),
         definition_hash: &request.definition_hash,
         layer: &request.layer,
+        submission: None,
     };
     let all_body = body(&all);
     let written = write_ops(&copy.path, &applied.ops)
@@ -1265,28 +1311,25 @@ fn unlanded_batches(
 
 /// Abandons each change of the request's run in `repo` that is open (made, never asked to land)
 /// and is not landing in this process: what a quit, crash or handover left between making a
-/// run-end working copy and recording or landing it.
+/// run-end working copy and recording or landing it. A failed listing or abandon gives the cause,
+/// so a second working copy is never made beside one that could not be let go of.
 async fn abandon_unrecorded(
     repo: &ProjectRepo,
     request: &RunEndRequest,
     pending: &PendingLandings,
     cx: &mut AsyncApp,
-) {
+) -> std::result::Result<(), String> {
     let filter = ChangeFilter {
         run: Some(request.run_id.clone()),
         state: Some(ChangeState::Open),
         ..ChangeFilter::default()
     };
-    let open = match repo.changes(&filter) {
-        Ok(open) => open,
-        Err(error) => {
-            log::warn!(
-                "graph edits: listing the open changes of run {}: {error:#}",
-                request.run_id
-            );
-            return;
-        }
-    };
+    let open = repo.changes(&filter).map_err(|error| {
+        format!(
+            "listing the open changes of run {}: {error:#}",
+            request.run_id
+        )
+    })?;
     for row in open {
         let live = pending
             .borrow()
@@ -1298,9 +1341,19 @@ async fn abandon_unrecorded(
                 row.change_id,
                 request.run_id
             );
-            abandon(repo, &row.change_id, cx).await;
+            let task = cx.update(|cx| repo.abandon(&row.change_id, cx));
+            match task.await {
+                Ok(()) | Err(AbandonRefused::Unknown(_)) => {}
+                Err(error) => {
+                    return Err(format!(
+                        "abandoning the unrecorded change {} of the run: {error}",
+                        row.change_id
+                    ));
+                }
+            }
         }
     }
+    Ok(())
 }
 
 /// Lands the run-end change `change_id` and awaits it, shown under the run's last key while it
