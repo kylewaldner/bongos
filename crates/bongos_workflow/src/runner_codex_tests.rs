@@ -150,7 +150,6 @@ fn node(definition: &Definition, root: &Path) -> CodexNode {
         node_result: try_dir.join("node-result.json"),
         confinement: None,
         env: Vec::new(),
-        trees: Vec::new(),
     }
 }
 

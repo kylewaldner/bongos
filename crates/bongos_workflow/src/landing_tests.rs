@@ -1215,13 +1215,11 @@ async fn a_lane_run_starts_on_a_branch_only_further_repository_and_a_hand_start_
                 repo: "app".to_string(),
                 path: lane_app.clone(),
                 branch: "run-branch".to_string(),
-                git_dir: None,
             },
             RepoTree {
                 repo: "docs".to_string(),
                 path: lane_docs.clone(),
                 branch: "run-branch".to_string(),
-                git_dir: None,
             },
         ],
         ..review_request()

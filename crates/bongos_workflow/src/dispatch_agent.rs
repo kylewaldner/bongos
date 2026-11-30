@@ -118,7 +118,6 @@ impl NodeKind for AgentNodes {
                 .unwrap_or_default(),
             prompt,
             system,
-            trees: binding.setup.node_trees(&worktree),
             worktree,
             node_result: try_dir.join("node-result.json"),
             try_dir,

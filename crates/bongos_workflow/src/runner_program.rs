@@ -338,68 +338,14 @@ pub struct ProgramNode {
     pub permit: Permit,
     /// The effective `workflows.programs.unsandboxed` mode.
     pub mode: Mode,
-    /// The run's tree of each repository, the primary first, for a run in more than one
+    /// The run's tree of each repository by name, the primary first, for a run in more than one
     /// repository; empty for a run in one. Each is in the environment as `BONGOS_WORKTREE_<REPO>`
-    /// (the primary's is the node's own worktree, with [`ProgramNode::tree_git`]); each further
-    /// tree is writable as the worktree is, with its own git ([`ProgramTree::git`]).
-    pub trees: Vec<ProgramTree>,
-}
-
-/// Where a further tree's private git directory goes in the node's scratch:
-/// `<scratch>/trees/<n>/git`, `n` counting the further trees from 1.
-pub const TREES_SCRATCH_DIR: &str = "trees";
-
-/// One tree of a program node's run, as the host read it from the run's record.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProgramTree {
-    pub repo: String,
-    pub path: PathBuf,
-    /// What git the script gets in the tree: [`TreeGit::Private`] when the run's record names the
-    /// tree's linked git directory and the tree's `.git` names it (the script commits, and the
-    /// commits are imported after the pass), [`TreeGit::ReadOnly`] for a `.git` with no recorded
-    /// git directory, [`TreeGit::None`] for a tree with no `.git`.
-    pub git: TreeGit,
-    /// The git directories the host trusts for the tree: the repository's common git directory
-    /// and the tree's linked one, with [`TreeGit::Private`]; none otherwise. No writable root may
-    /// overlap them.
-    pub git_dirs: Vec<PathBuf>,
-}
-
-impl ProgramTree {
-    /// A tree with no git of its own for the node, as a node's own worktree is named first.
-    pub fn plain(repo: impl Into<String>, path: PathBuf) -> Self {
-        Self {
-            repo: repo.into(),
-            path,
-            git: TreeGit::None,
-            git_dirs: Vec::new(),
-        }
-    }
-
-    /// The tree's linked git directory, when the node gets private git there.
-    fn private_git_dir(&self) -> Option<&Path> {
-        (self.git == TreeGit::Private)
-            .then(|| self.git_dirs.get(1).map(PathBuf::as_path))
-            .flatten()
-    }
+    /// (the primary's is the node's own worktree), and each tree after the primary is writable
+    /// with its `.git` masked read-only.
+    pub trees: Vec<(String, PathBuf)>,
 }
 
 impl ProgramNode {
-    /// The run's trees after the primary, which is the node's own worktree.
-    pub fn further_trees(&self) -> impl Iterator<Item = &ProgramTree> {
-        self.trees.iter().skip(1)
-    }
-
-    /// The git directories the host trusts for every tree of the node: [`ProgramNode::host_git`]'s
-    /// and each further tree's, so no writable root reaches any of them.
-    pub fn confinement_host_git(&self) -> HostGit {
-        let mut host = self.host_git.clone();
-        for tree in self.further_trees() {
-            host.git_dirs.extend(tree.git_dirs.iter().cloned());
-        }
-        host
-    }
-
     /// `$BONGOS_RESULT`.
     pub fn result_path(&self) -> PathBuf {
         self.scratch.join(SCRATCH_RESULT_FILE)
@@ -424,21 +370,19 @@ impl ProgramNode {
 
     /// What the node may write, as [`Confinement::build`] takes it: its worktree (with
     /// [`ProgramNode::tree_access`] and [`ProgramNode::tree_git`]), its run's tree of each further
-    /// repository (with the same access and its own git, [`ProgramTree::git`]: with private git
-    /// the script commits there through a git directory in its scratch, and the shared
-    /// repository's git directories stay outside every writable root), its scratch directory and
-    /// its declared directories, and the network it declared. Only the run's own trees are named,
-    /// so a node never writes another run's.
+    /// repository (with the same access, and its `.git` read-only: the shared repository's git
+    /// directories stay outside every writable root), its scratch directory and its declared
+    /// directories, and the network it declared.
     pub fn declaration(&self) -> JobDeclaration {
         let primary = JobTree {
             path: self.worktree.clone(),
             access: self.tree_access,
             git: self.tree_git,
         };
-        let further = self.further_trees().map(|tree| JobTree {
-            path: tree.path.clone(),
+        let further = self.trees.iter().skip(1).map(|(_, path)| JobTree {
+            path: path.clone(),
             access: self.tree_access,
-            git: tree.git,
+            git: TreeGit::ReadOnly,
         });
         JobDeclaration {
             kind: JobKind::Program,
@@ -532,13 +476,9 @@ pub fn launch_env(
         .trees
         .iter()
         .enumerate()
-        .map(|(index, tree)| {
-            let path = if index == 0 {
-                &node.worktree
-            } else {
-                &tree.path
-            };
-            (tree.repo.clone(), path.clone())
+        .map(|(index, (repo, path))| {
+            let path = if index == 0 { &node.worktree } else { path };
+            (repo.clone(), path.clone())
         })
         .collect();
     let mut env = node_env(
@@ -853,8 +793,7 @@ struct Spawned {
     readers: Vec<JoinHandle<()>>,
     sandbox: Option<Sandbox>,
     sandbox_note: String,
-    /// The private git of each tree that has one, the node's own worktree first.
-    private_git: Vec<PrivateGit>,
+    private_git: Option<PrivateGit>,
 }
 
 /// One pass of a program node in flight.
@@ -878,9 +817,8 @@ struct Pass {
     sandbox: Option<Sandbox>,
     /// What the pass may write; finished once its process group is gone.
     confinement: Confinement,
-    /// The private git of each tree that has one (the worktree first, then the run's further
-    /// trees), imported once the process group is gone.
-    private_git: Vec<PrivateGit>,
+    /// The worktree's private git, imported once the process group is gone.
+    private_git: Option<PrivateGit>,
 }
 
 /// A polling node between passes: no process, no cost.
@@ -991,7 +929,7 @@ impl ProgramRunner {
         // shim, state, policy or summary.
         check_policy_outside_writable(&node, &dir)
             .map_err(|detail| refuse(FailureReason::PermissionDenied, detail))?;
-        let confinement = Confinement::build(&node.declaration(), &node.confinement_host_git())
+        let confinement = Confinement::build(&node.declaration(), &node.host_git)
             .map_err(|error| refuse(FailureReason::PermissionDenied, error.to_string()))?;
         let spawned = match self.spawn(run, key, &node, &dir, number, &confinement) {
             Ok(spawned) => spawned,
@@ -1115,15 +1053,22 @@ impl ProgramRunner {
         let (denials_read, denials_write) = std::io::pipe().map_err(|error| io(dir, error))?;
 
         // Last before the spawn: no process of the pass exists in the scratch or the worktree.
-        let private_git = prepare_private_git(node, linked_git_dir).map_err(|(tree, error)| {
-            refuse(
-                FailureReason::WorktreeUnavailable,
-                format!(
-                    "could not give the node its own git in {}: {error:#}",
-                    tree.display()
-                ),
-            )
-        })?;
+        let private_git = match &linked_git_dir {
+            Some(linked_git_dir) => Some(
+                futures::executor::block_on(private_git::prepare(
+                    &node.worktree,
+                    linked_git_dir,
+                    &node.scratch,
+                ))
+                .map_err(|error| {
+                    refuse(
+                        FailureReason::WorktreeUnavailable,
+                        format!("could not give the node its own git: {error:#}"),
+                    )
+                })?,
+            ),
+            None => None,
+        };
 
         let mut command = Command::new(&program);
         command
@@ -1142,7 +1087,14 @@ impl ProgramRunner {
         let process = match spawned {
             Ok(process) => process,
             Err(error) => {
-                abandon_private_git(private_git);
+                if let Some(private_git) = private_git
+                    && let Err(abandon_error) = private_git.abandon()
+                {
+                    log::error!(
+                        "workflows: could not switch {} back to shared git: {abandon_error:#}",
+                        node.worktree.display()
+                    );
+                }
                 let not_found = error
                     .chain()
                     .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
@@ -1373,11 +1325,7 @@ impl ProgramRunner {
         // The process groups are gone: the work of each stopped pass is imported all the same.
         for mut pass in passes {
             drop(pass.sandbox.take());
-            let settled = settle_git(
-                &pass.key,
-                &pass.confinement,
-                std::mem::take(&mut pass.private_git),
-            );
+            let settled = settle_git(&pass.key, &pass.confinement, pass.private_git.take());
             if let Some(failure) = settled.failure {
                 log::error!(
                     "workflows: the git of a stopped program: {}",
@@ -1416,11 +1364,7 @@ impl ProgramRunner {
         drop(pass.sandbox.take());
         let capped = pass.capture.capped.load(Ordering::SeqCst);
         let denials = read_denials(&pass.dir.join(DENIALS_FILE));
-        let settled = settle_git(
-            &pass.key,
-            &pass.confinement,
-            std::mem::take(&mut pass.private_git),
-        );
+        let settled = settle_git(&pass.key, &pass.confinement, pass.private_git.take());
         let classified = classify(
             &pass.key,
             &pass.node,
@@ -1522,20 +1466,23 @@ struct Settled {
     failure: Option<Failure>,
 }
 
-/// Ends a pass's confinement once its process group is gone: imports the private git of each tree
-/// that has one (the worktree's, then the run's further trees') into its shared repository, then
-/// finishes `confinement`. Entries an import refused fail the node with
-/// [`FailureReason::PermissionDenied`], naming each; the allowed ones are imported all the same
-/// and the private directory is kept. A failed import fails the node and keeps the commits in the
-/// private directory. Every tree is imported whatever an earlier one did; the first failure wins.
-fn settle_git(key: &NodeKey, confinement: &Confinement, private_git: Vec<PrivateGit>) -> Settled {
+/// Ends a pass's confinement once its process group is gone: imports the private git (when the
+/// worktree has one) into the shared repository, then finishes `confinement`. Entries the import
+/// refused fail the node with [`FailureReason::PermissionDenied`], naming each; the allowed ones
+/// are imported all the same and the private directory is kept. A failed import fails the node
+/// and keeps the commits in the private directory.
+fn settle_git(
+    key: &NodeKey,
+    confinement: &Confinement,
+    private_git: Option<PrivateGit>,
+) -> Settled {
     let mut settled = Settled::default();
-    for private_git in private_git {
-        // Host git for the tree's linked git directory, which no job can write.
+    if let Some(private_git) = private_git {
+        // Host git for the worktree's linked git directory, which no job can write.
         let git = SafeGit::without_work_tree(private_git.linked_git_dir());
-        let failure = match futures::executor::block_on(private_git.import(&git)) {
+        match futures::executor::block_on(private_git.import(&git)) {
             Ok(report) => {
-                let failure = (!report.refused.is_empty()).then(|| {
+                if !report.refused.is_empty() {
                     let mut detail = report.refused.join("; ");
                     if let Some(kept) = &report.kept_private_dir {
                         detail.push_str(&format!(
@@ -1543,81 +1490,27 @@ fn settle_git(key: &NodeKey, confinement: &Confinement, private_git: Vec<Private
                             kept.display()
                         ));
                     }
-                    Failure::new(FailureReason::PermissionDenied, Some(key.clone()), detail)
-                });
-                settled.imported.extend(report.imported);
-                settled.refused.extend(report.refused);
-                settled.notes.extend(report.notes);
-                failure
+                    settled.failure = Some(Failure::new(
+                        FailureReason::PermissionDenied,
+                        Some(key.clone()),
+                        detail,
+                    ));
+                }
+                settled.imported = report.imported;
+                settled.refused = report.refused;
+                settled.notes = report.notes;
             }
-            Err(error) => Some(Failure::new(
-                FailureReason::WorktreeUnavailable,
-                Some(key.clone()),
-                format!("could not import the node's commits: {error:#}"),
-            )),
-        };
-        if settled.failure.is_none() {
-            settled.failure = failure;
+            Err(error) => {
+                settled.failure = Some(Failure::new(
+                    FailureReason::WorktreeUnavailable,
+                    Some(key.clone()),
+                    format!("could not import the node's commits: {error:#}"),
+                ));
+            }
         }
     }
     finish_confinement(confinement);
     settled
-}
-
-/// Switches the node's worktree (when `linked_git_dir` names its git directory) and then each of
-/// the run's further trees with [`TreeGit::Private`] to private git, each in a scratch directory
-/// of its own: the worktree's in the node's scratch, a further tree's in
-/// `<scratch>/`[`TREES_SCRATCH_DIR`]`/<n>`. A failure switches back the trees already switched and
-/// names the tree that failed.
-fn prepare_private_git(
-    node: &ProgramNode,
-    linked_git_dir: Option<&Path>,
-) -> Result<Vec<PrivateGit>, (PathBuf, anyhow::Error)> {
-    let mut prepared = Vec::new();
-    let primary = linked_git_dir.map(|dir| (node.worktree.clone(), dir.to_path_buf(), None));
-    let further = node
-        .further_trees()
-        .enumerate()
-        .filter_map(|(index, tree)| {
-            let linked = tree.private_git_dir()?;
-            Some((tree.path.clone(), linked.to_path_buf(), Some(index)))
-        });
-    for (tree, linked, index) in primary.into_iter().chain(further) {
-        let scratch = match index {
-            None => node.scratch.clone(),
-            Some(index) => node
-                .scratch
-                .join(TREES_SCRATCH_DIR)
-                .join((index + 1).to_string()),
-        };
-        let result = fs::create_dir_all(&scratch)
-            .map_err(anyhow::Error::from)
-            .and_then(|()| {
-                futures::executor::block_on(private_git::prepare(&tree, &linked, &scratch))
-            });
-        match result {
-            Ok(private_git) => prepared.push(private_git),
-            Err(error) => {
-                abandon_private_git(prepared);
-                return Err((tree, error));
-            }
-        }
-    }
-    Ok(prepared)
-}
-
-/// Switches each tree of `private_git` back to shared git, for a pass that never ran; a failure is
-/// logged.
-fn abandon_private_git(private_git: Vec<PrivateGit>) {
-    for private_git in private_git {
-        let tree = private_git.tree().to_path_buf();
-        if let Err(error) = private_git.abandon() {
-            log::error!(
-                "workflows: could not switch {} back to shared git: {error:#}",
-                tree.display()
-            );
-        }
-    }
 }
 
 /// Finishes `confinement`; a failure is logged, since the job is already over.

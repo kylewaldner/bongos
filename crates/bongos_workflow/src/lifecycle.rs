@@ -749,8 +749,7 @@ fn check_repo_sources(repos: &[RepoTree]) -> Result<(), Refusal> {
 /// The trees of a task run in a lane's tree, from the request's `trees` (the job's trees, the
 /// primary first): none when it names one tree or none; else the run worktree `primary` (the
 /// lane's tree, which the first of `trees` must be), then each further tree as named, which must
-/// be a directory, with the git directory the lane read for it. Nothing is made or changed: the
-/// lane made and reset each tree.
+/// be a directory. Nothing is made or changed: the lane made and reset each tree.
 fn lane_repo_trees(trees: &[RepoTree], primary: &RunWorktree) -> Result<Vec<RepoTree>, Refusal> {
     let Some((first, rest)) = trees.split_first() else {
         return Ok(Vec::new());
@@ -769,7 +768,11 @@ fn lane_repo_trees(trees: &[RepoTree], primary: &RunWorktree) -> Result<Vec<Repo
             "Name the lane's tree of the primary repository first.",
         ));
     }
-    let mut out = vec![repo_tree_of(&first.repo, primary)];
+    let mut out = vec![RepoTree {
+        repo: first.repo.clone(),
+        path: primary.path.clone(),
+        branch: primary.branch.clone(),
+    }];
     for tree in rest {
         if out.iter().any(|seen| seen.repo == tree.repo) {
             return Err(Refusal::new(
@@ -787,17 +790,6 @@ fn lane_repo_trees(trees: &[RepoTree], primary: &RunWorktree) -> Result<Vec<Repo
         out.push(tree.clone());
     }
     Ok(out)
-}
-
-/// The tree of the run worktree `worktree` of the repository `repo`, with its recorded git
-/// directory.
-fn repo_tree_of(repo: &str, worktree: &RunWorktree) -> RepoTree {
-    RepoTree {
-        repo: repo.to_string(),
-        path: worktree.path.clone(),
-        branch: worktree.branch.clone(),
-        git_dir: Some(worktree.git_dir.clone()).filter(|dir| !dir.as_os_str().is_empty()),
-    }
 }
 
 /// The refusal of a start whose run worktree was not made.
@@ -3325,7 +3317,11 @@ impl<R: Runner> Lifecycle<R> {
         let result = self.further_repo_trees(checkout, run, attempt, repos, &mut made);
         match result {
             Ok(further) => {
-                let mut trees = vec![repo_tree_of(primary_repo, primary)];
+                let mut trees = vec![RepoTree {
+                    repo: primary_repo.to_string(),
+                    path: primary.path.clone(),
+                    branch: primary.branch.clone(),
+                }];
                 trees.extend(further);
                 Ok(trees)
             }
@@ -3375,7 +3371,11 @@ impl<R: Runner> Lifecycle<R> {
                         refusal
                     }
                 })?;
-            trees.push(repo_tree_of(&source.repo, &tree));
+            trees.push(RepoTree {
+                repo: source.repo.clone(),
+                path: tree.path.clone(),
+                branch: tree.branch.clone(),
+            });
             made.push((task, tree));
         }
         Ok(trees)

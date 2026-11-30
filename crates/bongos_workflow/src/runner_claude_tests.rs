@@ -163,7 +163,6 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         session_id: SESSION.to_string(),
         confinement: None,
         env: Vec::new(),
-        trees: Vec::new(),
     }
 }
 
@@ -563,27 +562,6 @@ fn the_environment_holds_only_the_named_variables() {
         .collect();
     let expected: BTreeSet<String> = expected.iter().map(|name| name.to_string()).collect();
     assert_eq!(seen, expected);
-}
-
-#[test]
-fn an_agent_of_a_run_in_two_repositories_sees_each_tree() {
-    let root = TempDir::new().unwrap();
-    let mut node = node(&definition(), "triage", root.path(), 1);
-    let docs = root.path().join("docs-tree");
-    node.trees = vec![
-        ("app".to_string(), node.worktree.clone()),
-        ("docs".to_string(), docs.clone()),
-    ];
-    // An edit naming a tree's variable does not change it.
-    node.env = vec![EnvEdit::Set {
-        name: "BONGOS_WORKTREE_DOCS".to_string(),
-        value: "/elsewhere".to_string(),
-    }];
-    let env = launch_env(&base_env(root.path()), "run-1", &key("triage"), &node);
-    let worktree = node.worktree.to_string_lossy().into_owned();
-    assert_eq!(env["BONGOS_WORKTREE"], worktree);
-    assert_eq!(env["BONGOS_WORKTREE_APP"], worktree);
-    assert_eq!(env["BONGOS_WORKTREE_DOCS"], docs.to_string_lossy());
 }
 
 #[test]

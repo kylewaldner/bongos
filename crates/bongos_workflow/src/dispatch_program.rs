@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bongos_confine::private_git::{self, RecoverOutcome};
 use bongos_confine::safe_git::linked_git_dir_from_record;
 use bongos_confine::{HostGit, TreeAccess, TreeGit};
-use bongos_workflow_model::record::{RepoTree, StartedBy, TodoRef};
+use bongos_workflow_model::record::{StartedBy, TodoRef};
 use bongos_workflow_model::state_doc::{self, Paths, RunIdentity};
 use bongos_workflow_model::unsandboxed::{AllowedBy, Mode, Permit};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
@@ -21,8 +21,7 @@ use crate::lifecycle::definition_copy_dir;
 use crate::process::ProcessRecord;
 use crate::run_view::try_dir;
 use crate::runner_program::{
-    Clock, Interpreter, PollPlan, ProgramCaps, ProgramNode, ProgramRunner, ProgramTree,
-    SandboxProbe,
+    Clock, Interpreter, PollPlan, ProgramCaps, ProgramNode, ProgramRunner, SandboxProbe,
 };
 use crate::runtime::{Finish, NodeStart, RunBinding, RunFacts};
 use crate::worktrees::{Git, common_dir_of, repository_of};
@@ -135,20 +134,20 @@ impl NodeKind for ProgramNodes {
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let scratch = scratch_dir(binding, key, node.try_number);
         // The run's tree of each repository; the primary's is the node's own worktree.
-        let trees: Vec<ProgramTree> = binding
+        let trees: Vec<(String, PathBuf)> = binding
             .setup
             .trees
             .iter()
             .enumerate()
             .map(|(index, tree)| {
-                if index == 0 {
-                    Ok(ProgramTree::plain(tree.repo.clone(), worktree.clone()))
+                let path = if index == 0 {
+                    worktree.clone()
                 } else {
-                    further_tree(tree)
-                }
+                    tree.path.clone()
+                };
+                (tree.repo.clone(), path)
             })
-            .collect::<Result<_, String>>()
-            .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+            .collect();
         let state = state_doc::build(
             &binding.inputs,
             node.state,
@@ -165,10 +164,7 @@ impl NodeKind for ProgramNodes {
             Paths {
                 worktree: worktree.clone(),
                 scratch: scratch.clone(),
-                trees: trees
-                    .iter()
-                    .map(|tree| (tree.repo.clone(), tree.path.clone()))
-                    .collect(),
+                trees: trees.iter().cloned().collect(),
             },
         );
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
@@ -342,68 +338,6 @@ pub(crate) fn host_git(
         records_dir,
     };
     Ok((host, TreeGit::Private))
-}
-
-/// The run's further tree `tree` as a program node gets it, trusted as [`host_git`] trusts the
-/// node's worktree: with no `.git`, no git; with a `.git` but no git directory in the run's record,
-/// the `.git` masked read-only; else a pass that died with the app is recovered first, a live job
-/// holding the tree refuses the start with [`private_git::BUSY`], and the tree's `.git` must name
-/// the recorded linked git directory under its common directory. Then the node gets private git
-/// there and both directories are trusted, so no writable root reaches them.
-pub(crate) fn further_tree(tree: &RepoTree) -> Result<ProgramTree, String> {
-    let plain = |git| ProgramTree {
-        repo: tree.repo.clone(),
-        path: tree.path.clone(),
-        git,
-        git_dirs: Vec::new(),
-    };
-    if std::fs::symlink_metadata(tree.path.join(".git")).is_err() {
-        return Ok(plain(TreeGit::None));
-    }
-    let Some(recorded) = &tree.git_dir else {
-        return Ok(plain(TreeGit::ReadOnly));
-    };
-    let untrusted = |detail: String| {
-        format!(
-            "the git directory of the run's tree of {} is not trusted: {detail}",
-            tree.repo
-        )
-    };
-    match private_git::recover(recorded) {
-        Ok(RecoverOutcome::InUse) => {
-            return Err(format!("{}: {}", private_git::BUSY, tree.path.display()));
-        }
-        Ok(RecoverOutcome::Recovered) => log::info!(
-            "workflows: switched {} back to shared git after a pass that is gone",
-            tree.path.display()
-        ),
-        Ok(RecoverOutcome::NoMarker) => {}
-        Err(error) => {
-            return Err(format!(
-                "could not recover {} from a pass that is gone: {error:#}",
-                tree.path.display()
-            ));
-        }
-    }
-    let common = common_dir_of(recorded).map_err(untrusted)?;
-    let linked = linked_git_dir_from_record(&tree.path, &common)
-        .map_err(|error| untrusted(format!("{error:#}")))?;
-    let recorded = recorded
-        .canonicalize()
-        .map_err(|error| untrusted(format!("{}: {error}", recorded.display())))?;
-    if linked != recorded {
-        return Err(untrusted(format!(
-            "its .git names {}, not the recorded {}",
-            linked.display(),
-            recorded.display()
-        )));
-    }
-    Ok(ProgramTree {
-        repo: tree.repo.clone(),
-        path: tree.path.clone(),
-        git: TreeGit::Private,
-        git_dirs: vec![common, linked],
-    })
 }
 
 /// How the node may use its tree: a snapshot is read and never written; every other tree (a run,

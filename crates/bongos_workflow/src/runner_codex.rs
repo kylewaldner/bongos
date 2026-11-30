@@ -99,9 +99,6 @@ pub struct CodexNode {
     pub confinement: Option<AgentJob>,
     /// The run's edits to the environment.
     pub env: Vec<bongos_workflow_model::EnvEdit>,
-    /// The run's tree of each repository by name, the primary (the node's worktree) first, each
-    /// set as `BONGOS_WORKTREE_<REPO>`; empty for a run in one repository.
-    pub trees: Vec<(String, PathBuf)>,
 }
 
 /// The model a node names itself or through `[defaults]`; Codex has no default alias, so none is
@@ -253,7 +250,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
-            trees: &node.trees,
+            trees: &[],
         },
     )
 }

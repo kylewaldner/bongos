@@ -65,9 +65,6 @@ pub struct JobTrees {
     trees: BTreeMap<String, PathBuf>,
     /// The run branch each tree was reset onto, by repository, when the job start knows it.
     branches: BTreeMap<String, String>,
-    /// The linked git directory of each further tree, by repository, read from the repository's
-    /// record in the person's own checkout (never from the tree, which jobs wrote).
-    git_dirs: BTreeMap<String, PathBuf>,
 }
 
 impl JobTrees {
@@ -77,7 +74,6 @@ impl JobTrees {
             trees: BTreeMap::from([(primary.clone(), path)]),
             primary,
             branches: BTreeMap::new(),
-            git_dirs: BTreeMap::new(),
         }
     }
 
@@ -86,14 +82,8 @@ impl JobTrees {
         self.branches.get(repo).map(String::as_str)
     }
 
-    /// The linked git directory the job start read for the further tree of `repo`.
-    pub fn git_dir(&self, repo: &str) -> Option<&Path> {
-        self.git_dirs.get(repo).map(PathBuf::as_path)
-    }
-
-    /// The tree of each repository for the run, the primary first, each with its run branch and
-    /// (for a further tree) its git directory; empty for a job in one repository, which runs in
-    /// its primary tree alone.
+    /// The tree of each repository for the run, the primary first, each with its run branch;
+    /// empty for a job in one repository, which runs in its primary tree alone.
     pub fn run_trees(&self) -> Vec<RepoTree> {
         if self.trees.len() < 2 {
             return Vec::new();
@@ -102,7 +92,6 @@ impl JobTrees {
             repo: repo.to_string(),
             path: path.to_path_buf(),
             branch: self.branch(repo).unwrap_or_default().to_string(),
-            git_dir: self.git_dir(repo).map(Path::to_path_buf),
         };
         std::iter::once(tree(&self.primary, self.primary()))
             .chain(
@@ -141,10 +130,6 @@ impl JobTrees {
 
     fn set_branch(&mut self, repo: String, branch: String) {
         self.branches.insert(repo, branch);
-    }
-
-    pub(crate) fn set_git_dir(&mut self, repo: String, git_dir: PathBuf) {
-        self.git_dirs.insert(repo, git_dir);
     }
 }
 
@@ -411,24 +396,6 @@ where
     })
 }
 
-/// The linked git directory of the job's tree of the further repository `name` (at `repository`
-/// on this machine): the entry of the repository's record that names the tree, under the common
-/// directory read in the person's own checkout. Nothing is read in the tree but its path.
-async fn further_git_dir(
-    git: &Git,
-    trees: &JobTrees,
-    name: &str,
-    repository: &Path,
-) -> Result<PathBuf, String> {
-    let tree = trees
-        .tip(name)
-        .ok_or_else(|| "the job start made no tree of it".to_string())?;
-    let common = crate::lane_git::common_dir(git, repository)
-        .await
-        .map_err(|error| error.to_string())?;
-    crate::lane_git::linked_git_dir_in_record(tree, &common, repository)
-}
-
 /// Everything the preparation of one lane job reads, gathered from the app before it starts.
 pub struct LaneJobRequest {
     /// The lane's locations to make: the overlap check, the disk floors, the create rule and the
@@ -519,10 +486,6 @@ pub fn prepare_lane_job(
         let common_dir = crate::lane_git::common_dir(&git, &primary.repository)
             .await
             .map_err(|error| WaitReason::Environment(format!("{lane}: {error}")))?;
-        let extra_repositories: Vec<(String, PathBuf)> = extra
-            .iter()
-            .map(|repository| (repository.name.clone(), repository.repository.clone()))
-            .collect();
         let start = JobStart {
             locations: locations.clone(),
             table_lanes,
@@ -531,8 +494,7 @@ pub fn prepare_lane_job(
             save_max_file_bytes,
             forbidden: forbidden.clone(),
         };
-        let git_for_trees = git.clone();
-        let mut started = cx
+        let started = cx
             .background_spawn(async move {
                 let fresh = async |repository: &JobRepository| -> Result<PathBuf, String> {
                     Err(format!(
@@ -540,17 +502,9 @@ pub fn prepare_lane_job(
                         repository.name
                     ))
                 };
-                start_job_trees(&git_for_trees, &start, &leases, &fresh).await
+                start_job_trees(&git, &start, &leases, &fresh).await
             })
             .await?;
-        // Each further tree's git directory, read from its repository's record in the person's
-        // own checkout as the primary's is, so a program of the run can commit there.
-        for (name, repository) in &extra_repositories {
-            let git_dir = further_git_dir(&git, &started.trees, name, repository)
-                .await
-                .map_err(|error| WaitReason::Environment(format!("{lane}: {name}: {error}")))?;
-            started.trees.set_git_dir(name.clone(), git_dir);
-        }
         for (repo, saved) in &started.saved {
             log::info!(
                 "lanes: {lane} saved the work left in its tree of {repo}: {}",

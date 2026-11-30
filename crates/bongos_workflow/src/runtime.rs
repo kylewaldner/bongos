@@ -228,24 +228,6 @@ pub fn lane_dir_variable(name: &str) -> String {
 }
 
 impl RunSetup {
-    /// The run's tree of each repository by name as a node in `worktree` sees it: the primary's is
-    /// the node's own worktree (a fan-out branch's worktree inside a branch), each further one the
-    /// run's tree there. Empty for a run in one repository.
-    pub fn node_trees(&self, worktree: &Path) -> Vec<(String, PathBuf)> {
-        self.trees
-            .iter()
-            .enumerate()
-            .map(|(index, tree)| {
-                let path = if index == 0 {
-                    worktree.to_path_buf()
-                } else {
-                    tree.path.clone()
-                };
-                (tree.repo.clone(), path)
-            })
-            .collect()
-    }
-
     /// The run has no branches: it works on a snapshot or in its project's work directory, so
     /// every key runs in its one tree and a join has nothing to merge.
     pub fn branchless(&self) -> bool {
