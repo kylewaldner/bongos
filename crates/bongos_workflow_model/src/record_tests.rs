@@ -1269,3 +1269,122 @@ fn graph_edits_events_round_trip_and_replay_to_what_a_later_node_reads() {
         ]
     );
 }
+
+#[test]
+fn graph_edits_staged_and_ending_serialize_like_their_siblings() {
+    let staged = Event::GraphEditsStaged {
+        key: key("plan"),
+        try_number: 2,
+        created: [("api".to_string(), "t-1".to_string())].into(),
+    };
+    let line = staged.to_line();
+    assert!(line.contains(r#""event":"GraphEditsStaged""#), "{line}");
+    assert!(line.contains(r#""try":2"#), "{line}");
+    let none = Event::Ending { change_id: None };
+    assert_eq!(none.to_line(), "{\"event\":\"Ending\"}\n");
+    let some = Event::Ending {
+        change_id: Some("c-1".to_string()),
+    };
+    assert_eq!(
+        some.to_line(),
+        "{\"event\":\"Ending\",\"change_id\":\"c-1\"}\n"
+    );
+    let bare = Event::GraphEditsStaged {
+        key: key("plan"),
+        try_number: 1,
+        created: Default::default(),
+    };
+    assert!(!bare.to_line().contains("created"));
+    for event in [staged, none, some, bare] {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(parsed, event);
+    }
+}
+
+#[test]
+fn staged_ids_are_read_by_later_nodes_and_kept_per_try() {
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        Event::GraphEditsStaged {
+            key: plan.clone(),
+            try_number: 1,
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        },
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+    ];
+    let state = replay(&events);
+    assert_eq!(state.graph_edits["plan"].created["api"], "t-1");
+    assert_eq!(
+        state.graph_edits_staged,
+        [StagedGraphEdits {
+            key: plan,
+            try_number: 1,
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        }]
+    );
+    assert_eq!(state.ending, None);
+}
+
+#[test]
+fn ending_is_set_by_ending_and_cleared_only_by_ended() {
+    let plan = key("plan");
+    let mut events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+        Event::Ending { change_id: None },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(None));
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+
+    // A later `Ending` with its change replaces `None`; one without never drops the change.
+    events.push(Event::Ending {
+        change_id: Some("c-1".to_string()),
+    });
+    events.push(Event::Ending { change_id: None });
+    // Nothing but `Ended` clears it: not a resume, an interruption, a hand-over or a gate.
+    events.push(Event::Resumed);
+    events.push(Event::Interrupted { keys: Vec::new() });
+    events.push(Event::HandedOver { to_pid: 7 });
+    events.push(Event::GateOpened {
+        key: key("gate"),
+        question: "ok?".to_string(),
+    });
+    events.push(Event::GateClosed {
+        key: key("gate"),
+        by: "kyle".to_string(),
+        edit: None,
+        comment: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert_eq!(state.ending_changes, ["c-1"]);
+
+    events.push(Event::Ended {
+        state: EndState::Failed,
+        failure: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, None);
+    // The changes an `Ending` named are kept, so a landed one is never made again.
+    assert_eq!(state.ending_changes, ["c-1"]);
+
+    // A retry step reaches the end again: a new `Ending` for a new change.
+    events.push(started(&plan, 2));
+    events.push(finished(&plan, 2, json!({ "summary": "ok" }), 0.0));
+    events.push(Event::Ending { change_id: None });
+    events.push(Event::Ending {
+        change_id: Some("c-2".to_string()),
+    });
+    events.push(Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, None);
+    assert_eq!(state.ending_changes, ["c-1", "c-2"]);
+    assert!(state.is_over());
+}

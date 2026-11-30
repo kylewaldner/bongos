@@ -5,7 +5,7 @@ use bongos_work_model::UnblockPoint;
 use bongos_workflow_model::definition::Scope;
 use serde_json::{Value, json};
 
-use crate::apply::Applied;
+use crate::apply::{Applied, todo_id};
 use crate::test_support::{Facts, fixture, fixture_files, nth_id, parse, refusal, run, run_with};
 
 /// One line per op: `move <from> -> <to>`, `delete <path>`, `write <path>`.
@@ -71,13 +71,15 @@ fn create_writes_a_new_task_file() {
         todos,
         [
             (
-                Some(nth_id(2)),
+                Some(todo_id(&nth_id(1), 0)),
                 "implement".to_string(),
                 Some("ship".to_string())
             ),
-            (Some(nth_id(3)), "review".to_string(), None),
+            (Some(todo_id(&nth_id(1), 1)), "review".to_string(), None),
         ]
     );
+    assert_ne!(todo_id(&nth_id(1), 0), todo_id(&nth_id(1), 1));
+    assert_ne!(todo_id(&nth_id(1), 0), todo_id(&nth_id(2), 0));
     assert_eq!(applied.created, [("n".to_string(), nth_id(1))]);
     assert_eq!(applied.touched, ids(&[&nth_id(1)]));
 }

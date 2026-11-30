@@ -52,7 +52,7 @@ pub struct ApplyCtx<'a> {
     pub run_task: TaskId,
     pub scope: Scope,
     pub live: &'a dyn StartedFacts,
-    /// A new UUID v7 task or todo id.
+    /// A new UUID v7 task id. A new task's todos get ids derived from it ([`todo_id`]).
     pub new_id: &'a dyn Fn() -> TaskId,
     /// The refs the run's earlier batches created, and on a rebuild the ids this batch's creates
     /// got the first time.
@@ -508,8 +508,9 @@ impl<'c, 'a> Work<'c, 'a> {
         let todos = if todos.is_empty() {
             default_todos(Kind::PrShip)
                 .into_iter()
-                .map(|todo| TodoDefinition {
-                    id: Some((self.ctx.new_id)()),
+                .enumerate()
+                .map(|(index, todo)| TodoDefinition {
+                    id: Some(todo_id(&id, index)),
                     name: todo.name,
                     role: todo.role,
                     workflow: todo.workflow,
@@ -519,8 +520,9 @@ impl<'c, 'a> Work<'c, 'a> {
         } else {
             todos
                 .iter()
-                .map(|todo| TodoDefinition {
-                    id: Some((self.ctx.new_id)()),
+                .enumerate()
+                .map(|(index, todo)| TodoDefinition {
+                    id: Some(todo_id(&id, index)),
                     name: todo.name.clone(),
                     role: None,
                     workflow: todo.workflow.clone(),
@@ -958,6 +960,13 @@ fn clean_work_kind(label: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|label| !label.is_empty())
         .map(str::to_string)
+}
+
+/// The id of the todo at `index` of the new task `task`: a UUID v5 derived from the task id, so
+/// a rebuild with the recorded task id writes the same todo ids.
+pub fn todo_id(task: &str, index: usize) -> TaskId {
+    let namespace = uuid::Uuid::parse_str(task).unwrap_or(uuid::Uuid::NAMESPACE_OID);
+    uuid::Uuid::new_v5(&namespace, format!("{task}/todo/{index}").as_bytes()).to_string()
 }
 
 /// The creation time of a new task: the time in its UUID v7 id, to the second, so a rebuild with

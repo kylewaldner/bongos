@@ -337,6 +337,7 @@ impl RunStatus {
         } else if !state.interrupted.is_empty()
             || !state.open_gates.is_empty()
             || !state.held.is_empty()
+            || state.ending.is_some()
         {
             Self::WaitingOnYou
         } else if state.paused {
@@ -1608,6 +1609,24 @@ impl<R: Runner> Lifecycle<R> {
             .map_err(Refusal::runtime)?;
         self.note(run);
         Ok(())
+    }
+
+    /// Holds `run`, taken with [`Lifecycle::take_settling`], at its end while its staged graph
+    /// edits land ([`Runtime::begin_ending`]): it shows Waiting on you until it is settled.
+    pub fn begin_ending(&mut self, run: &str) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime.begin_ending(run).map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Records the change the run-end graph edits of `run` were made into
+    /// ([`Runtime::record_ending`]).
+    pub fn record_ending(&mut self, run: &str, change_id: &str) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_ending(run, change_id)
+            .map_err(Refusal::runtime)
     }
 
     /// Records the engine's final merge of `run` ([`Runtime::record_merge`]).

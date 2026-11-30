@@ -251,6 +251,24 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         created: BTreeMap<String, String>,
     },
+    /// The graph edits of try `try` of `key` (a run that lands at its end) were checked against
+    /// master and staged for the run's end: `created` maps each ref of a create to the id it got,
+    /// which a rebuild of the run-end change gives it again. Appended before the try's
+    /// `NodeFinished`; the batch itself stays in the try's recorded result.
+    GraphEditsStaged {
+        key: NodeKey,
+        #[serde(rename = "try")]
+        try_number: u32,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        created: BTreeMap<String, String>,
+    },
+    /// The run reached its success end and its staged graph edits land before it ends:
+    /// `change_id` is the change they were made into, `None` until it is made. Cleared only by
+    /// `Ended`.
+    Ending {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
+    },
 }
 
 impl Event {
@@ -842,6 +860,23 @@ pub struct RunState {
     /// The graph edits that landed, by node name: what a later node reads as
     /// `nodes.<node>.graph_edits`.
     pub graph_edits: BTreeMap<String, LandedGraphEdits>,
+    /// Every `GraphEditsStaged`, in log order.
+    pub graph_edits_staged: Vec<StagedGraphEdits>,
+    /// Set by `Ending`, cleared only by `Ended`: the run waits at its success end while its
+    /// staged graph edits land. The inner value is the change they were made into, once made (a
+    /// later `Ending` with an id replaces `None`, never the other way).
+    pub ending: Option<Option<String>>,
+    /// The change id of every `Ending` of the attempt, in log order, kept after `Ended`: a
+    /// change that landed is never made again.
+    pub ending_changes: Vec<String>,
+}
+
+/// The graph edits one try staged for the run's end (`GraphEditsStaged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedGraphEdits {
+    pub key: NodeKey,
+    pub try_number: u32,
+    pub created: BTreeMap<String, String>,
 }
 
 /// The graph edits of one node that landed: the project and commit of the last landing, and the
@@ -1076,6 +1111,36 @@ fn apply(state: &mut RunState, event: &Event) {
             failure,
         } => {
             state.ended = Some((*end, failure.clone()));
+            state.ending = None;
+        }
+        Event::GraphEditsStaged {
+            key,
+            try_number,
+            created,
+        } => {
+            // Staged ids are what later nodes name, as landed ones are.
+            state
+                .graph_edits
+                .entry(key.node.clone())
+                .or_default()
+                .created
+                .extend(created.iter().map(|(name, id)| (name.clone(), id.clone())));
+            state.graph_edits_staged.push(StagedGraphEdits {
+                key: key.clone(),
+                try_number: *try_number,
+                created: created.clone(),
+            });
+        }
+        Event::Ending { change_id } => {
+            match (&state.ending, change_id) {
+                (Some(Some(_)), None) => {}
+                _ => state.ending = Some(change_id.clone()),
+            }
+            if let Some(id) = change_id
+                && !state.ending_changes.contains(id)
+            {
+                state.ending_changes.push(id.clone());
+            }
         }
         Event::Cancelled => state.cancelled = true,
         Event::HandedOver { .. } => {}

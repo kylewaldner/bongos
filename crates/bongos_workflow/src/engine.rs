@@ -146,6 +146,10 @@ pub struct WorkflowEngine {
     snapshots: Arc<Mutex<SnapshotBuilder>>,
     /// The state of the engine's tick loop.
     ticker: Arc<Ticker>,
+    /// The attempts of runs being settled now: an attempt is settled by one task at a time, so its
+    /// run-end graph edits are never landed by two, and a new attempt is never held up by the
+    /// settlement of an earlier one.
+    settling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
 }
 
 /// How often the engine's loop ticks the runs.
@@ -378,6 +382,7 @@ impl WorkflowEngine {
             inputs: RunnerInputs::default(),
             snapshots: Arc::default(),
             ticker: Arc::default(),
+            settling: Arc::default(),
         }
     }
 
@@ -1124,6 +1129,7 @@ impl WorkflowEngine {
                         .remove(&run);
                     *reply = waiter.or(reply.take());
                     self.lifecycle().cancel(&run).ok();
+                    Self::graph_edits_stopped(&run, cx);
                     result = Err(refusal);
                 }
             }
@@ -1211,8 +1217,19 @@ impl WorkflowEngine {
     }
 
     /// Cancels `run`; its task records `run cancelled` and the todo stays open.
+    /// The graph edit changes still open for it (a landing waiting for approval) are abandoned.
     pub fn cancel(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
-        self.act(cx, |lifecycle, _| lifecycle.cancel(run))
+        self.act(cx, |lifecycle, _| lifecycle.cancel(run))?;
+        Self::graph_edits_stopped(run, cx);
+        Ok(())
+    }
+
+    /// Tells the graph edit sink that the attempt of `run` it served stopped (cancelled or
+    /// restarted): the changes it holds open for the run are abandoned.
+    fn graph_edits_stopped(run: &str, cx: &mut App) {
+        if let Some(sink) = GraphEditSinks::get(cx) {
+            sink.run_stopped(run, cx);
+        }
     }
 
     pub fn retry(
@@ -1246,7 +1263,10 @@ impl WorkflowEngine {
             Some(task_dirs) => (&task_dirs.dirs, task_dirs.commit.clone()),
             None => (&self.dirs, None),
         };
-        self.act(cx, |lifecycle, _| lifecycle.restart(run, dirs, commit))
+        let restarted = self.act(cx, |lifecycle, _| lifecycle.restart(run, dirs, commit))?;
+        // The earlier attempt's changes (a run-end landing waiting for approval) are its own.
+        Self::graph_edits_stopped(run, cx);
+        Ok(restarted)
     }
 
     /// Refuses work in a project a restore holds new work back in.
@@ -1784,11 +1804,13 @@ impl WorkflowEngine {
         let attempt = record.attempts.last()?;
         let definition = lifecycle.runtime().definition(&submission.run)?;
         let decl = definition.graph_edits.clone();
-        let land_at = decl
-            .as_ref()
-            .map_or(bongos_workflow_model::definition::LandAt::Step, |decl| {
-                decl.land_at
-            });
+        // Staged for the run's end exactly when its end lands them (a rebalancer's verify run
+        // does even with no `land_at`).
+        let land_at = if bongos_graph_model::lands_at_end(definition, record) {
+            bongos_workflow_model::definition::LandAt::RunEnd
+        } else {
+            bongos_workflow_model::definition::LandAt::Step
+        };
         Some(GraphEditRequest {
             run_id: submission.run.clone(),
             attempt: attempt.n,
@@ -1803,6 +1825,7 @@ impl WorkflowEngine {
             batch: submission.batch,
             land_at,
             refs: submission.refs,
+            earlier: submission.earlier,
             submitted: None,
         })
     }
@@ -1910,41 +1933,204 @@ impl WorkflowEngine {
 
     /// Settles `run`, held at a succeeded end, in the background: final merge, deploy
     /// confirmation, outcomes and todo ([`task_link::next`]), then ends it or waits on Kyle.
+    ///
+    /// A run that lands its graph edits at its end ([`bongos_graph_model::lands_at_end`]) lands
+    /// them first, through the sink's `before_end`, so nothing merges or completes before they
+    /// landed; a landing that fails fails the run at its last key. An attempt already being
+    /// settled is left to that settlement. A settlement whose attempt was cancelled or restarted
+    /// meanwhile settles nothing: a new attempt reaches its own end and is settled by its own.
     fn settle_run(&self, run: RunId, cx: &mut App) {
-        let engine = self.clone();
-        let project_end = self.lifecycle().project_end(&run);
-        if let Some(end) = project_end {
-            // A run with no task: its merge, if it names one, and nothing of a task's.
-            cx.spawn(async move |cx| {
-                let settled = cx
-                    .background_spawn(async move {
-                        crate::lifecycle::project_settlement(&Git::new("git"), &end).await
-                    })
-                    .await;
-                let result = cx.update(|cx| {
-                    let result = engine.lifecycle().settle_project(&run, settled);
-                    engine.publish(cx);
-                    result
-                });
-                if let Err(error) = result {
-                    log::warn!("workflows: could not settle run {run}: {error}");
-                }
-            })
-            .detach();
+        let Some(attempt) = self.attempt_of(&run) else {
+            return;
+        };
+        if !self
+            .settling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((run.clone(), attempt))
+        {
+            log::info!("workflows: run {run}, attempt {attempt} is being settled already");
             return;
         }
+        let landing = self.run_end_landing(&run, attempt, cx);
+        let engine = self.clone();
         cx.spawn(async move |cx| {
-            let settlement = engine.settlement(&run, cx).await;
+            engine
+                .settle_after_landing(&run, attempt, landing, cx)
+                .await;
+            engine
+                .settling
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&(run, attempt));
+        })
+        .detach();
+    }
+
+    /// The number of the current attempt of `run`.
+    fn attempt_of(&self, run: &str) -> Option<u32> {
+        let lifecycle = self.lifecycle();
+        lifecycle
+            .record(run)
+            .map(|record| record.attempts.last().map_or(1, |attempt| attempt.n))
+    }
+
+    /// Whether attempt `attempt` of `run` is still waiting at its end while its graph edits land:
+    /// false once it was cancelled, restarted or settled.
+    fn still_ending(&self, run: &str, attempt: u32) -> bool {
+        self.attempt_of(run) == Some(attempt)
+            && self
+                .lifecycle()
+                .state(run)
+                .is_some_and(|state| state.ending.is_some() && state.ended.is_none())
+    }
+
+    async fn settle_after_landing(
+        &self,
+        run: &str,
+        attempt: u32,
+        landing: Result<Option<gpui::Task<Result<(), String>>>, String>,
+        cx: &mut AsyncApp,
+    ) {
+        let landed = match landing {
+            Ok(Some(task)) => {
+                let landed = task.await;
+                if !cx.update(|_| self.still_ending(run, attempt)) {
+                    // Cancelled or restarted while it landed: the result is the old attempt's.
+                    log::info!(
+                        "workflows: run {run}, attempt {attempt} stopped while its graph edits \
+                         landed; its landing settles nothing"
+                    );
+                    return;
+                }
+                landed
+            }
+            Ok(None) => Ok(()),
+            Err(cause) => Err(cause),
+        };
+        if let Err(cause) = landed {
             let result = cx.update(|cx| {
-                let result = engine.lifecycle().settle(&run, settlement);
-                engine.publish(cx);
+                let state = self.lifecycle().state(run).unwrap_or_default();
+                let failure = crate::graph_edits::run_end_failure(&state, &cause);
+                let result = self.lifecycle().settle(run, Settlement::Fail(failure));
+                self.publish(cx);
+                result
+            });
+            if let Err(error) = result {
+                log::warn!("workflows: could not fail run {run} at its end: {error}");
+            }
+            return;
+        }
+        let project_end = cx.update(|_| self.lifecycle().project_end(run));
+        if let Some(end) = project_end {
+            // A run with no task: its merge, if it names one, and nothing of a task's.
+            let settled = cx
+                .background_spawn(async move {
+                    crate::lifecycle::project_settlement(&Git::new("git"), &end).await
+                })
+                .await;
+            if cx.update(|_| self.attempt_of(run)) != Some(attempt) {
+                return;
+            }
+            let result = cx.update(|cx| {
+                let result = self.lifecycle().settle_project(run, settled);
+                self.publish(cx);
                 result
             });
             if let Err(error) = result {
                 log::warn!("workflows: could not settle run {run}: {error}");
             }
-        })
-        .detach();
+            return;
+        }
+        let settlement = self.settlement(run, cx).await;
+        if cx.update(|_| self.attempt_of(run)) != Some(attempt) {
+            return;
+        }
+        let result = cx.update(|cx| {
+            let result = self.lifecycle().settle(run, settlement);
+            self.publish(cx);
+            result
+        });
+        if let Err(error) = result {
+            log::warn!("workflows: could not settle run {run}: {error}");
+        }
+    }
+
+    /// The landing of the run-end graph edits of `run`, held at its succeeded end: `None` for a
+    /// run that does not land at its end, else the sink's `before_end` once `Ending` is recorded
+    /// (at once `Ok` when no node staged a batch). `Err` when the run cannot wait at its end.
+    /// The sink is told when `attempt` stops being at its end, and records no change for it then.
+    fn run_end_landing(
+        &self,
+        run: &str,
+        attempt: u32,
+        cx: &mut App,
+    ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
+        let run_project = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .map(|repo| repo.location().id.clone());
+        let request = {
+            let mut lifecycle = self.lifecycle();
+            let (Some(record), Some(definition)) =
+                (lifecycle.record(run), lifecycle.runtime().definition(run))
+            else {
+                return Ok(None);
+            };
+            if !bongos_graph_model::lands_at_end(definition, record) {
+                return Ok(None);
+            }
+            let (record, definition) = (record.clone(), definition.clone());
+            lifecycle
+                .begin_ending(run)
+                .map_err(|refusal| refusal.to_string())?;
+            let state = lifecycle.state(run).unwrap_or_default();
+            let batches = crate::graph_edits::run_end_batches(&definition, &state);
+            let engine = self.clone();
+            let recorded_run = run.to_string();
+            let current_engine = self.clone();
+            let current_run = run.to_string();
+            crate::graph_edits::RunEndRequest {
+                run_id: run.to_string(),
+                attempt,
+                workflow: record.workflow.clone(),
+                run_project,
+                run_task: record.task_id.clone(),
+                decl: definition.graph_edits,
+                definition_hash: record
+                    .attempts
+                    .last()
+                    .map(|attempt| attempt.definition_hash.clone())
+                    .unwrap_or_default(),
+                layer: record.layer.clone(),
+                last_key: crate::graph_edits::last_key(&state),
+                change_id: state.ending.clone().flatten(),
+                earlier_changes: state.ending_changes.clone(),
+                batches,
+                record_change: Box::new(move |change_id, _cx| {
+                    // A later attempt is never told of an earlier one's change.
+                    if !engine.still_ending(&recorded_run, attempt) {
+                        return Err(crate::graph_edits::RUN_END_STOPPED.to_string());
+                    }
+                    engine
+                        .lifecycle()
+                        .record_ending(&recorded_run, change_id)
+                        .map_err(|refusal| refusal.to_string())
+                }),
+                current: Box::new(move |_cx| current_engine.still_ending(&current_run, attempt)),
+            }
+        };
+        LiveModesRegistry::changed(cx);
+        NeedsYouRegistry::changed(cx);
+        match GraphEditSinks::get(cx) {
+            Some(sink) => Ok(Some(sink.before_end(request, cx))),
+            None if request.batches.is_empty() && request.change_id.is_none() => {
+                Ok(Some(gpui::Task::ready(Ok(()))))
+            }
+            None => Err(GRAPH_EDITS_OFF.to_string()),
+        }
     }
 
     async fn settlement(&self, run: &str, cx: &mut AsyncApp) -> Settlement {

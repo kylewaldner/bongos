@@ -249,3 +249,305 @@ fn a_resume_never_restarts_a_key_whose_graph_edits_land_and_a_cancel_lets_it_go(
     assert!(runtime.landing_graph_edits("r1").is_empty());
     assert!(!runtime.graph_edits_ended("r1", &plan(), landed("c-1")));
 }
+
+/// `PLANNER`, landing at its end.
+fn run_end_planner() -> bongos_workflow_model::Definition {
+    parse(&PLANNER.replace(
+        "scope = \"own-subtree\"",
+        "scope = \"own-subtree\"\nland_at = \"run-end\"",
+    ))
+    .unwrap()
+}
+
+fn add_run_end(runtime: &mut Runtime<FakeRunner>, dir: &TempDir, id: &str) -> RunSpec {
+    let spec = RunSpec {
+        id: id.to_string(),
+        definition: run_end_planner(),
+        attempt_dir: dir.path().join(id),
+        loop_bound: 5,
+    };
+    runtime.add(spec.clone()).unwrap();
+    spec
+}
+
+fn staged(created: &[(&str, &str)]) -> GraphEditReceipt {
+    GraphEditReceipt::Staged {
+        project: "p".to_string(),
+        created: created
+            .iter()
+            .map(|(name, id)| (name.to_string(), id.to_string()))
+            .collect(),
+    }
+}
+
+fn ref_batch(name: &str, goal: &str) -> serde_json::Value {
+    json!({ "ops": [{ "op": "create", "ref": name, "parent": "t", "goal": goal }] })
+}
+
+// A run that lands at its end stages each field: `GraphEditsStaged` records the ids its creates
+// got before the try's finish, a later field is checked on top of the earlier ones and may name
+// their refs, and the run-end batches are the fields of the latest tries, in order.
+#[test]
+fn a_run_end_run_stages_each_field_with_its_ids_before_the_finish() {
+    let dir = TempDir::new().unwrap();
+    let mut runtime = runtime(Limits::default());
+    runtime.runner_mut().script(
+        "plan",
+        json!({ "edits": ref_batch("a", "First"), "more": ref_batch("b", "Second") }),
+    );
+    add_run_end(&mut runtime, &dir, "r1");
+    settle(&mut runtime);
+
+    let [first] = runtime.take_graph_edit_submissions().try_into().unwrap();
+    assert!(first.earlier.is_empty());
+    assert!(runtime.graph_edits_ended("r1", &plan(), staged(&[("a", "id-a")])));
+    let [second] = runtime.take_graph_edit_submissions().try_into().unwrap();
+    assert_eq!(second.field, "more");
+    assert_eq!(second.earlier, [ref_batch("a", "First")]);
+    assert_eq!(second.refs.get("a").map(String::as_str), Some("id-a"));
+    assert_eq!(finishes_of(&runtime, "r1", &plan()), 0);
+    assert!(runtime.graph_edits_ended("r1", &plan(), staged(&[("b", "id-b")])));
+    settle(&mut runtime);
+
+    let events = runtime.events("r1").unwrap();
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::GraphEditsStaged {
+                key, try_number: 1, ..
+            } if *key == plan() => Some("staged"),
+            Event::NodeFinished { key, .. } if *key == plan() => Some("finished"),
+            Event::GraphEditsSubmitted { .. } | Event::GraphEditsLanded { .. } => Some("landed"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["staged", "staged", "finished"],
+        "nothing lands per step"
+    );
+    let state = state(&runtime, "r1");
+    assert_eq!(
+        state.ended.as_ref().map(|(state, _)| *state),
+        Some(EndState::Succeeded),
+        "without the engine's hold the end is appended as today"
+    );
+    let batches = crate::graph_edits::run_end_batches(&run_end_planner(), &state);
+    let fields: Vec<(&str, &serde_json::Value)> = batches
+        .iter()
+        .map(|batch| (batch.field.as_str(), &batch.batch))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("edits", &ref_batch("a", "First")),
+            ("more", &ref_batch("b", "Second"))
+        ]
+    );
+    let created: BTreeMap<String, String> = [("a", "id-a"), ("b", "id-b")]
+        .iter()
+        .map(|(name, id)| (name.to_string(), id.to_string()))
+        .collect();
+    assert!(batches.iter().all(|batch| batch.created == created));
+}
+
+// Only the latest finished try of each key goes into the run-end change, in the order those
+// tries finished; a key whose latest try failed gives none.
+#[test]
+fn run_end_batches_take_the_latest_try_of_each_key_in_finish_order() {
+    let definition = parse(
+        r#"
+schema = 1
+name = "three"
+start = "plan"
+
+[graph_edits]
+scope = "own-subtree"
+land_at = "run-end"
+
+[nodes.plan]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "refine" }]
+
+[nodes.refine]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "write" }]
+
+[nodes.write]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let key = |node: &str| NodeKey::new(node, 1);
+    let start = |node: &str, try_number| Event::NodeStarted {
+        key: key(node),
+        try_number,
+        pid: 0,
+        pid_start_time: 0,
+    };
+    let finish = |node: &str, try_number, result: Option<serde_json::Value>| Event::NodeFinished {
+        key: key(node),
+        try_number,
+        failure: result.is_none().then(|| {
+            bongos_workflow_model::Failure::new(
+                FailureReason::AgentExitedNonzero,
+                Some(key(node)),
+                "no",
+            )
+        }),
+        result,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: Vec::new(),
+    };
+    let stage = |node: &str, try_number, id: &str| Event::GraphEditsStaged {
+        key: key(node),
+        try_number,
+        created: [(node.to_string(), id.to_string())].into(),
+    };
+    let edits = |goal: &str| Some(json!({ "edits": ref_batch(goal, goal) }));
+    let events = vec![
+        Event::Created,
+        start("plan", 1),
+        stage("plan", 1, "p1"),
+        finish("plan", 1, edits("plan")),
+        start("refine", 1),
+        stage("refine", 1, "r1"),
+        finish("refine", 1, edits("refine")),
+        start("write", 1),
+        stage("write", 1, "w1"),
+        finish("write", 1, edits("write-1")),
+        // A retry step of `write` after a refused landing: its second try replaces the first.
+        start("write", 2),
+        stage("write", 2, "w2"),
+        finish("write", 2, edits("write-2")),
+        // `refine` again, failing: its latest try gives nothing.
+        start("refine", 2),
+        finish("refine", 2, None),
+    ];
+    let state = bongos_workflow_model::replay(&events);
+    let batches = crate::graph_edits::run_end_batches(&definition, &state);
+    let picked: Vec<(String, u32, serde_json::Value, String)> = batches
+        .into_iter()
+        .map(|batch| {
+            let id = batch.created.values().next().cloned().unwrap_or_default();
+            (batch.key.node, batch.try_number, batch.batch, id)
+        })
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            (
+                "plan".to_string(),
+                1,
+                ref_batch("plan", "plan"),
+                "p1".to_string()
+            ),
+            (
+                "write".to_string(),
+                2,
+                ref_batch("write-2", "write-2"),
+                "w2".to_string()
+            ),
+        ]
+    );
+}
+
+// The engine holds a succeeded end of a run that lands at its end: `Ending` keeps it Waiting on
+// you with no run slot; a quit appends no `Interrupted`; the next load keeps it held, never
+// queued, and offers it to the engine again; a failed landing ends it Failed at its last key,
+// which a retry step reruns, and only `Ended` clears the ending.
+#[test]
+fn an_ending_run_is_held_never_interrupted_and_reoffered_at_load() {
+    let dir = TempDir::new().unwrap();
+    let mut runtime = runtime(Limits::default());
+    runtime.hold_success(true);
+    runtime
+        .runner_mut()
+        .script("plan", json!({ "edits": ref_batch("a", "First") }));
+    let spec = add_run_end(&mut runtime, &dir, "r1");
+    settle(&mut runtime);
+    runtime.take_graph_edit_submissions();
+    assert!(runtime.graph_edits_ended("r1", &plan(), staged(&[("a", "id-a")])));
+    settle(&mut runtime);
+    assert_eq!(runtime.take_settling(), ["r1"]);
+
+    runtime.begin_ending("r1").unwrap();
+    runtime.begin_ending("r1").unwrap();
+    runtime.record_ending("r1", "c-1").unwrap();
+    let state = state(&runtime, "r1");
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert_eq!(
+        crate::lifecycle::RunStatus::of(&state),
+        crate::lifecycle::RunStatus::WaitingOnYou
+    );
+    assert!(!runtime.is_queued("r1"));
+    // A resume does not make it execute: it is offered to the engine's settlement again.
+    runtime.resume("r1").unwrap();
+    settle(&mut runtime);
+    assert!(!runtime.is_queued("r1"));
+    assert_eq!(runtime.take_settling(), ["r1"]);
+    let endings = |runtime: &Runtime<FakeRunner>| {
+        runtime
+            .events("r1")
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, Event::Ending { .. }))
+            .count()
+    };
+    assert_eq!(endings(&runtime), 2, "one Ending without a change, once");
+
+    runtime.quit();
+    assert!(
+        !runtime
+            .events("r1")
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::Interrupted { .. }))
+    );
+    drop(runtime);
+
+    let mut runtime = self::runtime(Limits::default());
+    runtime.hold_success(true);
+    runtime.load(spec).unwrap();
+    assert!(!runtime.is_queued("r1"));
+    assert_eq!(runtime.take_settling(), ["r1"]);
+    settle(&mut runtime);
+    assert!(runtime.runner().started.is_empty(), "never executing again");
+    assert!(runtime.take_settling().is_empty());
+    let loaded = self::state(&runtime, "r1");
+    assert_eq!(loaded.ending, Some(Some("c-1".to_string())));
+    assert!(loaded.interrupted.is_empty());
+    assert_eq!(
+        crate::gates::reasons(&loaded),
+        [crate::graph_edits::RUN_END_LANDING]
+    );
+
+    let failure = crate::graph_edits::run_end_failure(&loaded, "refused: no");
+    runtime
+        .settle("r1", crate::runtime::Settlement::Fail(failure))
+        .unwrap();
+    let failed = self::state(&runtime, "r1");
+    let (end, failure) = failed.ended.clone().unwrap();
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(failure.unwrap().node, Some(NodeKey::new("write", 1)));
+    assert_eq!(failed.ending, None);
+    assert_eq!(failed.ending_changes, ["c-1"]);
+    assert_eq!(
+        bongos_workflow_model::scheduler::retry_set(
+            &run_end_planner(),
+            &failed,
+            &Limits::default()
+        ),
+        [NodeKey::new("write", 1)]
+    );
+}

@@ -81,6 +81,8 @@ fn check_projects_when_on(
 #[cfg(test)]
 mod edits_tests;
 #[cfg(test)]
+mod run_end_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod validate_hook_tests;

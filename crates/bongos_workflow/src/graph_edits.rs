@@ -67,6 +67,9 @@ pub struct GraphEditRequest {
     pub land_at: LandAt,
     /// The refs the run's other nodes created, with the ids they got: what `@<ref>` names.
     pub refs: BTreeMap<String, String>,
+    /// For a run that lands at its end: the batches staged before this one, in the order the
+    /// run-end change applies them, so this batch is checked on top of them.
+    pub earlier: Vec<Value>,
     /// Told once the change is made and its landing asked for, so the runtime records
     /// `GraphEditsSubmitted` while the landing waits. The sink takes it.
     pub submitted: Option<oneshot::Sender<SubmittedChange>>,
@@ -104,6 +107,62 @@ pub enum GraphEditReceipt {
         change: Option<SubmittedChange>,
         cause: String,
     },
+    /// A run that lands at its end: the batch applies on top of the run's earlier ones and is
+    /// staged for the run-end change; `created` maps each create's ref to the id it got.
+    Staged {
+        project: String,
+        created: BTreeMap<String, String>,
+    },
+}
+
+/// One staged batch a run-end change is built from: a `graph_edits` field of the latest finished
+/// try of a key, with the ids its try's creates got (`GraphEditsStaged`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagedBatch {
+    pub key: NodeKey,
+    pub try_number: u32,
+    pub field: String,
+    pub batch: Value,
+    pub created: BTreeMap<String, String>,
+}
+
+/// What the sink needs to land the graph edits of a run at its success end.
+pub struct RunEndRequest {
+    pub run_id: String,
+    pub attempt: u32,
+    /// The run's workflow, which names the change's author.
+    pub workflow: String,
+    pub run_project: Option<String>,
+    /// The run's task; empty for a run with no task.
+    pub run_task: String,
+    pub decl: Option<GraphEditsDecl>,
+    pub definition_hash: String,
+    pub layer: String,
+    /// The key the run's end is reached at: the last key that finished. The landing's status
+    /// shows under it, and a failed landing fails the run there.
+    pub last_key: Option<NodeKey>,
+    /// The change of the last `Ending`, if it named one.
+    pub change_id: Option<String>,
+    /// Every change an `Ending` of the attempt named, oldest first.
+    pub earlier_changes: Vec<String>,
+    /// The batches to land, in the order they apply ([`run_end_batches`]).
+    pub batches: Vec<StagedBatch>,
+    /// Records `Ending { change_id: Some(id) }`, before the change's landing is asked for. An
+    /// error (the event could not be written) abandons the change and fails the landing.
+    pub record_change: Box<dyn FnOnce(&str, &mut App) -> Result<(), String>>,
+    /// Whether the attempt is still at its end: false once it was cancelled, restarted or
+    /// settled. Asked right before `Ending` is recorded and right before the landing is asked
+    /// for, so a stop while the change is built lands nothing.
+    pub current: Box<dyn Fn(&App) -> bool>,
+}
+
+impl RunEndRequest {
+    /// The declared scope: `none` without a declaration.
+    pub fn scope(&self) -> Scope {
+        self.decl
+            .as_ref()
+            .map_or(Scope::None, |decl| decl.scope.value)
+    }
 }
 
 /// Lands the graph edits of one field. Runs on the main thread; the receipt resolves once the
@@ -111,6 +170,104 @@ pub enum GraphEditReceipt {
 /// takes).
 pub trait GraphEditSink: 'static {
     fn submit(&self, request: GraphEditRequest, cx: &mut App) -> Task<GraphEditReceipt>;
+
+    /// Lands the staged graph edits of a run that reached its success end, before it ends.
+    /// Idempotent by run id: a change that landed is not made again, a change whose landing was
+    /// asked for is awaited again, and otherwise the change is built anew from the batches. `Ok`
+    /// once they landed (or there were none); `Err` with the cause once the landing was refused
+    /// and its change abandoned.
+    fn before_end(&self, request: RunEndRequest, cx: &mut App) -> Task<Result<(), String>> {
+        let _ = (request, cx);
+        Task::ready(Ok(()))
+    }
+
+    /// The attempt of run `run_id` the sink served was cancelled or restarted: the changes the
+    /// sink holds open for it are abandoned and their waits end.
+    fn run_stopped(&self, run_id: &str, cx: &mut App) {
+        let _ = (run_id, cx);
+    }
+}
+
+/// The reason a run waiting at its end while its graph edits land shows, until the sink says how
+/// the landing waits.
+pub const RUN_END_LANDING: &str = "landing: the run's graph edits wait to land";
+
+/// Why a run-end landing of an attempt that was cancelled or restarted ended with nothing landed.
+pub const RUN_END_STOPPED: &str = "the run stopped before its graph edits landed";
+
+/// The prefix of the failure detail of a run whose run-end landing failed.
+pub const RUN_END_FAILED_PREFIX: &str = "graph edits did not land";
+
+/// The failure of a run whose run-end landing failed with `cause`: at its last finished key, so a
+/// `workflow: retry step` reruns that key and reaches the end again.
+pub fn run_end_failure(state: &RunState, cause: &str) -> bongos_workflow_model::Failure {
+    bongos_workflow_model::Failure::new(
+        bongos_workflow_model::FailureReason::GraphEditRefused,
+        last_key(state),
+        format!("{RUN_END_FAILED_PREFIX}: {cause}"),
+    )
+}
+
+/// The last key that finished.
+pub fn last_key(state: &RunState) -> Option<NodeKey> {
+    state.finished.last().map(|finished| finished.key.clone())
+}
+
+/// The batches a run-end change of the run is built from: every `graph_edits` field of the latest
+/// finished try of each key that staged one (its `GraphEditsStaged`), in the order those tries
+/// finished. A key whose latest try failed or staged nothing gives none, so no batch is applied
+/// twice.
+pub fn run_end_batches(definition: &Definition, state: &RunState) -> Vec<StagedBatch> {
+    let mut latest: Vec<(usize, &bongos_workflow_model::record::FinishedNode)> = Vec::new();
+    for (position, finished) in state.finished.iter().enumerate() {
+        latest.retain(|(_, earlier)| earlier.key != finished.key);
+        latest.push((position, finished));
+    }
+    let mut batches = Vec::new();
+    for (_, finished) in latest {
+        let staged: Vec<_> = state
+            .graph_edits_staged
+            .iter()
+            .filter(|staged| staged.key == finished.key && staged.try_number == finished.try_number)
+            .collect();
+        let Some(result) = finished.result.as_ref().filter(|_| !staged.is_empty()) else {
+            continue;
+        };
+        let created: BTreeMap<String, String> = staged
+            .iter()
+            .flat_map(|staged| staged.created.clone())
+            .collect();
+        for (field, batch) in graph_edit_fields(definition, &finished.key, result) {
+            batches.push(StagedBatch {
+                key: finished.key.clone(),
+                try_number: finished.try_number,
+                field,
+                batch,
+                created: created.clone(),
+            });
+        }
+    }
+    batches
+}
+
+/// The line a run waiting at its end shows while its graph edits land: the graph edits source's
+/// status of its last key, when that says how the landing waits.
+pub fn run_end_line<R: crate::runtime::Runner>(
+    lifecycle: &crate::lifecycle::Lifecycle<R>,
+    run: &str,
+    cx: &App,
+) -> Option<String> {
+    let state = lifecycle.state(run)?;
+    // An open gate is what a run whose landing ended waits on now.
+    if state.ending.is_none() || !state.open_gates.is_empty() {
+        return None;
+    }
+    let key = last_key(&state)?;
+    crate::NodeStatusSources::landing(run, [&key], cx)
+        .into_values()
+        .next()
+        .map(|status| status.line)
+        .filter(|line| line.starts_with("landing:"))
 }
 
 /// The sink graph edits land through, set by `bongos_graph` while `graph_edits.enabled` is true.

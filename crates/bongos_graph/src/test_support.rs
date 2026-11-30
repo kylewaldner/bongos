@@ -1,6 +1,7 @@
 //! A real project repository in a temporary directory, the test-only approval hook, and runs of
 //! the engine runtime over the scripted runner whose graph edits land through [`GraphEdits`].
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,10 +14,11 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
-    GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedChange,
+    GraphEditReceipt, GraphEditRequest, GraphEditSink as _, RunEndRequest, SubmittedChange,
+    last_key, run_end_batches, run_end_failure,
 };
 use bongos_workflow::runtime::fake::FakeRunner;
-use bongos_workflow::runtime::{GraphEditSubmission, RunSpec, Runtime};
+use bongos_workflow::runtime::{GraphEditSubmission, RunSpec, Runtime, Settlement};
 use bongos_workflow_model::{Definition, Limits, NodeKey, RunState, parse};
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
@@ -235,6 +237,71 @@ kind = "success"
     .expect("the planner parses")
 }
 
+/// A sink over `projects`, reading the fixed clock.
+fn sink_over(projects: &[OpenProject]) -> Rc<GraphEdits> {
+    let projects = projects.to_vec();
+    Rc::new(GraphEdits::new(Rc::new(move |_| projects.clone())).with_clock(Rc::new(now)))
+}
+
+/// A workflow that lands its graph edits at its end: `plan`, `refine` and `write` run in turn,
+/// each returning a `graph_edits` field `edits`.
+pub fn run_end_definition() -> Definition {
+    parse(
+        r#"
+schema = 1
+name = "replanner"
+start = "plan"
+
+[graph_edits]
+scope = "own-subtree"
+land_at = "run-end"
+
+[nodes.plan]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "refine" }]
+
+[nodes.refine]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "write" }]
+
+[nodes.write]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .expect("the replanner parses")
+}
+
+/// A workflow that lands at its end and whose one node returns no graph edits.
+pub fn run_end_without_edits() -> Definition {
+    parse(
+        r#"
+schema = 1
+name = "quiet"
+start = "plan"
+
+[graph_edits]
+scope = "own-subtree"
+land_at = "run-end"
+
+[nodes.plan]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .expect("the quiet workflow parses")
+}
+
 /// The repository, the runtime over the scripted runner, and the sink.
 pub struct World {
     pub root: TempDir,
@@ -247,6 +314,15 @@ pub struct World {
     next_run: u32,
     /// What the sink tells of each submission, not yet recorded.
     pending_notes: Vec<(String, NodeKey, Receiver<SubmittedChange>)>,
+    /// The open projects the sink reads.
+    projects: Vec<OpenProject>,
+    /// Every run added, to load again at a restart.
+    specs: Vec<RunSpec>,
+    /// The changes run-end landings made, `(run, change id)`, not yet recorded as `Ending`.
+    endings: Rc<RefCell<Vec<(String, String)>>>,
+    /// How many more times a run-end landing finds its attempt current (`RunEndRequest::current`)
+    /// before it finds it stopped; unbounded by default.
+    pub current_checks: Rc<Cell<usize>>,
 }
 
 impl World {
@@ -259,8 +335,7 @@ impl World {
             repo: repo.clone(),
             title: PROJECT_TITLE.to_string(),
         }];
-        let sink =
-            Rc::new(GraphEdits::new(Rc::new(move |_| projects.clone())).with_clock(Rc::new(now)));
+        let sink = sink_over(&projects);
         cx.update(|cx| {
             if approval != Approval::Person {
                 ApprovalHooks::register(
@@ -285,7 +360,156 @@ impl World {
             hook_open,
             next_run: 0,
             pending_notes: Vec::new(),
+            projects,
+            specs: Vec::new(),
+            endings: Rc::default(),
+            current_checks: Rc::new(Cell::new(usize::MAX)),
         }
+    }
+
+    /// A world whose runtime holds a succeeded end for the engine, as the app's does: a run that
+    /// lands at its end reaches it through [`World::before_end`].
+    pub fn holding_ends(cx: &mut TestAppContext, approval: Approval) -> Self {
+        let mut world = Self::new(cx, approval);
+        world.runtime.hold_success(true);
+        world
+    }
+
+    /// Adds a run of `definition` with the results already scripted. Its id is a UUID v7.
+    pub fn add_scripted_run(&mut self, definition: Definition) -> String {
+        self.next_run += 1;
+        let id = format!("01900000-0000-7000-8000-{:012}", self.next_run);
+        let spec = RunSpec {
+            id: id.clone(),
+            definition,
+            attempt_dir: self.root.path().join("runs").join(&id).join("1"),
+            loop_bound: 20,
+        };
+        self.specs.push(spec.clone());
+        self.runtime.add(spec).unwrap();
+        id
+    }
+
+    /// Stages the graph edits of every node through the sink and runs on; the runs held at their
+    /// succeeded end.
+    pub async fn drive_to_end(&mut self, cx: &mut TestAppContext) -> Vec<String> {
+        self.drive(cx).await;
+        self.runtime.take_settling()
+    }
+
+    /// What the engine does for `run`, held at its succeeded end: appends `Ending` and asks the
+    /// sink to land the run's staged graph edits. A change it makes is recorded at
+    /// [`World::record_endings`].
+    pub fn before_end(
+        &mut self,
+        run: &str,
+        cx: &mut TestAppContext,
+    ) -> gpui::Task<Result<(), String>> {
+        self.before_end_of(run, 1, cx)
+    }
+
+    /// [`World::before_end`] of attempt `attempt` of `run`.
+    pub fn before_end_of(
+        &mut self,
+        run: &str,
+        attempt: u32,
+        cx: &mut TestAppContext,
+    ) -> gpui::Task<Result<(), String>> {
+        self.runtime.begin_ending(run).unwrap();
+        let definition = self.runtime.definition(run).unwrap().clone();
+        let state = self.state(run);
+        let endings = self.endings.clone();
+        let recorded_run = run.to_string();
+        let request = RunEndRequest {
+            run_id: run.to_string(),
+            attempt,
+            workflow: definition.name.clone(),
+            run_project: Some(PROJECT_ID.to_string()),
+            run_task: self.run_task.clone(),
+            decl: definition.graph_edits.clone(),
+            definition_hash: "hash-1".to_string(),
+            layer: "project".to_string(),
+            last_key: last_key(&state),
+            change_id: state.ending.clone().flatten(),
+            earlier_changes: state.ending_changes.clone(),
+            batches: run_end_batches(&definition, &state),
+            record_change: Box::new(move |change_id, _| {
+                endings
+                    .borrow_mut()
+                    .push((recorded_run, change_id.to_string()));
+                Ok(())
+            }),
+            current: {
+                let checks = self.current_checks.clone();
+                Box::new(move |_| {
+                    let left = checks.get();
+                    checks.set(left.saturating_sub(1));
+                    left > 0
+                })
+            },
+        };
+        let sink = self.sink.clone();
+        cx.update(|cx| sink.before_end(request, cx))
+    }
+
+    /// Appends the `Ending` of each change a run-end landing made.
+    pub fn record_endings(&mut self) {
+        for (run, change_id) in self.endings.borrow_mut().drain(..) {
+            self.runtime.record_ending(&run, &change_id).unwrap();
+        }
+    }
+
+    /// Settles `run` as the engine does with what `before_end` gave: ended succeeded, or failed
+    /// at its last key with the cause.
+    pub fn settle_end(&mut self, run: &str, landed: Result<(), String>) {
+        self.record_endings();
+        let settlement = match landed {
+            Ok(()) => Settlement::Succeed,
+            Err(cause) => Settlement::Fail(run_end_failure(&self.state(run), &cause)),
+        };
+        self.runtime.settle(run, settlement).unwrap();
+        self.runtime.tick();
+    }
+
+    /// The process quits and starts again: a new runtime loads every run from its log, and a new
+    /// sink serves it. The landings of the old process are gone with it.
+    pub fn restart(&mut self) {
+        self.runtime.quit();
+        let mut runtime = Runtime::new(Limits::default(), FakeRunner::new());
+        runtime.runner_mut().auto_finish = true;
+        runtime.set_graph_edits(true);
+        runtime.hold_success(true);
+        for result in runtime.load_all(self.specs.clone()).unwrap() {
+            result.unwrap();
+        }
+        self.runtime = runtime;
+        self.sink = sink_over(&self.projects);
+        self.endings.borrow_mut().clear();
+    }
+
+    /// `workflow: restart` of `run`, as the engine does it: the attempt is cancelled, the sink is
+    /// told it stopped, and the run starts over as attempt `attempt` with the same id and no
+    /// earlier results.
+    pub fn restart_run(&mut self, run: &str, attempt: u32, cx: &mut TestAppContext) {
+        self.runtime.cancel(run).unwrap();
+        let sink = self.sink.clone();
+        cx.update(|cx| sink.run_stopped(run, cx));
+        self.runtime.remove(run);
+        let mut spec = self
+            .specs
+            .iter()
+            .find(|spec| spec.id == run)
+            .cloned()
+            .expect("the run was added");
+        spec.attempt_dir = self
+            .root
+            .path()
+            .join("runs")
+            .join(run)
+            .join(attempt.to_string());
+        self.specs.retain(|earlier| earlier.id != run);
+        self.specs.push(spec.clone());
+        self.runtime.add(spec).unwrap();
     }
 
     pub fn open_hook(&self) {
@@ -302,14 +526,14 @@ impl World {
             "plan",
             serde_json::json!({ "edits": edits, "summary": "planned" }),
         );
-        self.runtime
-            .add(RunSpec {
-                id: id.clone(),
-                definition,
-                attempt_dir,
-                loop_bound: 20,
-            })
-            .unwrap();
+        let spec = RunSpec {
+            id: id.clone(),
+            definition,
+            attempt_dir,
+            loop_bound: 20,
+        };
+        self.specs.push(spec.clone());
+        self.runtime.add(spec).unwrap();
         id
     }
 
@@ -342,8 +566,14 @@ impl World {
             definition_hash: "hash-1".to_string(),
             layer: "project".to_string(),
             batch: submission.batch,
-            land_at: bongos_workflow_model::definition::LandAt::Step,
+            land_at: definition
+                .graph_edits
+                .as_ref()
+                .map_or(bongos_workflow_model::definition::LandAt::Step, |decl| {
+                    decl.land_at
+                }),
             refs: submission.refs,
+            earlier: submission.earlier,
             submitted: None,
         }
     }
@@ -443,7 +673,9 @@ pub fn file_at_main(repo: &ProjectRepo, path: &str) -> Option<String> {
 /// The ids by ref a receipt says the creates got.
 pub fn created(receipt: &GraphEditReceipt) -> BTreeMap<String, String> {
     match receipt {
-        GraphEditReceipt::Landed { created, .. } => created.clone(),
+        GraphEditReceipt::Landed { created, .. } | GraphEditReceipt::Staged { created, .. } => {
+            created.clone()
+        }
         GraphEditReceipt::Refused { .. } => BTreeMap::new(),
     }
 }

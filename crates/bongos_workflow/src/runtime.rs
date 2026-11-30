@@ -27,7 +27,11 @@
 //! Graph edits: a try whose typed result holds `graph_edits` fields is held at its end before it
 //! is routed (it stays running with no process, so it holds no session or run slot) while the
 //! engine lands each field through the graph edit sink ([`crate::graph_edits`]); its finish is
-//! appended once every field landed, or it fails `GraphEditRefused`.
+//! appended once every field landed, or it fails `GraphEditRefused`. A run that lands at its end
+//! only stages each field (`GraphEditsStaged`); at its succeeded end the engine appends `Ending`
+//! ([`Runtime::begin_ending`]) and lands them before it settles. Such a run stays held, never
+//! queued: a quit does not interrupt it, and a load offers it to the engine again
+//! ([`Runtime::take_settling`]) instead of queueing it.
 //!
 //! Built-ins: a key of a program node whose `use` is registered in [`BuiltinNodes`] is started,
 //! polled and stopped through that built-in instead of the [`Runner`]; it is recorded with pid 0.
@@ -67,6 +71,7 @@ use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
+    run_end_batches,
 };
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
@@ -404,6 +409,12 @@ struct Landing {
     rest: VecDeque<(String, Value)>,
     /// The changes of earlier fields whose landing ended: a late word of one is not recorded.
     ended: BTreeSet<String>,
+    /// A run that lands at its end: the earlier fields of the try already staged, with the ids
+    /// their creates got.
+    staged: Vec<Value>,
+    staged_created: BTreeMap<String, String>,
+    /// The batch of the field landing or staging now.
+    current: Option<Value>,
 }
 
 /// One `graph_edits` field of a held try, for the engine to hand to the graph edit sink.
@@ -415,6 +426,8 @@ pub struct GraphEditSubmission {
     pub batch: Value,
     /// The refs the run's other nodes created: what `@<ref>` names in the batch.
     pub refs: BTreeMap<String, String>,
+    /// For a run that lands at its end: the batches staged before this one, in order.
+    pub earlier: Vec<Value>,
 }
 
 impl LiveRun {
@@ -1030,6 +1043,13 @@ impl<R: Runner> Runtime<R> {
             self.recover_builtins(&run, &state);
             if LiveRun::is_held(&state) {
                 run.status = Status::Held;
+            } else if self.hold_success && state.ending.is_some() && state.open_gates.is_empty() {
+                // Waiting at its success end while its graph edits land: never queued, so it never
+                // executes again; the engine re-enters the landing as it settles the run.
+                run.status = Status::Held;
+                if !self.settling.contains(&run.id) {
+                    self.settling.push(run.id.clone());
+                }
             } else {
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
@@ -1258,6 +1278,20 @@ impl<R: Runner> Runtime<R> {
     /// Queues a held or parked run for a run slot again, after Kyle acted on it.
     fn requeue(&mut self, index: usize) {
         let run = &mut self.runs[index];
+        let state = run.state();
+        if self.hold_success
+            && state.ending.is_some()
+            && state.open_gates.is_empty()
+            && !LiveRun::is_held(&state)
+        {
+            // A run waiting at its end while its graph edits land never executes again: what it
+            // waits for is the engine's settlement, offered again here.
+            run.status = Status::Held;
+            if !self.settling.contains(&run.id) {
+                self.settling.push(run.id.clone());
+            }
+            return;
+        }
         if matches!(run.status, Status::Held | Status::Parked) {
             run.status = Status::Queued;
             let id = run.id.clone();
@@ -1471,7 +1505,10 @@ impl<R: Runner> Runtime<R> {
         let mut changed = false;
         for index in indices {
             let state = self.runs[index].state();
-            if state.running.is_empty() || state.halted || state.is_over() {
+            // A run waiting at its end while its graph edits land has no process: it is never
+            // interrupted, and the next load re-enters its landing.
+            if state.running.is_empty() || state.halted || state.is_over() || state.ending.is_some()
+            {
                 continue;
             }
             let keys: Vec<NodeKey> = state.running.keys().cloned().collect();
@@ -1937,14 +1974,32 @@ impl<R: Runner> Runtime<R> {
                     created,
                 });
                 if let Some((field, batch)) = landing.rest.pop_front() {
-                    let refs = refs_of_others(&self.runs[index].state(), &key.node);
-                    self.graph_submissions.push(GraphEditSubmission {
-                        run: id.to_string(),
-                        key: key.clone(),
-                        field,
-                        batch,
-                        refs,
-                    });
+                    let submission = self.submission(index, key, field, batch, &landing);
+                    landing.current = Some(submission.batch.clone());
+                    self.graph_submissions.push(submission);
+                    self.runs[index].landing.insert(key.clone(), landing);
+                    return true;
+                }
+                self.append_finish(index, landing.finish);
+            }
+            GraphEditReceipt::Staged {
+                project: _,
+                created,
+            } => {
+                self.runs[index].append(Event::GraphEditsStaged {
+                    key: key.clone(),
+                    try_number: landing.finish.try_number,
+                    created: created.clone(),
+                });
+                if let Some((field, batch)) = landing.rest.pop_front() {
+                    // The field just staged comes before the next one.
+                    if let Some(done) = landing.current.take() {
+                        landing.staged.push(done);
+                    }
+                    landing.staged_created.extend(created);
+                    let submission = self.submission(index, key, field, batch, &landing);
+                    landing.current = Some(submission.batch.clone());
+                    self.graph_submissions.push(submission);
                     self.runs[index].landing.insert(key.clone(), landing);
                     return true;
                 }
@@ -2001,24 +2056,52 @@ impl<R: Runner> Runtime<R> {
         let Some((field, batch)) = rest.pop_front() else {
             return;
         };
-        let run = &mut self.runs[index];
         let key = finish.key.clone();
-        let refs = refs_of_others(&run.state(), &key.node);
-        self.graph_submissions.push(GraphEditSubmission {
+        let mut landing = Landing {
+            finish,
+            rest,
+            ended: BTreeSet::new(),
+            staged: Vec::new(),
+            staged_created: BTreeMap::new(),
+            current: None,
+        };
+        let submission = self.submission(index, &key, field, batch, &landing);
+        landing.current = Some(submission.batch.clone());
+        self.graph_submissions.push(submission);
+        self.runs[index].landing.insert(key, landing);
+    }
+
+    /// The submission of `field` of held key `key`: the refs of the run's other nodes, and the
+    /// batches staged before it for the run's end (the other keys' latest tries, then the earlier
+    /// fields of this try) with the ids those fields' creates got. Whether a run stages is the
+    /// engine's word (`lands_at_end` of its definition and record), told by the receipts: a run
+    /// that lands per step stages nothing, so it gets no earlier batch.
+    fn submission(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        field: String,
+        batch: Value,
+        landing: &Landing,
+    ) -> GraphEditSubmission {
+        let run = &self.runs[index];
+        let state = run.state();
+        let mut refs = refs_of_others(&state, &key.node);
+        let mut earlier: Vec<Value> = run_end_batches(&run.definition, &state)
+            .into_iter()
+            .filter(|staged| staged.key != *key)
+            .map(|staged| staged.batch)
+            .collect();
+        earlier.extend(landing.staged.iter().cloned());
+        refs.extend(landing.staged_created.clone());
+        GraphEditSubmission {
             run: run.id.clone(),
             key: key.clone(),
             field,
             batch,
             refs,
-        });
-        run.landing.insert(
-            key,
-            Landing {
-                finish,
-                rest,
-                ended: BTreeSet::new(),
-            },
-        );
+            earlier,
+        }
     }
 
     /// Appends `NodeFinished` for `finish` of run `index`.
@@ -2060,6 +2143,42 @@ impl<R: Runner> Runtime<R> {
         let id = run.id.clone();
         self.graph_submissions
             .retain(|submission| submission.run != id);
+    }
+
+    /// Run `id`, held at its succeeded end ([`Runtime::take_settling`]), lands its staged graph
+    /// edits before it ends: appends `Ending { change_id: None }` unless it is ending already, and
+    /// keeps it held (no run slot, no command) until [`Runtime::settle`]. Refused when the run is
+    /// over or the event cannot be written.
+    pub fn begin_ending(&mut self, id: &str) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if self.runs[index].state().ending.is_none() {
+            self.runs[index]
+                .try_append(Event::Ending { change_id: None })
+                .map_err(|error| {
+                    RuntimeError::Io(format!("could not record the end of run {id}: {error}"))
+                })?;
+        }
+        self.hold(index);
+        Ok(())
+    }
+
+    /// Records the change the staged graph edits of ending run `id` were made into (`Ending {
+    /// change_id: Some(..) }`), before its landing is asked for. Refused when the run is not
+    /// ending or the event cannot be written.
+    pub fn record_ending(&mut self, id: &str, change_id: &str) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if self.runs[index].state().ending.is_none() {
+            return Err(RuntimeError::Io(format!("run {id} is not at its end")));
+        }
+        self.runs[index]
+            .try_append(Event::Ending {
+                change_id: Some(change_id.to_string()),
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!(
+                    "could not record change {change_id} of run {id}: {error}"
+                ))
+            })
     }
 }
 
