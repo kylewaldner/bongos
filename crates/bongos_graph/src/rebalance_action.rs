@@ -40,6 +40,9 @@ pub const ONE_PROJECT_MESSAGE: &str = "Open one project repository to rebalance 
 /// Every action of the graph, for hiding them from the command palette.
 pub fn action_types() -> Vec<TypeId> {
     vec![TypeId::of::<Rebalance>()]
+        .into_iter()
+        .chain(crate::edits_view::action_types())
+        .collect()
 }
 
 /// Hides the actions from the command palette while `graph_edits.enabled` is false and shows
@@ -106,7 +109,7 @@ fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Valu
     })
 }
 
-fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
+pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
     struct GraphToast;
     workspace.show_toast(
         Toast::new(NotificationId::unique::<GraphToast>(), message.to_string()),
@@ -117,6 +120,7 @@ fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspa
 /// Registers the action on a workspace.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(rebalance_action);
+    crate::edits_view::register(workspace);
 }
 
 fn rebalance_action(
