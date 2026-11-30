@@ -162,7 +162,7 @@ async fn linux_never_translates(cx: &mut TestAppContext) {
     let meta = settings::meta_modifier(false, BaseKeymap::Emacs, settings::MacMetaKey::Command);
     assert_eq!(meta, MetaModifier::Alt);
     assert_eq!(
-        rows(&load(BaseKeymap::Emacs, false, meta, cx)),
+        rows(&load(BaseKeymap::Emacs, false, MetaModifier::Command, cx)),
         rows(&load(BaseKeymap::Emacs, false, MetaModifier::Alt, cx)),
     );
     let keymap = Keymap::new(load(BaseKeymap::Emacs, false, meta, cx));
@@ -235,7 +235,6 @@ async fn quit_close_frame_and_yank_still_resolve_under_command(cx: &mut TestAppC
     assert_eq!(first(&keymap, "ctrl-y", &EDITOR), Some("emacs::Yank"));
     let (_, pending) = resolve(&keymap, "ctrl-x", &WORKSPACE);
     assert!(pending);
-    let _ = stack(&WORKSPACE);
 }
 
 #[gpui::test]

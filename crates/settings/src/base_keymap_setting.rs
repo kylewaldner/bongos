@@ -256,7 +256,7 @@ pub fn profile_keymap_for_platform(
     };
 
     let mut emacs_part = KeymapPart::asset(emacs, KeybindSource::Base);
-    if command && base == BaseKeymap::Emacs {
+    if command && macos && base == BaseKeymap::Emacs {
         default = default.transformed(PartTransform::DropMetaTaken);
         emacs_part = emacs_part.transformed(PartTransform::AltToCmd);
         overrides = overrides.transformed(PartTransform::AltToCmdDropTaken);
