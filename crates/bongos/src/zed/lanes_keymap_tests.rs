@@ -173,7 +173,12 @@ async fn emacs_binds_every_pools_key_without_a_clash(cx: &mut TestAppContext) {
         }
         for (input, action) in QUEUE_VIEW_KEYS {
             let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane", "QueueView"]);
-            assert_eq!(names, [*action], "{emacs}: {input} in the queue view");
+            // A more general binding of the same key (`enter` confirms) stays below the view's.
+            assert_eq!(
+                names.first(),
+                Some(action),
+                "{emacs}: {input} in the queue view"
+            );
             assert!(!pending, "{emacs}: {input} in the queue view");
         }
         // `z` on a hold in the Lanes view's Pools section is the same action as the workspace key.
