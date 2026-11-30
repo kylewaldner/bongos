@@ -17,7 +17,14 @@ use parking_lot::Mutex;
 
 use crate::create::ProjectRepo;
 
-static GLOBAL_SIGNER: Mutex<Option<Arc<dyn ApprovalSigner>>> = Mutex::new(None);
+/// The `meta` key of when the project's landings started recording verified approval evidence
+/// (RFC 3339). Written once, by the first such landing, and never changed.
+pub(crate) const APPROVAL_INTEGRITY_SINCE_KEY: &str = "approval_integrity_since";
+/// The `meta` key of the root key id of the trusted approvers, pinned with
+/// [`APPROVAL_INTEGRITY_SINCE_KEY`].
+pub(crate) const APPROVAL_ROOT_KEY_ID_KEY: &str = "approval_root_key_id";
+
+static GLOBAL_SIGNER:Mutex<Option<Arc<dyn ApprovalSigner>>> = Mutex::new(None);
 static GLOBAL_VERIFIERS: Mutex<Option<Arc<dyn TrustedApprovers>>> = Mutex::new(None);
 
 /// The signer of person approvals in this process: registered by a window, never by a headless
@@ -92,15 +99,27 @@ pub(crate) fn same_approval(signed: &ApprovalStatement, statement: &ApprovalStat
 /// The state of an approval row: its signed line verified against `trusted`, for `expected` and
 /// the row's amendments (`amend_patch_id`, which the signed statement must name too). The row's
 /// fields and the statement's own time are not signed or are the signer's choice, so a key
-/// retired by `now` (the landing check's clock) does not verify either.
+/// retired by `now` (the landing check's clock) does not verify either. Once the project pinned a
+/// root key (`pinned_root`), trusted approvers with another root verify nothing: every row is
+/// "root changed". With no pin yet there is nothing to compare.
 pub(crate) fn row_state(
     line: Option<&str>,
     claimed_by: &str,
     amend_patch_id: &str,
     now: DateTime<Utc>,
     trusted: Option<&dyn TrustedApprovers>,
+    pinned_root: Option<&str>,
     expected: &Expected,
 ) -> RowState {
+    if let Some(pinned) = pinned_root {
+        let root = trusted.and_then(|trusted| trusted.root_key_id());
+        if root.as_deref() != Some(pinned) {
+            return RowState::Unverified {
+                claimed_by: claimed_by.to_string(),
+                reason: UnverifiedReason::RootChanged,
+            };
+        }
+    }
     let Some(trusted) = trusted else {
         return match line {
             None => RowState::unsigned(claimed_by),

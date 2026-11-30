@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_approvals_model::{LandedApproval, LandedEvidence, trailer_text};
 use bongos_project_repo_model::checks::{CheckPhase, SizeLimits, strip_move_meta};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, LANDING_LOCK_FILE};
 use bongos_project_repo_model::{
@@ -44,6 +45,7 @@ use crate::changes::{ChangeRow, ChangeState};
 use crate::check_run::{CheckResult, verdict};
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::git::{CommitId, DEFAULT_IDENTITY_EMAIL, Identity, RebaseOutcome, TreeRef};
+use crate::integrity::{APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY};
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
 use crate::master::MasterStatus;
@@ -256,8 +258,21 @@ pub(crate) struct LandingRecord {
     /// Who or what approved it ("approved: ...").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) approval: Option<String>,
+    /// The approval evidence, as the trailer text a squashed landing's commit carries too
+    /// ([`trailer_text`]). `None` for landings made before evidence was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence: Option<String>,
     /// The store's generation when it landed, which orders the history.
     pub(crate) generation: u64,
+}
+
+#[cfg(test)]
+impl LandingRecord {
+    /// The recorded approval evidence, when there is any that reads.
+    pub(crate) fn evidence(&self) -> Option<LandedEvidence> {
+        let text = self.evidence.as_deref()?;
+        bongos_approvals_model::from_trailer(&bongos_approvals_model::parse_trailer_text(text)).ok()
+    }
 }
 
 /// Where a test stops or interferes with a landing.
@@ -669,7 +684,7 @@ impl ProjectRepo {
                 for phase in [CheckPhase::BeforeQueue, CheckPhase::InQueue] {
                     checks.extend(self.run_registered(&writer, &mut run, phase).await?.0);
                 }
-                let (_, approval) = self
+                let (_, approval, _) = self
                     .judge_approval(&writer, &row, &mut run, &checked_tip, now)
                     .await?;
                 checks.push(approval);
@@ -716,7 +731,7 @@ impl ProjectRepo {
                 // Judged at the clock's time: a key retired while the change waited no longer
                 // verifies.
                 let judged_at = self.engine.judged_at(now);
-                let (approval, result) = self
+                let (approval, result, _) = self
                     .judge_approval(&writer, &row, &mut run, &checked_tip, judged_at)
                     .await?;
                 if approval.is_approved() {
@@ -840,7 +855,7 @@ impl ProjectRepo {
             // Approval is judged again on the tree that lands: a person's row still counts when
             // the rebase kept the author part, and anything else goes back to wait at step 4.
             let judged_at = self.engine.judged_at(now);
-            let (approval, _) = self
+            let (approval, _, landed_approval) = self
                 .judge_approval(&writer, &row, &mut run, &tip, judged_at)
                 .await?;
             let Some(approval_line) = approved_line(&approval) else {
@@ -848,6 +863,8 @@ impl ProjectRepo {
                 drop(slot);
                 continue;
             };
+            let enforced = self.approval_integrity_enforced();
+            let evidence = self.landing_evidence(landed_approval);
             // The in-queue checks run under the lock, so they get what is left of the queue
             // limit: a check still running then is dropped, the change waits with no verdict,
             // and the lock goes to the next change as the slot is dropped.
@@ -898,6 +915,9 @@ impl ProjectRepo {
                     tree: &tree,
                 };
                 let mut message = commit_message(&meta, &facts);
+                // The same evidence the state transaction records; the caller's text never
+                // carries approval trailers (`commit_message` dropped every `Bongos-` line).
+                message.push_str(&trailer_text(&evidence));
                 // Only the move's coordinator makes a change of a move; the caller's text never
                 // carries these (`landing_meta` stripped it).
                 for trailer in self.read_state(|read| crate::moves::trailers(read, change_id))? {
@@ -929,6 +949,7 @@ impl ProjectRepo {
                     &meta,
                     (&based_on, &new),
                     approval_line,
+                    (&evidence, enforced),
                     now,
                 )
                 .await;
@@ -1132,7 +1153,26 @@ impl ProjectRepo {
         Ok(())
     }
 
-    /// Steps 8 and 9: state first, then the ref.
+    /// The approval evidence a landing approved as `approval` records, with the trusted approvers
+    /// as they are now (empty fingerprint and root when there are none).
+    fn landing_evidence(&self, approval: Option<LandedApproval>) -> LandedEvidence {
+        let trusted = self.approval_verifiers();
+        LandedEvidence {
+            approval,
+            approvers_fingerprint: trusted
+                .as_ref()
+                .map(|trusted| trusted.fingerprint())
+                .unwrap_or_default(),
+            root_key_id: trusted
+                .and_then(|trusted| trusted.root_key_id())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Steps 8 and 9: state first, then the ref. The landing record carries `evidence`, in the
+    /// same transaction, so it lands or rolls back with the landing. The first landing that
+    /// records evidence while signed approvals are `enforced`, against trusted approvers with a
+    /// root, sets when evidence started and pins that root; nothing changes either afterwards.
     #[allow(clippy::too_many_arguments)]
     async fn finish_landing(
         &self,
@@ -1142,8 +1182,10 @@ impl ProjectRepo {
         meta: &ChangeMeta,
         (old, new): (&str, &str),
         approval: String,
+        (evidence, enforced): (&LandedEvidence, bool),
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
+        let evidence_text = trailer_text(evidence);
         let change_id = row.change_id.clone();
         let repository = self.location.repository.clone();
         let definitions = Arc::new(
@@ -1215,12 +1257,23 @@ impl ProjectRepo {
                 author: meta.author.clone(),
                 notes,
                 approval: Some(approval.clone()),
+                evidence: Some(evidence_text.clone()),
                 generation: tx.generation()?,
             };
             tx.add_landing(
                 &change_id,
                 &toml::to_string(&record).context("serializing a landing")?,
             )?;
+            if enforced
+                && !evidence.root_key_id.is_empty()
+                && tx.meta(APPROVAL_INTEGRITY_SINCE_KEY)?.is_none()
+            {
+                tx.set_meta(
+                    APPROVAL_INTEGRITY_SINCE_KEY,
+                    &now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                )?;
+                tx.set_meta(APPROVAL_ROOT_KEY_ID_KEY, &evidence.root_key_id)?;
+            }
             tx.set_verified_commit(new, definitions.clone())?;
             tx.set_change(&landed)?;
             tx.set_meta(LANDING_IN_FLIGHT_KEY, &in_flight_text)?;
