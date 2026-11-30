@@ -1147,6 +1147,7 @@ fn the_pools_words_pick_their_project_and_refuse_an_ambiguous_one() {
     );
     fake.log.borrow_mut().clear();
     fake.cwd = PathBuf::from("/work/one/src");
+    fake.read = read_json(pools_doc());
     assert_eq!(fake.run("pool status").code, EXIT_DONE);
     assert_eq!(fake.log(), vec!["read_mode p1 pools".to_string()]);
 }
