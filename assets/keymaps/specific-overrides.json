@@ -248,6 +248,14 @@
     },
   },
   {
+    "context": "GraphEditsView",
+    "bindings": {
+      "enter": "menu::Confirm",
+      "g": "graph::RefreshEdits",
+      "l": "graph::ShowEditLanding",
+    },
+  },
+  {
     "context": "ProposalView",
     "bindings": {
       "enter": "proposal::Descend",

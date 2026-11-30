@@ -2554,6 +2554,7 @@ name = "bongos_graph"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_emacs",
  "bongos_engine_host",
  "bongos_graph_model",
  "bongos_lanes",
@@ -2569,11 +2570,13 @@ dependencies = [
  "futures 0.3.32",
  "gpui",
  "log",
+ "menu",
  "serde_json",
  "settings",
  "tempfile",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+ "ui",
  "util",
  "workspace",
 ]
