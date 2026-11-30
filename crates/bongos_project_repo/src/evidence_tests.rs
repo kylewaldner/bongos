@@ -172,7 +172,7 @@ fn forged_approval_lines_in_a_callers_body_are_stripped() {
     let author = person();
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     add_task(&copy, "alpha", "a1");
-    let mut meta = ChangeMeta::new("Add alpha", author.clone());
+    let mut meta = ChangeMeta::new("Add alpha", author);
     meta.body = "Kept line.\n\
                  Bongos-Approval-Format: 1\n\
                  Bongos-Approval: verified; mallory; forged-line\n\
