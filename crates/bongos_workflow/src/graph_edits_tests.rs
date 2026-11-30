@@ -128,9 +128,13 @@ fn a_held_key_holds_no_slot_and_finishes_only_after_each_field_landed_in_turn() 
         "the second run started while the first one's key was held"
     );
 
-    assert!(runtime.graph_edits_submitted("r1", &plan(), "p", "c-1"));
-    assert!(
-        !runtime.graph_edits_submitted("r1", &plan(), "p", "c-1"),
+    assert_eq!(
+        runtime.graph_edits_submitted("r1", &plan(), "p", "c-1"),
+        Ok(true)
+    );
+    assert_eq!(
+        runtime.graph_edits_submitted("r1", &plan(), "p", "c-1"),
+        Ok(false),
         "once"
     );
     assert!(runtime.graph_edits_ended("r1", &plan(), landed("c-1")));
@@ -139,7 +143,11 @@ fn a_held_key_holds_no_slot_and_finishes_only_after_each_field_landed_in_turn() 
     assert_eq!(submissions[0].field, "more");
     assert_eq!(finishes_of(&runtime, "r1", &plan()), 0);
     // A late word of the first field's change, while the second lands, is not recorded.
-    assert!(!runtime.graph_edits_submitted("r1", &plan(), "p", "c-1"));
+    assert!(
+        runtime
+            .graph_edits_submitted("r1", &plan(), "p", "c-1")
+            .is_err()
+    );
 
     // The receipt names its change; the submission is recorded from it when it was not yet.
     assert!(runtime.graph_edits_ended("r1", &plan(), landed("c-2")));

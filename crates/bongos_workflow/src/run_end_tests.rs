@@ -450,10 +450,11 @@ impl GraphEditSink for LandingSink {
             layer: request.layer.clone(),
             task: request.run_task.clone(),
         });
-        request.tell_submitted(crate::graph_edits::SubmittedChange {
+        // The answer is not awaited: the receipt is ready at once.
+        drop(request.tell_submitted(crate::graph_edits::SubmittedChange {
             project: "p".to_string(),
             change_id: "change-1".to_string(),
-        });
+        }));
         GpuiTask::ready(GraphEditReceipt::Landed {
             project: "p".to_string(),
             change_id: "change-1".to_string(),

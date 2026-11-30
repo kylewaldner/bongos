@@ -883,6 +883,11 @@ pub struct RunState {
     /// order: `(project, change id)`. A `GraphEditsLanded` of the change or a later finish of the
     /// key removes it.
     pub graph_edits_submitted: BTreeMap<NodeKey, Vec<(String, String)>>,
+    /// Every graph edit change submitted for each key since its last finish, landed or not, in
+    /// order: `(project, change id)`. Only a finish of the key removes it, so a try rerun after a
+    /// crash (a later `NodeStarted` with no finish between) still finds the changes its earlier
+    /// fields landed and gives them back instead of applying their batches again.
+    pub graph_edits_since_finish: BTreeMap<NodeKey, Vec<(String, String)>>,
     /// The graph edits that landed, by node name: what a later node reads as
     /// `nodes.<node>.graph_edits`.
     pub graph_edits: BTreeMap<String, LandedGraphEdits>,
@@ -1059,6 +1064,7 @@ fn apply(state: &mut RunState, event: &Event) {
             };
             // The try's landing ended with its finish (a refusal fails it).
             state.graph_edits_submitted.remove(key);
+            state.graph_edits_since_finish.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),
@@ -1181,10 +1187,15 @@ fn apply(state: &mut RunState, event: &Event) {
             project,
             change_id,
         } => {
-            let submitted = state.graph_edits_submitted.entry(key.clone()).or_default();
             let change = (project.clone(), change_id.clone());
-            if !submitted.contains(&change) {
-                submitted.push(change);
+            for submitted in [
+                &mut state.graph_edits_submitted,
+                &mut state.graph_edits_since_finish,
+            ] {
+                let submitted = submitted.entry(key.clone()).or_default();
+                if !submitted.contains(&change) {
+                    submitted.push(change.clone());
+                }
             }
         }
         Event::GraphEditsLanded {

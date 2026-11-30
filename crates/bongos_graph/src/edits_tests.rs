@@ -20,7 +20,7 @@ use bongos_project_repo_model::ChangeMeta;
 use bongos_work::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
 use bongos_workflow::graph_edits::{
-    GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSink as _,
+    GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedNote,
 };
 use bongos_workflow::runtime::GraphEditSubmission;
 use bongos_workflow_model::record::{EndState, Event, TodoRef};
@@ -1023,4 +1023,116 @@ async fn a_field_submitted_again_abandons_its_copy_left_without_a_row(cx: &mut T
         ChangeState::Abandoned
     );
     assert_eq!(open_changes(&world, &run), 0);
+}
+
+/// The number of tasks under the run's task at main whose folder names `slug`.
+fn tasks_named(world: &World, slug: &str) -> usize {
+    git(
+        &world.repo,
+        &[
+            "ls-tree",
+            "--name-only",
+            MAIN_BRANCH,
+            "definitions/tasks/run/tasks/",
+        ],
+    )
+    .lines()
+    .filter(|path| path.contains(slug))
+    .count()
+}
+
+// A node with two graph edit fields: the first lands and its landing is recorded, then the
+// process crashes while the second is being made. The try rerun after the reload submits the
+// first field again: the record still names its change as submitted since the key's last finish,
+// so the landed change is given back and its batch is not applied a second time.
+#[gpui::test]
+async fn a_try_rerun_after_a_crash_during_its_second_field_lands_the_first_once(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let text = planner_text("own-subtree", "").replace(
+        "edits = { type = \"graph_edits\" },",
+        "edits = { type = \"graph_edits\" }, more = { type = \"graph_edits\" },",
+    );
+    let run = world.add_run(bongos_workflow_model::parse(&text).unwrap(), json!(null));
+    world.runtime.runner_mut().script(
+        "plan",
+        json!({
+            "edits": { "ops": [{ "op": "create", "ref": "api", "parent": RUN_TASK, "goal": "Design the API" }] },
+            "more": { "ops": [{ "op": "create", "ref": "ui", "parent": RUN_TASK, "goal": "Design the UI" }] },
+            "summary": "planned",
+        }),
+    );
+    let [first] = world.tick_to_submissions().try_into().unwrap();
+    assert_eq!(first.field, "edits");
+    let landed = world.submit(first.clone(), cx).await;
+    let first_change = landed_change(&landed);
+    world.end(&run, &plan_key(), landed.clone());
+    let [second] = world.tick_to_submissions().try_into().unwrap();
+    assert_eq!(second.field, "more");
+    assert!(world.state(&run).graph_edits_submitted.is_empty());
+
+    // The process crashes before the second field's change is made; the reload reads the log.
+    world.restart();
+    assert_eq!(
+        world.state(&run).graph_edits_since_finish[&plan_key()],
+        vec![(PROJECT_ID.to_string(), first_change.clone())]
+    );
+    let again = world.submit(first, cx).await;
+
+    assert_eq!(landed_change(&again), first_change);
+    assert_eq!(created(&again), created(&landed));
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "1"
+    );
+    assert_eq!(tasks_named(&world, "design-the-api"), 1);
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// The record does not take a field's submission (its write failed, or the key was let go): the
+// sink never lands the change; it abandons it and refuses the field, and main is untouched.
+#[gpui::test]
+async fn a_submission_the_record_does_not_take_is_refused_and_never_lands(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, never" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let mut request = world.request(submission);
+    let (sender, receiver) = futures::channel::oneshot::channel::<SubmittedNote>();
+    request.submitted = Some(sender);
+    cx.foreground_executor()
+        .spawn(async move {
+            if let Ok(note) = receiver.await {
+                note.recorded.send(Err("the disk is full".to_string())).ok();
+            }
+        })
+        .detach();
+
+    let receipt = submit_request(&world, request, cx).await;
+
+    let GraphEditReceipt::Refused {
+        change: Some(change),
+        cause,
+    } = &receipt
+    else {
+        panic!("refused with its change: {receipt:?}");
+    };
+    assert_eq!(cause, "the disk is full");
+    assert_eq!(
+        world.repo.change(&change.change_id).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
 }
