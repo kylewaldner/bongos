@@ -790,6 +790,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
+        bongos_pools::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5694,6 +5695,7 @@ mod tests {
                 "git_picker",
                 "go_to_line",
                 "highlights_tree_view",
+                "hook",
                 "icon_theme_selector",
                 "image_viewer",
                 "inbox",
@@ -5723,6 +5725,7 @@ mod tests {
                 "pane",
                 "panel",
                 "picker",
+                "pool",
                 "project",
                 "project_panel",
                 "project_search",
@@ -5731,6 +5734,7 @@ mod tests {
                 "prompts",
                 "proposal",
                 "query_replace",
+                "queue",
                 "recent_projects",
                 "remote_debug",
                 "repl",
@@ -5754,6 +5758,7 @@ mod tests {
                 "toast",
                 "todo",
                 "toolchain",
+                "trigger",
                 "undo_tree",
                 "variable_list",
                 "vim",

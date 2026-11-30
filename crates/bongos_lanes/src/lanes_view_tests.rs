@@ -137,6 +137,7 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 
     let text = dry_run_buffer(
         &DryRunInputs {
+            project: "p",
             graph: &fixture.graph,
             state: &state,
             table: &fixture.table,
@@ -166,7 +167,12 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 struct Lines;
 
 impl PickExtension for Lines {
-    fn explain(&self, _state: &LanesState) -> Vec<String> {
+    fn explain(
+        &self,
+        _project: &str,
+        _state: &LanesState,
+        _table: &bongos_lanes_model::LaneTable,
+    ) -> Vec<String> {
         vec!["pool gpu: 1 of 1 in use".to_string()]
     }
 }
@@ -177,6 +183,7 @@ fn extension_explain_lines_come_before_the_summary_line() {
     let extensions: Vec<Arc<dyn PickExtension>> = vec![Arc::new(Lines)];
     let text = dry_run_buffer(
         &DryRunInputs {
+            project: "p",
             graph: &fixture.graph,
             state: &fixture.state,
             table: &fixture.table,
@@ -192,7 +199,9 @@ fn extension_explain_lines_come_before_the_summary_line() {
 
 fn pool_text(reason: &WaitReason) -> Option<String> {
     match reason {
-        WaitReason::Pool { name } => Some(format!("waits for a slot in {name} (2 of 2 in use)")),
+        WaitReason::Pool { name, .. } => {
+            Some(format!("waits for a slot in {name} (2 of 2 in use)"))
+        }
         _ => None,
     }
 }
@@ -203,6 +212,7 @@ fn status_with_pool_wait() -> LanesStatus {
         state: LaneState::Waiting,
         reason: Some(WaitReason::Pool {
             name: "gpu".to_string(),
+            detail: String::new(),
         }),
         task: Some(TaskId::new("usage")),
         pause_requested: false,
@@ -226,7 +236,10 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
     let mut formatters = WaitTextFormatters::default();
     let plain = WaitTextFormatters::default();
     assert_eq!(
-        plain.text(&WaitReason::Pool { name: "gpu".into() }),
+        plain.text(&WaitReason::Pool {
+            name: "gpu".into(),
+            detail: String::new(),
+        }),
         "waits for pool gpu"
     );
     formatters.add(pool_text);
@@ -263,7 +276,10 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
 fn the_registry_is_global(cx: &mut TestAppContext) {
     cx.update(|cx| {
         WaitTextFormatters::register(pool_text, cx);
-        let text = WaitTextFormatters::global(cx).text(&WaitReason::Pool { name: "q".into() });
+        let text = WaitTextFormatters::global(cx).text(&WaitReason::Pool {
+            name: "q".into(),
+            detail: String::new(),
+        });
         assert!(text.starts_with("waits for a slot in q"));
     });
 }

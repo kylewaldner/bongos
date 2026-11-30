@@ -1,0 +1,2005 @@
+//! Queues: items kept in the `queues` namespace of a project's state store, pushed by
+//! [`Queues::push`] and claimed by lanes in the pick through [`QueuePulls`].
+//!
+//! - An item is kept at `item/<queue>/<seq, 20 digits>` and each queue's last sequence number at
+//!   `seq/<queue>`, so a prefix scan returns push order.
+//! - [`Queues::push`] checks the fields against the queue's declaration at the verified commit
+//!   ([`QueueBook`]), refuses a field whose text matches a `project_repository.secret_patterns`
+//!   pattern with "item fields hold no secret", and writes the item and its sequence number in one
+//!   writer transaction. A refused push writes nothing. A push is never a landing and makes no
+//!   working copy; the state store tells its subscribers with `StateEvent::Changed` naming the
+//!   namespace `queues`.
+//! - [`QueuePulls`] is a pick extension. For a free lane it walks the lane kind's `pulls` entries
+//!   of one priority in the order written (`before_picker` before the picker, `after_picker` only
+//!   when the picker found nothing) and takes the oldest open item that is eligible: its task (when
+//!   the queue sets `task_field`) is in master, no move holds it, no lane job, active run or other
+//!   claim is on it; and the entry's workflow has room under its instances, counted in the same
+//!   transaction. The claim (`state = Claimed`, the lane, a new run id) is written in the pick's
+//!   transaction, so it commits with the lane's job or not at all, and two lanes never take one
+//!   item. The lane's owner record is left as it is, and area rules do not apply.
+//! - [`QueueClaims`] mirrors the claimed items' tasks of each project, and its live source makes
+//!   such a task started while the claim lasts.
+//! - The job of an item with no task runs on a run branch of the entry's `repo` from its `base`
+//!   (by default the branch the repository's checkout has out), merged into its `merge_into` at
+//!   success (nothing is merged with none): a fresh run worktree, since a run with no task does
+//!   not run in a lane's tree. An item with a task runs where the lane's jobs on that task run.
+//! - Every change of an item's job is settled in the transaction that records it
+//!   ([`PickExtension::job_changed`] of [`QueuePulls`]): a success makes the item `Done`; a
+//!   failure closes the run first (20's cancel), and on that `Cancelled` the attempt is counted,
+//!   the failure recorded and the item reopened, or exhausted once its attempts ran out; a cancel
+//!   with no failure reopens it with no attempt; a halted or waiting run keeps the claim; a
+//!   refused start reopens it with `refused` set, which pulls skip until a run of its workflow
+//!   ends, a verified commit changes, or a pulling lane leaves `Waiting`; a job that never
+//!   reached the run engine reopens it with `refused` unset. A failed item job never halts the
+//!   lane.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, Result};
+use bongos_lanes::{
+    ExtensionPick, JobChange, JobEngine, LaneAfterJob, PickContext, PickExtension, StopCause,
+    instance_room, pick_context, read_state, run_failure, stop_lanes_in, task_active_run,
+    transaction_project,
+};
+use bongos_lanes_model::{
+    AssignedWork, Assignment, ExtensionTree, JobRecord, LaneId, LaneState, LaneTable, LanesState,
+    RankKey, RunSubject, TaskId, short_run,
+};
+use bongos_pools_model::{
+    Claim, ClaimBy, Ended, ExhaustedAction, Failure, Item, ItemRefusal, ItemState, Priority,
+    PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs,
+    item_prefix, lane_fields, oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues,
+    queue_unattended, secret_field, seq_key,
+};
+use bongos_project_repo::{
+    KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
+};
+use bongos_project_repo_model::checks::compile_secret_patterns;
+use bongos_workflow::RunStatus;
+use bongos_workflow_model::record::{EndState, Lifecycle};
+use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
+use gpui::App;
+
+use crate::lanes::{ArrivedCheck, ArrivedFirst};
+
+/// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
+pub const QUEUE_WORK: &str = "queue";
+
+/// The name of the live source of the queue claims.
+pub const CLAIMS_SOURCE: &str = "queue claims";
+
+/// The time now, as the records keep it (RFC 3339).
+pub type Clock = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// The clock of the system: the time now in UTC, to the second.
+pub fn system_clock() -> Clock {
+    Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// The queue declarations of each project, as its verified commit's `queues/queues.toml` gives
+/// them. A project not set yet declares no queue.
+#[derive(Clone, Default)]
+pub struct QueueBook(Arc<Mutex<BTreeMap<String, Arc<Vec<QueueDecl>>>>>);
+
+impl QueueBook {
+    /// Sets the queues of `project` from the text of its `queues/queues.toml` (empty when the
+    /// commit has none). A file that does not parse declares no queue; the landing check refuses
+    /// such a file.
+    pub fn set_text(&self, project: &str, text: &str) {
+        let decls = match parse_queues(text) {
+            Ok(parsed) => parsed.decls,
+            Err(error) => {
+                log::warn!(
+                    "queues: the queues of {project} do not parse (line {}: {}); none is declared",
+                    error.line,
+                    error.message
+                );
+                Vec::new()
+            }
+        };
+        self.set(project, decls);
+    }
+
+    pub fn set(&self, project: &str, decls: Vec<QueueDecl>) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(project.to_string(), Arc::new(decls));
+    }
+
+    /// Whether the queues of `project` were set since it was last forgotten.
+    pub fn is_set(&self, project: &str) -> bool {
+        self.0.lock().unwrap().contains_key(project)
+    }
+
+    /// Forgets the queues of `project`, which then declares none until it is set again.
+    pub fn forget(&self, project: &str) {
+        self.0.lock().unwrap().remove(project);
+    }
+
+    /// The queues `project` declares.
+    pub fn queues(&self, project: &str) -> Arc<Vec<QueueDecl>> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(project)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn queue(&self, project: &str, name: &str) -> Option<QueueDecl> {
+        self.queues(project)
+            .iter()
+            .find(|queue| queue.name == name)
+            .cloned()
+    }
+}
+
+fn parse_item(key: &str, value: toml::Value) -> Option<Item> {
+    match value.try_into::<Item>() {
+        Ok(item) => Some(item),
+        Err(error) => {
+            log::error!("queues: the item at {key} cannot be read, so it is skipped: {error}");
+            None
+        }
+    }
+}
+
+fn parse_items(entries: Vec<(String, toml::Value)>) -> Vec<Item> {
+    entries
+        .into_iter()
+        .filter_map(|(key, value)| parse_item(&key, value))
+        .collect()
+}
+
+/// The items of `queue`, in push order.
+pub fn read_items(kv: &KvRead, queue: &str) -> Result<Vec<Item>> {
+    Ok(parse_items(kv.scan(&item_prefix(queue))?))
+}
+
+/// Every item of every queue, by queue and then push order.
+pub fn read_all_items(kv: &KvRead) -> Result<Vec<Item>> {
+    Ok(parse_items(kv.scan("item/")?))
+}
+
+fn put_item(tx: &mut StateTx, item: &Item) -> Result<()> {
+    let value = toml::Value::try_from(item).context("serializing a queue item")?;
+    tx.kv(QUEUES_NAMESPACE).put(&item.key(), value)
+}
+
+/// Reopens in `tx`, with no attempt, every item that trigger `trigger` claimed for run `run`:
+/// a firing whose reserved run never started gives its item back as a claim of a lane that never
+/// started its job does. Returns their sequence numbers; an item no longer claimed by that run is
+/// left alone.
+pub(crate) fn reopen_trigger_claims(
+    tx: &mut StateTx,
+    trigger: &str,
+    run: &str,
+) -> Result<Vec<u64>> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let mut reopened = Vec::new();
+    for mut item in items {
+        let ours = item.is_claimed()
+            && item.claim.as_ref().is_some_and(|claim| {
+                claim.run == run && matches!(&claim.by, ClaimBy::Trigger(by) if by == trigger)
+            });
+        if !ours {
+            continue;
+        }
+        item.state = ItemState::Open;
+        item.claim = None;
+        put_item(tx, &item)?;
+        reopened.push(item.seq);
+    }
+    Ok(reopened)
+}
+
+/// Claims in `tx`, for trigger `trigger` and its reserved run `run`, the oldest item of `queue`
+/// that is open with no claim and no refused start and whose task (when the queue sets
+/// `task_field`) is in `master` with no other claimed item on it. `None` when there is none:
+/// nothing is written. Lanes claim in their pick's transaction of the same writer, so the two
+/// never take one item.
+pub(crate) fn claim_for_trigger(
+    tx: &mut StateTx,
+    queue: &QueueDecl,
+    queues: &[QueueDecl],
+    master: &bongos_project_repo_model::DefinitionTree,
+    trigger: &str,
+    run: &str,
+    now: &str,
+) -> Result<Option<Item>> {
+    let kv_items = {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        (read_items(&kv, &queue.name)?, read_all_items(&kv)?)
+    };
+    let (items, all) = kv_items;
+    let claimed = claimed_tasks(&all, queues);
+    let Some(item) = oldest_takeable(&items, |item| match item.task(queue) {
+        None => true,
+        Some(task) => master.task(task).is_some() && !claimed.contains_key(task),
+    }) else {
+        return Ok(None);
+    };
+    let mut item = item.clone();
+    item.state = ItemState::Claimed;
+    item.claim = Some(Claim {
+        by: ClaimBy::Trigger(trigger.to_string()),
+        run: run.to_string(),
+        since: now.to_string(),
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: trigger {trigger} claims item {} of {}",
+        item.seq,
+        queue.name
+    );
+    Ok(Some(item))
+}
+
+/// How the run of an item a trigger claimed changed, for [`settle_trigger_claim`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TriggerRunEnd {
+    Succeeded,
+    /// Closed (cancelled), with the failure of its last end when it had failed.
+    Cancelled {
+        failure: Option<String>,
+    },
+}
+
+/// Settles in `tx` the item a trigger claimed for run `run`, as a lane job's end settles its
+/// item: a success makes it `Done`; a closed run that had failed counts an attempt with its
+/// failure and reopens the item, or exhausts it (the notice owed) once its attempts ran out; a
+/// closed run that had not failed reopens it with no attempt. The item settled, `None` when no
+/// item is claimed by that run (settled already), so each end settles it once.
+pub(crate) fn settle_trigger_claim(
+    tx: &mut StateTx,
+    run: &str,
+    end: &TriggerRunEnd,
+    limits: QueueLimits,
+    max_attempts: impl Fn(&str) -> u32,
+    now: &str,
+) -> Result<Option<Item>> {
+    settle_claim(tx, run, end, limits, max_attempts, now, |by| {
+        matches!(by, ClaimBy::Trigger(_))
+    })
+}
+
+/// [`settle_trigger_claim`] for the item a lane claimed for run `run`, when no lane holds the run
+/// any more (so no job end settles it): the same settling, by `queues`.
+pub(crate) fn settle_unheld_lane_claim(
+    tx: &mut StateTx,
+    run: &str,
+    end: &TriggerRunEnd,
+    limits: QueueLimits,
+    max_attempts: impl Fn(&str) -> u32,
+    now: &str,
+) -> Result<Option<Item>> {
+    settle_claim(tx, run, end, limits, max_attempts, now, |by| {
+        matches!(by, ClaimBy::Lane(_))
+    })
+}
+
+fn settle_claim(
+    tx: &mut StateTx,
+    run: &str,
+    end: &TriggerRunEnd,
+    limits: QueueLimits,
+    max_attempts: impl Fn(&str) -> u32,
+    now: &str,
+    claimed_by: impl Fn(&ClaimBy) -> bool,
+) -> Result<Option<Item>> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|item| {
+        item.is_claimed()
+            && item
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && claimed_by(&claim.by))
+    }) else {
+        return Ok(None);
+    };
+    let by = match item.claim.as_ref().map(|claim| &claim.by) {
+        Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        _ => "queues".to_string(),
+    };
+    match end {
+        TriggerRunEnd::Succeeded => {
+            item.state = ItemState::Done;
+            item.claim = None;
+            item.ended = Some(Ended {
+                by,
+                at: now.to_string(),
+                why: format!("run {} succeeded", short_run(run)),
+            });
+        }
+        TriggerRunEnd::Cancelled {
+            failure: Some(reason),
+        } => {
+            let max = max_attempts(&item.queue);
+            count_failure(
+                &mut item,
+                run,
+                reason.clone(),
+                limits,
+                max,
+                by,
+                now.to_string(),
+            );
+            if item.state == ItemState::Exhausted {
+                owe_exhausted_notice(tx, &item)?;
+            }
+        }
+        TriggerRunEnd::Cancelled { failure: None } => {
+            item.state = ItemState::Open;
+            item.claim = None;
+        }
+    }
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} is {:?} after run {} ({end:?})",
+        item.seq,
+        item.queue,
+        item.state,
+        short_run(run)
+    );
+    Ok(Some(item))
+}
+
+/// The sequence number of the last item pushed onto `queue`; 0 before the first.
+pub(crate) fn last_seq(read: &StateRead, queue: &str) -> Result<u64> {
+    Ok(match read.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
+        Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// The runs that hold an item a trigger claimed.
+pub(crate) fn trigger_claim_runs(read: &StateRead) -> Result<Vec<String>> {
+    Ok(read_all_items(&read.kv(QUEUES_NAMESPACE))?
+        .into_iter()
+        .filter(Item::is_claimed)
+        .filter_map(|item| {
+            let claim = item.claim?;
+            matches!(claim.by, ClaimBy::Trigger(_)).then_some(claim.run)
+        })
+        .collect())
+}
+
+/// Reopens in `tx` the item `item` (its id) that a trigger claimed for run `run`, whose start was
+/// refused for `reason`: no attempt, the claim cleared and `refused` set, so no consumer or pull
+/// takes it again until something [`clear_refused`] names changes (a new verified commit, a run of
+/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). Whether it was reopened; an
+/// item no longer claimed by that run is left alone.
+pub(crate) fn refuse_trigger_claim(
+    tx: &mut StateTx,
+    item: &str,
+    run: &str,
+    reason: &str,
+    workflow: Option<String>,
+    now: &str,
+) -> Result<bool> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.id == item
+            && candidate.is_claimed()
+            && candidate
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(false);
+    };
+    item.state = ItemState::Open;
+    item.claim = None;
+    item.refused = Some(ItemRefusal {
+        reason: reason.to_string(),
+        at: now.to_string(),
+        workflow,
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} reopened, its start refused: {reason}",
+        item.seq,
+        item.queue
+    );
+    Ok(true)
+}
+
+/// The `ended.why` of an item a trigger's firing that reserved `run` consumed with no run of its
+/// own (a `push` or `dispatcher` action): it names the run, so a later rewrite of that firing's
+/// result to failed finds the item again ([`unconsume_trigger_item`]).
+fn consumed_why(run: &str) -> String {
+    format!("consumed by the firing that reserved run {run}")
+}
+
+/// Ends in `tx`, as `Done`, the item `item` (its id) that a trigger claimed for run `run`, when
+/// the firing did its action with no run (a `push` or `dispatcher` action): that action consumed
+/// it. Whether it was ended; an item no longer claimed by that run is left alone.
+pub(crate) fn consume_trigger_claim(
+    tx: &mut StateTx,
+    item: &str,
+    run: &str,
+    now: &str,
+) -> Result<bool> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.id == item
+            && candidate.is_claimed()
+            && candidate
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+    }) else {
+        return Ok(false);
+    };
+    let by = match item.claim.as_ref().map(|claim| &claim.by) {
+        Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        _ => "queues".to_string(),
+    };
+    item.state = ItemState::Done;
+    item.claim = None;
+    item.ended = Some(Ended {
+        by,
+        at: now.to_string(),
+        why: consumed_why(run),
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} consumed by the firing of run {}",
+        item.seq,
+        item.queue,
+        short_run(run)
+    );
+    Ok(true)
+}
+
+/// Reopens in `tx`, with `refused` set for `reason` and no attempt, the item that trigger
+/// `trigger`'s firing that reserved `run` consumed ([`consume_trigger_claim`]), when that
+/// firing's result is rewritten to failed (a `dispatcher` whose lanes did not start). Its sequence
+/// number; `None` when no item was consumed by that firing.
+pub(crate) fn unconsume_trigger_item(
+    tx: &mut StateTx,
+    trigger: &str,
+    run: &str,
+    reason: &str,
+    now: &str,
+) -> Result<Option<u64>> {
+    let by = format!("trigger {trigger}");
+    let why = consumed_why(run);
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let Some(mut item) = items.into_iter().find(|candidate| {
+        candidate.state == ItemState::Done
+            && candidate
+                .ended
+                .as_ref()
+                .is_some_and(|ended| ended.by == by && ended.why == why)
+    }) else {
+        return Ok(None);
+    };
+    item.state = ItemState::Open;
+    item.ended = None;
+    item.refused = Some(ItemRefusal {
+        reason: reason.to_string(),
+        at: now.to_string(),
+        workflow: None,
+    });
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: item {} of {} reopened, the firing that consumed it failed: {reason}",
+        item.seq,
+        item.queue
+    );
+    Ok(Some(item.seq))
+}
+
+/// The tasks of the claimed items of `items`, with the claim's text, by task.
+fn claimed_tasks(items: &[Item], queues: &[QueueDecl]) -> BTreeMap<String, String> {
+    items
+        .iter()
+        .filter(|item| item.is_claimed())
+        .filter_map(|item| {
+            let queue = queues.iter().find(|queue| queue.name == item.queue)?;
+            let task = item.task(queue)?;
+            Some((task.to_string(), claim_text(item)))
+        })
+        .collect()
+}
+
+fn claim_text(item: &Item) -> String {
+    let by = match item.claim.as_ref().map(|claim| &claim.by) {
+        Some(ClaimBy::Lane(lane)) => format!("lane {lane}"),
+        Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        None => "nobody".to_string(),
+    };
+    format!("queue {} item {} claimed by {by}", item.queue, item.seq)
+}
+
+/// The prefix of the exhaustion notices owed, `exhausted/<item id>`: written in the transaction
+/// that exhausts an item, and taken (deleted) by the writer's queue watch as it sends them, so
+/// each item's exhaustion is told once, also across a restart.
+pub const EXHAUSTED_PREFIX: &str = "exhausted/";
+
+/// Set by an import that restored a claimed item: the writer's queue watch then reconciles the
+/// claims ([`QueuePulls::reconcile_claims`]) and deletes it.
+pub const RECONCILE_KEY: &str = "reconcile";
+
+/// What the queues tell the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueEvent {
+    /// Item `item` (its sequence number) of `queue` in `project` ran out of attempts.
+    Exhausted {
+        project: String,
+        queue: String,
+        item: u64,
+    },
+}
+
+/// The listeners of [`QueueEvent`]s. Cheap to clone; clones share their listeners.
+#[derive(Clone, Default)]
+pub struct QueueEvents(Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<QueueEvent>>>>);
+
+impl gpui::Global for QueueEvents {}
+
+impl QueueEvents {
+    /// The events of this app's queues, once `pools.enabled` registered them.
+    pub fn global(cx: &App) -> Option<QueueEvents> {
+        cx.try_global::<QueueEvents>().cloned()
+    }
+
+    pub fn subscribe(&self) -> futures::channel::mpsc::UnboundedReceiver<QueueEvent> {
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        self.0.lock().unwrap().push(sender);
+        receiver
+    }
+
+    pub fn emit(&self, event: QueueEvent) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|sender| sender.unbounded_send(event.clone()).is_ok());
+    }
+}
+
+/// The text of the notice and of the stop of an exhausted item of `queue`.
+pub fn exhausted_text(queue: &str) -> String {
+    format!("queue {queue}: item exhausted")
+}
+
+/// Records in `tx` that the exhaustion of `item` is still to be told.
+fn owe_exhausted_notice(tx: &mut StateTx, item: &Item) -> Result<()> {
+    let mut notice = toml::Table::new();
+    notice.insert("queue".to_string(), toml::Value::String(item.queue.clone()));
+    let seq = i64::try_from(item.seq).context("the sequence of the item is too large")?;
+    notice.insert("item".to_string(), toml::Value::Integer(seq));
+    tx.kv(QUEUES_NAMESPACE).put(
+        &format!("{EXHAUSTED_PREFIX}{}", item.id),
+        toml::Value::Table(notice),
+    )
+}
+
+/// Takes the exhaustion notices owed in the store `writer` writes, in one transaction, and
+/// returns them as `(queue, item)`, leaving out an item no longer exhausted (requeued or closed
+/// meanwhile). A store with none is not written.
+pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<(String, u64)>> {
+    let any =
+        writer.read(|read| Ok(!read.kv(QUEUES_NAMESPACE).scan(EXHAUSTED_PREFIX)?.is_empty()))?;
+    if !any {
+        return Ok(Vec::new());
+    }
+    writer.transact(|tx| {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        let owed = kv.scan(EXHAUSTED_PREFIX)?;
+        let items = read_all_items(&kv)?;
+        let mut notices = Vec::new();
+        for (key, value) in &owed {
+            let id = key.trim_start_matches(EXHAUSTED_PREFIX);
+            if let Some(item) = items
+                .iter()
+                .find(|item| item.id == id && item.state == ItemState::Exhausted)
+            {
+                notices.push((item.queue.clone(), item.seq));
+            } else {
+                log::debug!("queues: the exhaustion notice {key} ({value}) is no longer owed");
+            }
+        }
+        for (key, _) in owed {
+            tx.kv(QUEUES_NAMESPACE).delete(&key)?;
+        }
+        Ok(notices)
+    })
+}
+
+/// Counts a failed attempt at `item`, as of run `run` failing with `reason`: the attempt and the
+/// failure are recorded (the oldest dropped past `failures_kept`), the claim cleared, and the
+/// item reopened, or exhausted once `max_attempts` attempts failed.
+fn count_failure(
+    item: &mut Item,
+    run: &str,
+    reason: String,
+    limits: QueueLimits,
+    max_attempts: u32,
+    by: String,
+    now: String,
+) {
+    item.attempts += 1;
+    item.failures.push(Failure {
+        attempt: item.attempts,
+        run: run.to_string(),
+        reason,
+        at: now.clone(),
+    });
+    let kept = limits.failures_kept as usize;
+    if item.failures.len() > kept {
+        let excess = item.failures.len() - kept;
+        item.failures.drain(..excess);
+    }
+    item.claim = None;
+    if item.attempts >= max_attempts {
+        item.state = ItemState::Exhausted;
+        item.ended = Some(Ended {
+            by,
+            at: now,
+            why: format!("attempt {} of {max_attempts} failed", item.attempts),
+        });
+    } else {
+        item.state = ItemState::Open;
+    }
+}
+
+/// Writes, in `tx`, an open item with `fields` at the end of `queue`, pushed by `by` at `at`, and
+/// the queue's sequence number; the fields are not checked here ([`Queues::check_push`] does).
+pub(crate) fn push_in(
+    tx: &mut StateTx,
+    queue: &str,
+    fields: BTreeMap<String, String>,
+    unattended: Option<bool>,
+    by: &str,
+    at: String,
+) -> Result<Item> {
+    let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
+        Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
+        _ => 0,
+    };
+    let seq = last + 1;
+    let item = Item {
+        id: bongos_work_model::new_id(),
+        queue: queue.to_string(),
+        seq,
+        fields,
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: by.to_string(),
+            at,
+        },
+        ended: None,
+        unattended,
+        refused: None,
+    };
+    let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
+    tx.kv(QUEUES_NAMESPACE)
+        .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
+    put_item(tx, &item)?;
+    Ok(item)
+}
+
+/// Why a push was refused. A refused push writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushRefused {
+    /// The verified commit declares no such queue.
+    NoQueue(String),
+    /// The fields do not follow the queue's declaration.
+    Fields(String),
+    /// A field's text matches a secret pattern.
+    Secret { field: String },
+    /// The secret patterns do not compile, so no push can be judged.
+    Patterns(String),
+    /// The store could not be written.
+    Store(String),
+}
+
+impl fmt::Display for PushRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PushRefused::NoQueue(queue) => write!(f, "no queue `{queue}` is declared"),
+            PushRefused::Fields(text) => f.write_str(text),
+            PushRefused::Secret { field } => write!(
+                f,
+                "{}: field `{field}` matches a secret pattern",
+                bongos_pools_model::NO_SECRET
+            ),
+            PushRefused::Patterns(error) => {
+                write!(f, "the secret patterns do not compile: {error}")
+            }
+            PushRefused::Store(error) => write!(f, "writing the item: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PushRefused {}
+
+/// What [`Queues`] works with.
+pub struct QueuesParts {
+    pub project: String,
+    pub writer: Arc<StateWriter>,
+    pub book: QueueBook,
+    /// The user setting `project_repository.secret_patterns`.
+    pub secret_patterns: Vec<String>,
+    pub now: Clock,
+}
+
+/// The queues of one project this process is the writer of.
+pub struct Queues {
+    parts: QueuesParts,
+}
+
+impl Queues {
+    pub fn new(parts: QueuesParts) -> Queues {
+        Queues { parts }
+    }
+
+    /// Pushes an item with `fields` (by name, as text) onto `queue`, by `by`; see the module
+    /// documentation. `unattended` is the item's own unattended choice, when given.
+    pub fn push(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        by: &str,
+    ) -> Result<Item, PushRefused> {
+        let parts = &self.parts;
+        self.check_push(queue, &fields)?;
+        let at = (parts.now)();
+        let item = parts
+            .writer
+            .transact(|tx| push_in(tx, queue, fields, unattended, by, at))
+            .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
+        log::info!(
+            "queues: {by} pushed item {} onto {queue} of {}",
+            item.seq,
+            parts.project
+        );
+        Ok(item)
+    }
+
+    /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
+    /// declaration and none holds a secret. Writes nothing.
+    pub fn check_push(
+        &self,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), PushRefused> {
+        let parts = &self.parts;
+        let decl = parts
+            .book
+            .queue(&parts.project, queue)
+            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))?;
+        let master = parts.writer.definitions();
+        check_fields(&decl, fields, |task| master.task(task).is_some())
+            .map_err(PushRefused::Fields)?;
+        let patterns =
+            compile_secret_patterns(&parts.secret_patterns).map_err(PushRefused::Patterns)?;
+        if let Some(field) = secret_field(fields, |text| {
+            patterns.iter().any(|pattern| pattern.is_match(text))
+        }) {
+            return Err(PushRefused::Secret {
+                field: field.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// `queue: requeue`: item `seq` of `queue`, exhausted or closed, is open again with no
+    /// attempt. It keeps its failures and its place in push order, so the next pulling lane takes
+    /// it first, and a refused start it had is cleared. An open item whose start was refused is
+    /// requeued by clearing its refusal (and its attempts), so pulls and consumers take it again.
+    pub fn requeue(&self, queue: &str, seq: u64, by: &str) -> Result<Item> {
+        let item = self.change_item(queue, seq, |item| match item.state {
+            // An open item whose start was refused is requeued too: its refusal clears.
+            ItemState::Open if item.refused.is_some() => {
+                item.attempts = 0;
+                item.refused = None;
+                Ok(())
+            }
+            ItemState::Exhausted | ItemState::Closed => {
+                item.state = ItemState::Open;
+                item.attempts = 0;
+                item.claim = None;
+                item.ended = None;
+                item.refused = None;
+                Ok(())
+            }
+            state => anyhow::bail!(
+                "item {seq} of {queue} is {}; only an exhausted or closed item, or an open one whose start was refused, is requeued",
+                state_name(state)
+            ),
+        })?;
+        log::info!("queues: {by} requeued item {seq} of {queue}");
+        Ok(item)
+    }
+
+    /// `queue: close`: item `seq` of `queue`, open or exhausted, is closed by `by` with
+    /// `reason`. A claimed item is refused: its run is cancelled first.
+    pub fn close(&self, queue: &str, seq: u64, by: &str, reason: &str) -> Result<Item> {
+        let at = (self.parts.now)();
+        let item = self.change_item(queue, seq, |item| match item.state {
+            ItemState::Open | ItemState::Exhausted => {
+                item.state = ItemState::Closed;
+                item.claim = None;
+                item.ended = Some(Ended {
+                    by: by.to_string(),
+                    at,
+                    why: reason.to_string(),
+                });
+                Ok(())
+            }
+            ItemState::Claimed => anyhow::bail!(
+                "item {seq} of {queue} is {}; cancel its run first",
+                claim_text(item)
+            ),
+            state => anyhow::bail!(
+                "item {seq} of {queue} is {}; only an open or exhausted item is closed",
+                state_name(state)
+            ),
+        })?;
+        log::info!("queues: {by} closed item {seq} of {queue}: {reason}");
+        Ok(item)
+    }
+
+    /// Changes item `seq` of `queue` with `change` in one transaction; nothing is written when
+    /// `change` refuses.
+    fn change_item(
+        &self,
+        queue: &str,
+        seq: u64,
+        change: impl FnOnce(&mut Item) -> Result<()>,
+    ) -> Result<Item> {
+        self.parts.writer.transact(|tx| {
+            let key = bongos_pools_model::item_key(queue, seq);
+            let value = tx
+                .kv(QUEUES_NAMESPACE)
+                .get(&key)?
+                .with_context(|| format!("queue {queue} has no item {seq}"))?;
+            let mut item = parse_item(&key, value)
+                .with_context(|| format!("item {seq} of {queue} cannot be read"))?;
+            change(&mut item)?;
+            put_item(tx, &item)?;
+            Ok(item)
+        })
+    }
+
+    /// The project these queues belong to.
+    pub fn project(&self) -> &str {
+        &self.parts.project
+    }
+
+    /// Every item of every queue, by queue and then push order.
+    pub fn all_items(&self) -> Result<Vec<Item>> {
+        self.parts
+            .writer
+            .read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE)))
+    }
+
+    /// The queue and sequence number a person's reference names: `<queue>#<seq>` (as the lists
+    /// show it), `<queue>/<seq>`, or the item's id.
+    pub fn find_item(&self, reference: &str) -> Result<(String, u64)> {
+        for separator in ['#', '/'] {
+            if let Some((queue, seq)) = reference.rsplit_once(separator)
+                && let Ok(seq) = seq.parse::<u64>()
+                && !queue.is_empty()
+            {
+                return Ok((queue.to_string(), seq));
+            }
+        }
+        self.all_items()?
+            .into_iter()
+            .find(|item| item.id == reference)
+            .map(|item| (item.queue, item.seq))
+            .with_context(|| {
+                format!("{reference} names no queue item (like fixes#3, or an item id)")
+            })
+    }
+
+    /// The items of `queue`, in push order.
+    pub fn items(&self, queue: &str) -> Result<Vec<Item>> {
+        self.parts
+            .writer
+            .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), queue))
+    }
+}
+
+pub(crate) fn state_name(state: ItemState) -> &'static str {
+    match state {
+        ItemState::Open => "open",
+        ItemState::Claimed => "claimed",
+        ItemState::Done => "done",
+        ItemState::Exhausted => "exhausted",
+        ItemState::Closed => "closed",
+    }
+}
+
+/// The unattended choice an item's run takes from the queue side (the item, the `pulls` entry, the
+/// queue), recorded with source `Queue`; `None` when none of them states one.
+pub fn item_unattended(
+    item: &Item,
+    entry: &PullsEntry,
+    queue: &QueueDecl,
+) -> Option<UnattendedChoice> {
+    queue_unattended(item.unattended, entry.unattended, queue.unattended).map(|stated| {
+        UnattendedChoice {
+            value: stated.value,
+            source: unattended_source(stated.from),
+        }
+    })
+}
+
+/// The run record's source of a choice made at `from`.
+pub fn unattended_source(from: UnattendedFrom) -> UnattendedSource {
+    match from {
+        UnattendedFrom::Start => UnattendedSource::Start,
+        UnattendedFrom::Item | UnattendedFrom::Pulls | UnattendedFrom::Queue => {
+            UnattendedSource::Queue
+        }
+        UnattendedFrom::Lane => UnattendedSource::Lane,
+        UnattendedFrom::Project => UnattendedSource::Project,
+    }
+}
+
+/// The pick extension that lets lanes take queue items; see the module documentation.
+pub struct QueuePulls {
+    book: QueueBook,
+    now: Clock,
+    /// The claims mirror a claim is noted in at once (before the store event refreshes it).
+    claims: Option<QueueClaims>,
+    limits: Mutex<QueueLimits>,
+    /// Each project's lane table, as its last pick gave it: the lanes an exhausted item of a
+    /// `stop` queue stops are those whose kind pulls from it.
+    tables: Mutex<BTreeMap<String, Arc<LaneTable>>>,
+}
+
+/// The `queues` settings the settling of a job end reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueLimits {
+    /// Attempts at an item when its queue sets no `max_attempts`.
+    pub max_attempts: u32,
+    /// Failures kept with each item.
+    pub failures_kept: u32,
+}
+
+impl Default for QueueLimits {
+    fn default() -> Self {
+        QueueLimits {
+            max_attempts: 3,
+            failures_kept: 10,
+        }
+    }
+}
+
+impl QueuePulls {
+    pub fn new(book: QueueBook, now: Clock) -> QueuePulls {
+        QueuePulls {
+            book,
+            now,
+            claims: None,
+            limits: Mutex::new(QueueLimits::default()),
+            tables: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub fn limits(&self) -> QueueLimits {
+        *self.limits.lock().unwrap()
+    }
+
+    /// The attempts at an item of `queue` in `project`: the queue's `max_attempts`, else the
+    /// setting.
+    fn max_attempts(&self, project: Option<&str>, queue: &str) -> u32 {
+        project
+            .and_then(|project| self.book.queue(project, queue))
+            .and_then(|queue| queue.max_attempts)
+            .unwrap_or(self.limits().max_attempts)
+    }
+
+    /// Notes each claim in `claims` as it is written, so a claimed item's task is started for the
+    /// landings from the claim's own transaction on.
+    pub fn with_claims(mut self, claims: QueueClaims) -> QueuePulls {
+        self.claims = Some(claims);
+        self
+    }
+
+    pub fn set_limits(&self, limits: QueueLimits) {
+        *self.limits.lock().unwrap() = limits;
+    }
+
+    fn pull(&self, tx: &mut StateTx, lane: &LaneId, priority: Priority) -> ExtensionPick {
+        let Some(context) = pick_context() else {
+            return ExtensionPick::Pass;
+        };
+        self.tables
+            .lock()
+            .unwrap()
+            .insert(context.project.clone(), context.table.clone());
+        if priority == Priority::BeforePicker {
+            match self.stopping_queue(tx, lane, &context) {
+                Ok(Some(queue)) => return ExtensionPick::StopLane(exhausted_text(&queue)),
+                Ok(None) => {}
+                Err(error) => log::error!(
+                    "queues: reading the exhausted items for {lane} of {}: {error:#}",
+                    context.project
+                ),
+            }
+        }
+        match self.try_pull(tx, lane, priority, &context) {
+            Ok(Some(assignment)) => ExtensionPick::Assign(assignment),
+            Ok(None) => ExtensionPick::Pass,
+            Err(error) => {
+                log::error!(
+                    "queues: {lane} of {} takes no item: {error:#}",
+                    context.project
+                );
+                ExtensionPick::Pass
+            }
+        }
+    }
+
+    /// The first queue `lane`'s kind pulls from whose `on_exhausted` is `stop` and that holds an
+    /// exhausted item: while it does, a pulling lane stops at its pick.
+    fn stopping_queue(
+        &self,
+        tx: &StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+    ) -> Result<Option<String>> {
+        let queues = self.book.queues(&context.project);
+        let pulled = pulled_queues(&context.table, &lane.kind);
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        for queue in queues.iter().filter(|queue| {
+            queue.on_exhausted == ExhaustedAction::Stop && pulled.contains(&queue.name)
+        }) {
+            if read_items(&kv, &queue.name)?
+                .iter()
+                .any(|item| item.state == ItemState::Exhausted)
+            {
+                return Ok(Some(queue.name.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What follows from `item` being exhausted in `tx` of `project`: the notice is owed, and for
+    /// a `stop` queue every lane whose kind pulls from it is asked to stop (a running one at its
+    /// job boundary) with [`StopCause::Extension`].
+    fn exhausted(
+        &self,
+        tx: &mut StateTx,
+        project: Option<&str>,
+        item: &Item,
+        now: &str,
+    ) -> Result<()> {
+        owe_exhausted_notice(tx, item)?;
+        let Some(project) = project else {
+            return Ok(());
+        };
+        let stops = self
+            .book
+            .queue(project, &item.queue)
+            .is_some_and(|queue| queue.on_exhausted == ExhaustedAction::Stop);
+        if !stops {
+            return Ok(());
+        }
+        let Some(table) = self.tables.lock().unwrap().get(project).cloned() else {
+            // No pick ran yet, so no lane runs; each stops at its first pick instead.
+            return Ok(());
+        };
+        let stopped = stop_lanes_in(
+            tx,
+            |lane| pulled_queues(&table, &lane.kind).contains(&item.queue),
+            StopCause::Extension {
+                text: exhausted_text(&item.queue),
+            },
+            now,
+        )?;
+        log::info!(
+            "queues: item {} of {} is exhausted; {} pulling lanes of {project} stop",
+            item.seq,
+            item.queue,
+            stopped.len()
+        );
+        Ok(())
+    }
+
+    fn try_pull(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        priority: Priority,
+        context: &PickContext,
+    ) -> Result<Option<Assignment>> {
+        let Some(kind) = context
+            .table
+            .kinds
+            .iter()
+            .find(|kind| kind.name == lane.kind)
+        else {
+            return Ok(None);
+        };
+        let Some(pulls) = kind.raw.get("pulls") else {
+            return Ok(None);
+        };
+        let queues = self.book.queues(&context.project);
+        for entry in parse_pulls(&pulls.value, pulls.line) {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    log::warn!(
+                        "queues: lanes/lanes.toml line {}: {error}; the entry is skipped",
+                        pulls.line
+                    );
+                    continue;
+                }
+            };
+            if entry.priority != priority {
+                continue;
+            }
+            let Some(queue) = queues.iter().find(|queue| queue.name == entry.queue) else {
+                log::warn!(
+                    "queues: lane kind {} pulls queue `{}`, which {} does not declare",
+                    lane.kind,
+                    entry.queue,
+                    context.project
+                );
+                continue;
+            };
+            if let Some(assignment) = self.take(tx, lane, context, &entry, queue, &queues)? {
+                return Ok(Some(assignment));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Claims the oldest eligible item of `entry`'s queue for `lane`, if there is one.
+    fn take(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+        entry: &PullsEntry,
+        queue: &QueueDecl,
+        queues: &[QueueDecl],
+    ) -> Result<Option<Assignment>> {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        let items = read_items(&kv, &queue.name)?;
+        if !items.iter().any(Item::is_takeable) {
+            return Ok(None);
+        }
+        if let Err(reason) = instance_room(tx, &entry.workflow) {
+            log::debug!(
+                "queues: {lane} takes nothing from {}: {reason:?}",
+                queue.name
+            );
+            return Ok(None);
+        }
+        let claimed = claimed_tasks(&read_all_items(&kv)?, queues);
+        let lanes = read_state(&read)?;
+        let lane_tasks: BTreeSet<&TaskId> = lanes
+            .lanes
+            .values()
+            .filter_map(|lane| match &lane.job.as_ref()?.subject {
+                RunSubject::Task(task) => Some(task),
+                RunSubject::Other(_) => None,
+            })
+            .collect();
+        let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
+        let mut eligible = |item: &Item| -> bool {
+            let Some(task) = item.task(queue) else {
+                return true;
+            };
+            let id = TaskId::new(task);
+            context.graph.task(&id).is_some()
+                && !matches!(move_claims.get(task), Ok(Some(_)))
+                && !lane_tasks.contains(&id)
+                && !claimed.contains_key(task)
+                && task_active_run(task).is_none()
+        };
+        let Some(item) = oldest_takeable(&items, &mut eligible) else {
+            return Ok(None);
+        };
+        let mut claimed_item = item.clone();
+        let run = bongos_work_model::new_id();
+        claimed_item.state = ItemState::Claimed;
+        claimed_item.claim = Some(Claim {
+            by: ClaimBy::Lane(lane.to_string()),
+            run: run.clone(),
+            since: (self.now)(),
+        });
+        let task = claimed_item.task(queue).map(TaskId::new);
+        // A job with no task has no task branch: it runs on a run branch of the entry's
+        // repository from its base, merged into its `merge_into` at success.
+        let tree = task.is_none().then(|| ExtensionTree {
+            repo: entry.repo.clone(),
+            base: entry.base.clone(),
+            merge_into: entry.merge_into.clone(),
+        });
+        let assignment = Assignment {
+            work: AssignedWork::Extension {
+                kind: QUEUE_WORK.to_string(),
+                task,
+                payload: serde_json::json!({
+                    "queue": queue.name,
+                    "item": claimed_item.id,
+                    "seq": claimed_item.seq,
+                }),
+                tree,
+            },
+            workflow: entry.workflow.clone(),
+            inputs: item_inputs(entry, &claimed_item),
+            rank: RankKey { levels: Vec::new() },
+            reason: format!("queue {} item {}", queue.name, claimed_item.seq),
+            owner_change: Vec::new(),
+            refresh_first: false,
+            refresh: None,
+            run_id: Some(run),
+            unattended: item_unattended(&claimed_item, entry, queue),
+        };
+        put_item(tx, &claimed_item)?;
+        if let Some(claims) = &self.claims {
+            claims.note_claim(&context.project, &claimed_item, queue);
+        }
+        log::info!(
+            "queues: {lane} of {} claims item {} of {}",
+            context.project,
+            claimed_item.seq,
+            queue.name
+        );
+        Ok(Some(assignment))
+    }
+}
+
+impl QueuePulls {
+    /// Settles the item a queue job's change is about, in the change's transaction; see
+    /// [`PickExtension::job_changed`] of [`QueuePulls`].
+    fn settle(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        job: &JobRecord,
+        change: &JobChange,
+    ) -> Result<Option<LaneAfterJob>> {
+        let now = (self.now)();
+        let item = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?
+            .into_iter()
+            .find(|item| {
+                item.is_claimed()
+                    && item
+                        .claim
+                        .as_ref()
+                        .is_some_and(|claim| claim.run == job.run_id)
+            });
+        let ended_by = format!("lane {lane}");
+        let short = short_run(&job.run_id);
+        // A change of a job whose item is settled already (or was never claimed by it): the
+        // item is left as it is, so each end settles it once. A failed run is still closed, so it
+        // never stays open beside the lane.
+        let Some(mut item) = item else {
+            return Ok(match change {
+                JobChange::NotStarted { .. } => None,
+                JobChange::Lifecycle(Lifecycle::Halted) => Some(LaneAfterJob::KeepRunning),
+                JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => Some(
+                    LaneAfterJob::CloseRun("closed by its queue: an attempt failed".to_string()),
+                ),
+                _ => Some(LaneAfterJob::Idle),
+            });
+        };
+        let after = match change {
+            JobChange::Lifecycle(Lifecycle::Ended(EndState::Succeeded)) => {
+                item.state = ItemState::Done;
+                item.claim = None;
+                item.ended = Some(Ended {
+                    by: ended_by,
+                    at: now,
+                    why: format!("run {short} succeeded"),
+                });
+                Some(LaneAfterJob::Idle)
+            }
+            // A failed run can still be retried, so the item never reopens beside it: the run is
+            // closed first, and its `Cancelled` settles the attempt.
+            JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => {
+                return Ok(Some(LaneAfterJob::CloseRun(format!(
+                    "closed by queue {}: attempt {} failed",
+                    item.queue,
+                    item.attempts + 1
+                ))));
+            }
+            JobChange::Lifecycle(Lifecycle::Cancelled) => {
+                match run_failure(&job.run_id) {
+                    Some(reason) => {
+                        let project = transaction_project();
+                        let max_attempts = self.max_attempts(project.as_deref(), &item.queue);
+                        count_failure(
+                            &mut item,
+                            &job.run_id,
+                            reason,
+                            self.limits(),
+                            max_attempts,
+                            ended_by,
+                            now.clone(),
+                        );
+                        if item.state == ItemState::Exhausted {
+                            self.exhausted(tx, project.as_deref(), &item, &now)?;
+                        }
+                    }
+                    // A person cancelled a run that had not failed: no attempt.
+                    None => {
+                        item.state = ItemState::Open;
+                        item.claim = None;
+                    }
+                }
+                Some(LaneAfterJob::Idle)
+            }
+            // Halted, paused or waiting on a person: the claim stays with the run.
+            JobChange::Lifecycle(_) => return Ok(Some(LaneAfterJob::KeepRunning)),
+            JobChange::Refused { reason } => {
+                item.state = ItemState::Open;
+                item.claim = None;
+                item.refused = Some(ItemRefusal {
+                    reason: reason.clone(),
+                    at: now,
+                    workflow: Some(job.workflow.clone()),
+                });
+                Some(LaneAfterJob::Idle)
+            }
+            // The lane follows 48's own handling (a refusing before-job hook leaves it waiting
+            // with the hook's output, a drop idle), so a failing hook is not run again at once.
+            JobChange::NotStarted { .. } => {
+                item.state = ItemState::Open;
+                item.claim = None;
+                item.refused = None;
+                None
+            }
+        };
+        put_item(tx, &item)?;
+        log::info!(
+            "queues: item {} of {} is {:?} after run {short} ({change:?})",
+            item.seq,
+            item.queue,
+            item.state
+        );
+        Ok(after)
+    }
+}
+
+/// What [`QueuePulls::reconcile_claims`] did, by item sequence number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Reopened with no attempt: the run never started, or a person cancelled it.
+    pub reopened: Vec<u64>,
+    /// The run failed: its attempt was counted (and the run closed first when it was not).
+    pub counted: Vec<u64>,
+    /// The run succeeded.
+    pub done: Vec<u64>,
+    /// The run is live, halted or waits on a person, or could not be closed: the claim stays.
+    pub kept: Vec<u64>,
+}
+
+/// How a claim is settled at a reconcile.
+enum ClaimEnd {
+    Reopen,
+    Done,
+    Failed(String),
+    Keep,
+}
+
+impl QueuePulls {
+    /// Settles, before the first pick of a writer, every claimed item of `project` (the store
+    /// `writer` writes) whose run ended while nothing watched it, reading the run records of
+    /// `engine` only: a run with no record never started (the crash fell between the pick and the
+    /// start), so the item reopens with no attempt; a run that succeeded makes it done; a failed
+    /// run is closed first with the engine's cancel, and then, as a cancelled run that had failed,
+    /// counts one attempt with its failure, reopening or exhausting the item; a cancelled run that
+    /// had not failed reopens it with no attempt; a live, halted or waiting run (an interrupted
+    /// one too) keeps its claim. The item changes are one transaction, and an item settled
+    /// meanwhile (the cancel's own change reached a lane) is left as it is, so an attempt counts
+    /// once. With nothing to settle it writes nothing.
+    pub fn reconcile_claims(
+        &self,
+        project: &str,
+        writer: &StateWriter,
+        engine: &dyn JobEngine,
+        cx: &mut App,
+    ) -> Result<Reconciled> {
+        let (claimed, marked) = writer.read(|read| {
+            let kv = read.kv(QUEUES_NAMESPACE);
+            let claimed: Vec<Item> = read_all_items(&kv)?
+                .into_iter()
+                .filter(Item::is_claimed)
+                .collect();
+            Ok((claimed, kv.get(RECONCILE_KEY)?.is_some()))
+        })?;
+        let mut ends = Vec::new();
+        for item in &claimed {
+            let Some(claim) = &item.claim else {
+                continue;
+            };
+            let run = claim.run.clone();
+            let end = self.claim_end(item, &run, engine, cx);
+            ends.push((item.id.clone(), run, end));
+        }
+        let mut reconciled = Reconciled::default();
+        let writes = marked
+            || ends
+                .iter()
+                .any(|(_, _, end)| !matches!(end, ClaimEnd::Keep));
+        if !writes {
+            reconciled.kept = claimed.iter().map(|item| item.seq).collect();
+            return Ok(reconciled);
+        }
+        let now = (self.now)();
+        writer.transact(|tx| {
+            let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+            for (id, run, end) in &ends {
+                let Some(mut item) = items
+                    .iter()
+                    .find(|item| {
+                        &item.id == id
+                            && item.is_claimed()
+                            && item.claim.as_ref().is_some_and(|claim| &claim.run == run)
+                    })
+                    .cloned()
+                else {
+                    continue;
+                };
+                let short = short_run(run);
+                match end {
+                    ClaimEnd::Keep => {
+                        reconciled.kept.push(item.seq);
+                        continue;
+                    }
+                    ClaimEnd::Reopen => {
+                        item.state = ItemState::Open;
+                        item.claim = None;
+                        reconciled.reopened.push(item.seq);
+                    }
+                    ClaimEnd::Done => {
+                        item.state = ItemState::Done;
+                        item.claim = None;
+                        item.ended = Some(Ended {
+                            by: "queues".to_string(),
+                            at: now.clone(),
+                            why: format!("run {short} succeeded"),
+                        });
+                        reconciled.done.push(item.seq);
+                    }
+                    ClaimEnd::Failed(reason) => {
+                        let max_attempts = self.max_attempts(Some(project), &item.queue);
+                        count_failure(
+                            &mut item,
+                            run,
+                            reason.clone(),
+                            self.limits(),
+                            max_attempts,
+                            "queues".to_string(),
+                            now.clone(),
+                        );
+                        if item.state == ItemState::Exhausted {
+                            self.exhausted(tx, Some(project), &item, &now)?;
+                        }
+                        reconciled.counted.push(item.seq);
+                    }
+                }
+                put_item(tx, &item)?;
+                log::info!(
+                    "queues: reconciled item {} of {} of {project} after run {short}: {:?}",
+                    item.seq,
+                    item.queue,
+                    item.state
+                );
+            }
+            if marked {
+                tx.kv(QUEUES_NAMESPACE).delete(RECONCILE_KEY)?;
+            }
+            Ok(())
+        })?;
+        Ok(reconciled)
+    }
+
+    /// Settles the item a lane claimed for run `run` that a person cancelled while no lane held
+    /// the run (so no job end settles it, and only the next writer start's reconcile would):
+    /// `failure` is the failure the run's last end recorded, which counts an attempt and reopens
+    /// or exhausts the item; with none the item reopens with no attempt. The engine's cancel
+    /// takes no note, so none is attached to the person's cancel. The item settled, `None` when
+    /// no item is claimed by a lane for that run (settled already).
+    pub fn settle_cancelled_unheld(
+        &self,
+        project: &str,
+        writer: &StateWriter,
+        run: &str,
+        failure: Option<String>,
+    ) -> Result<Option<Item>> {
+        let now = (self.now)();
+        let end = TriggerRunEnd::Cancelled { failure };
+        writer.transact(|tx| {
+            settle_unheld_lane_claim(
+                tx,
+                run,
+                &end,
+                self.limits(),
+                |queue| self.max_attempts(Some(project), queue),
+                &now,
+            )
+        })
+    }
+
+    /// How the claim of `item` on `run` settles, from the run's record; a failed run is closed
+    /// here first.
+    fn claim_end(&self, item: &Item, run: &str, engine: &dyn JobEngine, cx: &mut App) -> ClaimEnd {
+        if !engine.has_record(run, cx) {
+            return ClaimEnd::Reopen;
+        }
+        match engine.run_status(run) {
+            Some(RunStatus::Succeeded) => ClaimEnd::Done,
+            Some(RunStatus::Cancelled) => match engine.run_failure(run) {
+                Some(reason) => ClaimEnd::Failed(reason),
+                None => ClaimEnd::Reopen,
+            },
+            Some(RunStatus::Failed) => {
+                // The engine's cancel takes no note, so the note is only logged.
+                let note = format!(
+                    "closed by queue {}: attempt {} failed",
+                    item.queue,
+                    item.attempts + 1
+                );
+                log::info!("queues: cancelling run {run}: {note}");
+                match engine.cancel_run(run, cx) {
+                    Ok(()) => ClaimEnd::Failed(
+                        engine
+                            .run_failure(run)
+                            .unwrap_or_else(|| "failed".to_string()),
+                    ),
+                    Err(error) => {
+                        log::error!(
+                            "queues: cancelling run {run} ({note}): {error}; the claim stays until a later reconcile"
+                        );
+                        ClaimEnd::Keep
+                    }
+                }
+            }
+            // A record the engine did not load is never taken for ended on doubt.
+            Some(_) | None => ClaimEnd::Keep,
+        }
+    }
+}
+
+impl PickExtension for QueuePulls {
+    fn before_pick(&self, tx: &mut StateTx, lane: &LaneId) -> ExtensionPick {
+        self.pull(tx, lane, Priority::BeforePicker)
+    }
+
+    fn after_pick(&self, tx: &mut StateTx, lane: &LaneId) -> ExtensionPick {
+        self.pull(tx, lane, Priority::AfterPicker)
+    }
+
+    /// Settles a queue job's item: a success makes it `Done`; a failure first closes the run
+    /// (the lane keeps it), and that `Cancelled` counts the attempt, records the failure and
+    /// reopens the item, or exhausts it once its attempts ran out; a cancel with no failure
+    /// reopens it with no attempt; while the run is halted or waits on a person the claim stays
+    /// and the lane keeps running; a refused start reopens it with `refused` set; a job that
+    /// never reached the run engine reopens it with `refused` unset. Every end leaves the lane
+    /// idle, never halted.
+    fn job_changed(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        job: &JobRecord,
+        change: JobChange,
+    ) -> Option<LaneAfterJob> {
+        if job.extension.as_deref() != Some(QUEUE_WORK) {
+            return None;
+        }
+        match self.settle(tx, lane, job, &change) {
+            Ok(after) => {
+                // A run of the workflow ended, which may have freed an instance. A failed run
+                // still holds its instance until it is closed, so its failure frees nothing.
+                if matches!(
+                    change,
+                    JobChange::Lifecycle(
+                        Lifecycle::Ended(EndState::Succeeded) | Lifecycle::Cancelled
+                    )
+                ) && let Err(error) = clear_refused_in(tx, Some(&job.workflow))
+                {
+                    log::error!(
+                        "queues: clearing the refused items of {}: {error:#}",
+                        job.workflow
+                    );
+                }
+                after
+            }
+            Err(error) => {
+                log::error!(
+                    "queues: settling the item of run {} ({change:?}): {error:#}",
+                    job.run_id
+                );
+                match change {
+                    JobChange::NotStarted { .. } => None,
+                    JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed)) => {
+                        Some(LaneAfterJob::CloseRun(
+                            "closed by its queue: an attempt failed".to_string(),
+                        ))
+                    }
+                    JobChange::Lifecycle(
+                        Lifecycle::Ended(EndState::Succeeded) | Lifecycle::Cancelled,
+                    )
+                    | JobChange::Refused { .. } => Some(LaneAfterJob::Idle),
+                    JobChange::Lifecycle(_) => Some(LaneAfterJob::KeepRunning),
+                }
+            }
+        }
+    }
+
+    /// The queue jobs the lanes run, the items free lanes would pull, and each queue's open,
+    /// refused and exhausted items, as the claims mirror last read them, of `project` only.
+    fn explain(&self, project: &str, state: &LanesState, table: &LaneTable) -> Vec<String> {
+        let Some(claims) = &self.claims else {
+            return Vec::new();
+        };
+        claims.lines(project, state, table)
+    }
+}
+
+/// Clears `refused` on the items whose refused start was of `workflow` (every refused item with
+/// `None`), in `tx`. Returns how many were cleared.
+pub fn clear_refused_in(tx: &mut StateTx, workflow: Option<&str>) -> Result<usize> {
+    let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
+    let mut cleared = 0;
+    for mut item in items {
+        let Some(refusal) = &item.refused else {
+            continue;
+        };
+        if workflow.is_some_and(|workflow| refusal.workflow.as_deref() != Some(workflow)) {
+            continue;
+        }
+        item.refused = None;
+        put_item(tx, &item)?;
+        cleared += 1;
+    }
+    Ok(cleared)
+}
+
+/// Clears `refused` on every refused item of the store `writer` writes, in one transaction (a
+/// new verified commit, or a pulling lane that left `Waiting`). A store with none is not
+/// written.
+pub fn clear_refused(writer: &StateWriter, workflow: Option<&str>) -> Result<usize> {
+    let any = writer.read(|read| {
+        Ok(read_all_items(&read.kv(QUEUES_NAMESPACE))?
+            .iter()
+            .any(|item| item.refused.is_some()))
+    })?;
+    if !any {
+        return Ok(0);
+    }
+    writer.transact(|tx| clear_refused_in(tx, workflow))
+}
+
+/// Clears `refused` on the refused items of `queues` in the store `writer` writes, in one
+/// transaction (a lane pulling them left `Waiting`). Nothing is written when none is refused.
+pub(crate) fn clear_refused_of_queues(
+    writer: &StateWriter,
+    queues: &BTreeSet<String>,
+) -> Result<usize> {
+    let refused = |item: &Item| item.refused.is_some() && queues.contains(&item.queue);
+    let any = writer.read(|read| {
+        Ok(read_all_items(&read.kv(QUEUES_NAMESPACE))?
+            .iter()
+            .any(refused))
+    })?;
+    if !any {
+        return Ok(0);
+    }
+    writer.transact(|tx| {
+        let mut cleared = 0;
+        for mut item in read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))? {
+            if refused(&item) {
+                item.refused = None;
+                put_item(tx, &item)?;
+                cleared += 1;
+            }
+        }
+        Ok(cleared)
+    })
+}
+
+/// The queues the lanes of kind `kind` in `table` pull from.
+pub(crate) fn pulled_queues(table: &bongos_lanes_model::LaneTable, kind: &str) -> BTreeSet<String> {
+    table
+        .kinds
+        .iter()
+        .filter(|declared| declared.name == kind)
+        .filter_map(|declared| declared.raw.get("pulls"))
+        .flat_map(|pulls| parse_pulls(&pulls.value, pulls.line))
+        .filter_map(|entry| entry.ok().map(|entry| entry.queue))
+        .collect()
+}
+
+/// The queues lane kind `kind` of lane table text `lanes_toml` pulls before the picker.
+fn before_picker_queues(lanes_toml: &str, kind: &str) -> Vec<String> {
+    let Ok(kinds) = lane_fields(lanes_toml) else {
+        return Vec::new();
+    };
+    let Some(fields) = kinds.get(kind) else {
+        return Vec::new();
+    };
+    fields
+        .pulls
+        .iter()
+        .filter_map(|entry| parse_pulls_entry(&entry.value, entry.line).ok())
+        .filter(|entry| entry.priority == Priority::BeforePicker)
+        .map(|entry| entry.queue)
+        .collect()
+}
+
+/// The lane job pools' [`ArrivedFirst`] over `book`: as a picker job asks for its pools it marks
+/// the last item of each declared queue the lane's kind pulls before the picker; once they are
+/// granted it names the first of those queues holding a takeable item numbered past its mark.
+pub fn arrivals(book: QueueBook) -> ArrivedFirst {
+    Rc::new(move |lane, hcx, lanes_toml| {
+        let lane = lane.clone();
+        let project = hcx.project().to_string();
+        let queues: Vec<String> = before_picker_queues(lanes_toml, &lane.kind)
+            .into_iter()
+            .filter(|queue| book.queue(&project, queue).is_some())
+            .collect();
+        if queues.is_empty() {
+            return None;
+        }
+        let writer = hcx.writer().clone();
+        let marks = writer.read(|read| {
+            queues
+                .iter()
+                .map(|queue| Ok((queue.clone(), last_seq(read, queue)?)))
+                .collect::<Result<Vec<_>>>()
+        });
+        let marks = match marks {
+            Ok(marks) => marks,
+            Err(error) => {
+                log::warn!("queues: marking the queues {lane} of {project} pulls: {error:#}");
+                return None;
+            }
+        };
+        Some(Box::new(move || {
+            let arrived = writer.read(|read| {
+                let kv = read.kv(QUEUES_NAMESPACE);
+                for (queue, mark) in &marks {
+                    if read_items(&kv, queue)?
+                        .iter()
+                        .any(|item| item.seq > *mark && item.is_takeable())
+                    {
+                        return Ok(Some(queue.clone()));
+                    }
+                }
+                Ok(None)
+            });
+            arrived.unwrap_or_else(|error| {
+                log::warn!("queues: reading the queues {lane} of {project} pulls: {error:#}");
+                None
+            })
+        }) as ArrivedCheck)
+    })
+}
+
+/// What the mirror keeps of one project's items.
+#[derive(Clone, Default)]
+struct ProjectClaims {
+    /// The claimed items' tasks, with the claim's text.
+    tasks: BTreeMap<String, String>,
+    /// The claimed items by their reserved run, as text.
+    runs: BTreeMap<String, String>,
+    /// Each queue's open (takeable), refused and exhausted items.
+    counts: BTreeMap<String, (usize, usize, usize)>,
+    /// Each queue's takeable items in push order, by sequence number, with their fields as text.
+    takeable: BTreeMap<String, Vec<(u64, String)>>,
+    /// The `stop` queues holding an exhausted item.
+    stopping: BTreeSet<String>,
+}
+
+/// The fields of `item` as the dry run shows them: `name text`, by name.
+fn fields_text(item: &Item) -> String {
+    item.fields
+        .iter()
+        .map(|(name, text)| format!("{name} {text}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The tasks of each project's claimed items, as last read from its store.
+#[derive(Clone, Default)]
+pub struct QueueClaims(Arc<Mutex<BTreeMap<String, ProjectClaims>>>);
+
+impl QueueClaims {
+    /// Reads the claimed items' tasks of `project` from `read`, with the queues of `book`.
+    pub fn refresh(&self, project: &str, read: &StateRead, book: &QueueBook) -> Result<()> {
+        let items = read_all_items(&read.kv(QUEUES_NAMESPACE))?;
+        let queues = book.queues(project);
+        let mut claims = ProjectClaims {
+            tasks: claimed_tasks(&items, &queues),
+            ..ProjectClaims::default()
+        };
+        for item in &items {
+            if item.is_takeable() {
+                claims
+                    .takeable
+                    .entry(item.queue.clone())
+                    .or_default()
+                    .push((item.seq, fields_text(item)));
+            }
+            if item.state == ItemState::Exhausted
+                && queues.iter().any(|queue| {
+                    queue.name == item.queue && queue.on_exhausted == ExhaustedAction::Stop
+                })
+            {
+                claims.stopping.insert(item.queue.clone());
+            }
+            if let (true, Some(claim)) = (item.is_claimed(), &item.claim) {
+                claims.runs.insert(claim.run.clone(), claim_text(item));
+            }
+            let counts = claims.counts.entry(item.queue.clone()).or_default();
+            if item.is_takeable() {
+                counts.0 += 1;
+            } else if item.state == ItemState::Open && item.refused.is_some() {
+                counts.1 += 1;
+            } else if item.state == ItemState::Exhausted {
+                counts.2 += 1;
+            }
+        }
+        self.0.lock().unwrap().insert(project.to_string(), claims);
+        Ok(())
+    }
+
+    /// Notes the claim of `item` (of `queue`) in `project` at once, from the claim's own
+    /// transaction. Should that transaction not commit, the next refresh drops it again; until
+    /// then its task only counts as started, which never lets a landing through.
+    pub fn note_claim(&self, project: &str, item: &Item, queue: &QueueDecl) {
+        let mut projects = self.0.lock().unwrap();
+        let claims = projects.entry(project.to_string()).or_default();
+        if let Some(task) = item.task(queue) {
+            claims.tasks.insert(task.to_string(), claim_text(item));
+        }
+        if let Some(claim) = &item.claim {
+            claims.runs.insert(claim.run.clone(), claim_text(item));
+        }
+    }
+
+    /// The dry run's lines of `project`, whose lanes `state` holds and run with `table`: each
+    /// lane's queue job; the item each free lane would pull before the picker (the oldest open
+    /// one not shown for a lane before it), or its stop while a `stop` queue it pulls holds an
+    /// exhausted item; the open items of each queue pulled after the picker; then each queue's
+    /// items that wait.
+    fn lines(&self, project: &str, state: &LanesState, table: &LaneTable) -> Vec<String> {
+        let projects = self.0.lock().unwrap();
+        let none = ProjectClaims::default();
+        let claims = projects.get(project).unwrap_or(&none);
+        let mut lines = Vec::new();
+        let mut shown: BTreeMap<String, usize> = BTreeMap::new();
+        let mut after_picker: Vec<String> = Vec::new();
+        for kind in &table.kinds {
+            let entries: Vec<PullsEntry> = kind
+                .raw
+                .get("pulls")
+                .map(|pulls| {
+                    parse_pulls(&pulls.value, pulls.line)
+                        .into_iter()
+                        .filter_map(Result::ok)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for entry in &entries {
+                if entry.priority == Priority::AfterPicker && !after_picker.contains(&entry.queue) {
+                    after_picker.push(entry.queue.clone());
+                }
+            }
+            for index in 1..=kind.count {
+                let lane = LaneId::new(kind.name.clone(), index);
+                let record = state.lanes.get(&lane);
+                if let Some(job) = record.and_then(|record| record.job.as_ref()) {
+                    if job.extension.as_deref() == Some(QUEUE_WORK) {
+                        let text = claims.runs.get(&job.run_id).cloned().unwrap_or_else(|| {
+                            format!("a queue item (run {})", short_run(&job.run_id))
+                        });
+                        lines.push(format!("{lane} runs {text}"));
+                    }
+                    continue;
+                }
+                if record.is_some_and(|record| record.state != LaneState::Idle) {
+                    continue;
+                }
+                if let Some(queue) = entries
+                    .iter()
+                    .find(|entry| claims.stopping.contains(&entry.queue))
+                {
+                    lines.push(format!(
+                        "{lane} would stop: {}",
+                        exhausted_text(&queue.queue)
+                    ));
+                    continue;
+                }
+                for entry in entries
+                    .iter()
+                    .filter(|entry| entry.priority == Priority::BeforePicker)
+                {
+                    let next = shown.entry(entry.queue.clone()).or_default();
+                    let Some((seq, fields)) = claims
+                        .takeable
+                        .get(&entry.queue)
+                        .and_then(|items| items.get(*next))
+                    else {
+                        continue;
+                    };
+                    *next += 1;
+                    let fields = if fields.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({fields})")
+                    };
+                    lines.push(format!(
+                        "{lane} would pull {} item {seq}{fields} before the picker",
+                        entry.queue
+                    ));
+                    break;
+                }
+            }
+        }
+        for queue in &after_picker {
+            let open = claims.takeable.get(queue).map_or(0, Vec::len);
+            let left = open.saturating_sub(shown.get(queue).copied().unwrap_or(0));
+            lines.push(format!("{queue}: {left} open, after the picker"));
+        }
+        for (queue, (open, refused, exhausted)) in &claims.counts {
+            if open + refused + exhausted == 0 {
+                continue;
+            }
+            lines.push(format!(
+                "queue {queue}: {open} open, {refused} refused until a change, {exhausted} exhausted"
+            ));
+        }
+        lines
+    }
+
+    /// Forgets `project` (its writer is gone).
+    pub fn forget(&self, project: &str) {
+        self.0.lock().unwrap().remove(project);
+    }
+
+    /// The claim on task `task`, in any project, as text.
+    pub fn claim_on(&self, task: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .find_map(|claims| claims.tasks.get(task).cloned())
+    }
+
+    /// The live source that makes a claimed item's task started.
+    pub fn source(&self) -> QueueClaimsSource {
+        QueueClaimsSource(self.clone())
+    }
+}
+
+/// Makes the task of a claimed item started while the claim lasts, so a landing never changes the
+/// shape of work an item's job is on.
+pub struct QueueClaimsSource(QueueClaims);
+
+impl LiveSource for QueueClaimsSource {
+    fn name(&self) -> &str {
+        CLAIMS_SOURCE
+    }
+
+    fn started(&self, task_id: &str) -> bool {
+        self.0.claim_on(task_id).is_some()
+    }
+}

@@ -46,7 +46,68 @@ pub trait LanesViewSection {
     fn decorate(&self, element: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
         element
     }
+    /// What `enter` does on row `row` of the section; `None` does nothing.
+    fn enter(&self, _row: usize, _cx: &App) -> Option<SectionCommand> {
+        None
+    }
+    /// The view's point moved to row `row` of this section, or left it (`None`), so a handler
+    /// attached in [`Self::decorate`] knows which row it acts on.
+    fn point_at(&self, _row: Option<usize>) {}
 }
+
+/// What a key on a section's row asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SectionCommand {
+    /// Shows the run `.0`, as `enter` does on a lane.
+    OpenRun(String),
+    /// Runs the registered handler of the action named `action` on `subject` (see
+    /// [`SectionActions`]).
+    Action { action: String, subject: String },
+}
+
+type SectionHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// The handlers of the actions sections ask for by name (`queue: show`, `trigger: show`,
+/// `pool: release`), registered by the feature that owns the action.
+#[derive(Default, Clone)]
+pub struct SectionActions {
+    handlers: std::collections::BTreeMap<String, SectionHandler>,
+}
+
+impl Global for SectionActions {}
+
+impl SectionActions {
+    /// Registers `handler` for `action`; a later registration replaces it.
+    pub fn register(
+        action: &str,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        cx.default_global::<Self>()
+            .handlers
+            .insert(action.to_string(), Rc::new(handler));
+    }
+
+    /// Runs the handler of `action` on `subject`. False when none is registered.
+    pub fn run(action: &str, subject: &str, window: &mut Window, cx: &mut App) -> bool {
+        let handler = cx
+            .try_global::<Self>()
+            .and_then(|actions| actions.handlers.get(action).cloned());
+        match handler {
+            Some(handler) => {
+                handler(subject, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Set whenever a registered section has new facts to show; open views read again.
+#[derive(Default)]
+struct SectionsChanged(u64);
+
+impl Global for SectionsChanged {}
 
 /// The registered sections of the Lanes view, in the order they were registered.
 #[derive(Default, Clone)]
@@ -60,6 +121,12 @@ impl LanesViewSections {
     /// Registers `section`; views opened afterwards show it.
     pub fn register(section: Arc<dyn LanesViewSection>, cx: &mut App) {
         cx.default_global::<Self>().sections.push(section);
+    }
+
+    /// Tells the open views that a section has new facts (read in the background): they read the
+    /// sections again.
+    pub fn changed(cx: &mut App) {
+        cx.default_global::<SectionsChanged>().0 += 1;
     }
 
     /// Registers the formatter of the text of a lane's wait (see [`WaitTextFormatters`]).
@@ -107,6 +174,8 @@ pub mod lanes_view {
 pub enum LanesViewCommand {
     OpenTask(TaskId),
     OpenRun(String),
+    /// What a key asked on a row of a registered section.
+    Section(SectionCommand),
     Pause(LaneId),
     Continue(LaneId),
     Stop(LaneId),
@@ -256,6 +325,8 @@ impl LanesView {
             _changes_task: None,
         };
         view.refresh(cx);
+        cx.observe_global::<SectionsChanged>(|this, cx| this.refresh(cx))
+            .detach();
         view._changes_task = view.source.changes().map(|mut changes| {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
                 while changes.next().await.is_some() {
@@ -343,7 +414,19 @@ impl LanesView {
         }
         let len = self.point_rows().len();
         self.point = self.point.min(len.saturating_sub(1));
+        self.tell_sections_the_point();
         cx.notify();
+    }
+
+    /// Tells each section which of its rows the point is on, if any.
+    fn tell_sections_the_point(&self) {
+        let at = self.point();
+        for (index, section) in self.sections.iter().enumerate() {
+            section.section.point_at(match at {
+                Some(PointRow::Section(of, row)) if of == index => Some(row),
+                _ => None,
+            });
+        }
     }
 
     /// Every row the point can be on, in order: the lanes, what needs a person, then the rows
@@ -377,6 +460,7 @@ impl LanesView {
             PointRow::Section(section, _) => self.sections[section].handle.clone(),
             _ => self.focus_handle.clone(),
         };
+        self.tell_sections_the_point();
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -403,8 +487,18 @@ impl LanesView {
         }
     }
 
-    /// `enter`: asks to open the run of the lane at point.
+    /// `enter`: asks to open the run of the lane at point; on a row of a section, what the section
+    /// does for it.
     pub fn open_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(PointRow::Section(index, row)) = self.point() {
+            let command = self.sections[index].section.enter(row, cx);
+            match command {
+                Some(SectionCommand::OpenRun(run)) => cx.emit(LanesViewCommand::OpenRun(run)),
+                Some(command) => cx.emit(LanesViewCommand::Section(command)),
+                None => {}
+            }
+            return;
+        }
         if let Some((_, _, Some(run))) = self.lane_at_point() {
             cx.emit(LanesViewCommand::OpenRun(run));
         }
