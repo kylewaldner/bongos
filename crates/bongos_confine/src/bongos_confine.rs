@@ -669,16 +669,16 @@ fn check_protected(
     protected: &[ProtectedLocation],
 ) -> Result<(), ConfineError> {
     for location in protected {
-        let forms = protected::forms(&location.path);
         for (given, root) in roots {
-            let overlaps = forms
-                .iter()
-                .any(|form| protected::overlaps(root, form) || protected::overlaps(given, form));
-            if overlaps {
+            let dirs = [given.clone(), root.clone()];
+            if let Some(found) = protected::overlaps(&dirs, std::slice::from_ref(location))
+                .into_iter()
+                .next()
+            {
                 return Err(ConfineError::ProtectedLocation {
                     path: root.clone(),
-                    kind: location.kind,
-                    protected: location.path.clone(),
+                    kind: found.kind,
+                    protected: found.protected,
                 });
             }
         }
