@@ -12,26 +12,28 @@
 //! valid at the landing check's time and covers the change ([`ProjectRepo::covering_grant`]), and
 //! then writes an unsigned row of basis `Grant` naming it. That row never counts by itself: the
 //! check runs again in the queue and reads the grants and revocations again, so a grant that
-//! expired or was revoked while the change waited no longer lands it. The engine never signs.
+//! expired or was revoked while the change waited no longer lands it, and the landing's state
+//! transaction (step 8) reads its revocation once more, so a revocation committed during the
+//! in-queue checks stops it too. The engine never signs.
 
 use std::collections::HashSet;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_approvals_model::{
-    ApprovalGrant, AuthorKind as GrantAuthorKind, ChangeFacts, GrantScope, SignedGrant, covers,
-    verify_grant,
+    ApprovalGrant, AuthorKind as GrantAuthorKind, ChangeFacts, GrantScope, KeyLookup, SignedGrant,
+    TrustedApprovers, covers, verify_grant,
 };
 use bongos_project_repo_model::checks::{ApprovalBasis, ApprovalOpinion, own_subtree};
 use bongos_project_repo_model::{AuthorKind, ChangeSummary, DefinitionTree};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::approval::{ApprovalRecord, AuthorPart};
+use crate::approval::{ApprovalRecord, AuthorPart, SIGNED_LINE_MAX_AGE};
 use crate::changes::ChangeRow;
 use crate::create::ProjectRepo;
 use crate::integrity::APPROVAL_ROOT_KEY_ID_KEY;
 use crate::sink::RepoCommand;
-use crate::state::StateWriter;
+use crate::state::{StateTx, StateWriter};
 
 /// The `kv` namespace of the grants and their revocations, keyed by grant id. Only the engine
 /// writes it.
@@ -80,6 +82,8 @@ pub(crate) fn grant_line(grant: &ApprovalGrant) -> String {
 /// in no class.
 fn grant_kind(kind: AuthorKind) -> Option<GrantAuthorKind> {
     match kind {
+        // A claimed person is in the person class on purpose: `judge` treats a claimed person's
+        // change as a person's, so a grant does too.
         AuthorKind::Person | AuthorKind::PersonClaimed => Some(GrantAuthorKind::Person),
         AuthorKind::Agent | AuthorKind::Workflow | AuthorKind::Healer => {
             Some(GrantAuthorKind::Agent)
@@ -92,10 +96,31 @@ fn time_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// Whether the trusted approvers say `key_id` was retired by `now`.
+fn key_retired_by(trusted: &dyn TrustedApprovers, key_id: &str, now: DateTime<Utc>) -> bool {
+    matches!(
+        trusted.lookup(key_id, now),
+        KeyLookup::Retired { retired_at, .. } if retired_at <= now
+    )
+}
+
+/// Whether the grant `grant_id` no longer stands in `tx`: revoked, or never taken. The landing's
+/// step 8 reads it again in its own transaction, so a revocation that committed after the grant
+/// was judged stops the landing.
+pub(crate) fn grant_withdrawn(tx: &mut StateTx, grant_id: &str) -> Result<bool> {
+    Ok(
+        match tx.engine_kv(APPROVAL_GRANTS_NAMESPACE).get(grant_id)? {
+            Some(value) => GrantEntry::read(value)?.revoked_at.is_some(),
+            None => true,
+        },
+    )
+}
+
 impl ProjectRepo {
     /// Takes the signed grant `line` ([`SignedGrant::to_line`]): on this process's writer, or
-    /// through the host that holds it. Refused unless it verifies, names this project, is valid at
-    /// the engine's clock (`now` when none is set) and its id was never taken or revoked.
+    /// through the host that holds it. Refused unless it verifies, its key is not retired, it
+    /// names this project, was signed within the last few minutes and is valid at the engine's
+    /// clock (`now` when none is set), and its id was never taken or revoked.
     pub async fn add_grant(&self, line: &str, now: DateTime<Utc>) -> Result<()> {
         if self.writer_or_error().is_err() && self.sink().is_some() {
             self.send_command(RepoCommand::AddGrant {
@@ -142,9 +167,24 @@ impl ProjectRepo {
             )
         })?;
         let now = self.engine.clock_or(now);
+        if key_retired_by(trusted.as_ref(), &grant.key_id, now) {
+            bail!(
+                "approval grant {} does not verify: its key is retired",
+                grant.grant_id
+            );
+        }
         if grant.created_at > now + CREATED_SKEW {
             bail!(
                 "approval grant {} is dated {}, after the host's clock",
+                grant.grant_id,
+                grant.created_at
+            );
+        }
+        // A grant is verified at its own date, so one signed long ago could carry a key retired
+        // since: it is taken only fresh, as a window's signed approval is.
+        if grant.created_at < now - SIGNED_LINE_MAX_AGE {
+            bail!(
+                "approval grant {} is dated {}, too long before the host's clock; sign it again",
                 grant.grant_id,
                 grant.created_at
             );
@@ -170,6 +210,8 @@ impl ProjectRepo {
             grant.approver,
             grant.expires_at
         );
+        // A landing already waiting for approval is judged again, and may land on the grant.
+        self.engine.signal.notify();
         Ok(id)
     }
 
@@ -297,6 +339,15 @@ impl ProjectRepo {
                     "approval grant {} does not verify: {}",
                     grant.grant_id,
                     reason
+                );
+                continue;
+            }
+            // Verified at its own date; a key retired since covers nothing, as a person's row
+            // signed with it counts no more.
+            if key_retired_by(trusted.as_ref(), &grant.key_id, now) {
+                log::info!(
+                    "approval grant {} does not verify: its key is retired",
+                    grant.grant_id
                 );
                 continue;
             }
