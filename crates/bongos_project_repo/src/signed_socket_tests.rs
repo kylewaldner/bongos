@@ -7,10 +7,14 @@ use std::sync::Arc;
 
 use bongos_approvals_model::SignedApproval;
 use bongos_project_repo_model::Author;
+use chrono::Duration;
 use futures::executor::block_on;
 use tempfile::TempDir;
 
-use crate::approval_tests::{commit, engine_request, land_now, waits_for_a_person};
+use crate::approval::LANDING_GOES_ON;
+use crate::approval_tests::{
+    commit, engine_request, land_now, landing, until_event, waits_for_a_person, waits_for_approval,
+};
 use crate::host_boundary::RESTORE_NEEDS_A_WINDOW;
 use crate::test_support::{
     add_task, bare_fixture_project, client_of, fake_approvers, keyboard, landed, main_commit,
@@ -190,6 +194,81 @@ fn a_window_land_lands_after_the_window_signs_its_approval() {
     assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
     let signed = SignedApproval::from_line(rows[0].signed.as_deref().expect("signed")).unwrap();
     assert_eq!(signed.statement.change_id, copy.change_id);
+}
+
+#[test]
+fn a_window_land_of_a_change_already_waiting_for_approval_in_the_host_approves_it() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let author = person();
+    let copy = new_copy(&host, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let window = window(&host);
+    let mut events = host.landing_events();
+    // The engine was asked first (no person), so the host's landing waits for approval.
+    let mut landing = landing(&host, &copy.change_id, engine_request("edit", &author));
+    let result = block_on(async {
+        until_event(
+            &mut landing,
+            &mut events,
+            &copy.change_id,
+            waits_for_approval,
+        )
+        .await;
+        // The window's `project: land` meets the running landing: the host says it waits for
+        // approval, and the window sends the person's signed approval of the own change.
+        let again = window
+            .land_as_person(
+                &copy.change_id,
+                request("again", &author),
+                keyboard(),
+                start(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            again,
+            LandingResult::NoVerdict {
+                reason: LANDING_GOES_ON.to_string()
+            }
+        );
+        landing.await.unwrap()
+    });
+    landed(result);
+    let rows = host.approvals(&copy.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+    assert!(rows[0].signed.is_some());
+}
+
+#[test]
+fn a_signed_line_dated_too_far_from_the_host_clock_is_refused() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let (agent, change_id) = agent_change(&host, "amber-otter-0001", "alpha");
+    // The host's clock reads the test time; the window signs at the time it is given.
+    let window = window(&host);
+    for at in [
+        start() + Duration::minutes(3),
+        start() - Duration::minutes(11),
+    ] {
+        let error = block_on(window.approve(&change_id, keyboard(), at)).unwrap_err();
+        assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL, "signed at {at}");
+    }
+    // Only the unverified claims are kept, and they count for nothing.
+    let rows = host.approvals(&change_id).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.signed.is_none()));
+
+    // A line signed a little before or after the host's clock is taken.
+    for at in [
+        start() - Duration::minutes(9),
+        start() + Duration::minutes(1),
+    ] {
+        let row = block_on(window.approve(&change_id, keyboard(), at)).unwrap();
+        assert!(row.signed.is_some(), "signed at {at}");
+    }
+    landed(land_now(&host, &change_id, &agent));
 }
 
 #[test]
