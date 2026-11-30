@@ -273,7 +273,8 @@ impl ApprovalVerdict {
     }
 }
 
-fn person_line(row: &PersonApproval) -> String {
+/// The log line of a verdict that `row` approved.
+pub fn person_line(row: &PersonApproval) -> String {
     format!("approved: {} {}", row.basis.words(), row.name)
 }
 

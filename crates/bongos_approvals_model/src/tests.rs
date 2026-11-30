@@ -385,6 +385,7 @@ fn unverified_words_never_say_approved() {
         UnverifiedReason::KeyRetired,
         UnverifiedReason::OtherChange,
         UnverifiedReason::ApproverMismatch,
+        UnverifiedReason::RootChanged,
     ];
     for reason in reasons {
         let state = RowState::Unverified {
