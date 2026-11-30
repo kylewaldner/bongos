@@ -44,6 +44,8 @@ pub enum RowTarget {
     SplitMaster,
     /// An outside commit waiting for approval; the row only says so.
     OutsideCommit,
+    /// The last `project: verify approvals` found failures; the row only says so.
+    VerifyWarning,
     Change {
         change_id: String,
         state: ChangeState,
@@ -298,6 +300,30 @@ impl LandingView {
         self
     }
 
+    /// The view with `warning` (see `bongos_approvals::verify_view::landing_warning`) as the
+    /// last row of the master section, which it makes when there is none; `None` changes nothing.
+    pub fn with_verify_warning(mut self, warning: Option<String>) -> Self {
+        let Some(text) = warning else {
+            return self;
+        };
+        let row = Row::new(RowTarget::VerifyWarning, text);
+        match self
+            .sections
+            .iter_mut()
+            .find(|block| block.section == Section::Master)
+        {
+            Some(block) => block.rows.push(row),
+            None => self.sections.insert(
+                0,
+                Block {
+                    section: Section::Master,
+                    rows: vec![row],
+                },
+            ),
+        }
+        self
+    }
+
     /// Every row, in the order they are shown.
     pub fn rows(&self) -> Vec<&Row> {
         self.sections
@@ -344,6 +370,9 @@ pub fn command_for(target: &RowTarget, key: &str) -> Result<LandingCommand, Stri
         }
         RowTarget::OutsideCommit => {
             return Err("run project: approve to approve the outside commit".to_string());
+        }
+        RowTarget::VerifyWarning => {
+            return Err("run project: verify approvals to check again".to_string());
         }
         RowTarget::Amended {
             change_id, commit, ..
