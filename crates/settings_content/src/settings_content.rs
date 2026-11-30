@@ -294,6 +294,7 @@ pub struct SettingsContent {
 
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
+
     /// Settings for pools: named limits on how much work runs at once.
     pub pools: Option<PoolsSettingsContent>,
 

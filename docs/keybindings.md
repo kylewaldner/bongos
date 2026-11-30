@@ -43,6 +43,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `graph::Rebalance` (`f shift-l b`) | `ctrl-c f shift-l b` / `ctrl-c f shift-l b` | `ctrl-k b f shift-l b`, `space f shift-l b` / `cmd-k b f shift-l b`, `space f shift-l b` | `ctrl-k b f shift-l b` / `cmd-k b f shift-l b` |
 | `graph::ShowEdits` (`f shift-l e`) | `ctrl-c f shift-l e` / `ctrl-c f shift-l e` | `ctrl-k b f shift-l e`, `space f shift-l e` / `cmd-k b f shift-l e`, `space f shift-l e` | `ctrl-k b f shift-l e` / `cmd-k b f shift-l e` |
+
 ## hook
 
 | Command | Emacs | Vim | VS Code |

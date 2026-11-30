@@ -759,6 +759,7 @@ false in user settings to turn it off.
 - **Keys.** `C-c f L b` `graph: rebalance` runs the rebalancer now; `C-c f L e` `graph: show edits`
   lists pending and landed edits, newest first (`enter` opens the run, `g` refreshes, `l` the landing
   view); `C-c f L r` `repository: show trees`. `graph: dump` is a debug command with no key.
+
 ## Pools, queues and triggers
 
 Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues
