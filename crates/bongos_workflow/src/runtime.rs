@@ -1926,40 +1926,53 @@ impl<R: Runner> Runtime<R> {
             .unwrap_or_default()
     }
 
-    /// Records that the change of a field of held key `key` is made and its landing asked for
-    /// (`GraphEditsSubmitted`). Whether it was recorded: not for a key no longer held, nor twice.
+    /// Records that the change of a field of held key `key` is made, before its landing is asked
+    /// for (`GraphEditsSubmitted`). `Ok(true)` when recorded now, `Ok(false)` when the record had
+    /// it already; `Err` with the cause for a key no longer held (or a change whose landing ended)
+    /// and for a write that failed, so the sink does not land a change the record does not name.
     pub fn graph_edits_submitted(
         &mut self,
         id: &str,
         key: &NodeKey,
         project: &str,
         change_id: &str,
-    ) -> bool {
-        let Some(index) = self.find(id) else {
-            return false;
-        };
+    ) -> Result<bool, String> {
+        let not_held = || format!("{key} no longer lands graph edits");
+        let index = self.find(id).ok_or_else(not_held)?;
         let held = self.runs[index]
             .landing
             .get(key)
             .is_some_and(|landing| !landing.ended.contains(change_id));
         if !held {
-            return false;
+            return Err(not_held());
         }
         let change = (project.to_string(), change_id.to_string());
-        let known = self.runs[index]
-            .state()
-            .graph_edits_submitted
-            .get(key)
-            .is_some_and(|submitted| submitted.contains(&change));
-        if known {
-            return false;
+        if self.submitted_since_finish(index, key, &change) {
+            return Ok(false);
         }
-        self.runs[index].append(Event::GraphEditsSubmitted {
-            key: key.clone(),
-            project: change.0,
-            change_id: change.1,
-        });
-        true
+        self.runs[index]
+            .try_append(Event::GraphEditsSubmitted {
+                key: key.clone(),
+                project: change.0,
+                change_id: change.1,
+            })
+            .map_err(|error| format!("recording the submission of change {change_id}: {error}"))?;
+        Ok(true)
+    }
+
+    /// Whether the record of run `index` names `change` as submitted for `key` since its last
+    /// finish.
+    fn submitted_since_finish(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        change: &(String, String),
+    ) -> bool {
+        self.runs[index]
+            .state()
+            .graph_edits_since_finish
+            .get(key)
+            .is_some_and(|submitted| submitted.contains(change))
     }
 
     /// Ends the landing of the current field of held key `key` with `receipt`. Landed: appends
@@ -2057,12 +2070,7 @@ impl<R: Runner> Runtime<R> {
         change_id: &str,
     ) {
         let change = (project.to_string(), change_id.to_string());
-        let known = self.runs[index]
-            .state()
-            .graph_edits_submitted
-            .get(key)
-            .is_some_and(|submitted| submitted.contains(&change));
-        if !known {
+        if !self.submitted_since_finish(index, key, &change) {
             self.runs[index].append(Event::GraphEditsSubmitted {
                 key: key.clone(),
                 project: change.0,

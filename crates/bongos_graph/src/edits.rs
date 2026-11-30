@@ -897,7 +897,11 @@ async fn submit(
     pending
         .borrow_mut()
         .insert((request.run_id.clone(), request.node.clone()), landing);
-    request.tell_submitted(change.clone());
+    // Landed only once the record names it, so a crash in between always finds it as submitted.
+    if let Err(cause) = request.tell_submitted(change.clone()).await {
+        abandon(&repo, &copy.change_id, cx).await;
+        return refuse_change(cause);
+    }
 
     let meta = ChangeMeta {
         body: body(&batch),
@@ -934,9 +938,10 @@ async fn submit(
 ///
 /// One of them that landed (before the crash, with its landing never recorded, or while it was
 /// waited for) is the submission's landing: it is given back, and the batch is not applied a
-/// second time. A landed change counts only when the record names it as submitted and not landed
-/// ([`GraphEditRequest::submitted_unlanded`]), so a landing the record has (a retry of the step)
-/// is never taken again. A change of another key, attempt or field (a loop's next pass, a fan-out
+/// second time. A landed change counts only when the record names it as submitted since the
+/// key's last finish ([`GraphEditRequest::submitted_since_finish`]), landed or not, so a landing of
+/// an earlier finished try (a retry of the step) is never taken again, while one of a try rerun
+/// after a crash is. A change of another key, attempt or field (a loop's next pass, a fan-out
 /// sibling, a restart) is never touched. A run state that cannot be read refuses.
 async fn let_go_of_earlier_submissions(
     repo: &ProjectRepo,
@@ -962,10 +967,10 @@ async fn let_go_of_earlier_submissions(
                 .any(|landing| landing.change_id == row.change_id)
     };
 
-    // Landed before the engine recorded its landing: only a change the record names as submitted
-    // and not landed, so a landing the record has (a retry of the step) is never taken again.
+    // Landed before the try finished: only a change the record names as submitted since the key's
+    // last finish, so a landing of a finished try (a retry of the step) is never taken again.
     for row in list(Some(ChangeState::Landed))? {
-        if !of_step(&row) || !request.submitted_unlanded.contains(&row.change_id) {
+        if !of_step(&row) || !request.submitted_since_finish.contains(&row.change_id) {
             continue;
         }
         let Some(submitted) = submitted_row(run_repo, &row.change_id)? else {

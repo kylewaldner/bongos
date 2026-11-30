@@ -1305,12 +1305,24 @@ fn graph_edits_events_round_trip_and_replay_to_what_a_later_node_reads() {
         vec![("p-1".to_string(), "c-2".to_string())]
     );
     assert_eq!(state.graph_edits["plan"].commit, "commit-1");
+    // Since the key's last finish both changes were submitted, the landed one too.
+    assert_eq!(
+        state.graph_edits_since_finish[&plan],
+        vec![
+            ("p-1".to_string(), "c-1".to_string()),
+            ("p-1".to_string(), "c-2".to_string())
+        ]
+    );
+    // A rerun of the try (a crash before its finish) keeps them.
+    let rerun = replay(&[events.clone(), vec![started(&plan, 2)]].concat());
+    assert_eq!(rerun.graph_edits_since_finish[&plan].len(), 2);
 
     let mut events = events;
     events.push(landed("c-2", "commit-2", &[("ui", "t-2")]));
     events.push(finished(&plan, 1, json!({ "summary": "ok" }), 0.0));
     let state = replay(&events);
     assert!(state.graph_edits_submitted.is_empty());
+    assert!(state.graph_edits_since_finish.is_empty());
     assert!(state.running.is_empty());
     let edits = &state.graph_edits["plan"];
     assert_eq!(edits.project, "p-1");

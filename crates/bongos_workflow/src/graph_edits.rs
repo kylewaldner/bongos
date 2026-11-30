@@ -73,15 +73,26 @@ pub struct GraphEditRequest {
     /// The node of each of `earlier`, in the same order: a batch of one that no longer applies on
     /// master is named by its node.
     pub earlier_nodes: Vec<String>,
-    /// The changes the run's record names as submitted for this key and not landed
-    /// (`GraphEditsSubmitted` with no `GraphEditsLanded`). A resumed submission that finds one of
-    /// them landed (a crash between its landing and the record) gives that landing back instead of
-    /// applying the batch again.
-    pub submitted_unlanded: Vec<String>,
-    /// Told once the change is made and its landing asked for, so the runtime records
-    /// `GraphEditsSubmitted` while the landing waits. The sink takes it.
-    pub submitted: Option<oneshot::Sender<SubmittedChange>>,
+    /// The changes the run's record names as submitted for this key since its last finish,
+    /// landed or not (`RunState::graph_edits_since_finish`). A resumed submission that finds one
+    /// of them landed (a crash after its landing, recorded or not, before the try's finish) gives
+    /// that landing back instead of applying the batch again.
+    pub submitted_since_finish: Vec<String>,
+    /// Told once the change is made, before its landing is asked for, so the runtime records
+    /// `GraphEditsSubmitted` first. The sink takes it.
+    pub submitted: Option<oneshot::Sender<SubmittedNote>>,
 }
+
+/// What a sink tells the runtime once a field's change is made: the change, and where to answer
+/// whether `GraphEditsSubmitted` is in the record (`Err` with the cause when it is not).
+#[derive(Debug)]
+pub struct SubmittedNote {
+    pub change: SubmittedChange,
+    pub recorded: oneshot::Sender<Result<(), String>>,
+}
+
+/// Why a change is not landed when nothing answered whether its submission was recorded.
+pub const SUBMISSION_NOT_RECORDED: &str = "the run's record did not take the submission";
 
 impl GraphEditRequest {
     /// The declared scope: `none` without a declaration.
@@ -91,10 +102,27 @@ impl GraphEditRequest {
             .map_or(Scope::None, |decl| decl.scope.value)
     }
 
-    /// Tells the runtime the change is made and its landing asked for. Once at most.
-    pub fn tell_submitted(&mut self, change: SubmittedChange) {
-        if let Some(sender) = self.submitted.take() {
-            sender.send(change).ok();
+    /// Tells the runtime the change is made, at once; the future ends once the record has
+    /// `GraphEditsSubmitted` (`Ok`), or with the cause when it does not, so the sink lands the
+    /// change only after the record names it. Told once at most: a request told already, or with
+    /// no one to tell, is `Ok` at once.
+    pub fn tell_submitted(
+        &mut self,
+        change: SubmittedChange,
+    ) -> impl Future<Output = Result<(), String>> + use<> {
+        let acked = self.submitted.take().map(|sender| {
+            let (recorded, acked) = oneshot::channel();
+            // A note that cannot be sent drops `recorded`, which answers `Err` below.
+            sender.send(SubmittedNote { change, recorded }).ok();
+            acked
+        });
+        async move {
+            match acked {
+                None => Ok(()),
+                Some(acked) => acked
+                    .await
+                    .unwrap_or_else(|_| Err(SUBMISSION_NOT_RECORDED.to_string())),
+            }
         }
     }
 }

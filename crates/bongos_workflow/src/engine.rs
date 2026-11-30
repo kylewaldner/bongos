@@ -2026,18 +2026,22 @@ impl WorkflowEngine {
             let engine = self.clone();
             let (told_run, told_key) = (run.clone(), key.clone());
             cx.spawn(async move |cx| {
-                if let Ok(change) = told.await {
-                    cx.update(|cx| {
+                if let Ok(note) = told.await {
+                    let change = note.change;
+                    let recorded = cx.update(|cx| {
                         let recorded = engine.lifecycle().runtime_mut().graph_edits_submitted(
                             &told_run,
                             &told_key,
                             &change.project,
                             &change.change_id,
                         );
-                        if recorded {
+                        if recorded == Ok(true) {
                             crate::node_status::NodeStatusSources::changed(cx);
                         }
+                        recorded
                     });
+                    // The sink lands the change only once the record names it.
+                    note.recorded.send(recorded.map(|_| ())).ok();
                 }
             })
             .detach();
@@ -2078,10 +2082,10 @@ impl WorkflowEngine {
         } else {
             bongos_workflow_model::definition::LandAt::Step
         };
-        let submitted_unlanded = lifecycle
+        let submitted_since_finish = lifecycle
             .runtime()
             .state(&submission.run)
-            .and_then(|state| state.graph_edits_submitted.get(&submission.key).cloned())
+            .and_then(|state| state.graph_edits_since_finish.get(&submission.key).cloned())
             .unwrap_or_default()
             .into_iter()
             .map(|(_, change_id)| change_id)
@@ -2102,7 +2106,7 @@ impl WorkflowEngine {
             refs: submission.refs,
             earlier: submission.earlier,
             earlier_nodes: submission.earlier_nodes,
-            submitted_unlanded,
+            submitted_since_finish,
             submitted: None,
         })
     }

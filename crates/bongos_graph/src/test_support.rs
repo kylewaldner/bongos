@@ -16,7 +16,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
     GraphEditReceipt, GraphEditRequest, GraphEditSink as _, RunEndRequest, SubmittedChange,
-    last_key, rebalance_verified, run_end_batches, run_end_failure,
+    SubmittedNote, last_key, rebalance_verified, run_end_batches, run_end_failure,
 };
 use bongos_workflow::runtime::fake::FakeRunner;
 use bongos_workflow::runtime::{GraphEditSubmission, RunSpec, Runtime, Settlement};
@@ -24,7 +24,6 @@ use bongos_workflow_model::{Definition, Limits, NodeKey, RunState, parse};
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
-use futures::channel::oneshot::Receiver;
 use futures::executor::block_on;
 use gpui::TestAppContext;
 use serde_json::Value;
@@ -382,8 +381,9 @@ pub struct World {
     /// The runs the approval hook finds live: every run added.
     pub runs: FakeRuns,
     next_run: u32,
-    /// What the sink tells of each submission, not yet recorded.
-    pending_notes: Vec<(String, NodeKey, Receiver<SubmittedChange>)>,
+    /// What the sink told of each submission, not yet recorded. The sink is answered at once
+    /// that the record has it; [`World::record_submitted`] records it.
+    pending_notes: Rc<RefCell<Vec<(String, NodeKey, SubmittedChange)>>>,
     /// The open projects the sink reads.
     projects: Vec<OpenProject>,
     /// Every run added, to load again at a restart.
@@ -437,7 +437,7 @@ impl World {
             hook_open,
             runs,
             next_run: 0,
-            pending_notes: Vec::new(),
+            pending_notes: Rc::default(),
             projects,
             specs: Vec::new(),
             endings: Rc::default(),
@@ -663,10 +663,10 @@ impl World {
     /// The request the engine makes of `submission`.
     pub fn request(&self, submission: GraphEditSubmission) -> GraphEditRequest {
         let definition = self.runtime.definition(&submission.run).unwrap();
-        let submitted_unlanded = self
+        let submitted_since_finish = self
             .runtime
             .state(&submission.run)
-            .and_then(|state| state.graph_edits_submitted.get(&submission.key).cloned())
+            .and_then(|state| state.graph_edits_since_finish.get(&submission.key).cloned())
             .unwrap_or_default()
             .into_iter()
             .map(|(_, change_id)| change_id)
@@ -692,36 +692,43 @@ impl World {
             refs: submission.refs,
             earlier: submission.earlier,
             earlier_nodes: submission.earlier_nodes,
-            submitted_unlanded,
+            submitted_since_finish,
             submitted: None,
         }
     }
 
-    /// Hands `submission` to the sink, as the engine does: the submission is recorded once the
-    /// change is made. The receipt, once the landing ended.
+    /// Hands `submission` to the sink, as the engine does: the sink is told the submission is
+    /// recorded once the change is made (it is recorded at [`World::record_submitted`]). The
+    /// receipt, once the landing ended.
     pub fn submit(
         &mut self,
         submission: GraphEditSubmission,
         cx: &mut TestAppContext,
     ) -> gpui::Task<GraphEditReceipt> {
         let mut request = self.request(submission);
-        let (sender, receiver) = futures::channel::oneshot::channel();
+        let (sender, receiver) = futures::channel::oneshot::channel::<SubmittedNote>();
         request.submitted = Some(sender);
         let run = request.run_id.clone();
         let key = request.node.clone();
+        let notes = self.pending_notes.clone();
+        cx.foreground_executor()
+            .spawn(async move {
+                if let Ok(note) = receiver.await {
+                    notes.borrow_mut().push((run, key, note.change));
+                    note.recorded.send(Ok(())).ok();
+                }
+            })
+            .detach();
         let sink = self.sink.clone();
-        let task = cx.update(|cx| sink.submit(request, cx));
-        self.pending_notes.push((run, key, receiver));
-        task
+        cx.update(|cx| sink.submit(request, cx))
     }
 
     /// Records the submissions the sink told of so far ([`Runtime::graph_edits_submitted`]).
     pub fn record_submitted(&mut self) {
-        for (run, key, receiver) in &mut self.pending_notes {
-            if let Ok(Some(change)) = receiver.try_recv() {
-                self.runtime
-                    .graph_edits_submitted(run, key, &change.project, &change.change_id);
-            }
+        for (run, key, change) in self.pending_notes.borrow_mut().drain(..) {
+            self.runtime
+                .graph_edits_submitted(&run, &key, &change.project, &change.change_id)
+                .ok();
         }
     }
 
