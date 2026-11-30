@@ -184,6 +184,31 @@ pub struct ChangeRun {
     /// The output field of the node that routed to a failure end whose text follows the end's
     /// own reason in [`LandingRunEnd::Failed`]: how a review's text reaches the landing.
     pub failure_text: Option<String>,
+    /// The node whose last result [`LandingRuns::run_on_change_report`] reports: a node of that
+    /// name, or the program node whose `use` it names.
+    pub result_of: Option<String>,
+}
+
+/// How a run on a change ended, with its id and the last result of [`ChangeRun::result_of`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LandingRunReport {
+    /// The run's id; `None` when no run started.
+    pub run: Option<String>,
+    pub end: LandingRunEnd,
+    /// The last result of the node `result_of` names, whether that try succeeded or not; `None`
+    /// when it never returned one.
+    pub result: Option<serde_json::Value>,
+}
+
+impl LandingRunReport {
+    /// A report of `end` that knows no run and no result.
+    pub fn of_end(end: LandingRunEnd) -> Self {
+        Self {
+            run: None,
+            end,
+            result: None,
+        }
+    }
 }
 
 impl ChangeRun {
@@ -206,6 +231,7 @@ impl ChangeRun {
             snapshot: input.root.to_path_buf(),
             inputs,
             failure_text: None,
+            result_of: None,
         })
     }
 }
@@ -229,6 +255,17 @@ pub trait LandingRuns: Send + Sync + 'static {
             "this engine cannot start a run on a change".to_string(),
         )))
     }
+
+    /// [`Self::run_on_change`], resolving with the run's id and the last result of the node
+    /// `change.result_of` names besides its end.
+    fn run_on_change_report(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> BoxFuture<'static, LandingRunReport> {
+        let end = self.run_on_change(workflow, change);
+        Box::pin(async move { LandingRunReport::of_end(end.await) })
+    }
 }
 
 /// Starts `workflow` on a change for a landing check ([`LandingRuns::run_on_change`]); `None`
@@ -238,6 +275,11 @@ pub fn run_on_change(
     change: ChangeRun,
 ) -> Option<BoxFuture<'static, LandingRunEnd>> {
     Some(landing_runs()?.run_on_change(workflow, change))
+}
+
+/// Who starts the runs of landing checks now; `None` while the workflow engine is not running.
+pub fn current_landing_runs() -> Option<Arc<dyn LandingRuns>> {
+    landing_runs()
 }
 
 /// The verdict of a landing check whose run of `workflow` ended as `end`: a success passes, a

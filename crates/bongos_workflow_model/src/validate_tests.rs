@@ -1338,3 +1338,23 @@ fn graph_edits_output_needs_a_declaration() {
         "declares no graph edits",
     );
 }
+
+// Codex's strict output schema cannot hold a graph_edits field, so a codex node with one is
+// refused up front instead of failing at its first try; a claude node with it is fine.
+#[test]
+fn a_codex_node_cannot_return_graph_edits() {
+    let field = "output = { edits = { type = \"graph_edits\" } }";
+    let codex = mutate(
+        IMPLEMENT_ROUTES,
+        &format!("{field}\nagent = \"codex\"\nroutes = [{{ to = \"test\" }}]"),
+    );
+    let codex = format!("{codex}\n[graph_edits]\nscope = \"own-subtree\"\n");
+    assert_error(
+        &codex,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "output edits is graph_edits, which the codex agent kind cannot return; use agent = \"claude\" for this node",
+    );
+    let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
+    assert_no_errors(&claude);
+}
