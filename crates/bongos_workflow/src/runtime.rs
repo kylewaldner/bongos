@@ -431,6 +431,8 @@ pub struct GraphEditSubmission {
     pub refs: BTreeMap<String, String>,
     /// For a run that lands at its end: the batches staged before this one, in order.
     pub earlier: Vec<Value>,
+    /// The node of each of `earlier`, in the same order.
+    pub earlier_nodes: Vec<String>,
 }
 
 impl LiveRun {
@@ -838,6 +840,16 @@ impl<R: Runner> Runtime<R> {
     /// Ends or holds a run taken with [`Runtime::take_settling`]. Refused when the run is over
     /// (cancelled meanwhile, say) or the scheduler would no longer end it succeeded.
     pub fn settle(&mut self, id: &str, settlement: Settlement) -> Result<(), RuntimeError> {
+        self.settle_noted(id, settlement, None)
+    }
+
+    /// [`Self::settle`], with `note` on the `Ended` it appends (a gate it opens has none).
+    pub fn settle_noted(
+        &mut self,
+        id: &str,
+        settlement: Settlement,
+        note: Option<String>,
+    ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         let free = self.limits.free_sessions(self.sessions_in_flight());
@@ -868,10 +880,12 @@ impl<R: Runner> Runtime<R> {
             Settlement::Succeed => run.append(Event::Ended {
                 state: record::EndState::Succeeded,
                 failure: None,
+                note,
             }),
             Settlement::Fail(failure) => run.append(Event::Ended {
                 state: record::EndState::Failed,
                 failure: Some(failure),
+                note,
             }),
             Settlement::Wait { key, question } => run.append(Event::GateOpened { key, question }),
         }
@@ -1719,7 +1733,11 @@ impl<R: Runner> Runtime<R> {
                 return false;
             }
             Command::End { state, failure } => {
-                self.runs[index].append(Event::Ended { state, failure });
+                self.runs[index].append(Event::Ended {
+                    state,
+                    failure,
+                    note: None,
+                });
             }
         }
         true
@@ -2090,12 +2108,14 @@ impl<R: Runner> Runtime<R> {
         let run = &self.runs[index];
         let state = run.state();
         let mut refs = refs_of_others(&state, &key.node);
-        let mut earlier: Vec<Value> = run_end_batches(&run.definition, &state)
-            .into_iter()
-            .filter(|staged| staged.key != *key)
-            .map(|staged| staged.batch)
-            .collect();
+        let (mut earlier, mut earlier_nodes): (Vec<Value>, Vec<String>) =
+            run_end_batches(&run.definition, &state)
+                .into_iter()
+                .filter(|staged| staged.key != *key)
+                .map(|staged| (staged.batch, staged.key.node))
+                .unzip();
         earlier.extend(landing.staged.iter().cloned());
+        earlier_nodes.extend(landing.staged.iter().map(|_| key.node.clone()));
         refs.extend(landing.staged_created.clone());
         GraphEditSubmission {
             run: run.id.clone(),
@@ -2104,6 +2124,7 @@ impl<R: Runner> Runtime<R> {
             batch,
             refs,
             earlier,
+            earlier_nodes,
         }
     }
 

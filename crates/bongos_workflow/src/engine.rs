@@ -150,6 +150,13 @@ pub struct WorkflowEngine {
     /// run-end graph edits are never landed by two, and a new attempt is never held up by the
     /// settlement of an earlier one.
     settling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    /// The attempts cancelled while their run-end graph edits land: the cancel waits for the
+    /// landing's end, since a change holding the landing lock cannot be abandoned. A change that
+    /// lands ends the run Succeeded with [`crate::graph_edits::RUN_END_CANCEL_NOTE`]; any other end
+    /// ends it Cancelled.
+    cancelling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    /// The attempts whose run-end landing (the sink's `before_end`) is in flight here.
+    landing_ends: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
 }
 
 /// How often the engine's loop ticks the runs.
@@ -423,6 +430,8 @@ impl WorkflowEngine {
             snapshots: Arc::default(),
             ticker: Arc::default(),
             settling: Arc::default(),
+            cancelling: Arc::default(),
+            landing_ends: Arc::default(),
         }
     }
 
@@ -1269,10 +1278,53 @@ impl WorkflowEngine {
 
     /// Cancels `run`; its task records `run cancelled` and the todo stays open.
     /// The graph edit changes still open for it (a landing waiting for approval) are abandoned.
+    ///
+    /// A run waiting at its end while its graph edits land is not cancelled at once: the sink is
+    /// told to abandon the change, and the landing's end decides. An abandoned or refused change
+    /// ends the run Cancelled; a change that already held the landing lock (46 refuses to abandon
+    /// it) and lands ends it Succeeded with the note "cancel arrived after the graph edits
+    /// landed", since a landed change cannot be unlanded.
     pub fn cancel(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
+        if self.cancel_at_end(run, cx) {
+            return Ok(());
+        }
         self.act(cx, |lifecycle, _| lifecycle.cancel(run))?;
         Self::graph_edits_stopped(run, cx);
         Ok(())
+    }
+
+    /// For a run whose run-end landing is in flight here: marks its attempt cancelling and tells
+    /// the sink to abandon the change, leaving the end to the landing ([`Self::cancel`]). False
+    /// for any other run.
+    fn cancel_at_end(&self, run: &str, cx: &mut App) -> bool {
+        let Some(attempt) = self.attempt_of(run) else {
+            return false;
+        };
+        let landing = self.still_ending(run, attempt)
+            && self
+                .landing_ends
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&(run.to_string(), attempt))
+            && GraphEditSinks::is_set(cx);
+        if !landing {
+            return false;
+        }
+        self.cancelling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((run.to_string(), attempt));
+        Self::graph_edits_stopped(run, cx);
+        self.publish(cx);
+        true
+    }
+
+    /// Whether attempt `attempt` of `run` was cancelled while its run-end landing is in flight.
+    fn is_cancelling(&self, run: &str, attempt: u32) -> bool {
+        self.cancelling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(run.to_string(), attempt))
     }
 
     /// Tells the graph edit sink that the attempt of `run` it served stopped (cancelled or
@@ -1541,8 +1593,17 @@ impl WorkflowEngine {
 
     /// Hands `runs` over to the process `to_pid`: `HandedOver` to each, then they leave this
     /// engine, which appends nothing to them again.
+    ///
+    /// A run waiting at its end while its graph edits land is handed over like a run at a gate,
+    /// never interrupted: its `Ending` stays, the sink drops its landing here without touching the
+    /// change, and the process that loads it re-enters `before_end` and lands the change once.
     pub fn hand_over_runs(&self, to_pid: u32, runs: &[RunId], cx: &mut App) {
         self.lifecycle().hand_over_runs(to_pid, runs);
+        if let Some(sink) = GraphEditSinks::get(cx) {
+            for run in runs {
+                sink.run_handed_over(run, cx);
+            }
+        }
         self.publish(cx);
     }
 
@@ -2032,6 +2093,7 @@ impl WorkflowEngine {
             land_at,
             refs: submission.refs,
             earlier: submission.earlier,
+            earlier_nodes: submission.earlier_nodes,
             submitted: None,
         })
     }
@@ -2225,6 +2287,13 @@ impl WorkflowEngine {
             return;
         }
         let landing = self.run_end_landing(&run, attempt, cx);
+        if matches!(landing, Ok(Some(_))) {
+            // A cancel from now on waits for the landing's end (`cancel_at_end`).
+            self.landing_ends
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((run.clone(), attempt));
+        }
         let engine = self.clone();
         cx.spawn(async move |cx| {
             engine
@@ -2266,13 +2335,29 @@ impl WorkflowEngine {
     ) {
         let landed = match landing {
             Ok(Some(task)) => {
+                // Marked in flight by `settle_run`, before this task first ran.
+                let key = (run.to_string(), attempt);
                 let landed = task.await;
+                self.landing_ends
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
+                let cancelling = self
+                    .cancelling
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
                 if !cx.update(|_| self.still_ending(run, attempt)) {
-                    // Cancelled or restarted while it landed: the result is the old attempt's.
+                    // Restarted, handed over or ended while it landed: the result is the old
+                    // attempt's.
                     log::info!(
                         "workflows: run {run}, attempt {attempt} stopped while its graph edits \
                          landed; its landing settles nothing"
                     );
+                    return;
+                }
+                if cancelling {
+                    cx.update(|cx| self.end_cancelled_landing(run, landed, cx));
                     return;
                 }
                 landed
@@ -2326,6 +2411,27 @@ impl WorkflowEngine {
         if let Err(error) = result {
             log::warn!("workflows: could not settle run {run}: {error}");
         }
+    }
+
+    /// Ends `run`, cancelled while its run-end graph edits landed, as the landing ended: landed,
+    /// it ends Succeeded with [`crate::graph_edits::RUN_END_CANCEL_NOTE`] and nothing else of its
+    /// settlement runs (no merge, no outcomes); otherwise (abandoned, refused) it ends Cancelled.
+    fn end_cancelled_landing(&self, run: &str, landed: Result<(), String>, cx: &mut App) {
+        let result = match landed {
+            Ok(()) => self.lifecycle().settle_noted(
+                run,
+                Settlement::Succeed,
+                Some(crate::graph_edits::RUN_END_CANCEL_NOTE.to_string()),
+            ),
+            Err(cause) => {
+                log::info!("workflows: run {run} cancelled at its end; its graph edits: {cause}");
+                self.lifecycle().cancel(run)
+            }
+        };
+        if let Err(error) = result {
+            log::warn!("workflows: could not end run {run}, cancelled at its end: {error}");
+        }
+        self.publish(cx);
     }
 
     /// The landing of the run-end graph edits of `run`, held at its succeeded end: `None` for a
@@ -2384,7 +2490,9 @@ impl WorkflowEngine {
                 batches,
                 record_change: Box::new(move |change_id, _cx| {
                     // A later attempt is never told of an earlier one's change.
-                    if !engine.still_ending(&recorded_run, attempt) {
+                    if !engine.still_ending(&recorded_run, attempt)
+                        || engine.is_cancelling(&recorded_run, attempt)
+                    {
                         return Err(crate::graph_edits::RUN_END_STOPPED.to_string());
                     }
                     engine
@@ -2392,7 +2500,11 @@ impl WorkflowEngine {
                         .record_ending(&recorded_run, change_id)
                         .map_err(|refusal| refusal.to_string())
                 }),
-                current: Box::new(move |_cx| current_engine.still_ending(&current_run, attempt)),
+                // A cancel while the change is built lands nothing.
+                current: Box::new(move |_cx| {
+                    current_engine.still_ending(&current_run, attempt)
+                        && !current_engine.is_cancelling(&current_run, attempt)
+                }),
                 verified,
             }
         };

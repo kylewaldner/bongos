@@ -70,6 +70,9 @@ pub struct GraphEditRequest {
     /// For a run that lands at its end: the batches staged before this one, in the order the
     /// run-end change applies them, so this batch is checked on top of them.
     pub earlier: Vec<Value>,
+    /// The node of each of `earlier`, in the same order: a batch of one that no longer applies on
+    /// master is named by its node.
+    pub earlier_nodes: Vec<String>,
     /// Told once the change is made and its landing asked for, so the runtime records
     /// `GraphEditsSubmitted` while the landing waits. The sink takes it.
     pub submitted: Option<oneshot::Sender<SubmittedChange>>,
@@ -190,7 +193,22 @@ pub trait GraphEditSink: 'static {
     fn run_stopped(&self, run_id: &str, cx: &mut App) {
         let _ = (run_id, cx);
     }
+
+    /// Run `run_id` was handed over to another process (48's handover): the sink drops its
+    /// run-end landing of the run without touching the change, so only the process that loads
+    /// the run lands it (it re-enters `before_end`). The dropped landing's wait ends with
+    /// [`RUN_END_HANDED_OVER`].
+    fn run_handed_over(&self, run_id: &str, cx: &mut App) {
+        let _ = (run_id, cx);
+    }
 }
+
+/// Why a run-end landing ended in a process that handed its run over: the other process lands.
+pub const RUN_END_HANDED_OVER: &str = "the run was handed over to another process";
+
+/// The note of a run that ends succeeded although it was cancelled while its graph edits landed:
+/// the cancel came once the change held the landing lock, and the change landed.
+pub const RUN_END_CANCEL_NOTE: &str = "cancel arrived after the graph edits landed";
 
 /// The reason a run waiting at its end while its graph edits land shows, until the sink says how
 /// the landing waits.

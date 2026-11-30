@@ -1690,9 +1690,19 @@ impl<R: Runner> Lifecycle<R> {
 
     /// Ends or holds a run taken with [`Lifecycle::take_settling`].
     pub fn settle(&mut self, run: &str, settlement: Settlement) -> Result<(), Refusal> {
+        self.settle_noted(run, settlement, None)
+    }
+
+    /// [`Self::settle`], with `note` on the run's `Ended` ([`Runtime::settle_noted`]).
+    pub fn settle_noted(
+        &mut self,
+        run: &str,
+        settlement: Settlement,
+        note: Option<String>,
+    ) -> Result<(), Refusal> {
         self.entry(run)?;
         self.runtime
-            .settle(run, settlement)
+            .settle_noted(run, settlement, note)
             .map_err(Refusal::runtime)?;
         self.note(run);
         Ok(())

@@ -205,6 +205,10 @@ pub enum Event {
         state: EndState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<Failure>,
+        /// What a person should know about how the run ended, beside its state: a succeeded run
+        /// whose cancel arrived after its graph edits landed says so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Cancelled,
     /// The app handed the run to the app process `to_pid` after a drain. Informational: replay
@@ -891,6 +895,8 @@ pub struct RunState {
     /// The change id of every `Ending` of the attempt, in log order, kept after `Ended`: a
     /// change that landed is never made again.
     pub ending_changes: Vec<String>,
+    /// The note of the run's `Ended`, if it has one.
+    pub end_note: Option<String>,
 }
 
 /// The graph edits one try staged for the run's end (`GraphEditsStaged`).
@@ -1131,9 +1137,11 @@ fn apply(state: &mut RunState, event: &Event) {
         Event::Ended {
             state: end,
             failure,
+            note,
         } => {
             state.ended = Some((*end, failure.clone()));
             state.ending = None;
+            state.end_note = note.clone();
         }
         Event::GraphEditsStaged {
             key,
@@ -1165,6 +1173,8 @@ fn apply(state: &mut RunState, event: &Event) {
             }
         }
         Event::Cancelled => state.cancelled = true,
+        // Informational: a run handed over while it waits at its end (`Ending`) keeps `ending`, so
+        // the process that loads it parks it and lands its graph edits from where they were.
         Event::HandedOver { .. } => {}
         Event::GraphEditsSubmitted {
             key,
