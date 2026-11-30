@@ -15,8 +15,8 @@ use bongos_pools_model::{
 };
 use chrono::{DateTime, Utc};
 use gpui::{
-    App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    Render, Styled as _, TestAppContext, Window, div,
+    App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, Render,
+    Styled as _, TestAppContext, Window, div,
 };
 
 use crate::lanes_sections::{
@@ -206,7 +206,12 @@ fn a_pools_own_max_hold_wins_over_the_setting_in_the_flag() {
         .collect();
     assert_eq!(flagged, [true, false]);
     // A pool that declares none takes the setting's.
-    facts.texts = texts("schema = 1\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n", None, "", "");
+    facts.texts = texts(
+        "schema = 1\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n",
+        None,
+        "",
+        "",
+    );
     let flagged: Vec<bool> = pool_rows(&facts)
         .iter()
         .filter(|row| row.text.contains("holds:"))
@@ -385,7 +390,9 @@ fn the_triggers_section_shows_the_next_firing_with_its_layer_and_the_last_result
         bongos_pools_model::effective_schedule(Some(&profile), default, false),
     );
     assert!(
-        trigger_rows(&facts)[0].text.starts_with("nightly  timer  next 11:00 (project profile)"),
+        trigger_rows(&facts)[0]
+            .text
+            .starts_with("nightly  timer  next 11:00 (project profile)"),
         "{}",
         trigger_rows(&facts)[0].text
     );
@@ -570,7 +577,9 @@ fn the_summary_sections_read_the_same_facts_and_leave_out_what_is_empty(cx: &mut
     let mut all = jobs_facts();
     all.texts = texts("", Some(LANES), "", "");
     let source: Arc<dyn PoolsViewSource> = Arc::new(FakeSource(Mutex::new(all)));
-    let part = |title, lines: fn(&ViewFacts) -> Vec<String>| SummaryPart::new(title, lines, source.clone());
+    let part = |title, lines: fn(&ViewFacts) -> Vec<String>| {
+        SummaryPart::new(title, lines, source.clone())
+    };
     cx.update(|cx| {
         let pools = part("Pools", pool_summary);
         assert_eq!(pools.title(), "Pools");
@@ -591,6 +600,9 @@ fn need_modes_show_in_the_summary() {
         mode: Some(NeedMode::Exclusive),
         count: Some(2),
     };
-    assert_eq!(crate::lanes_sections::need_text(&exclusive), "gpu x2 exclusive");
+    assert_eq!(
+        crate::lanes_sections::need_text(&exclusive),
+        "gpu x2 exclusive"
+    );
     assert_eq!(crate::lanes_sections::need_text(&need("jobs")), "jobs");
 }

@@ -539,7 +539,11 @@ async fn enter_on_a_section_row_does_its_sections_action_and_on_a_lane_row_the_l
 ) {
     use crate::lanes_view::LanesViewCommand;
     let (workspace, cx) = workspace_window(cx).await;
-    let rows = Arc::new(Mutex::new(vec!["a".to_string(), "b".to_string(), "c".to_string()]));
+    let rows = Arc::new(Mutex::new(vec![
+        "a".to_string(),
+        "b".to_string(),
+        "c".to_string(),
+    ]));
     let point = Arc::new(Mutex::new(None));
     cx.update(|_, cx| {
         LanesViewSections::register(
@@ -586,7 +590,11 @@ async fn enter_on_a_section_row_does_its_sections_action_and_on_a_lane_row_the_l
             }),
         ]
     );
-    assert_eq!(*point.lock().unwrap(), Some(2), "the section is told the point");
+    assert_eq!(
+        *point.lock().unwrap(),
+        Some(2),
+        "the section is told the point"
+    );
 
     // Off the section the point is not its.
     view.update_in(cx, |view, window, cx| view.set_point(0, window, cx));

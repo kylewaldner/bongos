@@ -46,9 +46,7 @@ use gpui::{App, Div, InteractiveElement as _, Stateful};
 use settings::Settings as _;
 
 use crate::hooks::hook_decls;
-use crate::machine_store::{
-    LockWait, MACHINE_FILE, MachineFile, MachineStore, machine_store_dir,
-};
+use crate::machine_store::{LockWait, MACHINE_FILE, MachineFile, MachineStore, machine_store_dir};
 use crate::participant::read_commit;
 use crate::project_store::read_project_table;
 use crate::queues::read_all_items;
@@ -155,7 +153,10 @@ pub enum Target {
     /// The run of a holder or a waiter.
     Run(String),
     /// A hold (`pool#ticket`, which `pool: release` takes) and its holder's run.
-    Hold { id: String, run: Option<String> },
+    Hold {
+        id: String,
+        run: Option<String>,
+    },
     Queue(String),
     Trigger(String),
 }
@@ -400,10 +401,7 @@ pub fn pool_rows(facts: &ViewFacts) -> Vec<Row> {
             .holds
             .first()
             .and_then(|hold| run_of(&hold.holder.path.owner.0));
-        rows.push(Row::new(
-            head,
-            first_run.map_or(Target::None, Target::Run),
-        ));
+        rows.push(Row::new(head, first_run.map_or(Target::None, Target::Run)));
         for hold in &state.holds {
             let held = since(hold.since.0);
             let mut text = format!(
@@ -579,7 +577,11 @@ pub fn trigger_rows(facts: &ViewFacts) -> Vec<Row> {
         .iter()
         .map(|decl| {
             Row::new(
-                format!("{}  {}", trigger_head(decl, facts), last_firing(decl, facts)),
+                format!(
+                    "{}  {}",
+                    trigger_head(decl, facts),
+                    last_firing(decl, facts)
+                ),
                 Target::Trigger(decl.name.clone()),
             )
         })
@@ -636,7 +638,10 @@ pub fn pool_summary(facts: &ViewFacts) -> Vec<String> {
         .collect();
     for (kind, needs) in kind_needs(facts) {
         let needs: Vec<String> = needs.iter().map(need_text).collect();
-        lines.push(format!("lane kind {kind} holds {} per job", needs.join(", ")));
+        lines.push(format!(
+            "lane kind {kind} holds {} per job",
+            needs.join(", ")
+        ));
     }
     lines
 }

@@ -8,9 +8,7 @@
 
 use std::time::Duration;
 
-use bongos_pools_model::{
-    GuardCheck, PoolDecl, PoolKind, PoolScope, PoolState, parse_duration,
-};
+use bongos_pools_model::{GuardCheck, PoolDecl, PoolKind, PoolScope, PoolState, parse_duration};
 use serde::{Deserialize, Serialize};
 
 use crate::PoolsSettings;
