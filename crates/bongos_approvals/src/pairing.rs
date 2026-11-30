@@ -18,6 +18,8 @@ use bongos_approvals_model::{
     pairing_code, parse_request, parse_response, request_line, response_line, sign_with,
 };
 
+use chrono::{DateTime, SubsecRound as _, Utc};
+
 use crate::keys::{ApprovalKeyStore, KeyStoreError, load_or_create};
 
 /// What the approve action asks when this machine cannot sign.
@@ -50,6 +52,18 @@ impl PairingRequest {
             line,
             code,
         })
+    }
+
+    /// A new request for the same approval, dated `at`, with its own line and code: for when this
+    /// one is too old for its signed approval to be taken (see `PresignedRefused::Expired`).
+    pub fn renewed(&self, at: DateTime<Utc>) -> Result<Self, PairingError> {
+        let mut statement = self.statement.clone();
+        statement.at = at.trunc_subsecs(0);
+        let requested_on = match &statement.method {
+            Method::Paired { requested_on } => requested_on.clone(),
+            _ => String::new(),
+        };
+        Self::new(statement, &requested_on)
     }
 
     pub fn statement(&self) -> &ApprovalStatement {

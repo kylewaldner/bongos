@@ -66,6 +66,24 @@ const SIGNED_LINE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
 /// approval grant is taken only as fresh.
 pub(crate) const SIGNED_LINE_MAX_AGE: chrono::Duration = chrono::Duration::minutes(10);
 
+/// Why a person's approval signed elsewhere (by pairing) was refused before anything was written
+/// or sent.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PresignedRefused {
+    /// Dated more than [`SIGNED_LINE_MAX_AGE`] before the clock it is taken at: a new request,
+    /// with a new date, has to be signed.
+    #[error("the signed approval is dated {at}, too long ago to be taken; ask for a new one")]
+    Expired { at: DateTime<Utc> },
+    #[error("the signed approval is dated {at}, ahead of this machine's clock")]
+    DatedAhead { at: DateTime<Utc> },
+    #[error("the signed approval is by {signed}, not by {name}")]
+    OtherApprover { signed: String, name: String },
+    #[error("the signed approval is not of change {0} as it is now")]
+    OtherChange(String),
+    #[error("the signed approval does not verify against the trusted approvers: {0}")]
+    Unverified(&'static str),
+}
+
 /// How a landing's waiting reason starts when it waits for a person's approval.
 const APPROVAL_WAIT: &str = "waiting for approval";
 
@@ -551,9 +569,12 @@ impl ProjectRepo {
     /// `project: approve` of `change_id` by the person whose context `ctx` is, with `signed`, an
     /// approval that person signed elsewhere (on another machine, by pairing). Refused unless the
     /// context still holds the attestation of a person at a window, `signed` names that person,
-    /// and it states the approval as the change is now. It goes where [`Self::approve`]'s signed
-    /// line goes: the row is written by this process when it holds the writer, else the line is
-    /// sent to the process that does. Nothing is written before the line is accepted.
+    /// and it is taken here as the host takes a window's line ([`Self::signed_line_refusal`]): it
+    /// states the approval as the change is now, is dated within the window around `now` and
+    /// verifies against the trusted approvers, whether or not signed approvals are enforced. A
+    /// refusal is a [`PresignedRefused`]. It then goes where [`Self::approve`]'s signed line goes:
+    /// the row is written by this process when it holds the writer, else the line is sent to the
+    /// process that does. Nothing is written or sent before the line is accepted.
     pub async fn approve_presigned(
         &self,
         change_id: &str,
@@ -564,10 +585,29 @@ impl ProjectRepo {
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
         let name = grant.into_name();
         if signed.statement.approver != name {
-            bail!(
-                "the signed approval is by {}, not by {name}",
-                signed.statement.approver
-            );
+            return Err(PresignedRefused::OtherApprover {
+                signed: signed.statement.approver.clone(),
+                name,
+            }
+            .into());
+        }
+        let row = self
+            .change(change_id)?
+            .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+        let line = signed.to_line();
+        let refused = self
+            .signed_line_refusal(
+                &row,
+                ApprovalBasis::PersonApprove,
+                &name,
+                &signed,
+                &line,
+                now,
+                true,
+            )
+            .await?;
+        if let Some(refused) = refused {
+            return Err(refused.into());
         }
         if self.writer_or_error().is_ok() || self.sink().is_none() {
             let grant = PersonGrant::for_signed_peer(name, signed);
@@ -696,23 +736,53 @@ impl ProjectRepo {
             );
             return Ok(None);
         };
-        let at = signed.statement.at;
-        if at > now + SIGNED_LINE_SKEW || at < now - SIGNED_LINE_MAX_AGE {
+        let refused = self
+            .signed_line_refusal(
+                row,
+                basis,
+                name,
+                &signed,
+                line,
+                now,
+                self.approval_integrity_enforced(),
+            )
+            .await?;
+        if let Some(refused) = refused {
             log::info!(
-                "the signed approval sent for change {} is dated {at}, outside the window around the host's {now}",
+                "the signed approval sent for change {} at the host's {now} is refused: {refused}",
                 row.change_id
             );
             return Ok(None);
+        }
+        Ok(Some(signed))
+    }
+
+    /// Why `signed` (read from `line`), `name`'s approval of `row` with `basis`, is not taken at
+    /// `now`: dated more than [`SIGNED_LINE_SKEW`] after or [`SIGNED_LINE_MAX_AGE`] before `now`,
+    /// not of the change as it is now, or, when `verify`, not verifying against the trusted
+    /// approvers as `name`'s. `None` when it is taken.
+    async fn signed_line_refusal(
+        &self,
+        row: &ChangeRow,
+        basis: ApprovalBasis,
+        name: &str,
+        signed: &SignedApproval,
+        line: &str,
+        now: DateTime<Utc>,
+        verify: bool,
+    ) -> Result<Option<PresignedRefused>> {
+        let at = signed.statement.at;
+        if at > now + SIGNED_LINE_SKEW {
+            return Ok(Some(PresignedRefused::DatedAhead { at }));
+        }
+        if at < now - SIGNED_LINE_MAX_AGE {
+            return Ok(Some(PresignedRefused::Expired { at }));
         }
         let (statement, part) = self.approval_statement(row, basis, name, now).await?;
         if !same_approval(&signed.statement, &statement) {
-            log::info!(
-                "the signed approval sent for change {} is not of this change as it is now",
-                row.change_id
-            );
-            return Ok(None);
+            return Ok(Some(PresignedRefused::OtherChange(row.change_id.clone())));
         }
-        if self.approval_integrity_enforced() {
+        if verify {
             let expected = Expected {
                 project_id: statement.project_id.clone(),
                 change_id: statement.change_id.clone(),
@@ -730,14 +800,10 @@ impl ProjectRepo {
                 &expected,
             );
             if let RowState::Unverified { reason, .. } = state {
-                log::info!(
-                    "the signed approval sent for change {} does not verify: {reason}",
-                    row.change_id
-                );
-                return Ok(None);
+                return Ok(Some(PresignedRefused::Unverified(reason.text())));
             }
         }
-        Ok(Some(signed))
+        Ok(None)
     }
 
     /// Approves `change_id` with `basis` from a window of this process that does not hold the

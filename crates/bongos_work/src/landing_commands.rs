@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use bongos_approvals::pairing::{PAIRING_OFFER, PairingRequest, host_name};
 use bongos_approvals_model::{ApprovalStatement, Tone};
-use bongos_project_repo::{ApprovalVerifiers, AuthorFilter, ChangeRow, EndedState, LandMode};
+use bongos_project_repo::{
+    ApprovalVerifiers, AuthorFilter, ChangeRow, EndedState, LandMode, PresignedRefused,
+};
 use bongos_project_repo::{
     ChangeState, HistoryEntry, HistoryFilter, ProjectRepo, ProjectRepositorySettings,
     SplitResolution,
@@ -217,31 +219,52 @@ pub(crate) fn offer_pairing(
                     return show_toast(workspace, format!("Cannot pair: {error}"), cx);
                 }
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(request.line().to_string()));
-            ask_pairing_response(
-                repo,
-                row,
-                Rc::new(request),
-                String::new(),
-                workspace,
-                window,
-                cx,
-            );
+            start_pairing(repo, row, request, workspace, window, cx);
         }),
         window,
         cx,
     );
 }
 
+/// How many times one response is sent before the person is asked to approve again: a send
+/// that keeps failing is not a transient failure.
+const MAX_PAIRING_SENDS: u32 = 3;
+
+/// Copies `request`'s line and asks for its response.
+fn start_pairing(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    request: PairingRequest,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(request.line().to_string()));
+    ask_pairing_response(
+        repo,
+        row,
+        Rc::new(request),
+        String::new(),
+        0,
+        workspace,
+        window,
+        cx,
+    );
+}
+
 /// Shows the pairing `request`'s code and line and asks for the response, starting with
-/// `initial`. A response is taken only when it answers the request and verifies against the
-/// trusted approvers; it is then sent as the person's signed approval. A failed send asks again
-/// with the same response, so nothing has to be signed twice.
+/// `initial`, after `sends` failed sends of it. A response is taken only when it answers the
+/// request and verifies against the trusted approvers; it is then sent as the person's signed
+/// approval. A send that fails for a transient reason asks again with the same response, so
+/// nothing has to be signed twice, up to [`MAX_PAIRING_SENDS`] sends. A response refused because
+/// the request is too old makes a new request (a new date and code) to sign; any other refusal
+/// ends the pairing.
 fn ask_pairing_response(
     repo: ProjectRepo,
     row: ChangeRow,
     request: Rc<PairingRequest>,
     initial: String,
+    sends: u32,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -299,16 +322,58 @@ fn ask_pairing_response(
                         toast_error(&workspace, message, cx);
                     }
                     Err(error) => {
+                        let refused = error.downcast_ref::<PresignedRefused>().cloned();
                         workspace
-                            .update_in(cx, |workspace, window, cx| {
-                                show_toast(
+                            .update_in(cx, |workspace, window, cx| match refused {
+                                Some(PresignedRefused::Expired { .. }) => {
+                                    match request.renewed(now()) {
+                                        Ok(renewed) => {
+                                            show_toast(
+                                                workspace,
+                                                "The pairing request is too old to be taken; a \
+                                                 new one was made and copied, confirm it again"
+                                                    .to_string(),
+                                                cx,
+                                            );
+                                            start_pairing(repo, row, renewed, workspace, window, cx);
+                                        }
+                                        Err(error) => show_toast(
+                                            workspace,
+                                            format!("Cannot pair: {error}"),
+                                            cx,
+                                        ),
+                                    }
+                                }
+                                Some(refused) => show_toast(
                                     workspace,
-                                    format!("Sending the paired approval failed: {error:#}"),
+                                    format!("The paired approval was refused: {refused}"),
                                     cx,
-                                );
-                                ask_pairing_response(
-                                    repo, row, request, line, workspace, window, cx,
-                                );
+                                ),
+                                None if sends + 1 >= MAX_PAIRING_SENDS => show_toast(
+                                    workspace,
+                                    format!(
+                                        "Sending the paired approval failed {MAX_PAIRING_SENDS} \
+                                         times: {error:#}. Approve the change again to pair anew"
+                                    ),
+                                    cx,
+                                ),
+                                None => {
+                                    show_toast(
+                                        workspace,
+                                        format!("Sending the paired approval failed: {error:#}"),
+                                        cx,
+                                    );
+                                    ask_pairing_response(
+                                        repo,
+                                        row,
+                                        request,
+                                        line,
+                                        sends + 1,
+                                        workspace,
+                                        window,
+                                        cx,
+                                    );
+                                }
                             })
                             .log_err();
                     }
