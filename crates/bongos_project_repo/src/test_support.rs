@@ -189,6 +189,65 @@ pub(crate) fn with_test_signer(repo: crate::ProjectRepo) -> crate::ProjectRepo {
     repo
 }
 
+/// The host end of one window's socket, in this process: each command crosses as JSON, as on
+/// the wire, and runs at `host`'s `HostBoundary` for `peer` at `now` on a thread of its own (the
+/// caller may be blocking its own executor, as a window's background task does); an error comes
+/// back as its text.
+pub(crate) struct FakeHost {
+    host: crate::ProjectRepo,
+    peer: crate::PeerIdentity,
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+impl crate::StateSink for FakeHost {
+    fn apply(
+        &self,
+        ops: Vec<crate::StateOp>,
+        origin: bongos_project_repo_model::Author,
+    ) -> gpui::Task<anyhow::Result<()>> {
+        gpui::Task::ready(
+            crate::HostBoundary::new(self.host.clone()).apply(ops, origin, &self.peer),
+        )
+    }
+
+    fn repo(&self, command: crate::RepoCommand) -> gpui::Task<anyhow::Result<crate::RepoReply>> {
+        let boundary = crate::HostBoundary::new(self.host.clone());
+        let reply = std::thread::scope(|scope| {
+            scope
+                .spawn(|| -> anyhow::Result<crate::RepoReply> {
+                    let command: crate::RepoCommand =
+                        serde_json::from_value(serde_json::to_value(&command)?)?;
+                    let reply = futures::executor::block_on(
+                        boundary.accept_now(command, &self.peer, self.now),
+                    )
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+                    Ok(serde_json::from_value(serde_json::to_value(&reply)?)?)
+                })
+                .join()
+                .expect("the host thread")
+        });
+        gpui::Task::ready(reply)
+    }
+}
+
+/// A window of another process on `host`'s project: its own repository on a reader of the store,
+/// sending its writes to `host` as `peer` at `now`, and signing with a [`FakeSigner`].
+pub(crate) fn client_of(
+    host: &crate::ProjectRepo,
+    peer: crate::PeerIdentity,
+    now: chrono::DateTime<chrono::Utc>,
+) -> crate::ProjectRepo {
+    let reader = StateStore::open_reader(host.location()).unwrap();
+    let client = crate::ProjectRepo::new(host.location().clone(), host.git().clone())
+        .with_state(crate::StateHandle::Reader(Arc::new(reader)));
+    client.replace_sink(Arc::new(FakeHost {
+        host: host.clone(),
+        peer,
+        now,
+    }));
+    with_test_signer(client)
+}
+
 /// The fixture project without the test approval rules: an agent's, workflow's or healer's
 /// change waits for a person as with no feature's hook registered.
 pub(crate) fn bare_fixture_project(root: &TempDir) -> crate::ProjectRepo {

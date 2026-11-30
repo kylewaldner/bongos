@@ -45,6 +45,11 @@ impl ApprovalVerifiers {
     pub fn get() -> Option<Arc<dyn TrustedApprovers>> {
         GLOBAL_VERIFIERS.lock().clone()
     }
+
+    #[cfg(test)]
+    pub(crate) fn clear() {
+        *GLOBAL_VERIFIERS.lock() = None;
+    }
 }
 
 /// One project's sources, each `None` while it uses the process-wide one.
@@ -174,6 +179,12 @@ impl ProjectRepo {
     /// Makes this project's landing check verify against `trusted` instead of the process's.
     pub fn set_approval_verifiers(&self, trusted: Arc<dyn TrustedApprovers>) {
         self.engine.integrity.lock().verifiers = Some(trusted);
+    }
+
+    /// Makes this project's landing check verify against the process's trusted approvers again.
+    #[cfg(test)]
+    pub(crate) fn use_process_verifiers(&self) {
+        self.engine.integrity.lock().verifiers = None;
     }
 
     /// Overrides the `approval_integrity.enforce` setting for this project.

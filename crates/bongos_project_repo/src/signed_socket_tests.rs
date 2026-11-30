@@ -1,0 +1,248 @@
+//! Signed approvals across the host socket: a window of another process (its own repository on a
+//! reader of the store, a fake signer) sending to the host through a fake socket that carries
+//! each command as JSON. Real git and a real state store in a temporary folder, fixed trusted
+//! approvers (no keyring), and the fixed test time as every clock.
+
+use std::sync::Arc;
+
+use bongos_approvals_model::SignedApproval;
+use bongos_project_repo_model::Author;
+use futures::executor::block_on;
+use tempfile::TempDir;
+
+use crate::approval_tests::{commit, engine_request, land_now, waits_for_a_person};
+use crate::host_boundary::RESTORE_NEEDS_A_WINDOW;
+use crate::test_support::{
+    add_task, bare_fixture_project, client_of, fake_approvers, keyboard, landed, main_commit,
+    new_copy, person, request, start,
+};
+use crate::{
+    ApprovalBasis, ApprovalVerifiers, ClientKind, HostBoundary, LandingResult,
+    NEEDS_A_SIGNED_APPROVAL, PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, RestoreSource,
+};
+
+fn verified_window() -> PeerIdentity {
+    PeerIdentity::for_test(4242, ClientKind::Window, true)
+}
+
+/// A project whose host never signs, with signed approvals enforced and the test time as the
+/// clock of every approval judgment.
+fn host(root: &TempDir) -> ProjectRepo {
+    let host = bare_fixture_project(root);
+    host.set_approval_signer(None);
+    host.set_approval_integrity_enforced(true);
+    host.set_clock(Arc::new(start));
+    host
+}
+
+/// A window of another process on `host`'s project, verified by the host, enforcing too.
+fn window(host: &ProjectRepo) -> ProjectRepo {
+    let window = client_of(host, verified_window(), start());
+    window.set_approval_integrity_enforced(true);
+    window
+}
+
+/// An agent's change adding one task: only a person's approval lands it.
+fn agent_change(repo: &ProjectRepo, name: &str, slug: &str) -> (Author, String) {
+    let agent = Author::agent("chat 1");
+    let copy = new_copy(repo, name, &agent);
+    add_task(&copy, slug, &format!("{slug}-1"));
+    commit(repo, &copy, &format!("add {slug}"));
+    (agent, copy.change_id)
+}
+
+fn approve_command(change_id: &str, signed: Option<String>) -> RepoCommand {
+    RepoCommand::Approve {
+        change_id: change_id.to_string(),
+        person: PersonClaim {
+            name: person().name,
+        },
+        basis: ApprovalBasis::PersonApprove,
+        signed,
+    }
+}
+
+/// Clears the process's trusted approvers when dropped, so a test that registers them leaves
+/// none behind, even when it fails.
+struct ClearVerifiers;
+
+impl Drop for ClearVerifiers {
+    fn drop(&mut self) {
+        ApprovalVerifiers::clear();
+    }
+}
+
+#[test]
+fn a_window_approval_signed_in_the_window_lands_through_the_host() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let (agent, change_id) = agent_change(&host, "amber-otter-0001", "alpha");
+    let window = window(&host);
+
+    let row = block_on(window.approve(&change_id, keyboard(), start())).unwrap();
+    let line = row
+        .signed
+        .clone()
+        .expect("the row carries the window's signed line");
+    let signed = SignedApproval::from_line(&line).unwrap();
+    assert_eq!(signed.statement.change_id, change_id);
+    assert_eq!(signed.statement.approver, person().name);
+    assert_eq!(host.approvals(&change_id).unwrap(), vec![row]);
+
+    landed(land_now(&host, &change_id, &agent));
+}
+
+#[test]
+fn an_approval_over_the_socket_without_a_signature_is_refused_and_lands_nothing() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let (agent, change_id) = agent_change(&host, "amber-otter-0001", "alpha");
+    let before = main_commit(&host);
+
+    let error = block_on(HostBoundary::new(host.clone()).accept_now(
+        approve_command(&change_id, None),
+        &verified_window(),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+
+    // The claim is kept, unsigned, and counts for nothing.
+    let rows = host.approvals(&change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].signed, None);
+    let reason = waits_for_a_person(&host, &change_id, engine_request("agent", &agent));
+    assert!(
+        reason.contains(&format!(
+            "unverified approval claimed by {}: no signature",
+            person().name
+        )),
+        "{reason}"
+    );
+    assert_eq!(main_commit(&host), before);
+}
+
+#[test]
+fn a_valid_signed_line_for_another_change_is_refused() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let (_, first) = agent_change(&host, "amber-otter-0001", "alpha");
+    let (agent, second) = agent_change(&host, "calm-heron-0002", "beta");
+    let before = main_commit(&host);
+    // A line the person really signed, for the first change.
+    let line = block_on(window(&host).approve(&first, keyboard(), start()))
+        .unwrap()
+        .signed
+        .expect("a signed line");
+
+    let boundary = HostBoundary::new(host.clone());
+    let send = |boundary: &HostBoundary| {
+        block_on(boundary.accept_now(
+            approve_command(&second, Some(line.clone())),
+            &verified_window(),
+            start(),
+        ))
+        .unwrap_err()
+        .to_string()
+    };
+    assert_eq!(send(&boundary), NEEDS_A_SIGNED_APPROVAL);
+    // Only the unverified claim is kept: it does not carry the line.
+    let rows = host.approvals(&second).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].signed, None);
+    // With signed approvals not enforced, the line is still refused and nothing is written.
+    host.set_approval_integrity_enforced(false);
+    assert_eq!(send(&boundary), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(host.approvals(&second).unwrap().len(), 1);
+
+    host.set_approval_integrity_enforced(true);
+    waits_for_a_person(&host, &second, engine_request("agent", &agent));
+    assert_eq!(main_commit(&host), before);
+}
+
+#[test]
+fn a_window_land_lands_after_the_window_signs_its_approval() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let author = person();
+    let copy = new_copy(&host, "amber-otter-0001", &author);
+    // Left uncommitted: the host commits it, and the window approves what it committed.
+    add_task(&copy, "alpha", "a1");
+    let window = window(&host);
+
+    let result = block_on(window.land_as_person(
+        &copy.change_id,
+        request("land it", &author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap();
+    assert!(
+        matches!(
+            &result,
+            LandingResult::Landed { .. } | LandingResult::NoVerdict { .. }
+        ),
+        "{result:?}"
+    );
+    landed(block_on(host.wait_for_landing(&copy.change_id)).unwrap());
+    let rows = host.approvals(&copy.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+    let signed = SignedApproval::from_line(rows[0].signed.as_deref().expect("signed")).unwrap();
+    assert_eq!(signed.statement.change_id, copy.change_id);
+}
+
+#[test]
+fn a_host_with_no_signer_verifies_through_the_registered_trusted_approvers() {
+    let _clear = ClearVerifiers;
+    ApprovalVerifiers::clear();
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    host.use_process_verifiers();
+    assert!(host.approval_signer().is_none());
+    let (agent, change_id) = agent_change(&host, "amber-otter-0001", "alpha");
+    let window = window(&host);
+
+    // With no trusted approvers registered nothing verifies, so the approval is refused.
+    let error = block_on(window.approve(&change_id, keyboard(), start())).unwrap_err();
+    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+
+    // Registered, the same signed approval verifies, and the landing check counts it.
+    ApprovalVerifiers::set(fake_approvers(|_| {}));
+    let row = block_on(window.approve(&change_id, keyboard(), start())).unwrap();
+    assert!(row.signed.is_some());
+    landed(land_now(&host, &change_id, &agent));
+}
+
+#[test]
+fn restoring_over_the_socket_still_needs_a_window_that_may_attest_a_person() {
+    let root = TempDir::new().unwrap();
+    let boundary = HostBoundary::new(host(&root));
+    let claim = || PersonClaim {
+        name: person().name,
+    };
+    let commands = || {
+        [
+            RepoCommand::Restore {
+                source: RestoreSource::Newest,
+                person: claim(),
+            },
+            RepoCommand::StopAtJobBoundary { person: claim() },
+        ]
+    };
+    for peer in [
+        PeerIdentity::for_test(4242, ClientKind::Cli, true),
+        PeerIdentity::for_test(4242, ClientKind::Cli, false),
+        PeerIdentity::for_test(4242, ClientKind::Window, false),
+    ] {
+        assert!(!peer.may_attest_person());
+        for command in commands() {
+            let error = block_on(boundary.accept_now(command, &peer, start())).unwrap_err();
+            assert_eq!(error.to_string(), RESTORE_NEEDS_A_WINDOW);
+        }
+    }
+    // A verified window passes the gate: here it only finds nothing to restore.
+    let [restore, _] = commands();
+    let error = block_on(boundary.accept_now(restore, &verified_window(), start())).unwrap_err();
+    assert_ne!(error.to_string(), RESTORE_NEEDS_A_WINDOW);
+}

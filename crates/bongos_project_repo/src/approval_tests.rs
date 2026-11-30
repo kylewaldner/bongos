@@ -875,6 +875,8 @@ fn project_approve_without_a_window_is_refused() {
                 person: PersonClaim {
                     name: person().name
                 },
+                basis: ApprovalBasis::PersonApprove,
+                signed: None,
             },
             &cli,
             start(),
@@ -898,6 +900,8 @@ fn the_host_writes_a_person_approval_only_for_a_verified_window() {
         person: PersonClaim {
             name: person().name,
         },
+        basis: ApprovalBasis::PersonApprove,
+        signed: None,
     };
     for peer in [
         PeerIdentity::for_test(4242, ClientKind::Cli, true),
@@ -1040,6 +1044,8 @@ fn the_local_sink_takes_no_repository_command(cx: &mut gpui::TestAppContext) {
             person: PersonClaim {
                 name: person().name,
             },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
         },
         RepoCommand::Land {
             change_id: copy.change_id.clone(),

@@ -47,7 +47,7 @@ pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
-    MOVE_ROLLBACK_NAMESPACE, NEEDS_A_WINDOW, OwnSubtreeHook,
+    MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW, OwnSubtreeHook,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
@@ -191,6 +191,8 @@ mod release_tests;
 mod restore_tests;
 #[cfg(test)]
 mod router_tests;
+#[cfg(test)]
+mod signed_socket_tests;
 #[cfg(test)]
 mod sink_tests;
 #[cfg(test)]
