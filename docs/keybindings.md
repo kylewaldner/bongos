@@ -72,6 +72,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `markdown::MoveBlockUp` (`shift-m p`) | `ctrl-c shift-m p` / `ctrl-c shift-m p` | `ctrl-k b shift-m p`, `space shift-m p` / `cmd-k b shift-m p`, `space shift-m p` | `ctrl-k b shift-m p` / `cmd-k b shift-m p` |
 | `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
 | `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
+
 ## pool
 
 | Command | Emacs | Vim | VS Code |
