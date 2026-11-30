@@ -196,7 +196,7 @@ impl PersonGrant {
         _marker: PersonAtKeyboard,
     ) -> Option<Self> {
         (author.kind() == bongos_project_repo_model::AuthorKind::Person)
-            .then(|| Self::for_verified_peer(author.name.clone()))
+            .then(|| Self::attested(author.name.clone()))
     }
 }
 

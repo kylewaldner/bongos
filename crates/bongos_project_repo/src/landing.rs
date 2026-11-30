@@ -522,6 +522,11 @@ impl ProjectRepo {
         *self.engine.timer.lock() = Some(timer);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_clock(&self, clock: crate::landing_queue::Clock) {
+        *self.engine.clock.lock() = Some(clock);
+    }
+
     async fn land_steps(
         &self,
         change_id: &str,
@@ -665,7 +670,7 @@ impl ProjectRepo {
                     checks.extend(self.run_registered(&writer, &mut run, phase).await?.0);
                 }
                 let (_, approval) = self
-                    .judge_approval(&writer, &row, &mut run, &checked_tip)
+                    .judge_approval(&writer, &row, &mut run, &checked_tip, now)
                     .await?;
                 checks.push(approval);
                 return Ok(LandingResult::Checked {
@@ -708,8 +713,11 @@ impl ProjectRepo {
                 // The rows are read before the judgment, so a wait never claims a row the
                 // judgment did not see.
                 let rows = self.approvals(change_id)?;
+                // Judged at the clock's time: a key retired while the change waited no longer
+                // verifies.
+                let judged_at = self.engine.judged_at(now);
                 let (approval, result) = self
-                    .judge_approval(&writer, &row, &mut run, &checked_tip)
+                    .judge_approval(&writer, &row, &mut run, &checked_tip, judged_at)
                     .await?;
                 if approval.is_approved() {
                     break result;
@@ -831,7 +839,10 @@ impl ProjectRepo {
             }
             // Approval is judged again on the tree that lands: a person's row still counts when
             // the rebase kept the author part, and anything else goes back to wait at step 4.
-            let (approval, _) = self.judge_approval(&writer, &row, &mut run, &tip).await?;
+            let judged_at = self.engine.judged_at(now);
+            let (approval, _) = self
+                .judge_approval(&writer, &row, &mut run, &tip, judged_at)
+                .await?;
             let Some(approval_line) = approved_line(&approval) else {
                 drop(run);
                 drop(slot);

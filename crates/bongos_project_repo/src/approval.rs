@@ -19,18 +19,25 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_approvals_model::{
+    ApprovalStatement, Expected, Method, RowState, SignError, SignedApproval,
+};
 use bongos_project_repo_model::checks::{
     APPROVAL_CHECK, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
-    CheckOutcome, Judgment, LiveFacts, PersonApproval, judge, own_subtree, rollback_opinion,
+    CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree,
+    rollback_opinion,
 };
 use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree};
 use bongos_work_model::commands::Context as WorkContext;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::changes::{ChangeRow, ChangeState};
 use crate::check_run::{CheckResult, CheckRun};
 use crate::create::ProjectRepo;
+use crate::integrity::{
+    NeedsSignature, not_counted_reason, row_state, same_approval, statement_basis,
+};
 use crate::state::StateWriter;
 
 /// The `kv` namespace where the move coordinator records the rollbacks it makes, keyed by the
@@ -130,6 +137,17 @@ impl ApprovalHook for OwnSubtreeHook {
 /// It is neither `Clone` nor serializable, so it is used once.
 pub(crate) struct PersonGrant {
     name: String,
+    origin: GrantOrigin,
+}
+
+/// Where a person's grant came from, which decides how its approval is signed.
+pub(crate) enum GrantOrigin {
+    /// A person at a window of this process: the approval is signed here, by the registered
+    /// signer.
+    Attested,
+    /// A peer the host verified: the approval carries the line the peer signed, if any, checked
+    /// against the statement this process computes.
+    Peer { signed: Option<SignedApproval> },
 }
 
 impl PersonGrant {
@@ -142,12 +160,35 @@ impl PersonGrant {
         ctx.take_attestation()?;
         Some(Self {
             name: ctx.author.name.clone(),
+            origin: GrantOrigin::Attested,
         })
     }
 
-    /// The host's grant for a window it verified (`host_boundary.rs`).
+    /// The grant of a person at a window of this process, whose marker was consumed.
+    pub(crate) fn attested(name: String) -> Self {
+        Self {
+            name,
+            origin: GrantOrigin::Attested,
+        }
+    }
+
+    /// The host's grant for a window it verified (`host_boundary.rs`), with no signed line.
     pub(crate) fn for_verified_peer(name: String) -> Self {
-        Self { name }
+        Self {
+            name,
+            origin: GrantOrigin::Peer { signed: None },
+        }
+    }
+
+    /// The host's grant for a window it verified that sent the line it signed.
+    #[cfg(test)]
+    pub(crate) fn for_signed_peer(name: String, signed: SignedApproval) -> Self {
+        Self {
+            name,
+            origin: GrantOrigin::Peer {
+                signed: Some(signed),
+            },
+        }
     }
 
     /// The name of the person, the grant used up: a move confirmed by a person lands both of
@@ -158,9 +199,7 @@ impl PersonGrant {
 
     #[cfg(test)]
     pub(crate) fn for_test(name: &str) -> Self {
-        Self {
-            name: name.to_string(),
-        }
+        Self::attested(name.to_string())
     }
 }
 
@@ -175,6 +214,9 @@ pub struct ApprovalRow {
     pub basis: ApprovalBasis,
     pub name: String,
     pub at: DateTime<Utc>,
+    /// The person's signed approval line; `None` in a row written unsigned or before rows were
+    /// signed.
+    pub signed: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,6 +229,8 @@ struct ApprovalRecord {
     basis: ApprovalBasis,
     name: String,
     at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed: Option<String>,
 }
 
 /// A change's author part: its last author commit (the branch tip without the amend commits the
@@ -292,6 +336,7 @@ impl ProjectRepo {
                     at: DateTime::parse_from_rfc3339(&stored.at)
                         .context("reading the time of an approval")?
                         .with_timezone(&Utc),
+                    signed: stored.signed,
                 })
             })
             .collect()
@@ -327,6 +372,35 @@ impl ProjectRepo {
         let tip = self.branch_tip(row).await?;
         let master = self.shown_commit().await?.0;
         let part = self.author_part(row, &tip, &master).await?;
+        let statement = ApprovalStatement {
+            project_id: self.location.id.clone(),
+            change_id: row.change_id.clone(),
+            author_patch_id: part.patch_id.clone(),
+            amend_patch_id: part.amend_patch_id.clone(),
+            commit: tip.clone(),
+            base: None,
+            adopted: Vec::new(),
+            basis: statement_basis(basis),
+            approver: grant.name.clone(),
+            key_id: String::new(),
+            method: Method::Keyring,
+            at: now.trunc_subsecs(0),
+        };
+        let signed = match grant.origin {
+            GrantOrigin::Attested => self.sign_approval(statement).await?,
+            GrantOrigin::Peer { signed: None } => None,
+            GrantOrigin::Peer {
+                signed: Some(signed),
+            } => {
+                if !same_approval(&signed.statement, &statement) {
+                    bail!(
+                        "the signed approval sent for change {} is not of this change as it is now",
+                        row.change_id
+                    );
+                }
+                Some(signed.to_line())
+            }
+        };
         let record = ApprovalRecord {
             author_patch_id: part.patch_id.clone(),
             amend_patch_id: part.amend_patch_id.clone(),
@@ -334,6 +408,7 @@ impl ProjectRepo {
             basis,
             name: grant.name.clone(),
             at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
+            signed: signed.clone(),
         };
         let text = toml::to_string(&record).context("serializing an approval")?;
         Ok((
@@ -346,8 +421,40 @@ impl ProjectRepo {
                 basis,
                 name: grant.name,
                 at: now,
+                signed,
             },
         ))
+    }
+
+    /// Signs `statement` with the registered signer and returns the signed line. With no signer
+    /// or no key store this is [`NeedsSignature`] while signed approvals are enforced, and an
+    /// unsigned row (`None`) otherwise, as before rows were signed. A failed signing is returned.
+    async fn sign_approval(&self, statement: ApprovalStatement) -> Result<Option<String>> {
+        let enforced = self.approval_integrity_enforced();
+        let unsigned = |statement: ApprovalStatement, why: &str| -> Result<Option<String>> {
+            if enforced {
+                return Err(NeedsSignature { statement }.into());
+            }
+            log::info!(
+                "approval of change {} by {} written unsigned: {why}",
+                statement.change_id,
+                statement.approver
+            );
+            Ok(None)
+        };
+        let Some(signer) = self.approval_signer() else {
+            return unsigned(statement, "no approval signer in this process");
+        };
+        match signer.sign(statement.clone()).await {
+            Ok(signed) => {
+                if !same_approval(&signed.statement, &statement) {
+                    bail!("the approval signer signed a different statement");
+                }
+                Ok(Some(signed.to_line()))
+            }
+            Err(SignError::NoKeyStore(reason)) => unsigned(statement, &reason),
+            Err(error @ SignError::Failed(_)) => Err(error.into()),
+        }
     }
 
     /// Logs an approval written and wakes the landings waiting for one.
@@ -471,27 +578,76 @@ impl ProjectRepo {
         )))
     }
 
+    /// The approval rows of `row`'s current author part that count, and the waiting reason of
+    /// each one that does not. While signed approvals are enforced, a row counts only when its
+    /// signature verifies against the trusted approvers, a weaker one unless the policy refuses
+    /// weaker ones, and its signed statement names the row's amendments; otherwise every row of
+    /// the author part counts, as before rows were signed. `now` is the landing check's clock.
+    fn counted_rows(
+        &self,
+        row: &ChangeRow,
+        part: &AuthorPart,
+        policy: &ApprovalPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<PersonApproval>, Vec<String>)> {
+        let enforced = self.approval_integrity_enforced();
+        let trusted = if enforced {
+            self.approval_verifiers()
+        } else {
+            None
+        };
+        let mut counted = Vec::new();
+        let mut not_counted = Vec::new();
+        for approval in self.approvals(&row.change_id)? {
+            if approval.author_patch_id != part.patch_id {
+                continue;
+            }
+            if enforced {
+                let expected = Expected {
+                    project_id: self.location.id.clone(),
+                    change_id: row.change_id.clone(),
+                    author_patch_id: part.patch_id.clone(),
+                    basis: statement_basis(approval.basis),
+                };
+                let state = row_state(
+                    approval.signed.as_deref(),
+                    &approval.name,
+                    &approval.amend_patch_id,
+                    now,
+                    trusted.as_deref(),
+                    &expected,
+                );
+                let counts = match &state {
+                    RowState::Verified { .. } => true,
+                    RowState::Weaker { .. } => policy.weaker == WeakerRule::Count,
+                    RowState::Unverified { .. } => false,
+                };
+                if !counts {
+                    not_counted.push(not_counted_reason(&state));
+                    continue;
+                }
+            }
+            counted.push(PersonApproval {
+                basis: approval.basis,
+                name: approval.name,
+                amend_patch_id: approval.amend_patch_id,
+            });
+        }
+        Ok((counted, not_counted))
+    }
+
     /// Check 9 on the change `row` whose branch is at `tip`, checked by `run`: its result (stored
-    /// under the author patch id) and the verdict.
+    /// under the author patch id) and the verdict, at `now`.
     pub(crate) async fn judge_approval(
         &self,
         writer: &StateWriter,
         row: &ChangeRow,
         run: &mut CheckRun,
         tip: &str,
+        now: DateTime<Utc>,
     ) -> Result<(ApprovalVerdict, CheckResult)> {
         let master = run.facts.master_commit.clone();
         let part = self.author_part(row, tip, &master).await?;
-        let rows: Vec<PersonApproval> = self
-            .approvals(&row.change_id)?
-            .into_iter()
-            .filter(|approval| approval.author_patch_id == part.patch_id)
-            .map(|approval| PersonApproval {
-                basis: approval.basis,
-                name: approval.name,
-                amend_patch_id: approval.amend_patch_id,
-            })
-            .collect();
         let master_project = run
             .facts
             .master
@@ -506,6 +662,7 @@ impl ProjectRepo {
             );
             ApprovalPolicy::strict()
         });
+        let (rows, not_counted) = self.counted_rows(row, &part, &policy, now)?;
         let kind = row.author.kind();
         let active = policy.rule_for(kind);
         let mut rule_opinions = Vec::new();
@@ -553,6 +710,15 @@ impl ProjectRepo {
             _ => ApprovalVerdict::NeedsPerson {
                 reasons: vec!["the definitions do not parse".to_string()],
             },
+        };
+        // A row that does not count says why, before what the judgment still waits for.
+        let verdict = match verdict {
+            ApprovalVerdict::NeedsPerson { reasons } if !not_counted.is_empty() => {
+                ApprovalVerdict::NeedsPerson {
+                    reasons: not_counted.into_iter().chain(reasons).collect(),
+                }
+            }
+            verdict => verdict,
         };
         let outcome = match verdict.waiting_reason() {
             None => CheckOutcome::Pass,

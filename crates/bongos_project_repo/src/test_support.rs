@@ -120,9 +120,73 @@ pub(crate) fn fixture_project_with_hooks(
             .unwrap();
     });
     let writer = writer(&location, hooks);
-    with_test_rules(
+    with_test_rules(with_test_signer(
         crate::ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer)),
-    )
+    ))
+}
+
+/// The approval key of the person at the keyboard in tests: one fixed Ed25519 key, made once.
+pub(crate) fn test_key() -> &'static [u8] {
+    static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| bongos_approvals_model::generate_pkcs8().unwrap())
+}
+
+/// An approval signer that signs with [`test_key`] (or with `key`), claiming `method`, or fails
+/// with `error`. It never touches a keyring.
+pub(crate) struct FakeSigner {
+    pub(crate) key: Vec<u8>,
+    pub(crate) method: bongos_approvals_model::Method,
+    pub(crate) error: Option<bongos_approvals_model::SignError>,
+}
+
+impl FakeSigner {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: test_key().to_vec(),
+            method: bongos_approvals_model::Method::Keyring,
+            error: None,
+        }
+    }
+}
+
+impl bongos_approvals_model::ApprovalSigner for FakeSigner {
+    fn sign(
+        &self,
+        mut statement: bongos_approvals_model::ApprovalStatement,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<bongos_approvals_model::SignedApproval, bongos_approvals_model::SignError>,
+    > {
+        let result = match &self.error {
+            Some(error) => Err(error.clone()),
+            None => {
+                statement.method = self.method.clone();
+                bongos_approvals_model::sign_with(&self.key, statement)
+            }
+        };
+        Box::pin(futures::future::ready(result))
+    }
+}
+
+/// Trusted approvers holding [`test_key`] for the person at the keyboard, as `edit` leaves it
+/// (retired, without a chain, or absent).
+pub(crate) fn fake_approvers(
+    edit: impl FnOnce(&mut Vec<bongos_approvals_model::FixedKey>),
+) -> Arc<bongos_approvals_model::FixedApprovers> {
+    let mut keys = vec![bongos_approvals_model::FixedKey::trusted(
+        person().name,
+        bongos_approvals_model::public_key(test_key()).unwrap(),
+    )];
+    edit(&mut keys);
+    Arc::new(bongos_approvals_model::FixedApprovers::new(keys))
+}
+
+/// `repo` signing person approvals with a [`FakeSigner`] and verifying them against
+/// [`fake_approvers`], whatever the process registered.
+pub(crate) fn with_test_signer(repo: crate::ProjectRepo) -> crate::ProjectRepo {
+    repo.set_approval_signer(Some(Arc::new(FakeSigner::new())));
+    repo.set_approval_verifiers(fake_approvers(|_| {}));
+    repo
 }
 
 /// The fixture project without the test approval rules: an agent's, workflow's or healer's
@@ -143,7 +207,9 @@ pub(crate) fn reopen_bare(repo: crate::ProjectRepo, hooks: &StateApplyHooks) -> 
     let git = repo.git().clone();
     drop(repo);
     let writer = writer(&location, hooks);
-    crate::ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer))
+    with_test_signer(
+        crate::ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer)),
+    )
 }
 
 /// An approval hook implementing `rule` that approves every change it is asked about: what the
