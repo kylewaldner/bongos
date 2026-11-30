@@ -356,7 +356,10 @@ not_a_dependency = ["t2"]
     assert_eq!(definition.depends_on().len(), 2);
     assert_eq!(definition.depends_on()[1].extra.len(), 1);
     assert_eq!(definition.not_a_dependency(), vec!["t1".to_string()]);
-    assert_eq!(definition.todos[0].not_a_dependency(), vec!["t2".to_string()]);
+    assert_eq!(
+        definition.todos[0].not_a_dependency(),
+        vec!["t2".to_string()]
+    );
 
     let joined = join(definition, state);
     assert_eq!(joined, file);

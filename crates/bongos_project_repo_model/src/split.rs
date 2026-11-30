@@ -1,7 +1,7 @@
 use bongos_work_model::{
-    CrossEdge, Edge, read_depends_on, read_not_a_dependency, write_depends_on,
-    write_not_a_dependency, Extra, HistoryEntry, Kind, LinearState, ProposalRecord, SCHEMA, ShipOverridden,
-    StackedOn, Status, TaskFile, TaskResult, Timestamp, Todo, TodoRole, TodoState, Visibility,
+    CrossEdge, Edge, Extra, HistoryEntry, Kind, LinearState, ProposalRecord, SCHEMA,
+    ShipOverridden, StackedOn, Status, TaskFile, TaskResult, Timestamp, Todo, TodoRole, TodoState,
+    Visibility, read_depends_on, read_not_a_dependency, write_depends_on, write_not_a_dependency,
 };
 use serde::{Deserialize, Serialize};
 

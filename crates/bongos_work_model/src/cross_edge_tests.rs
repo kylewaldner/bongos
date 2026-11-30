@@ -29,6 +29,7 @@ goal = "Ship it"
 kind = "pr-ship"
 status = "open"
 created = 2026-11-08T10:00:00Z
+default_visibility = "shared"
 future_key = "kept"
 
 [[todos]]
@@ -49,9 +50,16 @@ fn assert_values(file: &TaskFile) {
     assert_eq!(edges.len(), 3);
     assert_eq!(edges[0].id, "0196f1c2-1111-7000-8000-000000000001");
     assert_eq!(edges[0].unblock, UnblockPoint::Review);
-    assert_eq!(edges[1].unblock, UnblockPoint::Merged, "absent unblock is merged");
+    assert_eq!(
+        edges[1].unblock,
+        UnblockPoint::Merged,
+        "absent unblock is merged"
+    );
     assert_eq!(edges[2].unblock, UnblockPoint::Implemented);
-    assert_eq!(edges[2].extra.get("note").and_then(|v| v.as_str()), Some("why"));
+    assert_eq!(
+        edges[2].extra.get("note").and_then(|v| v.as_str()),
+        Some("why")
+    );
     assert_eq!(
         file.not_a_dependency(),
         vec!["0196f1c2-5555-7000-8000-000000000005".to_string()]
@@ -60,7 +68,10 @@ fn assert_values(file: &TaskFile) {
         file.todos[0].not_a_dependency(),
         vec!["0196f1c2-4444-7000-8000-000000000004".to_string()]
     );
-    assert_eq!(file.extra.get("future_key").and_then(|v| v.as_str()), Some("kept"));
+    assert_eq!(
+        file.extra.get("future_key").and_then(|v| v.as_str()),
+        Some("kept")
+    );
 }
 
 #[test]
@@ -91,7 +102,10 @@ fn setting_an_empty_list_removes_the_key() {
     assert!(!file.extra.contains_key("depends_on"));
     assert!(!file.extra.contains_key("not_a_dependency"));
     assert!(!file.todos[0].extra.contains_key("not_a_dependency"));
-    assert_eq!(file.extra.get("future_key").and_then(|v| v.as_str()), Some("kept"));
+    assert_eq!(
+        file.extra.get("future_key").and_then(|v| v.as_str()),
+        Some("kept")
+    );
 }
 
 #[test]
@@ -112,7 +126,10 @@ fn setters_write_the_typed_form() {
     assert_eq!(again.todos[0].not_a_dependency(), vec!["d".to_string()]);
     let raw = again.extra.get("depends_on").unwrap().as_array().unwrap();
     assert_eq!(raw[0].get("id").and_then(|v| v.as_str()), Some("a"));
-    assert_eq!(raw[0].get("unblock").and_then(|v| v.as_str()), Some("review"));
+    assert_eq!(
+        raw[0].get("unblock").and_then(|v| v.as_str()),
+        Some("review")
+    );
 }
 
 #[test]
@@ -127,12 +144,38 @@ fn malformed_entries_are_skipped_on_read_and_kept_until_a_setter_runs() {
 
     // Reading and writing the file back leaves the raw keys alone.
     let again = parse_task(&serialize_task(&file).unwrap()).unwrap();
-    assert_eq!(again.extra.get("depends_on").unwrap().as_array().unwrap().len(), 3);
-    assert_eq!(again.extra.get("not_a_dependency").unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(
+        again
+            .extra
+            .get("depends_on")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        again
+            .extra
+            .get("not_a_dependency")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     // A setter replaces the whole key: the unreadable entries are gone.
     file.set_depends_on(&file.depends_on());
-    assert_eq!(file.extra.get("depends_on").unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(
+        file.extra
+            .get("depends_on")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
