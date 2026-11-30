@@ -88,6 +88,11 @@ impl LiveFacts {
         }
     }
 
+    /// The task state rows, by task id (a task with no row reads as the default).
+    pub fn states(&self) -> &BTreeMap<String, TaskStateRecord> {
+        &self.states
+    }
+
     pub fn register(&mut self, source: Arc<dyn LiveSource>) {
         self.sources.push(source);
     }
