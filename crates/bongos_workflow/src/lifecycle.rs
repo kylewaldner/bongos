@@ -969,6 +969,14 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             .current_attempt()
             .map(|attempt| attempt.trees.clone())
             .unwrap_or_default(),
+        repositories: record
+            .subject
+            .task_id()
+            .and_then(|id| tree.task_by_id(id))
+            .and_then(|task| task.file.as_ref())
+            .map(bongos_graph_model::repos::task_repositories)
+            .unwrap_or_default(),
+        repos: record.repos.clone(),
     }
 }
 
@@ -1820,6 +1828,13 @@ impl<R: Runner> Lifecycle<R> {
             Some(context.checks),
         )?;
         refuse_dispatcher(&name, &definition)?;
+        if is_rebalancer(&definition) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "the rebalancer runs on a project, not a task: use graph: rebalance",
+                "",
+            ));
+        }
         let inputs = start_inputs(
             &name,
             &definition,
@@ -1839,9 +1854,15 @@ impl<R: Runner> Lifecycle<R> {
                 "Start the task first (task: start).",
             )
         })?;
-        crate::repo_trees::check_worktree_variables(
-            &bongos_graph_model::repos::task_repositories(file),
-        )?;
+        let repositories = bongos_graph_model::repos::task_repositories(file);
+        crate::repo_trees::check_worktree_variables(&repositories)?;
+        crate::merge_repos::check_definition(&definition, &repositories).map_err(|message| {
+            Refusal::new(
+                RefusalKind::Invalid,
+                format!("The workflow {name} cannot merge this task: {message}."),
+                "Name only the task's repositories in the merge node's with.repos.",
+            )
+        })?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
@@ -2187,6 +2208,25 @@ impl<R: Runner> Lifecycle<R> {
                 RefusalKind::NeedsTask,
                 problem.message,
                 "Start it on a task, or pick a workflow that does not read one.",
+            ));
+        }
+        let on_snapshot = matches!(request.tree, RunTree::Snapshot { .. });
+        // A rebalancer always runs on a snapshot of the tree it rebalances (the engine gives a
+        // start that names none the snapshot of its pinned master); a snapshot is never merged.
+        if is_rebalancer(&definition) && !on_snapshot {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "the rebalancer runs on a snapshot of the project's master, and this start has none",
+                "Start it with graph: rebalance.",
+            ));
+        }
+        if on_snapshot && has_merge_node(&definition) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!(
+                    "Workflow '{name}' has a merge node, and a run on a snapshot has nothing to merge."
+                ),
+                "Pick a workflow with no merge node.",
             ));
         }
         let inputs = start_inputs(&name, &definition, None, tree, None, &request.overrides)?;
@@ -3673,6 +3713,38 @@ fn project_of(tree: &WorkTree, task_id: &str) -> Option<String> {
                 .any(|task| task.id() == Some(task_id))
         })
         .map(|project| project.slug.clone())
+}
+
+/// Whether a node of `definition` uses the rebalancer's verify built-in: such a definition is the
+/// rebalancer, however it is named and whoever starts it.
+pub(crate) fn is_rebalancer(definition: &Definition) -> bool {
+    definition.nodes.iter().any(|node| {
+        node.use_node
+            .as_ref()
+            .is_some_and(|used| used.value == bongos_workflow_model::validate::REBALANCE_VERIFY)
+    })
+}
+
+/// Whether a node of `definition` uses the `merge` built-in.
+fn has_merge_node(definition: &Definition) -> bool {
+    definition.nodes.iter().any(|node| {
+        node.use_node
+            .as_ref()
+            .is_some_and(|used| used.value == "merge")
+    })
+}
+
+/// Whether the workflow a project start names is a rebalancer, resolved from `dirs` as the start
+/// will resolve it (an unreadable definition is the start's own refusal, so `false` here).
+pub(crate) fn names_rebalancer(
+    dirs: &LayerDirs,
+    request: &StartRequest,
+    checks: &dyn StartChecks,
+) -> bool {
+    request.workflow.as_deref().is_some_and(|name| {
+        load_definition(dirs, name, checks.validation(), Some(checks))
+            .is_ok_and(|(_, definition)| is_rebalancer(&definition))
+    })
 }
 
 /// A dispatcher is never started as a task run: it has no nodes for the scheduler to drive, and

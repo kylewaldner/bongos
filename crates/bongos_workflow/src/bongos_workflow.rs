@@ -24,6 +24,7 @@ pub mod graph_edits;
 pub mod landing;
 pub mod lifecycle;
 pub mod mcp;
+pub mod merge_repos;
 pub mod node_status;
 pub mod outcomes;
 pub mod picker;
@@ -131,6 +132,8 @@ mod instances_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod merge_repos_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]
