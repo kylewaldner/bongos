@@ -819,9 +819,10 @@ fn only_vscode_base_bindings(keymap: &[KeyBinding]) -> bool {
                 .iter()
                 .map(|key| key.inner().unparse())
                 .collect();
+            let name = binding.action().name();
             let leader_row = keys.len() > 2
                 && keys[..2] == leader
-                && !binding.action().name().starts_with("emacs::");
+                && (!name.starts_with("emacs::") || name == "emacs::JustOneSpace");
             leader_row
                 || matches!(
                     binding.action().name(),
@@ -857,11 +858,19 @@ async fn another_base_keymap_has_no_emacs_binding(cx: &mut gpui::TestAppContext)
     let keymap = reload_keymap(cx);
     assert!(!keymap.is_empty());
     assert!(only_vscode_base_bindings(&keymap));
+    // The one `emacs::` binding left is the derived leader row of just-one-space.
     for binding in &keymap {
+        let name = binding.action().name();
+        let keys: Vec<String> = binding
+            .keystrokes()
+            .iter()
+            .map(|key| key.inner().unparse())
+            .collect();
+        let leader_just_one_space =
+            name == "emacs::JustOneSpace" && keys.len() == 3 && keys[2] == "space";
         assert!(
-            !binding.action().name().starts_with("emacs::"),
-            "{}",
-            binding.action().name()
+            !name.starts_with("emacs::") || leader_just_one_space,
+            "{name} on {keys:?}"
         );
     }
     #[cfg(not(target_os = "macos"))]
