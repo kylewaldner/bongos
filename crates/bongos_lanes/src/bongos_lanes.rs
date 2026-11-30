@@ -125,8 +125,8 @@ pub use lane_waits::{
 };
 pub use lanes_rows::{LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows};
 pub use lanes_view::{
-    LanesSource, LanesView, LanesViewSection, LanesViewSections, PointRow, StoreLanes,
-    show_lanes_view,
+    LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
+    SectionActions, SectionCommand, StoreLanes, show_lanes_view,
 };
 pub use last_window::{
     CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LAST_WINDOW_DETAIL, LAST_WINDOW_QUESTION,

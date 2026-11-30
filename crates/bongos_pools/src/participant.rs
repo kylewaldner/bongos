@@ -564,7 +564,7 @@ pub type OnCommit = Rc<dyn Fn(&CommitTexts)>;
 
 /// Reads the texts of a commit of `repo` from a pinned copy, the files off the main thread; the
 /// copy stays while the texts' [`CommitPin`] lives.
-fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit {
+pub(crate) fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit {
     Rc::new(move |commit| {
         let repo = repo.clone();
         let background = background.clone();

@@ -1260,6 +1260,19 @@ fn hook_declarations_are_read_with_their_needs_times_and_permissions() {
 }
 
 #[test]
+fn a_during_job_every_below_a_minute_is_refused_but_a_timeout_may_be_seconds() {
+    let hook = |fields: &str| {
+        format!(
+            "schema = 1\n[[kind]]\nname = \"build\"\n[kind.binding]\n[kind.binding.hooks]\nduring_job = {{ run = \"x\", {fields} }}\n"
+        )
+    };
+    let error = hook_decls(&hook("every = \"30s\""), "build").unwrap_err();
+    assert!(error.contains("below one minute"), "{error}");
+    let decls = hook_decls(&hook("timeout = \"30s\""), "build").unwrap();
+    assert_eq!(decls["during_job"].timeout, Some(Duration::from_secs(30)));
+}
+
+#[test]
 fn the_hook_environment_puts_the_binding_first_and_the_hooks_own_last() {
     let surroundings = Surroundings {
         tree: None,

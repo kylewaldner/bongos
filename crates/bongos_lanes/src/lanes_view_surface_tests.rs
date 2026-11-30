@@ -25,8 +25,8 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::lane_control::{DispatcherPhase, LaneStatus, LanesStatus};
 use crate::lanes_view::{
-    LanesSource, LanesView, LanesViewSection, LanesViewSections, PointRow, StoreLanes,
-    show_lanes_view,
+    LanesSource, LanesView, LanesViewSection, LanesViewSections, PointRow, SectionActions,
+    SectionCommand, StoreLanes, show_lanes_view,
 };
 use crate::notify::{DesktopSink, GateNotifier};
 use crate::store::write_state;
@@ -496,4 +496,123 @@ async fn the_keys_act_on_the_row_at_point(cx: &mut TestAppContext) {
         view.pause_lane(cx);
     });
     assert_eq!(*seen.borrow(), [LanesViewCommand::Pause(build_2)]);
+}
+
+/// A section whose rows each ask for something on `enter`, and whose rows can change.
+struct AskingSection {
+    rows: Arc<Mutex<Vec<String>>>,
+    point: Arc<Mutex<Option<usize>>>,
+}
+
+impl LanesViewSection for AskingSection {
+    fn key_context(&self) -> &'static str {
+        "AskingSection"
+    }
+
+    fn title(&self) -> String {
+        "Asking".to_string()
+    }
+
+    fn rows(&self, _cx: &App) -> Vec<String> {
+        self.rows.lock().unwrap().clone()
+    }
+
+    fn enter(&self, row: usize, _cx: &App) -> Option<SectionCommand> {
+        match row {
+            0 => Some(SectionCommand::OpenRun("held-run".to_string())),
+            1 => Some(SectionCommand::Action {
+                action: "queue: show".to_string(),
+                subject: "fixes".to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn point_at(&self, row: Option<usize>) {
+        *self.point.lock().unwrap() = row;
+    }
+}
+
+#[gpui::test]
+async fn enter_on_a_section_row_does_its_sections_action_and_on_a_lane_row_the_lanes(
+    cx: &mut TestAppContext,
+) {
+    use crate::lanes_view::LanesViewCommand;
+    let (workspace, cx) = workspace_window(cx).await;
+    let rows = Arc::new(Mutex::new(vec!["a".to_string(), "b".to_string(), "c".to_string()]));
+    let point = Arc::new(Mutex::new(None));
+    cx.update(|_, cx| {
+        LanesViewSections::register(
+            Arc::new(AskingSection {
+                rows: rows.clone(),
+                point: point.clone(),
+            }),
+            cx,
+        );
+    });
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view_with_clock(source, clock_at("2026-03-01T10:00:00Z"), &workspace, cx);
+    cx.run_until_parked();
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, command: &LanesViewCommand, _| {
+            sink.borrow_mut().push(command.clone())
+        })
+        .detach();
+    });
+
+    // Two lane rows, then the section's three.
+    view.update_in(cx, |view, window, cx| {
+        view.open_run(cx);
+        view.set_point(2, window, cx);
+        view.open_run(cx);
+        view.set_point(3, window, cx);
+        view.open_run(cx);
+        view.set_point(4, window, cx);
+        view.open_run(cx);
+    });
+    assert_eq!(
+        *seen.borrow(),
+        [
+            LanesViewCommand::OpenRun("run-1".to_string()),
+            LanesViewCommand::OpenRun("held-run".to_string()),
+            LanesViewCommand::Section(SectionCommand::Action {
+                action: "queue: show".to_string(),
+                subject: "fixes".to_string(),
+            }),
+        ]
+    );
+    assert_eq!(*point.lock().unwrap(), Some(2), "the section is told the point");
+
+    // Off the section the point is not its.
+    view.update_in(cx, |view, window, cx| view.set_point(0, window, cx));
+    assert_eq!(*point.lock().unwrap(), None);
+
+    // A section with new facts asks the open view to read again.
+    rows.lock().unwrap().push("d".to_string());
+    cx.update(|_, cx| LanesViewSections::changed(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert_eq!(view.point_rows().len(), 6));
+}
+
+#[gpui::test]
+async fn a_section_action_runs_the_handler_registered_for_its_name(cx: &mut TestAppContext) {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let sink = ran.clone();
+    let (_workspace, cx) = workspace_window(cx).await;
+    cx.update(|window, cx| {
+        let sink = sink.clone();
+        SectionActions::register(
+            "trigger: show",
+            move |subject, _, _| sink.lock().unwrap().push(subject.to_string()),
+            cx,
+        );
+        assert!(SectionActions::run("trigger: show", "nightly", window, cx));
+        assert!(!SectionActions::run("queue: show", "fixes", window, cx));
+    });
+    assert_eq!(*ran.lock().unwrap(), ["nightly"]);
 }

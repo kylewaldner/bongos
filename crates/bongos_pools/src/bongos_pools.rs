@@ -30,6 +30,7 @@ pub mod hooks;
 mod hooks_system;
 pub mod host_commands;
 pub mod lanes;
+pub mod lanes_sections;
 mod machine_store;
 mod mixed;
 pub mod nodes;
@@ -85,6 +86,10 @@ pub use hooks::{HookPoints, Hooks, PoolsProfileSource};
 pub use lanes::{
     AfterGrant, JobEndStep, JobPools, LaneTableAt, TreeCreatedStep, binding_needs, clock_text,
     pool_wait_text, repository_lane_table, wait_detail,
+};
+pub use lanes_sections::{
+    DefinitionTexts, FactsSection, PoolsViewSource, Row, StoreViewSource, SummaryPart, Target,
+    ViewFacts, duration_text, guard_text, lanes_pools, register_sections,
 };
 pub use machine_store::{
     LOCK_FILE, LOCK_RETRY, LockBusy, LockWait, MACHINE_FILE, MACHINE_SCHEMA, MachineFile,
@@ -248,6 +253,7 @@ fn sync_registration(cx: &mut App) {
     hooks.plug_into(&jobs);
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
+    register_sections(Arc::new(StoreViewSource::default()), cx);
     let registration = cx.default_global::<Registration>();
     registration.queues = Some(book);
     registration.checks = Some(checks);
@@ -506,6 +512,8 @@ mod handover_tests;
 mod hooks_tests;
 #[cfg(test)]
 mod host_commands_tests;
+#[cfg(test)]
+mod lanes_sections_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]

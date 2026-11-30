@@ -263,4 +263,11 @@
       "n": "menu::SelectNext",
     },
   },
+  // The Pools section of the Lanes view: `z` releases the hold at point (`pool: release`).
+  {
+    "context": "LanesPoolsSection",
+    "bindings": {
+      "z": "lanes_pools::ReleaseHold",
+    },
+  },
 ]
