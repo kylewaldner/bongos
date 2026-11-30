@@ -47,7 +47,10 @@ pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,
 };
-pub use meta_keymap::{MetaModifier, meta_modifier};
+pub use meta_keymap::{
+    MACOS_RESERVED_CHORDS, MetaModifier, ReservedChord, alt_to_cmd, alt_to_cmd_sections,
+    drop_option_printables, drop_taken, meta_modifier, split_translated, taken_first_keystrokes,
+};
 pub use settings_file::*;
 pub use settings_json::*;
 pub use settings_store::{

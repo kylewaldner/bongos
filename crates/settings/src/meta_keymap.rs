@@ -2,6 +2,8 @@
 
 use crate::BaseKeymap;
 use crate::MacMetaKey;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 /// The modifier the keymap's Meta bindings are written with.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -19,3 +21,222 @@ pub fn meta_modifier(macos: bool, base: BaseKeymap, choice: MacMetaKey) -> MetaM
         MetaModifier::Alt
     }
 }
+
+const MODIFIERS: [&str; 8] = [
+    "ctrl",
+    "alt",
+    "shift",
+    "cmd",
+    "super",
+    "win",
+    "fn",
+    "secondary",
+];
+
+/// Splits one keystroke into its modifiers and key. The key may itself be `-`
+/// (`alt--`) because only known modifier names are taken as prefixes.
+fn split_keystroke(keystroke: &str) -> (Vec<&str>, &str) {
+    let mut modifiers = Vec::new();
+    let mut rest = keystroke;
+    'outer: loop {
+        for modifier in MODIFIERS {
+            if let Some(after) = rest
+                .strip_prefix(modifier)
+                .and_then(|after| after.strip_prefix('-'))
+                && !after.is_empty()
+            {
+                modifiers.push(modifier);
+                rest = after;
+                continue 'outer;
+            }
+        }
+        return (modifiers, rest);
+    }
+}
+
+fn join_keystroke(modifiers: &[&str], key: &str) -> String {
+    let mut out = String::new();
+    for modifier in modifiers {
+        out.push_str(modifier);
+        out.push('-');
+    }
+    out.push_str(key);
+    out
+}
+
+/// The keystroke with its modifiers in a fixed order, so `cmd-alt-p` and `alt-cmd-p` compare equal.
+fn canonical_keystroke(keystroke: &str) -> String {
+    let (mut modifiers, key) = split_keystroke(keystroke);
+    modifiers.sort_unstable();
+    modifiers.dedup();
+    join_keystroke(&modifiers, key)
+}
+
+/// Whether a keystroke has `alt` and no `cmd`, so `alt_to_cmd` changes it.
+fn is_translatable(keystroke: &str) -> bool {
+    let (modifiers, _) = split_keystroke(keystroke);
+    modifiers.contains(&"alt") && !modifiers.contains(&"cmd")
+}
+
+fn alt_to_cmd_keystroke(keystroke: &str) -> String {
+    if !is_translatable(keystroke) {
+        return keystroke.to_string();
+    }
+    let (modifiers, key) = split_keystroke(keystroke);
+    let modifiers: Vec<&str> = modifiers
+        .into_iter()
+        .map(|modifier| if modifier == "alt" { "cmd" } else { modifier })
+        .collect();
+    join_keystroke(&modifiers, key)
+}
+
+/// Replaces `alt` with `cmd` in each keystroke of a space separated sequence, leaving
+/// keystrokes that already hold `cmd` alone.
+pub fn alt_to_cmd(keystrokes: &str) -> String {
+    keystrokes
+        .split(' ')
+        .map(alt_to_cmd_keystroke)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_translatable_sequence(keystrokes: &str) -> bool {
+    keystrokes.split(' ').any(is_translatable)
+}
+
+fn sections_of(sections: &[Value]) -> impl Iterator<Item = &Map<String, Value>> {
+    sections.iter().filter_map(Value::as_object)
+}
+
+/// Rebuilds each section with the bindings `keep` maps to a new key, preserving order.
+/// Sections that are not objects pass through; other section fields are copied.
+fn map_bindings(
+    sections: &[Value],
+    mut map: impl FnMut(&str, &Value) -> Option<String>,
+) -> Vec<Value> {
+    sections
+        .iter()
+        .map(|section| {
+            let Some(object) = section.as_object() else {
+                return section.clone();
+            };
+            let mut out = object.clone();
+            if let Some(bindings) = object.get("bindings").and_then(Value::as_object) {
+                let mut kept = Map::new();
+                for (keystrokes, action) in bindings {
+                    if let Some(key) = map(keystrokes, action) {
+                        kept.insert(key, action.clone());
+                    }
+                }
+                out.insert("bindings".to_string(), Value::Object(kept));
+            }
+            Value::Object(out)
+        })
+        .collect()
+}
+
+/// Applies `alt_to_cmd` to every binding key; action values are untouched.
+pub fn alt_to_cmd_sections(sections: &[Value]) -> Vec<Value> {
+    map_bindings(sections, |keystrokes, _| Some(alt_to_cmd(keystrokes)))
+}
+
+/// Splits a keymap part into its translated rows (bindings with an `alt` keystroke and no
+/// `cmd`, already rewritten with `cmd`) and its other rows (unchanged). Take the taken set from
+/// the translated rows and apply `drop_taken` to the other rows, so translated rows never
+/// drop themselves.
+pub fn split_translated(sections: &[Value]) -> (Vec<Value>, Vec<Value>) {
+    let translated = map_bindings(sections, |keystrokes, _| {
+        is_translatable_sequence(keystrokes).then(|| alt_to_cmd(keystrokes))
+    });
+    let others = map_bindings(sections, |keystrokes, _| {
+        (!is_translatable_sequence(keystrokes)).then(|| keystrokes.to_string())
+    });
+    (translated, others)
+}
+
+/// The first keystrokes of every binding, across all contexts.
+pub fn taken_first_keystrokes(sections: &[Value]) -> HashSet<String> {
+    sections_of(sections)
+        .filter_map(|section| section.get("bindings")?.as_object())
+        .flat_map(|bindings| bindings.keys())
+        .filter_map(|keystrokes| keystrokes.split(' ').next())
+        .map(canonical_keystroke)
+        .collect()
+}
+
+/// Drops, in any context, each binding whose first keystroke is in `taken`.
+pub fn drop_taken(sections: &[Value], taken: &HashSet<String>) -> Vec<Value> {
+    map_bindings(sections, |keystrokes, _| {
+        let first = keystrokes.split(' ').next().unwrap_or_default();
+        (!taken.contains(&canonical_keystroke(first))).then(|| keystrokes.to_string())
+    })
+}
+
+fn is_printable_key(key: &str) -> bool {
+    key.chars().count() == 1
+}
+
+/// Drops bindings whose first keystroke is Option plus a printable key with no `ctrl` or `cmd`.
+pub fn drop_option_printables(sections: &[Value]) -> Vec<Value> {
+    map_bindings(sections, |keystrokes, _| {
+        let first = keystrokes.split(' ').next().unwrap_or_default();
+        let (modifiers, key) = split_keystroke(first);
+        let printable_option = modifiers.contains(&"alt")
+            && !modifiers.contains(&"ctrl")
+            && !modifiers.contains(&"cmd")
+            && is_printable_key(key);
+        (!printable_option).then(|| keystrokes.to_string())
+    })
+}
+
+/// A chord macOS or the system keeps for itself while Command is Meta.
+pub struct ReservedChord {
+    pub chord: &'static str,
+    /// The action the chord would have run in the Emacs keymap, when it has a stand-in.
+    pub stand_in_action: Option<&'static str>,
+    /// The keys that run that action instead.
+    pub stand_in_keys: Option<&'static str>,
+}
+
+pub const MACOS_RESERVED_CHORDS: &[ReservedChord] = &[
+    ReservedChord {
+        chord: "cmd-space",
+        stand_in_action: Some("emacs::JustOneSpace"),
+        stand_in_keys: Some("ctrl-c space"),
+    },
+    ReservedChord {
+        chord: "cmd-%",
+        stand_in_action: Some("query_replace::QueryReplace"),
+        stand_in_keys: Some("ctrl-c %"),
+    },
+    ReservedChord {
+        chord: "cmd-tab",
+        stand_in_action: None,
+        stand_in_keys: None,
+    },
+    ReservedChord {
+        chord: "cmd-shift-tab",
+        stand_in_action: None,
+        stand_in_keys: None,
+    },
+    ReservedChord {
+        chord: "cmd-#",
+        stand_in_action: None,
+        stand_in_keys: None,
+    },
+    ReservedChord {
+        chord: "cmd-$",
+        stand_in_action: None,
+        stand_in_keys: None,
+    },
+    ReservedChord {
+        chord: "ctrl-cmd-q",
+        stand_in_action: None,
+        stand_in_keys: None,
+    },
+    ReservedChord {
+        chord: "cmd-alt-escape",
+        stand_in_action: None,
+        stand_in_keys: None,
+    },
+];
