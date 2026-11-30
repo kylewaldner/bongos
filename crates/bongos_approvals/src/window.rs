@@ -25,7 +25,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bongos_approvals_model::{
-    ApprovalSigner, ApprovalStatement, Method, SignError, SignedApproval, key_id, sign_with,
+    ApprovalGrant, ApprovalSigner, ApprovalStatement, Method, SignError, SignedApproval,
+    SignedGrant, key_id, sign_grant_with, sign_with,
 };
 use bongos_work_model::PersonAtKeyboard;
 use chrono::{DateTime, Utc};
@@ -86,6 +87,24 @@ impl ApprovalSigner for KeyringSigner {
             enroll_on_approve(&dir, &key, &statement.approver, statement.at).await;
             statement.method = store.method();
             sign_with(key.pkcs8(), statement)
+        }
+        .boxed()
+    }
+
+    /// Signs a grant a person gave at a window (a confirmed move consumed a
+    /// [`PersonAtKeyboard`]), with the same key and root enrollment as an approval.
+    fn sign_grant(&self, grant: ApprovalGrant) -> BoxFuture<'static, Result<SignedGrant, SignError>> {
+        let store = self.store.clone();
+        let dir = self.approvals_dir.clone();
+        async move {
+            let key = load_or_create(&*store, &dir, &grant.approver)
+                .await
+                .map_err(|error| match error {
+                    KeyStoreError::Unavailable(_) => SignError::NoKeyStore(error.to_string()),
+                    KeyStoreError::Lock(_) => SignError::Failed(error.to_string()),
+                })?;
+            enroll_on_approve(&dir, &key, &grant.approver, grant.created_at).await;
+            sign_grant_with(key.pkcs8(), grant)
         }
         .boxed()
     }

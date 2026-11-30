@@ -249,11 +249,20 @@ impl MoveCoordinator {
         mut ctx: Option<&mut WorkContext>,
     ) -> Result<std::result::Result<Self, MoveRefusal>> {
         const ATTEMPTS: usize = 3;
+        let mut confirmation = None;
         for _ in 0..ATTEMPTS {
             let (plan, verified) = Self::preview_at(source, target, request).await?;
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(refusal) => return Ok(Err(refusal)),
+            };
+            // Signed once, for the first plan that can be confirmed; a stale claim plans again
+            // with the same grants, which name the move's changes, not its plan.
+            if confirmation.is_none() {
+                confirmation = Some(Self::confirmation(source, target, ctx.take()).await?);
+            }
+            let Some(confirmation) = &confirmation else {
+                continue;
             };
             match Self::claim_plan(
                 source,
@@ -261,7 +270,7 @@ impl MoveCoordinator {
                 plan,
                 verified.as_deref(),
                 author.clone(),
-                ctx.as_deref_mut(),
+                confirmation,
             )? {
                 Claimed::Confirmed(coordinator) => return Ok(Ok(*coordinator)),
                 Claimed::Refused(refusal) => return Ok(Err(refusal)),
@@ -292,8 +301,16 @@ impl MoveCoordinator {
             Ok(_) => return Ok(None),
             Err(refusal) => return Ok(Some(Err(refusal))),
         };
+        let confirmation = Self::confirmation(source, target, ctx).await?;
         Ok(
-            match Self::claim_plan(source, target, plan, verified.as_deref(), author, ctx)? {
+            match Self::claim_plan(
+                source,
+                target,
+                plan,
+                verified.as_deref(),
+                author,
+                &confirmation,
+            )? {
                 Claimed::Confirmed(coordinator) => Some(Ok(*coordinator)),
                 Claimed::Refused(refusal) => Some(Err(refusal)),
                 Claimed::Stale => None,
@@ -301,16 +318,68 @@ impl MoveCoordinator {
         )
     }
 
+    /// What the confirmation in `ctx` brings, before anything is written: the person at the
+    /// window, when it holds one (its attestation is taken), and, for each of the two projects
+    /// whose approvals are enforced, the one-shot grant the person signs of exactly the move's two
+    /// changes, whose ids are chosen here. A signer that is missing or fails ends the
+    /// confirmation with its error.
+    async fn confirmation(
+        source: &ProjectRepo,
+        target: &ProjectRepo,
+        ctx: Option<&mut WorkContext>,
+    ) -> Result<Confirmation> {
+        let Some(person) = ctx
+            .and_then(PersonGrant::from_context)
+            .map(PersonGrant::into_name)
+        else {
+            return Ok(Confirmation::default());
+        };
+        let (planned_changes, grants) =
+            Self::sign_move_grants(source, target, &person, None, Utc::now()).await?;
+        Ok(Confirmation {
+            person: Some(person),
+            planned_changes,
+            grants,
+        })
+    }
+
+    /// The change ids (`changes`, or two new ones) and the grants `person` signs of them, one for
+    /// each of `source` and `target` whose approvals are enforced (none when neither is), at the
+    /// source's clock (`now` when it has none).
+    async fn sign_move_grants(
+        source: &ProjectRepo,
+        target: &ProjectRepo,
+        person: &str,
+        changes: Option<Vec<String>>,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<String>, Vec<SignedGrant>)> {
+        let enforced: Vec<&ProjectRepo> = [source, target]
+            .into_iter()
+            .filter(|repo| repo.approval_integrity_enforced())
+            .collect();
+        if enforced.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let changes = changes.unwrap_or_else(|| vec![new_id(), new_id()]);
+        let now = source.engine.clock_or(now);
+        let mut grants = Vec::new();
+        for repo in enforced {
+            grants.push(repo.sign_changes_grant(person, &changes, now).await?);
+        }
+        Ok((changes, grants))
+    }
+
     /// Holds the tasks of `plan`, made from the source's verified commit `verified`, and writes
-    /// the move's row, in one transaction; [`Claimed::Stale`] (and nothing written) when the
-    /// verified commit moved since.
+    /// the move's row, carrying `confirmation`'s grants, in one transaction; [`Claimed::Stale`]
+    /// (and nothing written) when the verified commit moved since. The grants are stored in their
+    /// projects once the claim holds.
     pub(crate) fn claim_plan(
         source: &ProjectRepo,
         target: &ProjectRepo,
         plan: MovePlan,
         verified: Option<&str>,
         author: Author,
-        ctx: Option<&mut WorkContext>,
+        confirmation: &Confirmation,
     ) -> Result<Claimed> {
         target.writer_or_error()?;
         let move_id = new_id();
@@ -325,6 +394,12 @@ impl MoveCoordinator {
             problem: None,
             plan: plan.clone(),
             author: author.clone(),
+            planned_changes: confirmation.planned_changes.clone(),
+            grants: confirmation
+                .grants
+                .iter()
+                .map(SignedGrant::to_line)
+                .collect(),
             states: Default::default(),
         };
         let registry = source.check_registry();
@@ -362,22 +437,25 @@ impl MoveCoordinator {
             Some(Err(refusal)) => return Ok(Claimed::Refused(refusal)),
             Some(Ok(())) => {}
         }
-        let person = ctx
-            .and_then(PersonGrant::from_context)
-            .map(PersonGrant::into_name);
+        let coordinator = Self {
+            source: source.clone(),
+            target: target.clone(),
+            move_id: move_id.clone(),
+            author,
+            person: confirmation.person.clone(),
+        };
+        // Each side's landing stores its grant again before it lands, so one not stored here
+        // (a write that failed, a crash) is stored then.
+        if let Err(error) = coordinator.store_grants() {
+            log::error!("move {move_id}: storing the confirmation's grants: {error:#}");
+        }
         log::info!(
             "move {move_id}: {} from {} to {} confirmed",
             plan.slug,
             plan.source.title,
             plan.target.title
         );
-        Ok(Claimed::Confirmed(Box::new(Self {
-            source: source.clone(),
-            target: target.clone(),
-            move_id,
-            author,
-            person,
-        })))
+        Ok(Claimed::Confirmed(Box::new(coordinator)))
     }
 
     /// The coordinator of the move `move_id`, rebuilt from its rows in `source` (after a
@@ -415,9 +493,139 @@ impl MoveCoordinator {
             .ok_or_else(|| anyhow!("there is no move {}", self.move_id))
     }
 
-    fn grant(&self) -> Option<PersonGrant> {
-        // The person who confirmed the move asked for both of its changes.
-        self.person.clone().map(PersonGrant::for_verified_peer)
+    /// The grants of the move's row that `repo` takes: the ones for its project that read.
+    fn move_grants(&self, record: &MoveRecord, repo: &ProjectRepo) -> Vec<SignedGrant> {
+        record
+            .grants
+            .iter()
+            .filter_map(|line| SignedGrant::from_line(line).ok())
+            .filter(|signed| signed.grant.project_id == repo.location.id)
+            .collect()
+    }
+
+    /// Stores each grant of the move's row in its project (a stored or revoked one is left).
+    fn store_grants(&self) -> Result<()> {
+        let record = self.record()?;
+        for repo in [&self.source, &self.target] {
+            for signed in self.move_grants(&record, repo) {
+                repo.store_signed_grant(&signed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the landing of a side of the move in `repo` presents for the person who confirmed it.
+    /// While `repo`'s approvals are enforced, nothing: the grant the person signed at the
+    /// confirmation (stored again here) stands in for the person at the landing check, and with
+    /// none that covers the change it waits. Otherwise the person who confirmed the move in this
+    /// process approves both of its changes as their own, signed here when this process can sign.
+    fn side_grant(&self, repo: &ProjectRepo, now: DateTime<Utc>) -> Result<Option<PersonGrant>> {
+        if !repo.approval_integrity_enforced() {
+            return Ok(self.person.clone().map(PersonGrant::attested));
+        }
+        let record = self.record()?;
+        for signed in self.move_grants(&record, repo) {
+            repo.store_signed_grant(&signed)?;
+        }
+        if let Some(reason) = self.confirmation_request(now)? {
+            log::info!("{reason}");
+        }
+        Ok(None)
+    }
+
+    /// Why the move asks the person who confirmed it to confirm it again (see [`Self::reconfirm`]),
+    /// at `now` on the projects' clocks: a side that has not landed, in a project whose approvals
+    /// are enforced, has no grant of the move that covers its change, because the grant lapsed
+    /// or was revoked. `None` when nothing is asked, and for a move no person confirmed, which
+    /// waits for `project: approve`.
+    pub fn confirmation_request(&self, now: DateTime<Utc>) -> Result<Option<String>> {
+        let record = self.record()?;
+        if record.grants.is_empty() {
+            return Ok(None);
+        }
+        let planned = |index: usize| record.planned_changes.get(index).cloned();
+        let pending = match record.phase {
+            MovePhase::Confirmed => vec![(&self.source, planned(0)), (&self.target, planned(1))],
+            MovePhase::Prepared => vec![
+                (&self.source, record.source_change.clone()),
+                (&self.target, record.target_change.clone()),
+            ],
+            MovePhase::TargetLanded => vec![(&self.source, record.source_change.clone())],
+            _ => Vec::new(),
+        };
+        for (repo, change) in pending {
+            if !repo.approval_integrity_enforced() {
+                continue;
+            }
+            let at = repo.engine.clock_or(now);
+            let revoked = repo.revoked_grants()?;
+            let covered = change.as_ref().is_some_and(|change_id| {
+                let facts = ChangeFacts {
+                    project_id: repo.location.id.clone(),
+                    change_id: change_id.clone(),
+                    author_kind: GrantAuthorKind::Person,
+                    task_path: Vec::new(),
+                };
+                self.move_grants(&record, repo)
+                    .iter()
+                    .any(|signed| covers(&signed.grant, &facts, at, &revoked).is_ok())
+            });
+            if !covered {
+                return Ok(Some(format!(
+                    "move {} waits for its confirmation again: the approval given when it was \
+                     confirmed no longer covers its change in {}",
+                    self.move_id, repo.location.id
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The person whose context `ctx` is confirms the move again: a new one-shot grant of the
+    /// move's two changes, signed now for each project whose approvals are enforced, replaces the
+    /// lapsed one in the move's row and is stored, and the landings waiting for it are judged
+    /// again. Refused unless `ctx` still holds the attestation of a person at a window. A signer
+    /// that is missing or fails ends it with its error, and nothing is written.
+    pub async fn reconfirm(&self, ctx: &mut WorkContext, now: DateTime<Utc>) -> Result<()> {
+        let person = PersonGrant::from_context(ctx)
+            .map(PersonGrant::into_name)
+            .ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let record = self.record()?;
+        if !matches!(
+            record.phase,
+            MovePhase::Confirmed | MovePhase::Prepared | MovePhase::TargetLanded
+        ) {
+            bail!("move {} is not waiting for a confirmation", self.move_id);
+        }
+        let changes = match (&record.source_change, &record.target_change) {
+            (Some(source), Some(target)) => Some(vec![source.clone(), target.clone()]),
+            _ if record.planned_changes.len() == 2 => Some(record.planned_changes.clone()),
+            _ => None,
+        };
+        let (changes, grants) =
+            Self::sign_move_grants(&self.source, &self.target, &person, changes, now).await?;
+        if grants.is_empty() {
+            bail!(
+                "move {} needs no new confirmation: approvals are not enforced in its projects",
+                self.move_id
+            );
+        }
+        let lines: Vec<String> = grants.iter().map(SignedGrant::to_line).collect();
+        let planned = if record.source_change.is_none() {
+            changes
+        } else {
+            record.planned_changes.clone()
+        };
+        self.update_target(|mirror| {
+            mirror.grants = lines.clone();
+            mirror.planned_changes = planned.clone();
+        })?;
+        self.update_source(|record| {
+            record.grants = lines;
+            record.planned_changes = planned;
+        })?;
+        log::info!("move {}: confirmed again by {person}", self.move_id);
+        self.store_grants()
     }
 
     fn update_source(&self, f: impl FnOnce(&mut MoveRecord)) -> Result<MoveRecord> {
