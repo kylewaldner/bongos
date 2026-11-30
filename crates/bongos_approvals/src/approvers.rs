@@ -171,10 +171,13 @@ impl FileApprovers {
         &self.pin
     }
 
-    /// Whether a root is pinned and the chain's root is not it (or the pin does not verify).
+    /// Whether the chain's root is not the pinned one: a root with no pin, a pin another root or
+    /// no root, or a pin that does not verify. A root with no pin counts as changed, so deleting
+    /// the pin and writing a new self-signed root trusts nothing; [`enroll_root`] pins the root
+    /// after a crash between its two writes, reading the chain itself.
     pub fn root_changed(&self) -> bool {
         match &self.pin {
-            Pin::None => false,
+            Pin::None => self.chain.root_key_id().is_some(),
             Pin::Unreadable => true,
             Pin::Pinned(pin) => {
                 !pin.is_valid() || self.chain.root_key_id() != Some(pin.root_key_id.as_str())
@@ -407,7 +410,7 @@ pub enum Retired {
 
 /// Retires the chained key `key_id` in `approvals_dir` at `now` with a retirement entry signed
 /// by `signer`, which must be trusted at `now` under the pinned root. The key stays listed. A key
-/// with no valid chain is an error. Holds the lock. Blocks.
+/// with no valid chain is an error, and so is the root unless `signer` is the root. Holds the lock. Blocks.
 pub(crate) fn retire_signed(
     approvals_dir: &Path,
     signer: &KeyPair,
@@ -425,6 +428,12 @@ pub(crate) fn retire_signed(
     };
     if let Some(retired_at) = key.retired_at {
         return Ok(Retired::AlreadyRetired { retired_at });
+    }
+    if current.chain.root_key_id() == Some(key_id) && signer.key_id() != key_id {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("only the root key {key_id} can retire itself"),
+        ));
     }
     let entry = ApproverEntry {
         approver: key.approver.clone(),

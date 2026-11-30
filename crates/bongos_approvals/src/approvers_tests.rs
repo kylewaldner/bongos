@@ -363,6 +363,159 @@ fn a_retirement_needs_a_trusted_signer() {
     );
 }
 
+/// A retirement of `key` of `approver` (listed at `added_at`), signed by `signer`.
+fn retirement_signed_by(
+    signer: &KeyPair,
+    key: &KeyPair,
+    approver: &str,
+    added_at: DateTime<Utc>,
+    retired_at: DateTime<Utc>,
+) -> ApproverEntry {
+    let mut entry = entry_signed_by(signer, key, approver, added_at);
+    entry.retired_at = Some(retired_at);
+    sign_entry(signer.pkcs8(), entry).unwrap()
+}
+
+#[test]
+fn a_retired_key_cannot_sign_a_backdated_entry() {
+    let (_root, dir) = approvals();
+    let root = with_root(&dir);
+    let ada = KeyPair::generate().unwrap();
+    add_signed(
+        &dir,
+        &root,
+        ADA,
+        ada.public_key(),
+        base() + Duration::hours(1),
+    )
+    .unwrap();
+
+    // Before its retirement, Ada's key signs in a key at a time after its own addition, but not
+    // one dated before it.
+    let inside = KeyPair::generate().unwrap();
+    let early = KeyPair::generate().unwrap();
+    let mut list = entries(&dir);
+    list.push(entry_signed_by(
+        &ada,
+        &inside,
+        "Inside",
+        base() + Duration::hours(2),
+    ));
+    list.push(entry_signed_by(
+        &ada,
+        &early,
+        "Early",
+        base() + Duration::minutes(30),
+    ));
+    replace_entries(&dir, &list).unwrap();
+    retire_signed(&dir, &root, ada.key_id(), base() + Duration::hours(3)).unwrap();
+
+    // Listed after the retirement, an entry dated before it trusts nothing.
+    let late = KeyPair::generate().unwrap();
+    let mut list = entries(&dir);
+    list.push(entry_signed_by(
+        &ada,
+        &late,
+        "Late",
+        base() + Duration::hours(2),
+    ));
+    replace_entries(&dir, &list).unwrap();
+
+    let at = base() + Duration::hours(4);
+    assert_eq!(
+        approval_state(&dir, &inside, "Inside", at),
+        verified("Inside")
+    );
+    for (key, approver) in [(&early, "Early"), (&late, "Late")] {
+        assert_eq!(
+            approval_state(&dir, key, approver, at),
+            unverified(approver, UnverifiedReason::NoValidChain),
+            "{approver}"
+        );
+    }
+}
+
+#[test]
+fn only_the_root_retires_the_root() {
+    let (_root, dir) = approvals();
+    let root = with_root(&dir);
+    let ada = KeyPair::generate().unwrap();
+    add_signed(
+        &dir,
+        &root,
+        ADA,
+        ada.public_key(),
+        base() + Duration::hours(1),
+    )
+    .unwrap();
+    let retired_at = base() + Duration::hours(2);
+
+    let written = std::fs::read(approvers_path(&dir)).unwrap();
+    let refused = retire_signed(&dir, &ada, root.key_id(), retired_at).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read(approvers_path(&dir)).unwrap(), written);
+
+    // One written by hand is ignored.
+    let mut list = entries(&dir);
+    list.push(retirement_signed_by(&ada, &root, GRACE, base(), retired_at));
+    replace_entries(&dir, &list).unwrap();
+    let at = base() + Duration::hours(3);
+    assert_eq!(approval_state(&dir, &root, GRACE, at), verified(GRACE));
+
+    // The root retires itself.
+    retire_signed(&dir, &root, root.key_id(), retired_at).unwrap();
+    assert_eq!(
+        approval_state(&dir, &root, GRACE, at),
+        unverified(GRACE, UnverifiedReason::KeyRetired)
+    );
+}
+
+#[test]
+fn a_deleted_pin_and_a_new_root_trust_nothing() {
+    let (_root, dir) = approvals();
+    let machine = with_root(&dir);
+    let intruder = KeyPair::generate().unwrap();
+    let at = base() + Duration::hours(1);
+
+    std::fs::remove_file(root_pin_path(&dir)).unwrap();
+    replace_entries(&dir, &[entry_signed_by(&intruder, &intruder, ADA, at)]).unwrap();
+    assert_eq!(
+        approval_state(&dir, &intruder, ADA, at),
+        unverified(ADA, UnverifiedReason::RootChanged)
+    );
+    // This machine's key does not pin the other root.
+    assert_eq!(
+        enroll_root(&dir, &machine, GRACE, at).unwrap(),
+        Enrollment::OtherRoot {
+            root_key_id: intruder.key_id().into()
+        }
+    );
+    assert!(!root_pin_path(&dir).exists());
+    assert_eq!(
+        approval_state(&dir, &intruder, ADA, at),
+        unverified(ADA, UnverifiedReason::RootChanged)
+    );
+}
+
+#[test]
+fn a_root_written_before_a_crash_is_pinned_at_the_next_enrollment() {
+    let (_root, dir) = approvals();
+    let root = with_root(&dir);
+    let at = base() + Duration::hours(1);
+    // The process stopped between writing the root and writing its pin.
+    std::fs::remove_file(root_pin_path(&dir)).unwrap();
+    assert_eq!(
+        approval_state(&dir, &root, GRACE, at),
+        unverified(GRACE, UnverifiedReason::RootChanged)
+    );
+
+    assert_eq!(
+        enroll_root(&dir, &root, GRACE, at).unwrap(),
+        Enrollment::Pinned
+    );
+    assert_eq!(approval_state(&dir, &root, GRACE, at), verified(GRACE));
+}
+
 #[test]
 fn a_replaced_root_stays_refused_until_it_is_re_enrolled() {
     let (_root, dir) = approvals();

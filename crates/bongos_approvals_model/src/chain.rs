@@ -9,7 +9,7 @@
 //!
 //! [`verify_chain`] walks the list once and returns the [`Chain`] of trusted keys. The root is
 //! pinned with a signed [`RootPin`]; trusted approvers whose root differs from the pin verify
-//! nothing ([`root_pin_mismatch`]).
+//! nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +18,7 @@ use ring::digest::{SHA256, digest};
 use ring::signature::{ED25519, KeyPair as _, UnparsedPublicKey};
 
 use crate::keys::{hex, key_id, key_pair};
-use crate::{KeyLookup, SignError, TrustedApprovers, UnverifiedReason};
+use crate::{KeyLookup, SignError};
 
 /// The domain tag of an entry's signing bytes; it versions the format.
 const ENTRY_TAG: &str = "bongos-approver-entry/1";
@@ -167,13 +167,22 @@ impl Chain {
 /// The first entry is the root when its key id is its public key's, it is not a retirement, it
 /// names itself as `signed_by` and its own key signed it; otherwise nothing is trusted. Every
 /// later entry counts only when its key id is its public key's and `signed_by` names a key
-/// already chained by an earlier entry, not retired at the entry's time (`retired_at` for a
-/// retirement, `added_at` otherwise), whose signature over the entry is valid. A later
-/// self-signed addition is a second root and is refused. A retirement must match the key's
-/// listed approver and public key; the earliest valid one counts. A second addition of a key
-/// already chained changes nothing.
+/// already chained by an earlier entry, not retired by an earlier entry of the list, added no
+/// later than the entry's time and not retired at it (`retired_at` for a retirement, `added_at`
+/// otherwise), whose signature over the entry is valid. A later self-signed addition is a second
+/// root and is refused. A retirement must match the key's listed approver and public key; the
+/// earliest valid one counts. Only the root signs the root's retirement. A second addition of a
+/// key already chained changes nothing.
+///
+/// Entry times are what the signer wrote, so the list order is what stops a retired key: once its
+/// retirement is listed, it signs nothing after it, whatever time it claims. The entries are not
+/// hash-chained, so a key that is still trusted can sign an entry with any time, and the file can
+/// be cut back to an earlier valid list; the root pin and the fingerprint recorded with each
+/// approval are what notice that.
 pub fn verify_chain(entries: &[ApproverEntry]) -> Chain {
     let mut chain = Chain::default();
+    // Keys whose valid retirement is listed above the entry being read.
+    let mut retired_above = BTreeSet::new();
     for (index, entry) in entries.iter().enumerate() {
         chain.listed.insert(entry.key_id.clone());
         if key_id(&entry.public_key) != entry.key_id {
@@ -198,11 +207,17 @@ pub fn verify_chain(entries: &[ApproverEntry]) -> Chain {
             continue;
         }
         let at = entry.retired_at.unwrap_or(entry.added_at);
-        if !chain.trusts_at(&entry.signed_by, at) {
+        if retired_above.contains(&entry.signed_by) || !chain.trusts_at(&entry.signed_by, at) {
             continue;
         }
         let signer = &chain.trusted[&entry.signed_by];
-        if !entry.signed_with(&signer.public_key) {
+        if at < signer.added_at || !entry.signed_with(&signer.public_key) {
+            continue;
+        }
+        if entry.retired_at.is_some()
+            && chain.root.as_deref() == Some(entry.key_id.as_str())
+            && entry.signed_by != entry.key_id
+        {
             continue;
         }
         match entry.retired_at {
@@ -222,6 +237,7 @@ pub fn verify_chain(entries: &[ApproverEntry]) -> Chain {
                     && key.approver == entry.approver
                     && key.public_key == entry.public_key
                 {
+                    retired_above.insert(entry.key_id.clone());
                     key.retired_at = Some(match key.retired_at {
                         Some(earlier) => earlier.min(retired_at),
                         None => retired_at,
@@ -294,14 +310,4 @@ impl RootPin {
                 .verify(&self.signing_bytes(), &self.signature)
                 .is_ok()
     }
-}
-
-/// [`UnverifiedReason::RootChanged`] when a root is pinned (`pinned`) and `trusted`'s root is
-/// another key or there is none; with no pin there is nothing to compare.
-pub fn root_pin_mismatch(
-    trusted: &dyn TrustedApprovers,
-    pinned: Option<&str>,
-) -> Option<UnverifiedReason> {
-    let pinned = pinned?;
-    (trusted.root_key_id().as_deref() != Some(pinned)).then_some(UnverifiedReason::RootChanged)
 }

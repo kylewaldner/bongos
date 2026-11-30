@@ -22,8 +22,7 @@ pub use audit::{
     OUTSIDE_VERIFIED_PATH, claimed, classify,
 };
 pub use chain::{
-    ApproverEntry, Chain, ChainedKey, RootPin, fingerprint_entries, root_pin_mismatch, sign_entry,
-    verify_chain,
+    ApproverEntry, Chain, ChainedKey, RootPin, fingerprint_entries, sign_entry, verify_chain,
 };
 pub use grant::{
     ApprovalGrant, AuthorKind, ChangeFacts, GrantScope, NotCovered, SignedGrant, covers,

@@ -56,6 +56,15 @@ fn toast_when_done(task: Task<String>, window: &mut Window, cx: &mut Context<Wor
     .detach();
 }
 
+/// Says why a command did nothing when no person at the keyboard ran it.
+fn no_person_at_keyboard(window: &mut Window, cx: &mut Context<Workspace>) {
+    toast_when_done(
+        Task::ready("Approval keys change only for a person at the keyboard".to_string()),
+        window,
+        cx,
+    );
+}
+
 fn show_approval_key(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let approver = keyboard_author(window, cx).name;
     let showing = approval_keys::show_approval_key(approver, cx);
@@ -93,6 +102,7 @@ fn trust_approval_key(workspace: &mut Workspace, window: &mut Window, cx: &mut C
             let mut person = keyboard_context(window, cx);
             let approver = person.author.name.clone();
             let Some(marker) = person.take_attestation() else {
+                no_person_at_keyboard(window, cx);
                 return;
             };
             let trusting = approval_keys::trust_approval_key(marker, approver, line, cx);
@@ -119,6 +129,7 @@ fn enroll_approval_key(_: &mut Workspace, window: &mut Window, cx: &mut Context<
     let mut person = keyboard_context(window, cx);
     let approver = person.author.name.clone();
     let Some(marker) = person.take_attestation() else {
+        no_person_at_keyboard(window, cx);
         return;
     };
     let enrolling = approval_keys::enroll_approval_key(marker, approver, cx);
@@ -143,6 +154,7 @@ fn re_enroll_approval_root(_: &mut Workspace, window: &mut Window, cx: &mut Cont
     let mut person = keyboard_context(window, cx);
     let approver = person.author.name.clone();
     let Some(marker) = person.take_attestation() else {
+        no_person_at_keyboard(window, cx);
         return;
     };
     let re_enrolling = approval_keys::re_enroll_approval_root(marker, approver, cx);
@@ -180,6 +192,7 @@ fn retire_approval_key(
             let mut person = keyboard_context(window, cx);
             let approver = person.author.name.clone();
             let Some(marker) = person.take_attestation() else {
+                no_person_at_keyboard(window, cx);
                 return;
             };
             let retiring = approval_keys::retire_approval_key(marker, approver, key_id, cx);
