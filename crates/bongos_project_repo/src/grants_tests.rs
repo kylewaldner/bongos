@@ -9,7 +9,7 @@ use bongos_approvals_model::{
     ApprovalGrant, ApprovalSigner, ApprovalStatement, AuthorKind as GrantAuthorKind, GrantScope,
     LandedApproval, SignError, SignedApproval, SignedGrant, sign_grant_with,
 };
-use bongos_project_repo_model::Author;
+use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_project_repo_model::checks::ApprovalBasis;
 use chrono::{DateTime, Duration, Utc};
 use futures::FutureExt as _;
@@ -24,9 +24,13 @@ use crate::approval_tests::{
 use crate::grants::APPROVAL_GRANTS_NAMESPACE;
 use crate::landing::{LandingRecord, ProbePoint};
 use crate::test_support::{
-    add_task, bare_fixture_project, landed, main_commit, new_copy, person, start, test_key,
+    add_task, bare_fixture_project, fake_approvers, landed, main_commit, new_copy, person, start,
+    test_key,
 };
-use crate::{ClientKind, HostBoundary, LandingResult, PeerIdentity, ProjectRepo, RepoCommand};
+use crate::{
+    ClientKind, HostBoundary, LandMode, LandRequest, LandingResult, PeerIdentity, ProjectRepo,
+    RepoCommand,
+};
 
 /// A headless host: no signer, signed approvals enforced, and a clock reading `start()` until a
 /// test moves it.
@@ -59,9 +63,19 @@ fn workflow_change(repo: &ProjectRepo, name: &str, slug: &str) -> (Author, Strin
     (lane, copy.change_id)
 }
 
-/// The person at the keyboard's grant `id` of `scope` for `project_id`, valid for an hour either
-/// side of `start()`, signed with the test key.
+/// The person at the keyboard's grant `id` of `scope` for `project_id`, signed with the test key
+/// a minute before `start()` and valid for an hour after it.
 fn grant_for(project_id: &str, id: &str, scope: GrantScope) -> SignedGrant {
+    grant_created(project_id, id, scope, start() - Duration::minutes(1))
+}
+
+/// [`grant_for`] signed at `created_at`.
+fn grant_created(
+    project_id: &str,
+    id: &str,
+    scope: GrantScope,
+    created_at: DateTime<Utc>,
+) -> SignedGrant {
     sign_grant_with(
         test_key(),
         ApprovalGrant {
@@ -70,7 +84,7 @@ fn grant_for(project_id: &str, id: &str, scope: GrantScope) -> SignedGrant {
             approver: person().name,
             key_id: String::new(),
             scope,
-            created_at: start() - Duration::hours(1),
+            created_at,
             expires_at: start() + Duration::hours(1),
         },
     )
@@ -305,6 +319,177 @@ fn a_grant_for_another_project_is_refused() {
     let error = add(&host, &signed).unwrap_err().to_string();
     assert!(error.contains("another project"), "{error}");
     assert_eq!(stored_grants(&host), 0);
+}
+
+#[test]
+fn a_grant_whose_key_is_retired_before_landing_does_not_land() {
+    let root = TempDir::new().unwrap();
+    let (host, clock) = headless_host(&root);
+    let (lane, change_id) = workflow_change(&host, "amber-otter-0001", "alpha");
+    add(
+        &host,
+        &grant(
+            &host,
+            "grant-1",
+            GrantScope::Changes(vec![change_id.clone()]),
+        ),
+    )
+    .unwrap();
+
+    // The key is retired after the grant was signed and taken, before the change lands.
+    host.set_approval_verifiers(fake_approvers(|keys| {
+        keys[0].retired_at = Some(start() + Duration::minutes(1));
+    }));
+    *clock.lock() = start() + Duration::minutes(2);
+    let reason = waits_for_a_person(&host, &change_id, engine_request("lane", &lane));
+    assert!(reason.starts_with("waiting for approval"), "{reason}");
+    assert!(host.approvals(&change_id).unwrap().is_empty());
+
+    // Nor is a grant signed with the key before it was retired taken after.
+    let fresh = grant_created(
+        &host.location().id,
+        "grant-2",
+        GrantScope::Changes(vec![change_id]),
+        start(),
+    );
+    let error = add(&host, &fresh).unwrap_err().to_string();
+    assert!(error.contains("retired"), "{error}");
+}
+
+#[test]
+fn a_grant_signed_long_before_it_is_added_is_refused() {
+    let root = TempDir::new().unwrap();
+    let (host, _clock) = headless_host(&root);
+    let (_, change_id) = workflow_change(&host, "amber-otter-0001", "alpha");
+    let old = grant_created(
+        &host.location().id,
+        "grant-1",
+        GrantScope::Changes(vec![change_id]),
+        start() - Duration::minutes(11),
+    );
+
+    let error = add(&host, &old).unwrap_err().to_string();
+    assert!(error.contains("too long before"), "{error}");
+    assert_eq!(stored_grants(&host), 0);
+}
+
+#[test]
+fn adding_a_grant_lands_a_change_already_waiting() {
+    let root = TempDir::new().unwrap();
+    let (host, _clock) = headless_host(&root);
+    let (lane, change_id) = workflow_change(&host, "amber-otter-0001", "alpha");
+    let mut events = host.landing_events();
+    let mut landing = landing(&host, &change_id, engine_request("lane", &lane));
+    block_on(until_event(
+        &mut landing,
+        &mut events,
+        &change_id,
+        waits_for_approval,
+    ));
+
+    // The grant arrives while the change waits on a host with no window.
+    add(
+        &host,
+        &grant(
+            &host,
+            "grant-1",
+            GrantScope::Changes(vec![change_id.clone()]),
+        ),
+    )
+    .unwrap();
+    let commit = landed(block_on(landing).unwrap());
+    assert_eq!(main_commit(&host), commit);
+    let rows = host.approvals(&change_id).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].grant.as_deref(), Some("grant-1"));
+}
+
+#[test]
+fn a_check_only_run_writes_no_grant_row() {
+    let root = TempDir::new().unwrap();
+    let (host, _clock) = headless_host(&root);
+    let (lane, change_id) = workflow_change(&host, "amber-otter-0001", "alpha");
+    add(
+        &host,
+        &grant(
+            &host,
+            "grant-1",
+            GrantScope::Changes(vec![change_id.clone()]),
+        ),
+    )
+    .unwrap();
+
+    let before = main_commit(&host);
+    let checked = block_on(host.land_now(
+        &change_id,
+        LandRequest {
+            meta: ChangeMeta::new("check", lane.clone()),
+            mode: LandMode::CheckOnly,
+        },
+        start(),
+    ))
+    .unwrap();
+    let LandingResult::Checked { checks, .. } = checked else {
+        panic!("expected check results, got {checked:?}");
+    };
+    let approval = checks
+        .iter()
+        .find(|check| check.check == "approval")
+        .unwrap();
+    assert!(
+        matches!(approval.outcome, crate::CheckOutcome::Pass),
+        "{:?}",
+        approval.outcome
+    );
+    assert_eq!(main_commit(&host), before);
+    assert!(host.approvals(&change_id).unwrap().is_empty());
+
+    // Landing it writes the row.
+    landed(land_now(&host, &change_id, &lane));
+    assert_eq!(host.approvals(&change_id).unwrap().len(), 1);
+}
+
+#[test]
+fn a_grant_revoked_after_the_in_queue_judgment_stops_the_landing() {
+    let root = TempDir::new().unwrap();
+    let (host, _clock) = headless_host(&root);
+    let (lane, change_id) = workflow_change(&host, "amber-otter-0001", "alpha");
+    add(
+        &host,
+        &grant(
+            &host,
+            "grant-1",
+            GrantScope::Changes(vec![change_id.clone()]),
+        ),
+    )
+    .unwrap();
+    // The grant is revoked after it was judged in the queue, just before the state transaction.
+    let revoker = host.clone();
+    host.set_probe(Arc::new(move |point, _| -> BoxFuture<'static, bool> {
+        if point == ProbePoint::BeforeStateTransaction {
+            revoker.revoke_grant_here("grant-1", start()).unwrap();
+        }
+        async { false }.boxed()
+    }));
+
+    let before = main_commit(&host);
+    let mut events = host.landing_events();
+    let mut landing = landing(&host, &change_id, engine_request("lane", &lane));
+    block_on(async {
+        until_event(&mut landing, &mut events, &change_id, waits_for_approval).await;
+        host.abandon_now(&change_id, start()).await.unwrap();
+        assert_eq!(landing.await.unwrap(), LandingResult::Abandoned);
+    });
+    host.set_probe(Arc::new(|_, _| -> BoxFuture<'static, bool> {
+        async { false }.boxed()
+    }));
+    assert_eq!(
+        main_commit(&host),
+        before,
+        "a revoked grant landed the change"
+    );
+    let landings = host.read_state(|read| read.landings()).unwrap();
+    assert!(landings.iter().all(|(id, _)| *id != change_id));
 }
 
 /// A signer that counts the times it is asked and signs nothing.
