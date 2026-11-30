@@ -18,7 +18,7 @@ mod words;
 
 pub use audit::{
     AuditInput, DIFFERENT_VERSION, EVIDENCE_DIFFERS, GRANT_NOT_COVERING, LandingState,
-    OUTSIDE_VERIFIED_PATH, classify,
+    OUTSIDE_VERIFIED_PATH, claimed, classify,
 };
 pub use grant::{
     ApprovalGrant, AuthorKind, ChangeFacts, GrantScope, NotCovered, SignedGrant, covers,

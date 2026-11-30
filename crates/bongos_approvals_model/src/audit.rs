@@ -48,7 +48,7 @@ pub const GRANT_NOT_COVERING: &str = "grant expired, revoked or out of scope at 
 pub const DIFFERENT_VERSION: &str = "approved a different version";
 
 /// Who the evidence says approved, for a failing state's words.
-fn claimed(evidence: Option<&LandedEvidence>) -> String {
+pub fn claimed(evidence: Option<&LandedEvidence>) -> String {
     match evidence.and_then(|evidence| evidence.approval.as_ref()) {
         None => String::new(),
         Some(LandedApproval::Person { rows }) => rows

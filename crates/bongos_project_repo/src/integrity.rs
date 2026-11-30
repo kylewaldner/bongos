@@ -112,7 +112,7 @@ pub(crate) fn same_approval(signed: &ApprovalStatement, statement: &ApprovalStat
 
 /// Whether the project pinned a root key (`pinned_root`) and `trusted` has another one (or none).
 /// With no pin yet there is nothing to compare.
-fn root_changed(trusted: Option<&dyn TrustedApprovers>, pinned_root: Option<&str>) -> bool {
+pub(crate) fn root_changed(trusted: Option<&dyn TrustedApprovers>, pinned_root: Option<&str>) -> bool {
     pinned_root.is_some_and(|pinned| {
         trusted.and_then(|trusted| trusted.root_key_id()).as_deref() != Some(pinned)
     })
