@@ -154,6 +154,10 @@ pub struct RunEndRequest {
     /// settled. Asked right before `Ending` is recorded and right before the landing is asked
     /// for, so a stop while the change is built lands nothing.
     pub current: Box<dyn Fn(&App) -> bool>,
+    /// For a rebalancer run (a node uses `rebalance-verify`): the last result of that node, which
+    /// holds the verified proposal, or `Null` when it never returned one ([`rebalance_verified`]).
+    /// The change the sink lands is made from it, not from staged batches.
+    pub verified: Option<Value>,
 }
 
 impl RunEndRequest {
@@ -248,6 +252,31 @@ pub fn run_end_batches(definition: &Definition, state: &RunState) -> Vec<StagedB
         }
     }
     batches
+}
+
+/// For a run of a rebalancer (a node of `definition` uses `rebalance-verify`): the last result a
+/// successful try of that node returned, `Null` when none did; `None` for any other run.
+pub fn rebalance_verified(definition: &Definition, state: &RunState) -> Option<Value> {
+    let verifiers: Vec<&str> = definition
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.use_node
+                .as_ref()
+                .is_some_and(|used| used.value == bongos_graph_model::REBALANCE_VERIFY)
+        })
+        .map(|node| node.name.as_str())
+        .collect();
+    if verifiers.is_empty() {
+        return None;
+    }
+    let last = state
+        .finished
+        .iter()
+        .rev()
+        .filter(|finished| finished.succeeded() && verifiers.contains(&finished.key.node.as_str()))
+        .find_map(|finished| finished.result.clone());
+    Some(last.unwrap_or(Value::Null))
 }
 
 /// The line a run waiting at its end shows while its graph edits land: the graph edits source's

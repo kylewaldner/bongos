@@ -157,7 +157,7 @@ async fn give_up(repo: &ProjectRepo, change_id: &str, landing: Landing, cx: &mut
 }
 
 /// The approval line the landing of `change_id` recorded.
-fn approval_line(repo: &ProjectRepo, change_id: &str) -> String {
+pub(crate) fn approval_line(repo: &ProjectRepo, change_id: &str) -> String {
     let landings = repo.state().unwrap().read(|read| read.landings()).unwrap();
     let (_, text) = landings
         .into_iter()

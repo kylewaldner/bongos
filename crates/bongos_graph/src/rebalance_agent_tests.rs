@@ -45,7 +45,7 @@ use crate::test_support::{
 const TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 2\nareas = true\n";
 
 /// The shipped rebalancer.
-fn shipped() -> Definition {
+pub(crate) fn shipped() -> Definition {
     let file = FILES
         .iter()
         .find(|file| file.path == "rebalance/workflow.toml")
@@ -189,6 +189,11 @@ impl Runs {
             }
         }
         let state = self.runtime.state(&id).unwrap();
+        let failure_end = state.ended.as_ref().is_some_and(|(_, failure)| {
+            failure.as_ref().is_some_and(|failure| {
+                failure.reason == bongos_workflow_model::FailureReason::FailureEndReached
+            })
+        });
         let end = match &state.ended {
             Some((EndState::Succeeded, _)) => LandingRunEnd::Succeeded,
             Some((_, failure)) => LandingRunEnd::Failed(
@@ -209,6 +214,7 @@ impl Runs {
             run: Some(id),
             end,
             result,
+            failure_end,
         }
     }
 
