@@ -28,11 +28,11 @@ use crate::{
     PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateApplyHooks,
 };
 
-type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
+pub(crate) type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
 
 /// The landing engine asked to land `change_id` with no person's grant (a quick edit, a lane, an
 /// agent, or a person's change landed by code).
-fn landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> Landing {
+pub(crate) fn landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> Landing {
     let repo = repo.clone();
     let change_id = change_id.to_string();
     async move { repo.land_now(&change_id, request, start()).await }
@@ -54,7 +54,7 @@ fn person_landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> 
 
 /// Drives `landing` until `change_id` shows an event `wanted` accepts; a landing that ends first
 /// fails the test.
-async fn until_event(
+pub(crate) async fn until_event(
     mut landing: &mut Landing,
     events: &mut UnboundedReceiver<(String, LandingEvent)>,
     change_id: &str,
@@ -73,7 +73,7 @@ async fn until_event(
     }
 }
 
-fn waits_for_approval(event: &LandingEvent) -> bool {
+pub(crate) fn waits_for_approval(event: &LandingEvent) -> bool {
     matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> 
 }
 
 /// An amending check that adds an edge to the task `alpha` and writes the stamp file.
-fn edge_and_stamp(times: usize) -> FakeAmender {
+pub(crate) fn edge_and_stamp(times: usize) -> FakeAmender {
     let mut amender = FakeAmender::new(
         "rebalance",
         times,

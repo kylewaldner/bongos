@@ -11,15 +11,19 @@ use bongos_project_repo_model::Author;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::executor::block_on;
 use futures::future::BoxFuture;
+use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use crate::approval::PersonGrant;
-use crate::approval_tests::{commit, engine_request, land_now, waits_for_a_person};
+use crate::approval_tests::{
+    commit, edge_and_stamp, engine_request, land_now, landing, until_event, waits_for_a_person,
+    waits_for_approval,
+};
 use crate::test_support::{
     FakeSigner, add_task, bare_fixture_project, fake_approvers, keyboard, land_as, landed,
     main_commit, new_copy, person, request, start, test_key, write_definition,
 };
-use crate::{NeedsSignature, ProjectRepo};
+use crate::{LandingEvent, LandingResult, NeedsSignature, ProjectRepo};
 
 /// An agent's change adding one task, in a project with no automatic rule: only a person's
 /// approval lands it.
@@ -261,16 +265,58 @@ fn a_planted_row_whose_amendments_differ_from_its_signed_statement_waits() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
     repo.set_approval_integrity_enforced(true);
+    repo.add_amending_check(Arc::new(edge_and_stamp(1)));
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
+    // The person signed the author part alone, before any amendment existed.
     let statement = statement_to_sign(&repo, &change_id, start());
     assert_eq!(statement.amend_patch_id, "");
     let signed = sign_with(test_key(), statement).unwrap();
 
-    // A validly signed line copied into a row that claims other amendments.
-    plant(&repo, &change_id, &signed, "edited amendments", start());
-    assert_eq!(repo.approvals(&change_id).unwrap().len(), 1);
-
-    let reason = waits_for_a_person(&repo, &change_id, engine_request("agent", &agent));
+    let before = main_commit(&repo);
+    let mut events = repo.landing_events();
+    let mut landing = landing(&repo, &change_id, engine_request("agent", &agent));
+    let reason = block_on(async {
+        until_event(&mut landing, &mut events, &change_id, waits_for_approval).await;
+        assert_eq!(
+            repo.change(&change_id)
+                .unwrap()
+                .unwrap()
+                .amend_commits
+                .len(),
+            1
+        );
+        // The amending check amended the change: the statement to sign now names amendments.
+        let error = repo
+            .approve(&change_id, keyboard(), start())
+            .await
+            .unwrap_err();
+        let current = error
+            .downcast_ref::<NeedsSignature>()
+            .expect("a statement to sign")
+            .statement
+            .amend_patch_id
+            .clone();
+        assert_ne!(current, "");
+        // The signed line for no amendments, copied into a row edited to claim the current ones.
+        plant(&repo, &change_id, &signed, &current, start());
+        assert_eq!(repo.approvals(&change_id).unwrap().len(), 1);
+        repo.engine.signal.notify();
+        let event = until_event(&mut landing, &mut events, &change_id, |event| {
+            matches!(event, LandingEvent::Waiting { approvals: 1, .. })
+        })
+        .await;
+        repo.abandon_now(&change_id, start()).await.unwrap();
+        assert_eq!(landing.await.unwrap(), LandingResult::Abandoned);
+        match event {
+            LandingEvent::Waiting { reason, .. } => reason,
+            _ => unreachable!(),
+        }
+    });
+    assert_eq!(
+        main_commit(&repo),
+        before,
+        "the planted row landed the change"
+    );
     assert!(
         reason.contains(&format!(
             "unverified approval claimed by {}: statement is for another change",
@@ -303,6 +349,54 @@ fn a_planted_row_signed_with_a_retired_key_before_it_retired_waits() {
     );
 
     let reason = waits_for_a_person(&repo, &change_id, engine_request("agent", &agent));
+    assert!(
+        reason.contains(&format!(
+            "unverified approval claimed by {}: key retired before the approval",
+            person().name
+        )),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_key_retired_while_the_change_waits_no_longer_verifies_its_approval() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    repo.set_approval_integrity_enforced(true);
+    let retired_at = start() + chrono::Duration::hours(1);
+    repo.set_approval_verifiers(fake_approvers(|keys| {
+        keys[0].retired_at = Some(retired_at);
+    }));
+    let clock = Arc::new(Mutex::new(start()));
+    let read = clock.clone();
+    repo.set_clock(Arc::new(move || *read.lock()));
+    let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
+
+    let before = main_commit(&repo);
+    let mut events = repo.landing_events();
+    let mut landing = landing(&repo, &change_id, engine_request("agent", &agent));
+    let reason = block_on(async {
+        until_event(&mut landing, &mut events, &change_id, waits_for_approval).await;
+        // The key retires while the change waits at step 4; the approval signed with it earlier
+        // (the landing started before the retirement) arrives after.
+        *clock.lock() = retired_at + chrono::Duration::hours(1);
+        repo.approve(&change_id, keyboard(), start()).await.unwrap();
+        let event = until_event(&mut landing, &mut events, &change_id, |event| {
+            matches!(event, LandingEvent::Waiting { approvals: 1, .. })
+        })
+        .await;
+        repo.abandon_now(&change_id, start()).await.unwrap();
+        assert_eq!(landing.await.unwrap(), LandingResult::Abandoned);
+        match event {
+            LandingEvent::Waiting { reason, .. } => reason,
+            _ => unreachable!(),
+        }
+    });
+    assert_eq!(
+        main_commit(&repo),
+        before,
+        "a retired key's approval landed"
+    );
     assert!(
         reason.contains(&format!(
             "unverified approval claimed by {}: key retired before the approval",

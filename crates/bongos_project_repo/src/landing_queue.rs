@@ -127,6 +127,10 @@ pub(crate) fn real_timer() -> Timer {
     Arc::new(|duration| crate::landing::backoff(duration).boxed())
 }
 
+/// The wall clock a landing reads when it judges approval again after a wait. The tests replace
+/// it with one they move themselves.
+pub(crate) type Clock = Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>;
+
 /// The landing machinery one project shares across the clones of its `ProjectRepo`.
 #[derive(Default)]
 pub(crate) struct Engine {
@@ -152,6 +156,8 @@ pub(crate) struct Engine {
     pub(crate) quick_edits_to_land: Mutex<std::collections::HashSet<String>>,
     /// The timer of the deadlines; the real one unless a test set its own.
     pub(crate) timer: Mutex<Option<Timer>>,
+    /// The clock of the approval judgments after a wait; the real one unless a test set its own.
+    pub(crate) clock: Mutex<Option<Clock>>,
     /// Snapshots, pushes, thinning and the run record copy.
     pub(crate) backup: crate::backup::BackupEngine,
     #[cfg(test)]
@@ -178,6 +184,21 @@ impl Engine {
 
     pub(crate) fn timer(&self) -> Timer {
         self.timer.lock().clone().unwrap_or_else(real_timer)
+    }
+
+    /// The time a landing that started at `started` judges approval at after a wait: the
+    /// clock's, never earlier than `started`, so a key retired while the change waited no
+    /// longer verifies.
+    pub(crate) fn judged_at(
+        &self,
+        started: chrono::DateTime<chrono::Utc>,
+    ) -> chrono::DateTime<chrono::Utc> {
+        let clock = self.clock.lock().clone();
+        let now = match clock {
+            Some(clock) => clock(),
+            None => chrono::Utc::now(),
+        };
+        started.max(now)
     }
 
     /// The change holding the landing lock in this process.
