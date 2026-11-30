@@ -62,7 +62,7 @@ pub fn init(cx: &mut App) {
         Arc::new(RepositoriesValid::new(machine_repositories(cx))),
         cx,
     );
-    TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()));
+    TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
     StateExporters::global().register(Arc::new(repos_export::ReposExporter));
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)

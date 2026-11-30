@@ -11,7 +11,7 @@ use std::sync::Arc;
 use bongos_project_repo::ProjectRepo;
 use bongos_work_model::TaskFile;
 use futures::future::BoxFuture;
-use parking_lot::Mutex;
+use gpui::{App, Global};
 
 use crate::settings::Repository;
 
@@ -82,21 +82,35 @@ pub trait TaskStartHook: Send + Sync {
     -> BoxFuture<'static, Result<(), StartHookFailure>>;
 }
 
-/// The hooks registered in this process.
-pub struct TaskStartHooks;
+/// The hooks registered in the app, a global, so each app (and each test) has its own.
+#[derive(Clone, Default)]
+pub struct TaskStartHooks {
+    hooks: Vec<Arc<dyn TaskStartHook + Send + Sync>>,
+}
 
-static HOOKS: Mutex<Vec<Arc<dyn TaskStartHook + Send + Sync>>> = Mutex::new(Vec::new());
+impl Global for TaskStartHooks {}
 
 impl TaskStartHooks {
-    pub fn register(hook: Arc<dyn TaskStartHook + Send + Sync>) {
-        HOOKS.lock().push(hook);
+    pub fn register(hook: Arc<dyn TaskStartHook + Send + Sync>, cx: &mut App) {
+        cx.default_global::<Self>().hooks.push(hook);
+    }
+
+    /// A registry of `hooks` alone, outside any app.
+    pub fn of(hooks: impl IntoIterator<Item = Arc<dyn TaskStartHook + Send + Sync>>) -> Self {
+        Self {
+            hooks: hooks.into_iter().collect(),
+        }
+    }
+
+    /// The hooks registered in `cx`'s app now, to run off the main thread.
+    pub fn registered(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
     }
 
     /// Runs every hook in turn after `started`; the message to show when one failed, after
     /// which the rest do not run.
-    pub async fn run(started: TaskStarted) -> Option<String> {
-        let hooks = HOOKS.lock().clone();
-        for hook in hooks {
+    pub async fn run(self, started: TaskStarted) -> Option<String> {
+        for hook in self.hooks {
             if let Err(failure) = hook.after_start(started.clone()).await {
                 return Some(failure_message(&started.repository, &failure));
             }

@@ -17,8 +17,9 @@ use tempfile::TempDir;
 use futures::future::BoxFuture;
 
 use crate::command_tests::{Input, seed, wait_until};
+use crate::commands::LastWorkToast;
 use crate::start_hooks::{
-    StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted, failure_message,
+    StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted,
 };
 use crate::worktree_tests::{
     central, git, init_repository, set_repository_root, setup, test_layout, test_repository,
@@ -284,12 +285,12 @@ pub(crate) struct RecordingHook {
 }
 
 impl RecordingHook {
-    pub(crate) fn register(failure: Option<StartHookFailure>) -> Arc<Self> {
+    pub(crate) fn register(failure: Option<StartHookFailure>, cx: &mut App) -> Arc<Self> {
         let hook = Arc::new(Self {
             told: Mutex::new(Vec::new()),
             failure,
         });
-        TaskStartHooks::register(hook.clone());
+        TaskStartHooks::register(hook.clone(), cx);
         hook
     }
 }
@@ -321,12 +322,19 @@ async fn a_branch_only_start_runs_the_start_hooks_and_a_failing_hook_leaves_the_
     let repository_text = repository.to_string_lossy().into_owned();
     let repositories = [test_repository("invoicing", &repository_text, None)];
     let layout = test_layout(&base.join("data"));
-    let hook = RecordingHook::register(Some(StartHookFailure {
-        repository: "docs".to_string(),
-        reason: "boom".to_string(),
-    }));
+    let hook = cx.update(|cx| {
+        RecordingHook::register(
+            Some(StartHookFailure {
+                repository: "docs".to_string(),
+                reason: "boom".to_string(),
+            }),
+            cx,
+        )
+    });
 
-    let start = branch_start(plan(&tree, "l1", &repositories, &layout)).unwrap();
+    let start = branch_start(plan(&tree, "l1", &repositories, &layout))
+        .unwrap()
+        .with_hooks(cx.update(|cx| TaskStartHooks::registered(cx)));
     let fs = Arc::new(RealFs::new(None, cx.executor()));
     let started = make_branch(fs, &start).await.unwrap();
 
@@ -355,7 +363,7 @@ async fn a_branch_only_start_runs_the_start_hooks_and_a_failing_hook_leaves_the_
 
 #[gpui::test]
 async fn task_start_runs_the_start_hooks_with_its_worktree(cx: &mut TestAppContext) {
-    let hook = RecordingHook::register(None);
+    let hook = cx.update(|cx| RecordingHook::register(None, cx));
     let (setup, cx) = setup(cx, None).await;
     let harness = &setup.harness;
     harness
@@ -372,10 +380,15 @@ async fn task_start_runs_the_start_hooks_with_its_worktree(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn a_failing_start_hook_leaves_task_start_recorded_and_says_so(cx: &mut TestAppContext) {
-    let hook = RecordingHook::register(Some(StartHookFailure {
-        repository: "docs".to_string(),
-        reason: "boom".to_string(),
-    }));
+    let hook = cx.update(|cx| {
+        RecordingHook::register(
+            Some(StartHookFailure {
+                repository: "docs".to_string(),
+                reason: "boom".to_string(),
+            }),
+            cx,
+        )
+    });
     let (setup, cx) = setup(cx, None).await;
     let harness = &setup.harness;
     harness
@@ -389,14 +402,12 @@ async fn a_failing_start_hook_leaves_task_start_recorded_and_says_so(cx: &mut Te
         file.worktree,
         Some(central(harness, "backfill").to_string_lossy().into_owned())
     );
+    let toast = cx.update(|_, cx| {
+        cx.try_global::<LastWorkToast>()
+            .map(|toast| toast.0.clone())
+    });
     assert_eq!(
-        failure_message(
-            "invoicing",
-            &StartHookFailure {
-                repository: "docs".to_string(),
-                reason: "boom".to_string(),
-            }
-        ),
-        "started in invoicing; docs failed: boom"
+        toast.as_deref(),
+        Some("started in invoicing; docs failed: boom")
     );
 }

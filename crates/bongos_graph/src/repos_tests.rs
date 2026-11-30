@@ -248,9 +248,9 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
     let wiki = world.code_repository("wiki", false);
     // docs has no commit, so no branch to start from.
     let docs = world.code_repository("docs", true);
-    TaskStartHooks::register(Arc::new(world.hook.clone()));
+    let hooks = TaskStartHooks::of([Arc::new(world.hook.clone()) as _]);
 
-    let message = block_on(TaskStartHooks::run(
+    let message = block_on(hooks.clone().run(
         world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true),
     ));
 
@@ -267,7 +267,7 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
 
     // Once docs can start, a retry makes both.
     world.git(&docs, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    let retried = block_on(TaskStartHooks::run(
+    let retried = block_on(hooks.run(
         world.started("repositories = [\"app\", \"wiki\", \"docs\"]\n", true),
     ));
     assert_eq!(retried, None);

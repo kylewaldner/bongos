@@ -851,6 +851,7 @@ fn create(
     let Some(fs) = WorkStore::global(cx).map(|store| store.read(cx).fs()) else {
         return;
     };
+    let start_hooks = TaskStartHooks::registered(cx);
     // Work starting in an old-format project holds it until the start is recorded, so a
     // conversion cannot run in the middle of it.
     let claim = match request.old_dir.as_deref().map(claim_old_project_start) {
@@ -913,7 +914,7 @@ fn create(
                 Some(PathBuf::from(&started.worktree)),
                 project,
             );
-            if let Some(message) = cx.background_spawn(TaskStartHooks::run(hooks)).await {
+            if let Some(message) = cx.background_spawn(start_hooks.run(hooks)).await {
                 toast(&workspace, message, cx);
             }
         }
@@ -1162,6 +1163,8 @@ pub struct BranchStart {
     request: Request,
     /// The open project repository of the task, for the start hooks.
     project: Option<ProjectRepo>,
+    /// The start hooks to run once the branch is cut.
+    hooks: TaskStartHooks,
 }
 
 impl std::fmt::Debug for BranchStart {
@@ -1197,6 +1200,12 @@ impl BranchStart {
         self.project = project;
         self
     }
+
+    /// The start with `hooks` to run once the branch is cut.
+    pub fn with_hooks(mut self, hooks: TaskStartHooks) -> Self {
+        self.hooks = hooks;
+        self
+    }
 }
 
 /// Plans a branch-only start of the leaf `id` with the app's settings, or the refusal `task:
@@ -1217,7 +1226,9 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
         &layout,
         &|_, _| None,
     ))?;
-    Ok(start.with_project(project_of(tree, id, cx)))
+    Ok(start
+        .with_project(project_of(tree, id, cx))
+        .with_hooks(TaskStartHooks::registered(cx)))
 }
 
 /// The branch-only form of a `task: start` plan: no worktree.
@@ -1229,6 +1240,7 @@ pub(crate) fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart,
                 ..request
             },
             project: None,
+            hooks: TaskStartHooks::default(),
         }),
         Plan::ChoosePullRequest { request, .. } => Err(format!(
             "{} is a babysit task, which starts on a PR's head; start it by hand",
@@ -1278,7 +1290,7 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     )
     .await
     .context("nothing was created")?;
-    let after_start = TaskStartHooks::run(request.started(
+    let after_start = start.hooks.clone().run(request.started(
         name,
         Some(base.clone()),
         Some(base_sha.clone()),
