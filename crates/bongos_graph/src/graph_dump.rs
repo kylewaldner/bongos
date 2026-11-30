@@ -459,7 +459,8 @@ pub(crate) fn dump_action(
         let logs = paths::logs_dir().clone();
         let message = match dump_to(&project.repo, &project.title, &dirs, &logs).await {
             Ok(path) => format!("Wrote {}", path.display()),
-            Err(error) => format!("graph: dump failed: {error:#}"),
+            // A fixed message: the error text has not passed the secret filter.
+            Err(_) => "graph: dump failed".to_string(),
         };
         drop(layer);
         workspace
