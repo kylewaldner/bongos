@@ -7,7 +7,7 @@ use bongos_project_repo::ProjectRepo;
 use bongos_work_model::store::Task;
 use bongos_workflow_model::record::RepoTree;
 
-use crate::lifecycle::{Refusal, RefusalKind};
+use crate::lifecycle::{Refusal, RefusalKind, RunTree};
 
 /// `BONGOS_WORKTREE_<REPO>`: the run's tree of the repository `repo`, the name upper-cased and
 /// every character that is not an ASCII letter or digit replaced with `_`.
@@ -29,14 +29,20 @@ pub fn worktree_variable(repo: &str) -> String {
 pub const WORKTREE_VARIABLE_PREFIX: &str = "BONGOS_WORKTREE_";
 
 /// The task's own tree of each of its repositories after the primary, with its branch there, from
-/// the task's `repos` rows in its project's state; none for a task in one repository. Refused when
-/// a further repository has no row (the task was not started there), or its start cut the branch
-/// alone and made no worktree, or the project's state is not open here.
+/// the task's `repos` rows in its project's state; none for a task in one repository, and none for
+/// a run that makes no fresh run worktree: a lane run takes each tree from its job (the request's
+/// `trees`), and a snapshot run works in no repository. Refused when a further repository has no
+/// row (the task was not started there), or its start cut the branch alone and made no worktree,
+/// or the project's state is not open here.
 pub(crate) fn task_repo_sources(
     task_id: &str,
     task: &Task,
+    run_tree: &RunTree,
     project: Option<&ProjectRepo>,
 ) -> Result<Vec<RepoTree>, Refusal> {
+    if !matches!(run_tree, RunTree::Fresh { .. }) {
+        return Ok(Vec::new());
+    }
     let Some(file) = task.file.as_ref() else {
         return Ok(Vec::new());
     };
@@ -57,6 +63,24 @@ pub(crate) fn task_repo_sources(
             .read(|read| read.kv(REPOS_NAMESPACE).get(key))
             .map_err(|error| format!("{error:#}"))
     })
+}
+
+/// The task's branch in its further repository `repo`, from the task's `repos` row in the
+/// project's state (which its start, a branch-only one included, wrote); `None` when the task has
+/// no row there or the project's state is not open here.
+pub fn task_repo_branch(project: &ProjectRepo, task_id: &str, repo: &str) -> Option<String> {
+    let state = project.state()?;
+    let value = state
+        .read(|read| read.kv(REPOS_NAMESPACE).get(&repo_key(task_id, repo)))
+        .ok()
+        .flatten()?;
+    branch_of_row(value)
+}
+
+/// The branch a `repos` row names; `None` for a row that does not read.
+pub(crate) fn branch_of_row(value: toml::Value) -> Option<String> {
+    let work: RepoWork = value.try_into().ok()?;
+    Some(work.branch)
 }
 
 /// [`task_repo_sources`] with the row of each key read by `row`.
@@ -100,6 +124,7 @@ pub(crate) fn sources_from_rows(
             repo: name.clone(),
             path: worktree,
             branch: work.branch,
+            git_dir: None,
         });
     }
     Ok(sources)

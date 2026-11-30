@@ -16,7 +16,7 @@ use std::io::Write as _;
 use bongos_confine::safe_git::linked_git_dir_from_record;
 use bongos_confine::{HostGit, RULE, TreeAccess, TreeGit};
 use bongos_workflow_model::definition::Permissions;
-use bongos_workflow_model::record::TodoRef;
+use bongos_workflow_model::record::{RepoTree, TodoRef};
 use bongos_workflow_model::state_doc::{self, Paths, RunIdentity};
 use bongos_workflow_model::unsandboxed::{AllowedBy, Mode, Permit, REFUSED_TEXT};
 use bongos_workflow_model::{Definition, Event, Failure, FailureReason, NodeKey, parse, replay};
@@ -26,9 +26,9 @@ use tempfile::TempDir;
 
 use crate::runner_program::{
     Clock, DENIALS_END, DENIALS_FILE, INTERPRETER_FIX, Interpreter, MCP_REFUSAL, POLICY_FILE,
-    PollPlan, ProgramCaps, ProgramNode, ProgramRunner, ProgramSettings, SNAPSHOT_NEEDS_SANDBOX,
-    STATE_FILE, SUMMARY_FILE, SandboxProbe, WORK_DIR_NEEDS_SANDBOX, add_git_config,
-    check_policy_outside_writable, os_sandbox_probe,
+    PollPlan, ProgramCaps, ProgramNode, ProgramRunner, ProgramSettings, ProgramTree,
+    SNAPSHOT_NEEDS_SANDBOX, STATE_FILE, SUMMARY_FILE, SandboxProbe, WORK_DIR_NEEDS_SANDBOX,
+    add_git_config, check_policy_outside_writable, os_sandbox_probe,
 };
 use crate::runtime::Finish;
 
@@ -694,8 +694,8 @@ fn two_repository_node(fixture: &Fixture, script: &str) -> ProgramNode {
     std::fs::create_dir_all(&docs).unwrap();
     let mut node = fixture.node(script);
     node.trees = vec![
-        ("app".to_string(), node.worktree.clone()),
-        ("docs".to_string(), docs),
+        ProgramTree::plain("app", node.worktree.clone()),
+        ProgramTree::plain("docs", docs),
     ];
     node
 }
@@ -730,7 +730,7 @@ fn a_program_of_a_run_in_two_repositories_declares_both_trees_writable() {
             (
                 fixture.path("docs-tree"),
                 TreeAccess::Writable,
-                TreeGit::ReadOnly
+                TreeGit::None
             ),
         ]
     );
@@ -1620,6 +1620,125 @@ fn a_commit_without_the_sandbox_reaches_the_shared_branch() {
     );
     assert!(std::fs::symlink_metadata(fixture.path("scratch/check/git")).is_err());
     assert_eq!(tip_subject(&fixture, "other").as_deref(), Some("start"));
+}
+
+/// A second repository, `docs`, with a linked worktree `docs-run` on the branch `docs-run`, as
+/// the run's tree of it, and its common git directory.
+fn docs_run_tree(fixture: &Fixture) -> (RepoTree, PathBuf) {
+    let home = fixture.root.path();
+    let repo = fixture.path("docs-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(home, &repo, &["init", "-q", "-b", "main"]).unwrap();
+    git(
+        home,
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "docs start"],
+    )
+    .unwrap();
+    let path = fixture.path("docs-run");
+    git(
+        home,
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "docs-run",
+            &path.to_string_lossy(),
+        ],
+    )
+    .unwrap();
+    let common = repo.join(".git").canonicalize().unwrap();
+    let git_dir = linked_git_dir_from_record(&path, &common).unwrap();
+    let tree = RepoTree {
+        repo: "docs".to_string(),
+        path,
+        branch: "docs-run".to_string(),
+        git_dir: Some(git_dir),
+    };
+    (tree, common)
+}
+
+#[test]
+fn a_program_of_a_run_in_two_repositories_commits_in_both() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let Some(common) = git_repo(&fixture) else {
+        return;
+    };
+    let (docs, docs_common) = docs_run_tree(&fixture);
+    let docs_dot_git = std::fs::read(docs.path.join(".git")).unwrap();
+    let further = crate::dispatch_program::further_tree(&docs).unwrap();
+    assert_eq!(further.git, TreeGit::Private);
+    assert_eq!(further.git_dirs[0], docs_common);
+    let mut node = private_node(
+        &fixture,
+        &common,
+        &script(
+            &format!(
+                "{SCRIPT_GIT}\n\
+                 subprocess.run(git + ['commit', '-q', '--allow-empty', '-m', 'inside'], check=True)\n\
+                 docs = os.environ['BONGOS_WORKTREE_DOCS']\n\
+                 subprocess.run(git + ['-C', docs, 'commit', '-q', '--allow-empty', '-m', 'docs inside'], check=True)"
+            ),
+            "'done'",
+        ),
+        &[],
+    );
+    node.trees = vec![ProgramTree::plain("app", node.worktree.clone()), further];
+    // The writable set holds the run's own trees and scratch; both repositories' git
+    // directories are trusted, so no writable root reaches either.
+    let host = node.confinement_host_git();
+    assert!(host.git_dirs.contains(&docs_common), "{:?}", host.git_dirs);
+    let declared: Vec<PathBuf> = node
+        .declaration()
+        .trees
+        .iter()
+        .map(|tree| tree.path.clone())
+        .collect();
+    assert_eq!(declared, [node.worktree.clone(), docs.path.clone()]);
+
+    let finish = fixture.run_node(node);
+    assert_eq!(finish.outcome, Ok(json!({ "status": "done" })));
+    let summary = fixture.summary(TRY_DIR);
+    assert_eq!(
+        summary["git_imported"],
+        json!(["refs/heads/run", "refs/heads/docs-run"])
+    );
+    assert_eq!(tip_subject(&fixture, "run").as_deref(), Some("inside"));
+    assert_eq!(
+        git(
+            fixture.root.path(),
+            &fixture.path("docs-repo"),
+            &["log", "-1", "--format=%s", "docs-run", "--"],
+        )
+        .as_deref(),
+        Some("docs inside")
+    );
+    // The docs tree is back on shared git and its private directory is gone.
+    assert_eq!(std::fs::read(docs.path.join(".git")).unwrap(), docs_dot_git);
+    assert!(std::fs::symlink_metadata(fixture.path("scratch/check/trees/1/git")).is_err());
+}
+
+#[test]
+fn a_further_tree_whose_dot_git_names_another_directory_is_not_trusted() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    if git_repo(&fixture).is_none() {
+        return;
+    }
+    let (mut docs, docs_common) = docs_run_tree(&fixture);
+    // The record names a git directory the docs tree's `.git` does not name.
+    docs.git_dir = Some(docs_common.join("worktrees/missing"));
+    assert!(crate::dispatch_program::further_tree(&docs).is_err());
+    // A tree with no recorded git directory gets its `.git` masked read-only.
+    docs.git_dir = None;
+    let tree = crate::dispatch_program::further_tree(&docs).unwrap();
+    assert_eq!(tree.git, TreeGit::ReadOnly);
+    assert!(tree.git_dirs.is_empty());
 }
 
 #[test]

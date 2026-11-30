@@ -1129,9 +1129,12 @@ impl WorkflowEngine {
             self.refuse_held(repo)?;
         }
         let repos = match (&request.subject, subject_task) {
-            (StartSubject::Task { id, .. }, Some(task)) => {
-                crate::repo_trees::task_repo_sources(id, task, task_dirs.repo.as_ref())?
-            }
+            (StartSubject::Task { id, .. }, Some(task)) => crate::repo_trees::task_repo_sources(
+                id,
+                task,
+                &request.tree,
+                task_dirs.repo.as_ref(),
+            )?,
             _ => Vec::new(),
         };
         let mut result = {

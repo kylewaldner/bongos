@@ -833,17 +833,20 @@ fn two_repository_run() -> RunToml {
         repo: "docs".to_string(),
         path: "/t/docs-task".into(),
         branch: "task-1".to_string(),
+        git_dir: None,
     }];
     run.attempts[1].trees = vec![
         RepoTree {
             repo: "app".to_string(),
             path: "/w/2".into(),
             branch: "run/2".to_string(),
+            git_dir: Some("/r/app/.git/worktrees/2".into()),
         },
         RepoTree {
             repo: "docs".to_string(),
             path: "/w/2-docs".into(),
             branch: "run/2".to_string(),
+            git_dir: Some("/r/docs/.git/worktrees/2-docs".into()),
         },
     ];
     run

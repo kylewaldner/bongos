@@ -516,6 +516,12 @@ pub struct RepoTree {
     pub repo: String,
     pub path: PathBuf,
     pub branch: String,
+    /// The tree's linked git directory, read by the host when the tree was made or taken and never
+    /// discovered from the tree, which jobs write: a program commits in the tree through it
+    /// (private git, feature 20 D9). `None` for a task's own tree and for a tree whose git
+    /// directory is not known, where a program may write files but not commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dir: Option<PathBuf>,
 }
 
 /// `runs/<run id>/run.toml`: the run's identity, written at create and when an attempt is added.
