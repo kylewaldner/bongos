@@ -52,15 +52,25 @@ pub const DISPATCHERS: &[Template] = &[Template {
 /// The name of the shipped review a project's `graph-review` landing check starts by default.
 pub const REVIEW_GRAPH_EDIT: &str = "review graph edit";
 
+/// The name of the shipped rebalancer a project's `rebalance` amending check starts by default.
+pub const REBALANCE: &str = "rebalance";
+
 /// The shipped definitions landing checks start on a change itself, as a project run in the
 /// change's tree ([`crate::landing::run_on_change`]). They are in the shipped layer like the
 /// others, but are not templates: `workflow: new` never copies one, and they take their inputs
 /// from the landing, so none starts on a task.
-pub const LANDING_WORKFLOWS: &[Template] = &[Template {
-    name: REVIEW_GRAPH_EDIT,
-    dir: "review-graph-edit",
-    description: "Review a workflow's change to a project's tasks before it lands",
-}];
+pub const LANDING_WORKFLOWS: &[Template] = &[
+    Template {
+        name: REVIEW_GRAPH_EDIT,
+        dir: "review-graph-edit",
+        description: "Review a workflow's change to a project's tasks before it lands",
+    },
+    Template {
+        name: REBALANCE,
+        dir: "rebalance",
+        description: "Refine dependency edges, area tags and sizes after the task list changes",
+    },
+];
 
 macro_rules! shipped_file {
     ($dir:literal, $file:literal) => {
@@ -98,6 +108,8 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("lanes", "workflow.toml"),
     shipped_file!("review-graph-edit", "workflow.toml"),
     shipped_file!("review-graph-edit", "review.md"),
+    shipped_file!("rebalance", "workflow.toml"),
+    shipped_file!("rebalance", "propose.md"),
 ];
 
 /// The template whose workflow name or directory is `key`.
