@@ -211,6 +211,7 @@ impl FindPicker {
             SessionPreview::Highlight(value) => self
                 .preview_target(&value, cx)
                 .map_or(Preview::NoCandidate, Preview::Highlight),
+            SessionPreview::NoCandidate => Preview::NoCandidate,
             SessionPreview::Confirmed => {
                 self.end(cx);
                 Preview::Confirmed

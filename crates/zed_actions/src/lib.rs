@@ -386,6 +386,8 @@ pub mod minibuffer {
             Actions,
             /// Opens the minibuffer.
             Open,
+            /// Chooses where routed prompts open: the strip or a centered dialog.
+            SetStyle,
             /// Moves focus to the minibuffer.
             Focus,
             /// Lists the messages shown in the echo area, newest first.

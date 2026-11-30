@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use bongos_minibuffer_model::Cancel;
 use futures::channel::mpsc;
-use gpui::{App, Context, KeyContext, SharedString, WeakEntity, Window};
+use gpui::{Action, App, Context, KeyContext, SharedString, WeakEntity, Window};
+use ui::IconName;
 use util::ResultExt as _;
-use workspace::Workspace;
+use workspace::{PromptPlacement, Workspace};
 
 use crate::history_store::HistoryStore;
 use crate::session_view::SessionView;
@@ -37,6 +38,11 @@ pub struct Candidate {
     pub highlights: Vec<Range<usize>>,
     /// Whether the row is drawn in the muted text color.
     pub dimmed: bool,
+    /// An icon drawn before the primary text, in the dialog host only.
+    pub leading_icon: Option<IconName>,
+    /// Whether the secondary text is right aligned and fills the rest of the row, cut at its
+    /// start when it is too long, in the dialog host only.
+    pub secondary_right_aligned: bool,
 }
 
 impl Candidate {
@@ -49,6 +55,8 @@ impl Candidate {
             descend: None,
             highlights: Vec::new(),
             dimmed: false,
+            leading_icon: None,
+            secondary_right_aligned: false,
         }
     }
 
@@ -61,6 +69,16 @@ impl Candidate {
 
     pub fn secondary(mut self, secondary: impl Into<SharedString>) -> Self {
         self.secondary = Some(secondary.into());
+        self
+    }
+
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn secondary_right_aligned(mut self) -> Self {
+        self.secondary_right_aligned = true;
         self
     }
 
@@ -108,6 +126,8 @@ pub enum Source {
 pub enum Preview {
     /// The selected candidate changed (also for the first one shown).
     Highlight(Value),
+    /// The list went from some rows to none, so no candidate is selected any more.
+    NoCandidate,
     /// The session ended with an answer.
     Confirmed,
     /// The session ended without one.
@@ -142,6 +162,12 @@ pub(crate) struct SessionAction {
     pub(crate) handler: ActionHandler,
 }
 
+/// A key hint of the session: an action and its label, shown with the keys it is bound to.
+pub(crate) struct SessionHint {
+    pub(crate) action: Box<dyn Action>,
+    pub(crate) label: SharedString,
+}
+
 /// A completing read, as the host describes it.
 pub struct Session {
     host: &'static str,
@@ -158,12 +184,15 @@ pub struct Session {
     keep_history: bool,
     key_context: Option<KeyContext>,
     actions: Vec<SessionAction>,
+    hints: Vec<SessionHint>,
+    dialog_note: Option<SharedString>,
     on_preview: Option<PreviewHandler>,
     detail: Option<DetailHandler>,
     on_input: Option<InputHandler>,
     on_history_entry: Option<HistoryEntryHandler>,
     on_confirm: Option<ConfirmHandler>,
     on_cancel: Option<CancelHandler>,
+    placement: PromptPlacement,
 }
 
 impl Session {
@@ -186,13 +215,22 @@ impl Session {
             keep_history: true,
             key_context: None,
             actions: Vec::new(),
+            hints: Vec::new(),
+            dialog_note: None,
             on_preview: None,
             detail: None,
             on_input: None,
             on_history_entry: None,
             on_confirm: None,
             on_cancel: None,
+            placement: PromptPlacement::Picker,
         }
+    }
+
+    /// Marks the session as a short question answered in place rather than a picker.
+    pub fn inline(mut self) -> Self {
+        self.placement = PromptPlacement::Inline;
+        self
     }
 
     pub fn source(mut self, source: Source) -> Self {
@@ -302,6 +340,23 @@ impl Session {
         self
     }
 
+    /// A key hint for the minibuffer: `label` is shown with the keys `action` is bound to in the
+    /// input's key context (`Enter open`), and not shown when it is bound to none.
+    pub fn hint(mut self, action: impl Action, label: impl Into<SharedString>) -> Self {
+        self.hints.push(SessionHint {
+            action: Box::new(action),
+            label: label.into(),
+        });
+        self
+    }
+
+    /// A fixed note the dialog draws pushed right in its key footer (`recent first`), when the
+    /// session has no status. The strip does not draw it.
+    pub fn dialog_note(mut self, note: impl Into<SharedString>) -> Self {
+        self.dialog_note = Some(note.into());
+        self
+    }
+
     pub fn on_preview(
         mut self,
         handler: impl Fn(Preview, &mut Window, &mut App) + 'static,
@@ -383,12 +438,15 @@ pub(crate) struct Core {
     pub(crate) keep_history: bool,
     pub(crate) history: HistoryStore,
     pub(crate) actions: Vec<SessionAction>,
+    pub(crate) hints: Vec<SessionHint>,
+    pub(crate) dialog_note: Option<SharedString>,
     pub(crate) on_preview: Option<PreviewHandler>,
     pub(crate) detail: Option<DetailHandler>,
     pub(crate) on_input: Option<InputHandler>,
     pub(crate) on_history_entry: Option<HistoryEntryHandler>,
     on_confirm: RefCell<Option<ConfirmHandler>>,
     on_cancel: RefCell<Option<CancelHandler>>,
+    pub(crate) placement: PromptPlacement,
 }
 
 impl Core {
@@ -546,6 +604,26 @@ impl SessionHandle {
         Some(view.read(cx).picker.read(cx).delegate.selected_row())
     }
 
+    /// The key hints the session declared, as each action's name and its label, while the
+    /// session is open (before the keymap drops the unbound ones).
+    pub fn hint_labels(&self, cx: &App) -> Vec<(&'static str, String)> {
+        if self.core.done.get() {
+            return Vec::new();
+        }
+        use picker::PickerDelegate as _;
+        let Some(view) = self.view.upgrade() else {
+            return Vec::new();
+        };
+        view.read(cx)
+            .picker
+            .read(cx)
+            .delegate
+            .minibuffer_hints(cx)
+            .into_iter()
+            .map(|hint| (hint.action.name(), hint.label.to_string()))
+            .collect()
+    }
+
     /// The value of the selected candidate, if one is shown.
     pub fn selected(&self, cx: &App) -> Option<Value> {
         if self.core.done.get() {
@@ -597,12 +675,15 @@ pub fn open(
         keep_history,
         key_context,
         actions,
+        hints,
+        dialog_note,
         on_preview,
         detail,
         on_input,
         on_history_entry,
         on_confirm,
         on_cancel,
+        placement,
     } = session;
     let core = Rc::new(Core {
         host,
@@ -620,12 +701,15 @@ pub fn open(
         history_name: history,
         keep_history,
         actions,
+        hints,
+        dialog_note,
         on_preview,
         detail,
         on_input,
         on_history_entry,
         on_confirm: RefCell::new(on_confirm),
         on_cancel: RefCell::new(on_cancel),
+        placement,
     });
 
     // `toggle_modal` alone would close a modal of the same type instead of replacing it.

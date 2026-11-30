@@ -8,7 +8,9 @@ use std::ops::Range;
 
 use bongos_markdown_model::{MarkdownIndex, TextSlices};
 use editor::display_map::DisplayRow;
-use editor::{Bias, DisplayPoint, Editor};
+use editor::{
+    Anchor, Bias, DisplayPoint, Editor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
+};
 use gpui::Context;
 use language::Point;
 
@@ -85,6 +87,43 @@ pub fn window(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> {
     start..end.max(start)
 }
 
+/// `range` anchored so that text typed at either end stays outside it.
+pub(crate) fn anchor_range(snapshot: &MultiBufferSnapshot, range: &Range<usize>) -> Range<Anchor> {
+    snapshot.anchor_after(MultiBufferOffset(range.start))
+        ..snapshot.anchor_before(MultiBufferOffset(range.end))
+}
+
+/// Whether the anchors [`anchor_range`] gives for sorted `ranges` are in buffer order, start to
+/// end, so [`offsets`] can resolve them in one pass: no range is empty or overlaps the next.
+/// Anchors keep their order as the text changes, so this holds for as long as they live.
+pub(crate) fn in_order(ranges: &[Range<usize>]) -> bool {
+    ranges.iter().all(|range| !range.is_empty())
+        && ranges.windows(2).all(|pair| pair[0].end <= pair[1].start)
+}
+
+/// The offsets of `ranges` in `snapshot`: in one pass when `in_order` (see [`in_order`]), one at
+/// a time otherwise.
+pub(crate) fn offsets<'a>(
+    snapshot: &MultiBufferSnapshot,
+    ranges: impl IntoIterator<Item = &'a Range<Anchor>>,
+    in_order: bool,
+) -> Vec<Range<usize>> {
+    if !in_order {
+        return ranges
+            .into_iter()
+            .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
+            .collect();
+    }
+    let ends = snapshot.summaries_for_anchors::<MultiBufferOffset, _>(
+        ranges
+            .into_iter()
+            .flat_map(|range| [&range.start, &range.end]),
+    );
+    ends.chunks_exact(2)
+        .map(|pair| pair[0].0..pair[1].0)
+        .collect()
+}
+
 /// The whole lines of `snapshot` that `ranges` touch, read once each, for the model's planning.
 pub fn held_text(
     snapshot: &language::BufferSnapshot,
@@ -101,4 +140,46 @@ pub fn held_text(
         })
         .collect();
     TextSlices::new(len, lines, |range| snapshot.text_for_range(range).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor::MultiBuffer;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn offsets_resolve_out_of_order_anchors_one_at_a_time(cx: &mut TestAppContext) {
+        let buffer = cx.update(|cx| MultiBuffer::build_simple("0123456789abcdef", cx));
+        // An empty range and an overlap: the one-pass resolution cannot take these.
+        let ranges = vec![2..6, 4..4, 5..9, 12..14];
+        assert!(!in_order(&ranges));
+        assert!(in_order(&[2..6, 6..9, 12..14]));
+        let anchors: Vec<Range<Anchor>> = cx.update(|cx| {
+            let snapshot = buffer.read(cx).snapshot(cx);
+            ranges
+                .iter()
+                .map(|range| anchor_range(&snapshot, range))
+                .collect()
+        });
+        let resolved = cx.update(|cx| offsets(&buffer.read(cx).snapshot(cx), &anchors, false));
+        assert_eq!(resolved, ranges);
+
+        // After an edit before them all, every range moves by the inserted length.
+        cx.update(|cx| {
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(MultiBufferOffset(0)..MultiBufferOffset(0), "xyz")],
+                    None,
+                    cx,
+                )
+            })
+        });
+        let resolved = cx.update(|cx| offsets(&buffer.read(cx).snapshot(cx), &anchors, false));
+        let moved: Vec<Range<usize>> = ranges
+            .iter()
+            .map(|range| range.start + 3..range.end + 3)
+            .collect();
+        assert_eq!(resolved, moved);
+    }
 }

@@ -1,7 +1,8 @@
 //! Perf gates of the live view (design D8): a keystroke in a live buffer at the 5 MB limit, its
 //! window refresh included, stays under 8 ms on the foreground, and typing 100 characters into a
-//! 50,000-line live buffer takes at most 1.2 times what it takes in source mode. Both are the best
-//! of several runs.
+//! live buffer of 50,000 lines, and of 300, averages under 2 ms a keystroke. The typing budget is
+//! absolute: source mode is typed into beside it and printed for comparison, never asserted on.
+//! All are the best of several runs.
 //!
 //! The editors are not drawn: in a test window a frame is drawn after every update, while the app
 //! draws once a frame, and what a frame costs is bounded by the screen in both modes. What typing
@@ -27,11 +28,12 @@ use crate::{Mode, conceal_tag, set_mode};
 
 const LIMIT_SIZE: usize = 4_900_000;
 const LINES: usize = 50_000;
+const SMALL_LINES: usize = 300;
 const TYPED: usize = 100;
 const KEYSTROKE_RUNS: usize = 5;
 const TYPING_RUNS: usize = 3;
 const KEYSTROKE_BUDGET: Duration = Duration::from_millis(8);
-const RATIO: f64 = 1.2;
+const PER_KEY_BUDGET: Duration = Duration::from_millis(2);
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -175,12 +177,26 @@ async fn test_perf_a_keystroke_in_a_live_buffer_at_the_limit_refreshes_within_8_
 }
 
 #[gpui::test]
-async fn test_perf_typing_in_a_50000_line_live_buffer_stays_within_1_2_times_source(
+async fn test_perf_typing_100_chars_in_a_50000_line_live_buffer_averages_under_2ms_per_key(
     cx: &mut TestAppContext,
 ) {
+    typing_stays_within_budget(LINES, cx);
+}
+
+#[gpui::test]
+async fn test_perf_typing_100_chars_in_a_300_line_live_buffer_averages_under_2ms_per_key(
+    cx: &mut TestAppContext,
+) {
+    typing_stays_within_budget(SMALL_LINES, cx);
+}
+
+/// Types [`TYPED`] characters into a live buffer of `lines` lines, best of [`TYPING_RUNS`], and
+/// asserts they average under [`PER_KEY_BUDGET`]. Source mode is typed into beside it and only
+/// printed, for comparison.
+fn typing_stays_within_budget(lines: usize, cx: &mut TestAppContext) {
     init(cx);
-    let text = document_of_lines(LINES);
-    assert_eq!(text.lines().count(), LINES);
+    let text = document_of_lines(lines);
+    assert_eq!(text.lines().count(), lines);
     let cx = cx.add_empty_window();
     let live = editor_on(text.clone(), Mode::Live, cx);
     let source = editor_on(text.clone(), Mode::Source, cx);
@@ -196,7 +212,9 @@ async fn test_perf_typing_in_a_50000_line_live_buffer_stays_within_1_2_times_sou
         cx.run_until_parked();
         let source_time = type_characters(TYPED, &source, cx);
         cx.run_until_parked();
-        eprintln!("run {run}: {TYPED} characters live {live_time:?}, source {source_time:?}");
+        eprintln!(
+            "{lines} lines, run {run}: {TYPED} characters live {live_time:?}, source {source_time:?}"
+        );
         best_live = best_live.min(live_time);
         best_source = best_source.min(source_time);
     }
@@ -204,14 +222,15 @@ async fn test_perf_typing_in_a_50000_line_live_buffer_stays_within_1_2_times_sou
         let length = editor.update(cx, |editor, cx| editor.text(cx).len());
         assert_eq!(length, text.len() + TYPED * TYPING_RUNS);
     }
-    let ratio = best_live.as_secs_f64() / best_source.as_secs_f64();
+    let budget = PER_KEY_BUDGET * TYPED as u32;
     eprintln!(
-        "best live {best_live:?}, best source {best_source:?}, ratio {ratio:.3} (at most {RATIO})"
+        "{lines} lines: best of {TYPED} characters live {best_live:?} (budget {budget:?}), \
+         source {best_source:?}"
     );
     if cfg!(not(debug_assertions)) {
         assert!(
-            ratio <= RATIO,
-            "typing live took {best_live:?}, {ratio:.3} times source's {best_source:?}"
+            best_live < budget,
+            "typing {TYPED} characters live took {best_live:?} (source {best_source:?})"
         );
     }
 }

@@ -35,6 +35,10 @@ pub struct IndexState {
     generation: u64,
     /// `parsed` mapped to a later version, kept until the buffer changes again.
     mapped: Option<(clock::Global, Arc<MarkdownIndex>)>,
+    /// The last [`Self::fresh_in`] result that had to be mapped: its version, the ranges it was
+    /// asked for (offsets of that version) and the index, kept so asking again for ranges inside
+    /// those at the same version maps nothing.
+    mapped_in: Option<(clock::Global, Vec<Range<usize>>, Arc<MarkdownIndex>)>,
     /// The version being parsed.
     in_flight: Option<clock::Global>,
     /// Whether the buffer changed while a parse was in flight.
@@ -99,6 +103,7 @@ impl IndexState {
             self.parsed = Arc::new(index);
             self.version = Some(version);
             self.mapped = None;
+            self.mapped_in = None;
             self.generation += 1;
             self.stats.applied += 1;
         } else {
@@ -150,6 +155,15 @@ impl IndexState {
         {
             return mapped.clone();
         }
+        if let Some((mapped_version, held, mapped)) = &self.mapped_in
+            && mapped_version == snapshot.version()
+            && ranges.iter().all(|range| {
+                held.iter()
+                    .any(|held| held.start <= range.start && range.end <= held.end)
+            })
+        {
+            return mapped.clone();
+        }
         let edits: Vec<Edit<usize>> = snapshot.edits_since::<usize>(version).collect();
         let back: Vec<Edit<usize>> = edits
             .iter()
@@ -167,11 +181,13 @@ impl IndexState {
                     ..map_offset(&back, range.end, true) + 1
             })
             .collect();
-        Arc::new(self.parsed.map_offsets_in(
+        let mapped = Arc::new(self.parsed.map_offsets_in(
             &old,
             |offset| map_offset(&edits, offset, true),
             |offset| map_offset(&edits, offset, false),
-        ))
+        ));
+        self.mapped_in = Some((snapshot.version().clone(), ranges.to_vec(), mapped.clone()));
+        mapped
     }
 }
 
@@ -245,5 +261,35 @@ mod tests {
         assert_eq!(map_offset(&edits, 4, true), 6);
         assert_eq!(map_offset(&edits, 5, false), 6);
         assert_eq!(map_offset(&edits, 6, false), 7);
+    }
+
+    #[test]
+    fn fresh_in_maps_once_per_version_for_ranges_it_holds() {
+        let source = "# One\n\nSome **bold** text.\n\n# Two\n";
+        let mut buffer = text::Buffer::new(
+            clock::ReplicaId::LOCAL,
+            text::BufferId::new(1).unwrap(),
+            source,
+        );
+        let mut state = IndexState::default();
+        let version = buffer.version();
+        state.finish(version.clone(), parse(source), &version);
+        let typed = source.find("text").unwrap() + 2;
+        buffer.edit([(typed..typed, "x")]);
+        let snapshot = buffer.snapshot();
+        let len = snapshot.len();
+
+        let narrow = state.fresh_in(&snapshot, &[2..2]);
+        let wider = state.fresh_in(&snapshot, &[0..len]);
+        assert!(!Arc::ptr_eq(&narrow, &wider));
+        let inside = state.fresh_in(&snapshot, &[3..3, 10..12]);
+        assert!(Arc::ptr_eq(&wider, &inside));
+        assert_eq!(wider.elements(), parse(&snapshot.text()).elements());
+
+        buffer.edit([(typed..typed, "y")]);
+        let snapshot = buffer.snapshot();
+        let next = state.fresh_in(&snapshot, &[0..snapshot.len()]);
+        assert!(!Arc::ptr_eq(&wider, &next));
+        assert_eq!(next.elements(), parse(&snapshot.text()).elements());
     }
 }

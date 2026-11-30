@@ -88,7 +88,12 @@ async fn requirements_9_and_10_resolve_under_vscode(cx: &mut TestAppContext) {
             (
                 format!("{modifier}-shift-p"),
                 &WORKSPACE[..],
-                "command_palette::Toggle",
+                // Linux opens the minibuffer, which opens the palette; macOS keeps the palette key.
+                if macos {
+                    "command_palette::Toggle"
+                } else {
+                    "minibuffer::Open"
+                },
             ),
             (format!("{modifier}-d"), &EDITOR[..], "editor::SelectNext"),
             ("alt-up".to_string(), &EDITOR[..], "editor::MoveLineUp"),
