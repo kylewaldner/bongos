@@ -8,7 +8,7 @@ use sandbox::SandboxNetPolicy;
 use crate::{
     ConfineError, Confinement, HostGit, JobDeclaration, JobKind, JobTree, RULE, TreeAccess,
     TreeGit, annotate,
-    protected::{ProtectedKind, ProtectedLocation},
+    protected::{self, OverlapReason, ProtectedKind, ProtectedLocation},
 };
 
 fn base() -> (tempfile::TempDir, PathBuf) {
@@ -300,4 +300,155 @@ fn refuses_an_unresolvable_protected_path_as_given() {
             protected: as_given,
         }
     );
+}
+
+fn found(
+    dirs: &[PathBuf],
+    locations: &[ProtectedLocation],
+) -> Vec<(PathBuf, ProtectedKind, OverlapReason)> {
+    protected::overlaps(dirs, locations)
+        .into_iter()
+        .map(|overlap| (overlap.dir, overlap.kind, overlap.reason))
+        .collect()
+}
+
+#[test]
+fn overlaps_reports_a_dir_equal_to_run_state() {
+    let (_temp, base) = base();
+    let state = dir(&base, "data/state");
+    let locations = [location(state.clone(), ProtectedKind::RunState)];
+    let result = protected::overlaps(&[state.clone()], &locations);
+    assert_eq!(result.len(), 1);
+    assert_eq!(
+        result[0].to_string(),
+        format!(
+            "the directory {} overlaps the run-state database {}",
+            state.display(),
+            state.display()
+        )
+    );
+}
+
+#[test]
+fn overlaps_reports_a_parent_of_the_master_repository() {
+    let (_temp, base) = base();
+    let master = dir(&base, "work/master");
+    let locations = [location(master, ProtectedKind::Master)];
+    assert_eq!(
+        found(&[base.join("work")], &locations),
+        vec![(
+            base.join("work"),
+            ProtectedKind::Master,
+            OverlapReason::Overlaps
+        )]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn overlaps_reports_a_symlink_into_the_hosts_directory() {
+    let (_temp, base) = base();
+    let hosts = dir(&base, "run/hosts");
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&hosts, &link).unwrap();
+    let locations = [location(
+        hosts.join("engine.sock"),
+        ProtectedKind::HostSocket,
+    )];
+    assert_eq!(
+        found(&[link.clone()], &locations),
+        vec![(link, ProtectedKind::HostSocket, OverlapReason::Overlaps)]
+    );
+}
+
+#[test]
+fn overlaps_passes_a_harmless_directory() {
+    let (_temp, base) = base();
+    let state = dir(&base, "data/state");
+    let other = dir(&base, "data/other");
+    let locations = [location(state, ProtectedKind::RunState)];
+    assert!(protected::overlaps(&[other], &locations).is_empty());
+}
+
+#[test]
+fn overlaps_reports_an_unresolvable_dir() {
+    let (_temp, base) = base();
+    let state = dir(&base, "data/state");
+    let locations = [location(state.clone(), ProtectedKind::RunState)];
+    let relative = PathBuf::from("some/relative/dir");
+    let result = protected::overlaps(&[relative.clone()], &locations);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].reason, OverlapReason::Unresolvable);
+    assert_eq!(
+        result[0].to_string(),
+        format!(
+            "the directory some/relative/dir cannot be resolved, so it may overlap the run-state database {}",
+            state.display()
+        )
+    );
+}
+
+#[test]
+fn overlaps_of_empty_input_is_empty() {
+    let (_temp, base) = base();
+    let locations = [location(base.clone(), ProtectedKind::Master)];
+    assert!(protected::overlaps(&[], &locations).is_empty());
+    assert!(protected::overlaps(&[base, PathBuf::from("relative")], &[]).is_empty());
+}
+
+#[test]
+fn overlaps_compares_a_relative_protected_path_as_given_only() {
+    let (_temp, base) = base();
+    let outside = dir(&base, "outside");
+    let locations = [location(
+        PathBuf::from("rel/state"),
+        ProtectedKind::RunState,
+    )];
+    // Relative against relative, as given.
+    assert_eq!(
+        found(&[PathBuf::from("rel")], &locations),
+        vec![(
+            PathBuf::from("rel"),
+            ProtectedKind::RunState,
+            OverlapReason::Overlaps
+        )]
+    );
+    // An absolute directory is never matched to it, even when it exists under the working directory.
+    assert!(protected::overlaps(&[outside], &locations).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn overlaps_resolves_a_missing_protected_path_under_a_symlinked_ancestor() {
+    let (_temp, base) = base();
+    let real = dir(&base, "real");
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let locations = [location(link.join("gone/run.db"), ProtectedKind::RunState)];
+    assert_eq!(
+        found(&[real.join("gone")], &locations),
+        vec![(
+            real.join("gone"),
+            ProtectedKind::RunState,
+            OverlapReason::Overlaps
+        )]
+    );
+}
+
+#[test]
+fn overlaps_resolves_a_missing_protected_path_ending_in_dotdot() {
+    let (_temp, base) = base();
+    let lane = dir(&base, "lane");
+    // `lane/gone/..` is `lane` once resolved; as given it is outside `sibling`.
+    let locations = [location(lane.join("gone/.."), ProtectedKind::RunState)];
+    assert_eq!(
+        found(&[lane.clone()], &locations),
+        vec![(
+            lane.clone(),
+            ProtectedKind::RunState,
+            OverlapReason::Overlaps
+        )]
+    );
+    let sibling = dir(&base, "sibling");
+    assert!(protected::overlaps(&[sibling], &locations).is_empty());
 }
