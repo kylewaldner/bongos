@@ -208,6 +208,43 @@ impl KeymapFile {
         }
     }
 
+    /// The sections of a bundled keymap asset as JSON values.
+    pub fn asset_sections(asset_path: &str) -> anyhow::Result<Vec<Value>> {
+        let content = asset_str::<SettingsAssets>(asset_path);
+        parse_json_with_comments::<Vec<Value>>(content.as_ref())
+            .with_context(|| format!("JSON parse error in built-in keymap \"{asset_path}\""))
+    }
+
+    /// Loads already-parsed keymap sections (from `asset_path`, for error messages) like
+    /// `load_asset` does, with `source` set on every binding.
+    pub fn load_asset_sections(
+        asset_path: &str,
+        sections: Vec<Value>,
+        source: Option<KeybindSource>,
+        cx: &App,
+    ) -> anyhow::Result<Vec<KeyBinding>> {
+        let keymap = Self(
+            serde_json::from_value::<Vec<KeymapSection>>(Value::Array(sections))
+                .with_context(|| format!("invalid sections in built-in keymap \"{asset_path}\""))?,
+        );
+        match keymap.load_keymap(cx) {
+            KeymapFileLoadResult::Success { mut key_bindings } => {
+                if let Some(source) = source {
+                    for key_binding in &mut key_bindings {
+                        key_binding.set_meta(source.meta());
+                    }
+                }
+                Ok(key_bindings)
+            }
+            KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
+                anyhow::bail!("Error loading built-in keymap \"{asset_path}\": {error_message}")
+            }
+            KeymapFileLoadResult::JsonParseFailure { error } => {
+                anyhow::bail!("JSON parse error in built-in keymap \"{asset_path}\": {error}")
+            }
+        }
+    }
+
     pub fn load_asset_allow_partial_failure(
         asset_path: &str,
         cx: &App,
