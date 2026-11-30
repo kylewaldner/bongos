@@ -207,7 +207,7 @@ mod key_store {
     use futures::future::BoxFuture;
 
     use crate::KEYS_LOCK;
-    use crate::approvers::{ApproverEntry, FileApprovers, approvers_path};
+    use crate::approvers::{FileApprovers, add_signed, approvers_path, enroll_root, retire_signed};
     use crate::keys::{
         ApprovalKeyStore, FakeKeyStore, KeyPair, KeyStoreError, file_store_compiled, load_or_create,
     };
@@ -353,17 +353,10 @@ mod key_store {
         let dir = root.path().join("approvals");
         let root_key = KeyPair::generate().unwrap();
         let key = KeyPair::generate().unwrap();
-        let entry = |pair: &KeyPair, approver: &str| ApproverEntry {
-            approver: approver.into(),
-            key_id: pair.key_id().into(),
-            public_key: pair.public_key().to_vec(),
-            added_at: now() - Duration::days(2),
-            retired_at: None,
-            signed_by: root_key.key_id().into(),
-            chain_signature: vec![7; 64],
-        };
-        FileApprovers::add(&dir, entry(&root_key, "root@example.com")).unwrap();
-        let before = FileApprovers::add(&dir, entry(&key, APPROVER)).unwrap();
+        let added_at = now() - Duration::days(2);
+        enroll_root(&dir, &root_key, "root@example.com", added_at).unwrap();
+        add_signed(&dir, &root_key, APPROVER, key.public_key(), added_at).unwrap();
+        let before = FileApprovers::load(&dir).unwrap();
         assert_eq!(
             before.lookup(key.key_id(), now()),
             KeyLookup::Trusted {
@@ -373,11 +366,13 @@ mod key_store {
         );
 
         let retired_at = now() - Duration::hours(1);
-        FileApprovers::retire(&dir, key.key_id(), retired_at).unwrap();
+        retire_signed(&dir, &root_key, key.key_id(), retired_at).unwrap();
         let after = FileApprovers::load(&dir).unwrap();
 
-        assert_eq!(after.entries().len(), 2);
-        assert_eq!(after.entries()[1].retired_at, Some(retired_at));
+        assert_eq!(after.entries().len(), 3);
+        assert_eq!(after.entries()[1].retired_at, None);
+        assert_eq!(after.entries()[2].key_id, key.key_id());
+        assert_eq!(after.entries()[2].retired_at, Some(retired_at));
         assert_eq!(
             after.lookup(key.key_id(), now()),
             KeyLookup::Retired {

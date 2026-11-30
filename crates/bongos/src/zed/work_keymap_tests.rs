@@ -102,6 +102,10 @@ const UNBOUND: &[&str] = &[
     "project::ConvertAll",
     "project::ShowApprovalKey",
     "project::TrustApprovalKey",
+    "project::EnrollApprovalKey",
+    "project::ReEnrollApprovalRoot",
+    "project::RetireApprovalKey",
+    "project::ConfirmPairing",
 ];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {

@@ -30,6 +30,8 @@ pub mod verify_view;
 pub mod window;
 
 #[cfg(test)]
+mod approvers_tests;
+#[cfg(test)]
 mod pairing_tests;
 #[cfg(test)]
 mod tests;
