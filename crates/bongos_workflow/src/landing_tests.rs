@@ -1458,3 +1458,56 @@ async fn a_snapshot_run_with_a_merge_node_is_refused_at_start(cx: &mut TestAppCo
         .unwrap_err();
     assert!(refusal.message.contains("merge node"), "{refusal}");
 }
+
+#[gpui::test]
+async fn a_failed_rebalancer_run_keeps_its_snapshot_until_it_is_cancelled(cx: &mut TestAppContext) {
+    // The rebalancer reaches its verify node through an agent node, which the fake runner fails.
+    let failing = rebalancer("")
+        .replace("start = \"verify\"", "start = \"work\"")
+        .replace(
+            "[nodes.verify]",
+            "[nodes.work]\nkind = \"agent\"\nprompt = \"work.md\"\n\
+             output = { summary = { type = \"text\" } }\nroutes = [{ to = \"verify\" }]\n\n[nodes.verify]",
+        );
+    let setup = setup_files(
+        cx,
+        &[
+            ("workflows/rebalance/workflow.toml", failing),
+            ("workflows/rebalance/work.md", "work".to_string()),
+        ],
+    )
+    .await;
+    cx.run_until_parked();
+    {
+        let mut runner = setup.linked.runner.lock().unwrap();
+        runner.auto_finish = true;
+        runner.fail("work", 100);
+    }
+    let run = setup.linked.start(rebalance_start(StartedBy::Host), cx);
+    let Some(RunTreeRecord::Snapshot { path }) = setup
+        .linked
+        .engine
+        .lifecycle()
+        .record(&run)
+        .unwrap()
+        .tree
+        .clone()
+    else {
+        panic!("expected a snapshot");
+    };
+    setup.linked.drive(cx);
+    assert_eq!(setup.linked.status(&run), RunStatus::Failed);
+    // A failed run counts as active: clearing leaves it and its snapshot, which a retry reads.
+    assert!(path.is_dir());
+    let outcome = cx.update(|cx| setup.linked.engine.clear_finished(cx));
+    assert!(outcome.cleared.is_empty(), "{:?}", outcome.cleared);
+    assert!(path.is_dir());
+
+    // Cancelling it ends it for good: the snapshot goes, and clearing then takes the run.
+    cx.update(|cx| setup.linked.engine.cancel(&run, cx))
+        .unwrap();
+    setup.linked.drive(cx);
+    assert!(!path.exists(), "the snapshot goes with the ended run");
+    let outcome = cx.update(|cx| setup.linked.engine.clear_finished(cx));
+    assert_eq!(outcome.cleared, vec![run]);
+}

@@ -1470,6 +1470,13 @@ impl WorkflowEngine {
                     unplaced.remove(run);
                 }
             }
+            {
+                // A failed run keeps its snapshot for a retry; clearing it ends that.
+                let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
+                for run in &outcome.cleared {
+                    pinned.remove(run);
+                }
+            }
             LiveModesRegistry::changed(cx);
             NeedsYouRegistry::changed(cx);
             // The Runs panel and the status chip redraw on this.
