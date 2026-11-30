@@ -28,6 +28,33 @@ pub fn worktree_variable(repo: &str) -> String {
 /// What every [`worktree_variable`] starts with.
 pub const WORKTREE_VARIABLE_PREFIX: &str = "BONGOS_WORKTREE_";
 
+/// Refuses a task in several repositories two of whose names give one [`worktree_variable`]
+/// (`my-app` and `my_app`), which could not name both trees to its nodes. A task in one
+/// repository names no tree, so it always passes.
+pub(crate) fn check_worktree_variables(names: &[String]) -> Result<(), Refusal> {
+    if names.len() < 2 {
+        return Ok(());
+    }
+    for (index, name) in names.iter().enumerate() {
+        let variable = worktree_variable(name);
+        if let Some(other) = names[..index]
+            .iter()
+            .find(|other| *other != name && worktree_variable(other) == variable)
+        {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!(
+                    "This task's repositories {other} and {name} would both name their tree \
+                     {variable}, so a run could not tell them apart."
+                ),
+                "Rename one of the repositories so their names differ in more than punctuation \
+                 or case.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The task's own tree of each of its repositories after the primary, with its branch there, from
 /// the task's `repos` rows in its project's state; none for a task in one repository, and none for
 /// a run that makes no fresh run worktree: a lane run takes each tree from its job (the request's
@@ -81,6 +108,25 @@ pub fn task_repo_branch(project: &ProjectRepo, task_id: &str, repo: &str) -> Opt
 pub(crate) fn branch_of_row(value: toml::Value) -> Option<String> {
     let work: RepoWork = value.try_into().ok()?;
     Some(work.branch)
+}
+
+/// The task worktrees the starts of `project`'s tasks made in their repositories after the
+/// primary, from every `repos` row with a worktree; none when the project's state is not open
+/// here or does not read.
+pub fn recorded_task_worktrees(project: &ProjectRepo) -> Vec<std::path::PathBuf> {
+    let Some(state) = project.state() else {
+        return Vec::new();
+    };
+    let rows = match state.read(|read| read.kv(REPOS_NAMESPACE).scan("")) {
+        Ok(rows) => rows,
+        Err(error) => {
+            log::warn!("reading the task worktrees of the repos rows: {error:#}");
+            return Vec::new();
+        }
+    };
+    rows.into_iter()
+        .filter_map(|(_, value)| value.try_into::<RepoWork>().ok()?.worktree)
+        .collect()
 }
 
 /// [`task_repo_sources`] with the row of each key read by `row`.

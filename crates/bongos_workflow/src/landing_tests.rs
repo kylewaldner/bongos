@@ -1134,3 +1134,134 @@ async fn a_start_with_a_definition_commit_reads_that_commits_prompt(cx: &mut Tes
     assert_eq!(attempt_prompt(&setup.linked, &run, 1), "the old prompt\n");
     assert_eq!(attempt_commits(&setup.linked, &run), [Some(before)]);
 }
+
+#[gpui::test]
+async fn a_lane_run_starts_on_a_branch_only_further_repository_and_a_hand_start_is_refused(
+    cx: &mut TestAppContext,
+) {
+    use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key};
+
+    cx.executor().allow_parking();
+    let mut world = World::new();
+    let temp = TempDir::new().unwrap();
+    let repo = project(
+        &temp,
+        PROJECT_TOML,
+        &[
+            ("workflows/review/workflow.toml", review("review")),
+            ("workflows/review/work.md", "the prompt\n".to_string()),
+        ],
+    );
+    let leaf = &mut world.tree.projects[0].task.children[0];
+    leaf.dir = repo.location().files.join(LEAF);
+    leaf.definition = Some(PathBuf::from("tasks/login"));
+    let file = world.leaf_file();
+    file.repository = Some("app".to_string());
+    file.repositories = vec!["app".to_string(), "docs".to_string()];
+    let linked = linked(&world, FakeRunner::new(), cx);
+    let _open = cx.update(|cx| {
+        ProjectRepositorySettings::register(cx);
+        landing::register(cx);
+        bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx)
+    });
+    cx.run_until_parked();
+
+    // The task's start in docs cut the branch alone, as a lane leaf's does: no worktree there.
+    let row = toml::Value::try_from(RepoWork {
+        branch: TASK_BRANCH.to_string(),
+        base: "main".to_string(),
+        base_sha: "0123".to_string(),
+        worktree: None,
+    })
+    .unwrap();
+    repo.state()
+        .unwrap()
+        .writer()
+        .unwrap()
+        .transact(|tx| tx.kv(REPOS_NAMESPACE).put(&repo_key(LEAF, "docs"), row))
+        .unwrap();
+
+    // A hand start needs the task's own tree in docs, which it has not.
+    let tree = linked.writes.tree.lock().unwrap().clone();
+    let refusal = cx
+        .update(|cx| linked.engine.start_in(review_request(), &tree, cx))
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::NoTaskWorktree);
+    assert!(
+        refusal.message.contains("cut the branch alone"),
+        "{}",
+        refusal.message
+    );
+
+    // A lane run takes the trees its job made in each repository.
+    let lane_app = world.root.join("lane/app");
+    let lane_docs = world.root.join("lane/docs");
+    fs::create_dir_all(&lane_app).unwrap();
+    fs::create_dir_all(&lane_docs).unwrap();
+    let request = StartRequest {
+        lane: Some(LaneRef {
+            id: "build-1".to_string(),
+            kind: "build".to_string(),
+        }),
+        tree: RunTree::Lane {
+            path: lane_app.clone(),
+            common_dir: None,
+            base: None,
+            start: None,
+            merge_into: None,
+        },
+        trees: vec![
+            RepoTree {
+                repo: "app".to_string(),
+                path: lane_app.clone(),
+                branch: "run-branch".to_string(),
+                git_dir: None,
+            },
+            RepoTree {
+                repo: "docs".to_string(),
+                path: lane_docs.clone(),
+                branch: "run-branch".to_string(),
+                git_dir: None,
+            },
+        ],
+        ..review_request()
+    };
+    let run = linked.start(request, cx);
+    let lifecycle = linked.engine.lifecycle();
+    let trees = &lifecycle.record(&run).unwrap().attempts[0].trees;
+    assert_eq!(trees.len(), 2, "{trees:?}");
+    assert_eq!(trees[0].path, lane_app);
+    assert_eq!(trees[1].path, lane_docs);
+}
+
+#[test]
+fn the_recorded_task_worktrees_are_those_of_the_repos_rows_that_have_one() {
+    use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key};
+
+    let temp = TempDir::new().unwrap();
+    let repo = project(&temp, PROJECT_TOML, &[]);
+    let row = |worktree: Option<&str>| {
+        toml::Value::try_from(RepoWork {
+            branch: TASK_BRANCH.to_string(),
+            base: "main".to_string(),
+            base_sha: "0123".to_string(),
+            worktree: worktree.map(PathBuf::from),
+        })
+        .unwrap()
+    };
+    let writer = repo.state().unwrap().writer().unwrap();
+    writer
+        .transact(|tx| {
+            let mut kv = tx.kv(REPOS_NAMESPACE);
+            kv.put(&repo_key("t-1", "docs"), row(Some("/w/docs")))?;
+            kv.put(&repo_key("t-2", "docs"), row(None))?;
+            kv.put(&repo_key("t-3", "wiki"), row(Some("/w/wiki")))
+        })
+        .unwrap();
+    let mut worktrees = crate::repo_trees::recorded_task_worktrees(&repo);
+    worktrees.sort();
+    assert_eq!(
+        worktrees,
+        [PathBuf::from("/w/docs"), PathBuf::from("/w/wiki")]
+    );
+}
