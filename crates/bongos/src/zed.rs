@@ -37,6 +37,8 @@ mod mark_keymap_tests;
 mod markdown_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
+#[cfg(test)]
+mod meta_key_keymap_tests;
 mod migrate;
 #[cfg(test)]
 mod minibuffer_keymap_tests;
@@ -2343,6 +2345,7 @@ pub fn handle_keymap_file_changes(
     let mut old_base_keymap = *BaseKeymap::get_global(cx);
     let mut old_vim_enabled = VimModeSetting::get_global(cx).0;
     let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+    let mut old_meta = effective_meta_modifier(cx);
 
     notify_retired_base_keymap(cx);
 
@@ -2351,11 +2354,14 @@ pub fn handle_keymap_file_changes(
         let new_base_keymap = *BaseKeymap::get_global(cx);
         let new_vim_enabled = VimModeSetting::get_global(cx).0;
         let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+        let new_meta = effective_meta_modifier(cx);
 
         if new_base_keymap != old_base_keymap
             || new_vim_enabled != old_vim_enabled
             || new_helix_enabled != old_helix_enabled
+            || new_meta != old_meta
         {
+            old_meta = new_meta;
             old_base_keymap = new_base_keymap;
             old_vim_enabled = new_vim_enabled;
             old_helix_enabled = new_helix_enabled;
@@ -2550,12 +2556,41 @@ pub fn load_default_keymap(cx: &mut App) {
     let vim_enabled =
         VimModeSetting::get_global(cx).0 || vim_mode_setting::HelixModeSetting::get_global(cx).0;
 
+    let meta = effective_meta_modifier(cx);
+
     cx.bind_keys(profile_key_bindings(
         base_keymap,
         vim_enabled,
-        cfg!(target_os = "macos"),
+        keymap_is_macos(cx),
+        meta,
         cx,
     ));
+}
+
+/// Makes the keymap loader behave as on macOS in a test on any platform.
+#[cfg(test)]
+struct ForceMacosKeymap;
+
+#[cfg(test)]
+impl gpui::Global for ForceMacosKeymap {}
+
+#[cfg(test)]
+fn keymap_is_macos(cx: &App) -> bool {
+    cfg!(target_os = "macos") || cx.has_global::<ForceMacosKeymap>()
+}
+
+#[cfg(not(test))]
+fn keymap_is_macos(_: &App) -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// The modifier that acts as Meta for the current base keymap and `emacs.macos_meta_key`.
+fn effective_meta_modifier(cx: &App) -> settings::MetaModifier {
+    settings::meta_modifier(
+        keymap_is_macos(cx),
+        *BaseKeymap::get_global(cx),
+        *settings::MacMetaKey::get_global(cx),
+    )
 }
 
 /// The bindings of every part of a base keymap's profile, in load order, with their sources. A
@@ -2564,12 +2599,25 @@ pub(crate) fn profile_key_bindings(
     base_keymap: BaseKeymap,
     vim_enabled: bool,
     macos: bool,
+    meta: settings::MetaModifier,
     cx: &App,
 ) -> Vec<KeyBinding> {
+    let parts = settings::profile_keymap_for_platform(base_keymap, vim_enabled, macos, meta);
+    // Under Command as Meta, the rows the Emacs and overrides parts translate take their first
+    // keystroke away from the default part and from the overrides' own other rows.
+    let mut taken = std::collections::HashSet::new();
+    if meta == settings::MetaModifier::Command {
+        for part in &parts {
+            taken.extend(
+                part.translated_first_keystrokes()
+                    .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
+            );
+        }
+    }
     let mut bindings = Vec::new();
-    for part in settings::profile_keymap_for_platform(base_keymap, vim_enabled, macos) {
+    for part in parts {
         bindings.extend(
-            part.load(cx)
+            part.load_with_taken(&taken, cx)
                 .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
         );
     }
