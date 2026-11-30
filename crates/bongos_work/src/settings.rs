@@ -21,6 +21,8 @@ pub struct WorkSettings {
     /// The worktree root template of repositories without their own; `None` is the central
     /// directory.
     pub default_worktree_root: Option<String>,
+    /// Whether dependency edges between tasks that are not siblings are read and written.
+    pub cross_task_edges: bool,
 }
 
 /// One entry of `work.repositories`, with its defaults filled in.
@@ -81,6 +83,7 @@ impl Settings for WorkSettings {
                 .map(Repository::from)
                 .collect(),
             default_worktree_root: template(work.default_worktree_root.as_deref()),
+            cross_task_edges: work.cross_task_edges.unwrap_or(false),
         }
     }
 }

@@ -1,5 +1,6 @@
 use bongos_work_model::{
-    Edge, Extra, HistoryEntry, Kind, LinearState, ProposalRecord, SCHEMA, ShipOverridden,
+    CrossEdge, Edge, read_depends_on, read_not_a_dependency, write_depends_on,
+    write_not_a_dependency, Extra, HistoryEntry, Kind, LinearState, ProposalRecord, SCHEMA, ShipOverridden,
     StackedOn, Status, TaskFile, TaskResult, Timestamp, Todo, TodoRole, TodoState, Visibility,
 };
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,40 @@ pub struct TaskDefinition {
     pub planned_result: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl TaskDefinition {
+    /// The task's cross-task dependency edges; unreadable entries are skipped.
+    pub fn depends_on(&self) -> Vec<CrossEdge> {
+        read_depends_on(&self.extra)
+    }
+
+    /// Replaces the whole `depends_on` key; an empty list removes it.
+    pub fn set_depends_on(&mut self, edges: &[CrossEdge]) {
+        write_depends_on(&mut self.extra, edges);
+    }
+
+    /// Ids of tasks this task is marked as not depending on; non-string entries are skipped.
+    pub fn not_a_dependency(&self) -> Vec<String> {
+        read_not_a_dependency(&self.extra)
+    }
+
+    /// Replaces the whole `not_a_dependency` key; an empty list removes it.
+    pub fn set_not_a_dependency(&mut self, ids: &[String]) {
+        write_not_a_dependency(&mut self.extra, ids);
+    }
+}
+
+impl TodoDefinition {
+    /// Ids of tasks this todo is marked as not depending on; non-string entries are skipped.
+    pub fn not_a_dependency(&self) -> Vec<String> {
+        read_not_a_dependency(&self.extra)
+    }
+
+    /// Replaces the whole `not_a_dependency` key; an empty list removes it.
+    pub fn set_not_a_dependency(&mut self, ids: &[String]) {
+        write_not_a_dependency(&mut self.extra, ids);
+    }
 }
 
 /// The definition of one todo: everything but its state and start time.
