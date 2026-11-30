@@ -20,6 +20,7 @@ mod dispatch_agent;
 mod dispatch_program;
 mod engine;
 pub mod gates;
+pub mod graph_edits;
 pub mod landing;
 pub mod lifecycle;
 pub mod mcp;
@@ -51,10 +52,11 @@ pub use actions::{WorkflowToast, action_types, init_palette, register, workflow}
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
-pub use engine::{EngineRoots, EngineRunner, SharedLifecycle, WorkflowEngine};
+pub use engine::{EngineRoots, EngineRunner, LiveRun, SharedLifecycle, WorkflowEngine};
 pub use lifecycle::{
     Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
+pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute};
 pub use runs_panel::{RunsPanel, init_panel};

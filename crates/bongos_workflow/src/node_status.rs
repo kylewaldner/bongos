@@ -23,9 +23,13 @@ pub trait NodeStatusSource: 'static {
     fn status(&self, run_id: &str, key: &NodeKey, cx: &App) -> Option<NodeStatus>;
 }
 
-/// The registered [`NodeStatusSource`]s, by the `use` name of their program nodes.
+/// The registered [`NodeStatusSource`]s, by the `use` name of their program nodes, and the one
+/// that answers for keys of any node whose graph edits are landing.
 #[derive(Default, Clone)]
-pub struct NodeStatusSources(BTreeMap<String, Rc<dyn NodeStatusSource>>);
+pub struct NodeStatusSources(
+    BTreeMap<String, Rc<dyn NodeStatusSource>>,
+    Option<Rc<dyn NodeStatusSource>>,
+);
 
 impl Global for NodeStatusSources {}
 
@@ -63,6 +67,34 @@ impl NodeStatusSources {
         keys.into_iter()
             .filter_map(|key| {
                 Self::status(definition, run_id, key, cx).map(|status| (key.clone(), status))
+            })
+            .collect()
+    }
+
+    /// Registers `source` for the keys of any node whose graph edits are landing, for the life of
+    /// the app.
+    pub fn register_graph_edits(source: Rc<dyn NodeStatusSource>, cx: &mut App) {
+        cx.default_global::<Self>().1 = Some(source);
+    }
+
+    /// The status of each of `keys` (the run's keys whose graph edits are landing): the graph
+    /// edits source's answer, else "landing graph edits".
+    pub fn landing<'a>(
+        run_id: &str,
+        keys: impl IntoIterator<Item = &'a NodeKey>,
+        cx: &App,
+    ) -> BTreeMap<NodeKey, NodeStatus> {
+        let source = cx.try_global::<Self>().and_then(|sources| sources.1.clone());
+        keys.into_iter()
+            .map(|key| {
+                let status = source
+                    .as_ref()
+                    .and_then(|source| source.status(run_id, key, cx))
+                    .unwrap_or_else(|| NodeStatus {
+                        line: crate::graph_edits::LANDING_GRAPH_EDITS.to_string(),
+                        detail: None,
+                    });
+                (key.clone(), status)
             })
             .collect()
     }

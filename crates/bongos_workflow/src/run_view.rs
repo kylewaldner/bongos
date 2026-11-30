@@ -125,8 +125,16 @@ impl RunData {
         cx: &App,
     ) -> Option<Self> {
         let mut data = Self::of(engine, run, session_limit)?;
-        let in_flight = engine.lifecycle().runtime().in_flight(run);
+        let (in_flight, landing) = {
+            let lifecycle = engine.lifecycle();
+            (
+                lifecycle.runtime().in_flight(run),
+                lifecycle.runtime().landing_graph_edits(run),
+            )
+        };
         data.node_status = NodeStatusSources::running(&data.definition, &data.run, &in_flight, cx);
+        data.node_status
+            .extend(NodeStatusSources::landing(&data.run, &landing, cx));
         Some(data)
     }
 }

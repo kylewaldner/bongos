@@ -1,0 +1,420 @@
+//! A real project repository in a temporary directory, the test-only approval hook, and runs of
+//! the engine runtime over the scripted runner whose graph edits land through [`GraphEdits`].
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bongos_project_repo::{
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AutomaticRule, Git, Identity,
+    LandingEvent, Location, MAIN_BRANCH, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
+};
+use bongos_project_repo_model::TaskStateRecord;
+use bongos_workflow::graph_edits::{
+    GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedChange,
+};
+use bongos_workflow::runtime::fake::FakeRunner;
+use bongos_workflow::runtime::{GraphEditSubmission, RunSpec, Runtime};
+use bongos_workflow_model::{Definition, Limits, NodeKey, RunState, parse};
+use chrono::{DateTime, Utc};
+use futures::StreamExt as _;
+use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::oneshot::Receiver;
+use futures::executor::block_on;
+use gpui::TestAppContext;
+use serde_json::Value;
+use tempfile::TempDir;
+
+use crate::edits::{GRAPH_NAMESPACE, GraphEdits, OpenProject, submitted_key};
+
+pub const PROJECT_ID: &str = "project-1";
+pub const PROJECT_TITLE: &str = "Invoicing";
+/// The task the runs work on.
+pub const RUN_TASK: &str = "run";
+
+pub fn task_toml(id: &str, goal: &str, extra: &str) -> String {
+    format!(
+        "schema = 1\nid = \"{id}\"\ngoal = \"{goal}\"\nkind = \"other\"\ncreated = 2026-01-01T10:00:00Z\n{extra}"
+    )
+}
+
+/// A fixed clock.
+pub fn now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-03-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+/// The project repository of the tests inside `root`: the top group `top`, the run's task `run`
+/// (with the todo `plan`) holding the children `a`, `b` (after `a`) and `c`, and `other`.
+/// Committed on `main`, with its state store open for writing.
+pub fn project(root: &TempDir) -> ProjectRepo {
+    let folder = root.path().join("project");
+    let state = folder.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let location = Location {
+        id: PROJECT_ID.to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state,
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    let definitions = location.repository.join("definitions");
+    let files = [
+        (
+            "project.toml".to_string(),
+            format!("schema = 1\nid = \"{PROJECT_ID}\"\ntitle = \"{PROJECT_TITLE}\"\n"),
+        ),
+        ("task.toml".to_string(), task_toml("top", "Invoicing", "")),
+        (
+            "tasks/run/task.toml".to_string(),
+            task_toml(
+                RUN_TASK,
+                "Plan the export",
+                "[[todos]]\nid = \"t-plan\"\nname = \"plan\"\n",
+            ),
+        ),
+        (
+            "tasks/run/tasks/a/task.toml".to_string(),
+            task_toml("a", "Goal a", ""),
+        ),
+        (
+            "tasks/run/tasks/b/task.toml".to_string(),
+            task_toml("b", "Goal b", "after = [{ task = \"a\", unblock = \"merged\" }]\n"),
+        ),
+        (
+            "tasks/run/tasks/c/task.toml".to_string(),
+            task_toml("c", "Goal c", ""),
+        ),
+        (
+            "tasks/other/task.toml".to_string(),
+            task_toml("other", "Goal other", ""),
+        ),
+    ];
+    for (path, text) in files {
+        let path = definitions.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::create_dir_all(&location.files).unwrap();
+    let git = Git::locate().expect("git is installed").isolated();
+    block_on(async {
+        git.init_repo(&location.repository, MAIN_BRANCH)
+            .await
+            .unwrap();
+        git.commit_all(&location.repository, "create", &Identity::default())
+            .await
+            .unwrap();
+    });
+    let writer =
+        Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
+    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+}
+
+/// Marks `task` started: it has a branch.
+pub fn mark_started(repo: &ProjectRepo, task: &str) {
+    let writer = repo.state().and_then(|state| state.writer()).unwrap();
+    writer
+        .transact(|tx| {
+            tx.set_task(
+                task,
+                TaskStateRecord {
+                    branch: Some(format!("work/{task}")),
+                    ..TaskStateRecord::default()
+                },
+            )
+        })
+        .unwrap();
+}
+
+/// The test-only approval hook of the declared-scope rule: approves a workflow's change whose
+/// `graph/submitted/<change id>` row exists in the run's project state, once `open`. Step 6
+/// replaces it with the real rule.
+pub struct SubmittedRowHook {
+    pub repo: ProjectRepo,
+    pub open: Arc<AtomicBool>,
+}
+
+impl ApprovalHook for SubmittedRowHook {
+    fn name(&self) -> &str {
+        "graph-edits-test"
+    }
+
+    fn rule(&self) -> Option<AutomaticRule> {
+        Some(AutomaticRule::DeclaredScope)
+    }
+
+    fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion {
+        if !self.open.load(Ordering::SeqCst) {
+            return ApprovalOpinion::NeedsPerson("the test holds the change".to_string());
+        }
+        let row = self.repo.state().and_then(|state| {
+            state
+                .read(|read| read.kv(GRAPH_NAMESPACE).get(&submitted_key(input.change_id)))
+                .ok()
+                .flatten()
+        });
+        match row {
+            Some(_) => ApprovalOpinion::Approve("graph edits of a test run".to_string()),
+            None => ApprovalOpinion::NeedsPerson(
+                "change not submitted by the graph edit engine".to_string(),
+            ),
+        }
+    }
+}
+
+/// How a world approves the workflow changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    /// The test hook, open.
+    Hook,
+    /// The test hook, closed until [`World::open_hook`].
+    ClosedHook,
+    /// No hook: every workflow change waits for a person.
+    Person,
+}
+
+/// A planning workflow: `plan` returns a `graph_edits` field, then `write` runs.
+pub fn definition(scope: &str) -> Definition {
+    parse(&format!(
+        r#"
+schema = 1
+name = "planner"
+start = "plan"
+
+[graph_edits]
+scope = "{scope}"
+
+[nodes.plan]
+kind = "agent"
+output = {{ edits = {{ type = "graph_edits" }}, summary = {{ type = "text" }} }}
+routes = [{{ to = "write" }}]
+
+[nodes.write]
+kind = "agent"
+output = {{ summary = {{ type = "text" }} }}
+routes = [{{ to = "done" }}]
+
+[ends.done]
+kind = "success"
+"#
+    ))
+    .expect("the planner parses")
+}
+
+/// The repository, the runtime over the scripted runner, and the sink.
+pub struct World {
+    pub root: TempDir,
+    pub repo: ProjectRepo,
+    pub runtime: Runtime<FakeRunner>,
+    pub sink: Rc<GraphEdits>,
+    hook_open: Arc<AtomicBool>,
+    next_run: u32,
+    /// What the sink tells of each submission, not yet recorded.
+    pending_notes: Vec<(String, NodeKey, Receiver<SubmittedChange>)>,
+}
+
+impl World {
+    pub fn new(cx: &mut TestAppContext, approval: Approval) -> Self {
+        cx.executor().allow_parking();
+        let root = TempDir::new().unwrap();
+        let repo = project(&root);
+        let hook_open = Arc::new(AtomicBool::new(approval == Approval::Hook));
+        let projects = vec![OpenProject {
+            repo: repo.clone(),
+            title: PROJECT_TITLE.to_string(),
+        }];
+        let sink = Rc::new(
+            GraphEdits::new(Rc::new(move |_| projects.clone())).with_clock(Rc::new(now)),
+        );
+        cx.update(|cx| {
+            if approval != Approval::Person {
+                ApprovalHooks::register(
+                    Arc::new(SubmittedRowHook {
+                        repo: repo.clone(),
+                        open: hook_open.clone(),
+                    }),
+                    cx,
+                );
+            }
+            repo.use_registered_checks(cx);
+        });
+        let mut runtime = Runtime::new(Limits::default(), FakeRunner::new());
+        runtime.runner_mut().auto_finish = true;
+        runtime.set_graph_edits(true);
+        Self {
+            root,
+            repo,
+            runtime,
+            sink,
+            hook_open,
+            next_run: 0,
+            pending_notes: Vec::new(),
+        }
+    }
+
+    pub fn open_hook(&self) {
+        self.hook_open.store(true, Ordering::SeqCst);
+    }
+
+    /// Adds a run of `definition` whose `plan` node returns `edits` (a batch) as its
+    /// `graph_edits` field. Its id is a UUID v7.
+    pub fn add_run(&mut self, definition: Definition, edits: Value) -> String {
+        self.next_run += 1;
+        let id = format!("01900000-0000-7000-8000-{:012}", self.next_run);
+        let attempt_dir: PathBuf = self.root.path().join("runs").join(&id).join("1");
+        self.runtime
+            .runner_mut()
+            .script("plan", serde_json::json!({ "edits": edits, "summary": "planned" }));
+        self.runtime
+            .add(RunSpec {
+                id: id.clone(),
+                definition,
+                attempt_dir,
+                loop_bound: 20,
+            })
+            .unwrap();
+        id
+    }
+
+    /// Ticks until the runtime holds a key for its graph edits or nothing changes; the fields to
+    /// submit.
+    pub fn tick_to_submissions(&mut self) -> Vec<GraphEditSubmission> {
+        let mut submissions = Vec::new();
+        for _ in 0..20 {
+            let changed = self.runtime.tick();
+            submissions.extend(self.runtime.take_graph_edit_submissions());
+            if !submissions.is_empty() || !changed {
+                break;
+            }
+        }
+        submissions
+    }
+
+    /// The request the engine makes of `submission`.
+    pub fn request(&self, submission: GraphEditSubmission) -> GraphEditRequest {
+        let definition = self.runtime.definition(&submission.run).unwrap();
+        GraphEditRequest {
+            run_id: submission.run,
+            attempt: 1,
+            node: submission.key,
+            field: submission.field,
+            workflow: definition.name.clone(),
+            run_project: Some(PROJECT_ID.to_string()),
+            run_task: RUN_TASK.to_string(),
+            decl: definition.graph_edits.clone(),
+            definition_hash: "hash-1".to_string(),
+            layer: "project".to_string(),
+            batch: submission.batch,
+            land_at: bongos_workflow_model::definition::LandAt::Step,
+            refs: submission.refs,
+            submitted: None,
+        }
+    }
+
+    /// Hands `submission` to the sink, as the engine does: the submission is recorded once the
+    /// change is made. The receipt, once the landing ended.
+    pub fn submit(
+        &mut self,
+        submission: GraphEditSubmission,
+        cx: &mut TestAppContext,
+    ) -> gpui::Task<GraphEditReceipt> {
+        let mut request = self.request(submission);
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        request.submitted = Some(sender);
+        let run = request.run_id.clone();
+        let key = request.node.clone();
+        let sink = self.sink.clone();
+        let task = cx.update(|cx| sink.submit(request, cx));
+        self.pending_notes.push((run, key, receiver));
+        task
+    }
+
+    /// Records the submissions the sink told of so far ([`Runtime::graph_edits_submitted`]).
+    pub fn record_submitted(&mut self) {
+        for (run, key, receiver) in &mut self.pending_notes {
+            if let Ok(Some(change)) = receiver.try_recv() {
+                self.runtime
+                    .graph_edits_submitted(run, key, &change.project, &change.change_id);
+            }
+        }
+    }
+
+    /// Ends the hold of `key` of `run` with `receipt` and ticks on.
+    pub fn end(&mut self, run: &str, key: &NodeKey, receipt: GraphEditReceipt) {
+        self.record_submitted();
+        assert!(self.runtime.graph_edits_ended(run, key, receipt));
+        self.runtime.tick();
+    }
+
+    /// Runs `run` until it holds no key for its graph edits: each field is submitted and its
+    /// receipt awaited. The receipts in order.
+    pub async fn drive(&mut self, cx: &mut TestAppContext) -> Vec<GraphEditReceipt> {
+        let mut receipts = Vec::new();
+        loop {
+            let submissions = self.tick_to_submissions();
+            if submissions.is_empty() {
+                break;
+            }
+            for submission in submissions {
+                let (run, key) = (submission.run.clone(), submission.key.clone());
+                let receipt = self.submit(submission, cx).await;
+                self.end(&run, &key, receipt.clone());
+                receipts.push(receipt);
+            }
+        }
+        // The rest of the run goes on.
+        for _ in 0..20 {
+            if !self.runtime.tick() {
+                break;
+            }
+        }
+        receipts
+    }
+
+    pub fn state(&self, run: &str) -> RunState {
+        self.runtime.state(run).unwrap()
+    }
+}
+
+/// The landing events of `repo` until `until` holds for one; the matching event.
+pub async fn wait_for_event(
+    events: &mut UnboundedReceiver<(String, LandingEvent)>,
+    until: impl Fn(&str, &LandingEvent) -> bool,
+) -> (String, LandingEvent) {
+    loop {
+        let (change_id, event) = events.next().await.expect("the landing events go on");
+        if until(&change_id, &event) {
+            return (change_id, event);
+        }
+    }
+}
+
+/// `git` output in the repository.
+pub fn git(repo: &ProjectRepo, args: &[&str]) -> String {
+    block_on(repo.git().run(&repo.location().repository, args)).unwrap()
+}
+
+/// The text of `definitions/<path>` at `main`, `None` when it has none.
+pub fn file_at_main(repo: &ProjectRepo, path: &str) -> Option<String> {
+    block_on(
+        repo.git()
+            .output(&repo.location().repository, &["show", &format!("{MAIN_BRANCH}:definitions/{path}")]),
+    )
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The ids by ref a receipt says the creates got.
+pub fn created(receipt: &GraphEditReceipt) -> BTreeMap<String, String> {
+    match receipt {
+        GraphEditReceipt::Landed { created, .. } => created.clone(),
+        GraphEditReceipt::Refused { .. } => BTreeMap::new(),
+    }
+}
