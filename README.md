@@ -712,6 +712,54 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   whichever process holds the writer (a running host answers them), and `lanes start` carries
   `--until`, `--max-jobs` and `--unattended` to the host.
 
+## Graph edits and the rebalancer
+
+A workflow can change the task graph of a project: create, change, move and remove tasks, and add
+or remove the edges between them. Everything here is off until `graph_edits.enabled` is true (user
+settings; the default is off).
+
+- **The declaration.** A workflow that edits the graph says so in its `workflow.toml`, in a
+  `[graph_edits]` table with `scope`, `land_at` and `projects`. `scope` is `none` (the default when
+  the table is absent), `own-subtree` (the run's task and what is under it), `own-project` or
+  `projects`. `land_at` is `step` (the default: each edit lands when its node ends) or `run-end` (the
+  edits are staged and land as one change when the run succeeds). `projects = ["website"]` is
+  allowed only with `scope = "projects"`. A node that returns an edit has an output field of type
+  `graph_edits`; a workflow with no declared scope that has such a field is refused when it loads,
+  and an edit returned without a declaration fails the node with "graph edits not declared".
+- **A scope that reaches another project** shows `<workflow>: <scope>` and one line per project
+  (`can edit the task graph of: <name> (<why>)`) in the summary before the run starts; Enter
+  confirms, and the confirmation is kept for that definition.
+- **The operation format.** A `graph_edits` value is `{ "project": <id>, "ops": [ ... ] }`
+  (`project` is optional). Each op has an `op` of `create` (`parent`, `goal`, and optionally `ref`,
+  `work_kind`, `areas`, `size`, `repositories`, `todos`), `set` (`task` and any of `goal`,
+  `work_kind`, `size`, `areas`), `move` (`task`, `parent`), `remove` (`task`, with its subtree),
+  `add_edge` or `remove_edge` (`from`, `to`, `kind` of `after` or `stacked_on`; `add_edge` also takes
+  `unblock`). A task is named by its id or by `"@<ref>"`, the `ref` of an earlier `create`. Edges
+  join siblings only. An edit that is refused (outside the declared scope, a cycle, a task that has
+  runs, an unknown task) writes nothing and fails the node, and the failure is not retried; a cycle
+  names its chain (`cycle: a -> b -> a`). An accepted edit is made in a working copy and landed
+  like any project change.
+- **The rebalancer.** When a change lands in a project that has a lane table, a `rebalance` check
+  compares the graph with `definitions/lanes/stamp.toml`. A graph with nothing to fix takes the
+  fast path: no agent runs, and the stamp is refreshed in the same change. Untagged tasks (no area,
+  own or inherited, while a lane kind uses areas), leaf tasks with no size and leaves above
+  `max_size` run the `rebalance` workflow instead: it analyzes, proposes through an agent node and
+  checks the proposal with the `rebalance-verify` node, which answers `ok` or `revise` (every
+  problem listed; at most two passes). `bongos lanes dry-run` says "graph changed since the stamp:
+  ..." (naming what was added, changed or removed) while the stamp is stale.
+- **The override.** `project.toml` has a `[rebalance]` table: `max_size` (unset), `report_top_tags`
+  (5), `on_landing` (true; false turns the check off) and `workflow` (`rebalance`; name another
+  workflow, which must have a `rebalance-verify` node, and which needs `workflows.enabled`).
+- **Several repositories.** A task lists its `repositories`. A run's node sees each tree as
+  `BONGOS_WORKTREE_<REPO>` (the name upper-cased, other characters `_`; two names that give the same
+  variable are refused). The `merge` node merges the task's repositories, or those in `with.repos`.
+  When one fails after another has merged, the node takes its `partial` route (`result = "partial"`,
+  with `merged` and `failed` when the node declares them) or else fails as "partly landed" (for
+  example "app merged, docs failed"). `repository: show trees` shows each tree of the task.
+- **Keys.** `C-c f L b` `graph: rebalance` runs the rebalancer now; `C-c f L e` `graph: show edits`
+  lists pending and landed edits, newest first (`enter` opens the run, `g` refreshes, `l` the landing
+  view); `C-c f L r` `repository: show trees`. `graph: dump` is a debug command with no key.
+
 ## Emacs keys
 
 Emacs is the default base keymap, so a fresh install has these keys with no setting. They work in
