@@ -1,0 +1,140 @@
+# Command or Option as Meta on macOS
+
+With the Emacs keymap on macOS, the Command key is Meta by default: `M-x` is Command-X, `M-f` is
+Command-F. Option stays an ordinary modifier, so Option-E then E types an accented e. The keymap
+view, the menus and the command palette show the physical key you press.
+
+Linux and Windows are unchanged: Alt is Meta there. The VS Code and Vim base keymaps are unchanged
+too, and keep every Command shortcut they have.
+
+## Switching back to Option
+
+Set `emacs.macos_meta_key` in your settings file:
+
+```json
+{ "emacs": { "macos_meta_key": "option" } }
+```
+
+The values are `"command"` (the default) and `"option"`. Any other value is ignored and the
+default applies. The Settings page has the same choice, and the command `emacs: toggle meta key`
+writes the other value. A change applies at once in open windows, terminals, dialogs and the prompt
+editor. An explicit `"option"` is never rewritten, and neither is `option_as_meta` in the terminal
+settings, which wins over this setting for the terminal when you set it.
+
+## What Command-as-Meta takes
+
+Every Meta chord of the Emacs keymap moves from Option to Command, so the Command chord below runs
+the Meta command instead of its usual macOS action. The macOS action is still reachable another way:
+
+| Command chord | Becomes | The macOS action is reached by |
+|---|---|---|
+| Command-Q | `M-q` rewrap | `C-x C-c` quit, the menu, `M-x` |
+| Command-W | `M-w` copy region or line | `C-x 5 0` or `C-x 0` close, the menu |
+| Command-V | `M-v` page up | `C-y` yank, the menu |
+| Command-C | `M-c` capitalize word | `M-w`, the menu |
+| Command-X | `M-x` command palette | `C-w` kill region or line, the menu |
+| Command-Z, Command-Shift-Z | `M-z`, `M-Z` zap | `C-/`, `C-_` undo; `M-_` redo |
+| Command-F, B, D, L, U, T, Y, M, R, G, N, P, I | the matching `M-` chord | `C-s` search; the menus; `C-x 5 2` new window; `M-x` |
+| Command-S | `M-s` prefix | `C-x C-s` save |
+| Command-; | `M-;` avy jump | not a macOS shortcut |
+| Command-. ? ^ < > { } % | xref, find in files, join lines, buffer start and end, paragraphs, query replace | `C-Home`, `C-End` |
+| Command-0 to 9, Command-- | digit and negative argument | font size and tabs through `M-x` |
+| Command-Left, Right, Up, Down, Backspace, Delete | word moves, line moves, backward kill word | `C-a`, `C-e`, `C-Home`, `C-End` |
+
+The first keystrokes of every such chord, generated from `assets/keymaps/macos/emacs.json` and
+`assets/keymaps/specific-overrides-macos.json` (a test fails when this list and the keymaps differ):
+
+<!-- chords:begin -->
+- `cmd-%`
+- `cmd--`
+- `cmd-.`
+- `cmd-0`
+- `cmd-1`
+- `cmd-2`
+- `cmd-3`
+- `cmd-4`
+- `cmd-5`
+- `cmd-6`
+- `cmd-7`
+- `cmd-8`
+- `cmd-9`
+- `cmd-;`
+- `cmd-<`
+- `cmd->`
+- `cmd-?`
+- `cmd-^`
+- `cmd-_`
+- `cmd-b`
+- `cmd-backspace`
+- `cmd-c`
+- `cmd-ctrl-%`
+- `cmd-ctrl-;`
+- `cmd-ctrl-k`
+- `cmd-ctrl-left`
+- `cmd-ctrl-r`
+- `cmd-ctrl-right`
+- `cmd-ctrl-s`
+- `cmd-ctrl-shift-z`
+- `cmd-ctrl-w`
+- `cmd-ctrl-y`
+- `cmd-ctrl-z`
+- `cmd-d`
+- `cmd-delete`
+- `cmd-down`
+- `cmd-e`
+- `cmd-f`
+- `cmd-g`
+- `cmd-i`
+- `cmd-l`
+- `cmd-left`
+- `cmd-m`
+- `cmd-n`
+- `cmd-o`
+- `cmd-p`
+- `cmd-q`
+- `cmd-r`
+- `cmd-right`
+- `cmd-s`
+- `cmd-shift-c`
+- `cmd-shift-i`
+- `cmd-shift-l`
+- `cmd-shift-t`
+- `cmd-shift-u`
+- `cmd-shift-y`
+- `cmd-shift-z`
+- `cmd-space`
+- `cmd-t`
+- `cmd-u`
+- `cmd-up`
+- `cmd-v`
+- `cmd-w`
+- `cmd-x`
+- `cmd-y`
+- `cmd-z`
+- `cmd-{`
+- `cmd-}`
+- `ctrl-x`
+<!-- chords:end -->
+
+## Chords that stay free
+
+These keep their macOS action: Command-A, Command-E, Command-H (Hide), Command-K, Command-O,
+Command-, (Settings), Command-/, Command-` and Command-Tab.
+
+macOS keeps Command-Space, Command-Tab, Command-Shift-Tab, Command-Shift-3, Command-Shift-4,
+Command-Control-Q and Command-Option-Escape for itself, so a Meta binding on them cannot fire. The
+two that matter have a stand-in: `C-c SPC` is `M-SPC` (just one space) and `C-c %` is `M-%` (query
+replace). The keymap view marks the chords macOS keeps.
+
+## The meta word in your keymap
+
+In `keymap.json` you may write `meta-` for the Meta key: `meta-x` is `alt-x` or `cmd-x`, whichever
+is Meta right now, so one keymap works under both settings. `alt-` and `cmd-` keep their physical
+meaning.
+
+## Layout limit
+
+Command-Shift chords match by the character the layout types with Command and Shift
+(`M-%` is Command-Shift-5 on a US layout). A character a layout types only with Option, such as
+`{`, `}`, `[`, `]` and `@` on German and French layouts, arrives as Command-Option-key, so `M-{`
+and `M-}` cannot fire as Command chords there. Reach them with `M-x`, or switch back to Option.
