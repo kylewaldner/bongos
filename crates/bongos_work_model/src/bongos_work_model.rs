@@ -53,6 +53,9 @@ mod author_tests;
 mod commands_tests;
 
 #[cfg(test)]
+mod cross_edge_tests;
+
+#[cfg(test)]
 mod derive_tests;
 
 #[cfg(test)]
