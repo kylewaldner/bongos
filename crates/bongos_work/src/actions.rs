@@ -228,6 +228,11 @@ pub mod project {
             /// it, and adds that key to the trusted approvers. A key already trusted is left as
             /// it is.
             TrustApprovalKey,
+            /// Asks for the pairing request line a machine without an approval key store
+            /// showed, shows the project, change, approver and code it names, and on yes signs
+            /// the approval with this machine's key (made the first time) and shows the response
+            /// line to paste back there.
+            ConfirmPairing,
         ]
     );
 }

@@ -548,6 +548,46 @@ impl ProjectRepo {
             .ok_or_else(|| anyhow!("the writer recorded no approval of {change_id}"))
     }
 
+    /// `project: approve` of `change_id` by the person whose context `ctx` is, with `signed`, an
+    /// approval that person signed elsewhere (on another machine, by pairing). Refused unless the
+    /// context still holds the attestation of a person at a window, `signed` names that person,
+    /// and it states the approval as the change is now. It goes where [`Self::approve`]'s signed
+    /// line goes: the row is written by this process when it holds the writer, else the line is
+    /// sent to the process that does. Nothing is written before the line is accepted.
+    pub async fn approve_presigned(
+        &self,
+        change_id: &str,
+        mut ctx: WorkContext,
+        signed: SignedApproval,
+        now: DateTime<Utc>,
+    ) -> Result<ApprovalRow> {
+        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let name = grant.into_name();
+        if signed.statement.approver != name {
+            bail!(
+                "the signed approval is by {}, not by {name}",
+                signed.statement.approver
+            );
+        }
+        if self.writer_or_error().is_ok() || self.sink().is_none() {
+            let grant = PersonGrant::for_signed_peer(name, signed);
+            return self.approve_with(change_id, grant, now).await;
+        }
+        self.approve_through_host_with(
+            change_id,
+            ApprovalBasis::PersonApprove,
+            name.clone(),
+            Some(signed),
+            now,
+        )
+        .await?;
+        self.approvals(change_id)?
+            .into_iter()
+            .rev()
+            .find(|row| row.name == name && row.basis == ApprovalBasis::PersonApprove)
+            .ok_or_else(|| anyhow!("the writer recorded no approval of {change_id}"))
+    }
+
     pub(crate) async fn approve_with(
         &self,
         change_id: &str,
@@ -713,7 +753,20 @@ impl ProjectRepo {
         grant: PersonGrant,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let name = grant.into_name();
+        self.approve_through_host_with(change_id, basis, grant.into_name(), None, now)
+            .await
+    }
+
+    /// [`Self::approve_through_host`] for `name`, with `presigned` as the signed approval when the
+    /// person signed it elsewhere, else signed here.
+    async fn approve_through_host_with(
+        &self,
+        change_id: &str,
+        basis: ApprovalBasis,
+        name: String,
+        presigned: Option<SignedApproval>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         let reply = self
             .send_command(RepoCommand::ApprovalStatement {
                 change_id: change_id.to_string(),
@@ -735,7 +788,17 @@ impl ProjectRepo {
                 "the host's statement of change {change_id} is not the change as this window sees it; try again"
             );
         }
-        let signed = self.sign_approval(statement).await?;
+        let signed = match presigned {
+            Some(signed) => {
+                if !same_approval(&signed.statement, &statement) {
+                    bail!(
+                        "the signed approval of change {change_id} is not of this change as it is now"
+                    );
+                }
+                Some(signed.to_line())
+            }
+            None => self.sign_approval(statement).await?,
+        };
         self.send_command(RepoCommand::Approve {
             change_id: change_id.to_string(),
             person: PersonClaim { name },

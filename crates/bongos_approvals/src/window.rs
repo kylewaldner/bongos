@@ -334,6 +334,25 @@ pub fn show_approval_key(approver: String, cx: &App) -> Task<Result<String, KeyS
     cx.background_spawn(async move { show_key_line(&*store, &dir, &approver).await })
 }
 
+/// `project: confirm pairing`, once the person said yes: signs `request` with this machine's key
+/// for its approver (made when missing) and returns the response line
+/// (see [`crate::pairing::confirm_request`]).
+pub fn confirm_pairing(
+    request: ApprovalStatement,
+    cx: &App,
+) -> Task<Result<String, crate::pairing::ConfirmError>> {
+    let Some(keys) = cx.try_global::<WindowKeys>() else {
+        return Task::ready(Err(crate::pairing::ConfirmError::KeyStore(
+            KeyStoreError::Unavailable("this process has no approval key store".into()),
+        )));
+    };
+    let store = keys.store.clone();
+    let dir = keys.approvals_dir.clone();
+    cx.background_spawn(
+        async move { crate::pairing::confirm_request(&*store, &dir, request).await },
+    )
+}
+
 /// `project: trust approval key` with the pasted `line` (see [`trust_key_line`]).
 pub fn trust_approval_key(line: String, cx: &App) -> Task<Result<Trusted, TrustError>> {
     let kind = process_kind(cx);
