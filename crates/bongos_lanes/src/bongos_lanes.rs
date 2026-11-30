@@ -159,12 +159,12 @@ pub use store::{
     read_state, read_state_in, write_state,
 };
 pub use summary::{
-    HandoverNote, KindCount, SummaryInputs, SummarySection, SummarySections, UnattendedChoice,
-    WorkflowSummary, summary_text,
+    HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
+    SummarySections, UnattendedChoice, WorkflowSummary, summary_text,
 };
 pub use surfaces::{
     DRY_RUN_TITLE, START_CHOICES, SUMMARY_TITLE, SummaryContext, open_text_buffer,
-    summarize_then_start, summary_inputs, ungated_steps,
+    startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
 };
 pub use task_trees::{
     LaneLease, LaneTaskTrees, LaneTreeSetup, OwedTasks, ProcessEnv, SecondTreeLeases, TopLevelOf,
