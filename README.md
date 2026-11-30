@@ -760,7 +760,7 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
 - **In the lane table.** `pulls` on a `[[kind]]` makes its idle lanes take queue items:
   `pulls = [{ queue = "fixes", priority = "before_picker", workflow = "fix release", repo = "app",
   base = "main", merge_into = "queue/fixes", inputs = { failing = "item.test" }, unattended =
-  false }]`. `priority` is `before_picker` (an item first, then the picker) or `after_picker` (only
+  false }]`. `priority` is `before_picker` (at each pick of a lane, an open item is checked before the picker; a lane that already picked a task keeps it, and an item pushed meanwhile is taken at its next pick) or `after_picker` (only
   when the picker has nothing); `inputs` map workflow inputs to `item.<field>`; an item with no task
   needs `repo`, or the binding needs `trees`. `[kind.binding] pools = ["jobs"]` holds those pools for
   the whole of each job of the kind (a lane that waits for one is `waiting`, its reason names the pool

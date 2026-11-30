@@ -25,7 +25,8 @@
 #      behind the two running jobs, then both lanes show `waiting` on `jobs` once their jobs end (each
 #      had picked its next task before it waited), the check runs, ends failed and the trigger
 #      `fixes-on-failure` pushes a `fixes` item; the lanes resume with the tasks they had picked and
-#      the next pick of a lane takes the item before the last code task.
+#      a lane that already picked keeps its task, so the item stays open while both run; a lane takes
+#      it at its next pick, before the last code task.
 #   3. The fix job fails twice: the item is `exhausted` with two failures; `bongos queue requeue`
 #      reopens it with attempts 0.
 #   4. Two checks need `compile` (a slots pool of 1): one runs, the other is first in line; `kill -9`
@@ -437,6 +438,11 @@ action = { workflow = "build release", repo = "storefront" }
 unattended = false
 
 [[trigger]]
+name = "checkout-seen"
+on = { task_done = "$CHECKOUT_ID" }
+action = { push = { queue = "fixes", fields = { test = "literal:checkout done" } } }
+
+[[trigger]]
 name = "compile-a"
 on = { task_done = "$PARK_ID" }
 action = { workflow = "compile check", repo = "storefront" }
@@ -636,7 +642,7 @@ cli_ok queue list --json
 jq_true 'd["schema"] == "queue-items 1" and len(I) == 1 and I[0]["ref"] == "notes#1" and I[0]["state"] == "open" and I[0]["fields"]["text"] == "hello"' ||
   fail "the pushed item is not in queue list --json at once: $(cat "$CLI_OUT")"
 cli_ok trigger list --json
-jq_true 'd["schema"] == "triggers 1" and sorted(T) == ["compile-a", "compile-b", "fixes-on-failure", "gpu-run", "nightly-check", "release-build"]' ||
+jq_true 'd["schema"] == "triggers 1" and sorted(T) == ["checkout-seen", "compile-a", "compile-b", "fixes-on-failure", "gpu-run", "nightly-check", "release-build"]' ||
   fail "trigger list --json: $(cat "$CLI_OUT")"
 cli_ok pool status --json
 jq_true 'd["schema"] == "pools-status 1" and sorted(P) == ["compile", "gpu", "jobs", "merge"] and P["compile"]["size"] == 1 and P["jobs"]["kind"] == "rw" and P["gpu"]["scope"] == "machine" and P["merge"]["kind"] == "mutex"' ||
@@ -701,7 +707,7 @@ PY
 say "smoke: before_job hook through the program hook runner: $HOOK_JSON"
 
 # ---------------------------------------------------------------------------------------------
-step "Pools 2: the timer fires; the release check waits for jobs exclusive; both lanes wait on jobs after their jobs; the check fails and pushes a fixes item; one lane takes it first"
+step "Pools 2: the timer fires; the release check waits for jobs exclusive; both lanes wait on jobs after their jobs; the check fails and pushes a fixes item; the lanes keep their picked tasks and a lane takes the item at its next pick"
 hold release-check
 : >"$SCRATCH/fail-release-check"
 # The timer fires within a minute or two; its check asks for jobs exclusive behind the two shared holds.
@@ -727,8 +733,9 @@ jq_true 'len(P["jobs"]["holds"]) == 1' || fail "jobs is not held by the check al
 release release-check
 poll 90 "the failed check to push a fixes item" queue_true 'any(i["ref"] == "fixes#1" for i in I)' || fail "no fixes item after the check failed: $(cat "$CLI_OUT")"
 rm -f "$SCRATCH/fail-release-check"
-# The lanes had picked their next tasks before they waited, so they resume with those; the item is
-# taken at the next pick, before the last code task.
+# The lanes had picked their next tasks before they waited, so they resume with those and keep them
+# (the item does not jump ahead of a pick already made); the item is taken at a lane's next pick,
+# before the last code task.
 poll 90 "both lanes to resume" st_true 'L["build-1"]["state"] == "running" and L["build-2"]["state"] == "running"' || fail "the lanes did not resume: $(cat "$CLI_OUT")"
 queue_true '[i for i in I if i["ref"] == "fixes#1"][0]["state"] == "open"' || fail "the item is not open while both lanes run their picked tasks: $(cat "$CLI_OUT")"
 cli_ok lanes status --json
@@ -863,7 +870,10 @@ focus_center
 wkeys c
 choose "Checkout flow"
 wait_for_settled
-sleep 6
+# The extra trigger `checkout-seen` fires on this very task change; its history entry shows the
+# trigger scheduler has evaluated the change, so the check below cannot pass without the change seen.
+checkout_seen() { trig_true 'any(h["firing"] == "event" for h in T["checkout-seen"]["history"])'; }
+poll 120 "the triggers to see Checkout flow done" checkout_seen || fail "no trigger saw Checkout flow done: $(cat "$CLI_OUT")"
 [ "$(runs_of "$PROJ" "build release")" = "$BEFORE_RELEASE" ] || fail "build release started with a feature task still open"
 focus_center
 wkeys c
@@ -875,7 +885,9 @@ say "smoke: finishing Product page, the last feature task, started build release
 focus_center
 wkeys c
 choose "Park spot"
-sleep 8
+# compile-a fires on Park spot done; its history entry shows the change was evaluated.
+park_seen() { trig_true 'any(h["firing"] == "event" for h in T["compile-a"]["history"])'; }
+poll 120 "the triggers to see Park spot done" park_seen || fail "no trigger saw Park spot done: $(cat "$CLI_OUT")"
 wait_for_settled
 [ "$(runs_of "$PROJ" "build release")" = "$((BEFORE_RELEASE + 1))" ] || fail "build release fired again after another task changed"
 cli_ok trigger list --json
