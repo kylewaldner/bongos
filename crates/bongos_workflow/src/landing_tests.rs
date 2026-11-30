@@ -473,20 +473,28 @@ struct Setup {
 }
 
 async fn setup(cx: &mut TestAppContext, prompt: &str) -> Setup {
-    cx.executor().allow_parking();
-    let mut world = World::new();
-    let temp = TempDir::new().unwrap();
-    let repo = project(
-        &temp,
-        PROJECT_TOML,
+    setup_files(
+        cx,
         &[
             ("workflows/review/workflow.toml", review("review")),
             ("workflows/review/work.md", prompt.to_string()),
         ],
-    );
+    )
+    .await
+}
+
+async fn setup_files(cx: &mut TestAppContext, files: &[(&str, String)]) -> Setup {
+    cx.executor().allow_parking();
+    let mut world = World::new();
+    let temp = TempDir::new().unwrap();
+    let repo = project(&temp, PROJECT_TOML, files);
     let leaf = &mut world.tree.projects[0].task.children[0];
     leaf.dir = repo.location().files.join(LEAF);
     leaf.definition = Some(PathBuf::from("tasks/login"));
+    // The project's top task is the repository's, so a start on the project finds the repository.
+    let top = &mut world.tree.projects[0].task;
+    top.dir = repo.location().files.clone();
+    top.definition = Some(PathBuf::from("."));
     let linked = linked(&world, FakeRunner::new(), cx);
     let open = cx.update(|cx| {
         ProjectRepositorySettings::register(cx);
@@ -1262,4 +1270,191 @@ fn the_recorded_task_worktrees_are_those_of_the_repos_rows_that_have_one() {
         worktrees,
         [PathBuf::from("/w/docs"), PathBuf::from("/w/wiki")]
     );
+}
+
+/// A rebalancer: its verify node uses the built-in, whatever the rest of the definition is.
+fn rebalancer(inputs: &str) -> String {
+    format!(
+        r#"schema = 1
+name = "rebalance"
+start = "verify"
+{inputs}
+[nodes.verify]
+kind = "program"
+use = "rebalance-verify"
+output = {{ result = {{ type = "choice", values = ["ok", "revise"] }}, problems = {{ type = "text" }} }}
+routes = [{{ to = "done" }}]
+
+[ends.done]
+kind = "success"
+"#
+    )
+}
+
+/// The inputs the shipped rebalancer declares, which only a landing check's run fills.
+const CHECK_INPUTS: &str = "[inputs]\nchange_tree = { type = \"text\", from = \"landing.change_tree\", required = false }\n\
+    master = { type = \"text\", from = \"landing.change_master\", required = false }\n";
+
+fn rebalance_start(started_by: StartedBy) -> StartRequest {
+    StartRequest {
+        workflow: Some("rebalance".to_string()),
+        started_by,
+        ..StartRequest::project(GROUP)
+    }
+}
+
+/// Starts the rebalancer of a project that has `definition` as its `rebalance` and checks what
+/// the engine gave it: the snapshot of the pinned master, held until the run ends.
+async fn a_project_start_runs_a_rebalancer_on_the_snapshot_of_its_master(
+    cx: &mut TestAppContext,
+    definition: String,
+) {
+    let setup = setup_files(cx, &[("workflows/rebalance/workflow.toml", definition)]).await;
+    cx.run_until_parked();
+    let master = main_commit(&setup.repo);
+    let run = setup.linked.start(rebalance_start(StartedBy::Host), cx);
+
+    let (record, lands) = {
+        let lifecycle = setup.linked.engine.lifecycle();
+        let record = lifecycle.record(&run).unwrap().clone();
+        let definition = lifecycle.runtime().definition(&run).unwrap();
+        let lands = bongos_graph_model::lands_at_end(definition, &record);
+        (record, lands)
+    };
+    assert_eq!(
+        record.subject,
+        RunSubject::Project {
+            id: GROUP.to_string()
+        }
+    );
+    assert!(
+        record.inputs.iter().all(|input| input.value.is_none()),
+        "{:?}",
+        record.inputs
+    );
+    let Some(RunTreeRecord::Snapshot { path }) = record.tree.clone() else {
+        panic!("expected a snapshot, got {:?}", record.tree);
+    };
+    // The snapshot is the pinned master's files, definitions included, and the run reads them
+    // there, not in a code tree.
+    assert!(path.join("definitions/project.toml").is_file());
+    assert_eq!(record.definitions, Some(path.clone()));
+    assert!(path.starts_with(setup.repo.location().state.join("pins")));
+    assert_eq!(
+        record.attempts[0].definition_commit.as_deref(),
+        Some(master.as_str())
+    );
+    // Whoever started it, the run lands its change from `before_end`.
+    assert!(lands);
+
+    // The engine holds the snapshot while the run lives and lets it go when it is cancelled.
+    assert!(path.is_dir());
+    cx.update(|cx| setup.linked.engine.cancel(&run, cx))
+        .unwrap();
+    setup.linked.drive(cx);
+    assert!(!path.exists(), "the snapshot is removed once the run ends");
+}
+
+#[gpui::test]
+async fn the_rebalance_workflow_started_on_a_project_runs_on_the_snapshot_of_its_master(
+    cx: &mut TestAppContext,
+) {
+    a_project_start_runs_a_rebalancer_on_the_snapshot_of_its_master(cx, rebalancer(CHECK_INPUTS))
+        .await;
+}
+
+#[gpui::test]
+async fn a_project_override_without_the_check_inputs_works_the_same(cx: &mut TestAppContext) {
+    a_project_start_runs_a_rebalancer_on_the_snapshot_of_its_master(cx, rebalancer("")).await;
+}
+
+#[gpui::test]
+async fn a_rebalancer_started_by_a_landing_lands_nothing_from_before_end(cx: &mut TestAppContext) {
+    let setup = setup_files(cx, &[("workflows/rebalance/workflow.toml", rebalancer(""))]).await;
+    cx.run_until_parked();
+    let snapshot = tempfile::tempdir().unwrap();
+    let run = setup.linked.start(
+        StartRequest {
+            tree: RunTree::Snapshot {
+                path: snapshot.path().canonicalize().unwrap(),
+            },
+            ..rebalance_start(StartedBy::Landing)
+        },
+        cx,
+    );
+    let lifecycle = setup.linked.engine.lifecycle();
+    let record = lifecycle.record(&run).unwrap();
+    let definition = lifecycle.runtime().definition(&run).unwrap();
+    assert!(!bongos_graph_model::lands_at_end(definition, record));
+    // The engine gave it no second snapshot: the one the check made is the run's.
+    assert!(matches!(
+        &record.tree,
+        Some(RunTreeRecord::Snapshot { path }) if path == &snapshot.path().canonicalize().unwrap()
+    ));
+}
+
+#[gpui::test]
+async fn workflow_run_of_the_rebalancer_on_a_task_is_refused_and_makes_no_worktree(
+    cx: &mut TestAppContext,
+) {
+    let setup = setup_files(cx, &[("workflows/rebalance/workflow.toml", rebalancer(""))]).await;
+    cx.run_until_parked();
+    let tree = setup.linked.writes.tree.lock().unwrap().clone();
+    let refusal = cx
+        .update(|cx| {
+            setup.linked.engine.start_in(
+                StartRequest {
+                    workflow: Some("rebalance".to_string()),
+                    ..StartRequest::new(LEAF)
+                },
+                &tree,
+                cx,
+            )
+        })
+        .unwrap_err();
+    assert_eq!(
+        refusal.message,
+        "the rebalancer runs on a project, not a task: use graph: rebalance"
+    );
+    assert!(setup.linked.engine.active_runs().is_empty());
+    assert!(
+        !setup._world.root.join("runs").exists()
+            || fs::read_dir(setup._world.root.join("runs"))
+                .unwrap()
+                .next()
+                .is_none(),
+        "no run branch or worktree was made"
+    );
+}
+
+#[gpui::test]
+async fn a_snapshot_run_with_a_merge_node_is_refused_at_start(cx: &mut TestAppContext) {
+    let merging = rebalancer("").replace("use = \"rebalance-verify\"", "use = \"merge\"");
+    let setup = setup_files(
+        cx,
+        &[(
+            "workflows/other/workflow.toml",
+            merging.replace("\"rebalance\"", "\"other\""),
+        )],
+    )
+    .await;
+    cx.run_until_parked();
+    let snapshot = tempfile::tempdir().unwrap();
+    let tree = setup.linked.writes.tree.lock().unwrap().clone();
+    let refusal = cx
+        .update(|cx| {
+            setup.linked.engine.start_in(
+                StartRequest {
+                    workflow: Some("other".to_string()),
+                    tree: RunTree::Snapshot {
+                        path: snapshot.path().canonicalize().unwrap(),
+                    },
+                    ..StartRequest::project(GROUP)
+                },
+                &tree,
+                cx,
+            )
+        })
+        .unwrap_err();
+    assert!(refusal.message.contains("merge node"), "{refusal}");
 }
