@@ -8,6 +8,7 @@ use std::{
 };
 
 mod action_completion_provider;
+mod macos_reserved;
 mod ui_components;
 
 use anyhow::{Context as _, anyhow};
@@ -1146,6 +1147,7 @@ impl KeymapEditor {
         index: usize,
         conflict: Option<ConflictOrigin>,
         is_unbound_by_unbind: bool,
+        reserved_tooltip: Option<String>,
         cx: &mut Context<Self>,
     ) -> IconButton {
         if is_unbound_by_unbind {
@@ -1211,6 +1213,15 @@ impl KeymapEditor {
                         }
                     }))
             }
+        } else if let Some(reserved_tooltip) = reserved_tooltip {
+            base_button_style(index, IconName::Warning)
+                .icon_color(Color::Warning)
+                .tooltip(Tooltip::text(reserved_tooltip))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_index(index, None, window, cx);
+                    this.open_edit_keybinding_modal(false, window, cx);
+                    cx.stop_propagation();
+                }))
         } else {
             base_button_style(index, IconName::Pencil)
                 .visible_on_hover(if self.selected_index == Some(index) {
@@ -2138,10 +2149,21 @@ impl Render for KeymapEditor {
                                     });
                                     let is_dimmed = is_overridden || is_unbound_by_unbind;
 
+                                    let reserved_tooltip = binding
+                                        .keystrokes()
+                                        .and_then(|keystrokes| keystrokes.first())
+                                        .and_then(|first| {
+                                            macos_reserved::reserved_chord_tooltip(
+                                                cfg!(target_os = "macos"),
+                                                settings::effective_meta_modifier(cx),
+                                                &first.inner().unparse(),
+                                            )
+                                        });
                                     let icon = this.create_row_button(
                                         index,
                                         conflict,
                                         is_unbound_by_unbind,
+                                        reserved_tooltip,
                                         cx,
                                     );
 
