@@ -1,0 +1,104 @@
+# Pipeline control: pause, resume or show the GitHub-hosted pipeline's token-spending jobs. The script is
+# autopilot/tools/pipeline_control.py in the coordination repository (cloned from the COORD_REPO secret to
+# $RUNNER_TEMP/coord), the same code an operator runs from a terminal. No Claude usage, no ANTHROPIC_API_KEY.
+#
+#   pause    no new token job starts; running jobs stop at their next boundary and record where they were. With
+#            stop_now every running token job is cancelled as well (the unpushed part of its current step is lost;
+#            the final step still snapshots its work), and one that does not stop within about 2 minutes is
+#            force-cancelled. The run follows each job and ends green only once no job spends tokens any more;
+#            red names what still runs. Running pause while paused is harmless and checks again (with stop_now it
+#            escalates a graceful pause).
+#   resume   lifts the pause, starts ticket-triage and reports what it dispatched. A usage-limit pause stays.
+#   status   paused or not, by whom and why, the usage-limit pause, and each running token job.
+#
+# The pause lives on in the coordination repository: cancelling this run only stops the report. Progress is in the log,
+# the final report in the run summary. Both are public: the script never prints the coordination repository's name.
+# No runner slot is kept for this workflow; triage never counts or cancels it.
+name: pipeline-control
+run-name: pipeline-control ${{ inputs.action }}${{ inputs.stop_now && ' now' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "pause, resume or status"
+        type: choice
+        options: [status, pause, resume]
+        default: status
+      stop_now:
+        description: "pause only: also cancel the running token jobs now (default: they stop at their next boundary)"
+        type: boolean
+        default: false
+      reason:
+        description: "pause only: why (optional; shown in status and in the public log)"
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    # a graceful pause waits up to 60 minutes for the running jobs to reach a boundary
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse a re-run, an API key and a ref other than main
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_ATTEMPT" != 1 ]; then
+            echo "::error::run attempt $RUN_ATTEMPT: re-runs are refused; start a new run instead"
+            exit 1
+          fi
+          if [ -n "${ANTHROPIC_API_KEY+set}" ]; then
+            echo "::error::ANTHROPIC_API_KEY is set; pipeline jobs never use it"
+            exit 1
+          fi
+          if [ "$REF_NAME" != main ]; then
+            echo "::error::pipeline-control runs only from main"
+            exit 1
+          fi
+
+      - name: Clone the coordination repository
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: |
+          set -euo pipefail
+          # git asks gh for credentials, and gh reads GH_TOKEN from each step's environment: no token is written to disk.
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          git config --global user.name 'bongos runner'
+          git config --global user.email 'runner@users.noreply.github.com'
+          git clone --quiet --branch main "https://github.com/$COORD_REPO.git" "$RUNNER_TEMP/coord"
+          test -f "$RUNNER_TEMP/coord/autopilot/tools/pipeline_control.py"
+          git -C "$RUNNER_TEMP/coord" log -1 --format='pipeline code at %h'
+
+      - name: Pipeline control
+        env:
+          # the run list, cancels and the triage start in this repository, and the pause flag's push, use the
+          # coordination token (as ticket-triage does), not GITHUB_TOKEN
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+          PIPELINE_APP_REPO: ${{ github.repository }}
+          IN_ACTION: ${{ inputs.action }}
+          IN_STOP_NOW: ${{ inputs.stop_now }}
+          IN_REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          export AUTOPILOT_PRIVATE="$RUNNER_TEMP/coord"
+          args=("$IN_ACTION")
+          case "$IN_ACTION" in
+            pause)
+              if [ "$IN_STOP_NOW" = true ]; then args+=(--now); fi
+              if [ -n "$IN_REASON" ]; then args+=(-- "$IN_REASON"); fi
+              ;;
+            resume|status) ;;
+            *) echo "::error::action must be pause, resume or status"; exit 2 ;;
+          esac
+          python3 "$AUTOPILOT_PRIVATE/autopilot/tools/pipeline_control.py" "${args[@]}"
