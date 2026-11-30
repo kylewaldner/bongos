@@ -220,6 +220,14 @@ pub mod project {
             /// Like `project: convert`, for every old-format project not converted yet (the old
             /// one-offs among them), after one preview and one question.
             ConvertAll,
+            /// Shows the line naming this machine's approval key, for the person at the
+            /// keyboard, and copies it, to paste into `project: trust approval key` on another
+            /// machine. Makes the key the first time.
+            ShowApprovalKey,
+            /// Asks for the line `project: show approval key` showed on another machine, checks
+            /// it, and adds that key to the trusted approvers. A key already trusted is left as
+            /// it is.
+            TrustApprovalKey,
         ]
     );
 }

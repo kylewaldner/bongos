@@ -25,9 +25,12 @@ use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 
 pub mod approvers;
 pub mod keys;
+pub mod window;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
 
 /// The name of the lock file in the approvals directory that serializes key creation and
 /// changes to the trusted approvers file.
