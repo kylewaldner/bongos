@@ -526,12 +526,17 @@ fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                 .map(|listed| listed.row.change_id.clone())
                 .collect::<Vec<_>>();
             let approvals = read_approvals(&reading, ids, read_at).await;
-            anyhow::Ok((listing, approvals))
+            let warning = bongos_approvals::verify_view::landing_warning(
+                paths::data_dir(),
+                &reading.location().id,
+            );
+            anyhow::Ok((listing, approvals, warning))
         });
         cx.spawn_in(window, async move |workspace, cx| match listing.await {
-            Ok((listing, approvals)) => {
-                let view =
-                    LandingView::build(&listing, now(), stale_days).with_approvals(&approvals);
+            Ok((listing, approvals, warning)) => {
+                let view = LandingView::build(&listing, now(), stale_days)
+                    .with_approvals(&approvals)
+                    .with_verify_warning(warning);
                 let opened = workspace.update_in(cx, |workspace, window, cx| {
                     let weak = cx.entity().downgrade();
                     modals::show(workspace, window, cx, |window, cx| {

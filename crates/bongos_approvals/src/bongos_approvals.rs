@@ -26,6 +26,7 @@ use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 pub mod approvers;
 pub mod keys;
 pub mod pairing;
+pub mod verify_view;
 pub mod window;
 
 #[cfg(test)]
