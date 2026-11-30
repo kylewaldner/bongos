@@ -26,7 +26,9 @@ pub(super) fn load_profile(
     macos: bool,
     cx: &TestAppContext,
 ) -> Vec<KeyBinding> {
-    cx.update(|cx| super::profile_key_bindings(base, vim_enabled, macos, cx))
+    cx.update(|cx| {
+        super::profile_key_bindings(base, vim_enabled, macos, settings::MetaModifier::Alt, cx)
+    })
 }
 
 pub(super) fn stack(contexts: &[&str]) -> Vec<KeyContext> {
@@ -417,7 +419,12 @@ fn emacs_command_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
 
 /// The derived leader part of the VS Code profile, loaded the way the loader loads it.
 fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
-    let parts = settings::profile_keymap_for_platform(BaseKeymap::VSCode, false, macos);
+    let parts = settings::profile_keymap_for_platform(
+        BaseKeymap::VSCode,
+        false,
+        macos,
+        settings::MetaModifier::Alt,
+    );
     let leaders: Vec<_> = parts
         .iter()
         .filter(|part| matches!(part, KeymapPart::Leader { .. }))
