@@ -19,6 +19,7 @@
 
 pub mod confirm;
 pub mod edits;
+pub mod edits_view;
 pub mod facts;
 pub mod lane_rules;
 pub mod ops_writer;
@@ -183,6 +184,8 @@ fn check_projects_when_on(
 mod confirm_tests;
 #[cfg(test)]
 mod edits_tests;
+#[cfg(test)]
+mod edits_view_tests;
 #[cfg(test)]
 mod rebalance_action_tests;
 #[cfg(test)]
