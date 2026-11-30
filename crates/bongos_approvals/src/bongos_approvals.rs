@@ -25,8 +25,11 @@ use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 
 pub mod approvers;
 pub mod keys;
+pub mod pairing;
 pub mod window;
 
+#[cfg(test)]
+mod pairing_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
