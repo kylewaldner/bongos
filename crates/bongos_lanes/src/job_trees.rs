@@ -11,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use bongos_lanes_model::table::Binding;
 use bongos_lanes_model::{EnvEdit, JobRecord, LaneId, TokenValues, WaitReason};
 use bongos_work_model::store::WorkTree;
+use bongos_workflow::RepoTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
 use gpui::{App, AppContext as _, Global, Task};
 
@@ -62,6 +63,8 @@ impl JobRepositories {
 pub struct JobTrees {
     primary: String,
     trees: BTreeMap<String, PathBuf>,
+    /// The run branch each tree was reset onto, by repository, when the job start knows it.
+    branches: BTreeMap<String, String>,
 }
 
 impl JobTrees {
@@ -70,7 +73,33 @@ impl JobTrees {
         Self {
             trees: BTreeMap::from([(primary.clone(), path)]),
             primary,
+            branches: BTreeMap::new(),
         }
+    }
+
+    /// The run branch the tree of `repo` was reset onto by the job start.
+    pub fn branch(&self, repo: &str) -> Option<&str> {
+        self.branches.get(repo).map(String::as_str)
+    }
+
+    /// The tree of each repository for the run, the primary first, each with its run branch;
+    /// empty for a job in one repository, which runs in its primary tree alone.
+    pub fn run_trees(&self) -> Vec<RepoTree> {
+        if self.trees.len() < 2 {
+            return Vec::new();
+        }
+        let tree = |repo: &str, path: &Path| RepoTree {
+            repo: repo.to_string(),
+            path: path.to_path_buf(),
+            branch: self.branch(repo).unwrap_or_default().to_string(),
+        };
+        std::iter::once(tree(&self.primary, self.primary()))
+            .chain(
+                self.iter()
+                    .filter(|(repo, _)| *repo != self.primary)
+                    .map(|(repo, path)| tree(repo, path)),
+            )
+            .collect()
     }
 
     /// The primary repository's name.
@@ -97,6 +126,10 @@ impl JobTrees {
 
     fn insert(&mut self, repo: String, path: PathBuf) {
         self.trees.insert(repo, path);
+    }
+
+    fn set_branch(&mut self, repo: String, branch: String) {
+        self.branches.insert(repo, branch);
     }
 }
 
@@ -349,10 +382,10 @@ where
                 }
             }
         }
-        match &mut trees {
-            None => trees = Some(JobTrees::new(repository.name.clone(), path)),
-            Some(trees) => trees.insert(repository.name.clone(), path),
-        }
+        let made =
+            trees.get_or_insert_with(|| JobTrees::new(repository.name.clone(), path.clone()));
+        made.insert(repository.name.clone(), path);
+        made.set_branch(repository.name.clone(), repository.run_branch.clone());
     }
     let trees = trees.expect("the primary repository is always started");
     Ok(StartedTrees {
@@ -378,6 +411,10 @@ pub struct LaneJobRequest {
     /// The job's repository, when its task names one with a branch; `None` runs it in a fresh
     /// run worktree as a hand start does.
     pub primary: Option<JobRepository>,
+    /// The job's further repositories ([`JobRepositories::extra`]): when the primary runs in the
+    /// lane's tree, each gets its tree as the primary does, else the job start waits. Empty for a
+    /// job in one repository.
+    pub extra: Vec<JobRepository>,
     /// The lanes of the table at their effective counts.
     pub table_lanes: Vec<LaneId>,
     pub save_max_file_bytes: u64,
@@ -402,6 +439,7 @@ pub fn prepare_lane_job(
         values,
         profile_env,
         primary,
+        extra,
         table_lanes,
         save_max_file_bytes,
         forbidden,
@@ -452,7 +490,7 @@ pub fn prepare_lane_job(
             locations: locations.clone(),
             table_lanes,
             primary,
-            extra: Vec::new(),
+            extra,
             save_max_file_bytes,
             forbidden: forbidden.clone(),
         };

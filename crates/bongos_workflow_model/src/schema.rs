@@ -33,7 +33,9 @@ pub fn json_schema(output: &[OutputField]) -> Value {
 /// The schema Codex's `--output-schema` strict mode accepts, derived from a node's schema
 /// `document`: every property is `required`, and a property the document does not require is
 /// nullable (`type` is `[T, "null"]`, an `enum` also lists `null`). The result check treats `null`
-/// as an absent optional field.
+/// as an absent optional field. Only the top level is made strict, so a document holding a
+/// `graph_edits` field (whose ops are a `oneOf` of objects with optional keys) is not one Codex
+/// accepts: validation refuses such a field on a node of the codex agent kind.
 pub fn json_schema_strict(document: &Value) -> Value {
     let mut strict = document.clone();
     let Some(root) = strict.as_object_mut() else {
@@ -89,7 +91,82 @@ fn field_schema(field_type: &FieldType) -> Value {
         FieldType::Number => json!({ "type": "number" }),
         FieldType::List(item) => json!({ "type": "array", "items": item_schema(*item) }),
         FieldType::Data => json!({}),
+        FieldType::GraphEdits => graph_edits_schema(),
     }
+}
+
+/// The schema of a `graph_edits` field: `{ "project"?, "ops": [op] }` where `op` is one of the
+/// graph operations.
+fn graph_edits_schema() -> Value {
+    let text = json!({ "type": "string", "minLength": 1 });
+    let texts = json!({ "type": "array", "items": { "type": "string" } });
+    let kind = json!({ "type": "string", "enum": ["after", "stacked_on"] });
+    let op = |name: &str, properties: Value, required: &[&str]| {
+        let mut properties = properties.as_object().cloned().unwrap_or_default();
+        properties.insert("op".to_string(), json!({ "const": name }));
+        let mut required = required.to_vec();
+        required.push("op");
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    };
+    json!({
+        "type": "object",
+        "properties": {
+            "project": { "type": "string" },
+            "ops": {
+                "type": "array",
+                "items": { "oneOf": [
+                    op("create", json!({
+                        "ref": text,
+                        "parent": text,
+                        "goal": text,
+                        "work_kind": { "type": "string" },
+                        "areas": texts,
+                        "size": { "type": "integer", "minimum": 0 },
+                        "repositories": texts,
+                        "todos": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "workflow": { "type": "string" },
+                                },
+                                "required": ["name"],
+                                "additionalProperties": false,
+                            },
+                        },
+                    }), &["parent", "goal"]),
+                    op("set", json!({
+                        "task": text,
+                        "goal": text,
+                        "work_kind": { "type": "string" },
+                        "size": { "type": "integer", "minimum": 0 },
+                        "areas": texts,
+                    }), &["task"]),
+                    op("move", json!({ "task": text, "parent": text }), &["task", "parent"]),
+                    op("remove", json!({ "task": text }), &["task"]),
+                    op("add_edge", json!({
+                        "from": text,
+                        "to": text,
+                        "kind": kind,
+                        "unblock": { "type": "string" },
+                    }), &["from", "to", "kind"]),
+                    op("remove_edge", json!({
+                        "from": text,
+                        "to": text,
+                        "kind": kind,
+                    }), &["from", "to", "kind"]),
+                ] },
+            },
+        },
+        "required": ["ops"],
+        "additionalProperties": false,
+    })
 }
 
 fn item_schema(item: ItemType) -> Value {
@@ -232,7 +309,7 @@ fn typed(field_type: &FieldType, value: &Value, path: &str) -> Result<TypedValue
         FieldType::Text => item(ItemType::Text, value, path),
         FieldType::Path => item(ItemType::Path, value, path),
         FieldType::Number => item(ItemType::Number, value, path),
-        FieldType::Data => Ok(TypedValue::Data(value.clone())),
+        FieldType::Data | FieldType::GraphEdits => Ok(TypedValue::Data(value.clone())),
         FieldType::List(item_type) => {
             let Value::Array(items) = value else {
                 return Err(wrong("a list"));

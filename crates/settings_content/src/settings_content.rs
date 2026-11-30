@@ -292,6 +292,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for graph edits: workflow steps that change the task graph.
+    pub graph_edits: Option<GraphEditsSettingsContent>,
+
     /// Settings for pools: named limits on how much work runs at once.
     pub pools: Option<PoolsSettingsContent>,
 
@@ -1776,6 +1779,21 @@ pub struct LanesSettingsContent {
     pub save_max_file_bytes: Option<u64>,
     /// How the engine host that runs lanes behaves.
     pub host: Option<LanesHostSettingsContent>,
+}
+
+/// Settings for graph edits: workflow steps that create, change, move and remove tasks.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GraphEditsSettingsContent {
+    /// Whether a workflow step may change the task graph. While it is off, a step that returns
+    /// graph edits fails with "graph edits are off (graph_edits.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The most landed graph edits `graph: show edits` lists.
+    ///
+    /// Default: 50
+    pub show_limit: Option<u32>,
 }
 
 /// What happens to a lane run that an interruption stopped.

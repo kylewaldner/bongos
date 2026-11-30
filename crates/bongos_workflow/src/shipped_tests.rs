@@ -19,7 +19,15 @@ use tempfile::TempDir;
 use crate::definitions::{
     DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
 };
-use crate::shipped::{DISPATCHERS, FILES, TEMPLATES, files_of, template};
+use crate::shipped::{
+    DISPATCHERS, FILES, LANDING_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template,
+    files_of, template,
+};
+
+/// The templates and the workflows landing checks start: every shipped definition with nodes.
+fn with_nodes() -> impl Iterator<Item = &'static Template> {
+    TEMPLATES.iter().chain(LANDING_WORKFLOWS)
+}
 
 fn contents(dir: &str, file: &str) -> &'static str {
     FILES
@@ -119,7 +127,7 @@ fn unbounded_back_edges(definition: &Definition) -> Vec<String> {
 
 #[test]
 fn every_shipped_back_edge_sets_its_own_max_passes() {
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         let loose = unbounded_back_edges(&definition(shipped.dir));
         assert!(
             loose.is_empty(),
@@ -140,15 +148,14 @@ fn the_shipped_set_has_the_four_definitions_and_every_file_belongs_to_one() {
     assert_eq!(paths.len(), FILES.len(), "no file is listed twice");
     for file in FILES {
         assert!(
-            TEMPLATES
-                .iter()
+            with_nodes()
                 .chain(DISPATCHERS)
                 .any(|template| file.path.starts_with(&format!("{}/", template.dir))),
             "{} belongs to no template",
             file.path
         );
     }
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         assert_eq!(definition(shipped.dir).name, shipped.name);
         assert_eq!(
             definition(shipped.dir).description.as_deref(),
@@ -166,7 +173,7 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len() + DISPATCHERS.len()
+        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
@@ -190,7 +197,7 @@ fn every_shipped_file_is_written_once_and_the_scripts_are_python() {
 #[test]
 fn prompts_name_no_host_and_models_are_the_newest_family() {
     let allowed_models = ["sonnet", "claude-opus-5-5"];
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         for (relative, text) in files_of(shipped) {
             if relative.ends_with(".md") {
                 let lower = text.to_lowercase();
@@ -232,7 +239,7 @@ fn prompts_name_no_host_and_models_are_the_newest_family() {
 /// field of a node that is not optional, or `item` in the node a fan-out feeds.
 #[test]
 fn prompt_references_name_declared_inputs_and_fields() {
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         let definition = definition(shipped.dir);
         let fan_targets: BTreeSet<&str> = definition
             .nodes
@@ -277,7 +284,7 @@ fn prompt_references_name_declared_inputs_and_fields() {
 
 #[test]
 fn programs_declare_the_permissions_they_need_and_no_mcp() {
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         let definition = definition(shipped.dir);
         for node in &definition.nodes {
             if let Some(permissions) = &node.permissions {
@@ -309,7 +316,7 @@ fn network_entries(dir: &str) -> Vec<String> {
 #[test]
 fn no_shipped_definition_names_a_dotted_host_in_its_network_entries() {
     let mut seen = 0;
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         for entry in network_entries(shipped.dir) {
             assert!(
                 !entry.contains('.'),
@@ -686,7 +693,225 @@ fn the_shipped_lanes_dispatcher_validates_and_is_no_template() {
 }
 
 #[test]
-fn only_three_shipped_workflows_run_programs_or_waits() {
+fn the_shipped_graph_edit_review_validates_reads_only_the_landing_and_ends_in_ship_or_revise() {
+    assert_eq!(
+        LANDING_WORKFLOWS
+            .iter()
+            .map(|shipped| shipped.name)
+            .collect::<Vec<_>>(),
+        [REVIEW_GRAPH_EDIT, REBALANCE]
+    );
+    let shipped = &LANDING_WORKFLOWS[0];
+    assert!(
+        FILES
+            .iter()
+            .any(|file| file.path == format!("{}/{DEFINITION_FILE}", shipped.dir))
+    );
+    assert!(
+        template(REVIEW_GRAPH_EDIT).is_none(),
+        "workflow: new never copies it"
+    );
+    let review = definition(shipped.dir);
+    assert_eq!(review.name, REVIEW_GRAPH_EDIT);
+    assert!(!review.dispatcher);
+    assert!(
+        bongos_workflow_model::project_subject_problems(&review).is_empty(),
+        "it starts as a project run on the change"
+    );
+    let inputs: BTreeSet<&str> = review
+        .inputs
+        .iter()
+        .filter(|input| input.required)
+        .map(|input| input.name.as_str())
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            crate::landing::CHANGE_TREE_INPUT,
+            crate::landing::CHANGE_MASTER_INPUT,
+            crate::landing::CHANGE_SUBJECT_INPUT,
+            crate::landing::CHANGE_SUMMARY_INPUT,
+        ]
+        .into_iter()
+        .collect()
+    );
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, Some(REVIEW_GRAPH_EDIT)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+
+    let mut run = runner(shipped.dir);
+    run.script(
+        "review",
+        [ok(json!({ "verdict": "ship", "review": "fine" }))],
+    );
+    assert_succeeded(&run.run());
+
+    let mut run = runner(shipped.dir);
+    run.script(
+        "review",
+        [ok(json!({ "verdict": "revise", "review": "split b" }))],
+    );
+    assert_eq!(
+        failed_end(&run.run()),
+        "revise: the review asks for changes"
+    );
+}
+
+/// The shipped rebalancer: a landing workflow, no template, a project run whose inputs are all
+/// optional, built-ins around one read-only agent, and a loop back through `analyze` bounded at
+/// two passes (the first proposal and one revision) that ends at `stuck`.
+#[test]
+fn the_shipped_rebalancer_validates_and_revises_once_before_it_is_stuck() {
+    let shipped = LANDING_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == REBALANCE)
+        .expect("the rebalancer is a landing workflow");
+    assert!(
+        template(REBALANCE).is_none(),
+        "workflow: new never copies it"
+    );
+    assert!(
+        !DISPATCHERS
+            .iter()
+            .any(|dispatcher| dispatcher.name == REBALANCE)
+    );
+    let rebalance = definition(shipped.dir);
+    assert_eq!(rebalance.name, REBALANCE);
+    assert!(bongos_workflow_model::project_subject_problems(&rebalance).is_empty());
+    assert!(rebalance.inputs.iter().all(|input| !input.required));
+    let inputs: Vec<&str> = rebalance
+        .inputs
+        .iter()
+        .map(|input| input.name.as_str())
+        .collect();
+    assert_eq!(inputs, ["change_tree", "master"]);
+    let uses: Vec<Option<&str>> = rebalance
+        .nodes
+        .iter()
+        .map(|node| node.use_node.as_ref().map(|used| used.value.as_str()))
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            Some(bongos_workflow_model::validate::REBALANCE_ANALYZE),
+            None,
+            Some(bongos_workflow_model::validate::REBALANCE_VERIFY),
+        ]
+    );
+    let propose = rebalance.node("propose").unwrap();
+    assert_eq!(
+        propose
+            .settings
+            .permission_mode
+            .as_deref()
+            .or(rebalance.defaults.permission_mode.as_deref()),
+        Some("plan")
+    );
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, Some(REBALANCE)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+
+    let analyzed = || ok(json!({ "brief": "needs", "problems": "none" }));
+    let proposed = || ok(json!({ "proposal": "{}" }));
+    let mut run = runner(shipped.dir);
+    run.script("analyze", [analyzed()]);
+    run.script("propose", [proposed()]);
+    run.script(
+        "verify",
+        [ok(
+            json!({ "result": "ok", "problems": "", "proposal": "{}" }),
+        )],
+    );
+    assert_succeeded(&run.run());
+
+    let revise =
+        || ok(json!({ "result": "revise", "problems": "task a is started", "proposal": "{}" }));
+    let mut run = runner(shipped.dir);
+    run.script("analyze", [analyzed(), analyzed()]);
+    run.script("propose", [proposed(), proposed()]);
+    run.script("verify", [revise(), revise()]);
+    let state = run.run();
+    let proposals = state
+        .finished
+        .iter()
+        .filter(|finished| finished.key.node == "propose")
+        .count();
+    assert_eq!(proposals, 2, "the first proposal and one revision");
+    assert_eq!(
+        failed_end(&state),
+        "stuck: the proposal stayed outside its bounds"
+    );
+}
+
+/// The rebalancer's prompt is the same for every project: it names no tag, size, lane, project
+/// or person, and holds no number.
+#[test]
+fn the_shipped_rebalancer_prompt_names_no_tag_size_lane_or_project() {
+    let prompt = contents("rebalance", "propose.md");
+    assert!(
+        !prompt.chars().any(|character| character.is_ascii_digit()),
+        "the prompt names a number"
+    );
+    let lower = prompt.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|character: char| !character.is_alphanumeric() && character != '-')
+        .collect();
+    for name in [
+        "bongos", "zed", "kotlin", "editor", "gpui", "search", "build", "feature", "kyle",
+    ] {
+        assert!(
+            !words
+                .iter()
+                .any(|word| *word == name || word.starts_with(&format!("{name}-"))),
+            "the prompt names '{name}'"
+        );
+    }
+    // Every placeholder in angle brackets is a kind of value, never a value.
+    for placeholder in prompt.split('<').skip(1) {
+        let name = placeholder.split('>').next().unwrap_or_default();
+        assert!(
+            ["task id", "tag", "todo id", "jobs", "lane kind"].contains(&name),
+            "the prompt names '<{name}>'"
+        );
+    }
+}
+
+/// A project's own `rebalance` shadows the shipped one: the name resolves to the project layer.
+#[test]
+fn a_project_layer_rebalance_overrides_the_shipped_one() {
+    let (temp, mut dirs) = shipped_dir_on_disk();
+    let project = temp.path().join("project");
+    let own = project.join("rebalance");
+    fs::create_dir_all(&own).unwrap();
+    let text = contents("rebalance", DEFINITION_FILE).replace(
+        "description = \"Refine dependency edges, area tags and sizes after the task list changes\"",
+        "description = \"Our own rebalancer\"",
+    );
+    fs::write(own.join(DEFINITION_FILE), text).unwrap();
+    fs::write(
+        own.join("propose.md"),
+        "Propose.\n{{nodes.analyze.brief}}\n",
+    )
+    .unwrap();
+    dirs.project = Some(project);
+    let resolution = bongos_workflow_model::layers::resolve(&dirs);
+    let resolved = resolution.get(REBALANCE).expect("rebalance resolves");
+    assert_eq!(
+        resolved.layer,
+        bongos_workflow_model::layers::Layer::Project
+    );
+    assert_eq!(
+        resolved.overrides,
+        [bongos_workflow_model::layers::Layer::Shipped]
+    );
+    let report = validate_definitions(&dirs, Some(REBALANCE)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+}
+
+#[test]
+fn only_four_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -707,7 +932,7 @@ fn only_three_shipped_workflows_run_programs_or_waits() {
     }
     assert_eq!(
         running,
-        ["babysit-pr", "implement-pr", "ship-pr"]
+        ["babysit-pr", "implement-pr", "rebalance", "ship-pr"]
             .map(String::from)
             .into_iter()
             .collect::<BTreeSet<_>>()

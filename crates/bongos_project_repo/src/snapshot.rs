@@ -55,7 +55,7 @@ pub struct Withheld {
 }
 
 /// The secret patterns and keys a snapshot withholds.
-pub(crate) struct Secrets {
+pub struct Secrets {
     patterns: Vec<Regex>,
     /// Dotted keys the schema marks secret (`linear.token`); a key without a dot matches that
     /// key name anywhere.
@@ -65,7 +65,7 @@ pub(crate) struct Secrets {
 impl Secrets {
     /// Fails closed: an invalid pattern stops the snapshot, since what it was meant to catch
     /// cannot be told apart. The error names the pattern, which is a setting, not a secret.
-    pub(crate) fn new(patterns: &[String], keys: &[String]) -> Result<Self> {
+    pub fn new(patterns: &[String], keys: &[String]) -> Result<Self> {
         let patterns = compile_secret_patterns(patterns).map_err(|error| {
             anyhow!("{error}; no snapshot is taken until the secret patterns are fixed")
         })?;
@@ -109,7 +109,7 @@ impl Secrets {
     }
 
     /// `text` redacted, for messages: never fails, never returns a secret.
-    pub(crate) fn clean(&self, text: &str) -> String {
+    pub fn clean(&self, text: &str) -> String {
         self.redact(text).unwrap_or_else(|| text.to_string())
     }
 

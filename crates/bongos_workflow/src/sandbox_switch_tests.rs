@@ -60,6 +60,7 @@ fn judge_roots(master_root: &Path, change_root: &Path) -> ApprovalOpinion {
         change: &tree,
         master_root,
         change_root,
+        stamp_paths: &[],
     })
 }
 

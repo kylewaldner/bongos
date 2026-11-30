@@ -324,6 +324,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
             passes: BTreeMap::new(),
             cost_usd: 0.0,
         },
+        graph_edits: BTreeMap::new(),
         settings: Value::Null,
         paths: Paths {
             worktree: launch.cwd.clone(),
@@ -369,6 +370,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         node_result: launch.record_dir.join("node-result.json"),
         permit,
         mode: *mode,
+        trees: Vec::new(),
     })
 }
 

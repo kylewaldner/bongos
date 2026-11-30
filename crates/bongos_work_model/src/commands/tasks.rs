@@ -500,6 +500,9 @@ pub struct StartedBranch {
     pub branch: String,
     pub base: String,
     pub base_sha: String,
+    /// What a start hook that failed after the branch was made says ("started in <primary>;
+    /// <repository> failed: <reason>"); the branch stands either way.
+    pub after_start: Option<String>,
 }
 
 /// A branch-only start (a lane runs the leaf in its own tree): record the branch just cut for an

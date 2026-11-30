@@ -11,6 +11,8 @@ pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_keymap_tests;
 #[cfg(test)]
+mod graph_keymap_tests;
+#[cfg(test)]
 mod inbox_keymap_tests;
 #[cfg(test)]
 mod isearch_keymap_tests;
@@ -790,6 +792,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
+        bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
@@ -5694,6 +5697,7 @@ mod tests {
                 "git_panel",
                 "git_picker",
                 "go_to_line",
+                "graph",
                 "highlights_tree_view",
                 "hook",
                 "icon_theme_selector",
@@ -5738,6 +5742,7 @@ mod tests {
                 "recent_projects",
                 "remote_debug",
                 "repl",
+                "repository",
                 "search",
                 "settings",
                 "settings_editor",

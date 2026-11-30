@@ -212,12 +212,16 @@ pub fn start_change(
 /// The completion of the run's todo: 03's `advance` on exactly that todo ([`locate_todo`]),
 /// refused with [`TODO_MOVED`] when it moved or was done, or with 03's own reason (the ships rule
 /// of a stacked leaf) when that refuses.
+///
+/// A task that became a group while the run worked on it (its own graph edits gave it children,
+/// feature 52's Risk 4) keeps the run's todo, and 03's `complete_run_todo` completes exactly that
+/// todo there too.
 pub fn complete_change(tree: &WorkTree, ctx: &Context, task_id: &str, todo: &TodoRef) -> Outcome {
     let task = tree
         .task_by_id(task_id)
         .ok_or_else(|| format!("no task {task_id} is loaded"))?;
     let index = locate_todo(task, todo).ok_or_else(|| TODO_MOVED.to_string())?;
-    commands::advance_todo(tree, ctx, task_id, Some(index), false)
+    commands::complete_run_todo(tree, ctx, task_id, index)
 }
 
 /// `run failed: <reason> at <node>` in the history; the todo stays open.

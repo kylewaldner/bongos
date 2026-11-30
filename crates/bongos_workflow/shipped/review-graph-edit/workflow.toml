@@ -1,0 +1,39 @@
+schema = 1
+name = "review graph edit"
+description = "Review a workflow's change to a project's tasks before it lands"
+start = "review"
+
+# Started by the project's `graph-review` landing check on the change itself, in the change's
+# tree, which it reads and never writes. The landing gives every input.
+[inputs]
+change_tree = { type = "text", from = "landing.change_tree" }
+change_master = { type = "text", from = "landing.change_master" }
+change_subject = { type = "text", from = "landing.change_subject" }
+change_summary = { type = "text", from = "landing.change_summary" }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "dontAsk"
+allowed_tools = ["Read", "Glob", "Grep"]
+max_turns = 30
+max_cost_usd = 2.0
+max_minutes = 15
+retries = 1
+
+[nodes.review]
+kind = "agent"
+purpose = "Judge a workflow's change to the task graph"
+prompt = "review.md"
+output = { verdict = { type = "choice", values = ["ship", "revise"] }, review = { type = "text" } }
+routes = [
+  { when = { verdict = "ship" }, to = "ship" },
+  { when = { verdict = "revise" }, to = "revise" },
+]
+
+[ends.ship]
+kind = "success"
+
+[ends.revise]
+kind = "failure"
+reason = "the review asks for changes"

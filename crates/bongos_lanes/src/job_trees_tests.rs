@@ -218,11 +218,22 @@ trees = [{ repo = "app", mode = "persistent" }]
 /// The preparation of a job on build-1 of `text`, its repository `primary`, with the fixture's
 /// locations and git, no profile and free space everywhere.
 fn lane_job(fixture: &Fixture, text: &str, primary: Option<JobRepository>) -> LaneJobRequest {
+    lane_job_with(fixture, text, primary, Vec::new())
+}
+
+/// [`lane_job`] with the further repositories `extra`.
+pub(crate) fn lane_job_with(
+    fixture: &Fixture,
+    text: &str,
+    primary: Option<JobRepository>,
+    extra: Vec<JobRepository>,
+) -> LaneJobRequest {
     let table = table(text);
     let lane = LaneId::new("build", 1);
     let from = primary
         .iter()
-        .map(|primary| (primary.name.clone(), primary.add_from.clone()))
+        .chain(&extra)
+        .map(|repository| (repository.name.clone(), repository.add_from.clone()))
         .collect();
     LaneJobRequest {
         prepare: PrepareRequest {
@@ -247,6 +258,7 @@ fn lane_job(fixture: &Fixture, text: &str, primary: Option<JobRepository>) -> La
         },
         profile_env: Vec::new(),
         primary,
+        extra,
         table_lanes: lanes(),
         save_max_file_bytes: 1000,
         forbidden: fixture.forbidden(),
@@ -308,6 +320,36 @@ async fn a_prepared_job_runs_in_its_lane_tree_reset_onto_its_run_branch_with_the
             ]
         ),
         "left by the halted run"
+    );
+}
+
+#[gpui::test]
+async fn a_further_repository_with_no_lane_tree_beside_the_primarys_waits(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    // The binding lists app alone: lib would need a fresh tree beside the lane's tree.
+    let fixture = Fixture::build(ENV_TABLE, |_| None);
+    git(&fixture.lib, &["branch", TASK_BRANCH, "main"]);
+    let extra = JobRepository::for_task("lib", fixture.lib.clone(), TASK_BRANCH, RUN_1, 1, None);
+    let request = lane_job_with(
+        &fixture,
+        ENV_TABLE,
+        Some(fixture.task_job(RUN_1, None)),
+        vec![extra],
+    );
+    let reason = cx
+        .update(|cx| prepare_lane_job(request, cx))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&reason, WaitReason::Environment(text) if text.contains("lib has no lane tree")),
+        "{reason:?}"
+    );
+    assert_eq!(
+        git(&fixture.lib, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        1
     );
 }
 

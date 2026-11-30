@@ -24,6 +24,8 @@ perf-timing = { max-threads = 1 }
 #     best of three runs.
 #   bongos_navigation perf_tests: the first batch of find in files must arrive within 100 ms on a
 #     20,000-file project, best of three runs.
+#   bongos_graph perf_tests: the rebalance check's fast path on a 200-task graph must take under
+#     5 s in all over one landing.
 #   bongos_markdown_model perf_tests: parsing a generated 5 MB document must stay under 500 ms,
 #     best of three runs.
 #   bongos_markdown perf_tests: a keystroke in a live buffer at the 5 MB limit must stay under 8 ms,
@@ -45,6 +47,7 @@ filter = '''
 | (package(=bongos_navigation) & test(perf_tests::))
 | (package(=bongos_isearch) & test(perf_tests::))
 | (package(=bongos_query_replace) & test(perf_tests::))
+| (package(=bongos_graph) & test(perf_tests::))
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
@@ -94,6 +97,7 @@ not (
 | (package(=bongos_navigation) & test(perf_tests::))
 | (package(=bongos_isearch) & test(perf_tests::))
 | (package(=bongos_query_replace) & test(perf_tests::))
+| (package(=bongos_graph) & test(perf_tests::))
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
@@ -118,6 +122,7 @@ default-filter = '''
 | (package(=bongos_navigation) & test(perf_tests::))
 | (package(=bongos_isearch) & test(perf_tests::))
 | (package(=bongos_query_replace) & test(perf_tests::))
+| (package(=bongos_graph) & test(perf_tests::))
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))

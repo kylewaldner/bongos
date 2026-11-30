@@ -6,7 +6,8 @@
 //! `merge` brings the run branch into the task branch in the task worktree
 //! ([`builtin_merge::merge`]); `with.style` is `ff-or-merge` (the default), `ff-only` or
 //! `merge-commit`. A conflict fails the try naming the files, with nothing left half done.
-//! [`BuiltinNode::recover`] aborts a merge a crash left half done in the task worktree.
+//! [`BuiltinNode::recover`] aborts a merge a crash left half done in the task worktree. A run in
+//! several repositories merges each of `with.repos` in order ([`merge_repos`]).
 //!
 //! `wait` has no runner to sleep for it, so its thread does the polling (D9): a pass that is
 //! [`WaitOutcome::Waiting`] sleeps `with.interval_minutes` (default 5) on the [`WaitClock`] and
@@ -29,7 +30,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::unsandboxed;
-use bongos_workflow_model::{Failure, FailureReason, NodeKey};
+use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey};
 use sandbox::{GitSandboxPolicy, Sandbox, SandboxFsPolicy, SandboxNetPolicy, SandboxPolicy};
 use serde_json::{Value, json};
 
@@ -39,6 +40,7 @@ use crate::builtin_wait::{self, SandboxWrap, WaitCondition, WaitLaunch, WaitOutc
 use crate::dispatch_program::{
     NO_ORIGIN, REMOTE_ENTRY, expand_remote, remote_hosts, scratch_dir, task_remote_url,
 };
+use crate::merge_repos;
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunBinding};
 use crate::worktrees::{At, Git, common_dir_of, task_git_dir};
@@ -75,13 +77,46 @@ const SLEEP_SLICE: Duration = Duration::from_secs(1);
 
 /// Registers the `merge` and `wait` built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
-    BuiltinNodes::register("merge", Arc::new(MergeNode::new(Git::new("git"))), cx);
+    let merge = MergeNode::new(Git::new("git"));
+    follow_checkouts(merge.checkouts.clone(), cx);
+    BuiltinNodes::register(merge_repos::MERGE_USE, Arc::new(merge), cx);
     BuiltinNodes::register(
         "wait",
         Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh")),
         cx,
     );
 }
+
+/// The primary checkout of each repository of `work.repositories` by name, kept current with the
+/// settings: where the merge reads a further repository's trusted git directory.
+fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
+    use ::settings::Settings as _;
+    fn read(cx: &gpui::App) -> BTreeMap<String, PathBuf> {
+        let Some(settings) = bongos_work::WorkSettings::try_get(cx) else {
+            return BTreeMap::new();
+        };
+        settings
+            .repositories
+            .iter()
+            .map(|repository| {
+                (
+                    repository.name.clone(),
+                    bongos_work::expand_home(&repository.path),
+                )
+            })
+            .collect()
+    }
+    if cx.has_global::<::settings::SettingsStore>() {
+        *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+        cx.observe_global::<::settings::SettingsStore>(move |cx| {
+            *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+        })
+        .detach();
+    }
+}
+
+/// The primary checkout of each repository by name.
+type Checkouts = Arc<Mutex<BTreeMap<String, PathBuf>>>;
 
 type TryId = (String, NodeKey, u32);
 
@@ -245,9 +280,14 @@ fn node_with<'a>(start: &BuiltinStart<'a>) -> Result<&'a toml::Table, Failure> {
 pub struct MergeNode {
     git: Git,
     tries: Tries,
-    /// The task worktree and the run's git directory each run's merge started in, for [`BuiltinNode::recover`].
-    worktrees: Mutex<HashMap<String, (PathBuf, PathBuf)>>,
+    /// Each task worktree a run's merge wrote, with the git directory that trusts it, for
+    /// [`BuiltinNode::recover`].
+    worktrees: Arc<Mutex<HashMap<String, Vec<(PathBuf, PathBuf)>>>>,
     recoveries: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The primary checkout of each repository by name (`work.repositories`).
+    checkouts: Checkouts,
+    /// The `RepoMerged` events not yet handed to the runtime, by run.
+    events: Arc<Mutex<Vec<(String, Event)>>>,
 }
 
 impl MergeNode {
@@ -255,15 +295,32 @@ impl MergeNode {
         Self {
             git,
             tries: Tries::default(),
-            worktrees: Mutex::default(),
+            worktrees: Arc::default(),
             recoveries: Mutex::default(),
+            checkouts: Arc::default(),
+            events: Arc::default(),
         }
+    }
+
+    /// The primary checkout of each repository by name, instead of `work.repositories`.
+    pub fn with_checkouts(self, checkouts: BTreeMap<String, PathBuf>) -> Self {
+        *self
+            .checkouts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = checkouts;
+        self
     }
 
     /// Waits for `count` tries to end and returns them.
     #[cfg(test)]
     pub(crate) fn wait_finished(&self, count: usize) -> Vec<Finish> {
         self.tries.wait_for(count)
+    }
+
+    /// Waits until `count` tries ended in all, leaving them for [`BuiltinNode::poll`].
+    #[cfg(test)]
+    pub(crate) fn wait_ended(&self, count: usize) {
+        self.tries.wait_ended(count);
     }
 
     /// Waits for the recoveries `recover` started.
@@ -275,11 +332,10 @@ impl MergeNode {
         }
     }
 
-    fn request(start: &BuiltinStart<'_>) -> Result<MergeRequest, Failure> {
-        let binding = binding(start)?;
+    fn style(start: &BuiltinStart<'_>) -> Result<MergeStyle, Failure> {
         let with = node_with(start)?;
-        let style = match with.get("style").and_then(toml::Value::as_str) {
-            None => MergeStyle::default(),
+        match with.get("style").and_then(toml::Value::as_str) {
+            None => Ok(MergeStyle::default()),
             Some(text) => MergeStyle::parse(text).ok_or_else(|| {
                 invalid(
                     start.key,
@@ -287,8 +343,12 @@ impl MergeNode {
                         "`with.style` must be \"ff-or-merge\", \"ff-only\" or \"merge-commit\", not \"{text}\""
                     ),
                 )
-            })?,
-        };
+            }),
+        }
+    }
+
+    fn request(start: &BuiltinStart<'_>, style: MergeStyle) -> Result<MergeRequest, Failure> {
+        let binding = binding(start)?;
         let (Some(task_worktree), Some(task_branch)) =
             (&binding.checkout.worktree, &binding.checkout.branch)
         else {
@@ -357,20 +417,63 @@ async fn abort_half_done(git: &Git, worktree: &Path, run_git_dir: &Path) {
 
 impl BuiltinNode for MergeNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
-        let request = Self::request(&start)?;
+        let style = Self::style(&start)?;
+        let checkouts = self
+            .checkouts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let git = self.git.clone();
+        let key = start.key.clone();
+        let run = start.run.to_string();
+        let id = (run.clone(), key.clone(), start.try_number);
+        if let Some(multi) = merge_repos::plan(&start, style, &checkouts)? {
+            self.worktrees
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run.clone(), Vec::new());
+            let events = self.events.clone();
+            let worktrees = self.worktrees.clone();
+            return self.tries.spawn(id, move |tries, id| {
+                let merged_one = |event: Event| {
+                    events
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((run.clone(), event));
+                };
+                let merging = |worktree: &Path, git_dir: &Path| {
+                    worktrees
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .entry(run.clone())
+                        .or_default()
+                        .push((worktree.to_path_buf(), git_dir.to_path_buf()));
+                };
+                futures::executor::block_on(merge_repos::run(
+                    &git,
+                    &multi,
+                    &key,
+                    &merged_one,
+                    &merging,
+                    &|| tries.cancelled(id),
+                ))
+            });
+        }
+        let request = Self::request(&start, style)?;
         self.worktrees
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
-                start.run.to_string(),
-                (request.task_worktree.clone(), request.run_git_dir.clone()),
+                run,
+                vec![(request.task_worktree.clone(), request.run_git_dir.clone())],
             );
-        let git = self.git.clone();
-        let key = start.key.clone();
-        let id = (start.run.to_string(), key.clone(), start.try_number);
         self.tries.spawn(id, move |_, _| {
             futures::executor::block_on(run_merge(&git, &request, &key))
         })
+    }
+
+    fn take_events(&self) -> Vec<(String, Event)> {
+        std::mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn poll(&self) -> Vec<Finish> {
@@ -382,7 +485,7 @@ impl BuiltinNode for MergeNode {
     }
 
     fn recover(&self, run: &str, _keys: &[NodeKey]) {
-        let Some((worktree, git_dir)) = self
+        let Some(worktrees) = self
             .worktrees
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -394,7 +497,11 @@ impl BuiltinNode for MergeNode {
         let git = self.git.clone();
         let handle = std::thread::Builder::new()
             .name("workflow-merge-recover".to_string())
-            .spawn(move || futures::executor::block_on(abort_half_done(&git, &worktree, &git_dir)));
+            .spawn(move || {
+                for (worktree, git_dir) in worktrees {
+                    futures::executor::block_on(abort_half_done(&git, &worktree, &git_dir));
+                }
+            });
         if let Ok(handle) = handle {
             self.recoveries
                 .lock()

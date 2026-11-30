@@ -59,6 +59,11 @@ pub fn reasons(state: &RunState) -> Vec<String> {
             .values()
             .map(|failure| format!("check had no verdict: {}", failure.detail.trim())),
     );
+    // Waiting at its end while its graph edits land. A gate opens only once they landed (the
+    // final merge), so with one open the run waits on that, not on the landing.
+    if state.ending.is_some() && state.open_gates.is_empty() {
+        found.push(crate::graph_edits::RUN_END_LANDING.to_string());
+    }
     if let Some(pending) = &state.consent_pending {
         found.push(format!(
             "sandbox: {} needs your answer",
@@ -76,6 +81,14 @@ fn pending_node(pending: &ConsentPending) -> &str {
 /// The tasks of the active runs that need Kyle, with why: the runs this process drives and those
 /// it shows for another process.
 pub fn needs_you<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<NeedsYou> {
+    needs_you_with(lifecycle, |_, reason| reason)
+}
+
+/// [`needs_you`] with each reason passed through `word` with its run first.
+fn needs_you_with<R: Runner>(
+    lifecycle: &Lifecycle<R>,
+    word: impl Fn(&str, String) -> String,
+) -> Vec<NeedsYou> {
     let mut found = Vec::new();
     for run in lifecycle.shown_active_runs() {
         let (Some(state), Some(task)) =
@@ -86,7 +99,7 @@ pub fn needs_you<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<NeedsYou> {
         for reason in reasons(&state) {
             found.push(NeedsYou {
                 task_id: task.to_string(),
-                reason,
+                reason: word(&run, reason),
             });
         }
     }
@@ -99,8 +112,15 @@ struct WorkflowNeedsYou {
 }
 
 impl NeedsYouSource for WorkflowNeedsYou {
-    fn needs_you(&self, _: &App) -> Vec<NeedsYou> {
-        needs_you(&self.engine.lifecycle())
+    fn needs_you(&self, cx: &App) -> Vec<NeedsYou> {
+        // A run waiting while its run-end graph edits land says how the landing waits.
+        let lifecycle = self.engine.lifecycle();
+        needs_you_with(&lifecycle, |run, reason| {
+            if reason != crate::graph_edits::RUN_END_LANDING {
+                return reason;
+            }
+            crate::graph_edits::run_end_line(&lifecycle, run, cx).unwrap_or(reason)
+        })
     }
 }
 

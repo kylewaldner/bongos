@@ -271,6 +271,21 @@
     },
   },
   {
+    "context": "GraphEditsView",
+    "bindings": {
+      "enter": "menu::Confirm",
+      "g": "graph::RefreshEdits",
+      "l": "graph::ShowEditLanding",
+    },
+  },
+  {
+    "context": "RepositoryTreesView",
+    "bindings": {
+      "enter": "menu::Confirm",
+      "g": "repository::RefreshTrees",
+    },
+  },
+  {
     "context": "ProposalView",
     "bindings": {
       "enter": "proposal::Descend",

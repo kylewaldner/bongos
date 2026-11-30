@@ -250,6 +250,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
+            trees: &[],
         },
     )
 }

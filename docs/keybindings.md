@@ -37,6 +37,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## graph
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `graph::Rebalance` (`f shift-l b`) | `ctrl-c f shift-l b` / `ctrl-c f shift-l b` | `ctrl-k b f shift-l b`, `space f shift-l b` / `cmd-k b f shift-l b`, `space f shift-l b` | `ctrl-k b f shift-l b` / `cmd-k b f shift-l b` |
+| `graph::ShowEdits` (`f shift-l e`) | `ctrl-c f shift-l e` / `ctrl-c f shift-l e` | `ctrl-k b f shift-l e`, `space f shift-l e` / `cmd-k b f shift-l e`, `space f shift-l e` | `ctrl-k b f shift-l e` / `cmd-k b f shift-l e` |
+
 ## hook
 
 | Command | Emacs | Vim | VS Code |
@@ -122,6 +129,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `queue::Requeue` (`f shift-l shift-q`) | `ctrl-c f shift-l shift-q` / `ctrl-c f shift-l shift-q` | `ctrl-k b f shift-l shift-q`, `space f shift-l shift-q` / `cmd-k b f shift-l shift-q`, `space f shift-l shift-q` | `ctrl-k b f shift-l shift-q` / `cmd-k b f shift-l shift-q` |
 | `queue::Show` (`f shift-l q`) | `ctrl-c f shift-l q` / `ctrl-c f shift-l q` | `ctrl-k b f shift-l q`, `space f shift-l q` / `cmd-k b f shift-l q`, `space f shift-l q` | `ctrl-k b f shift-l q` / `cmd-k b f shift-l q` |
+
+## repository
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
 
 ## task
 
@@ -233,6 +246,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ChatList` | `r` | `chat::Rename` |
 | `ChatList` | `t` | `chat::ToggleAllTasks` |
 | `ChatList` | `u` | `chat::Restore` |
+| `GraphEditsView` | `enter` | `menu::Confirm` |
+| `GraphEditsView` | `g` | `graph::RefreshEdits` |
+| `GraphEditsView` | `l` | `graph::ShowEditLanding` |
 | `LandingView` | `r` | `project::ResolveSplit` |
 | `LanesPoolsSection` | `z` | `pool::Release` |
 | `LanesView` | `S` | `lanes_view::StopLane` |
@@ -254,6 +270,8 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `QueueView` | `n` | `menu::SelectNext` |
 | `QueueView` | `o` | `queue::OpenRun` |
 | `QueueView` | `p` | `menu::SelectPrevious` |
+| `RepositoryTreesView` | `enter` | `menu::Confirm` |
+| `RepositoryTreesView` | `g` | `repository::RefreshTrees` |
 | `RunView` | `a` | `workflow::Approve` |
 | `RunView` | `enter` | `workflow::OpenLogs` |
 | `RunView` | `g` | `workflow::ToggleGraph` |
