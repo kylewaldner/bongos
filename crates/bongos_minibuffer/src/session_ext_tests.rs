@@ -9,7 +9,8 @@ use bongos_minibuffer_model::Cancel;
 use db::kvp::KeyValueStore;
 use futures::channel::mpsc;
 use gpui::{
-    BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle,
+    Action, BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext,
+    WindowHandle,
 };
 use picker::PickerDelegate as _;
 use project::Project;
@@ -308,4 +309,40 @@ async fn minibuffer_ext_on_history_entry_runs_after_history_prev(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(input(&workspace, cx), "b");
     assert_eq!(entries.borrow().len(), 1);
+}
+
+#[gpui::test]
+async fn minibuffer_ext_hints_and_status_reach_the_picker_delegate(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx).await;
+    let cx = &mut cx;
+    let handle = open_session(
+        &workspace,
+        cx,
+        session(fixed(&["alpha"]))
+            .hint(minibuffer::Confirm, "open")
+            .hint(minibuffer::Actions, "actions"),
+    );
+    let hints_and_status = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        view(workspace, cx).read_with(cx, |view, cx| {
+            let delegate = &view.picker.read(cx).delegate;
+            let hints: Vec<_> = delegate
+                .minibuffer_hints(cx)
+                .into_iter()
+                .map(|hint| (hint.action.name(), hint.label.to_string()))
+                .collect();
+            (hints, delegate.minibuffer_status(cx))
+        })
+    };
+    let (hints, status) = hints_and_status(&workspace, cx);
+    assert_eq!(
+        hints,
+        [
+            (Action::name(&minibuffer::Confirm), "open".to_string()),
+            (Action::name(&minibuffer::Actions), "actions".to_string()),
+        ]
+    );
+    assert_eq!(status, None, "an empty status is not carried");
+    cx.update(|_, cx| handle.set_status("no such file", cx));
+    let (_, status) = hints_and_status(&workspace, cx);
+    assert_eq!(status.as_deref(), Some("no such file"));
 }

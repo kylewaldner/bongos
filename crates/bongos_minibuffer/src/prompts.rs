@@ -10,7 +10,9 @@ use gpui::{
     WeakEntity, Window, prelude::*,
 };
 use ui::prelude::*;
-use workspace::{DismissDecision, ModalView, Workspace};
+use workspace::{
+    DismissDecision, MinibufferHost, ModalView, PromptPlacement, Workspace, minibuffer_host,
+};
 
 use crate::session::{Outcome, Session, open};
 
@@ -36,6 +38,7 @@ pub struct ReadKey {
     any_char: bool,
     on_answer: Option<Box<dyn FnOnce(char, &mut Window, &mut App)>>,
     on_cancel: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
+    placement: PromptPlacement,
 }
 
 impl ReadKey {
@@ -48,7 +51,14 @@ impl ReadKey {
             any_char: false,
             on_answer: None,
             on_cancel: None,
+            placement: PromptPlacement::Picker,
         }
+    }
+
+    /// Marks the prompt as a short question answered in place rather than a picker.
+    pub fn inline(mut self) -> Self {
+        self.placement = PromptPlacement::Inline;
+        self
     }
 
     /// Declares a key that answers, with the label shown after it.
@@ -100,6 +110,9 @@ pub struct ReadKeyView {
     done: bool,
     on_answer: Option<Box<dyn FnOnce(char, &mut Window, &mut App)>>,
     on_cancel: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
+    placement: PromptPlacement,
+    /// Where the prompt opened, fixed for its life.
+    drawn_in: Option<MinibufferHost>,
 }
 
 /// Opens `prompt` as the workspace's modal, replacing the one that is open (which ends as
@@ -118,6 +131,7 @@ pub fn read_key(
         any_char,
         on_answer,
         on_cancel,
+        placement,
     } = prompt;
     let weak = cx.entity().downgrade();
     let mut parts = Some((prompt, keys, on_answer, on_cancel));
@@ -135,6 +149,8 @@ pub fn read_key(
             done: false,
             on_answer,
             on_cancel,
+            placement,
+            drawn_in: minibuffer_host(host, placement, cx),
         }
     });
 }
@@ -302,6 +318,10 @@ impl ModalView for ReadKeyView {
         Some(self.host)
     }
 
+    fn prompt_placement(&self) -> PromptPlacement {
+        self.placement
+    }
+
     /// Always lets the prompt go. C-g bound to `minibuffer::Cancel` lands here, so it answers the
     /// default like the key does; with none, the prompt ends as cancelled.
     fn on_before_dismiss(
@@ -314,9 +334,68 @@ impl ModalView for ReadKeyView {
     }
 }
 
+impl ReadKeyView {
+    /// The outline of a key's button: the focus border for the default key, the border otherwise.
+    pub(crate) fn outline(&self, key: char, cx: &App) -> gpui::Hsla {
+        let colors = cx.theme().colors();
+        if self.default == Some(key) {
+            colors.border_focused
+        } else {
+            colors.border
+        }
+    }
+
+    /// The compact dialog body: the question in a larger size, then one button per declared key.
+    fn render_dialog_body(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let colors = cx.theme().colors().clone();
+        let buttons = self.keys.iter().map(|(key, label)| {
+            let key = *key;
+            let outline = self.outline(key, cx);
+            h_flex()
+                .id(SharedString::from(format!(
+                    "minibuffer-read-key-button-{key}"
+                )))
+                .debug_selector(move || format!("minibuffer-read-key-button-{key}"))
+                .gap_2()
+                .px_3()
+                .py_1()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(outline)
+                .bg(colors.surface_background)
+                .cursor_pointer()
+                .child(Label::new(label.clone()))
+                .child(
+                    Label::new(key.to_string())
+                        .buffer_font(cx)
+                        .color(Color::Muted),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.finish(Some(key), true, window, cx);
+                    cx.stop_propagation();
+                }))
+        });
+        v_flex()
+            .id("minibuffer-read-key")
+            .debug_selector(|| "minibuffer-read-key-dialog".into())
+            .key_context("ReadKey")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(Label::new(self.prompt.clone()).size(LabelSize::Large))
+            .child(h_flex().gap_2().children(buttons))
+    }
+}
+
 impl Render for ReadKeyView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let routed = workspace::routes_to_minibuffer(self.host, cx);
+        if self.drawn_in == Some(MinibufferHost::Dialog) {
+            return self.render_dialog_body(cx).into_any_element();
+        }
+        let in_strip = self.drawn_in == Some(MinibufferHost::Strip);
         h_flex()
             .id("minibuffer-read-key")
             .key_context("ReadKey")
@@ -324,7 +403,7 @@ impl Render for ReadKeyView {
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .gap_2()
             .px_2()
-            .when(!routed, |this| this.py_1().min_w(rems(24.)))
+            .when(!in_strip, |this| this.py_1().min_w(rems(24.)))
             .child(Label::new(self.prompt.clone()))
             .children(self.keys.iter().map(|(key, label)| {
                 h_flex()
@@ -332,5 +411,6 @@ impl Render for ReadKeyView {
                     .child(Label::new(key.to_string()).color(Color::Accent))
                     .child(Label::new(label.clone()).color(Color::Muted))
             }))
+            .into_any_element()
     }
 }

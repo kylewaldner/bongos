@@ -122,8 +122,9 @@ pub(crate) async fn env(cx: &mut TestAppContext) -> Env {
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for =
-                    Some(vec!["messages".to_string()]);
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
+                minibuffer.enabled_for = Some(vec!["messages".to_string()]);
             });
         });
     });

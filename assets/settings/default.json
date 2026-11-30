@@ -2698,7 +2698,7 @@
     // "command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint",
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
-    // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory".
+    // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "set_style".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2723,7 +2723,8 @@
       "go_to_file",
       "find_in_files",
       "search_buffer_lines",
-      "find_directory"
+      "find_directory",
+      "set_style"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2735,6 +2736,9 @@
     // Delay in milliseconds before the minibuffer shows the keys typed so far of a pending
     // key sequence.
     "key_hint_delay": 500,
+    // Where routed prompts open. "modal": pickers open in a centered dialog and inline
+    // questions stay in the strip. "minibuffer": every routed prompt opens in the strip.
+    "style": "modal",
   },
   // Settings for the navigation pickers: the buffer switcher, go to file and find in files.
   "navigation": {
