@@ -6,7 +6,7 @@ use bongos_workflow_model::record::{RunToml, StartedBy};
 
 /// The built-in program a rebalancer's verify node uses: a definition with such a node lands its
 /// edits at its end.
-pub const REBALANCE_VERIFY: &str = "rebalance-verify";
+pub use bongos_workflow_model::validate::REBALANCE_VERIFY;
 
 /// Whether the run of `def` recorded as `record` lands its graph edits when it reaches its
 /// success end: its `[graph_edits]` says `land_at = "run-end"`, or it has a node using
