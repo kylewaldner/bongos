@@ -1,7 +1,9 @@
+use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 
 use crate::{
-    self as settings, KeybindSource, KeymapFile, Leader, VIM_KEYMAP_PATH,
+    self as settings, KeybindSource, KeymapFile, Leader, MetaModifier, VIM_KEYMAP_PATH,
+    meta_keymap,
     settings_content::{BaseKeymapContent, MacMetaKeyContent},
 };
 use gpui::{App, KeyBinding};
@@ -104,6 +106,7 @@ pub enum KeymapPart {
     Asset {
         path: &'static str,
         source: KeybindSource,
+        transform: PartTransform,
     },
     /// The leader rows derived from the bundled Emacs keymap at `emacs`, for the platform the
     /// part was built for (macOS when `macos` is true), bound with the given source.
@@ -115,15 +118,95 @@ pub enum KeymapPart {
     },
 }
 
+/// How a bundled keymap asset is rewritten before it is loaded, for Command as Meta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartTransform {
+    /// Loaded as written.
+    None,
+    /// Every `alt` binding is rewritten to its `cmd` chord.
+    AltToCmd,
+    /// `alt` bindings are rewritten to `cmd`; the other bindings whose first keystroke is taken
+    /// by a translated row are dropped.
+    AltToCmdDropTaken,
+    /// Bindings whose first keystroke is taken by a translated row are dropped, and so are
+    /// Option plus printable key bindings.
+    DropMetaTaken,
+}
+
 impl KeymapPart {
     const fn asset(path: &'static str, source: KeybindSource) -> Self {
-        Self::Asset { path, source }
+        Self::Asset {
+            path,
+            source,
+            transform: PartTransform::None,
+        }
+    }
+
+    const fn transformed(self, transform: PartTransform) -> Self {
+        match self {
+            Self::Asset { path, source, .. } => Self::Asset {
+                path,
+                source,
+                transform,
+            },
+            leader => leader,
+        }
+    }
+
+    /// The first keystrokes of the rows this part translates to `cmd`; empty for a part that
+    /// does not translate.
+    pub fn translated_first_keystrokes(&self) -> anyhow::Result<HashSet<String>> {
+        match *self {
+            KeymapPart::Asset {
+                path,
+                transform: PartTransform::AltToCmd | PartTransform::AltToCmdDropTaken,
+                ..
+            } => {
+                let sections = KeymapFile::asset_sections(path)?;
+                let (translated, _) = meta_keymap::split_translated(&sections);
+                Ok(meta_keymap::taken_first_keystrokes(&translated))
+            }
+            _ => Ok(HashSet::new()),
+        }
     }
 
     /// The key bindings of this part, with their source set.
     pub fn load(&self, cx: &App) -> anyhow::Result<Vec<KeyBinding>> {
+        self.load_with_taken(&HashSet::new(), cx)
+    }
+
+    /// `load`, where `taken` is the set of first keystrokes the translated rows took.
+    pub fn load_with_taken(
+        &self,
+        taken: &HashSet<String>,
+        cx: &App,
+    ) -> anyhow::Result<Vec<KeyBinding>> {
         match *self {
-            KeymapPart::Asset { path, source } => KeymapFile::load_asset(path, Some(source), cx),
+            KeymapPart::Asset {
+                path,
+                source,
+                transform: PartTransform::None,
+            } => KeymapFile::load_asset(path, Some(source), cx),
+            KeymapPart::Asset {
+                path,
+                source,
+                transform,
+            } => {
+                let sections = KeymapFile::asset_sections(path)?;
+                let sections = match transform {
+                    PartTransform::None => sections,
+                    PartTransform::AltToCmd => meta_keymap::alt_to_cmd_sections(&sections),
+                    PartTransform::AltToCmdDropTaken => {
+                        let (mut translated, others) = meta_keymap::split_translated(&sections);
+                        translated.extend(meta_keymap::drop_taken(&others, taken));
+                        translated
+                    }
+                    PartTransform::DropMetaTaken => meta_keymap::drop_option_printables(
+                        &meta_keymap::drop_taken(&sections, taken),
+                    ),
+                };
+                KeymapFile::load_asset_sections(path, sections, Some(source), cx)
+            }
             KeymapPart::Leader {
                 emacs,
                 leader,
@@ -137,7 +220,12 @@ impl KeymapPart {
 /// The keymap parts to load for a base keymap, in load order. User keymaps load after all of
 /// them. `vim_enabled` is true when vim mode or helix mode is on.
 pub fn profile_keymap(base: BaseKeymap, vim_enabled: bool) -> Vec<KeymapPart> {
-    profile_keymap_for_platform(base, vim_enabled, cfg!(target_os = "macos"))
+    profile_keymap_for_platform(
+        base,
+        vim_enabled,
+        cfg!(target_os = "macos"),
+        MetaModifier::Alt,
+    )
 }
 
 /// `profile_keymap` for an explicit platform: macOS when `macos` is true, Linux otherwise.
@@ -145,32 +233,41 @@ pub fn profile_keymap_for_platform(
     base: BaseKeymap,
     vim_enabled: bool,
     macos: bool,
+    meta: MetaModifier,
 ) -> Vec<KeymapPart> {
+    let command = meta == MetaModifier::Command;
     let overrides = if macos {
         "keymaps/specific-overrides-macos.json"
     } else {
         "keymaps/specific-overrides.json"
     };
-    let overrides = KeymapPart::asset(overrides, KeybindSource::Default);
+    let mut overrides = KeymapPart::asset(overrides, KeybindSource::Default);
     let vim = KeymapPart::asset(VIM_KEYMAP_PATH, KeybindSource::Vim);
     let default_path = if macos {
         "keymaps/default-macos.json"
     } else {
         "keymaps/default-linux.json"
     };
-    let default = KeymapPart::asset(default_path, KeybindSource::Default);
+    let mut default = KeymapPart::asset(default_path, KeybindSource::Default);
     let emacs = if macos {
         "keymaps/macos/emacs.json"
     } else {
         "keymaps/linux/emacs.json"
     };
 
+    let mut emacs_part = KeymapPart::asset(emacs, KeybindSource::Base);
+    if command && macos && base == BaseKeymap::Emacs {
+        default = default.transformed(PartTransform::DropMetaTaken);
+        emacs_part = emacs_part.transformed(PartTransform::AltToCmd);
+        overrides = overrides.transformed(PartTransform::AltToCmdDropTaken);
+    }
+
     let mut parts = Vec::new();
     match base {
         BaseKeymap::None => {}
         BaseKeymap::Emacs => {
             parts.push(default);
-            parts.push(KeymapPart::asset(emacs, KeybindSource::Base));
+            parts.push(emacs_part);
             if vim_enabled {
                 parts.push(vim);
             }
@@ -285,10 +382,10 @@ mod tests {
         use KeybindSource::{Base, Default, Vim};
         // A derived leader part is listed as `leader:<its Emacs asset>`.
         let paths = |base, vim, macos: bool| -> Vec<(String, KeybindSource)> {
-            profile_keymap_for_platform(base, vim, macos)
+            profile_keymap_for_platform(base, vim, macos, MetaModifier::Alt)
                 .into_iter()
                 .map(|part| match part {
-                    KeymapPart::Asset { path, source } => (path.to_string(), source),
+                    KeymapPart::Asset { path, source, .. } => (path.to_string(), source),
                     KeymapPart::Leader {
                         emacs,
                         leader,
@@ -378,7 +475,12 @@ mod tests {
         }
         assert_eq!(
             profile_keymap(BaseKeymap::Emacs, false),
-            profile_keymap_for_platform(BaseKeymap::Emacs, false, cfg!(target_os = "macos"))
+            profile_keymap_for_platform(
+                BaseKeymap::Emacs,
+                false,
+                cfg!(target_os = "macos"),
+                MetaModifier::Alt
+            )
         );
     }
 
