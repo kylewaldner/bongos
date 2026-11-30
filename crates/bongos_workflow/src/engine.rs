@@ -51,7 +51,7 @@ use crate::definitions::{
     profile_layer_dir, project_layer_dir, project_layer_in, shipped_dir,
 };
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
-use crate::graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSinks, GRAPH_EDITS_OFF};
+use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
 use crate::landing::{LandingRunEnd, LandingRuns, set_landing_runs};
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
@@ -1713,10 +1713,7 @@ impl WorkflowEngine {
     /// submission is recorded once the change is made, and its receipt ends the hold. With no
     /// sink set (turned off since the try was held) the field is refused at once.
     fn submit_graph_edits(&self, cx: &mut App) {
-        let submissions = self
-            .lifecycle()
-            .runtime_mut()
-            .take_graph_edit_submissions();
+        let submissions = self.lifecycle().runtime_mut().take_graph_edit_submissions();
         for submission in submissions {
             let run = submission.run.clone();
             let key = submission.key.clone();

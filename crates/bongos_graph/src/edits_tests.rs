@@ -7,9 +7,9 @@
 //! hook approves only a change the engine submitted.
 
 use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH};
+use bongos_project_repo::{LandMode, LandRequest};
 use bongos_project_repo_model::Author;
 use bongos_project_repo_model::ChangeMeta;
-use bongos_project_repo::{LandMode, LandRequest};
 use bongos_work::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
 use bongos_workflow::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt};
@@ -78,16 +78,29 @@ async fn a_steps_batch_lands_as_one_workflow_change_with_run_and_step_trailers(
 
     let receipts = world.drive(cx).await;
 
-    let [GraphEditReceipt::Landed { commit, created, change_id, project }] = receipts.as_slice()
+    let [
+        GraphEditReceipt::Landed {
+            commit,
+            created,
+            change_id,
+            project,
+        },
+    ] = receipts.as_slice()
     else {
         panic!("one landing: {receipts:?}");
     };
     assert_eq!(project, PROJECT_ID);
     let main = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
     assert_eq!(&main, commit);
-    assert_eq!(git(&world.repo, &["rev-parse", &format!("{main}~1")]), before);
+    assert_eq!(
+        git(&world.repo, &["rev-parse", &format!("{main}~1")]),
+        before
+    );
     let message = git(&world.repo, &["log", "-1", "--format=%B", MAIN_BRANCH]);
-    assert!(message.starts_with("graph: 1 created, 1 changed by planner"), "{message}");
+    assert!(
+        message.starts_with("graph: 1 created, 1 changed by planner"),
+        "{message}"
+    );
     for trailer in [
         "Bongos-Author-Kind: workflow".to_string(),
         "Bongos-Author: planner".to_string(),
@@ -111,9 +124,8 @@ async fn a_steps_batch_lands_as_one_workflow_change_with_run_and_step_trailers(
     let position = |wanted: &dyn Fn(&Event) -> bool| events.iter().position(wanted).unwrap();
     let submitted = position(&|event| matches!(event, Event::GraphEditsSubmitted { .. }));
     let landed = position(&|event| matches!(event, Event::GraphEditsLanded { .. }));
-    let finished = position(&|event| {
-        matches!(event, Event::NodeFinished { key, .. } if *key == plan_key())
-    });
+    let finished =
+        position(&|event| matches!(event, Event::NodeFinished { key, .. } if *key == plan_key()));
     assert!(submitted < landed && landed < finished);
     assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
     assert_eq!(open_changes(&world, &run), 0);
@@ -141,7 +153,10 @@ async fn a_batch_closing_a_cycle_fails_the_step_and_leaves_no_working_copy(
     ));
     let (reason, detail) = failure_of(&world, &run, &plan_key()).unwrap();
     assert_eq!(reason, FailureReason::GraphEditRefused);
-    assert!(detail.starts_with("graph edit refused: cycle: "), "{detail}");
+    assert!(
+        detail.starts_with("graph edit refused: cycle: "),
+        "{detail}"
+    );
     assert_eq!(ended(&world, &run), Some(EndState::Failed));
     let starts = world
         .runtime
@@ -274,11 +289,17 @@ async fn changes_of_several_runs_land_one_at_a_time_and_a_conflicting_one_is_aba
     assert_eq!(open_changes(&world, loser), 0);
     // Two commits, one after the other, on master.
     assert_eq!(
-        git(&world.repo, &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]),
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
         "2"
     );
     assert_eq!(
-        git(&world.repo, &["rev-list", "--merges", "--count", MAIN_BRANCH]),
+        git(
+            &world.repo,
+            &["rev-list", "--merges", "--count", MAIN_BRANCH]
+        ),
         "0"
     );
     let winner_goal = if landed.contains(&&receipts[0].0) {
@@ -312,7 +333,7 @@ scope = "own-subtree"
 
 [nodes.plan]
 kind = "agent"
-output = { edits = { type = "graph_edits" } }
+output = { edits = { type = "graph_edits" }, summary = { type = "text" } }
 routes = [{ to = "write" }]
 
 [nodes.write]
@@ -357,26 +378,30 @@ kind = "success"
     assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
 }
 
-// Risk 4: a planning run adds children under its own started task, which becomes a group once the
-// change lands. The task keeps its todos (Minor 1: accepted, not stripped), so the run's own todo
-// still completes.
+// Risk 4: a planning run adds children under its own leaf, whose todo it is working on; the
+// leaf becomes a group once the change lands. The task keeps its todos (Minor 1: accepted, not
+// stripped, since the run's started todo is one of them), and the run's own todo still completes.
 #[gpui::test]
 async fn a_planning_runs_task_that_gains_children_still_completes_its_todo(
     cx: &mut TestAppContext,
 ) {
     let mut world = World::new(cx, Approval::Hook);
-    mark_started(&world.repo, RUN_TASK);
+    world.run_task = "c".to_string();
+    mark_todo_started(&world.repo, "c", "t-c");
     let run = world.add_run(
         definition("own-subtree"),
         json!({ "ops": [
-            { "op": "create", "parent": RUN_TASK, "goal": "Export to CSV" },
-            { "op": "create", "parent": RUN_TASK, "goal": "Export to JSON" },
+            { "op": "create", "parent": "c", "goal": "Export to CSV" },
+            { "op": "create", "parent": "c", "goal": "Export to JSON" },
         ]}),
     );
 
     let receipts = world.drive(cx).await;
 
-    assert!(matches!(receipts.as_slice(), [GraphEditReceipt::Landed { .. }]));
+    assert!(
+        matches!(receipts.as_slice(), [GraphEditReceipt::Landed { .. }]),
+        "{receipts:?}"
+    );
     let tree = world
         .repo
         .load_work_tree_at(&bongos_project_repo::TreeRef::Commit(
@@ -384,18 +409,27 @@ async fn a_planning_runs_task_that_gains_children_still_completes_its_todo(
         ))
         .await
         .unwrap();
-    let task = tree.task_by_id(RUN_TASK).unwrap();
-    assert_eq!(task.children.len(), 5, "a, b, c and the two new tasks");
+    let task = tree.task_by_id("c").unwrap();
+    assert_eq!(task.children.len(), 2);
+    assert_eq!(
+        bongos_work_model::derive::shape(task, &tree),
+        bongos_work_model::derive::Shape::Group
+    );
     let todos = &task.file.as_ref().unwrap().todos;
-    assert_eq!(todos.len(), 1);
+    assert_eq!(todos.len(), 1, "the started todo stays");
     assert_eq!(todos[0].name, "plan");
-    let ctx = bongos_work_model::commands::Context::new("workflow:planner", bongos_work_model::now());
+    let ctx =
+        bongos_work_model::commands::Context::new("workflow:planner", bongos_work_model::now());
     let todo = TodoRef {
         index: 0,
         name: "plan".to_string(),
     };
-    bongos_workflow::task_link::complete_change(&tree, &ctx, RUN_TASK, &todo)
+    let change = bongos_workflow::task_link::complete_change(&tree, &ctx, "c", &todo)
         .expect("the run's todo completes on its task, now a group");
+    let bongos_work_model::commands::Write::Task { file, .. } = &change.writes[0] else {
+        panic!("the task's file is written: {change:?}");
+    };
+    assert_eq!(file.todos[0].state, bongos_work_model::TodoState::Done);
     assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
 }
 
@@ -520,4 +554,46 @@ async fn the_test_hook_approves_only_a_change_with_its_submitted_row(cx: &mut Te
         landing.await.unwrap(),
         bongos_project_repo::LandingResult::Abandoned
     ));
+}
+
+// A result that fails the node's schema is not a typed result: nothing of it is submitted, and
+// the step fails `node output invalid` with master unchanged.
+#[gpui::test]
+async fn an_invalid_result_submits_no_graph_edits(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let definition = bongos_workflow_model::parse(
+        r#"
+schema = 1
+name = "planner"
+start = "plan"
+
+[graph_edits]
+scope = "own-subtree"
+
+[nodes.plan]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    // The scripted result also has `summary`, which this node does not declare.
+    let run = world.add_run(
+        definition,
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Never" }] }),
+    );
+
+    assert!(world.drive(cx).await.is_empty());
+
+    let failure = world.state(&run).ended.and_then(|(_, failure)| failure);
+    assert_eq!(
+        failure.map(|failure| failure.reason),
+        Some(FailureReason::NodeOutputInvalid)
+    );
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert!(!working_copies_left(&world));
 }

@@ -24,9 +24,8 @@ pub fn write_ops(root: &Path, ops: &[DefinitionOp]) -> Result<()> {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("creating {}", parent.display()))?;
                 }
-                std::fs::rename(&from, &to).with_context(|| {
-                    format!("moving {} to {}", from.display(), to.display())
-                })?;
+                std::fs::rename(&from, &to)
+                    .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
             }
             DefinitionOp::Delete { path } => {
                 let path = definitions.join(path.as_str());

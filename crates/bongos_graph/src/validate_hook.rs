@@ -51,7 +51,10 @@ pub fn check_projects(definition: &Definition, _dir: &Path) -> Vec<Diagnostic> {
 
 /// The problems of the `projects` names of `definition` against the open projects `open`, as
 /// `(id, title)`.
-pub fn check_projects_against(definition: &Definition, open: &[(String, String)]) -> Vec<Diagnostic> {
+pub fn check_projects_against(
+    definition: &Definition,
+    open: &[(String, String)],
+) -> Vec<Diagnostic> {
     let Some(decl) = &definition.graph_edits else {
         return Vec::new();
     };

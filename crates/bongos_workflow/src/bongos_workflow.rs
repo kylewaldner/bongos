@@ -116,6 +116,8 @@ mod dispatch_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
+mod graph_edits_tests;
+#[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
 mod instances_tests;

@@ -142,7 +142,9 @@ impl GraphEditSinks {
 }
 
 /// The `graph_edits` fields of `key`'s result that hold a batch, in the order the node declares
-/// them. An optional field left out (or `null`) holds none.
+/// them. An optional field left out (or `null`) holds none. A result that fails the node's schema
+/// holds none either: it is not a typed result, and the scheduler fails the key `node output
+/// invalid` without anything landing.
 pub fn graph_edit_fields(
     definition: &Definition,
     key: &NodeKey,
@@ -151,6 +153,14 @@ pub fn graph_edit_fields(
     let Some(node) = definition.node(&key.node) else {
         return Vec::new();
     };
+    if !node
+        .output
+        .iter()
+        .any(|field| field.field_type == FieldType::GraphEdits)
+        || bongos_workflow_model::schema::check(&node.schema, result).is_err()
+    {
+        return Vec::new();
+    }
     node.output
         .iter()
         .filter(|field| field.field_type == FieldType::GraphEdits)

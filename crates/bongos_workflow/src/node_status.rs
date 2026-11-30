@@ -84,7 +84,9 @@ impl NodeStatusSources {
         keys: impl IntoIterator<Item = &'a NodeKey>,
         cx: &App,
     ) -> BTreeMap<NodeKey, NodeStatus> {
-        let source = cx.try_global::<Self>().and_then(|sources| sources.1.clone());
+        let source = cx
+            .try_global::<Self>()
+            .and_then(|sources| sources.1.clone());
         keys.into_iter()
             .map(|key| {
                 let status = source

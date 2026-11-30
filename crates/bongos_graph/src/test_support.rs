@@ -11,7 +11,7 @@ use bongos_project_repo::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AutomaticRule, Git, Identity,
     LandingEvent, Location, MAIN_BRANCH, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
 };
-use bongos_project_repo_model::TaskStateRecord;
+use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
     GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedChange,
 };
@@ -48,7 +48,8 @@ pub fn now() -> DateTime<Utc> {
 }
 
 /// The project repository of the tests inside `root`: the top group `top`, the run's task `run`
-/// (with the todo `plan`) holding the children `a`, `b` (after `a`) and `c`, and `other`.
+/// (with the todo `plan`) holding the children `a`, `b` (after `a`) and the leaf `c` (with the
+/// todo `plan`), and `other`.
 /// Committed on `main`, with its state store open for writing.
 pub fn project(root: &TempDir) -> ProjectRepo {
     let folder = root.path().join("project");
@@ -85,11 +86,15 @@ pub fn project(root: &TempDir) -> ProjectRepo {
         ),
         (
             "tasks/run/tasks/b/task.toml".to_string(),
-            task_toml("b", "Goal b", "after = [{ task = \"a\", unblock = \"merged\" }]\n"),
+            task_toml(
+                "b",
+                "Goal b",
+                "after = [{ task = \"a\", unblock = \"merged\" }]\n",
+            ),
         ),
         (
             "tasks/run/tasks/c/task.toml".to_string(),
-            task_toml("c", "Goal c", ""),
+            task_toml("c", "Goal c", "[[todos]]\nid = \"t-c\"\nname = \"plan\"\n"),
         ),
         (
             "tasks/other/task.toml".to_string(),
@@ -132,6 +137,26 @@ pub fn mark_started(repo: &ProjectRepo, task: &str) {
         .unwrap();
 }
 
+/// Marks the todo `todo` of `task` started, as a run's start does.
+pub fn mark_todo_started(repo: &ProjectRepo, task: &str, todo: &str) {
+    let writer = repo.state().and_then(|state| state.writer()).unwrap();
+    writer
+        .transact(|tx| {
+            tx.set_task(
+                task,
+                TaskStateRecord {
+                    todos: vec![TodoStateRecord {
+                        id: Some(todo.to_string()),
+                        state: bongos_work_model::TodoState::Open,
+                        started: Some(bongos_work_model::now()),
+                    }],
+                    ..TaskStateRecord::default()
+                },
+            )
+        })
+        .unwrap();
+}
+
 /// The test-only approval hook of the declared-scope rule: approves a workflow's change whose
 /// `graph/submitted/<change id>` row exists in the run's project state, once `open`. Step 6
 /// replaces it with the real rule.
@@ -155,7 +180,10 @@ impl ApprovalHook for SubmittedRowHook {
         }
         let row = self.repo.state().and_then(|state| {
             state
-                .read(|read| read.kv(GRAPH_NAMESPACE).get(&submitted_key(input.change_id)))
+                .read(|read| {
+                    read.kv(GRAPH_NAMESPACE)
+                        .get(&submitted_key(input.change_id))
+                })
                 .ok()
                 .flatten()
         });
@@ -213,6 +241,8 @@ pub struct World {
     pub repo: ProjectRepo,
     pub runtime: Runtime<FakeRunner>,
     pub sink: Rc<GraphEdits>,
+    /// The task the runs work on.
+    pub run_task: String,
     hook_open: Arc<AtomicBool>,
     next_run: u32,
     /// What the sink tells of each submission, not yet recorded.
@@ -229,9 +259,8 @@ impl World {
             repo: repo.clone(),
             title: PROJECT_TITLE.to_string(),
         }];
-        let sink = Rc::new(
-            GraphEdits::new(Rc::new(move |_| projects.clone())).with_clock(Rc::new(now)),
-        );
+        let sink =
+            Rc::new(GraphEdits::new(Rc::new(move |_| projects.clone())).with_clock(Rc::new(now)));
         cx.update(|cx| {
             if approval != Approval::Person {
                 ApprovalHooks::register(
@@ -252,6 +281,7 @@ impl World {
             repo,
             runtime,
             sink,
+            run_task: RUN_TASK.to_string(),
             hook_open,
             next_run: 0,
             pending_notes: Vec::new(),
@@ -268,9 +298,10 @@ impl World {
         self.next_run += 1;
         let id = format!("01900000-0000-7000-8000-{:012}", self.next_run);
         let attempt_dir: PathBuf = self.root.path().join("runs").join(&id).join("1");
-        self.runtime
-            .runner_mut()
-            .script("plan", serde_json::json!({ "edits": edits, "summary": "planned" }));
+        self.runtime.runner_mut().script(
+            "plan",
+            serde_json::json!({ "edits": edits, "summary": "planned" }),
+        );
         self.runtime
             .add(RunSpec {
                 id: id.clone(),
@@ -306,7 +337,7 @@ impl World {
             field: submission.field,
             workflow: definition.name.clone(),
             run_project: Some(PROJECT_ID.to_string()),
-            run_task: RUN_TASK.to_string(),
+            run_task: self.run_task.clone(),
             decl: definition.graph_edits.clone(),
             definition_hash: "hash-1".to_string(),
             layer: "project".to_string(),
@@ -402,13 +433,11 @@ pub fn git(repo: &ProjectRepo, args: &[&str]) -> String {
 
 /// The text of `definitions/<path>` at `main`, `None` when it has none.
 pub fn file_at_main(repo: &ProjectRepo, path: &str) -> Option<String> {
-    block_on(
-        repo.git()
-            .output(&repo.location().repository, &["show", &format!("{MAIN_BRANCH}:definitions/{path}")]),
-    )
-    .ok()
-    .filter(|output| output.status.success())
-    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    let path = format!("definitions/{path}");
+    if git(repo, &["ls-tree", "--name-only", MAIN_BRANCH, "--", &path]).is_empty() {
+        return None;
+    }
+    Some(git(repo, &["show", &format!("{MAIN_BRANCH}:{path}")]))
 }
 
 /// The ids by ref a receipt says the creates got.

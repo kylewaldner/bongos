@@ -212,12 +212,55 @@ pub fn start_change(
 /// The completion of the run's todo: 03's `advance` on exactly that todo ([`locate_todo`]),
 /// refused with [`TODO_MOVED`] when it moved or was done, or with 03's own reason (the ships rule
 /// of a stacked leaf) when that refuses.
+///
+/// A task that became a group while the run worked on it (its own graph edits gave it children,
+/// feature 52's Risk 4) keeps the run's todo, and the run completes exactly that todo there too.
 pub fn complete_change(tree: &WorkTree, ctx: &Context, task_id: &str, todo: &TodoRef) -> Outcome {
     let task = tree
         .task_by_id(task_id)
         .ok_or_else(|| format!("no task {task_id} is loaded"))?;
     let index = locate_todo(task, todo).ok_or_else(|| TODO_MOVED.to_string())?;
+    if bongos_work_model::derive::shape(task, tree) == bongos_work_model::derive::Shape::Group {
+        return complete_on_group(task, ctx, index);
+    }
     commands::advance_todo(tree, ctx, task_id, Some(index), false)
+}
+
+/// Marks the open todo at `index` of the group `task` done, with `todo done` in its history, as
+/// 03's `advance` does on a leaf.
+fn complete_on_group(task: &Task, ctx: &Context, index: usize) -> Outcome {
+    task.check_writable()
+        .map_err(|refused| refused.to_string())?;
+    let mut file = task
+        .file
+        .clone()
+        .ok_or_else(|| format!("{} has no task.toml", task.slug))?;
+    if file.status != bongos_work_model::Status::Open {
+        return Err(format!("{} is not open", task.slug));
+    }
+    let todo = file
+        .todos
+        .get_mut(index)
+        .filter(|todo| todo.state == TodoState::Open)
+        .ok_or_else(|| TODO_MOVED.to_string())?;
+    todo.state = TodoState::Done;
+    let entry = HistoryEntry {
+        at: ctx.at,
+        by: ctx.by.clone(),
+        event: "todo done".to_string(),
+        detail: Some(todo.name.clone()),
+        extra: Extra::new(),
+    };
+    file.history.push(entry.clone());
+    Ok(Change {
+        dir: task.dir.clone(),
+        writes: vec![commands::Write::Task {
+            dir: task.dir.clone(),
+            file,
+        }],
+        entry,
+        moves: Vec::new(),
+    })
 }
 
 /// `run failed: <reason> at <node>` in the history; the todo stays open.

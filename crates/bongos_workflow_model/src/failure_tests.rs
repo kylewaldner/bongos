@@ -76,7 +76,7 @@ fn a_cap_is_a_definition_failure_only_when_every_retry_hit_it() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 25);
+    assert_eq!(FailureReason::ALL.len(), 26);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -98,6 +98,7 @@ fn serde_names_are_stable_and_distinct() {
         (CheckNoVerdict, "check_no_verdict"),
         (SandboxRequired, "sandbox_required"),
         (SandboxRefused, "sandbox_refused"),
+        (GraphEditRefused, "graph_edit_refused"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }

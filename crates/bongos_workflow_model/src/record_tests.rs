@@ -1211,3 +1211,61 @@ fn a_log_without_consent_events_has_no_consent_state() {
     assert_eq!(state.finished.len(), 1);
     assert!(state.held.is_empty());
 }
+
+#[test]
+fn graph_edits_events_round_trip_and_replay_to_what_a_later_node_reads() {
+    let plan = key("plan");
+    let landed = |change: &str, commit: &str, created: &[(&str, &str)]| Event::GraphEditsLanded {
+        key: plan.clone(),
+        project: "p-1".to_string(),
+        change_id: change.to_string(),
+        commit: commit.to_string(),
+        created: created
+            .iter()
+            .map(|(name, id)| (name.to_string(), id.to_string()))
+            .collect(),
+    };
+    let submitted = |change: &str| Event::GraphEditsSubmitted {
+        key: plan.clone(),
+        project: "p-1".to_string(),
+        change_id: change.to_string(),
+    };
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        submitted("c-1"),
+        submitted("c-1"),
+        landed("c-1", "commit-1", &[("api", "t-1")]),
+        submitted("c-2"),
+    ];
+    for event in &events {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(&parsed, event);
+    }
+
+    let state = replay(&events);
+    // Still landing: the key runs, with its second change submitted.
+    assert!(state.running.contains_key(&plan));
+    assert_eq!(
+        state.graph_edits_submitted[&plan],
+        vec![("p-1".to_string(), "c-2".to_string())]
+    );
+    assert_eq!(state.graph_edits["plan"].commit, "commit-1");
+
+    let mut events = events;
+    events.push(landed("c-2", "commit-2", &[("ui", "t-2")]));
+    events.push(finished(&plan, 1, json!({ "summary": "ok" }), 0.0));
+    let state = replay(&events);
+    assert!(state.graph_edits_submitted.is_empty());
+    assert!(state.running.is_empty());
+    let edits = &state.graph_edits["plan"];
+    assert_eq!(edits.project, "p-1");
+    assert_eq!(edits.commit, "commit-2");
+    assert_eq!(
+        edits.created.iter().collect::<Vec<_>>(),
+        [
+            (&"api".to_string(), &"t-1".to_string()),
+            (&"ui".to_string(), &"t-2".to_string())
+        ]
+    );
+}

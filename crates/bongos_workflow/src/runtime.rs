@@ -1897,7 +1897,12 @@ impl<R: Runner> Runtime<R> {
     /// `GraphEditsLanded`, then submits the next field, or appends the try's finish once none is
     /// left. Refused: the try fails `GraphEditRefused` with the cause, and the fields after it are
     /// not submitted. Either way the run is queued to go on. Whether the key was held.
-    pub fn graph_edits_ended(&mut self, id: &str, key: &NodeKey, receipt: GraphEditReceipt) -> bool {
+    pub fn graph_edits_ended(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        receipt: GraphEditReceipt,
+    ) -> bool {
         let Some(index) = self.find(id) else {
             return false;
         };
@@ -1979,12 +1984,7 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Holds the try `finish` of run `index` while `fields` land, and submits the first.
-    fn hold_for_graph_edits(
-        &mut self,
-        index: usize,
-        finish: Finish,
-        fields: Vec<(String, Value)>,
-    ) {
+    fn hold_for_graph_edits(&mut self, index: usize, finish: Finish, fields: Vec<(String, Value)>) {
         let mut rest: VecDeque<(String, Value)> = fields.into();
         let Some((field, batch)) = rest.pop_front() else {
             return;
@@ -2039,7 +2039,8 @@ impl<R: Runner> Runtime<R> {
         );
         run.landing.clear();
         let id = run.id.clone();
-        self.graph_submissions.retain(|submission| submission.run != id);
+        self.graph_submissions
+            .retain(|submission| submission.run != id);
     }
 }
 

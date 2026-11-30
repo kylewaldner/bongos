@@ -26,7 +26,7 @@ use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::definition::Scope;
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
-use gpui::{App, AppContext as _, AsyncApp, Task};
+use gpui::{App, AsyncApp, Task};
 use serde_json::json;
 
 use crate::facts::RepoFacts;
@@ -225,14 +225,15 @@ fn target_project(
         Scope::Projects => {
             let target = match &batch.project {
                 Some(name) => named(name)?,
-                None => run_project
-                    .cloned()
-                    .ok_or_else(|| "the run's project is not an open project repository".to_string())?,
+                None => run_project.cloned().ok_or_else(|| {
+                    "the run's project is not an open project repository".to_string()
+                })?,
             };
-            let declared = request
-                .decl
-                .as_ref()
-                .is_some_and(|decl| decl.projects.iter().any(|name| target.is_named(&name.value)));
+            let declared = request.decl.as_ref().is_some_and(|decl| {
+                decl.projects
+                    .iter()
+                    .any(|name| target.is_named(&name.value))
+            });
             if declared {
                 Ok(target)
             } else {
@@ -255,9 +256,8 @@ fn subject(batch: &GraphEditBatch, touched: usize, workflow: &str) -> String {
 
 /// The batch as TOML for the change's body; JSON when TOML cannot hold it.
 fn body(batch: &GraphEditBatch) -> String {
-    toml::to_string(batch).unwrap_or_else(|_| {
-        serde_json::to_string_pretty(batch).unwrap_or_default()
-    })
+    toml::to_string(batch)
+        .unwrap_or_else(|_| serde_json::to_string_pretty(batch).unwrap_or_default())
 }
 
 /// `run-<short id>-<step>`, made free with `-2`, `-3` and on when an earlier copy kept the name.
@@ -377,7 +377,12 @@ async fn submit(
     .await;
     let tree = match tree {
         Ok(tree) => tree,
-        Err(error) => return refused(format!("reading the definitions of {}: {error:#}", target.title)),
+        Err(error) => {
+            return refused(format!(
+                "reading the definitions of {}: {error:#}",
+                target.title
+            ));
+        }
     };
     let ids: Vec<String> = tree
         .nodes()
@@ -386,7 +391,12 @@ async fn submit(
         .collect();
     let live = match repo.live_facts_for(&ids) {
         Ok(live) => live,
-        Err(error) => return refused(format!("reading the live facts of {}: {error:#}", target.title)),
+        Err(error) => {
+            return refused(format!(
+                "reading the live facts of {}: {error:#}",
+                target.title
+            ));
+        }
     };
     let facts = RepoFacts {
         live,
@@ -471,9 +481,7 @@ async fn submit(
         meta,
         mode: LandMode::Land,
     };
-    let result = cx
-        .update(|cx| repo.land(&copy.change_id, land, cx))
-        .await;
+    let result = cx.update(|cx| repo.land(&copy.change_id, land, cx)).await;
     drop(watch);
     match result {
         Ok(LandingResult::Landed { commit }) => GraphEditReceipt::Landed {
