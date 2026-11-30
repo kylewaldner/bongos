@@ -199,10 +199,12 @@ impl<'a> Place<'a> {
         })
     }
 
-    /// The repository `file` binds to at this place.
+    /// The repository `file` binds to at this place: its own `repository`, else the first (the
+    /// primary) of its own `repositories`, else the inherited one.
     pub fn repository(&self, file: &TaskFile) -> Option<String> {
         file.repository
             .clone()
+            .or_else(|| file.repositories.first().cloned())
             .or_else(|| self.inherited_repository())
     }
 }

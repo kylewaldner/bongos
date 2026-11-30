@@ -9,12 +9,19 @@
 //! the landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
 //! validation check, and a step that returns graph edits fails "graph edits are off
 //! (graph_edits.enabled)".
+//!
+//! Whatever the setting says, a task with several code repositories is started in each
+//! ([`repos_start`]), the repositories tasks name are checked at landing ([`repos_check`]), and
+//! the work in them is exported with a project's state ([`repos_export`]).
 
 pub mod confirm;
 pub mod edits;
 pub mod facts;
 pub mod ops_writer;
 pub mod rebalance_check;
+pub mod repos_check;
+pub mod repos_export;
+pub mod repos_start;
 pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
@@ -27,12 +34,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
 use bongos_lanes::SummarySections;
-use bongos_project_repo::{ApprovalHooks, LandingChecks};
-use bongos_work::NeedsYouRegistry;
+use bongos_project_repo::{ApprovalHooks, LandingChecks, StateExporters};
+use bongos_work::{NeedsYouRegistry, TaskStartHooks};
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, ValidationHooks};
 use gpui::App;
 
 pub use edits::{GraphEdits, OpenProject, PendingLanding, ProjectList, app_projects};
+pub use repos_check::{MachineRepositories, RepositoriesValid};
 pub use scope_hook::{EngineRuns, GraphEditsScope, GraphRun, RunLookup};
 pub use settings::GraphEditsSettings;
 
@@ -52,6 +60,12 @@ pub fn init(cx: &mut App) {
     GraphEditsSettings::register(cx);
     register_approval(cx);
     register_landing_checks(cx);
+    LandingChecks::register(
+        Arc::new(RepositoriesValid::new(machine_repositories(cx))),
+        cx,
+    );
+    TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
+    StateExporters::global().register(Arc::new(repos_export::ReposExporter));
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();
@@ -81,6 +95,22 @@ fn register_landing_checks(cx: &mut App) {
         Arc::new(rebalance_check::RebalanceCheck::over(projects)),
         cx,
     );
+}
+
+/// The names of this machine's `work.repositories`, following the settings.
+fn machine_repositories(cx: &mut App) -> MachineRepositories {
+    fn names(cx: &App) -> Vec<String> {
+        bongos_work::WorkSettings::get_global(cx)
+            .repositories
+            .iter()
+            .map(|repository| repository.name.clone())
+            .collect()
+    }
+    let machine = MachineRepositories::new(names(cx));
+    let following = machine.clone();
+    cx.observe_global::<::settings::SettingsStore>(move |cx| following.set(names(cx)))
+        .detach();
+    machine
 }
 
 fn follow_enabled(cx: &mut App) {
@@ -133,6 +163,8 @@ mod confirm_tests;
 mod edits_tests;
 #[cfg(test)]
 mod rebalance_check_tests;
+#[cfg(test)]
+mod repos_tests;
 #[cfg(test)]
 mod review_checks_tests;
 #[cfg(test)]
