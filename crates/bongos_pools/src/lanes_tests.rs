@@ -954,6 +954,42 @@ async fn a_refusal_after_the_grant_releases_the_hold_once(cx: &mut TestAppContex
     let _writer = lease(&writer);
 }
 
+// A lane picks a task and waits for `jobs`; an item is pushed to a queue it pulls before the
+// picker meanwhile. Once `jobs` is granted the task's job is dropped unstarted and the lane picks
+// again, taking the item first.
+#[gpui::test]
+async fn an_item_pushed_while_a_job_waits_for_its_pools_is_taken_first(cx: &mut TestAppContext) {
+    use crate::queues_tests::{FIXES, book, claimed, clock, item_jobs, put_item};
+    let table = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\npulls = [{ queue = \"fixes\", priority = \"before_picker\", workflow = \"fix\", inputs = { failing = \"item.test\" } }]\n[kind.binding]\npools = [\"jobs\"]\n";
+    let world = World::new();
+    let (project, jobs, _) = pools_with_table(&world, cx, table);
+    let queues = book("p", FIXES);
+    jobs.set_arrived_first(crate::queues::arrivals(queues.clone()));
+    let pulls = Arc::new(crate::QueuePulls::new(queues, clock()));
+    cx.update(|cx| bongos_lanes::PickExtensions::register(pulls, cx));
+    let check = watch(cx, project.broker.acquire(release_check()));
+    cx.run_until_parked();
+    let check_lease = lease(&check);
+
+    let bench = LaneBench::new("p", table, &["a"]);
+    let _started = bench.start(cx).await;
+    let waiting = bench.lane(1).job.expect("the lane picked the task");
+    assert_eq!(waiting.extension, None);
+    assert!(bench.engine.requests().is_empty());
+
+    put_item(&bench.writer, 1, &[("test", "x")]);
+    drop(check_lease);
+    cx.run_until_parked();
+
+    let job = bench.lane(1).job.expect("the lane picked again");
+    assert_ne!(job.run_id, waiting.run_id);
+    assert_eq!(job.workflow, "fix");
+    assert_eq!(item_jobs(&bench).len(), 1);
+    assert_eq!(bench.engine.requests().len(), 1, "the task's job never started");
+    assert_eq!(claimed(&bench.writer).len(), 1);
+    assert_eq!(jobs.held_jobs().len(), 1);
+}
+
 // A binding with no `pools`, and a project with no lane table, ask for nothing.
 #[gpui::test]
 async fn a_binding_with_no_pools_starts_as_without_pools(cx: &mut TestAppContext) {

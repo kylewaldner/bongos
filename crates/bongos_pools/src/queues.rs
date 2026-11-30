@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
@@ -50,8 +51,8 @@ use bongos_lanes_model::{
 use bongos_pools_model::{
     Claim, ClaimBy, Ended, ExhaustedAction, Failure, Item, ItemRefusal, ItemState, Priority,
     PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs,
-    item_prefix, oldest_takeable, parse_pulls, parse_queues, queue_unattended, secret_field,
-    seq_key,
+    item_prefix, lane_fields, oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues,
+    queue_unattended, secret_field, seq_key,
 };
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
@@ -61,6 +62,8 @@ use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 use gpui::App;
+
+use crate::lanes::{ArrivedCheck, ArrivedFirst};
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -1722,6 +1725,72 @@ pub(crate) fn pulled_queues(table: &bongos_lanes_model::LaneTable, kind: &str) -
         .flat_map(|pulls| parse_pulls(&pulls.value, pulls.line))
         .filter_map(|entry| entry.ok().map(|entry| entry.queue))
         .collect()
+}
+
+/// The queues lane kind `kind` of lane table text `lanes_toml` pulls before the picker.
+fn before_picker_queues(lanes_toml: &str, kind: &str) -> Vec<String> {
+    let Ok(kinds) = lane_fields(lanes_toml) else {
+        return Vec::new();
+    };
+    let Some(fields) = kinds.get(kind) else {
+        return Vec::new();
+    };
+    fields
+        .pulls
+        .iter()
+        .filter_map(|entry| parse_pulls_entry(&entry.value, entry.line).ok())
+        .filter(|entry| entry.priority == Priority::BeforePicker)
+        .map(|entry| entry.queue)
+        .collect()
+}
+
+/// The lane job pools' [`ArrivedFirst`] over `book`: as a picker job asks for its pools it marks
+/// the last item of each declared queue the lane's kind pulls before the picker; once they are
+/// granted it names the first of those queues holding a takeable item numbered past its mark.
+pub fn arrivals(book: QueueBook) -> ArrivedFirst {
+    Rc::new(move |lane, hcx, lanes_toml| {
+        let lane = lane.clone();
+        let project = hcx.project().to_string();
+        let queues: Vec<String> = before_picker_queues(lanes_toml, &lane.kind)
+            .into_iter()
+            .filter(|queue| book.queue(&project, queue).is_some())
+            .collect();
+        if queues.is_empty() {
+            return None;
+        }
+        let writer = hcx.writer().clone();
+        let marks = writer.read(|read| {
+            queues
+                .iter()
+                .map(|queue| Ok((queue.clone(), last_seq(read, queue)?)))
+                .collect::<Result<Vec<_>>>()
+        });
+        let marks = match marks {
+            Ok(marks) => marks,
+            Err(error) => {
+                log::warn!("queues: marking the queues {lane} of {project} pulls: {error:#}");
+                return None;
+            }
+        };
+        Some(Box::new(move || {
+            let arrived = writer.read(|read| {
+                let kv = read.kv(QUEUES_NAMESPACE);
+                for (queue, mark) in &marks {
+                    if read_items(&kv, queue)?
+                        .iter()
+                        .any(|item| item.seq > *mark && item.is_takeable())
+                    {
+                        return Ok(Some(queue.clone()));
+                    }
+                }
+                Ok(None)
+            });
+            arrived.unwrap_or_else(|error| {
+                log::warn!("queues: reading the queues {lane} of {project} pulls: {error:#}");
+                None
+            })
+        }) as ArrivedCheck)
+    })
 }
 
 /// What the mirror keeps of one project's items.

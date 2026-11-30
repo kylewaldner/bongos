@@ -95,8 +95,9 @@ pub use goals::TaskGoals;
 pub use guards::{GuardReaders, ScriptOutput, ScriptRun, SystemGuardReaders};
 pub use hooks::{HookPoints, Hooks, PoolsProfileSource, PoolsProfiles};
 pub use lanes::{
-    AfterGrant, JobEndStep, JobPools, LaneTableAt, TreeCreatedStep, binding_needs, clock_text,
-    pool_wait_text, repository_lane_table, wait_detail,
+    AfterGrant, ArrivedCheck, ArrivedFirst, JobEndStep, JobPools, LaneTableAt, TreeCreatedStep,
+    arrived_first_reason, binding_needs, clock_text, pool_wait_text, repository_lane_table,
+    wait_detail,
 };
 pub use lanes_sections::{
     DefinitionTexts, FactsSection, PoolsViewSource, Row, StoreViewSource, SummaryPart, Target,
@@ -267,6 +268,7 @@ fn sync_registration(cx: &mut App) {
         cx.foreground_executor().clone(),
     );
     jobs.set_task_goals(goals);
+    jobs.set_arrived_first(queues::arrivals(book.clone()));
     hooks.plug_into(&jobs);
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);

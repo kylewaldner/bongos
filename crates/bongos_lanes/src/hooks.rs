@@ -81,6 +81,11 @@ impl JobHookCx {
         &self.project
     }
 
+    /// The state writer of the project whose lane runs the job.
+    pub fn writer(&self) -> &Arc<StateWriter> {
+        &self.writer
+    }
+
     /// Whether `before_job` is still pending: it has not resolved and was not dropped.
     pub fn is_pending(&self) -> bool {
         self.pending.get()

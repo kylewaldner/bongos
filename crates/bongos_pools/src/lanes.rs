@@ -14,6 +14,10 @@
 //!   refusal answers [`BeforeJob::Refuse`]; so does a failing step after the grant, which drops
 //!   the lease first (the dispatcher calls no `after_job` for a refusal). Otherwise the lease is
 //!   kept for the job and the answer is [`BeforeJob::Go`].
+//! - A picker job (not a queue item's) whose pools are granted after a queue its lane pulls
+//!   before the picker got a takeable item is not started: the lease is dropped, the answer is
+//!   [`BeforeJob::Refuse`] with no attempt counted, and the lane's next pick takes the item first
+//!   ([`JobPools::set_arrived_first`]).
 //! - [`JobPools::after_job`] drops the job's lease, on every end the dispatcher reports after
 //!   `Go` (the run's end, a refused start, a stop before the run started). A second call, or one
 //!   for a job that held nothing, does nothing.
@@ -197,6 +201,23 @@ pub type LaneTableAt =
 pub type AfterGrant =
     Rc<dyn Fn(&LaneId, &JobRecord, JobHookCx, &mut App) -> Task<Result<(), WaitReason>>>;
 
+/// Asked as a picker job of `lane` asks for its pools, with the lane table text: a check, asked
+/// once they are granted, that names a queue the lane pulls before the picker which got an item
+/// it may take meanwhile. A job that waited for its pools would otherwise start ahead of that
+/// item, which the lane takes only at its next pick.
+pub type ArrivedFirst = Rc<dyn Fn(&LaneId, &JobHookCx, &str) -> Option<ArrivedCheck>>;
+
+/// The check an [`ArrivedFirst`] gives: the queue that got an item first, if any.
+pub type ArrivedCheck = Box<dyn FnOnce() -> Option<String>>;
+
+/// The reason a lane shows for the moment between a job dropped for a queue item and its next
+/// pick.
+pub fn arrived_first_reason(queue: &str) -> WaitReason {
+    WaitReason::Other(format!(
+        "queue {queue} got an item while the job waited for its pools; picking again"
+    ))
+}
+
 /// A step run when a job ends, while it still holds its pools: the after-job hook.
 pub type JobEndStep = Rc<dyn Fn(&LaneId, &JobRecord, &JobEnd, &mut App) -> Task<()>>;
 
@@ -242,6 +263,7 @@ struct Inner {
     brokers: Rc<PoolsForChecks>,
     table_at: LaneTableAt,
     after_grant: RefCell<Option<AfterGrant>>,
+    arrived_first: RefCell<Option<ArrivedFirst>>,
     job_end: RefCell<Option<JobEndStep>>,
     tree_created: RefCell<Option<TreeCreatedStep>>,
     goals: RefCell<Option<TaskGoals>>,
@@ -296,6 +318,7 @@ impl JobPools {
             brokers: brokers.clone(),
             table_at,
             after_grant: RefCell::new(None),
+            arrived_first: RefCell::new(None),
             job_end: RefCell::new(None),
             tree_created: RefCell::new(None),
             goals: RefCell::new(None),
@@ -326,6 +349,11 @@ impl JobPools {
     /// The step run between the grant and the job's start (the before-job hook).
     pub fn set_after_grant(&self, step: AfterGrant) {
         *self.inner.after_grant.borrow_mut() = Some(step);
+    }
+
+    /// What finds a queue item that arrived while a picker job waited for its pools.
+    pub fn set_arrived_first(&self, check: ArrivedFirst) {
+        *self.inner.arrived_first.borrow_mut() = Some(check);
     }
 
     /// The step run when a job ends, before its pools are released (the after-job hook).
@@ -438,13 +466,35 @@ impl JobPools {
                         host: HostRef { pid: 0, start: 0 },
                         process: None,
                     };
+                    // Marked before the wait, so only an item pushed during it counts. An
+                    // extension job (a queue item's) is never put behind another item.
+                    let arrived_first = this.inner.arrived_first.borrow().clone();
+                    let arrived = match arrived_first {
+                        Some(arrived_first) if job.extension.is_none() => {
+                            arrived_first(&lane, &hcx, &text)
+                        }
+                        _ => None,
+                    };
                     let waiting = broker.acquire(Request { needs, holder });
                     let guard =
                         this.track(&job.run_id, hcx.clone(), waiting.status_source(), &broker);
                     let answer = waiting.ready().await;
                     drop(guard);
                     match answer {
-                        Ok(lease) => Some(lease),
+                        Ok(lease) => {
+                            if let Some(queue) = arrived.and_then(|check| check()) {
+                                log::info!(
+                                    "pools: {lane} does not start run {}: queue {queue} got an \
+                                     item meanwhile",
+                                    job.run_id
+                                );
+                                drop(lease);
+                                return BeforeJob::Refuse {
+                                    reason: arrived_first_reason(&queue),
+                                };
+                            }
+                            Some(lease)
+                        }
                         Err(refused) => {
                             log::info!(
                                 "pools: {lane} does not start run {}: {refused}",
