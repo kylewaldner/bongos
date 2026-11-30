@@ -2,6 +2,7 @@ mod app_menu;
 mod keyboard;
 mod keystroke;
 pub mod mac_keystroke;
+mod menu_shortcut;
 
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 #[expect(missing_docs)]
@@ -74,6 +75,7 @@ use uuid::Uuid;
 pub use app_menu::*;
 pub use keyboard::*;
 pub use keystroke::*;
+pub use menu_shortcut::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use test::*;
