@@ -146,13 +146,18 @@ pub fn lines_of(task: &str, facts: &[TreeFacts]) -> Vec<TreeLine> {
 }
 
 /// The merge state of `repo` from the active run's last merge key.
-fn merge_state(repo: &str, landed: Option<&bongos_workflow::merge_repos::PartlyLanded>) -> String {
+pub(crate) fn merge_state(
+    repo: &str,
+    merged: &[String],
+    landed: Option<&bongos_workflow::merge_repos::PartlyLanded>,
+) -> String {
+    if merged.iter().any(|name| name == repo) {
+        return "merged".to_string();
+    }
     let Some(landed) = landed else {
         return "not merged".to_string();
     };
-    if landed.merged.iter().any(|name| name == repo) {
-        "merged".to_string()
-    } else if landed.rest.first().is_some_and(|name| name == repo) {
+    if landed.rest.first().is_some_and(|name| name == repo) {
         if landed.failed { "failed" } else { "pending" }.to_string()
     } else {
         "not merged".to_string()
@@ -178,6 +183,11 @@ fn gather(task_id: &str, cx: &App) -> Vec<TreeFacts> {
     let landed = live
         .as_ref()
         .and_then(|live| partly_landed(&live.state, &live.definition, &names));
+    let merged: Vec<String> = live
+        .as_ref()
+        .and_then(|live| live.state.repos_merged.values().last())
+        .map(|done| done.iter().map(|merge| merge.repo.clone()).collect())
+        .unwrap_or_default();
     let rows = app_projects()(cx).into_iter().next().and_then(|project| {
         project
             .repo
@@ -194,7 +204,7 @@ fn gather(task_id: &str, cx: &App) -> Vec<TreeFacts> {
                     .iter()
                     .find(|repository| &repository.name == name)
                     .map(|repository| expand_home(&repository.path)),
-                merge: merge_state(name, landed.as_ref()),
+                merge: merge_state(name, &merged, landed.as_ref()),
                 ..TreeFacts::default()
             };
             if index == 0 {

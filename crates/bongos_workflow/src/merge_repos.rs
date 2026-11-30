@@ -329,16 +329,21 @@ type StepFailure = (FailureReason, String);
 
 /// Merges each repository of `merge` in order, calling `merged_one` (which records
 /// `RepoMerged`) after each success and `merging` with each task worktree and git directory before
-/// it is written, for a later recovery.
+/// it is written, for a later recovery. `stopped` is checked before each repository.
 pub(crate) async fn run(
     git: &Git,
     merge: &MultiMerge,
     key: &NodeKey,
     merged_one: &dyn Fn(Event),
     merging: &dyn Fn(&Path, &Path),
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Value, Failure> {
     let mut merged = merge.merged.clone();
     for step in &merge.steps {
+        // A halt or cancel stops the repositories not started; what merged stays merged.
+        if stopped() {
+            return Ok(Value::Null);
+        }
         match merge_one(git, merge, step, merging).await {
             Ok(head) => {
                 merged_one(Event::RepoMerged {

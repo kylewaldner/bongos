@@ -434,7 +434,7 @@ impl BuiltinNode for MergeNode {
                 .insert(run.clone(), Vec::new());
             let events = self.events.clone();
             let worktrees = self.worktrees.clone();
-            return self.tries.spawn(id, move |_, _| {
+            return self.tries.spawn(id, move |tries, id| {
                 let merged_one = |event: Event| {
                     events
                         .lock()
@@ -455,6 +455,7 @@ impl BuiltinNode for MergeNode {
                     &key,
                     &merged_one,
                     &merging,
+                    &|| tries.cancelled(id),
                 ))
             });
         }

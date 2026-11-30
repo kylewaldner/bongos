@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use bongos_workflow::worktrees::Git;
 use tempfile::TempDir;
 
-use crate::trees_view::{GitState, TreeFacts, git_state, lines_of, with_git_state};
+use crate::trees_view::{GitState, TreeFacts, git_state, lines_of, merge_state, with_git_state};
 
 fn temp() -> TempDir {
     let base = std::env::var_os("TMPDIR")
@@ -112,4 +112,14 @@ fn the_git_state_counts_changes_and_distance_from_the_base() {
         let filled = with_git_state(&git, vec![fact]).await;
         assert_eq!(filled[0].worktree_state, Some(state));
     });
+}
+
+#[test]
+fn a_fully_merged_task_shows_merged_for_every_repository() {
+    let merged = vec!["app".to_string(), "docs".to_string()];
+    // `partly_landed` is None once every repository merged.
+    assert_eq!(merge_state("app", &merged, None), "merged");
+    assert_eq!(merge_state("docs", &merged, None), "merged");
+    assert_eq!(merge_state("wiki", &merged, None), "not merged");
+    assert_eq!(merge_state("app", &[], None), "not merged");
 }
