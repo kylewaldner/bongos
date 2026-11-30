@@ -277,6 +277,8 @@ fn main() {
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
+    // Before any project opens: the locations no job may write, and the approval keys' directory.
+    bongos_approvals::init();
 
     #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {
@@ -498,6 +500,7 @@ fn main() {
         cx.set_http_client(Arc::new(bongos_net::GuardedHttpClient::new(Arc::new(http))));
 
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
         git_hosting_providers::init(cx);

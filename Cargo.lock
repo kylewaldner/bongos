@@ -2046,6 +2046,7 @@ dependencies = [
  "assets",
  "audio",
  "bongos_app",
+ "bongos_approvals",
  "bongos_avy",
  "bongos_builder",
  "bongos_chat",
@@ -2234,6 +2235,22 @@ dependencies = [
  "serde_json",
  "settings",
  "settings_json",
+ "tempfile",
+]
+
+[[package]]
+name = "bongos_approvals"
+version = "0.1.0"
+dependencies = [
+ "bongos_confine",
+ "bongos_project_repo",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "paths",
+ "sandbox",
+ "settings",
  "tempfile",
 ]
 
