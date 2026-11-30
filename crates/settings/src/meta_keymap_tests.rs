@@ -30,9 +30,14 @@ fn both_values_parse(cx: &mut App) {
 }
 
 #[gpui::test]
+fn the_default_is_command(cx: &mut App) {
+    assert_eq!(resolved("{}", cx), MacMetaKey::Command);
+}
+
+#[gpui::test]
 fn bad_value_falls_back_to_the_default(cx: &mut App) {
     let user = r#"{ "emacs": { "macos_meta_key": "banana", "avy_timeout": 123 }, "tab_size": 7 }"#;
-    assert_eq!(resolved(user, cx), MacMetaKey::Option);
+    assert_eq!(resolved(user, cx), MacMetaKey::Command);
 
     let (content, _) = crate::fallible_options::parse_json::<crate::SettingsContent>(user);
     let content = content.expect("the file still loads");

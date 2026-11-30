@@ -52,7 +52,6 @@ async fn never_shows_under_option(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let kvp = KeyValueStore::open_test_db("meta_key_notice_option").await;
 
-    assert!(!call(true, &kvp, cx), "unset is Option");
     choose(Some(MacMetaKeyContent::Option), cx);
     assert!(!call(true, &kvp, cx));
     assert!(kvp.read_kvp(META_KEY_NOTICE_KEY).unwrap().is_none());

@@ -285,7 +285,10 @@ async fn changing_the_meta_key_setting_reloads_the_keymaps(cx: &mut TestAppConte
             });
         });
     };
-    set_settings(cx, r#"{"base_keymap": "Emacs"}"#);
+    set_settings(
+        cx,
+        r#"{"base_keymap": "Emacs", "emacs": {"macos_meta_key": "option"}}"#,
+    );
     cx.update(|cx| {
         let (keymap_rx, keymap_watcher) = settings::watch_config_file(
             &executor,

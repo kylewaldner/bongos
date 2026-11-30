@@ -32,11 +32,11 @@ async fn toggle_writes_the_other_value_and_then_back(cx: &mut TestAppContext) {
     });
     let dyn_fs: Arc<dyn Fs> = fs.clone();
 
-    // Unset means Option, so the first toggle writes Command.
+    // Unset means Command, so the first toggle writes Option.
     cx.update(|cx| toggle_meta_key(dyn_fs.clone(), cx));
     cx.run_until_parked();
     assert!(
-        settings_file_text(&fs).contains("\"macos_meta_key\": \"command\""),
+        settings_file_text(&fs).contains("\"macos_meta_key\": \"option\""),
         "{}",
         settings_file_text(&fs)
     );
@@ -44,7 +44,7 @@ async fn toggle_writes_the_other_value_and_then_back(cx: &mut TestAppContext) {
     cx.update(|cx| toggle_meta_key(dyn_fs.clone(), cx));
     cx.run_until_parked();
     assert!(
-        settings_file_text(&fs).contains("\"macos_meta_key\": \"option\""),
+        settings_file_text(&fs).contains("\"macos_meta_key\": \"command\""),
         "{}",
         settings_file_text(&fs)
     );
