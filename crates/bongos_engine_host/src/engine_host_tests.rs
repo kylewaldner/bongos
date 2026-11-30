@@ -290,6 +290,8 @@ async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window
             person: PersonClaim {
                 name: "Kim".to_string(),
             },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
         })
     };
 
@@ -446,6 +448,36 @@ async fn a_stale_protocol_with_the_same_version_string_is_refused_and_the_curren
         hello_with(bongos_version::ENGINE_HOST_PROTOCOL),
         ServerMessage::Welcome { .. }
     ));
+}
+
+// A window from before approvals were signed sends its approvals unsigned: the host refuses it
+// at the hello, with the version text.
+#[gpui::test]
+async fn a_window_of_the_unsigned_approval_protocol_is_refused_with_the_version_text(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    assert_eq!(bongos_version::ENGINE_HOST_PROTOCOL, 2);
+    let fixture = fixture();
+    let host = start_writer(&fixture, true, cx);
+    let socket = host.server().unwrap().socket().to_path_buf();
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    let hello = ClientMessage::Hello {
+        protocol: 1,
+        bongos_version: VERSION.to_string(),
+        client: ClientKind::Window,
+    };
+    stream
+        .write_all(&crate::protocol::encode_line(&hello).unwrap())
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&line).unwrap(),
+        ServerMessage::Refused {
+            text: version_refusal(VERSION)
+        }
+    );
 }
 
 #[gpui::test]

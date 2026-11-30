@@ -180,6 +180,45 @@ impl TrustedApprovers for FileApprovers {
     }
 }
 
+/// The trusted approvers file of one approvals directory as it is at each question: read again
+/// every time, so a key another process enrolled or retired counts at once. A file that cannot
+/// be read trusts no one, so nothing verifies and changes wait.
+pub struct LiveApprovers {
+    dir: PathBuf,
+}
+
+impl LiveApprovers {
+    pub fn new(approvals_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: approvals_dir.into(),
+        }
+    }
+
+    fn current(&self) -> FileApprovers {
+        FileApprovers::load(&self.dir).unwrap_or_else(|error| {
+            log::error!(
+                "approvals: cannot read the trusted approvers in {}: {error}",
+                self.dir.display()
+            );
+            FileApprovers::default()
+        })
+    }
+}
+
+impl TrustedApprovers for LiveApprovers {
+    fn lookup(&self, id: &str, at: DateTime<Utc>) -> KeyLookup {
+        self.current().lookup(id, at)
+    }
+
+    fn fingerprint(&self) -> String {
+        self.current().fingerprint()
+    }
+
+    fn root_key_id(&self) -> Option<String> {
+        self.current().root_key_id()
+    }
+}
+
 /// Applies `change` to the list under the lock and writes it back atomically.
 fn update(
     approvals_dir: &Path,

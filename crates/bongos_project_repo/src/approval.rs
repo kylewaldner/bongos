@@ -39,6 +39,8 @@ use crate::integrity::{
     APPROVAL_ROOT_KEY_ID_KEY, NeedsSignature, not_counted_reason, row_state, same_approval,
     statement_basis,
 };
+use crate::landing::{LandMode, LandRequest, LandingResult};
+use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state::StateWriter;
 
 /// The `kv` namespace where the move coordinator records the rollbacks it makes, keyed by the
@@ -47,6 +49,31 @@ pub const MOVE_ROLLBACK_NAMESPACE: &str = "move-rollback";
 
 /// Why `project: approve` and `project: land` refuse without a person.
 pub const NEEDS_A_WINDOW: &str = "approving needs a person at a bongos window";
+
+/// Why the host refuses a window's approval that carries no signed approval it takes.
+pub const NEEDS_A_SIGNED_APPROVAL: &str =
+    "approving over the host socket needs a person's signed approval (approval integrity)";
+
+/// How far past the host's clock a window's signed approval may be dated: the window and the
+/// host run on one machine, so this only absorbs the seconds between their two reads of the
+/// clock. A line dated later is refused.
+const SIGNED_LINE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
+
+/// How old a window's signed approval may be when the host takes it: long enough for a person
+/// to answer a keyring prompt between the statement and the approval, short enough that a line
+/// captured earlier cannot be replayed later for a change that came back to the same state.
+const SIGNED_LINE_MAX_AGE: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How a landing's waiting reason starts when it waits for a person's approval.
+const APPROVAL_WAIT: &str = "waiting for approval";
+
+/// What a window that approved a landing the host runs is told.
+pub(crate) const LANDING_GOES_ON: &str =
+    "approved; it lands in the bongos process that holds the project";
+
+/// What a window is told of a landing the host ended without a result this window can read.
+const LANDING_ENDED_IN_THE_HOST: &str =
+    "the landing ended in the bongos process that holds the project; its landing view says how";
 
 /// What an approval hook reads: the change and the project by id (so a hook can look the change
 /// up in its own state instead of trusting the author's claims), the summary, meta and parsed
@@ -182,7 +209,6 @@ impl PersonGrant {
     }
 
     /// The host's grant for a window it verified that sent the line it signed.
-    #[cfg(test)]
     pub(crate) fn for_signed_peer(name: String, signed: SignedApproval) -> Self {
         Self {
             name,
@@ -367,26 +393,10 @@ impl ProjectRepo {
         grant: PersonGrant,
         now: DateTime<Utc>,
     ) -> Result<(String, ApprovalRow)> {
-        if !matches!(row.state, ChangeState::Open | ChangeState::Requested) {
-            bail!("change {} is no longer open", row.change_id);
-        }
-        let tip = self.branch_tip(row).await?;
-        let master = self.shown_commit().await?.0;
-        let part = self.author_part(row, &tip, &master).await?;
-        let statement = ApprovalStatement {
-            project_id: self.location.id.clone(),
-            change_id: row.change_id.clone(),
-            author_patch_id: part.patch_id.clone(),
-            amend_patch_id: part.amend_patch_id.clone(),
-            commit: tip.clone(),
-            base: None,
-            adopted: Vec::new(),
-            basis: statement_basis(basis),
-            approver: grant.name.clone(),
-            key_id: String::new(),
-            method: Method::Keyring,
-            at: now.trunc_subsecs(0),
-        };
+        let (statement, part) = self
+            .approval_statement(row, basis, &grant.name, now)
+            .await?;
+        let tip = statement.commit.clone();
         let signed = match grant.origin {
             GrantOrigin::Attested => self.sign_approval(statement).await?,
             GrantOrigin::Peer { signed: None } => None,
@@ -425,6 +435,38 @@ impl ProjectRepo {
                 signed,
             },
         ))
+    }
+
+    /// The statement `approver` signs to approve `row` with `basis` as its branch is now, at
+    /// `now`, and the change's author part. Refused when the change is no longer open.
+    pub(crate) async fn approval_statement(
+        &self,
+        row: &ChangeRow,
+        basis: ApprovalBasis,
+        approver: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(ApprovalStatement, AuthorPart)> {
+        if !matches!(row.state, ChangeState::Open | ChangeState::Requested) {
+            bail!("change {} is no longer open", row.change_id);
+        }
+        let tip = self.branch_tip(row).await?;
+        let master = self.shown_commit().await?.0;
+        let part = self.author_part(row, &tip, &master).await?;
+        let statement = ApprovalStatement {
+            project_id: self.location.id.clone(),
+            change_id: row.change_id.clone(),
+            author_patch_id: part.patch_id.clone(),
+            amend_patch_id: part.amend_patch_id.clone(),
+            commit: tip,
+            base: None,
+            adopted: Vec::new(),
+            basis: statement_basis(basis),
+            approver: approver.to_string(),
+            key_id: String::new(),
+            method: Method::Keyring,
+            at: now.trunc_subsecs(0),
+        };
+        Ok((statement, part))
     }
 
     /// Signs `statement` with the registered signer and returns the signed line. With no signer
@@ -484,15 +526,12 @@ impl ProjectRepo {
         if self.writer_or_error().is_ok() || self.sink().is_none() {
             return self.approve_with(change_id, grant, now).await;
         }
-        // Another process holds the writer: the approval travels to it as this window's claim
-        // of the person, which it trusts from a verified window alone, and the row it wrote is
-        // read back from this process's reader.
-        let name = grant.into_name();
-        self.send_command(crate::sink::RepoCommand::Approve {
-            change_id: change_id.to_string(),
-            person: crate::sink::PersonClaim { name: name.clone() },
-        })
-        .await?;
+        // Another process holds the writer: the approval travels to it signed here, with this
+        // window's claim of the person, which it takes from a verified window alone, and the
+        // row it wrote is read back from this process's reader.
+        let name = grant.name.clone();
+        self.approve_through_host(change_id, ApprovalBasis::PersonApprove, grant, now)
+            .await?;
         self.approvals(change_id)?
             .into_iter()
             .rev()
@@ -512,6 +551,298 @@ impl ProjectRepo {
             .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
         self.record_person_approval(&writer, &row, ApprovalBasis::PersonApprove, grant, now)
             .await
+    }
+
+    /// The host's side of a verified window's [`RepoCommand::Approve`]: `name`'s approval of
+    /// `change_id` with `basis`, signed by the window as `line`.
+    ///
+    /// A line is taken only when it reads, states the approval the host computes now (project,
+    /// change, author part, amendments, branch tip, basis and approver) and, while signed
+    /// approvals are enforced, verifies against the trusted approvers, and is dated near `now`
+    /// ([`Self::peer_line`]); the row then carries it.
+    /// Anything else is refused with [`NEEDS_A_SIGNED_APPROVAL`], and while enforced the claim
+    /// is kept as an unsigned row, which counts for nothing. With enforcement off a claim with
+    /// no line is written unsigned, as before approvals were signed.
+    pub(crate) async fn approve_for_peer(
+        &self,
+        change_id: &str,
+        name: String,
+        basis: ApprovalBasis,
+        line: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let writer = self.writer_or_error()?;
+        let row = self
+            .change(change_id)?
+            .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+        if basis == ApprovalBasis::PersonEdit {
+            bail!("a quick edit's approval travels with the edit");
+        }
+        let enforced = self.approval_integrity_enforced();
+        let grant = match line {
+            Some(line) => self
+                .peer_line(&row, basis, &name, line, now)
+                .await?
+                .map(|signed| PersonGrant::for_signed_peer(name.clone(), signed)),
+            None if !enforced => Some(PersonGrant::for_verified_peer(name.clone())),
+            None => None,
+        };
+        if let Some(grant) = grant {
+            return self
+                .record_peer_approval(&writer, &row, basis, grant, now)
+                .await;
+        }
+        if enforced {
+            log::info!(
+                "keeping the unverified approval claim of {name} on change {change_id}: it carries no signed approval the host accepts"
+            );
+            self.record_peer_approval(
+                &writer,
+                &row,
+                basis,
+                PersonGrant::for_verified_peer(name),
+                now,
+            )
+            .await?;
+        }
+        bail!(NEEDS_A_SIGNED_APPROVAL)
+    }
+
+    async fn record_peer_approval(
+        &self,
+        writer: &StateWriter,
+        row: &ChangeRow,
+        basis: ApprovalBasis,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        match basis {
+            ApprovalBasis::PersonLand => self.record_land_approval(writer, row, grant, now).await,
+            basis => self
+                .record_person_approval(writer, row, basis, grant, now)
+                .await
+                .map(drop),
+        }
+    }
+
+    /// `line` read as a signed approval, when it states `name`'s approval of `row` with `basis`
+    /// as the change is now, is dated within [`SIGNED_LINE_SKEW`] after and [`SIGNED_LINE_MAX_AGE`]
+    /// before `now` (the host's clock) and, while signed approvals are enforced, verifies; else
+    /// `None`.
+    async fn peer_line(
+        &self,
+        row: &ChangeRow,
+        basis: ApprovalBasis,
+        name: &str,
+        line: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<SignedApproval>> {
+        let Ok(signed) = SignedApproval::from_line(line) else {
+            log::info!(
+                "the signed approval sent for change {} does not read",
+                row.change_id
+            );
+            return Ok(None);
+        };
+        let at = signed.statement.at;
+        if at > now + SIGNED_LINE_SKEW || at < now - SIGNED_LINE_MAX_AGE {
+            log::info!(
+                "the signed approval sent for change {} is dated {at}, outside the window around the host's {now}",
+                row.change_id
+            );
+            return Ok(None);
+        }
+        let (statement, part) = self.approval_statement(row, basis, name, now).await?;
+        if !same_approval(&signed.statement, &statement) {
+            log::info!(
+                "the signed approval sent for change {} is not of this change as it is now",
+                row.change_id
+            );
+            return Ok(None);
+        }
+        if self.approval_integrity_enforced() {
+            let expected = Expected {
+                project_id: statement.project_id.clone(),
+                change_id: statement.change_id.clone(),
+                author_patch_id: part.patch_id.clone(),
+                basis: statement.basis,
+            };
+            let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
+            let state = row_state(
+                Some(line),
+                name,
+                &part.amend_patch_id,
+                now,
+                self.approval_verifiers().as_deref(),
+                pinned_root.as_deref(),
+                &expected,
+            );
+            if let RowState::Unverified { reason, .. } = state {
+                log::info!(
+                    "the signed approval sent for change {} does not verify: {reason}",
+                    row.change_id
+                );
+                return Ok(None);
+            }
+        }
+        Ok(Some(signed))
+    }
+
+    /// Approves `change_id` with `basis` from a window of this process that does not hold the
+    /// writer: the statement the host computes is checked against this process's own view of
+    /// the change, signed here by the registered signer and sent with the person's claim. With
+    /// no signer or no key store the claim goes unsigned while signed approvals are not
+    /// enforced, as before approvals were signed, and is [`NeedsSignature`] while they are.
+    /// The grant is consumed.
+    pub(crate) async fn approve_through_host(
+        &self,
+        change_id: &str,
+        basis: ApprovalBasis,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let name = grant.into_name();
+        let reply = self
+            .send_command(RepoCommand::ApprovalStatement {
+                change_id: change_id.to_string(),
+                basis,
+            })
+            .await?;
+        let RepoReply::ApprovalStatement { statement: sent } = reply else {
+            bail!("unexpected answer to an approval statement: {reply:?}");
+        };
+        let mut sent = ApprovalStatement::from_signing_bytes(sent.as_bytes())
+            .context("reading the host's approval statement")?;
+        sent.approver = name.clone();
+        let row = self
+            .change(change_id)?
+            .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+        let (statement, _) = self.approval_statement(&row, basis, &name, now).await?;
+        if !same_approval(&sent, &statement) {
+            bail!(
+                "the host's statement of change {change_id} is not the change as this window sees it; try again"
+            );
+        }
+        let signed = self.sign_approval(statement).await?;
+        self.send_command(RepoCommand::Approve {
+            change_id: change_id.to_string(),
+            person: PersonClaim { name },
+            basis,
+            signed,
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// The `PersonLand` approval of a landing the host runs, from a window of this process,
+    /// written only when the change is the person's own (anyone else's still needs `project:
+    /// approve`). A change that ended before the approval reached the host needs none.
+    async fn approve_landing_through_host(
+        &self,
+        change_id: &str,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let row = self
+            .change(change_id)?
+            .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+        let own = matches!(
+            row.author.kind(),
+            AuthorKind::Person | AuthorKind::PersonClaimed
+        ) && row.author.name == grant.name;
+        if !own {
+            log::info!(
+                "{} landed change {change_id} of {}; it needs project: approve",
+                grant.name,
+                row.author.name
+            );
+            return Ok(false);
+        }
+        match self
+            .approve_through_host(change_id, ApprovalBasis::PersonLand, grant, now)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(error) => match self.change(change_id)?.map(|row| row.state) {
+                Some(ChangeState::Open | ChangeState::Requested) | None => Err(error),
+                Some(_) => Ok(false),
+            },
+        }
+    }
+
+    /// `project: land` by a person, from a window of this process that does not hold the
+    /// writer: the host lands with no person's claim, and once it answers that the landing waits
+    /// for approval, the person's own change is approved through the host
+    /// ([`Self::approve_through_host`], `PersonLand`), so the landing goes on there. Returns the
+    /// landing's end when the host reached it, else that it waits.
+    pub(crate) async fn land_through_host(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+    ) -> Result<LandingResult> {
+        let mode = request.mode;
+        let reply = self
+            .send_command(RepoCommand::Land {
+                change_id: change_id.to_string(),
+                request,
+                person: None,
+            })
+            .await?;
+        let reason = match reply {
+            RepoReply::Done => None,
+            RepoReply::Waiting { reason, .. } => {
+                if mode == LandMode::Land
+                    && reason.starts_with(APPROVAL_WAIT)
+                    && self
+                        .approve_landing_through_host(change_id, grant, now)
+                        .await?
+                {
+                    Some(LANDING_GOES_ON.to_string())
+                } else {
+                    Some(reason)
+                }
+            }
+            other => bail!("unexpected answer to a landing: {other:?}"),
+        };
+        if let Some(result) = self.landing_result(change_id)? {
+            return Ok(result);
+        }
+        Ok(LandingResult::NoVerdict {
+            reason: reason.unwrap_or_else(|| LANDING_ENDED_IN_THE_HOST.to_string()),
+        })
+    }
+
+    /// `project: revert` of the landed change `change_id` by the person whose context `ctx`
+    /// is, from a window of this process that does not hold the writer: the host makes the
+    /// revert and lands it, and this window approves that landing as the person's own when
+    /// `ctx` holds a person at the keyboard. Returns the revert's change id.
+    pub async fn revert_through_host(
+        &self,
+        change_id: &str,
+        mut ctx: WorkContext,
+        now: DateTime<Utc>,
+    ) -> Result<String> {
+        let grant = PersonGrant::from_context(&mut ctx);
+        let reply = self
+            .send_command(RepoCommand::Revert {
+                change_id: change_id.to_string(),
+                author: ctx.author.clone(),
+                person: None,
+            })
+            .await?;
+        let RepoReply::Started {
+            change_id: revert_id,
+        } = reply
+        else {
+            bail!("unexpected answer to a revert: {reply:?}");
+        };
+        if let Some(grant) = grant {
+            self.approve_landing_through_host(&revert_id, grant, now)
+                .await?;
+        }
+        Ok(revert_id)
     }
 
     /// The person approval of `project: land` (a `PersonLand` row), written only when the change

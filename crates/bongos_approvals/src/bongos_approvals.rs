@@ -287,9 +287,11 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Makes the approvals directory and registers this process's protected locations from the
-/// record of project locations. Runs once the data directory is known and before any project
-/// opens; nothing is hidden until [`watch`] reads the settings.
+/// Makes the approvals directory, registers this process's protected locations from the record
+/// of project locations, and registers the trusted approvers file as what approvals are
+/// verified against ([`register_verifiers`]). Runs in every process, windows and the headless
+/// engine host alike, once the data directory is known and before any project opens; nothing
+/// is hidden until [`watch`] reads the settings.
 pub fn init() {
     let dirs = Dirs::of_process();
     if let Err(error) = make_private_dir(&approvals_dir(&dirs.data)) {
@@ -299,6 +301,16 @@ pub fn init() {
         );
     }
     dirs.refresh_protected();
+    register_verifiers(&dirs.data);
+}
+
+/// Makes the trusted approvers file below `data_dir` the source every project of this process
+/// verifies approvals against: at the landing check, and in a host, a window's signed approval.
+/// It needs no key: a process with no signer (the headless engine host) verifies through it.
+pub fn register_verifiers(data_dir: &Path) {
+    bongos_project_repo::ApprovalVerifiers::set(Arc::new(approvers::LiveApprovers::new(
+        approvals_dir(data_dir),
+    )));
 }
 
 /// Keeps the lists current in a running app: the protected locations whenever the record of
