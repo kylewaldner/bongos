@@ -24,6 +24,11 @@
 //! - Checks: a key of a `use = "checks"` program node holds no session slot (pools govern checks)
 //!   and gets no time or output cap.
 //!
+//! Graph edits: a try whose typed result holds `graph_edits` fields is held at its end before it
+//! is routed (it stays running with no process, so it holds no session or run slot) while the
+//! engine lands each field through the graph edit sink ([`crate::graph_edits`]); its finish is
+//! appended once every field landed, or it fails `GraphEditRefused`.
+//!
 //! Built-ins: a key of a program node whose `use` is registered in [`BuiltinNodes`] is started,
 //! polled and stopped through that built-in instead of the [`Runner`]; it is recorded with pid 0.
 //!

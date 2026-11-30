@@ -490,6 +490,10 @@ async fn submit(
             commit,
             created,
         },
+        // Abandoned by a person: whoever abandoned it removes what is left of it.
+        Ok(LandingResult::Abandoned) => {
+            refuse_change(bongos_project_repo::LANDING_ABANDONED.to_string())
+        }
         other => {
             let cause = landing_cause(&other);
             abandon(&repo, &copy.change_id, cx).await;
