@@ -21,22 +21,22 @@ use gpui::{
 
 use crate::lanes_sections::{
     FactsSection, POOLS_CONTEXT, PoolsViewSource, Row, SummaryPart, Target, ViewFacts,
-    duration_text, guard_text, hook_summary, lanes_pools, pool_rows, pool_summary, queue_rows,
-    queue_summary, trigger_rows, trigger_summary,
+    duration_text, guard_text, hook_summary, pool_rows, pool_summary, queue_rows, queue_summary,
+    trigger_rows, trigger_summary,
 };
 use crate::machine_store::{MachineFile, PoolMeta};
 use crate::trigger_scheduler::Zone;
 use crate::triggers::{FiringResult, TriggerRecord};
 use crate::{Declaration, DefinitionTexts, ProjectRef};
 
-fn at(text: &str) -> DateTime<Utc> {
+pub(crate) fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
         .unwrap()
         .with_timezone(&Utc)
 }
 
 /// 2026-03-01 10:00:00 UTC, the time every row is measured to.
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     at("2026-03-01T10:00:00Z")
 }
 
@@ -87,7 +87,7 @@ fn waiter(ticket: u64, holder: Holder, ago: Duration) -> Waiter {
     }
 }
 
-fn facts() -> ViewFacts {
+pub(crate) fn facts() -> ViewFacts {
     ViewFacts {
         now: now(),
         zone: Zone::Fixed(chrono::FixedOffset::east_opt(0).unwrap()),
@@ -101,7 +101,7 @@ fn facts() -> ViewFacts {
     }
 }
 
-fn texts(
+pub(crate) fn texts(
     pools: &str,
     lanes: Option<&str>,
     queues: &str,
@@ -118,7 +118,7 @@ fn texts(
 /// `jobs`, a project rw pool declared with a `max_hold` of 4h, held by the release check for five
 /// hours and by a lane job for ten minutes, with two waiters whose tickets are out of order in
 /// the table.
-fn jobs_facts() -> ViewFacts {
+pub(crate) fn jobs_facts() -> ViewFacts {
     let mut pool = PoolState::new(PoolKind::Rw, 1);
     pool.holds = vec![
         hold(
@@ -283,7 +283,7 @@ fn durations_are_written_short() {
     );
 }
 
-fn item(queue: &str, seq: u64, state: ItemState, pushed: &str) -> Item {
+pub(crate) fn item(queue: &str, seq: u64, state: ItemState, pushed: &str) -> Item {
     Item {
         id: format!("id-{queue}-{seq}"),
         queue: queue.to_string(),
@@ -303,7 +303,7 @@ fn item(queue: &str, seq: u64, state: ItemState, pushed: &str) -> Item {
     }
 }
 
-const LANES: &str = r#"schema = 1
+pub(crate) const LANES: &str = r#"schema = 1
 [[kind]]
 name = "build"
 pulls = { queue = "fixes", workflow = "fix" }
@@ -317,7 +317,8 @@ during_job = { run = "lanes/hooks/tick", every = "15m" }
 name = "docs"
 "#;
 
-const QUEUES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\n[[queue]]\nname = \"empty\"\n";
+pub(crate) const QUEUES: &str =
+    "schema = 1\n[[queue]]\nname = \"fixes\"\n[[queue]]\nname = \"empty\"\n";
 
 #[test]
 fn the_queues_section_counts_by_state_and_ages_the_oldest_open_item() {
@@ -340,7 +341,7 @@ fn the_queues_section_counts_by_state_and_ages_the_oldest_open_item() {
     assert_eq!(rows[1].target, Target::Queue("fixes".to_string()));
 }
 
-const TRIGGERS: &str = r#"schema = 1
+pub(crate) const TRIGGERS: &str = r#"schema = 1
 [[trigger]]
 name = "nightly"
 on = { timer = { at = ["03:00"] } }
@@ -538,7 +539,7 @@ fn z_releases_the_hold_at_point_and_nothing_on_another_row(cx: &mut TestAppConte
     cx.update(|cx| {
         cx.bind_keys([KeyBinding::new(
             "z",
-            lanes_pools::ReleaseHold,
+            crate::pool::Release,
             Some(POOLS_CONTEXT),
         )]);
         let sink = released.clone();

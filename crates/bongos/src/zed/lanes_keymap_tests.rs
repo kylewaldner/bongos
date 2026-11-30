@@ -118,3 +118,98 @@ async fn default_base_has_no_lanes_binding(cx: &mut TestAppContext) {
         }
     }
 }
+
+const POOLS_KEYS: &[(&str, &str)] = &[
+    ("ctrl-c f L q", "queue::Show"),
+    ("ctrl-c f L Q", "queue::Requeue"),
+    ("ctrl-c f L t", "trigger::Show"),
+    ("ctrl-c f L f", "trigger::Fire"),
+    ("ctrl-c f L z", "pool::Release"),
+    ("ctrl-c f L h", "hook::Show"),
+];
+
+/// The keys of the queue view, which only apply while it has focus.
+const QUEUE_VIEW_KEYS: &[(&str, &str)] = &[
+    ("enter", "queue::ToggleItem"),
+    ("a", "queue::Push"),
+    ("Q", "queue::Requeue"),
+    ("k", "queue::Close"),
+    ("o", "queue::OpenRun"),
+    ("g", "queue::Refresh"),
+];
+
+/// Commands of pools that stay in the palette with no key of the workspace.
+const POOLS_UNBOUND: &[&str] = &["queue::Push", "queue::Close", "pool::Dump"];
+
+fn is_pools_action(name: &str) -> bool {
+    ["pool::", "queue::", "trigger::", "hook::"]
+        .iter()
+        .any(|namespace| name.starts_with(namespace))
+}
+
+// Every pools action has its key beside the lanes keys, none clashes with another binding or with
+// a key of lanes, and the actions meant for the palette only are not bound in the workspace.
+#[gpui::test]
+async fn emacs_binds_every_pools_key_without_a_clash(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, bindings) = load(&[default, emacs], cx);
+        for (input, action) in POOLS_KEYS {
+            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane"]);
+            assert_eq!(names, [*action], "{emacs}: {input}");
+            assert!(!pending, "{emacs}: {input}");
+            assert!(
+                input.starts_with("ctrl-c f L ")
+                    && LANES_KEYS
+                        .iter()
+                        .all(|(lanes_input, _)| lanes_input != input),
+                "{emacs}: {input} is beside the lanes keys and none of them"
+            );
+        }
+        // The lanes keys still mean what they did.
+        for (input, action) in LANES_KEYS {
+            let (names, _) = resolve(&keymap, input, &["Workspace", "Pane"]);
+            assert_eq!(names, [*action], "{emacs}: {input}");
+        }
+        for (input, action) in QUEUE_VIEW_KEYS {
+            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane", "QueueView"]);
+            assert_eq!(names, [*action], "{emacs}: {input} in the queue view");
+            assert!(!pending, "{emacs}: {input} in the queue view");
+        }
+        // `z` on a hold in the Lanes view's Pools section is the same action as the workspace key.
+        let (names, _) = resolve(
+            &keymap,
+            "z",
+            &["Workspace", "Pane", "LanesView", "LanesPoolsSection"],
+        );
+        assert_eq!(names, ["pool::Release"], "{emacs}: z in the pools section");
+        for binding in &bindings {
+            let name = binding.action().name();
+            if POOLS_UNBOUND.contains(&name) {
+                assert!(
+                    binding.predicate().is_some(),
+                    "{emacs}: {name} is bound in every context"
+                );
+            }
+            if is_pools_action(name) {
+                let known = POOLS_KEYS
+                    .iter()
+                    .chain(QUEUE_VIEW_KEYS)
+                    .any(|(_, action)| *action == name);
+                assert!(known, "{emacs}: {name} is bound but not in a table");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn default_base_has_no_pools_binding(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (default, _) in [LINUX, MACOS] {
+        let (_, bindings) = load(&[default], cx);
+        for binding in &bindings {
+            let name = binding.action().name();
+            assert!(!is_pools_action(name), "{default}: {name} is bound");
+        }
+    }
+}

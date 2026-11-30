@@ -13,8 +13,7 @@
 //!   against its threshold, how many hold and wait), then a row per holder (label, level, time
 //!   held, flagged past the pool's `max_hold`), a row per waiter in line (place and time waited)
 //!   and a row per warning of a machine pool. `enter` on a pool or a holder row opens the holder's
-//!   run; on a waiter row, the waiter's run. `z` on a holder row asks for `pool: release` of that
-//!   hold.
+//!   run; on a waiter row, the waiter's run. `z` (`pool: release`) on a holder row asks to release that hold.
 //! - Queues: a row per queue with its counts by state and the age of its oldest open item;
 //!   `enter` asks for `queue: show`.
 //! - Triggers: a row per trigger with its kind, its next firing and the layer of the schedule,
@@ -42,7 +41,7 @@ use bongos_pools_model::{
 use bongos_project_repo::ProjectRepo;
 use bongos_work::OpenProjectRepos;
 use chrono::{DateTime, Utc};
-use gpui::{App, Div, InteractiveElement as _, Stateful};
+use gpui::{App, Div, InteractiveElement as _, Stateful, Task};
 use settings::Settings as _;
 
 use crate::hooks::hook_decls;
@@ -68,19 +67,6 @@ pub const QUEUE_SHOW: &str = "queue: show";
 pub const TRIGGER_SHOW: &str = "trigger: show";
 /// The action `z` on a hold asks for.
 pub const POOL_RELEASE: &str = "pool: release";
-
-/// The keys of the Pools section.
-pub mod lanes_pools {
-    use gpui::actions;
-
-    actions!(
-        lanes_pools,
-        [
-            /// Releases the hold at point by hand (`pool: release`).
-            ReleaseHold,
-        ]
-    );
-}
 
 /// The texts of a verified commit's definitions the sections read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,7 +97,7 @@ pub struct ViewFacts {
 }
 
 impl ViewFacts {
-    fn pool_decls(&self) -> Vec<PoolDecl> {
+    pub(crate) fn pool_decls(&self) -> Vec<PoolDecl> {
         self.texts
             .as_ref()
             .and_then(|texts| parse_pools(&texts.pools).ok())
@@ -119,7 +105,7 @@ impl ViewFacts {
             .unwrap_or_default()
     }
 
-    fn queue_decls(&self) -> Vec<QueueDecl> {
+    pub(crate) fn queue_decls(&self) -> Vec<QueueDecl> {
         self.texts
             .as_ref()
             .and_then(|texts| parse_queues(&texts.queues).ok())
@@ -127,7 +113,7 @@ impl ViewFacts {
             .unwrap_or_default()
     }
 
-    fn trigger_decls(&self) -> Vec<TriggerDecl> {
+    pub(crate) fn trigger_decls(&self) -> Vec<TriggerDecl> {
         self.texts
             .as_ref()
             .and_then(|texts| parse_triggers(&texts.triggers).ok())
@@ -135,7 +121,7 @@ impl ViewFacts {
             .unwrap_or_default()
     }
 
-    fn lane_table(&self) -> Option<&str> {
+    pub(crate) fn lane_table(&self) -> Option<&str> {
         self.texts.as_ref().and_then(|texts| texts.lanes.as_deref())
     }
 }
@@ -144,6 +130,12 @@ impl ViewFacts {
 /// time the summary is made.
 pub trait PoolsViewSource: Send + Sync {
     fn facts(&self, cx: &App) -> Result<ViewFacts>;
+
+    /// The facts with the definitions in them: waits for the commit's files when they are not
+    /// read yet. The actions, which show once, use it.
+    fn load(&self, cx: &mut App) -> Task<Result<ViewFacts>> {
+        Task::ready(self.facts(cx))
+    }
 }
 
 /// What a key on a row asks for.
@@ -475,7 +467,7 @@ fn oldest_open_age(items: &[&Item], now: DateTime<Utc>) -> Option<Duration> {
 }
 
 /// The queues the views list: the declared ones, and any with items.
-fn queue_names(facts: &ViewFacts) -> BTreeSet<String> {
+pub(crate) fn queue_names(facts: &ViewFacts) -> BTreeSet<String> {
     facts
         .queue_decls()
         .into_iter()
@@ -503,7 +495,7 @@ pub fn queue_rows(facts: &ViewFacts) -> Vec<Row> {
         .collect()
 }
 
-fn on_text(on: &On) -> String {
+pub(crate) fn on_text(on: &On) -> String {
     match on {
         On::Timer(_) => "timer".to_string(),
         On::Queue { queue, .. } => format!("queue {queue}"),
@@ -516,7 +508,7 @@ fn on_text(on: &On) -> String {
     }
 }
 
-fn layer_text(layer: ScheduleLayer) -> &'static str {
+pub(crate) fn layer_text(layer: ScheduleLayer) -> &'static str {
     match layer {
         ScheduleLayer::Profile => "project profile",
         ScheduleLayer::Definition => "definition",
@@ -525,7 +517,7 @@ fn layer_text(layer: ScheduleLayer) -> &'static str {
 
 /// A timer trigger's next slot, with the layer the schedule comes from; `None` for another kind
 /// of trigger.
-fn next_firing(decl: &TriggerDecl, facts: &ViewFacts) -> Option<String> {
+pub(crate) fn next_firing(decl: &TriggerDecl, facts: &ViewFacts) -> Option<String> {
     let On::Timer(default) = &decl.on else {
         return None;
     };
@@ -553,7 +545,7 @@ fn trigger_head(decl: &TriggerDecl, facts: &ViewFacts) -> String {
     format!("{}  {}  {next}", decl.name, on_text(&decl.on))
 }
 
-fn last_firing(decl: &TriggerDecl, facts: &ViewFacts) -> String {
+pub(crate) fn last_firing(decl: &TriggerDecl, facts: &ViewFacts) -> String {
     let record = facts.records.get(&decl.name);
     let fired = record.and_then(TriggerRecord::last_fired);
     match (fired, record.and_then(|record| record.last_result.as_ref())) {
@@ -800,7 +792,7 @@ impl LanesViewSection for FactsSection {
             return element;
         }
         let state = self.state.clone();
-        element.on_action(move |_: &lanes_pools::ReleaseHold, window, cx| {
+        element.on_action(move |_: &crate::pool::Release, window, cx| {
             let hold = {
                 let state = state.lock().unwrap();
                 state
@@ -811,8 +803,12 @@ impl LanesViewSection for FactsSection {
                         _ => None,
                     })
             };
-            if let Some(hold) = hold {
-                SectionActions::run(POOL_RELEASE, &hold, window, cx);
+            match hold {
+                Some(hold) => {
+                    SectionActions::run(POOL_RELEASE, &hold, window, cx);
+                }
+                // Not on a hold: the workspace's `pool: release` offers the holds.
+                None => cx.propagate(),
             }
         })
     }
@@ -953,6 +949,33 @@ fn machine_file(cx: &App) -> MachineFile {
 }
 
 impl PoolsViewSource for StoreViewSource {
+    fn load(&self, cx: &mut App) -> Task<Result<ViewFacts>> {
+        let mut facts = match self.facts(cx) {
+            Ok(facts) => facts,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let repos = OpenProjectRepos::listed(cx);
+        let [loaded] = repos.as_slice() else {
+            return Task::ready(Ok(facts));
+        };
+        let repo = loaded.repo().clone();
+        let commit = repo.verified_commit().ok().flatten().map(|commit| commit.0);
+        let Some(commit) = commit.filter(|_| facts.texts.is_none()) else {
+            return Task::ready(Ok(facts));
+        };
+        let read = read_commit(repo, cx.background_executor().clone());
+        cx.spawn(async move |_| {
+            let texts = read(commit).await.map_err(|error| anyhow::anyhow!(error))?;
+            facts.texts = Some(Arc::new(DefinitionTexts {
+                pools: texts.pools,
+                lanes: texts.lanes,
+                queues: texts.queues,
+                triggers: texts.triggers,
+            }));
+            Ok(facts)
+        })
+    }
+
     fn facts(&self, cx: &App) -> Result<ViewFacts> {
         let repos = OpenProjectRepos::listed(cx);
         let [loaded] = repos.as_slice() else {

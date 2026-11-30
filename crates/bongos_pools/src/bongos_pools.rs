@@ -23,6 +23,7 @@
 //! summary's sections ([`lanes_sections`]) read the state store, the machine file and the verified
 //! commit's definitions, so a client window shows them too.
 
+mod actions;
 pub mod broker;
 pub mod checks;
 mod declare;
@@ -38,11 +39,13 @@ mod mixed;
 pub mod nodes;
 mod participant;
 mod project_store;
+pub mod queue_view;
 pub mod queues;
 mod queues_exporter;
 mod read_modes;
 mod references;
 mod settings;
+mod shows;
 mod store;
 pub mod trigger_conditions;
 pub mod trigger_items;
@@ -74,6 +77,10 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
 
+pub use actions::{
+    ActionsClock, DUMP_FILE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, PoolsToast, RELEASE_CHOICES,
+    action_types, dump_path, hook, init_palette, pool, queue, register, trigger,
+};
 pub use broker::{
     BrokerParts, BrokerTiming, GivenUp, HoldId, Lease, MachineStores, PoolBroker, PoolsEvent,
     Refused, ReleaseWhy, Request, StatusSource, StoreKind, WaitStatus51, Waiting,
@@ -91,7 +98,7 @@ pub use lanes::{
 };
 pub use lanes_sections::{
     DefinitionTexts, FactsSection, PoolsViewSource, Row, StoreViewSource, SummaryPart, Target,
-    ViewFacts, duration_text, guard_text, lanes_pools, register_sections,
+    ViewFacts, duration_text, guard_text, register_sections,
 };
 pub use machine_store::{
     LOCK_FILE, LOCK_RETRY, LockBusy, LockWait, MACHINE_FILE, MACHINE_SCHEMA, MachineFile,
@@ -121,6 +128,10 @@ pub use references::{
     read_inputs, reference_problems,
 };
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
+pub use shows::{
+    EffectiveLines, HISTORY_SHOWN, HoldFacts, effective_lines, holds_of, hook_show_text,
+    next_slots, pools_dump_text, release_question, trigger_show_text,
+};
 pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, this_host};
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
@@ -163,6 +174,8 @@ struct Registration {
     queues: Option<QueueBook>,
     /// The triggers of each project this process is the writer of.
     triggers: Option<TriggerBook>,
+    /// What the Lanes view's sections and the actions read.
+    view_source: Option<Arc<dyn PoolsViewSource>>,
 }
 
 impl Global for Registration {}
@@ -255,7 +268,9 @@ fn sync_registration(cx: &mut App) {
     hooks.plug_into(&jobs);
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
-    register_sections(Arc::new(StoreViewSource::default()), cx);
+    let view_source: Arc<dyn PoolsViewSource> = Arc::new(StoreViewSource::default());
+    register_sections(view_source.clone(), cx);
+    actions::register_section_actions(cx);
     let registration = cx.default_global::<Registration>();
     registration.queues = Some(book);
     registration.checks = Some(checks);
@@ -263,6 +278,7 @@ fn sync_registration(cx: &mut App) {
     registration.jobs = Some(jobs);
     registration.hooks = Some(hooks);
     registration.triggers = Some(trigger_book.clone());
+    registration.view_source = Some(view_source);
     register_host_busy(trigger_book, cx);
 }
 
@@ -329,6 +345,28 @@ fn clear_refused_on_run_ends(cx: &mut App) {
             log::error!("queues: clearing the refused starts of {workflow}: {error:#}");
         }
     });
+}
+
+/// What the Lanes view's sections and the actions read, once `pools.enabled` registered it.
+pub fn view_source(cx: &App) -> Option<Arc<dyn PoolsViewSource>> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.view_source.clone())
+}
+
+/// The effective values of the only open project, for the settings page: nothing while pools are
+/// off or no single project is open.
+pub fn effective_settings(cx: &App) -> Option<EffectiveLines> {
+    let source = view_source(cx)?;
+    let repos = OpenProjectRepos::listed(cx);
+    let [loaded] = repos.as_slice() else {
+        return None;
+    };
+    let facts = source.facts(cx).ok()?;
+    Some(effective_lines(
+        &loaded.repo().location().id,
+        &facts,
+        QueuesSettings::get_global(cx).max_attempts,
+    ))
 }
 
 /// The lane jobs' hooks, once `pools.enabled` registered them.
@@ -502,6 +540,8 @@ pub fn workflow_reference_diagnostics(_definition: &Definition, dir: &Path) -> V
         .collect()
 }
 
+#[cfg(test)]
+mod actions_tests;
 #[cfg(test)]
 mod broker_tests;
 #[cfg(test)]

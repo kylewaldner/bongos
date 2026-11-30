@@ -82,6 +82,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         work_page(
             bongos_linear::sync::token_is_set(cx),
             confinement_switches(cx),
+            bongos_pools::effective_settings(cx),
         ),
         project_repository_page(),
         chats_page(),
@@ -104,7 +105,11 @@ pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
     )
 }
 
-fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> SettingsPage {
+fn work_page(
+    token_set: bool,
+    (agent_steps, task_checks): (bool, bool),
+    effective: Option<bongos_pools::EffectiveLines>,
+) -> SettingsPage {
     fn work_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Work"),
@@ -1005,24 +1010,143 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
         ]
     }
 
-    fn pools_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Pools, Queues and Triggers"),
+    /// A line of text under a section: the project's values, which only its definitions change.
+    fn text(title: String) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: None,
+            button_text: "".into(),
+            on_click: Arc::new(|_, _, _| {}),
+            files: USER,
+        })
+    }
+
+    /// The project's effective values of one section, each with the layer it comes from.
+    fn effective_items(
+        project: Option<&str>,
+        lines: &[String],
+        nothing: &'static str,
+    ) -> Vec<SettingsPageItem> {
+        let Some(project) = project else {
+            return vec![text("Focused project: none open".to_string())];
+        };
+        let mut items = vec![text(format!(
+            "Effective for project {project} (read-only here; its definitions set them):"
+        ))];
+        if lines.is_empty() {
+            items.push(text(nothing.to_string()));
+        }
+        items.extend(lines.iter().map(|line| text(line.clone())));
+        items
+    }
+
+    macro_rules! pools_item {
+        ($section:ident, $title:expr, $description:expr, $key:ident) => {
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Pools",
-                description: "Whether pools, queues, triggers and lane job hooks are on. A project declares its pools, queues and triggers in its definitions; with nothing declared nothing waits. The other settings are edited in settings.json.",
+                title: $title,
+                description: $description,
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("pools.enabled"),
-                    pick: |settings_content| settings_content.pools.as_ref()?.enabled.as_ref(),
+                    json_path: Some(concat!(stringify!($section), ".", stringify!($key))),
+                    pick: |settings_content| settings_content.$section.as_ref()?.$key.as_ref(),
                     write: |settings_content, value, _| {
-                        settings_content.pools.get_or_insert_default().enabled = value;
+                        settings_content.$section.get_or_insert_default().$key = value;
                     },
                 }),
                 metadata: None,
                 files: USER,
-            }),
-        ]
+            })
+        };
+    }
+
+    fn pools_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Pools"),
+            pools_item!(
+                pools,
+                "Enable Pools",
+                "Whether pools, queues, triggers and lane job hooks are on. A project declares its pools, queues and triggers in its definitions; with nothing declared nothing waits. The other settings are edited in settings.json.",
+                enabled
+            ),
+            pools_item!(
+                pools,
+                "Poll Interval",
+                "Milliseconds between two looks at a pool a request waits on.",
+                poll_interval_ms
+            ),
+            pools_item!(
+                pools,
+                "Guard Interval Seconds",
+                "Seconds between two readings of a pool's guard.",
+                guard_interval_seconds
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.pools.as_slice()),
+            "No pool is declared; nothing waits.",
+        ));
+        items
+    }
+
+    fn queues_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Queues"),
+            pools_item!(
+                queues,
+                "Max Attempts",
+                "Attempts at an item when its queue sets no max_attempts.",
+                max_attempts
+            ),
+            pools_item!(
+                queues,
+                "Failures Kept",
+                "Failures kept with each item.",
+                failures_kept
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.queues.as_slice()),
+            "No queue is declared.",
+        ));
+        items
+    }
+
+    fn triggers_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Triggers"),
+            pools_item!(
+                triggers,
+                "Keep Host Alive",
+                "Whether the engine host keeps running while a trigger may still fire.",
+                keep_host_alive
+            ),
+            pools_item!(
+                triggers,
+                "Scheduled Tolerance Minutes",
+                "Minutes after its time a missed timer still fires.",
+                scheduled_tolerance_minutes
+            ),
+            pools_item!(
+                triggers,
+                "History Limit",
+                "Firings kept in each trigger's history.",
+                history_limit
+            ),
+            pools_item!(
+                triggers,
+                "Preflight Timeout Seconds",
+                "Seconds the checks before a scheduled firing may take.",
+                preflight_timeout_seconds
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.triggers.as_slice()),
+            "No trigger is declared; none fires.",
+        ));
+        items
     }
 
     fn lanes_section() -> [SettingsPageItem; 10] {
@@ -1188,7 +1312,9 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
             lanes_section(),
-            pools_section()
+            pools_section(effective.as_ref()),
+            queues_section(effective.as_ref()),
+            triggers_section(effective.as_ref())
         ]
         .into_boxed_slice(),
     }
