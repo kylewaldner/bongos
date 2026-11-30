@@ -338,6 +338,11 @@ pub struct ProgramNode {
     pub permit: Permit,
     /// The effective `workflows.programs.unsandboxed` mode.
     pub mode: Mode,
+    /// The run's tree of each repository by name, the primary first, for a run in more than one
+    /// repository; empty for a run in one. Each is in the environment as `BONGOS_WORKTREE_<REPO>`
+    /// (the primary's is the node's own worktree), and each tree after the primary is writable
+    /// with its `.git` masked read-only.
+    pub trees: Vec<(String, PathBuf)>,
 }
 
 impl ProgramNode {
@@ -364,16 +369,24 @@ impl ProgramNode {
     }
 
     /// What the node may write, as [`Confinement::build`] takes it: its worktree (with
-    /// [`ProgramNode::tree_access`] and [`ProgramNode::tree_git`]), its scratch directory and its
-    /// declared directories, and the network it declared.
+    /// [`ProgramNode::tree_access`] and [`ProgramNode::tree_git`]), its run's tree of each further
+    /// repository (with the same access, and its `.git` read-only: the shared repository's git
+    /// directories stay outside every writable root), its scratch directory and its declared
+    /// directories, and the network it declared.
     pub fn declaration(&self) -> JobDeclaration {
+        let primary = JobTree {
+            path: self.worktree.clone(),
+            access: self.tree_access,
+            git: self.tree_git,
+        };
+        let further = self.trees.iter().skip(1).map(|(_, path)| JobTree {
+            path: path.clone(),
+            access: self.tree_access,
+            git: TreeGit::ReadOnly,
+        });
         JobDeclaration {
             kind: JobKind::Program,
-            trees: vec![JobTree {
-                path: self.worktree.clone(),
-                access: self.tree_access,
-                git: self.tree_git,
-            }],
+            trees: std::iter::once(primary).chain(further).collect(),
             scratch: self.scratch.clone(),
             declared_dirs: self.declared_dirs.clone(),
             extra_writable: Vec::new(),
@@ -458,6 +471,16 @@ pub fn launch_env(
     node: &ProgramNode,
     state_file: &Path,
 ) -> BTreeMap<String, String> {
+    // The primary's variable names the node's own worktree, as `BONGOS_WORKTREE` does.
+    let trees: Vec<(String, PathBuf)> = node
+        .trees
+        .iter()
+        .enumerate()
+        .map(|(index, (repo, path))| {
+            let path = if index == 0 { &node.worktree } else { path };
+            (repo.clone(), path.clone())
+        })
+        .collect();
     let mut env = node_env(
         base,
         run,
@@ -468,6 +491,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
+            trees: &trees,
         },
     );
     let path = |path: &Path| path.to_string_lossy().into_owned();
