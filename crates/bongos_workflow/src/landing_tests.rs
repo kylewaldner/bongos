@@ -1372,7 +1372,7 @@ async fn a_project_override_without_the_check_inputs_works_the_same(cx: &mut Tes
 async fn the_shipped_rebalance_workflow_records_the_master_it_was_pinned_to(
     cx: &mut TestAppContext,
 ) {
-    // No project override: the definition comes from the shipped layer, not the project's.
+    // No project override: the definition comes from a layer other than the project's.
     let setup = setup_files(cx, &[]).await;
     write_definition(
         setup._world.profile(),
@@ -1392,6 +1392,34 @@ async fn the_shipped_rebalance_workflow_records_the_master_it_was_pinned_to(
     assert_ne!(record.layer, "project");
     assert_eq!(
         record.attempts[0].definition_commit.as_deref(),
+        Some(master.as_str())
+    );
+}
+
+#[gpui::test]
+async fn restarting_a_rebalancer_of_another_layer_records_the_master_again(
+    cx: &mut TestAppContext,
+) {
+    // No project override: the definition comes from a layer other than the project's.
+    let setup = setup_files(cx, &[]).await;
+    write_definition(
+        setup._world.profile(),
+        "rebalance",
+        &rebalancer(CHECK_INPUTS),
+    );
+    cx.run_until_parked();
+    let master = main_commit(&setup.repo);
+    let run = setup.linked.start(rebalance_start(StartedBy::Host), cx);
+    let dirs = setup.linked.engine.dirs().clone();
+    let mut lifecycle = setup.linked.engine.lifecycle();
+    let restarted = lifecycle
+        .restart(&run, &dirs, Some(master.clone()))
+        .unwrap();
+    let record = lifecycle.record(&restarted).unwrap().clone();
+    assert_ne!(record.layer, "project");
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(
+        record.attempts[1].definition_commit.as_deref(),
         Some(master.as_str())
     );
 }
