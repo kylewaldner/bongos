@@ -8,6 +8,7 @@
 pub mod apply;
 pub mod ops;
 pub mod rebalance;
+pub mod repos;
 pub mod run_end;
 pub mod scope;
 
@@ -21,6 +22,8 @@ mod apply_tests;
 mod ops_tests;
 #[cfg(test)]
 mod rebalance_tests;
+#[cfg(test)]
+mod repos_tests;
 #[cfg(test)]
 mod run_end_tests;
 #[cfg(test)]
