@@ -4,8 +4,9 @@
 #
 #   pause    no new token job starts; running jobs stop at their next boundary and record where they were. With
 #            stop_now every running token job is cancelled as well (the unpushed part of its current step is lost;
-#            the final step still snapshots its work), and one that does not stop within about 2 minutes is
-#            force-cancelled. The run follows each job and ends green only once no job spends tokens any more;
+#            the final step still snapshots its work; a job already in its final step is never cut), and one that shows
+#            no sign of stopping within about 2 minutes is force-cancelled. The run follows each job and ends green
+#            only once no job can spend tokens any more (each has ended, reached its final step, or not yet claimed);
 #            red names what still runs. Running pause while paused is harmless and checks again (with stop_now it
 #            escalates a graceful pause).
 #   resume   lifts the pause, starts ticket-triage and reports what it dispatched. A usage-limit pause stays.
