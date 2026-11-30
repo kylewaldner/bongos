@@ -866,11 +866,13 @@ async fn switching_through_vim_binds_and_unbinds_vim_and_the_space_rows(cx: &mut
             "{base}: emacs::"
         );
         if !emacs {
+            let mut leader = leader_keys(cfg!(target_os = "macos"));
+            leader.push("space".to_string());
             for binding in &bindings {
                 if binding.action().name() == JUST_ONE_SPACE {
                     let keys = keys_of(binding);
                     assert!(
-                        keys == ["ctrl-k", "b", "space"] || (vim && keys == ["space", "space"]),
+                        keys == leader[..] || (vim && keys == ["space", "space"]),
                         "{base}: just-one-space on {keys:?}"
                     );
                 }

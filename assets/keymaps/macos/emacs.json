@@ -444,7 +444,7 @@
     "context": "Terminal",
     "bindings": {
       // If you want to perfect your emacs-in-zed setup, also consider the following.
-      // You may need to enable "option_as_meta" from the bongos settings for "alt-x" to work.
+      // With the Command key as Meta (the default), "alt-x" is bound for Option users only.
       // "alt-x": ["terminal::SendKeystroke", "alt-x"],
       // "ctrl-x": ["terminal::SendKeystroke", "ctrl-x"],
       // "ctrl-n": ["terminal::SendKeystroke", "ctrl-n"],

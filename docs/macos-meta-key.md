@@ -120,8 +120,8 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 ## Chords that stay free
 
 These keep their macOS action: Command-A, Command-H (Hide), Command-K, Command-,
-(Settings), Command-/, Command-` and Command-Tab. Command-E and Command-O are free in the editor
-but taken inside incremental search and the minibuffer.
+(Settings), Command-/, Command-` and Command-Tab. Command-E and Command-O are not free: they
+are Meta chords (inside incremental search and the minibuffer) and are dropped everywhere.
 
 macOS keeps Command-Space, Command-Tab, Command-Shift-Tab, Command-Shift-3, Command-Shift-4,
 Command-Control-Q and Command-Option-Escape for itself, so a Meta binding on them cannot fire. The

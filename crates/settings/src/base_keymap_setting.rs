@@ -319,7 +319,7 @@ pub fn profile_keymap_for_platform(
 
 /// Which key acts as Meta on macOS while the base keymap is Emacs.
 ///
-/// Default: Option
+/// The shipped default.json value is `command`.
 #[derive(
     Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default, RegisterSetting,
 )]
