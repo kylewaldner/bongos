@@ -777,6 +777,47 @@ fn a_stacked_on_edge_needs_both_ends_stackable_and_in_one_repository() {
     assert_eq!(edge.expect("s4 is stacked").task, "s1");
 }
 
+/// The change plus stackable leaves whose repository comes from project.toml's only one, `app`:
+/// `i1` and `i2` name none, `i3` names `other`. The top group lists `other` in its own
+/// `repositories`, which tasks do not inherit.
+fn inherited_stack_files() -> BTreeMap<String, String> {
+    let mut files = change_files();
+    files.insert(
+        "project.toml".to_string(),
+        format!("{PROJECT}repositories = [\"app\"]\n"),
+    );
+    files.insert(
+        "task.toml".to_string(),
+        task_toml("top", "Top", "repositories = [\"other\"]\n"),
+    );
+    for (id, extra) in [("i1", ""), ("i2", ""), ("i3", "repository = \"other\"\n")] {
+        files.insert(
+            format!("tasks/{id}/task.toml"),
+            task_toml(id, &format!("Goal {id}"), &stackable(extra)),
+        );
+    }
+    files
+}
+
+#[test]
+fn a_stacked_on_edge_reads_the_inherited_repository_from_the_project() {
+    let edge = |from: &str, to: &str| json!({ "edges": [{ "from": from, "to": to, "kind": "stacked_on", "add": true, "reason": "r" }] });
+    assert_refused(
+        inherited_stack_files(),
+        edge("i1", "i3"),
+        "stacked on needs both tasks in one repository; i1 is in app, i3 in other",
+    );
+
+    let fixture = fixture_of(inherited_stack_files());
+    let applied = with_ctx(Bound::Full, &fixture.summary, &Facts::default(), |ctx| {
+        apply_proposal(&fixture.change, &proposal(edge("i2", "i1")), ctx)
+    })
+    .expect("two leaves inheriting the project's repository stack");
+    let after = parse(&landed(inherited_stack_files(), &applied.ops));
+    let stacked = after.task("i2").expect("i2").stacked_on.clone();
+    assert_eq!(stacked.expect("i2 is stacked").task, "i1");
+}
+
 #[test]
 fn a_leaf_in_a_stack_does_not_split() {
     let split = |task: &str| json!({ "task": task, "parts": [{ "todos": ["p"] }, { "todos": ["s"] }], "reason": "r" });

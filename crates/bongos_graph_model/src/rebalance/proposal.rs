@@ -411,8 +411,9 @@ impl<'c, 'a> Work<'c, 'a> {
     }
 
     /// Runs the Work model rule `check` on the task `id` and its file, at its place in the tree as
-    /// the entries so far left it: its siblings and its ancestors, parent first. The top group's
-    /// single repository, when it names one in `repositories`, stands in for the project's.
+    /// the entries so far left it: its siblings and its ancestors, parent first. The project's
+    /// single repository, when project.toml names exactly one in `repositories`, is lent to the
+    /// top group when it names no `repository`, so it is inherited last, as the Work model's is.
     fn at_place<R>(
         &self,
         id: &str,
@@ -439,7 +440,8 @@ impl<'c, 'a> Work<'c, 'a> {
                 if ancestor.folder.is_empty()
                     && let Some(file) = task.file.as_mut()
                     && file.repository.is_none()
-                    && let [only] = ancestor.definition.repositories.as_slice()
+                    && let Some(project) = self.tree.project.as_ref()
+                    && let [only] = project.repositories.as_slice()
                 {
                     file.repository = Some(only.clone());
                 }
