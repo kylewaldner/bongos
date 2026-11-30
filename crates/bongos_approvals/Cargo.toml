@@ -13,15 +13,23 @@ path = "src/bongos_approvals.rs"
 doctest = false
 
 [dependencies]
+base64.workspace = true
+bongos_approvals_model.workspace = true
 bongos_confine.workspace = true
 bongos_project_repo.workspace = true
+chrono.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 paths.workspace = true
+ring.workspace = true
 sandbox.workspace = true
+serde.workspace = true
 settings.workspace = true
+smol.workspace = true
+thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -197,6 +197,214 @@ fn with_enforce_off_nothing_is_hidden_and_locations_are_still_protected() {
     )));
 }
 
+mod key_store {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    use bongos_approvals_model::{KeyLookup, Method, TrustedApprovers as _, key_id};
+    use chrono::{DateTime, Duration, Utc};
+    use futures::executor::block_on;
+    use futures::future::BoxFuture;
+
+    use crate::KEYS_LOCK;
+    use crate::approvers::{ApproverEntry, FileApprovers, approvers_path};
+    use crate::keys::{
+        ApprovalKeyStore, FakeKeyStore, KeyPair, KeyStoreError, file_store_compiled, load_or_create,
+    };
+
+    const APPROVER: &str = "ada@example.com";
+
+    fn now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_000_000_000, 0).unwrap()
+    }
+
+    /// A fake store whose first two loads wait for each other, so both creators have found no
+    /// key before either takes the lock.
+    struct GatedStore {
+        inner: FakeKeyStore,
+        loads: AtomicUsize,
+        gate: Barrier,
+    }
+
+    impl ApprovalKeyStore for GatedStore {
+        fn load(
+            &self,
+            approver: &str,
+        ) -> BoxFuture<'static, Result<Option<KeyPair>, KeyStoreError>> {
+            let load = self.inner.load(approver);
+            if self.loads.fetch_add(1, Ordering::SeqCst) < 2 {
+                self.gate.wait();
+            }
+            load
+        }
+
+        fn create(&self, approver: &str) -> BoxFuture<'static, Result<KeyPair, KeyStoreError>> {
+            self.inner.create(approver)
+        }
+
+        fn method(&self) -> Method {
+            self.inner.method()
+        }
+    }
+
+    #[test]
+    fn first_use_creates_one_key_and_no_trusted_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("approvals");
+        let store = FakeKeyStore::new();
+
+        let key = block_on(load_or_create(&store, &dir, APPROVER)).unwrap();
+
+        assert_eq!(store.created(), 1);
+        assert_eq!(store.len(), 1);
+        assert_eq!(key.key_id(), key_id(key.public_key()));
+        assert!(!approvers_path(&dir).exists());
+        let approvers = FileApprovers::load(&dir).unwrap();
+        assert!(approvers.entries().is_empty());
+        assert_eq!(approvers.lookup(key.key_id(), now()), KeyLookup::Unknown);
+    }
+
+    #[test]
+    fn a_second_load_reuses_the_same_key() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("approvals");
+        let store = FakeKeyStore::new();
+
+        let first = block_on(load_or_create(&store, &dir, APPROVER)).unwrap();
+        let second = block_on(load_or_create(&store, &dir, APPROVER)).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(store.created(), 1);
+    }
+
+    #[test]
+    fn two_concurrent_creators_make_exactly_one_key() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("approvals");
+        let store = Arc::new(GatedStore {
+            inner: FakeKeyStore::new(),
+            loads: AtomicUsize::new(0),
+            gate: Barrier::new(2),
+        });
+
+        let creators: Vec<_> = (0..2)
+            .map(|_| {
+                let store = store.clone();
+                let dir = dir.clone();
+                std::thread::spawn(move || block_on(load_or_create(&store, &dir, APPROVER)))
+            })
+            .collect();
+        let keys: Vec<KeyPair> = creators
+            .into_iter()
+            .map(|creator| creator.join().unwrap().unwrap())
+            .collect();
+
+        assert_eq!(store.inner.created(), 1);
+        assert_eq!(store.inner.len(), 1);
+        assert_eq!(keys[0], keys[1]);
+        assert!(dir.join(KEYS_LOCK).exists());
+    }
+
+    #[test]
+    fn an_unavailable_store_returns_unavailable_and_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("approvals");
+        let store = FakeKeyStore::new();
+        store.set_unavailable(true);
+
+        let result = block_on(load_or_create(&store, &dir, APPROVER));
+
+        assert!(
+            matches!(result, Err(KeyStoreError::Unavailable(_))),
+            "{result:?}"
+        );
+        assert_eq!(store.created(), 0);
+        assert!(store.is_empty());
+        assert!(!dir.exists());
+        store.set_unavailable(false);
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_approvers_file_is_renamed_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("approvals");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(approvers_path(&dir), "[[key]]\napprover = ").unwrap();
+        std::fs::write(dir.join("approvers.toml.corrupt-1"), "older").unwrap();
+
+        let approvers = FileApprovers::load(&dir).unwrap();
+
+        assert!(approvers.entries().is_empty());
+        assert!(!approvers_path(&dir).exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("approvers.toml.corrupt-1")).unwrap(),
+            "older"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("approvers.toml.corrupt-2")).unwrap(),
+            "[[key]]\napprover = "
+        );
+    }
+
+    #[test]
+    fn a_retired_key_stays_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("approvals");
+        let root_key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate().unwrap();
+        let entry = |pair: &KeyPair, approver: &str| ApproverEntry {
+            approver: approver.into(),
+            key_id: pair.key_id().into(),
+            public_key: pair.public_key().to_vec(),
+            added_at: now() - Duration::days(2),
+            retired_at: None,
+            signed_by: root_key.key_id().into(),
+            chain_signature: vec![7; 64],
+        };
+        FileApprovers::add(&dir, entry(&root_key, "root@example.com")).unwrap();
+        let before = FileApprovers::add(&dir, entry(&key, APPROVER)).unwrap();
+        assert_eq!(
+            before.lookup(key.key_id(), now()),
+            KeyLookup::Trusted {
+                approver: APPROVER.into(),
+                public_key: key.public_key().to_vec(),
+            }
+        );
+
+        let retired_at = now() - Duration::hours(1);
+        FileApprovers::retire(&dir, key.key_id(), retired_at).unwrap();
+        let after = FileApprovers::load(&dir).unwrap();
+
+        assert_eq!(after.entries().len(), 2);
+        assert_eq!(after.entries()[1].retired_at, Some(retired_at));
+        assert_eq!(
+            after.lookup(key.key_id(), now()),
+            KeyLookup::Retired {
+                approver: APPROVER.into(),
+                public_key: key.public_key().to_vec(),
+                retired_at,
+            }
+        );
+        assert_eq!(after.root_key_id().as_deref(), Some(root_key.key_id()));
+        assert_ne!(after.fingerprint(), before.fingerprint());
+    }
+
+    #[test]
+    fn the_file_store_is_compiled_only_in_debug_builds() {
+        assert_eq!(file_store_compiled(), cfg!(debug_assertions));
+        #[cfg(debug_assertions)]
+        {
+            assert!(file_store_compiled());
+            let keys = tempfile::tempdir().unwrap();
+            let store = crate::keys::FileKeyStore::new(keys.path());
+            assert_eq!(store.method(), Method::TestStore);
+        }
+        #[cfg(not(debug_assertions))]
+        assert!(!file_store_compiled());
+    }
+}
+
 #[test]
 fn an_unreadable_record_keeps_the_last_list() {
     let machine = Machine::new();

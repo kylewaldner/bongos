@@ -90,6 +90,21 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     ]
 }
 
+/// The lines of the approval statement for a platform, whether its sandbox can run, and whether
+/// agent steps are confined.
+fn platform_statement(
+    platform: bongos_confine::Platform,
+    sandbox: bool,
+    agent_steps: bool,
+) -> Vec<&'static str> {
+    let platform = match platform {
+        bongos_confine::Platform::Linux => bongos_approvals_model::Platform::Linux,
+        bongos_confine::Platform::MacOs => bongos_approvals_model::Platform::MacOs,
+        bongos_confine::Platform::Other => bongos_approvals_model::Platform::Other,
+    };
+    bongos_approvals_model::promise(platform, sandbox, agent_steps)
+}
+
 /// `(confinement.agent_steps, confinement.task_checks)` as the settings now stand. The notes of
 /// the Confinement section follow them, so the page is rebuilt when either changes.
 pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
@@ -1253,6 +1268,12 @@ fn work_page(
             bongos_confine::Platform::current(),
             bongos_confine::sandbox_availability(),
         );
+        let statement = platform_statement(
+            bongos_confine::Platform::current(),
+            bongos_confine::sandbox_availability()
+                == bongos_confine::SandboxAvailability::Available,
+            agent_steps,
+        );
         let mut items = vec![
             SettingsPageItem::SectionHeader("Confinement"),
             text(promise.title, Some(promise.body)),
@@ -1295,6 +1316,7 @@ fn work_page(
                 files: USER,
             }),
         ];
+        items.splice(2..2, statement.into_iter().map(|line| text(line, None)));
         for note in bongos_confine::switch_off_notes(agent_steps, task_checks) {
             items.push(text(note, None));
         }

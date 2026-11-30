@@ -2242,16 +2242,24 @@ dependencies = [
 name = "bongos_approvals"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_project_repo",
+ "chrono",
  "fs",
  "futures 0.3.32",
  "gpui",
  "log",
  "paths",
+ "ring",
  "sandbox",
+ "serde",
  "settings",
+ "smol",
  "tempfile",
+ "thiserror 2.0.17",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -15278,6 +15286,7 @@ dependencies = [
  "agent_skills",
  "anyhow",
  "audio",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
  "bongos_pools",
