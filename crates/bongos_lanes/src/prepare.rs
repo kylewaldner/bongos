@@ -114,7 +114,15 @@ pub fn prepare_lane(
         for (repo, path) in &pending {
             let mut tree_failed = false;
             for hook in &hooks {
-                let task = cx.update(|cx| hook.after_tree_created(&request.lane, repo, path, cx));
+                let task = cx.update(|cx| {
+                    hook.after_tree_created(
+                        &request.inputs.project_id,
+                        &request.lane,
+                        repo,
+                        path,
+                        cx,
+                    )
+                });
                 if let Err(message) = task.await {
                     failure.get_or_insert(WaitReason::Hook {
                         point: AFTER_TREE_CREATED.to_string(),

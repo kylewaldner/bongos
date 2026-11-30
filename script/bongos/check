@@ -77,6 +77,7 @@ no_github() {
     .github/workflows/index-update.yml
     .github/workflows/release-check.yml
     .github/workflows/ticket-triage.yml
+    .github/workflows/triage-heartbeat.yml
     .github/workflows/track-pipeline-issue.yml
   )
   bad=$(git ls-files .github | grep -vxF -f <(printf '%s\n' "${allowed[@]}") || true)

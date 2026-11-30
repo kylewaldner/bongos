@@ -137,9 +137,10 @@ pub fn dry_run_action(
             .update_in(cx, |workspace, window, cx| match loaded {
                 Ok(mut loaded) => {
                     loaded.use_options_now(&read, &project_id, cx);
-                    LaneTables::set(project_id, Arc::new(loaded.table.clone()), cx);
+                    LaneTables::set(project_id.clone(), Arc::new(loaded.table.clone()), cx);
                     let text = dry_run_buffer_in(
                         &DryRunInputs {
+                            project: &project_id,
                             graph: &loaded.graph,
                             state: &read.state,
                             table: &loaded.table,

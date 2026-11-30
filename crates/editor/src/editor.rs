@@ -71,6 +71,8 @@ pub mod kill_ring;
 mod kill_ring_tests;
 mod markdown_actions;
 mod navigation;
+#[cfg(test)]
+mod perf_tests;
 mod rewrap;
 mod selection;
 
@@ -109,6 +111,7 @@ pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     render_breadcrumb_text,
 };
+pub use fold::{is_conceal_tag, register_conceal_tag};
 pub use git::blame::BlameRenderer;
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{
@@ -534,6 +537,27 @@ pub struct EditorStyle {
     pub edit_prediction_styles: EditPredictionStyles,
     pub unnecessary_code_fade: f32,
     pub show_underlines: bool,
+    /// The font of text highlighted as monospace; `None` keeps the text font.
+    pub code_font: Option<gpui::Font>,
+}
+
+impl EditorStyle {
+    /// The font to shape a run of `styled` text in: the code font when the highlight asks for
+    /// monospace and a code font is set, otherwise the text font.
+    pub(crate) fn run_font(
+        &self,
+        styled: &TextStyle,
+        highlight: Option<&HighlightStyle>,
+    ) -> gpui::Font {
+        match (&self.code_font, highlight.and_then(|style| style.monospace)) {
+            (Some(code_font), Some(true)) => gpui::Font {
+                weight: styled.font_weight,
+                style: styled.font_style,
+                ..code_font.clone()
+            },
+            _ => styled.font(),
+        }
+    }
 }
 
 impl Default for EditorStyle {
@@ -558,6 +582,7 @@ impl Default for EditorStyle {
             },
             unnecessary_code_fade: Default::default(),
             show_underlines: true,
+            code_font: None,
         }
     }
 }
@@ -1748,6 +1773,7 @@ impl Editor {
             });
             snapshot
         });
+        clone.remove_conceals(cx);
         let clone_snapshot = clone.display_map.update(cx, |map, cx| map.snapshot(cx));
         clone.folds_did_change(cx);
         clone.selections.clone_state(&self.selections);
@@ -9398,12 +9424,51 @@ impl Editor {
         cx.notify();
     }
 
+    /// Draws, measures and soft-wraps the text of the rows touched by each range at the editor
+    /// font size times the range's scale, replacing the scales set before under `key`; the line
+    /// height stays the same. A row takes the scale of every range from the row of its start to
+    /// the row of its end (an end at column 0 of a later row excluded), and the largest scale when
+    /// ranges of several keys touch it. The ranges of one key must not overlap.
+    pub fn set_row_text_scales(
+        &mut self,
+        key: HighlightKey,
+        scales: Vec<(Range<Anchor>, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .display_map
+            .update(cx, |map, cx| map.set_row_text_scales(key, scales, cx));
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Removes the row text scales set under `key`.
+    pub fn clear_row_text_scales(&mut self, key: HighlightKey, cx: &mut Context<Self>) {
+        self.set_row_text_scales(key, Vec::new(), cx);
+    }
+
     pub fn text_highlights<'a>(
         &'a self,
         key: HighlightKey,
         cx: &'a App,
     ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
         self.display_map.read(cx).text_highlights(key)
+    }
+
+    /// Where the character at `offset` was drawn at the last paint, as x from the start of its
+    /// line, with fold placeholders at their drawn width; `None` when its row was not drawn.
+    pub fn painted_x(&self, offset: MultiBufferOffset) -> Option<Pixels> {
+        let position_map = self.last_position_map.as_ref()?;
+        let point = offset.to_display_point(&position_map.snapshot);
+        let visible = &position_map.visible_row_range;
+        if !visible.contains(&point.row()) {
+            return None;
+        }
+        let line = position_map
+            .line_layouts
+            .get(point.row().minus(visible.start) as usize)?;
+        Some(line.x_for_index(point.column() as usize))
     }
 
     /// Text layout from the last paint, or `None` before the first paint.
@@ -10990,6 +11055,7 @@ impl Editor {
             edit_prediction_styles: make_suggestion_styles(cx),
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
+            code_font: Some(settings.buffer_font.clone()),
         }
     }
 

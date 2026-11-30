@@ -52,21 +52,46 @@ pub enum JobEnd {
 pub struct JobHookCx {
     lane: LaneId,
     run_id: String,
+    project: String,
     writer: Arc<StateWriter>,
     pending: Rc<Cell<bool>>,
+    /// Whether a refusal of the job has the next pass evaluate the lane again.
+    again: Rc<Cell<bool>>,
     /// The hooks whose `before_job` was called and did not refuse.
     owed: Rc<RefCell<Vec<Arc<dyn JobHook>>>>,
 }
 
 impl JobHookCx {
-    pub(crate) fn new(lane: LaneId, run_id: String, writer: Arc<StateWriter>) -> Self {
+    pub(crate) fn new(
+        lane: LaneId,
+        run_id: String,
+        project: String,
+        writer: Arc<StateWriter>,
+    ) -> Self {
         Self {
             lane,
             run_id,
+            project,
             writer,
             pending: Rc::new(Cell::new(true)),
+            again: Rc::default(),
             owed: Rc::default(),
         }
+    }
+
+    /// The id of the project whose lane runs the job.
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// The state writer of the project whose lane runs the job.
+    pub fn writer(&self) -> &Arc<StateWriter> {
+        &self.writer
+    }
+
+    /// Whether `before_job` is still pending: it has not resolved and was not dropped.
+    pub fn is_pending(&self) -> bool {
+        self.pending.get()
     }
 
     /// Shows the lane `Waiting` with `reason` while `before_job` is pending. Does nothing once it
@@ -96,6 +121,17 @@ impl JobHookCx {
         }
     }
 
+    /// Asks that a refusal of the job not leave the lane waiting for its usual triggers: the
+    /// next pass evaluates the lane again, as a full pass would, so it picks again at once.
+    pub fn pick_again(&self) {
+        self.again.set(true);
+    }
+
+    /// Whether [`Self::pick_again`] was asked.
+    pub(crate) fn picks_again(&self) -> bool {
+        self.again.get()
+    }
+
     /// Ends the time `set_wait` may write.
     pub(crate) fn finish(&self) {
         self.pending.set(false);
@@ -119,10 +155,11 @@ impl JobHookCx {
 /// dropped.
 pub trait JobHook {
     /// Runs once after a lane tree (a tip or a second tree) of `repo` is made at `path` for the
-    /// first time, before the job uses it. The lane waits for the task; an error leaves the lane
-    /// waiting with its message.
+    /// first time, before the job uses it. The lane (of project `project`) waits for the task; an
+    /// error leaves the lane waiting with its message.
     fn after_tree_created(
         &self,
+        _project: &str,
         _lane: &LaneId,
         _repo: &str,
         _path: &Path,

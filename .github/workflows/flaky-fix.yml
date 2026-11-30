@@ -8,7 +8,8 @@
 # pipeline-job frame: claim (`flaky-<entry id>`), run, final step. The queue is read from the coordination
 # repository, which the frame clones from the COORD_REPO secret, so nothing here names it.
 #
-# Concurrency: one run at a time (runner.toml cap.flaky-fix = 1, enforced by triage), never cancelled in progress.
+# Concurrency: one run per entry, never cancelled in progress; how many entries run at once is capped by triage
+# (runner.toml cap.flaky-fix).
 # Caps and switches live in runner.toml; with dispatch_enabled off triage starts nothing.
 name: flaky-fix
 
@@ -58,7 +59,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: flaky-fix
+  group: flaky-fix-${{ inputs.state_prefix }}${{ inputs.entry }}
   cancel-in-progress: false
 
 jobs:

@@ -282,14 +282,20 @@ fn a_bad_middle_line_is_an_error() {
 }
 
 #[test]
-fn a_bad_terminated_last_line_is_an_error() {
-    let text = format!("{}{{\"event\": \"Nope\"}}\n", Event::Created.to_line());
-    let error = parse_log(&text).unwrap_err();
-    assert_eq!(error.line, 2);
-    // Half a line followed by a newline is damage too, not a crash tail.
+fn a_bad_terminated_last_line_is_dropped_like_a_crash_tail() {
+    let good = Event::Created.to_line();
+    let text = format!("{good}{{\"event\": \"Nope\"}}\n");
+    let parsed = parse_log(&text).unwrap();
+    assert_eq!(parsed.events, vec![Event::Created]);
+    assert!(parsed.dropped_tail);
+    assert_eq!(parsed.valid_len, good.len());
+    // Half a line followed by a newline is a torn last line too.
     let tail = Event::Queued.to_line();
-    let text = format!("{}{}\n", Event::Created.to_line(), &tail[..tail.len() / 2]);
-    assert_eq!(parse_log(&text).unwrap_err().line, 2);
+    let text = format!("{good}{}\n", &tail[..tail.len() / 2]);
+    let parsed = parse_log(&text).unwrap();
+    assert_eq!(parsed.events, vec![Event::Created]);
+    assert!(parsed.dropped_tail);
+    assert_eq!(parsed.valid_len, good.len());
 }
 
 #[test]
@@ -763,6 +769,7 @@ fn run_toml() -> RunToml {
         parent: None,
         lane: None,
         unattended: None,
+        origin: None,
         tree: None,
         definitions: None,
         env: Vec::new(),
@@ -886,6 +893,33 @@ fn a_landing_run_writes_started_by_landing() {
         RunToml::parse(&text).unwrap().started_by,
         StartedBy::Landing
     );
+}
+
+#[test]
+fn an_old_run_toml_parses_with_no_origin_and_writes_none() {
+    let text = run_toml().to_toml();
+    assert!(!text.contains("origin"), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap().origin, None);
+}
+
+#[test]
+fn a_trigger_run_keeps_its_origin_and_unattended_source() {
+    let mut run = run_toml();
+    run.started_by = StartedBy::Trigger;
+    run.unattended = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Trigger,
+    });
+    run.origin = Some(RunOrigin {
+        trigger: "nightly-check".to_string(),
+        item: None,
+    });
+    let text = run.to_toml();
+    assert!(text.contains("started_by = \"trigger\""), "{text}");
+    assert!(text.contains("source = \"trigger\""), "{text}");
+    assert!(text.contains("trigger = \"nightly-check\""), "{text}");
+    assert!(!text.contains("item"), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap(), run);
 }
 
 #[test]

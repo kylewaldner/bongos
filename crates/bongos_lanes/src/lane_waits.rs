@@ -261,6 +261,11 @@ impl WaitTracking {
         self.pending.is_empty() && self.rechecks.is_empty() && self.due.is_empty()
     }
 
+    /// Has the next pass evaluate `lane` as a full pass would.
+    pub(crate) fn mark_due(&mut self, lane: LaneId) {
+        self.due.insert(lane);
+    }
+
     fn next_seq(&mut self) -> u64 {
         self.seq += 1;
         self.seq
