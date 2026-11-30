@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_project_repo::claim_old_project_start;
+use bongos_project_repo::{ProjectRepo, claim_old_project_start};
 use bongos_work_model::commands::{self as model, StartedWorktree};
 use bongos_work_model::derive::{self, Shape, State};
 use bongos_work_model::files::write_atomic;
@@ -45,6 +45,7 @@ use crate::actions::task;
 use crate::commands::{is_open_leaf, queue, ready, show_toast, with_task};
 use crate::repositories::resolve_repository;
 use crate::settings::Repository;
+use crate::start_hooks::{TaskStartHooks, TaskStarted};
 use crate::{WorkSettings, WorkStore, WorktreeRootResolvers, modals};
 
 /// The directory under a repository's root that held the worktrees of its tasks before the
@@ -114,6 +115,12 @@ pub(crate) struct Request {
     /// The old-format folder (`projects/<slug>` or `oneoffs`) the task is in, claimed while its
     /// worktree is made so a conversion cannot copy it halfway; `None` for a new-format task.
     old_dir: Option<PathBuf>,
+    /// The slug the worktree is named after.
+    slug: String,
+    /// The task as planned, and the settings it was planned with, for the start hooks.
+    file: TaskFile,
+    repositories: Vec<Repository>,
+    layout: Layout,
 }
 
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
@@ -170,6 +177,33 @@ impl Request {
         self.location.source = source;
         self
     }
+
+    /// What the start hooks are told of this request once it made `branch` from `base`
+    /// (`base_sha`) and `worktree`.
+    fn started(
+        &self,
+        branch: &str,
+        base: Option<String>,
+        base_sha: Option<String>,
+        worktree: Option<PathBuf>,
+        project: Option<ProjectRepo>,
+    ) -> TaskStarted {
+        TaskStarted {
+            task_id: self.id.clone(),
+            slug: self.slug.clone(),
+            repository: self.repository.name.clone(),
+            branch: branch.to_string(),
+            base,
+            base_sha,
+            worktree,
+            file: self.file.clone(),
+            project,
+            repositories: self.repositories.clone(),
+            default_worktree_root: self.layout.default_root.clone(),
+            home: self.layout.home.clone(),
+            central: self.layout.central.clone(),
+        }
+    }
 }
 
 /// What the task should be started with, or the message of the toast that refuses or reports
@@ -204,9 +238,10 @@ fn start_task(
             WorktreeRootResolvers::root(project, repo, app)
         })
     };
+    let project = project_of(&tree, id, cx);
     match planned {
         Err(message) => show_toast(workspace, message, cx),
-        Ok(Plan::Ready(request)) => create(request, workspace, window, cx),
+        Ok(Plan::Ready(request)) => create(request, project, workspace, window, cx),
         Ok(Plan::ChoosePullRequest { request, urls }) => modals::pick(
             workspace,
             "Check out which PR?",
@@ -232,12 +267,18 @@ fn start_task(
                     },
                     ..request
                 };
-                create(request, workspace, window, cx);
+                create(request, project.clone(), workspace, window, cx);
             }),
             window,
             cx,
         ),
     }
+}
+
+/// The open project repository the task `id` belongs to, for the start hooks.
+fn project_of(tree: &WorkTree, id: &str, cx: &gpui::App) -> Option<ProjectRepo> {
+    let place = Place::locate(tree, id).ok()?;
+    crate::project_repo_of(place.task, cx)
 }
 
 /// Decides what `task: start` does for the task `id`, or why it does nothing, from the settings
@@ -388,6 +429,10 @@ pub(crate) fn plan_with(
         location: location.clone(),
         branch,
         old_dir: old_dir.clone(),
+        slug: slug.to_string(),
+        file: file.clone(),
+        repositories: repositories.to_vec(),
+        layout: layout.clone(),
     };
     if file.kind == Kind::Babysit {
         let urls = pull_request_urls(file);
@@ -758,7 +803,7 @@ pub(crate) fn inside_line(repository: &Path, worktree: &Path) -> Option<String> 
 
 /// Adds the legacy [`EXCLUDE_LINE`] for the repository, and the line of `worktree`'s top
 /// directory when it is inside the checkout.
-fn exclude_for(repository: &Path, worktree: &Path) -> Result<()> {
+pub fn exclude_for(repository: &Path, worktree: &Path) -> Result<()> {
     ensure_excluded(repository, EXCLUDE_LINE)?;
     if let Some(line) = inside_line(repository, worktree) {
         ensure_excluded(repository, &line)?;
@@ -794,9 +839,11 @@ pub fn probe_writable(directory: &Path) -> Result<()> {
 }
 
 /// Makes (or finds, after a start that was not recorded) the worktree on the background
-/// executor, records it on the task, then runs the repository's setup command in it.
+/// executor, records it on the task, runs the start hooks on the background executor (a new
+/// branch only; a PR's head is one repository's), then runs the repository's setup command in it.
 fn create(
     request: Request,
+    project: Option<ProjectRepo>,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -858,6 +905,18 @@ fn create(
                 )
             })
             .ok();
+        if matches!(request.branch, Branch::New { .. }) {
+            let hooks = request.started(
+                &started.branch,
+                started.base.clone(),
+                started.base_sha.clone(),
+                Some(PathBuf::from(&started.worktree)),
+                project,
+            );
+            if let Some(message) = cx.background_spawn(TaskStartHooks::run(hooks)).await {
+                toast(&workspace, message, cx);
+            }
+        }
         if let Some(command) = request.repository.setup_command.clone() {
             run_setup(&workspace, command, Path::new(&started.worktree), cx).await;
         }
@@ -1098,23 +1157,45 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
 
 /// A leaf to start on its branch alone, with no worktree: a lane that runs the leaf in its own
 /// tree starts it this way. The checks, the branch name and its base are those of `task: start`.
-#[derive(Clone, Debug)]
-pub struct BranchStart(Request);
+#[derive(Clone)]
+pub struct BranchStart {
+    request: Request,
+    /// The open project repository of the task, for the start hooks.
+    project: Option<ProjectRepo>,
+}
+
+impl std::fmt::Debug for BranchStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BranchStart")
+            .field("request", &self.request)
+            .field(
+                "project",
+                &self.project.as_ref().map(|repo| repo.location().id.clone()),
+            )
+            .finish()
+    }
+}
 
 impl BranchStart {
     pub fn task_id(&self) -> &str {
-        &self.0.id
+        &self.request.id
     }
 
     pub fn branch(&self) -> &str {
-        match &self.0.branch {
+        match &self.request.branch {
             Branch::New { name, .. } | Branch::PullRequest { name, .. } => name,
         }
     }
 
     /// The repository's primary checkout, where the branch is cut.
     pub fn repository_path(&self) -> &Path {
-        &self.0.repository_path
+        &self.request.repository_path
+    }
+
+    /// The start with the start hooks told the task belongs to `project`.
+    pub fn with_project(mut self, project: Option<ProjectRepo>) -> Self {
+        self.project = project;
+        self
     }
 }
 
@@ -1129,22 +1210,26 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
         home: util::paths::home_dir().clone(),
         central,
     };
-    branch_start(plan_with(
+    let start = branch_start(plan_with(
         tree,
         id,
         &settings.repositories,
         &layout,
         &|_, _| None,
-    ))
+    ))?;
+    Ok(start.with_project(project_of(tree, id, cx)))
 }
 
 /// The branch-only form of a `task: start` plan: no worktree.
 pub(crate) fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String> {
     match planned? {
-        Plan::Ready(request) => Ok(BranchStart(Request {
-            worktree: None,
-            ..request
-        })),
+        Plan::Ready(request) => Ok(BranchStart {
+            request: Request {
+                worktree: None,
+                ..request
+            },
+            project: None,
+        }),
         Plan::ChoosePullRequest { request, .. } => Err(format!(
             "{} is a babysit task, which starts on a PR's head; start it by hand",
             request.id
@@ -1154,9 +1239,10 @@ pub(crate) fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart,
 
 /// Cuts the branch of `start` from its base with `git branch` in the primary checkout. Nothing
 /// else changes there: no worktree, no checkout, no exclude line. A branch of that name that
-/// already exists is refused and left alone.
+/// already exists is refused and left alone. Then the start hooks run; one that fails leaves the
+/// branch made and its message in [`model::StartedBranch::after_start`].
 pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::StartedBranch> {
-    let request = &start.0;
+    let request = &start.request;
     let Branch::New { name, base } = &request.branch else {
         bail!("a PR's branch is checked out by hand; nothing was created");
     };
@@ -1192,10 +1278,19 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     )
     .await
     .context("nothing was created")?;
+    let after_start = TaskStartHooks::run(request.started(
+        name,
+        Some(base.clone()),
+        Some(base_sha.clone()),
+        None,
+        start.project.clone(),
+    ))
+    .await;
     Ok(model::StartedBranch {
         branch: name.clone(),
         base,
         base_sha,
+        after_start,
     })
 }
 

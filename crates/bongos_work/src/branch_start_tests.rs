@@ -14,7 +14,12 @@ use gpui::{App, TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use futures::future::BoxFuture;
+
 use crate::command_tests::{Input, seed, wait_until};
+use crate::start_hooks::{
+    StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted, failure_message,
+};
 use crate::worktree_tests::{
     central, git, init_repository, set_repository_root, setup, test_layout, test_repository,
 };
@@ -270,4 +275,125 @@ async fn a_branch_only_start_cuts_the_branch_records_it_and_makes_no_worktree(
     crate::worktree_tests::leaf(&babysit, "l9", Kind::Babysit, |_| {});
     let tree = load(&root);
     assert!(branch_start(plan(&tree, "l9", &repositories, &layout)).is_err());
+}
+
+/// A start hook that records what it was told and fails with `failure`, if any.
+pub(crate) struct RecordingHook {
+    pub(crate) told: Mutex<Vec<TaskStarted>>,
+    failure: Option<StartHookFailure>,
+}
+
+impl RecordingHook {
+    pub(crate) fn register(failure: Option<StartHookFailure>) -> Arc<Self> {
+        let hook = Arc::new(Self {
+            told: Mutex::new(Vec::new()),
+            failure,
+        });
+        TaskStartHooks::register(hook.clone());
+        hook
+    }
+}
+
+impl TaskStartHook for RecordingHook {
+    fn after_start(&self, started: TaskStarted) -> BoxFuture<'static, Result<(), StartHookFailure>> {
+        self.told.lock().push(started);
+        let result = self.failure.clone().map_or(Ok(()), Err);
+        Box::pin(async move { result })
+    }
+}
+
+#[gpui::test]
+async fn a_branch_only_start_runs_the_start_hooks_and_a_failing_hook_leaves_the_branch(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let temp = TempDir::new().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let repository = base.join("invoicing");
+    init_repository(&repository);
+    let main = git(&repository, &["rev-parse", "main"]);
+    let root = base.join("work");
+    seed(&root);
+    let tree = load(&root);
+    let repository_text = repository.to_string_lossy().into_owned();
+    let repositories = [test_repository("invoicing", &repository_text, None)];
+    let layout = test_layout(&base.join("data"));
+    let hook = RecordingHook::register(Some(StartHookFailure {
+        repository: "docs".to_string(),
+        reason: "boom".to_string(),
+    }));
+
+    let start = branch_start(plan(&tree, "l1", &repositories, &layout)).unwrap();
+    let fs = Arc::new(RealFs::new(None, cx.executor()));
+    let started = make_branch(fs, &start).await.unwrap();
+
+    // The primary start stands, and says what failed after it.
+    assert_eq!(
+        started.after_start.as_deref(),
+        Some("started in invoicing; docs failed: boom")
+    );
+    assert_eq!(
+        git(&repository, &["rev-parse", "refs/heads/backfill"]),
+        main
+    );
+    let told = hook.told.lock();
+    assert_eq!(told.len(), 1);
+    let told = &told[0];
+    assert_eq!(told.task_id, "l1");
+    assert_eq!(told.repository, "invoicing");
+    assert_eq!(told.branch, "backfill");
+    assert_eq!(told.base.as_deref(), Some("main"));
+    assert_eq!(told.base_sha.as_deref(), Some(main.as_str()));
+    assert!(!told.made_worktree());
+    assert_eq!(told.file.id, "l1");
+    assert_eq!(told.repositories, repositories);
+    assert!(told.project.is_none(), "an old-format task has no project");
+}
+
+#[gpui::test]
+async fn task_start_runs_the_start_hooks_with_its_worktree(cx: &mut TestAppContext) {
+    let hook = RecordingHook::register(None);
+    let (setup, cx) = setup(cx, None).await;
+    let harness = &setup.harness;
+    harness
+        .run_and_wait(cx, "task::Start", &[Input::Pick("backfill")])
+        .await;
+    wait_until(cx, "the start hooks", |_| !hook.told.lock().is_empty()).await;
+    let told = hook.told.lock();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].branch, "backfill");
+    assert_eq!(told[0].repository, "invoicing");
+    assert_eq!(told[0].worktree, Some(central(harness, "backfill")));
+    assert_eq!(told[0].slug, "backfill");
+}
+
+#[gpui::test]
+async fn a_failing_start_hook_leaves_task_start_recorded_and_says_so(cx: &mut TestAppContext) {
+    let hook = RecordingHook::register(Some(StartHookFailure {
+        repository: "docs".to_string(),
+        reason: "boom".to_string(),
+    }));
+    let (setup, cx) = setup(cx, None).await;
+    let harness = &setup.harness;
+    harness
+        .run_and_wait(cx, "task::Start", &[Input::Pick("backfill")])
+        .await;
+    wait_until(cx, "the failure toast", |cx| harness.has_toast(cx)).await;
+    assert_eq!(hook.told.lock().len(), 1);
+    let file = harness.file(cx, &["backfill"]);
+    assert_eq!(file.branch.as_deref(), Some("backfill"));
+    assert_eq!(
+        file.worktree,
+        Some(central(harness, "backfill").to_string_lossy().into_owned())
+    );
+    assert_eq!(
+        failure_message(
+            "invoicing",
+            &StartHookFailure {
+                repository: "docs".to_string(),
+                reason: "boom".to_string(),
+            }
+        ),
+        "started in invoicing; docs failed: boom"
+    );
 }
