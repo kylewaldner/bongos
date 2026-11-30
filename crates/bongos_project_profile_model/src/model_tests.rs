@@ -1,0 +1,527 @@
+use crate::catalog::{Machine, suggest};
+use crate::format::{Expects, ProfileProblem, parse_profile};
+use crate::layers::{Layer, Sources, effective, merge_named, merge_tables};
+use crate::tokens::{TokenError, TokenScope, expand};
+use crate::validate::{Rules, ignored_files, validate};
+
+const FILE: &str = "profiles/desk/profile.toml";
+
+const EXAMPLE: &str = r#"
+schema = 1
+name = "Example desktop"
+description = "two data drives, three build lanes"
+
+[expects]
+host = "example-host*"
+os = "linux"
+drive_labels = ["FAST", "BULK"]
+scheduler = "systemd-user"
+
+[drives.bulk]
+mount = "/mnt/bulk"
+label = "BULK"
+
+[drives.fast]
+mount = "/mnt/fast"
+role = "builds"
+label = "FAST"
+floor_gb = 25
+hint = "unlock and mount the drive, then retry"
+
+[links.workspace]
+path = "{home}/workspace"
+target = "{drive.fast}/workspace"
+
+[locations]
+repository = { path = "{loc.ws}/myproject" }
+ws = { path = "{home}/workspace" }
+"repo.app" = { path = "{loc.ws}/app" }
+worktrees = { path = "{drive.fast}/trees/{repo}", drive = "fast" }
+"worktrees.app" = { path = "{drive.bulk}/trees/{repo}", drive = "bulk" }
+separate = [["worktrees", "worktrees.app", "repository", "repo.app"]]
+
+[lanes.build]
+count = 2
+[[lanes.build.lane]]
+match = "build-{lane_index}"
+drive = "bulk"
+dirs = { target = { path = "{drive.bulk}/lanes/{lane}/target", drive = "bulk" }, scratch = { path = "{drive.fast}/t/{lane_index}", drive = "fast", max_bytes = 80 } }
+trees = { app = { path = "{drive.bulk}/lanes/{lane}/app" } }
+floors_gb = { target = 25 }
+[lanes.build.lane.env]
+BUILD_PARALLELISM = "{value.jobs}"
+
+[pools.compile]
+size = 1
+guard = { free_memory_gb = 3 }
+
+[timers.nightly-check]
+at = ["04:30"]
+catch_up = false
+logged_out = true
+
+[[variable]]
+scope = "all"
+name = "PROJECT_FLAG"
+value = "1"
+
+[[variable]]
+scope = "all"
+name = "PATH"
+path_add = ["{home}/bin"]
+
+[[variable]]
+scope = "kind:build"
+name = "OLD_FLAG"
+unset = true
+
+[[variable]]
+scope = "all"
+name = "SERVICE_LOGIN"
+secret = "API_TOKEN"
+
+[secrets.API_TOKEN]
+from = ["env", "keychain", "file:{home}/.config/example/token"]
+required = false
+
+[tools.git]
+version = ["git", "--version"]
+pattern = "^git version 2\\."
+hint = "install git with the system package manager"
+
+[values]
+jobs = 4
+cap_target_gb = 100
+
+[hooks]
+tree_created = "scripts/tree-setup.sh"
+[hooks.kinds.build]
+before_job = "scripts/before-job.sh"
+after_job = "scripts/after-job.sh"
+
+[settings]
+"repository.snapshot_interval_minutes" = 30
+
+[[requirement]]
+probe = "scripts/check-login.sh"
+advisory = false
+deep = false
+timeout_seconds = 5
+
+[[install]]
+id = "lane-dirs"
+make_directory = ["{loc.lanes.build.*.target}"]
+[[install]]
+id = "workspace-link"
+make_link = "workspace"
+[[install]]
+id = "nightly-env"
+set_variable = "timer:nightly-check"
+[[install]]
+id = "nightly"
+install_timer = "nightly-check"
+[[install]]
+id = "prepare-cache"
+run_command = { script = "scripts/prepare-cache.sh", args = ["{loc.repo.app}"], cwd = "{loc.ws}", skip_if = "scripts/cache-is-current.sh", undo = "scripts/drop-cache.sh", continue_on_failure = false }
+[[install]]
+id = "tool-config"
+write_file = { template = "templates/tool.conf", path = "{home}/.config/example/tool.conf" }
+"#;
+
+fn rules() -> Rules {
+    Rules::with_defaults(vec!["repository.snapshot_interval_minutes".to_string()])
+}
+
+fn parsed(text: &str) -> crate::Profile {
+    parse_profile(FILE, text).unwrap_or_else(|problem| panic!("{problem}"))
+}
+
+fn problems(text: &str) -> Vec<ProfileProblem> {
+    validate(FILE, &parsed(text), &rules())
+}
+
+/// The text of `EXAMPLE` with `extra` appended.
+fn with(extra: &str) -> String {
+    format!("{EXAMPLE}\n{extra}\n")
+}
+
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("{needle} not in text"))
+        + 1
+}
+
+fn assert_one_error(found: &[ProfileProblem], line: usize, part: &str) {
+    let errors: Vec<_> = found.iter().filter(|p| !p.warning).collect();
+    assert_eq!(errors.len(), 1, "{found:?}");
+    assert_eq!(errors[0].file, FILE);
+    assert_eq!(errors[0].line, line, "{}", errors[0]);
+    assert!(errors[0].reason.contains(part), "{}", errors[0]);
+    assert!(errors[0].to_string().starts_with(FILE));
+}
+
+#[test]
+fn the_example_parses_and_validates() {
+    let profile = parsed(EXAMPLE);
+    assert_eq!(profile.name, "Example desktop");
+    assert_eq!(profile.install.len(), 6);
+    assert_eq!(profile.lanes["build"].count, Some(2));
+    assert_eq!(profile.locations.named.len(), 5);
+    assert_eq!(
+        profile.lines.of("drives.fast"),
+        line_of(EXAMPLE, "[drives.fast]")
+    );
+    let found = problems(EXAMPLE);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn every_value_kind_round_trips() {
+    let profile = parsed(EXAMPLE);
+    let text = profile.to_toml().unwrap();
+    let again = parse_profile(FILE, &text).unwrap_or_else(|p| panic!("{p}\n{text}"));
+    assert_eq!(profile, again);
+    assert_eq!(text, again.to_toml().unwrap());
+}
+
+#[test]
+fn an_unknown_key_names_file_and_line() {
+    let text = EXAMPLE.replace("role = \"builds\"", "role = \"builds\"\nspeed = 3");
+    let problem = parse_profile(FILE, &text).unwrap_err();
+    assert_eq!(problem.file, FILE);
+    assert_eq!(problem.line, line_of(&text, "speed = 3"));
+    assert!(problem.reason.contains("speed"), "{problem}");
+
+    let text = with("[nonsense]\nx = 1");
+    let problem = parse_profile(FILE, &text).unwrap_err();
+    assert_eq!(problem.line, line_of(&text, "[nonsense]") + 0, "{problem}");
+}
+
+#[test]
+fn an_unsupported_schema_names_its_line() {
+    let problem = parse_profile(FILE, "name = \"x\"\nschema = 2\n").unwrap_err();
+    assert_eq!(problem.line, 2);
+    assert!(problem.reason.contains("schema 2"));
+}
+
+#[test]
+fn an_unknown_token_fails_with_its_line() {
+    let text = EXAMPLE.replace(
+        "{home}/workspace\"\ntarget",
+        "{homedir}/workspace\"\ntarget",
+    );
+    let found = problems(&text);
+    assert_one_error(
+        &found,
+        line_of(&text, "{homedir}"),
+        "unknown token `{homedir}`",
+    );
+}
+
+#[test]
+fn a_token_out_of_scope_fails_with_its_line() {
+    let text = EXAMPLE.replace(
+        "target = \"{drive.fast}/workspace\"",
+        "target = \"{drive.fast}/{lane}\"",
+    );
+    let found = problems(&text);
+    assert_one_error(&found, line_of(&text, "{lane}\""), "not available here");
+}
+
+#[test]
+fn a_location_cycle_fails_with_its_line() {
+    let text = EXAMPLE.replace(
+        "ws = { path = \"{home}/workspace\" }",
+        "ws = { path = \"{loc.repository}/up\" }",
+    );
+    let found = problems(&text);
+    let errors: Vec<_> = found.iter().filter(|p| !p.warning).collect();
+    assert!(!errors.is_empty());
+    assert!(
+        errors.iter().all(|p| p.reason.contains("cycle")),
+        "{found:?}"
+    );
+    assert!(errors.iter().any(|p| p.line == line_of(&text, "ws = {")));
+}
+
+#[test]
+fn expansion_handles_scopes_and_leaves_repo_in_place() {
+    let mut scope = TokenScope {
+        home: "/home/u".into(),
+        host: "box".into(),
+        ..TokenScope::default()
+    };
+    scope.drives.insert("fast".into(), "/mnt/fast".into());
+    scope.locations.insert("a".into(), "{drive.fast}/a".into());
+    scope.locations.insert("b".into(), "{loc.a}/b".into());
+    scope.values.insert("jobs".into(), "4".into());
+    assert_eq!(
+        expand("{loc.b}/{repo}/{value.jobs}/{home}", &scope).unwrap(),
+        "/mnt/fast/a/b/{repo}/4//home/u"
+    );
+    assert_eq!(
+        expand("{lane}", &scope),
+        Err(TokenError::OutOfScope("lane".into()))
+    );
+    scope.lane = Some("build-1".into());
+    assert_eq!(expand("{lane}", &scope).unwrap(), "build-1");
+    assert_eq!(
+        expand("{drive.slow}", &scope),
+        Err(TokenError::UnknownDrive("slow".into()))
+    );
+    assert!(matches!(
+        expand("{home", &scope),
+        Err(TokenError::Unterminated(_))
+    ));
+    scope.locations.insert("a".into(), "{loc.b}".into());
+    assert!(matches!(
+        expand("{loc.a}", &scope),
+        Err(TokenError::Cycle(_))
+    ));
+}
+
+#[test]
+fn a_seventh_install_action_kind_fails_with_its_line() {
+    let text = with("[[install]]\nid = \"extra\"\ndelete_file = \"x\"");
+    let problem = parse_profile(FILE, &text).unwrap_err();
+    assert_eq!(problem.file, FILE);
+    assert_eq!(problem.line, line_of(&text, "delete_file"));
+    assert!(problem.reason.contains("delete_file"), "{problem}");
+}
+
+#[test]
+fn an_install_action_has_exactly_one_kind() {
+    let text = with(
+        "[[install]]\nid = \"two\"\nmake_link = \"workspace\"\ninstall_timer = \"nightly-check\"",
+    );
+    let found = problems(&text);
+    assert_one_error(
+        &found,
+        line_of(&text, "id = \"two\"") - 1,
+        "more than one action",
+    );
+}
+
+#[test]
+fn a_script_path_must_stay_in_the_folder() {
+    let text = EXAMPLE.replace("scripts/prepare-cache.sh", "../prepare-cache.sh");
+    let found = problems(&text);
+    assert_one_error(&found, line_of(&text, "id = \"prepare-cache\"") + 1, "`..`");
+
+    let text = EXAMPLE.replace("scripts/before-job.sh", "/usr/bin/before-job.sh");
+    let found = problems(&text);
+    assert_one_error(&found, line_of(&text, "before_job"), "absolute");
+}
+
+#[test]
+fn a_variable_with_a_literal_and_a_secret_fails() {
+    let text = with(
+        "[[variable]]\nscope = \"all\"\nname = \"LOGIN\"\nvalue = \"x\"\nsecret = \"API_TOKEN\"",
+    );
+    let found = problems(&text);
+    assert_one_error(
+        &found,
+        line_of(&text, "name = \"LOGIN\"") - 2,
+        "both a literal and a secret",
+    );
+}
+
+#[test]
+fn a_literal_under_a_secret_name_fails_and_monkey_passes() {
+    let text = with("[[variable]]\nscope = \"all\"\nname = \"API_TOKEN\"\nvalue = \"x\"");
+    let found = problems(&text);
+    assert_one_error(
+        &found,
+        line_of(&text, "name = \"API_TOKEN\"\nvalue") + 0,
+        "variable API_TOKEN holds a literal",
+    );
+
+    let text = with("[[variable]]\nscope = \"all\"\nname = \"MONKEY\"\nvalue = \"x\"");
+    assert!(problems(&text).is_empty());
+
+    let text = with("[[variable]]\nscope = \"all\"\nname = \"api-key\"\nvalue = \"x\"");
+    assert_eq!(problems(&text).len(), 1);
+}
+
+#[test]
+fn a_literal_matching_a_secret_pattern_fails() {
+    let text =
+        with("[[variable]]\nscope = \"all\"\nname = \"WHERE\"\nvalue = \"AKIAABCDEFGHIJKLMNOP\"");
+    let found = problems(&text);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].reason.contains("looks like a secret"));
+    assert!(!found[0].reason.contains("AKIA"));
+}
+
+#[test]
+fn path_add_is_for_path_only() {
+    let text = EXAMPLE.replace("name = \"PATH\"", "name = \"LD_PATH\"");
+    let found = problems(&text);
+    assert_one_error(&found, line_of(&text, "LD_PATH") - 2, "PATH only");
+}
+
+#[test]
+fn an_override_outside_the_allowed_keys_fails() {
+    let text = with("[settings.other]\nx = 1");
+    let found = validate(FILE, &parsed(&text), &Rules::with_defaults(vec![]));
+    assert!(
+        found
+            .iter()
+            .any(|p| p.reason.contains("may not be overridden"))
+    );
+}
+
+#[test]
+fn duplicate_names_and_ids_fail() {
+    let text = with("[[install]]\nid = \"nightly\"\nmake_link = \"workspace\"");
+    let found = problems(&text);
+    assert_one_error(
+        &found,
+        line_of(&text, "id = \"nightly\"\nmake_link") - 0,
+        "used twice",
+    );
+
+    let text = with("[[variable]]\nscope = \"all\"\nname = \"PROJECT_FLAG\"\nvalue = \"2\"");
+    assert!(
+        problems(&text)
+            .iter()
+            .any(|p| p.reason.contains("declared twice"))
+    );
+}
+
+#[test]
+fn a_bad_timer_and_a_logged_out_timer_on_macos() {
+    let text = EXAMPLE.replace("at = [\"04:30\"]", "at = [\"25:99\"]");
+    assert!(
+        problems(&text)
+            .iter()
+            .any(|p| p.reason.contains("timer nightly-check"))
+    );
+
+    let text = EXAMPLE.replace("os = \"linux\"", "os = \"macos\"");
+    let found = problems(&text);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].warning);
+    assert_eq!(found[0].line, line_of(&text, "logged_out"));
+}
+
+#[test]
+fn a_workflow_in_a_profile_is_reported_ignored() {
+    let found = ignored_files(
+        FILE,
+        &[
+            "profile.toml",
+            "scripts/a.sh",
+            "workflow.toml",
+            "workflows/x/workflow.toml",
+        ],
+    );
+    assert_eq!(found.len(), 2);
+    assert!(
+        found
+            .iter()
+            .all(|p| p.warning && p.reason.contains("ignored"))
+    );
+    assert!(
+        found[0]
+            .reason
+            .contains("workflows do not belong in a project profile")
+    );
+    let repo = found[0].to_repo_problem();
+    assert_eq!(repo.path, FILE);
+    assert!(repo.reason.starts_with("line 1: "));
+}
+
+#[test]
+fn layers_pick_the_top_layer_with_a_value() {
+    let sources = Sources {
+        profile: Some(0u32),
+        project_default: Some(3),
+        user_setting: Some(5),
+        app_default: Some(7),
+    };
+    assert_eq!(
+        effective(Some("Example desktop"), &sources),
+        Some((
+            0,
+            Layer::Profile {
+                name: "Example desktop".into()
+            }
+        ))
+    );
+    assert_eq!(effective(None, &sources), Some((3, Layer::ProjectDefault)));
+    let sources = Sources {
+        profile: None,
+        project_default: None,
+        user_setting: Some(5),
+        app_default: Some(7),
+    };
+    assert_eq!(
+        effective(Some("p"), &sources),
+        Some((5, Layer::UserSetting))
+    );
+    let sources = Sources {
+        app_default: Some(7),
+        ..Sources::default()
+    };
+    assert_eq!(effective(None, &sources), Some((7, Layer::AppDefault)));
+    assert_eq!(effective::<u32>(None, &Sources::default()), None);
+}
+
+#[test]
+fn tables_merge_by_key_and_lists_by_name() {
+    let base: toml::Table = "[build]\ncount = 4\nname = \"b\"\n[test]\ncount = 2"
+        .parse()
+        .unwrap();
+    let top: toml::Table = "[build]\ncount = 0\n[extra]\ncount = 1".parse().unwrap();
+    let merged = merge_tables(&base, &top);
+    assert_eq!(merged["build"]["count"].as_integer(), Some(0));
+    assert_eq!(merged["build"]["name"].as_str(), Some("b"));
+    assert_eq!(merged["test"]["count"].as_integer(), Some(2));
+    assert_eq!(merged["extra"]["count"].as_integer(), Some(1));
+
+    let base = [("a", 1), ("b", 2)];
+    let top = [("b", 20), ("c", 30)];
+    let merged = merge_named(&base, &top, |entry| entry.0);
+    assert_eq!(merged, vec![("a", 1), ("b", 20), ("c", 30)]);
+}
+
+#[test]
+fn an_inherited_entry_cannot_be_deleted() {
+    let base: toml::Table = "[pools.compile]\nsize = 2".parse().unwrap();
+    let empty = toml::Table::new();
+    assert_eq!(merge_tables(&base, &empty), base);
+    let top: toml::Table = "[pools]".parse().unwrap();
+    assert_eq!(merge_tables(&base, &top), base);
+    let merged = merge_named(&["a", "b"], &["b"], |name| name);
+    assert_eq!(merged, vec!["a", "b"]);
+}
+
+#[test]
+fn suggest_puts_the_host_name_match_first() {
+    let by_os = Expects {
+        os: Some("linux".into()),
+        drive_labels: vec!["FAST".into(), "BULK".into()],
+        ..Expects::default()
+    };
+    let by_host = Expects {
+        host: Some("Example-Host*".into()),
+        os: Some("macos".into()),
+        ..Expects::default()
+    };
+    let none = Expects::default();
+    let machine = Machine {
+        host: "example-host-2".into(),
+        os: "linux".into(),
+        drive_labels: vec!["FAST".into(), "BULK".into()],
+    };
+    let ranked = suggest(
+        &[("a-os", &by_os), ("z-host", &by_host), ("m-none", &none)],
+        &machine,
+    );
+    let slugs: Vec<_> = ranked.iter().map(|(slug, _)| slug.as_str()).collect();
+    assert_eq!(slugs, ["z-host", "a-os", "m-none"]);
+    assert!(ranked[0].1.host);
+    assert_eq!(ranked[1].1.drive_labels, 2);
+}
