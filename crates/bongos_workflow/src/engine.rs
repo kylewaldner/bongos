@@ -1128,8 +1128,12 @@ impl WorkflowEngine {
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
         }
-        let repos = match (&request.subject, subject_task) {
-            (StartSubject::Task { id, .. }, Some(task)) => {
+        // A lane run takes the trees of its further repositories from its job's trees in the
+        // request, which the lane made from the task's branch in each; the task's own trees there
+        // (which a branch-only start never made) are read for a run in fresh worktrees alone.
+        let repos = match (&request.subject, subject_task, &request.tree) {
+            (_, _, RunTree::Lane { .. }) => Vec::new(),
+            (StartSubject::Task { id, .. }, Some(task), _) => {
                 crate::repo_trees::task_repo_sources(id, task, task_dirs.repo.as_ref())?
             }
             _ => Vec::new(),
