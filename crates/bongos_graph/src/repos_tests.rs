@@ -349,7 +349,7 @@ fn the_rows_round_trip_through_the_exporter() {
     assert_eq!(world.rows(), before, "exactly the snapshot's rows");
 
     // A malformed snapshot changes nothing.
-    let mut bad = files.clone();
+    let mut bad = files;
     bad[0].1 = "[\"t/docs\"]\nbranch = 3\n".to_string();
     assert!(
         writer
