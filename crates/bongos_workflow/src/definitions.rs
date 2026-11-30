@@ -41,6 +41,46 @@ pub struct ShippedFile {
 /// The shipped definitions: every file of [`crate::shipped::TEMPLATES`].
 pub const SHIPPED_FILES: &[ShippedFile] = crate::shipped::FILES;
 
+/// The hash a run records as its attempt's `definition_hash` for a definition copied from `dir`.
+pub fn definition_hash(dir: &Path) -> String {
+    crate::lifecycle::hash_dir(dir)
+}
+
+/// The text of the `workflow.toml` of the shipped definition named `name` whose files hash to
+/// `hash`, as an attempt copied from it records: bongos's embedded copy, which nothing on disk
+/// can change. `None` when no shipped definition of that name has that hash.
+pub fn shipped_definition_text(name: &str, hash: &str) -> Option<&'static str> {
+    let mut dirs: Vec<&str> = SHIPPED_FILES
+        .iter()
+        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
+        .collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    dirs.into_iter().find_map(|dir| {
+        let prefix = format!("{dir}/");
+        let files: Vec<(&str, &'static str)> = SHIPPED_FILES
+            .iter()
+            .filter_map(|file| {
+                file.path
+                    .strip_prefix(&prefix)
+                    .map(|relative| (relative, file.contents))
+            })
+            .collect();
+        let text = files
+            .iter()
+            .find(|(relative, _)| *relative == DEFINITION_FILE)
+            .map(|(_, contents)| *contents)?;
+        let hashed = crate::lifecycle::hash_files(
+            files
+                .iter()
+                .map(|(relative, contents)| (PathBuf::from(relative), contents.as_bytes().to_vec()))
+                .collect(),
+        );
+        let named = parse(text).is_ok_and(|definition| definition.name == name);
+        (hashed == hash && named).then_some(text)
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DefinitionError {
     #[error("There is no profile directory to create the workflow in")]

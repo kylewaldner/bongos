@@ -70,6 +70,7 @@ fn judged_by(
         change: &master,
         master_root: Path::new("master"),
         change_root: Path::new("change"),
+        stamp_paths: &[],
     });
     let kind = meta.author.kind();
     let policy = ApprovalPolicy::default();

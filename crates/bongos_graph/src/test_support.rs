@@ -1,16 +1,17 @@
-//! A real project repository in a temporary directory, the test-only approval hook, and runs of
-//! the engine runtime over the scripted runner whose graph edits land through [`GraphEdits`].
+//! A real project repository in a temporary directory, the graph edits approval hook over runs
+//! the tests make live, and runs of the engine runtime over the scripted runner whose graph edits
+//! land through [`GraphEdits`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
-    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AutomaticRule, Git, Identity,
-    LandingEvent, Location, MAIN_BRANCH, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, Git, Identity, LandingEvent,
+    Location, MAIN_BRANCH, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
 };
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
@@ -29,7 +30,8 @@ use gpui::TestAppContext;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::edits::{GRAPH_NAMESPACE, GraphEdits, OpenProject, submitted_key};
+use crate::edits::{GRAPH_NAMESPACE, GraphEdits, OpenProject};
+use crate::scope_hook::{GraphEditsScope, GraphRun, RunLookup, confirmed_key};
 
 pub const PROJECT_ID: &str = "project-1";
 pub const PROJECT_TITLE: &str = "Invoicing";
@@ -54,11 +56,28 @@ pub fn now() -> DateTime<Utc> {
 /// todo `plan`), and `other`.
 /// Committed on `main`, with its state store open for writing.
 pub fn project(root: &TempDir) -> ProjectRepo {
-    let folder = root.path().join("project");
+    project_with(root, &[])
+}
+
+/// [`project`] with `extra` (paths under `definitions/` and their text) in its first commit.
+pub fn project_with(root: &TempDir, extra: &[(&str, &str)]) -> ProjectRepo {
+    project_in(root, "project", PROJECT_ID, PROJECT_TITLE, extra)
+}
+
+/// The project repository `id` titled `title` in the folder `name` of `root`, with the tasks of
+/// [`project`] and `extra`.
+pub fn project_in(
+    root: &TempDir,
+    name: &str,
+    id: &str,
+    title: &str,
+    extra: &[(&str, &str)],
+) -> ProjectRepo {
+    let folder = root.path().join(name);
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let location = Location {
-        id: PROJECT_ID.to_string(),
+        id: id.to_string(),
         repository: folder.join("repository"),
         working_copies: folder.join("working-copies"),
         files: folder.join("files"),
@@ -68,10 +87,10 @@ pub fn project(root: &TempDir) -> ProjectRepo {
         converted_from: None,
     };
     let definitions = location.repository.join("definitions");
-    let files = [
+    let mut files = vec![
         (
             "project.toml".to_string(),
-            format!("schema = 1\nid = \"{PROJECT_ID}\"\ntitle = \"{PROJECT_TITLE}\"\n"),
+            format!("schema = 1\nid = \"{id}\"\ntitle = \"{title}\"\n"),
         ),
         ("task.toml".to_string(), task_toml("top", "Invoicing", "")),
         (
@@ -103,6 +122,11 @@ pub fn project(root: &TempDir) -> ProjectRepo {
             task_toml("other", "Goal other", ""),
         ),
     ];
+    files.extend(
+        extra
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string())),
+    );
     for (path, text) in files {
         let path = definitions.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -159,41 +183,80 @@ pub fn mark_todo_started(repo: &ProjectRepo, task: &str, todo: &str) {
         .unwrap();
 }
 
-/// The test-only approval hook of the declared-scope rule: approves a workflow's change whose
-/// `graph/submitted/<change id>` row exists in the run's project state, once `open`. Step 6
-/// replaces it with the real rule.
-pub struct SubmittedRowHook {
-    pub repo: ProjectRepo,
+/// The definition hash every run of the worlds records.
+pub const HASH: &str = "hash-1";
+
+/// The runs the worlds' approval hook finds live in "this process", by id.
+#[derive(Clone, Default)]
+pub struct FakeRuns(pub Arc<Mutex<BTreeMap<String, GraphRun>>>);
+
+impl FakeRuns {
+    pub fn add(&self, id: &str, run: GraphRun) {
+        self.0.lock().unwrap().insert(id.to_string(), run);
+    }
+
+    /// Changes the run `id` with `change`.
+    pub fn update(&self, id: &str, change: impl FnOnce(&mut GraphRun)) {
+        change(self.0.lock().unwrap().get_mut(id).expect("a live run"));
+    }
+}
+
+impl RunLookup for FakeRuns {
+    fn run(&self, run: &str) -> Option<GraphRun> {
+        self.0.lock().unwrap().get(run).cloned()
+    }
+}
+
+/// A live run of `definition` in `repo` on the task `task`, of the profile layer: its declaration
+/// is its own copy.
+pub fn profile_run(definition: &Definition, repo: &ProjectRepo, task: &str) -> GraphRun {
+    GraphRun {
+        workflow: definition.name.clone(),
+        layer: "profile".to_string(),
+        run_task: Some(task.to_string()),
+        definition_hash: HASH.to_string(),
+        definition_commit: None,
+        ended: false,
+        copy: definition.clone(),
+        project: Some(repo.clone()),
+    }
+}
+
+/// Writes the confirmation a person's Enter in a summary writes: the graph edits of the
+/// definition hashed `hash` may land in `target`, into `run_repo`'s state.
+pub fn confirm(run_repo: &ProjectRepo, hash: &str, target: &str) {
+    let writer = run_repo.state().and_then(|state| state.writer()).unwrap();
+    let mut row = toml::Table::new();
+    row.insert("by".to_string(), "Sam".into());
+    row.insert("at".to_string(), "2026-03-01T10:00:00Z".into());
+    writer
+        .transact(|tx| {
+            tx.kv(GRAPH_NAMESPACE)
+                .put(&confirmed_key(hash, target), toml::Value::Table(row))
+        })
+        .unwrap();
+}
+
+/// The approval hook of graph edits over `runs`, always on.
+pub fn scope_hook(runs: &FakeRuns) -> Arc<GraphEditsScope> {
+    Arc::new(GraphEditsScope::new(Arc::new(runs.clone()), || true))
+}
+
+/// A hook of no rule that holds every change for a person until it is opened.
+pub struct HoldHook {
     pub open: Arc<AtomicBool>,
 }
 
-impl ApprovalHook for SubmittedRowHook {
+impl ApprovalHook for HoldHook {
     fn name(&self) -> &str {
         "graph-edits-test"
     }
 
-    fn rule(&self) -> Option<AutomaticRule> {
-        Some(AutomaticRule::DeclaredScope)
-    }
-
-    fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion {
-        if !self.open.load(Ordering::SeqCst) {
-            return ApprovalOpinion::NeedsPerson("the test holds the change".to_string());
-        }
-        let row = self.repo.state().and_then(|state| {
-            state
-                .read(|read| {
-                    read.kv(GRAPH_NAMESPACE)
-                        .get(&submitted_key(input.change_id))
-                })
-                .ok()
-                .flatten()
-        });
-        match row {
-            Some(_) => ApprovalOpinion::Approve("graph edits of a test run".to_string()),
-            None => ApprovalOpinion::NeedsPerson(
-                "change not submitted by the graph edit engine".to_string(),
-            ),
+    fn judge(&self, _input: &ApprovalInput) -> ApprovalOpinion {
+        if self.open.load(Ordering::SeqCst) {
+            ApprovalOpinion::NoOpinion
+        } else {
+            ApprovalOpinion::NeedsPerson("the test holds the change".to_string())
         }
     }
 }
@@ -201,9 +264,9 @@ impl ApprovalHook for SubmittedRowHook {
 /// How a world approves the workflow changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
-    /// The test hook, open.
+    /// The graph edits hook, whose runs are profile runs a person confirmed for the project.
     Hook,
-    /// The test hook, closed until [`World::open_hook`].
+    /// The graph edits hook, behind a hold until [`World::open_hook`].
     ClosedHook,
     /// No hook: every workflow change waits for a person.
     Person,
@@ -211,7 +274,12 @@ pub enum Approval {
 
 /// A planning workflow: `plan` returns a `graph_edits` field, then `write` runs.
 pub fn definition(scope: &str) -> Definition {
-    parse(&format!(
+    parse(&planner_text(scope, "")).expect("the planner parses")
+}
+
+/// The `workflow.toml` of the planner of [`definition`], with `more` in its `[graph_edits]`.
+pub fn planner_text(scope: &str, more: &str) -> String {
+    format!(
         r#"
 schema = 1
 name = "planner"
@@ -219,6 +287,7 @@ start = "plan"
 
 [graph_edits]
 scope = "{scope}"
+{more}
 
 [nodes.plan]
 kind = "agent"
@@ -233,8 +302,7 @@ routes = [{{ to = "done" }}]
 [ends.done]
 kind = "success"
 "#
-    ))
-    .expect("the planner parses")
+    )
 }
 
 /// A sink over `projects`, reading the fixed clock.
@@ -311,6 +379,8 @@ pub struct World {
     /// The task the runs work on.
     pub run_task: String,
     hook_open: Arc<AtomicBool>,
+    /// The runs the approval hook finds live: every run added.
+    pub runs: FakeRuns,
     next_run: u32,
     /// What the sink tells of each submission, not yet recorded.
     pending_notes: Vec<(String, NodeKey, Receiver<SubmittedChange>)>,
@@ -327,24 +397,31 @@ pub struct World {
 
 impl World {
     pub fn new(cx: &mut TestAppContext, approval: Approval) -> Self {
+        Self::with_files(cx, approval, &[])
+    }
+
+    /// A world whose project has `extra` (paths under `definitions/` and their text) on master.
+    pub fn with_files(cx: &mut TestAppContext, approval: Approval, extra: &[(&str, &str)]) -> Self {
         cx.executor().allow_parking();
         let root = TempDir::new().unwrap();
-        let repo = project(&root);
+        let repo = project_with(&root, extra);
         let hook_open = Arc::new(AtomicBool::new(approval == Approval::Hook));
         let projects = vec![OpenProject {
             repo: repo.clone(),
             title: PROJECT_TITLE.to_string(),
         }];
         let sink = sink_over(&projects);
+        let runs = FakeRuns::default();
         cx.update(|cx| {
             if approval != Approval::Person {
+                ApprovalHooks::register(scope_hook(&runs), cx);
                 ApprovalHooks::register(
-                    Arc::new(SubmittedRowHook {
-                        repo: repo.clone(),
+                    Arc::new(HoldHook {
                         open: hook_open.clone(),
                     }),
                     cx,
                 );
+                confirm(&repo, HASH, PROJECT_ID);
             }
             repo.use_registered_checks(cx);
         });
@@ -358,6 +435,7 @@ impl World {
             sink,
             run_task: RUN_TASK.to_string(),
             hook_open,
+            runs,
             next_run: 0,
             pending_notes: Vec::new(),
             projects,
@@ -379,6 +457,8 @@ impl World {
     pub fn add_scripted_run(&mut self, definition: Definition) -> String {
         self.next_run += 1;
         let id = format!("01900000-0000-7000-8000-{:012}", self.next_run);
+        self.runs
+            .add(&id, profile_run(&definition, &self.repo, &self.run_task));
         let spec = RunSpec {
             id: id.clone(),
             definition,
@@ -522,6 +602,8 @@ impl World {
         self.next_run += 1;
         let id = format!("01900000-0000-7000-8000-{:012}", self.next_run);
         let attempt_dir: PathBuf = self.root.path().join("runs").join(&id).join("1");
+        self.runs
+            .add(&id, profile_run(&definition, &self.repo, &self.run_task));
         self.runtime.runner_mut().script(
             "plan",
             serde_json::json!({ "edits": edits, "summary": "planned" }),

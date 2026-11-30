@@ -3778,7 +3778,19 @@ pub(crate) fn hash_dir(dir: &Path) -> String {
     }
     let mut files = Vec::new();
     walk(dir, dir, &mut files);
-    files.sort();
+    let files = files
+        .into_iter()
+        .map(|file| {
+            let bytes = fs::read(dir.join(&file)).unwrap_or_default();
+            (file, bytes)
+        })
+        .collect();
+    hash_files(files)
+}
+
+/// [`hash_dir`] of a directory holding `files` (relative paths and contents), in any order.
+pub(crate) fn hash_files(mut files: Vec<(PathBuf, Vec<u8>)>) -> String {
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for byte in bytes {
@@ -3786,10 +3798,10 @@ pub(crate) fn hash_dir(dir: &Path) -> String {
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
-    for file in files {
+    for (file, bytes) in files {
         feed(file.to_string_lossy().as_bytes());
         feed(&[0]);
-        feed(&fs::read(dir.join(&file)).unwrap_or_default());
+        feed(&bytes);
         feed(&[0]);
     }
     format!("fnv1a64:{hash:016x}")

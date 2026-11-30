@@ -3,7 +3,7 @@
 //! as one workflow change; a refused batch fails its node with the cause and leaves no working
 //! copy; changes of two runs land one at a time and a conflicting one is refused and abandoned;
 //! a later node reads a created id; a planning run's task that gains children still completes its
-//! todo; with no sink the node fails; a change waits for a person without the test hook, and the
+//! todo; with no sink the node fails; a change waits for a person without the approval hook, and the
 //! hook approves only a change the engine submitted; a landing with no verdict keeps the change
 //! until a later landing lands it.
 
@@ -464,7 +464,7 @@ async fn with_no_sink_a_step_returning_graph_edits_fails(cx: &mut TestAppContext
     assert!(!working_copies_left(&world));
 }
 
-// Without the test hook a workflow's change waits for a person: the step stays held with the
+// Without the approval hook a workflow's change waits for a person: the step stays held with the
 // reason, holds no session slot, and the run's task needs you. A person abandoning the change
 // fails the step, with no working copy left.
 #[gpui::test]
@@ -605,14 +605,21 @@ async fn a_landing_with_no_verdict_keeps_the_change_until_a_later_landing_lands_
     assert!(!working_copies_left(&world));
 }
 
-// The test hook approves only a change with its `graph/submitted` row: a workflow's change made
-// by hand, without the row, waits for a person.
+// The hook approves only a change with its `graph/submitted` row: a change whose author names a
+// live run of a graph-edit definition, made by hand without the row, waits for a person.
 #[gpui::test]
-async fn the_test_hook_approves_only_a_change_with_its_submitted_row(cx: &mut TestAppContext) {
+async fn a_change_naming_a_live_run_without_a_submitted_row_waits_for_a_person(
+    cx: &mut TestAppContext,
+) {
     let world = World::new(cx, Approval::Hook);
     let mut events = world.repo.landing_events();
+    let run = "01900000-0000-7000-8000-000000000099";
+    world.runs.add(
+        run,
+        profile_run(&definition("own-subtree"), &world.repo, RUN_TASK),
+    );
     let mut author = Author::workflow("planner");
-    author.run = Some("01900000-0000-7000-8000-000000000099".to_string());
+    author.run = Some(run.to_string());
     author.step = Some("plan".to_string());
     let copy = world
         .repo

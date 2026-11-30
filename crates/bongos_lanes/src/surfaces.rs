@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use bongos_lanes_model::LaneTable;
 use bongos_project_repo::ProjectRepo;
+use bongos_work_model::PersonAtKeyboard;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::LayerDirs;
 use editor::{Editor, MultiBuffer};
@@ -26,7 +28,8 @@ use crate::profile::{LaneProfileSource, LaneProfiles};
 use crate::read_modes::{load, read_pick_state};
 use crate::roots::LaneTables;
 use crate::summary::{
-    HandoverNote, KindCount, SummaryInputs, SummarySections, WorkflowSummary, summary_text,
+    HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySections,
+    WorkflowSummary, summary_text,
 };
 
 /// The title of the dry-run buffer.
@@ -281,6 +284,30 @@ pub fn ungated_steps(dirs: &LayerDirs, names: &[String]) -> BTreeMap<String, Vec
     found
 }
 
+/// The workflows in `names` that resolve in `dirs` and parse, with their layer and the hash a
+/// run's attempt of each would record. Read while the layers stay on disk.
+pub fn startable_workflows(dirs: &LayerDirs, names: &[String]) -> Vec<StartableWorkflow> {
+    let resolution = bongos_workflow_model::layers::resolve(dirs);
+    names
+        .iter()
+        .filter_map(|name| {
+            let resolved = resolution.get(name)?;
+            let path = resolved
+                .dir
+                .join(bongos_workflow_model::layers::DEFINITION_FILE);
+            let definition = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| bongos_workflow_model::parse(&text).ok())?;
+            Some(StartableWorkflow {
+                name: name.clone(),
+                layer: resolved.layer,
+                definition,
+                definition_hash: bongos_workflow::definitions::definition_hash(&resolved.dir),
+            })
+        })
+        .collect()
+}
+
 fn merges_or_deploys(node: &bongos_workflow_model::definition::Node) -> bool {
     let used = node.use_node.as_ref().map(|used| used.value.as_str());
     match used {
@@ -329,20 +356,25 @@ pub fn summarize_then_start(
         let layer = bongos_workflow::definitions::project_layer_in(&repo, None).ok();
         dirs.project = layer.as_ref().map(|layer| layer.dir.clone());
         let ungated = ungated_steps(&dirs, &names);
-        Ok::<_, anyhow::Error>((loaded, ungated))
+        let workflows = startable_workflows(&dirs, &names);
+        Ok::<_, anyhow::Error>((loaded, ungated, workflows))
     });
     cx.spawn_in(window, async move |workspace, cx| {
         let loaded = loading.await;
         workspace
             .update_in(cx, |workspace, window, cx| {
-                let (table, ungated) = match loaded {
-                    Ok((loaded, ungated)) => (loaded.table, ungated),
+                let (table, ungated, workflows) = match loaded {
+                    Ok((loaded, ungated, workflows)) => (loaded.table, ungated, workflows),
                     Err(error) => {
                         show_toast(workspace, &format!("Lanes did not start: {error:#}"), cx);
                         return;
                     }
                 };
                 LaneTables::set(project_id.clone(), Arc::new(table.clone()), cx);
+                let about = SummaryAbout {
+                    project_id: project_id.clone(),
+                    workflows,
+                };
                 let context = SummaryContext {
                     project_id,
                     profile,
@@ -350,7 +382,8 @@ pub fn summarize_then_start(
                     within,
                 };
                 let inputs = summary_inputs(&table, handover, &context);
-                let text = summary_text(&inputs, &SummarySections::sections(cx), cx);
+                let sections = SummarySections::sections(cx);
+                let text = summary_text(&inputs, &sections, &about, cx);
                 open_text_buffer(SUMMARY_TITLE.to_string(), text, workspace, window, cx);
                 let choices = START_CHOICES.iter().map(ToString::to_string).collect();
                 let then = Box::new(
@@ -359,6 +392,14 @@ pub fn summarize_then_start(
                           window: &mut Window,
                           cx: &mut Context<Workspace>| {
                         if index == 0 {
+                            // Enter on "Start lanes", in this action's window: the person saw
+                            // the summary the sections were shown in.
+                            for section in &sections {
+                                let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(
+                                    window, cx,
+                                ));
+                                section.confirm(&about, &ctx, cx);
+                            }
                             start(workspace, window, cx);
                         }
                     },
