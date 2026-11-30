@@ -74,7 +74,8 @@ jobs:
           git clone --quiet --branch "$COORD_REF" "https://github.com/$COORD_REPO.git" "$RUNNER_TEMP/coord"
           test -f "$RUNNER_TEMP/coord/autopilot/runner/track_issue.py"
 
-      # First step of the design: stop while pipeline_fixes_enabled is off, or when no entry is open.
+      # First step of the design: stop while pipeline_fixes_enabled is off, when no entry is open, or while the
+      # pipeline is paused.
       - name: Pick the entry
         id: select
         env:
@@ -167,8 +168,9 @@ jobs:
       - name: Start this workflow again for the next entry
         # only after a held claim and not after a usage limit: a job that failed before its claim, a lost or refused
         # claim and a usage limit leave the restart to ticket-triage (which pauses for the limit), so nothing loops;
+        # a job a pipeline pause ended (outcome paused) leaves it to triage too, which starts the fixer after the resume;
         # a test run starts no workflow
-        if: always() && needs.select.outputs.test != '1' && needs.fix.outputs.claimed == 'true' && needs.fix.outputs.outcome != 'usage_limit'
+        if: always() && needs.select.outputs.test != '1' && needs.fix.outputs.claimed == 'true' && needs.fix.outputs.outcome != 'usage_limit' && needs.fix.outputs.outcome != 'paused'
         env:
           GH_TOKEN: ${{ secrets.COORD_TOKEN }}
           REPO: ${{ github.repository }}

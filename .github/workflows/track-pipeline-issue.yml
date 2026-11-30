@@ -99,5 +99,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # production only (a test run starts no workflow); fix-pipeline runs one at a time and a pending run waits
+          # production only (a test run starts no workflow); fix-pipeline runs one at a time and a pending run waits.
+          # The file step says start=false while the pipeline is paused (triage starts the fixer after the resume).
           gh workflow run fix-pipeline.yml --repo "$REPO" --ref main -f "ticket=$FIX_TICKET"
