@@ -5,6 +5,7 @@
 
 pub mod apply;
 pub mod ops;
+pub mod rebalance;
 pub mod scope;
 
 pub use apply::{Applied, ApplyCtx, EditRefusal, StartedFacts, apply};
@@ -14,5 +15,7 @@ pub use ops::{BatchError, EdgeKind, GraphEditBatch, GraphOp, NewTodo, TaskRef, v
 mod apply_tests;
 #[cfg(test)]
 mod ops_tests;
+#[cfg(test)]
+mod rebalance_tests;
 #[cfg(test)]
 mod test_support;

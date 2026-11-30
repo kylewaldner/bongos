@@ -13,6 +13,7 @@ path = "src/bongos_graph_model.rs"
 doctest = false
 
 [dependencies]
+bongos_lanes_model.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work_model.workspace = true
 bongos_workflow_model.workspace = true
