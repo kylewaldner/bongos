@@ -833,7 +833,7 @@ pub struct EmacsSettingsContent {
     /// Meta and its special characters, "command" makes Command the Meta key and leaves Option
     /// free to type them. An unknown value is ignored.
     ///
-    /// Default: option
+    /// Default: command
     // `std::option::Option` keeps `with_fallible_options` off this field: an unknown value is
     // logged and ignored instead of being reported as a settings error.
     #[serde(

@@ -163,9 +163,11 @@ impl From<settings::CursorShapeContent> for CursorShape {
 }
 
 /// Which chord the terminal sends as Meta. Off macOS it is always `Alt`; on
-/// macOS an explicit `option_as_meta` wins, and unset follows the Meta key.
+/// macOS an explicit `option_as_meta` wins; unset follows the Meta key under the
+/// Emacs base keymap and leaves Option typing characters under every other one.
 pub fn effective_terminal_meta(
     macos: bool,
+    emacs: bool,
     option_as_meta: Option<bool>,
     meta: settings::MetaModifier,
 ) -> TerminalMeta {
@@ -175,6 +177,7 @@ pub fn effective_terminal_meta(
     match (option_as_meta, meta) {
         (Some(true), _) => TerminalMeta::Option,
         (Some(false), _) => TerminalMeta::None,
+        (None, _) if !emacs => TerminalMeta::None,
         (None, settings::MetaModifier::Command) => TerminalMeta::Command,
         (None, settings::MetaModifier::Alt) => TerminalMeta::Option,
     }
@@ -183,6 +186,7 @@ pub fn effective_terminal_meta(
 pub fn terminal_meta(cx: &gpui::App) -> TerminalMeta {
     effective_terminal_meta(
         cfg!(target_os = "macos"),
+        *<settings::BaseKeymap as settings::Settings>::get_global(cx) == settings::BaseKeymap::Emacs,
         <TerminalSettings as settings::Settings>::get_global(cx).option_as_meta,
         settings::effective_meta_modifier(cx),
     )
@@ -196,7 +200,7 @@ mod meta_tests {
     #[test]
     fn explicit_true_wins() {
         assert_eq!(
-            effective_terminal_meta(true, Some(true), Command),
+            effective_terminal_meta(true, true, Some(true), Command),
             TerminalMeta::Option
         );
     }
@@ -204,11 +208,11 @@ mod meta_tests {
     #[test]
     fn explicit_false_wins() {
         assert_eq!(
-            effective_terminal_meta(true, Some(false), Command),
+            effective_terminal_meta(true, true, Some(false), Command),
             TerminalMeta::None
         );
         assert_eq!(
-            effective_terminal_meta(true, Some(false), Alt),
+            effective_terminal_meta(true, true, Some(false), Alt),
             TerminalMeta::None
         );
     }
@@ -216,11 +220,25 @@ mod meta_tests {
     #[test]
     fn unset_follows_meta() {
         assert_eq!(
-            effective_terminal_meta(true, None, Command),
+            effective_terminal_meta(true, true, None, Command),
             TerminalMeta::Command
         );
         assert_eq!(
-            effective_terminal_meta(true, None, Alt),
+            effective_terminal_meta(true, true, None, Alt),
+            TerminalMeta::Option
+        );
+    }
+
+    #[test]
+    fn unset_outside_emacs_types_characters() {
+        for meta in [Alt, Command] {
+            assert_eq!(
+                effective_terminal_meta(true, false, None, meta),
+                TerminalMeta::None
+            );
+        }
+        assert_eq!(
+            effective_terminal_meta(true, false, Some(true), Alt),
             TerminalMeta::Option
         );
     }
@@ -229,7 +247,7 @@ mod meta_tests {
     fn linux_is_alt() {
         for opt in [None, Some(true), Some(false)] {
             for meta in [Alt, Command] {
-                assert_eq!(effective_terminal_meta(false, opt, meta), TerminalMeta::Alt);
+                assert_eq!(effective_terminal_meta(false, true, opt, meta), TerminalMeta::Alt);
             }
         }
     }

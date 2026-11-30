@@ -22,7 +22,7 @@ fn other(current: MacMetaKeyContent) -> MacMetaKeyContent {
 }
 
 /// Writes the other choice than the one in effect to the user settings file. A choice the file
-/// does not state is the one the settings resolve to (Option by default).
+/// does not state is the one the settings resolve to (Command by default).
 pub(crate) fn toggle_meta_key(fs: Arc<dyn Fs>, cx: &App) {
     update_settings_file(fs, cx, |content, cx| {
         let emacs = content.emacs.get_or_insert_default();
