@@ -24,8 +24,8 @@ use bongos_approvals_model::{
 };
 use bongos_project_repo_model::checks::{
     APPROVAL_CHECK, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
-    CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree,
-    person_line, rollback_opinion,
+    CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree, person_line,
+    rollback_opinion,
 };
 use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree};
 use bongos_work_model::commands::Context as WorkContext;

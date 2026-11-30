@@ -24,7 +24,7 @@ pub(crate) const APPROVAL_INTEGRITY_SINCE_KEY: &str = "approval_integrity_since"
 /// [`APPROVAL_INTEGRITY_SINCE_KEY`].
 pub(crate) const APPROVAL_ROOT_KEY_ID_KEY: &str = "approval_root_key_id";
 
-static GLOBAL_SIGNER:Mutex<Option<Arc<dyn ApprovalSigner>>> = Mutex::new(None);
+static GLOBAL_SIGNER: Mutex<Option<Arc<dyn ApprovalSigner>>> = Mutex::new(None);
 static GLOBAL_VERIFIERS: Mutex<Option<Arc<dyn TrustedApprovers>>> = Mutex::new(None);
 
 /// The signer of person approvals in this process: registered by a window, never by a headless

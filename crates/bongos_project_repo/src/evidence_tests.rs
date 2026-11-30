@@ -3,8 +3,8 @@
 //! harness's injected landing time.
 
 use bongos_approvals_model::{
-    FixedKey, LandedApproval, LandedEvidence, TrustedApprovers as _, from_trailer,
-    generate_pkcs8, has_format_trailer, key_id, public_key,
+    FixedKey, LandedApproval, LandedEvidence, TrustedApprovers as _, from_trailer, generate_pkcs8,
+    has_format_trailer, key_id, public_key,
 };
 use bongos_project_repo_model::{Author, ChangeMeta, parse_trailers};
 use futures::executor::block_on;
@@ -15,10 +15,10 @@ use crate::integrity::{APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY};
 use crate::landing::{LandOptions, LandingRecord};
 use crate::test_support::{
     CountingHook, add_task, bare_fixture_project, fake_approvers, fixture_project,
-    fixture_project_with_hooks, keyboard, land_as, landed, main_commit, new_copy, person,
-    request, run_git, start, test_key,
+    fixture_project_with_hooks, keyboard, land_as, landed, main_commit, new_copy, person, request,
+    run_git, start, test_key,
 };
-use crate::{LandRequest, LandMode, LandingResult, ProjectRepo};
+use crate::{LandMode, LandRequest, LandingResult, ProjectRepo};
 
 /// An agent's change adding one task.
 fn agent_change(repo: &ProjectRepo, name: &str, slug: &str) -> (Author, String) {
@@ -153,7 +153,12 @@ fn approval_evidence_since_is_set_by_the_first_landing_only() {
     );
 
     let (agent, second) = agent_change(&repo, "calm-heron-0002", "beta");
-    land_agent_at(&repo, &second, &agent, first_at + chrono::Duration::hours(1));
+    land_agent_at(
+        &repo,
+        &second,
+        &agent,
+        first_at + chrono::Duration::hours(1),
+    );
     assert!(record(&repo, &second).unwrap().evidence().is_some());
     assert_eq!(meta(&repo, APPROVAL_INTEGRITY_SINCE_KEY), Some(since));
     assert_eq!(meta(&repo, APPROVAL_ROOT_KEY_ID_KEY), Some(test_root()));
@@ -240,8 +245,13 @@ fn a_failing_state_hook_rolls_the_evidence_back_with_the_landing() {
     add_task(&copy, "alpha", "a1");
     let before = main_commit(&repo);
 
-    let result =
-        block_on(land_as(&repo, &copy.change_id, request("land it", &author), start())).unwrap();
+    let result = block_on(land_as(
+        &repo,
+        &copy.change_id,
+        request("land it", &author),
+        start(),
+    ))
+    .unwrap();
 
     assert!(
         matches!(&result, LandingResult::NoVerdict { reason } if reason.contains("failing-hook")),
