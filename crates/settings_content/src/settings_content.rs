@@ -1714,7 +1714,7 @@ pub struct GraphEditsSettingsContent {
     /// Whether a workflow step may change the task graph. While it is off, a step that returns
     /// graph edits fails with "graph edits are off (graph_edits.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The most landed graph edits `graph: show edits` lists.
     ///
