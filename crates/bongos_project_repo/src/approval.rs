@@ -53,11 +53,21 @@ pub const NEEDS_A_WINDOW: &str = "approving needs a person at a bongos window";
 pub const NEEDS_A_SIGNED_APPROVAL: &str =
     "approving over the host socket needs a person's signed approval (approval integrity)";
 
+/// How far past the host's clock a window's signed approval may be dated: the window and the
+/// host run on one machine, so this only absorbs the seconds between their two reads of the
+/// clock. A line dated later is refused.
+const SIGNED_LINE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
+
+/// How old a window's signed approval may be when the host takes it: long enough for a person
+/// to answer a keyring prompt between the statement and the approval, short enough that a line
+/// captured earlier cannot be replayed later for a change that came back to the same state.
+const SIGNED_LINE_MAX_AGE: chrono::Duration = chrono::Duration::minutes(10);
+
 /// How a landing's waiting reason starts when it waits for a person's approval.
 const APPROVAL_WAIT: &str = "waiting for approval";
 
 /// What a window that approved a landing the host runs is told.
-const LANDING_GOES_ON: &str = "approved; it lands in the bongos process that holds the project";
+pub(crate) const LANDING_GOES_ON: &str = "approved; it lands in the bongos process that holds the project";
 
 /// What a window is told of a landing the host ended without a result this window can read.
 const LANDING_ENDED_IN_THE_HOST: &str =
@@ -546,7 +556,8 @@ impl ProjectRepo {
     ///
     /// A line is taken only when it reads, states the approval the host computes now (project,
     /// change, author part, amendments, branch tip, basis and approver) and, while signed
-    /// approvals are enforced, verifies against the trusted approvers; the row then carries it.
+    /// approvals are enforced, verifies against the trusted approvers, and is dated near `now`
+    /// ([`Self::peer_line`]); the row then carries it.
     /// Anything else is refused with [`NEEDS_A_SIGNED_APPROVAL`], and while enforced the claim
     /// is kept as an unsigned row, which counts for nothing. With enforcement off a claim with
     /// no line is written unsigned, as before approvals were signed.
@@ -613,7 +624,9 @@ impl ProjectRepo {
     }
 
     /// `line` read as a signed approval, when it states `name`'s approval of `row` with `basis`
-    /// as the change is now and, while signed approvals are enforced, verifies; else `None`.
+    /// as the change is now, is dated within [`SIGNED_LINE_SKEW`] after and [`SIGNED_LINE_MAX_AGE`]
+    /// before `now` (the host's clock) and, while signed approvals are enforced, verifies; else
+    /// `None`.
     async fn peer_line(
         &self,
         row: &ChangeRow,
@@ -629,6 +642,14 @@ impl ProjectRepo {
             );
             return Ok(None);
         };
+        let at = signed.statement.at;
+        if at > now + SIGNED_LINE_SKEW || at < now - SIGNED_LINE_MAX_AGE {
+            log::info!(
+                "the signed approval sent for change {} is dated {at}, outside the window around the host's {now}",
+                row.change_id
+            );
+            return Ok(None);
+        }
         let (statement, part) = self.approval_statement(row, basis, name, now).await?;
         if !same_approval(&signed.statement, &statement) {
             log::info!(

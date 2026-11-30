@@ -19,7 +19,7 @@ use futures::future::Either;
 use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
 use crate::backup::SnapshotReason;
 use crate::create::ProjectRepo;
-use crate::landing::{LandMode, LandRequest, LandingEvent};
+use crate::landing::{ALREADY_LANDING, LandMode, LandRequest, LandingEvent, LandingResult};
 use crate::peer::PeerIdentity;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state_ops::StateOp;
@@ -257,8 +257,9 @@ impl HostBoundary {
     }
 
     /// A verified window's landing of `change_id`: answered when it ends, or as soon as it waits
-    /// (for approval or a split master), while it goes on here. The window sends the person's
-    /// signed approval of a landing that waits for one.
+    /// (for approval or a split master), while it goes on here; a change already landing here
+    /// is answered with what that landing waits for now. The window sends the person's signed
+    /// approval of a landing that waits for one.
     async fn land_for_window(
         &self,
         change_id: String,
@@ -293,6 +294,16 @@ impl HostBoundary {
             Either::Right((waiting, _)) => Either::Right(waiting),
         };
         match first {
+            // The change was already landing here: that landing goes on and reports its end, so
+            // the window is told what it waits for now (for approval, the window then sends the
+            // person's signed approval), never that it ended.
+            Either::Left(Ok(LandingResult::NoVerdict { reason })) if reason == ALREADY_LANDING => {
+                let reason = match self.repo.landing_status(&change_id) {
+                    Some(LandingEvent::Waiting { reason, .. }) => reason,
+                    _ => reason,
+                };
+                Ok(RepoReply::Waiting { change_id, reason })
+            }
             Either::Left(ended) => {
                 ended?;
                 Ok(RepoReply::Done)
