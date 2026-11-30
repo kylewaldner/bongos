@@ -437,6 +437,7 @@ fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
 fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
     match context {
         "Workspace" => vec![&WORKSPACE[..], &EDITOR[..]],
+        "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
     }
