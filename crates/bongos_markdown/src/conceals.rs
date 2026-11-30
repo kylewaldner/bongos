@@ -312,8 +312,11 @@ impl LiveLayer for ConcealLayer {
 
         // Only the stretch that changed is replaced, so a keystroke lays out again the rows
         // around it rather than every row of the window. A forced refresh, a new look, or
-        // conceals removed by something else (a fold command, isearch) replace them all.
-        let span = if same_look && in_place {
+        // conceals removed by something else (a fold command, isearch) replace them all. So does
+        // a conceal whose text was deleted (from another pane, a reload): it is empty now, so it
+        // overlaps no span and would be taken for unchanged, handing its anchors to the next one.
+        let collapsed = current.iter().any(|(conceal, _)| conceal.range.is_empty());
+        let span = if same_look && in_place && !collapsed {
             changed_span(&current, &next)
         } else {
             None

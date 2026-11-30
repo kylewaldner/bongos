@@ -413,6 +413,44 @@ async fn a_region_over_a_list_and_a_table_kills_exactly_its_characters(cx: &mut 
 }
 
 #[gpui::test]
+async fn deleting_a_hidden_span_from_outside_leaves_the_other_conceals_in_place(
+    cx: &mut TestAppContext,
+) {
+    let text = "a [l](http://u.v) c **d** e *f*\n";
+    let (workspace, project, _, mut cx) = workspace(&[("doc.md", text)], cx).await;
+    let cx = &mut cx;
+    let (buffer, editor) = open("doc.md", Mode::Live, &workspace, &project, cx).await;
+    let url = text.find("](").unwrap()..text.find(" c").unwrap();
+    assert!(conceals(&editor, cx).contains(&url));
+
+    // The hidden url goes, from the buffer rather than the editor, so point stays at 0 and the
+    // url's conceal shrinks to nothing.
+    buffer.update(cx, |buffer, cx| buffer.edit([(url.clone(), "")], None, cx));
+    cx.run_until_parked();
+    let edited = "a [l c **d** e *f*\n";
+    assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), edited);
+    let bold = edited.find("**d").unwrap();
+    let italic = edited.find("*f").unwrap();
+    let expected = vec![
+        bold..bold + 2,
+        bold + 3..bold + 5,
+        italic..italic + 1,
+        italic + 2..italic + 3,
+    ];
+    assert_eq!(conceals(&editor, cx), expected);
+
+    // Revealing the italic, then the bold, shows exactly their markup, and the rest stays hidden.
+    set_cursor(&editor, italic + 1, cx);
+    assert_eq!(conceals(&editor, cx), expected[..2].to_vec());
+    set_cursor(&editor, 0, cx);
+    assert_eq!(conceals(&editor, cx), expected);
+    set_cursor(&editor, bold + 2, cx);
+    assert_eq!(conceals(&editor, cx), expected[2..].to_vec());
+    set_cursor(&editor, 0, cx);
+    assert_eq!(conceals(&editor, cx), expected);
+}
+
+#[gpui::test]
 async fn an_untouched_buffer_stays_clean_and_saves_byte_identical(cx: &mut TestAppContext) {
     let text = "# T\n\n**b** [l](http://u.v) `c`\n\n- [x] done\n> q\n\n---\n\n| a |\n|---|\n";
     let (workspace, project, app_state, mut cx) = workspace(&[("doc.md", text)], cx).await;
