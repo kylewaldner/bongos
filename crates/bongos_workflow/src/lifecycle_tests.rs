@@ -1355,6 +1355,31 @@ fn a_task_worktree_missing_in_a_further_repository_refuses_the_start() {
 }
 
 #[test]
+fn repositories_whose_tree_variables_collide_refuse_the_start() {
+    let mut world = World::new();
+    let file = world.leaf_file();
+    file.repository = Some("app".to_string());
+    file.repositories = vec![
+        "app".to_string(),
+        "my-app".to_string(),
+        "my_app".to_string(),
+    ];
+    let mut lifecycle = world.lifecycle();
+    let refusal = world
+        .start(&mut lifecycle, with_workflow("single"))
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::BadRequest);
+    for named in ["my-app", "my_app", "BONGOS_WORKTREE_MY_APP"] {
+        assert!(refusal.message.contains(named), "{}", refusal.message);
+    }
+    assert!(lifecycle.all_runs().is_empty(), "no run is recorded");
+    assert!(
+        !world.root.join("runs").exists(),
+        "no run worktree is made"
+    );
+}
+
+#[test]
 fn a_lane_run_takes_the_trees_of_its_job_and_refuses_a_missing_one() {
     let world = World::new();
     let mut lifecycle = world.lifecycle();

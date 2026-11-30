@@ -1829,6 +1829,9 @@ impl<R: Runner> Lifecycle<R> {
                 "Start the task first (task: start).",
             )
         })?;
+        crate::repo_trees::check_worktree_variables(&bongos_graph_model::repos::task_repositories(
+            file,
+        ))?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
