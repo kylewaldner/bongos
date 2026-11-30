@@ -503,6 +503,9 @@ fn main() {
 
         <dyn Fs>::set_global(fs.clone(), cx);
         bongos_approvals::watch(cx);
+        // Person approvals are signed here, in a window process; the headless engine host
+        // registers no signer.
+        bongos_approvals::window::init_window(cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
         git_hosting_providers::init(cx);

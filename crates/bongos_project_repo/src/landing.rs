@@ -390,6 +390,11 @@ impl ProjectRepo {
             .context("this project is open in another bongos process; work there or close it")
     }
 
+    /// Whether another process holds this project's writer and this one sends its writes there.
+    pub fn works_through_host(&self) -> bool {
+        self.writer_or_error().is_err() && self.sink().is_some()
+    }
+
     pub fn set_land_options(&self, options: LandOptions) {
         *self.engine.options.lock() = options;
     }
@@ -483,7 +488,7 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
-        if self.writer_or_error().is_err() && self.sink().is_some() {
+        if self.works_through_host() {
             // Another process holds the writer: it lands, and the person's approval follows
             // signed from here.
             return self.land_through_host(change_id, request, grant, now).await;

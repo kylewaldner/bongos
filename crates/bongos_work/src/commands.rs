@@ -33,9 +33,9 @@ use crate::repositories::default_kind;
 use crate::task_at_point;
 use crate::{WorkSettings, WorkStore, WriteError};
 use crate::{
-    artifacts, backup_commands, convert_commands, detail, filters, focus, landing_commands, links,
-    modes, open, panel, projects, rebase, repositories, restore_commands, structure,
-    working_copy_commands, worktrees,
+    approval_key_commands, artifacts, backup_commands, convert_commands, detail, filters, focus,
+    landing_commands, links, modes, open, panel, projects, rebase, repositories, restore_commands,
+    structure, working_copy_commands, worktrees,
 };
 
 /// The activity a task made with `task: new` goes under: it names no parent, and the Work view
@@ -175,6 +175,7 @@ fn sync_palette(cx: &mut App) {
         enabled && ProjectRepositorySettings::try_get(cx).is_none_or(|settings| settings.enabled);
     let types = action_types();
     let repository_types = repository_action_types();
+    let key_types = approval_key_commands::action_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
@@ -183,6 +184,11 @@ fn sync_palette(cx: &mut App) {
         }
         if !repositories {
             filter.hide_action_types(&repository_types);
+        }
+        if repositories {
+            filter.show_action_types(&key_types);
+        } else {
+            filter.hide_action_types(&key_types);
         }
     });
 }
@@ -216,6 +222,7 @@ pub fn register(workspace: &mut Workspace) {
     focus::register(workspace);
     working_copy_commands::register(workspace);
     landing_commands::register(workspace);
+    approval_key_commands::register(workspace);
     backup_commands::register(workspace);
     restore_commands::register(workspace);
     convert_commands::register(workspace);
