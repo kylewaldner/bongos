@@ -1391,7 +1391,11 @@ async fn a_start_before_the_repository_is_listed_is_repeated_once(cx: &mut TestA
         );
         bongos_engine_host::WriterParticipants::started("p", cx);
     });
-    assert_eq!(starts.get(), 2, "the start is repeated once, after the update");
+    assert_eq!(
+        starts.get(),
+        2,
+        "the start is repeated once, after the update"
+    );
     cx.run_until_parked();
     assert_eq!(starts.get(), 2, "and not again");
 }

@@ -258,7 +258,11 @@ impl WriterParticipant for PoolsParticipant {
         else {
             // A window announces itself as the writer in the same update that lists the
             // repository as open, a moment after: the start is repeated once the update ends.
-            if cx.default_global::<RetriedStarts>().0.insert(project.to_string()) {
+            if cx
+                .default_global::<RetriedStarts>()
+                .0
+                .insert(project.to_string())
+            {
                 let project = project.to_string();
                 cx.defer(move |cx| WriterParticipants::started(&project, cx));
             } else {
