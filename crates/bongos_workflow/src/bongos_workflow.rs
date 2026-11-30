@@ -20,6 +20,7 @@ mod dispatch_agent;
 mod dispatch_program;
 mod engine;
 pub mod gates;
+pub mod graph_edits;
 pub mod landing;
 pub mod lifecycle;
 pub mod mcp;
@@ -51,7 +52,8 @@ pub use actions::{WorkflowToast, action_types, init_palette, register, workflow}
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
-pub use engine::{EngineRoots, EngineRunner, SharedLifecycle, WorkflowEngine};
+pub use engine::{EngineRoots, EngineRunner, LiveRun, SharedLifecycle, WorkflowEngine};
+pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
     Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
@@ -113,6 +115,8 @@ mod dispatch_flow_tests;
 mod dispatch_tests;
 #[cfg(test)]
 mod drain_tests;
+#[cfg(test)]
+mod graph_edits_tests;
 #[cfg(test)]
 mod handover_tests;
 #[cfg(test)]

@@ -234,6 +234,7 @@ impl VsCodeSettings {
             linear: None,
             workflows: None,
             lanes: None,
+            graph_edits: None,
             task_checks: None,
             confinement: None,
             modeline_lines: None,

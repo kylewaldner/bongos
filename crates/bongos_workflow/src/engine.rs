@@ -33,7 +33,7 @@ use bongos_work_model::now;
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_workflow_model::definition::{AgentKind, Outcome};
 use bongos_workflow_model::layers::DEFINITION_FILE;
-use bongos_workflow_model::record::{RunSubject, StartedBy, TodoRef};
+use bongos_workflow_model::record::{Attempt, RunSubject, RunToml, StartedBy, TodoRef};
 use bongos_workflow_model::{
     Definition, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState, ValidationContext,
 };
@@ -51,6 +51,7 @@ use crate::definitions::{
     profile_layer_dir, project_layer_dir, project_layer_in, shipped_dir,
 };
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
+use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
 use crate::landing::{LandingRunEnd, LandingRuns, set_landing_runs};
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
@@ -62,7 +63,7 @@ use crate::outcomes::{self, Delivered, Reported, RunOutcome};
 use crate::project_sources::{self, RunProjects, WorkHolds, WorkflowActivity, WorkflowLiveSource};
 use crate::runner_claude::ClaudeCli;
 use crate::runner_program::Interpreter;
-use crate::runtime::{Runner, Settlement};
+use crate::runtime::{GraphEditSubmission, Runner, Settlement};
 use crate::sandbox_switch;
 use crate::shipped::Template;
 use crate::task_link::{self, Completed, Finale, Next, StoreWrites, TaskWrites, WriteCommand};
@@ -531,8 +532,10 @@ impl WorkflowEngine {
         self.ticker.ticks.fetch_add(1, Ordering::SeqCst);
         self.refresh_runner_inputs(cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
+        let graph_edits = GraphEditSinks::is_set(cx);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
+        lifecycle.runtime_mut().set_graph_edits(graph_edits);
         lifecycle.tick()
     }
 
@@ -1411,6 +1414,20 @@ impl WorkflowEngine {
             .collect()
     }
 
+    /// Run `run` as it is live in this engine: its record, its current attempt and its replayed
+    /// state. `None` for a run this engine does not hold.
+    pub fn live_run(&self, run: &str) -> Option<LiveRun> {
+        let lifecycle = self.lifecycle();
+        let record = lifecycle.record(run)?.clone();
+        let attempt = record.attempts.last()?.clone();
+        let state = lifecycle.state(run)?;
+        Some(LiveRun {
+            record,
+            attempt,
+            state,
+        })
+    }
+
     /// How many of `runs` have a node process in flight.
     pub fn runs_in_flight(&self, runs: &[RunId]) -> usize {
         let lifecycle = self.lifecycle();
@@ -1511,6 +1528,7 @@ impl WorkflowEngine {
     /// A run that failed or was cancelled records it on its task; a run held at a succeeded end
     /// is settled ([`WorkflowEngine::settle_run`]).
     pub fn publish(&self, cx: &mut App) {
+        self.submit_graph_edits(cx);
         let (events, settling) = {
             let mut lifecycle = self.lifecycle();
             (lifecycle.take_events(), lifecycle.take_settling())
@@ -1678,6 +1696,115 @@ impl WorkflowEngine {
             projects: self.projects.clone(),
             holds: self.holds.clone(),
         }
+    }
+}
+
+/// A run live in an engine ([`WorkflowEngine::live_run`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveRun {
+    pub record: RunToml,
+    /// The current attempt.
+    pub attempt: Attempt,
+    pub state: RunState,
+}
+
+impl WorkflowEngine {
+    /// Hands the graph edit fields of held tries to the sink, each in the background: its
+    /// submission is recorded once the change is made, and its receipt ends the hold. With no
+    /// sink set (turned off since the try was held) the field is refused at once.
+    fn submit_graph_edits(&self, cx: &mut App) {
+        let submissions = self.lifecycle().runtime_mut().take_graph_edit_submissions();
+        for submission in submissions {
+            let run = submission.run.clone();
+            let key = submission.key.clone();
+            let refuse = |engine: &Self, cause: String, cx: &mut App| {
+                let receipt = GraphEditReceipt::Refused {
+                    change: None,
+                    cause,
+                };
+                engine.lifecycle().graph_edits_ended(&run, &key, receipt);
+                engine.publish(cx);
+            };
+            let Some(sink) = GraphEditSinks::get(cx) else {
+                refuse(self, GRAPH_EDITS_OFF.to_string(), cx);
+                continue;
+            };
+            let Some(mut request) = self.graph_edit_request(submission) else {
+                refuse(self, "the run's record is not loaded".to_string(), cx);
+                continue;
+            };
+            let (submitted, told) = futures::channel::oneshot::channel();
+            request.submitted = Some(submitted);
+            let receipt = sink.submit(request, cx);
+            let engine = self.clone();
+            let (told_run, told_key) = (run.clone(), key.clone());
+            cx.spawn(async move |cx| {
+                if let Ok(change) = told.await {
+                    cx.update(|cx| {
+                        let recorded = engine.lifecycle().runtime_mut().graph_edits_submitted(
+                            &told_run,
+                            &told_key,
+                            &change.project,
+                            &change.change_id,
+                        );
+                        if recorded {
+                            crate::node_status::NodeStatusSources::changed(cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            let engine = self.clone();
+            cx.spawn(async move |cx| {
+                let receipt = receipt.await;
+                cx.update(|cx| {
+                    if !engine.lifecycle().graph_edits_ended(&run, &key, receipt) {
+                        log::warn!(
+                            "workflows: run {run}, {key}: graph edits ended after the key was let go"
+                        );
+                    }
+                    engine.publish(cx);
+                    crate::node_status::NodeStatusSources::changed(cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// What the sink needs about the run of `submission`, read from its record and definition.
+    fn graph_edit_request(&self, submission: GraphEditSubmission) -> Option<GraphEditRequest> {
+        let run_project = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&submission.run)
+            .map(|repo| repo.location().id.clone());
+        let lifecycle = self.lifecycle();
+        let record = lifecycle.record(&submission.run)?;
+        let attempt = record.attempts.last()?;
+        let definition = lifecycle.runtime().definition(&submission.run)?;
+        let decl = definition.graph_edits.clone();
+        let land_at = decl
+            .as_ref()
+            .map_or(bongos_workflow_model::definition::LandAt::Step, |decl| {
+                decl.land_at
+            });
+        Some(GraphEditRequest {
+            run_id: submission.run.clone(),
+            attempt: attempt.n,
+            node: submission.key,
+            field: submission.field,
+            workflow: record.workflow.clone(),
+            run_project,
+            run_task: record.task_id.clone(),
+            decl,
+            definition_hash: attempt.definition_hash.clone(),
+            layer: record.layer.clone(),
+            batch: submission.batch,
+            land_at,
+            refs: submission.refs,
+            submitted: None,
+        })
     }
 }
 

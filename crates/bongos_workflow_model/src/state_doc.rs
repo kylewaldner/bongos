@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::inputs::Input;
-use crate::record::{RunState, TodoRef, branch_label};
+use crate::record::{LandedGraphEdits, RunState, TodoRef, branch_label};
 
 /// The state document, serialized as `state.json`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -25,6 +25,9 @@ pub struct StateDoc {
     /// The node's `with` table.
     pub settings: serde_json::Value,
     pub paths: Paths,
+    /// The graph edits that landed, by node: `{ project, commit, created }`, where `created` maps
+    /// each ref of a create to the id it got.
+    pub graph_edits: BTreeMap<String, LandedGraphEdits>,
 }
 
 /// The results of one node: the result itself when the node ran once, else one entry per branch
@@ -166,6 +169,7 @@ pub fn build(
         },
         settings: serde_json::to_value(settings).expect("toml tables always serialize"),
         paths,
+        graph_edits: state.graph_edits.clone(),
     }
 }
 

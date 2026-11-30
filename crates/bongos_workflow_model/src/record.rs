@@ -232,6 +232,25 @@ pub enum Event {
         by: String,
         at: String,
     },
+    /// The graph edits of a `graph_edits` field of `key`'s try were made into the change
+    /// `change_id` of the project `project` and its landing was asked for. The key stays running
+    /// (holding no session slot) until its landing ends.
+    GraphEditsSubmitted {
+        key: NodeKey,
+        project: String,
+        change_id: String,
+    },
+    /// The change `change_id` landed as `commit` of `project`. `created` maps each ref of a
+    /// create to the id it got. Appended only after the landing reported `Landed`, before the
+    /// key's `NodeFinished`.
+    GraphEditsLanded {
+        key: NodeKey,
+        project: String,
+        change_id: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        created: BTreeMap<String, String>,
+    },
 }
 
 impl Event {
@@ -816,6 +835,22 @@ pub struct RunState {
     pub consent_pending: Option<ConsentPending>,
     /// Every `ConsentAnswered` in log order.
     pub consent_history: Vec<ConsentAnswer>,
+    /// The graph edits submitted for each key whose landing has not ended yet in the log, in
+    /// order: `(project, change id)`. A `GraphEditsLanded` of the change or a later finish of the
+    /// key removes it.
+    pub graph_edits_submitted: BTreeMap<NodeKey, Vec<(String, String)>>,
+    /// The graph edits that landed, by node name: what a later node reads as
+    /// `nodes.<node>.graph_edits`.
+    pub graph_edits: BTreeMap<String, LandedGraphEdits>,
+}
+
+/// The graph edits of one node that landed: the project and commit of the last landing, and the
+/// ids its creates got by ref, across every landing of the node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LandedGraphEdits {
+    pub project: String,
+    pub commit: String,
+    pub created: BTreeMap<String, String>,
 }
 
 impl RunState {
@@ -959,6 +994,8 @@ fn apply(state: &mut RunState, event: &Event) {
                 }
                 _ => false,
             };
+            // The try's landing ended with its finish (a refusal fails it).
+            state.graph_edits_submitted.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),
@@ -1042,6 +1079,37 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::Cancelled => state.cancelled = true,
         Event::HandedOver { .. } => {}
+        Event::GraphEditsSubmitted {
+            key,
+            project,
+            change_id,
+        } => {
+            let submitted = state.graph_edits_submitted.entry(key.clone()).or_default();
+            let change = (project.clone(), change_id.clone());
+            if !submitted.contains(&change) {
+                submitted.push(change);
+            }
+        }
+        Event::GraphEditsLanded {
+            key,
+            project,
+            change_id,
+            commit,
+            created,
+        } => {
+            if let Some(submitted) = state.graph_edits_submitted.get_mut(key) {
+                submitted.retain(|(_, id)| id != change_id);
+                if submitted.is_empty() {
+                    state.graph_edits_submitted.remove(key);
+                }
+            }
+            let landed = state.graph_edits.entry(key.node.clone()).or_default();
+            landed.project = project.clone();
+            landed.commit = commit.clone();
+            landed
+                .created
+                .extend(created.iter().map(|(name, id)| (name.clone(), id.clone())));
+        }
         Event::ChecksDrained { key } => {
             state.running.remove(key);
         }

@@ -2,6 +2,7 @@
 //! means the current todo, the first one still open.
 
 use super::{Context, Outcome, edit_task, require_leaf, require_open};
+use crate::derive::{self, Shape};
 use crate::graph::state_label;
 use crate::rules::{self, Place, Refusal};
 use crate::store::WorkTree;
@@ -73,6 +74,27 @@ pub fn advance_todo(
         let todo = &mut file.todos[index];
         todo.state = TodoState::Done;
         Ok((event, Some(todo.name.clone())))
+    })
+}
+
+/// [`advance_todo`] on the todo at `index`, as a workflow run completes its own todo. A task that
+/// became a group while the run worked on it (the run's own graph edits gave it children) keeps
+/// the run's todo, and the run completes exactly that todo there too; a group ships nothing, so
+/// the ships rule is not asked there.
+pub fn complete_run_todo(tree: &WorkTree, ctx: &Context, id: &str, index: usize) -> Outcome {
+    let group = tree
+        .task_by_id(id)
+        .is_some_and(|task| derive::shape(task, tree) == Shape::Group);
+    if !group {
+        return advance_todo(tree, ctx, id, Some(index), false);
+    }
+    edit_task(tree, ctx, id, |place, file| {
+        require_open(place.slug(), file)?;
+        let index = todo_index(place, file, Some(index))?;
+        require_todo_open(&file.todos[index])?;
+        let todo = &mut file.todos[index];
+        todo.state = TodoState::Done;
+        Ok(("todo done", Some(todo.name.clone())))
     })
 }
 

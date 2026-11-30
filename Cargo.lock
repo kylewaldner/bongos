@@ -2055,6 +2055,7 @@ dependencies = [
  "bongos_emacs",
  "bongos_engine_host",
  "bongos_extensions",
+ "bongos_graph",
  "bongos_isearch",
  "bongos_java",
  "bongos_kotlin",
@@ -2545,6 +2546,28 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.17",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "bongos_graph"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_graph_model",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work",
+ "bongos_work_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
+ "chrono",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "serde_json",
+ "settings",
+ "tempfile",
  "toml 0.8.23",
 ]
 

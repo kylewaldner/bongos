@@ -3007,6 +3007,13 @@
       "log_max_bytes": 1048576,
     },
   },
+  "graph_edits": {
+    // Whether a workflow step may change the task graph. Off by default. While it is off, a
+    // step that returns graph edits fails with "graph edits are off (graph_edits.enabled)".
+    "enabled": false,
+    // The most landed graph edits `graph: show edits` lists.
+    "show_limit": 50,
+  },
   "task_checks": {
     // Whether task checks are on. It is on by default; set it to false and no check runs,
     // no record is written and every task check command is hidden and only says "Task

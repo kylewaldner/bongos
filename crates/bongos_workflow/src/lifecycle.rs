@@ -1248,6 +1248,21 @@ impl<R: Runner> Lifecycle<R> {
         changed
     }
 
+    /// Ends the landing of a field of held key `key` of `run` with `receipt`
+    /// ([`Runtime::graph_edits_ended`]), then ticks so the run goes on at once. Whether the key
+    /// was held.
+    pub fn graph_edits_ended(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        receipt: crate::graph_edits::GraphEditReceipt,
+    ) -> bool {
+        let held = self.runtime.graph_edits_ended(run, key, receipt);
+        self.tick();
+        self.note_all();
+        held
+    }
+
     /// The replayed state of the current attempt of `run`.
     pub fn state(&self, run: &str) -> Option<RunState> {
         self.runtime.state(run)

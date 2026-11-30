@@ -637,6 +637,7 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::InterruptedNotResumed
             | FailureReason::SandboxRequired
             | FailureReason::SandboxRefused
+            | FailureReason::GraphEditRefused
     )
 }
 

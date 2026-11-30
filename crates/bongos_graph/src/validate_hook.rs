@@ -1,0 +1,90 @@
+//! The `workflow: validate` check of a `projects` graph edits scope (D1): each listed name must
+//! name exactly one open project, by title or id. An unknown or ambiguous name is an error on its
+//! line. With no project open there is nothing to resolve against, and nothing is reported.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use bongos_work::OpenProjectRepos;
+use bongos_workflow_model::definition::{Definition, Scope};
+use bongos_workflow_model::{Diagnostic, Severity};
+
+/// The open projects the hook resolves names against, set by `init`.
+static OPEN_PROJECTS: Mutex<Option<OpenProjectRepos>> = Mutex::new(None);
+
+/// Resolves names against `projects` from now on.
+pub fn set_open_projects(projects: OpenProjectRepos) {
+    *OPEN_PROJECTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(projects);
+}
+
+/// `(id, title)` of each open project.
+fn open_projects() -> Vec<(String, String)> {
+    let projects = OPEN_PROJECTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    projects
+        .map(|projects| {
+            projects
+                .list()
+                .into_iter()
+                .map(|loaded| {
+                    let title = loaded
+                        .definitions()
+                        .project
+                        .as_ref()
+                        .map(|project| project.title.clone())
+                        .unwrap_or_default();
+                    (loaded.repo().location().id.clone(), title)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The hook registered with `ValidationHooks`.
+pub fn check_projects(definition: &Definition, _dir: &Path) -> Vec<Diagnostic> {
+    check_projects_against(definition, &open_projects())
+}
+
+/// The problems of the `projects` names of `definition` against the open projects `open`, as
+/// `(id, title)`.
+pub fn check_projects_against(
+    definition: &Definition,
+    open: &[(String, String)],
+) -> Vec<Diagnostic> {
+    let Some(decl) = &definition.graph_edits else {
+        return Vec::new();
+    };
+    if decl.scope.value != Scope::Projects || open.is_empty() {
+        return Vec::new();
+    }
+    decl.projects
+        .iter()
+        .filter_map(|name| {
+            let matches = open
+                .iter()
+                .filter(|(id, title)| *id == name.value || *title == name.value)
+                .count();
+            let message = match matches {
+                1 => return None,
+                0 => format!(
+                    "graph_edits project '{}' is not an open project (a title or an id)",
+                    name.value
+                ),
+                count => format!(
+                    "graph_edits project '{}' is ambiguous: it names {count} open projects; use its id",
+                    name.value
+                ),
+            };
+            Some(Diagnostic {
+                node: None,
+                line: name.line,
+                severity: Severity::Error,
+                message,
+            })
+        })
+        .collect()
+}

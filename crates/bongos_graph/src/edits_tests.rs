@@ -1,0 +1,693 @@
+//! Graph edits of a step landing through [`GraphEdits`] into a real project repository in a
+//! temporary directory, for runs of the engine runtime over the scripted runner: a batch lands
+//! as one workflow change; a refused batch fails its node with the cause and leaves no working
+//! copy; changes of two runs land one at a time and a conflicting one is refused and abandoned;
+//! a later node reads a created id; a planning run's task that gains children still completes its
+//! todo; with no sink the node fails; a change waits for a person without the test hook, and the
+//! hook approves only a change the engine submitted; a landing with no verdict keeps the change
+//! until a later landing lands it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH};
+use bongos_project_repo::{
+    CheckInput, CheckOutcome, CheckPhase, LandMode, LandRequest, LandingCheck, LandingResult,
+};
+use bongos_project_repo_model::Author;
+use bongos_project_repo_model::ChangeMeta;
+use bongos_work::NeedsYouSource as _;
+use bongos_workflow::NodeStatusSource as _;
+use bongos_workflow::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt};
+use bongos_workflow_model::record::{EndState, Event, TodoRef};
+use bongos_workflow_model::template::{Scope as TemplateScope, render};
+use bongos_workflow_model::{FailureReason, NodeKey};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
+use gpui::TestAppContext;
+use serde_json::json;
+
+use crate::edits::approval_wait_line;
+use crate::status::{GraphNeedsYou, LandingStatus};
+use crate::test_support::*;
+
+fn plan_key() -> NodeKey {
+    NodeKey::new("plan", 1)
+}
+
+/// The failure of the last finish of `key`.
+fn failure_of(world: &World, run: &str, key: &NodeKey) -> Option<(FailureReason, String)> {
+    world
+        .state(run)
+        .last_finish(key)
+        .and_then(|finished| finished.failure.clone())
+        .map(|failure| (failure.reason, failure.detail))
+}
+
+/// The open and requested changes of `run`.
+fn open_changes(world: &World, run: &str) -> usize {
+    world
+        .repo
+        .changes(&ChangeFilter {
+            run: Some(run.to_string()),
+            ..ChangeFilter::default()
+        })
+        .unwrap()
+        .len()
+}
+
+/// Whether the working copies folder holds anything.
+fn working_copies_left(world: &World) -> bool {
+    std::fs::read_dir(&world.repo.location().working_copies)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
+fn ended(world: &World, run: &str) -> Option<EndState> {
+    world.state(run).ended.map(|(state, _)| state)
+}
+
+// PRD 3, 6: the batch of a step lands as one change by the workflow, with its run and step in the
+// trailers; the events record the submission and the landing before the step's finish, and the
+// run routes on and ends.
+#[gpui::test]
+async fn a_steps_batch_lands_as_one_workflow_change_with_run_and_step_trailers(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [
+            { "op": "create", "ref": "api", "parent": RUN_TASK, "goal": "Design the API" },
+            { "op": "set", "task": "a", "goal": "Goal a, sharper" },
+        ]}),
+    );
+
+    let receipts = world.drive(cx).await;
+
+    let [
+        GraphEditReceipt::Landed {
+            commit,
+            created,
+            change_id,
+            project,
+        },
+    ] = receipts.as_slice()
+    else {
+        panic!("one landing: {receipts:?}");
+    };
+    assert_eq!(project, PROJECT_ID);
+    let main = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    assert_eq!(&main, commit);
+    assert_eq!(
+        git(&world.repo, &["rev-parse", &format!("{main}~1")]),
+        before
+    );
+    let message = git(&world.repo, &["log", "-1", "--format=%B", MAIN_BRANCH]);
+    assert!(
+        message.starts_with("graph: 1 created, 1 changed by planner"),
+        "{message}"
+    );
+    for trailer in [
+        "Bongos-Author-Kind: workflow".to_string(),
+        "Bongos-Author: planner".to_string(),
+        format!("Bongos-Run: {run}"),
+        "Bongos-Step: plan".to_string(),
+        format!("Bongos-Change: {change_id}"),
+    ] {
+        assert!(message.contains(&trailer), "{trailer} in {message}");
+    }
+    let api = &created["api"];
+    let new_file = file_at_main(&world.repo, "tasks/run/tasks/design-the-api/task.toml")
+        .expect("the created task is on master");
+    assert!(new_file.contains(&format!("id = \"{api}\"")), "{new_file}");
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains("Goal a, sharper")
+    );
+
+    let events = world.runtime.events(&run).unwrap();
+    let position = |wanted: &dyn Fn(&Event) -> bool| events.iter().position(wanted).unwrap();
+    let submitted = position(&|event| matches!(event, Event::GraphEditsSubmitted { .. }));
+    let landed = position(&|event| matches!(event, Event::GraphEditsLanded { .. }));
+    let finished =
+        position(&|event| matches!(event, Event::NodeFinished { key, .. } if *key == plan_key()));
+    assert!(submitted < landed && landed < finished);
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
+}
+
+// PRD Scenario 2: a batch closing a cycle is refused with the cause, nothing is written, no working
+// copy remains, and the step is not retried.
+#[gpui::test]
+async fn a_batch_closing_a_cycle_fails_the_step_and_leaves_no_working_copy(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "add_edge", "from": "a", "to": "b", "kind": "after" }] }),
+    );
+
+    let receipts = world.drive(cx).await;
+
+    assert!(matches!(
+        receipts.as_slice(),
+        [GraphEditReceipt::Refused { change: None, .. }]
+    ));
+    let (reason, detail) = failure_of(&world, &run, &plan_key()).unwrap();
+    assert_eq!(reason, FailureReason::GraphEditRefused);
+    assert!(
+        detail.starts_with("graph edit refused: cycle: "),
+        "{detail}"
+    );
+    assert_eq!(ended(&world, &run), Some(EndState::Failed));
+    let starts = world
+        .runtime
+        .runner()
+        .started
+        .iter()
+        .filter(|(_, key)| key.node == "plan")
+        .count();
+    assert_eq!(starts, 1, "a refused change is never retried");
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
+}
+
+// PRD Scenario 2: retagging a started task is refused with the cause, with nothing written.
+#[gpui::test]
+async fn retagging_a_started_task_fails_the_step_and_leaves_no_working_copy(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    mark_started(&world.repo, "a");
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "areas": ["search"] }] }),
+    );
+
+    world.drive(cx).await;
+
+    let (reason, detail) = failure_of(&world, &run, &plan_key()).unwrap();
+    assert_eq!(reason, FailureReason::GraphEditRefused);
+    assert_eq!(
+        detail,
+        "graph edit refused: started task `Goal a` cannot be retagged"
+    );
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
+}
+
+// A batch reaching outside the declared scope is refused before anything is read or written.
+#[gpui::test]
+async fn a_batch_outside_the_declared_subtree_is_refused(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "other", "goal": "Not mine" }] }),
+    );
+
+    world.drive(cx).await;
+
+    let (_, detail) = failure_of(&world, &run, &plan_key()).unwrap();
+    assert_eq!(
+        detail,
+        "graph edit refused: other is outside the declared scope (own subtree of run)"
+    );
+    assert!(!working_copies_left(&world));
+}
+
+// PRD 8: three runs edit one graph, each in its own working copy. The landing queue lands them one
+// at a time; of the two that retitle the same task, the second no longer applies after the first
+// landed, so it is refused as a conflict and abandoned.
+#[gpui::test]
+async fn changes_of_several_runs_land_one_at_a_time_and_a_conflicting_one_is_abandoned(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::ClosedHook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let mut events = world.repo.landing_events();
+    let retitle = |goal: &str| json!({ "ops": [{ "op": "set", "task": "a", "goal": goal }] });
+
+    // Two runs retitle `a`; their changes wait for approval, both made from the same master.
+    let mut submitted = Vec::new();
+    for goal in ["Alpha", "Beta"] {
+        let run = world.add_run(definition("own-subtree"), retitle(goal));
+        let [submission] = world.tick_to_submissions().try_into().unwrap();
+        submitted.push((run, world.submit(submission, cx)));
+    }
+    let mut waiting = std::collections::BTreeSet::new();
+    while waiting.len() < 2 {
+        let (change_id, _) = wait_for_event(&mut events, |_, event| {
+            matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+        })
+        .await;
+        waiting.insert(change_id);
+    }
+
+    // A third run adds a task elsewhere; once approvals are open its landing wakes the others.
+    world.open_hook();
+    let third = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": "c", "goal": "Under c" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    submitted.push((third.clone(), world.submit(submission, cx)));
+
+    let mut receipts = Vec::new();
+    for (run, task) in submitted {
+        let receipt = task.await;
+        world.end(&run, &plan_key(), receipt.clone());
+        receipts.push((run, receipt));
+    }
+
+    let landed: Vec<&String> = receipts
+        .iter()
+        .filter(|(_, receipt)| matches!(receipt, GraphEditReceipt::Landed { .. }))
+        .map(|(run, _)| run)
+        .collect();
+    assert_eq!(landed.len(), 2, "{receipts:?}");
+    assert!(landed.contains(&&third));
+    let (loser, refused) = receipts
+        .iter()
+        .find(|(_, receipt)| matches!(receipt, GraphEditReceipt::Refused { .. }))
+        .unwrap();
+    let GraphEditReceipt::Refused {
+        change: Some(change),
+        cause,
+    } = refused
+    else {
+        panic!("the refused change was made: {refused:?}");
+    };
+    assert!(cause.starts_with("conflict in "), "{cause}");
+    let (reason, detail) = failure_of(&world, loser, &plan_key()).unwrap();
+    assert_eq!(reason, FailureReason::GraphEditRefused);
+    assert_eq!(detail, format!("graph edit refused: {cause}"));
+    // Abandoned first: no working copy of the loser remains.
+    let row = world.repo.change(&change.change_id).unwrap().unwrap();
+    assert_eq!(row.state, ChangeState::Abandoned);
+    assert!(!world.repo.working_copy_path(&row.name).exists());
+    assert_eq!(open_changes(&world, loser), 0);
+    // Two commits, one after the other, on master.
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "2"
+    );
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--merges", "--count", MAIN_BRANCH]
+        ),
+        "0"
+    );
+    let winner_goal = if landed.contains(&&receipts[0].0) {
+        "Alpha"
+    } else {
+        "Beta"
+    };
+    assert!(
+        file_at_main(&world.repo, "tasks/run/tasks/a/task.toml")
+            .unwrap()
+            .contains(winner_goal)
+    );
+    for (run, _) in &receipts {
+        assert_eq!(open_changes(&world, run), 0);
+    }
+}
+
+// A later node reads the id a create got: the state document and the prompt names carry it, and
+// a later node's batch names the task as `@<ref>`.
+#[gpui::test]
+async fn a_later_node_reads_a_created_id(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let definition = bongos_workflow_model::parse(
+        r#"
+schema = 1
+name = "planner"
+start = "plan"
+
+[graph_edits]
+scope = "own-subtree"
+
+[nodes.plan]
+kind = "agent"
+output = { edits = { type = "graph_edits" }, summary = { type = "text" } }
+routes = [{ to = "write" }]
+
+[nodes.write]
+kind = "agent"
+output = { more = { type = "graph_edits" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    world.runtime.runner_mut().script(
+        "write",
+        json!({ "more": { "ops": [
+            { "op": "create", "parent": "@api", "goal": "Write the endpoints" },
+        ]}}),
+    );
+    let run = world.add_run(
+        definition,
+        json!({ "ops": [{ "op": "create", "ref": "api", "parent": RUN_TASK, "goal": "Design the API" }] }),
+    );
+
+    let receipts = world.drive(cx).await;
+
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
+    let api = created(&receipts[0])["api"].clone();
+    let state = world.state(&run);
+    assert_eq!(state.graph_edits["plan"].created["api"], api);
+    let mut scope = TemplateScope::new();
+    bongos_workflow::graph_edits::add_to_scope(&mut scope, &state);
+    assert_eq!(
+        render("parent {{nodes.plan.graph_edits.created.api}}", &scope).unwrap(),
+        format!("parent {api}")
+    );
+    let child = file_at_main(
+        &world.repo,
+        "tasks/run/tasks/design-the-api/tasks/write-the-endpoints/task.toml",
+    )
+    .expect("the later node's task is under the created one");
+    assert!(child.contains("Write the endpoints"));
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
+}
+
+// Risk 4: a planning run adds children under its own leaf, whose todo it is working on; the
+// leaf becomes a group once the change lands. The task keeps its todos (Minor 1: accepted, not
+// stripped, since the run's started todo is one of them), and the run's own todo still completes.
+#[gpui::test]
+async fn a_planning_runs_task_that_gains_children_still_completes_its_todo(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    world.run_task = "c".to_string();
+    mark_todo_started(&world.repo, "c", "t-c");
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [
+            { "op": "create", "parent": "c", "goal": "Export to CSV" },
+            { "op": "create", "parent": "c", "goal": "Export to JSON" },
+        ]}),
+    );
+
+    let receipts = world.drive(cx).await;
+
+    assert!(
+        matches!(receipts.as_slice(), [GraphEditReceipt::Landed { .. }]),
+        "{receipts:?}"
+    );
+    let tree = world
+        .repo
+        .load_work_tree_at(&bongos_project_repo::TreeRef::Commit(
+            bongos_project_repo::CommitId(git(&world.repo, &["rev-parse", MAIN_BRANCH])),
+        ))
+        .await
+        .unwrap();
+    let task = tree.task_by_id("c").unwrap();
+    assert_eq!(task.children.len(), 2);
+    assert_eq!(
+        bongos_work_model::derive::shape(task, &tree),
+        bongos_work_model::derive::Shape::Group
+    );
+    let todos = &task.file.as_ref().unwrap().todos;
+    assert_eq!(todos.len(), 1, "the started todo stays");
+    assert_eq!(todos[0].name, "plan");
+    let ctx =
+        bongos_work_model::commands::Context::new("workflow:planner", bongos_work_model::now());
+    let todo = TodoRef {
+        index: 0,
+        name: "plan".to_string(),
+    };
+    let change = bongos_workflow::task_link::complete_change(&tree, &ctx, "c", &todo)
+        .expect("the run's todo completes on its task, now a group");
+    let bongos_work_model::commands::Write::Task { file, .. } = &change.writes[0] else {
+        panic!("the task's file is written: {change:?}");
+    };
+    assert_eq!(file.todos[0].state, bongos_work_model::TodoState::Done);
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
+}
+
+// With no sink (graph edits off) a step returning a `graph_edits` field fails, and nothing is
+// submitted.
+#[gpui::test]
+async fn with_no_sink_a_step_returning_graph_edits_fails(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    world.runtime.set_graph_edits(false);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Never" }] }),
+    );
+
+    assert!(world.tick_to_submissions().is_empty());
+    for _ in 0..5 {
+        world.runtime.tick();
+    }
+
+    let (reason, detail) = failure_of(&world, &run, &plan_key()).unwrap();
+    assert_eq!(reason, FailureReason::GraphEditRefused);
+    assert_eq!(detail, GRAPH_EDITS_OFF);
+    assert_eq!(ended(&world, &run), Some(EndState::Failed));
+    assert!(!working_copies_left(&world));
+}
+
+// Without the test hook a workflow's change waits for a person: the step stays held with the
+// reason, holds no session slot, and the run's task needs you. A person abandoning the change
+// fails the step, with no working copy left.
+#[gpui::test]
+async fn without_the_hook_the_change_waits_for_a_person_and_the_step_stays_held(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Person);
+    let mut events = world.repo.landing_events();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Wait for me" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let receipt = world.submit(submission, cx);
+    let (change_id, _) = wait_for_event(&mut events, |_, event| {
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+    })
+    .await;
+    world.record_submitted();
+    for _ in 0..5 {
+        world.runtime.tick();
+    }
+
+    assert_eq!(world.runtime.landing_graph_edits(&run), vec![plan_key()]);
+    assert_eq!(world.runtime.sessions_in_flight(), 0);
+    let state = world.state(&run);
+    assert!(state.running.contains_key(&plan_key()));
+    assert_eq!(
+        state.graph_edits_submitted[&plan_key()],
+        vec![(PROJECT_ID.to_string(), change_id.clone())]
+    );
+    let pending = world.sink.pending();
+    let line = cx.update(|cx| LandingStatus(pending.clone()).status(&run, &plan_key(), cx));
+    assert_eq!(line.unwrap().line, approval_wait_line(PROJECT_TITLE));
+    let asks = cx.update(|cx| GraphNeedsYou(pending.clone()).needs_you(cx));
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].task_id, RUN_TASK);
+    assert_eq!(asks[0].reason, "landing: waits for approval in Invoicing");
+
+    cx.update(|cx| world.repo.abandon(&change_id, cx))
+        .await
+        .unwrap();
+    let receipt = receipt.await;
+    world.end(&run, &plan_key(), receipt);
+
+    let (reason, detail) = failure_of(&world, &run, &plan_key()).unwrap();
+    assert_eq!(reason, FailureReason::GraphEditRefused);
+    assert_eq!(detail, "graph edit refused: the change was abandoned");
+    assert!(world.runtime.landing_graph_edits(&run).is_empty());
+    assert!(pending.borrow().is_empty());
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
+}
+
+/// A landing check with no verdict on its first call, then a pass.
+struct NoVerdictOnce(AtomicBool);
+
+impl LandingCheck for NoVerdictOnce {
+    fn name(&self) -> &str {
+        "flaky"
+    }
+
+    fn phase(&self) -> CheckPhase {
+        CheckPhase::BeforeQueue
+    }
+
+    fn run(&self, _input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
+        let outcome = if self.0.swap(true, Ordering::SeqCst) {
+            CheckOutcome::Pass
+        } else {
+            CheckOutcome::no_verdict("not sure")
+        };
+        async move { outcome }.boxed()
+    }
+}
+
+// 46's no verdict is neither landed nor refused: the change stays open and the step held with the
+// reason, and a later landing of the change (`c`) completes the step.
+#[gpui::test]
+async fn a_landing_with_no_verdict_keeps_the_change_until_a_later_landing_lands_it(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::Hook);
+    world
+        .repo
+        .add_landing_check(Arc::new(NoVerdictOnce(AtomicBool::new(false))));
+    let mut events = world.repo.landing_events();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Land me later" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let receipt = world.submit(submission, cx);
+    let (change_id, _) = wait_for_event(&mut events, |_, event| {
+        matches!(event, LandingEvent::Ended { .. })
+    })
+    .await;
+    world.record_submitted();
+    for _ in 0..5 {
+        world.runtime.tick();
+    }
+
+    assert_eq!(world.runtime.landing_graph_edits(&run), vec![plan_key()]);
+    assert!(failure_of(&world, &run, &plan_key()).is_none());
+    assert_eq!(open_changes(&world, &run), 1);
+    assert!(working_copies_left(&world));
+    let pending = world.sink.pending();
+    let line = cx.update(|cx| LandingStatus(pending.clone()).status(&run, &plan_key(), cx));
+    assert_eq!(line.unwrap().line, "landing: no verdict: flaky: not sure");
+
+    let mut author = Author::workflow("planner");
+    author.run = Some(run.clone());
+    author.step = Some("plan".to_string());
+    let again = LandRequest {
+        meta: ChangeMeta::new("graph: again", author),
+        mode: LandMode::Land,
+    };
+    let landed = cx
+        .update(|cx| world.repo.land(&change_id, again, cx))
+        .await
+        .unwrap();
+    assert!(matches!(landed, LandingResult::Landed { .. }), "{landed:?}");
+    let receipt = receipt.await;
+    assert!(
+        matches!(&receipt, GraphEditReceipt::Landed { change_id: landed, .. } if *landed == change_id),
+        "{receipt:?}"
+    );
+    world.end(&run, &plan_key(), receipt);
+    for _ in 0..20 {
+        if !world.runtime.tick() {
+            break;
+        }
+    }
+
+    assert_eq!(ended(&world, &run), Some(EndState::Succeeded));
+    assert!(pending.borrow().is_empty());
+    assert_eq!(open_changes(&world, &run), 0);
+    assert!(!working_copies_left(&world));
+}
+
+// The test hook approves only a change with its `graph/submitted` row: a workflow's change made
+// by hand, without the row, waits for a person.
+#[gpui::test]
+async fn the_test_hook_approves_only_a_change_with_its_submitted_row(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let mut events = world.repo.landing_events();
+    let mut author = Author::workflow("planner");
+    author.run = Some("01900000-0000-7000-8000-000000000099".to_string());
+    author.step = Some("plan".to_string());
+    let copy = world
+        .repo
+        .create_working_copy("by-hand", "work/", &author, now())
+        .await
+        .unwrap();
+    std::fs::write(
+        copy.path.join("definitions/tasks/run/tasks/c/task.toml"),
+        task_toml("c", "Goal c by hand", ""),
+    )
+    .unwrap();
+    let request = LandRequest {
+        meta: ChangeMeta::new("by hand", author),
+        mode: LandMode::Land,
+    };
+    let landing = cx.update(|cx| world.repo.land(&copy.change_id, request, cx));
+
+    let (_, event) = wait_for_event(&mut events, |id, event| {
+        id == copy.change_id && matches!(event, LandingEvent::Waiting { .. })
+    })
+    .await;
+    let LandingEvent::Waiting { reason, .. } = event else {
+        unreachable!()
+    };
+    assert!(
+        reason.contains("change not submitted by the graph edit engine"),
+        "{reason}"
+    );
+    cx.update(|cx| world.repo.abandon(&copy.change_id, cx))
+        .await
+        .unwrap();
+    assert!(matches!(
+        landing.await.unwrap(),
+        bongos_project_repo::LandingResult::Abandoned
+    ));
+}
+
+// A result that fails the node's schema is not a typed result: nothing of it is submitted, and
+// the step fails `node output invalid` with master unchanged.
+#[gpui::test]
+async fn an_invalid_result_submits_no_graph_edits(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let definition = bongos_workflow_model::parse(
+        r#"
+schema = 1
+name = "planner"
+start = "plan"
+
+[graph_edits]
+scope = "own-subtree"
+
+[nodes.plan]
+kind = "agent"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    // The scripted result also has `summary`, which this node does not declare.
+    let run = world.add_run(
+        definition,
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Never" }] }),
+    );
+
+    assert!(world.drive(cx).await.is_empty());
+
+    let failure = world.state(&run).ended.and_then(|(_, failure)| failure);
+    assert_eq!(
+        failure.map(|failure| failure.reason),
+        Some(FailureReason::NodeOutputInvalid)
+    );
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert!(!working_copies_left(&world));
+}
