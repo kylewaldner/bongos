@@ -642,6 +642,7 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
+        bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));

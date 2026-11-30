@@ -51,7 +51,7 @@ use std::{
     ops::{Deref, Range},
     path::PathBuf,
     rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
     vec,
 };
@@ -141,33 +141,56 @@ pub struct Buffer {
     reload_with_encoding_txns: HashMap<TransactionId, (&'static Encoding, bool)>,
 }
 
-#[derive(Debug)]
+/// The row chunks of one buffer version and the brackets found in each. The chunks are made on
+/// first use, since making them walks the whole buffer and most snapshots never ask for them.
 pub struct TreeSitterData {
+    version: clock::Global,
+    text: text::BufferSnapshot,
+    chunks: OnceLock<TreeSitterChunks>,
+}
+
+#[derive(Debug)]
+struct TreeSitterChunks {
     chunks: RowChunks,
     brackets_by_chunks: Mutex<Vec<Option<Vec<BracketMatch<usize>>>>>,
+}
+
+impl std::fmt::Debug for TreeSitterData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TreeSitterData")
+            .field("version", &self.version)
+            .field("chunks", &self.chunks.get())
+            .finish()
+    }
 }
 
 const MAX_ROWS_IN_A_CHUNK: u32 = 50;
 
 impl TreeSitterData {
     fn clear(&mut self, snapshot: &text::BufferSnapshot) {
-        self.chunks = RowChunks::new(&snapshot, MAX_ROWS_IN_A_CHUNK);
-        self.brackets_by_chunks.get_mut().clear();
-        self.brackets_by_chunks
-            .get_mut()
-            .resize(self.chunks.len(), None);
+        *self = Self::new(snapshot);
     }
 
     fn new(snapshot: &text::BufferSnapshot) -> Self {
-        let chunks = RowChunks::new(&snapshot, MAX_ROWS_IN_A_CHUNK);
         Self {
-            brackets_by_chunks: Mutex::new(vec![None; chunks.len()]),
-            chunks,
+            version: snapshot.version().clone(),
+            text: snapshot.clone(),
+            chunks: OnceLock::new(),
         }
     }
 
     fn version(&self) -> &clock::Global {
-        self.chunks.version()
+        &self.version
+    }
+
+    fn chunks(&self) -> &TreeSitterChunks {
+        self.chunks.get_or_init(|| {
+            let chunks = RowChunks::new(&self.text, MAX_ROWS_IN_A_CHUNK);
+            TreeSitterChunks {
+                brackets_by_chunks: Mutex::new(vec![None; chunks.len()]),
+                chunks,
+            }
+        })
     }
 }
 
@@ -4779,8 +4802,8 @@ impl BufferSnapshot {
     ) -> HashMap<Range<BufferRow>, Vec<BracketMatch<usize>>> {
         let mut all_bracket_matches = HashMap::default();
 
-        for chunk in self
-            .tree_sitter_data
+        let tree_sitter_chunks = self.tree_sitter_data.chunks();
+        for chunk in tree_sitter_chunks
             .chunks
             .applicable_chunks(&[range.to_point(self)])
         {
@@ -4790,9 +4813,7 @@ impl BufferSnapshot {
             let chunk_range = chunk.anchor_range();
             let chunk_range = chunk_range.to_offset(&self);
 
-            if let Some(cached_brackets) =
-                &self.tree_sitter_data.brackets_by_chunks.lock()[chunk.id]
-            {
+            if let Some(cached_brackets) = &tree_sitter_chunks.brackets_by_chunks.lock()[chunk.id] {
                 all_bracket_matches.insert(chunk.row_range(), cached_brackets.clone());
                 continue;
             }
@@ -5033,9 +5054,7 @@ impl BufferSnapshot {
                 (bracket_match.open_range.start, bracket_match.open_range.end)
             });
 
-            if let empty_slot @ None =
-                &mut self.tree_sitter_data.brackets_by_chunks.lock()[chunk.id]
-            {
+            if let empty_slot @ None = &mut tree_sitter_chunks.brackets_by_chunks.lock()[chunk.id] {
                 *empty_slot = Some(all_brackets.clone());
             }
             all_bracket_matches.insert(chunk.row_range(), all_brackets);

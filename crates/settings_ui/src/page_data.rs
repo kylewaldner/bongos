@@ -5149,6 +5149,49 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn markdown_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Markdown"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Live View",
+                description: "Whether markdown files open in the live view: markup is hidden and styled, and the text is set in the UI font. `markdown: toggle live view` switches one file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("markdown.live_view"),
+                    pick: |settings_content| settings_content.markdown.as_ref()?.live_view.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.markdown.get_or_insert_default().live_view = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Live View Max File Size",
+                description: "The largest markdown file, in bytes, that opens in the live view; a larger one opens as source. 0 means no limit.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("markdown.live_view_max_file_size"),
+                    pick: |settings_content| {
+                        settings_content
+                            .markdown
+                            .as_ref()?
+                            .live_view_max_file_size
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .markdown
+                            .get_or_insert_default()
+                            .live_view_max_file_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
         which_key_section(),
@@ -5162,6 +5205,7 @@ fn editor_page() -> SettingsPage {
         minimap_section(),
         toolbar_section(),
         vim_settings_section(),
+        markdown_section(),
         language_settings_data(),
     );
 
@@ -12588,6 +12632,28 @@ mod tests {
                 "prompts.marker_open",
                 "prompts.marker_close",
             ]
+        );
+    }
+
+    #[test]
+    fn test_editor_page_lists_the_markdown_settings() {
+        let page = editor_page();
+        let section = page
+            .items
+            .iter()
+            .position(|item| matches!(item, SettingsPageItem::SectionHeader("Markdown")))
+            .expect("the editor page has a Markdown section");
+        let paths: Vec<&str> = page.items[section + 1..]
+            .iter()
+            .take(2)
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            ["markdown.live_view", "markdown.live_view_max_file_size"]
         );
     }
 

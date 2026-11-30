@@ -394,6 +394,12 @@
       "ctrl-c f L j": "lanes::Pick",
       "ctrl-c f L o": "lanes::Adopt",
       "ctrl-c f L a": "lanes::AcceptGraph",
+      // Rich markdown (C-c M): the commands act on the active markdown editor.
+      "ctrl-c M v": "markdown::ToggleLiveView", // toggle the live view
+      "ctrl-c M i": "markdown::InsertBlock", // insert a block
+      "ctrl-c M p": "markdown::MoveBlockUp", // move the block up
+      "ctrl-c M n": "markdown::MoveBlockDown", // move the block down
+      "ctrl-c M x": "markdown::ToggleCheckbox", // check or uncheck the task
       "ctrl-c f L q": "queue::Show",
       "ctrl-c f L Q": "queue::Requeue",
       "ctrl-c f L t": "trigger::Show",

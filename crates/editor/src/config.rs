@@ -29,6 +29,26 @@ impl Editor {
         self.text_style_refinement = Some(style);
     }
 
+    /// The per-editor text style refinement, when one is set.
+    pub fn text_style_refinement(&self) -> Option<&TextStyleRefinement> {
+        self.text_style_refinement.as_ref()
+    }
+
+    /// Removes the per-editor text style refinement.
+    pub fn clear_text_style_refinement(&mut self) {
+        self.text_style_refinement = None;
+    }
+
+    /// The cursor shape forced on this editor, when there is one.
+    pub fn cursor_shape_override(&self) -> Option<CursorShape> {
+        self.cursor_shape_override
+    }
+
+    /// Whether the gutter is shown.
+    pub fn show_gutter(&self) -> bool {
+        self.show_gutter
+    }
+
     /// called by the Element so we know what style we were most recently rendered with.
     pub fn set_style(&mut self, style: EditorStyle, window: &mut Window, cx: &mut Context<Self>) {
         // We intentionally do not inform the display map about the minimap style
@@ -43,7 +63,22 @@ impl Editor {
                 .filter(|_| self.is_empty(cx))
                 .unwrap_or(&self.display_map);
 
-            display_map.update(cx, |map, cx| map.set_font(font, font_size, cx));
+            // Monospace highlights are drawn in the code font (see `EditorStyle::run_font`), so
+            // the wrap map measures them in it too, when it differs from the text font.
+            let code_font = style
+                .code_font
+                .clone()
+                .map(|code_font| gpui::Font {
+                    weight: style.text.font_weight,
+                    style: style.text.font_style,
+                    ..code_font
+                })
+                .filter(|code_font| *code_font != font);
+
+            display_map.update(cx, |map, cx| {
+                map.set_font(font, font_size, cx);
+                map.set_code_font(code_font, cx);
+            });
         }
         self.style = Some(style);
     }

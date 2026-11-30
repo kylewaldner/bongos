@@ -440,6 +440,14 @@ fn render_current(cx: &TestAppContext) -> Rendered {
     render_page([&sources[0], &sources[1]], cx)
 }
 
+/// The page rendered from the keymaps and the checked-in file, for the tests of other keymaps.
+pub(super) fn rendered_and_checked_in(cx: &TestAppContext) -> (String, String) {
+    let rendered = render_current(cx);
+    assert!(rendered.problems.is_empty(), "{:#?}", rendered.problems);
+    let checked_in = std::fs::read_to_string(page_path()).unwrap_or_default();
+    (rendered.page, checked_in)
+}
+
 #[gpui::test]
 async fn the_checked_in_page_matches_the_keymaps(cx: &mut TestAppContext) {
     init_keymap_test(cx);

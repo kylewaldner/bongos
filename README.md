@@ -1299,7 +1299,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "set_style"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1310,6 +1310,68 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Rich markdown
+
+A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows
+the buffer font zoom), the markup of what is off the cursor is hidden, and what is left is styled.
+The buffer text never changes: what you see is the file's own text with some of it folded away, so
+saving, search, undo and the kill ring work on the real characters. The line numbers and the gutter
+are hidden in the live view and come back in source mode. A prompts file and every other buffer
+that is not markdown are not touched.
+
+What the live view draws:
+
+- Bold, italic and strikethrough, code spans and fenced code blocks (in the code font, the blocks
+  on a shaded background), links (their text is styled and `[`, `](url)` are hidden) and autolinks.
+- Headings of levels 1 to 3 at 1.875, 1.5 and 1.25 times the body size, with one row of space above
+  levels 1 and 2; levels 4 to 6 are styled without a larger size.
+- Bullets for `-`, `*` and `+` items (ordered markers such as `1.` stay as typed), task boxes, quote
+  bars, horizontal rules, and a table's delimiter row as a separator line.
+- Tables as aligned grids: each column is as wide as its widest cell, the header row is bold and
+  the pipes are drawn as thin rules. Each row is still one line of text, so the cursor moves as in
+  any other buffer.
+- Images below their links: an image link whose url is a local file (a path relative to the markdown
+  file, an absolute path or a `file://` url) shows the picture under the link, scaled down to the
+  text width and at most 20 rows tall. A missing file, a file that cannot be read and a remote url
+  (`https:`, `data:`) get no picture and the link stays as text.
+
+The markup of an element comes back as typed while the cursor is in it, ends included: the asterisks
+of the bold word the cursor is on, the `[`, `](url)` of the link, the `# ` of the heading line, the
+fences of a code block and the delimiter row of a table. It hides again when the cursor leaves, and
+the cursor never stops inside hidden markup. A click on a task's box checks or unchecks the task.
+
+`markdown: toggle live view` (M-x) switches the current file between the live view and the source
+(the file as plain text, with the markdown highlighting). Every editor of that file follows, and
+other files stay as they are. The markdown commands are in the command palette, and under the Emacs
+base keymap these keys run them in a markdown editor (the vim and VS Code profiles get the leader
+forms, `space M v` in vim normal and visual mode and `ctrl-k b M v` in VS Code, and likewise for the
+rest; `docs/keybindings.md` lists every chord):
+
+| Key | Command |
+|---|---|
+| C-c M v | markdown: toggle live view |
+| C-c M i | markdown: insert block: asks for a heading, bullet, checkbox, code block, table, quote or divider in the minibuffer and inserts it on an empty line or after the current line; code blocks, tables and dividers get a blank line around them |
+| C-c M p, C-c M n | markdown: move block up, move block down: swaps the block at point (the innermost list item, else the code block, table or paragraph, else the heading section) with its neighbor, one undo step; a prefix argument repeats it, and the echo area says `No block above` or `No block below` at the end |
+| C-c M x | markdown: toggle checkbox: checks or unchecks the task at point |
+| TAB, S-TAB | in a table row: the next or previous cell, wrapping across rows and skipping the delimiter row (`End of table` past the last or before the first cell). A snippet tabstop, an edit prediction and a completion menu keep TAB as in code |
+
+Outside a markdown editor these commands echo `Not a markdown buffer`. RET continues a list in
+both modes.
+
+Settings, also on the settings page under Markdown:
+
+```json
+{ "markdown": { "live_view": true, "live_view_max_file_size": 5000000 } }
+```
+
+`live_view` is whether markdown files open in the live view (`false` opens them as source). A file
+larger than `live_view_max_file_size` bytes (5,000,000 by default; `0` means no limit) opens as
+source and the echo area says so; `markdown: toggle live view` turns the live view on for it anyway.
+`markdown_block` is in `minibuffer.enabled_for`, so the insert block prompt is in the strip.
+
+Not included: pictures from the web, and setext headings (a title over `=====`), which stay as
+text.
 
 ## Modal minibuffer
 
