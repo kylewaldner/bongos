@@ -20,6 +20,20 @@ fn use_default_settings(cx: &mut TestAppContext) {
     });
 }
 
+/// The default settings with `pools.enabled` turned off by the user before anything starts.
+fn use_disabled_settings(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.pools.get_or_insert_default().enabled = Some(false);
+            });
+        });
+        crate::init(cx);
+    });
+}
+
 fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -38,7 +52,7 @@ fn settings_defaults_match_the_design(cx: &mut TestAppContext) {
         assert_eq!(
             *pools,
             PoolsSettings {
-                enabled: false,
+                enabled: true,
                 machine_store_dir: None,
                 poll_interval: Duration::from_millis(1000),
                 lock_timeout: Duration::from_secs(10),
@@ -80,7 +94,7 @@ const PULLS_TABLE: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\npulls = [{ 
 
 #[gpui::test]
 fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
-    use_default_settings(cx);
+    use_disabled_settings(cx);
     cx.update(|cx| {
         assert!(!is_registered(cx));
         assert!(

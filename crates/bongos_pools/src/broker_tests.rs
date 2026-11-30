@@ -273,6 +273,7 @@ pub(crate) fn pool(name: &str, kind: PoolKind, size: u32) -> PoolConfig {
         guard: None,
         settle_seconds: 5,
         hold_while_waiting: false,
+        max_hold: None,
     }
 }
 
@@ -1431,6 +1432,45 @@ fn a_pool_no_longer_declared_keeps_its_hold_and_refuses_new_requests(cx: &mut Te
     let again = watch(cx, a.broker.acquire(ask("y", &[need("db")])));
     cx.run_until_parked();
     lease(&again);
+}
+
+// A pool's declared `max_hold` flags its holds even when the setting has no limit.
+#[gpui::test]
+fn a_pools_declared_max_hold_flags_a_long_hold_with_no_setting(cx: &mut TestAppContext) {
+    let world = World::new();
+    let limited = PoolConfig {
+        max_hold: Some(Duration::from_secs(30)),
+        ..pool("db", PoolKind::Mutex, 1)
+    };
+    let a = world.project(
+        cx,
+        "a",
+        host(1),
+        vec![limited, pool("q", PoolKind::Mutex, 1)],
+        vec![],
+    );
+    let db = watch(cx, a.broker.acquire(ask("x", &[need("db")])));
+    let q = watch(cx, a.broker.acquire(ask("y", &[need("q")])));
+    cx.run_until_parked();
+    let (_db, _q) = (lease(&db), lease(&q));
+    // A waiter keeps the broker polling, which is when long holds are looked for.
+    let _waiting = a.broker.acquire(ask("z", &[need("db")]));
+    cx.run_until_parked();
+    let flagged = || -> Vec<String> {
+        a.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                PoolsEvent::HoldTooLong { pool, .. } => Some(pool.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    world.advance(cx, Duration::from_secs(20));
+    assert!(flagged().is_empty(), "not held long enough yet");
+    world.advance(cx, Duration::from_secs(40));
+    let flagged = flagged();
+    assert_eq!(flagged, ["db"], "only the pool with a limit flags, once");
 }
 
 // Guard scripts run from the definitions the broker was last given: those of the commit it

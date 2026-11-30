@@ -3018,8 +3018,9 @@
   // triggers; with nothing declared nothing waits.
   "pools": {
     // Whether pools, queues, triggers and lane job hooks are on. While it is off, nothing
-    // waits on a pool and the pools, queues and triggers folders are not read.
-    "enabled": false,
+    // waits on a pool and the pools, queues and triggers folders are not read. With nothing
+    // declared in a project, nothing waits and no trigger fires.
+    "enabled": true,
     // The directory of the machine-wide pool store. Null means `pools` in the state
     // directory.
     "machine_store_dir": null,

@@ -263,4 +263,25 @@
       "n": "menu::SelectNext",
     },
   },
+  // The Pools section of the Lanes view: `z` releases the hold at point (`pool: release`).
+  {
+    "context": "LanesPoolsSection",
+    "bindings": {
+      "z": "pool::Release",
+    },
+  },
+  // The queue view: the items of one queue, by state. `enter` shows every attempt's failure.
+  {
+    "context": "QueueView",
+    "bindings": {
+      "enter": "queue::ToggleItem",
+      "a": "queue::Push",
+      "Q": "queue::Requeue",
+      "k": "queue::Close",
+      "o": "queue::OpenRun",
+      "g": "queue::Refresh",
+      "n": "menu::SelectNext",
+      "p": "menu::SelectPrevious",
+    },
+  },
 ]

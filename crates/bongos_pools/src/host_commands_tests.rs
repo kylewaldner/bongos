@@ -687,17 +687,17 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
         "{error}"
     );
 
-    // No broker and no triggers run in this process, and the answer says so.
+    // No broker and no triggers run in this process yet: the answer asks the sender to try again.
     let error = cx
         .update(|cx| access.extension("pool", json!({ "verb": "status" }), cx))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("not open"), "{error}");
+    assert_eq!(error.to_string(), bongos_engine_host::MOVING_REFUSAL);
     let error = cx
         .update(|cx| access.extension("trigger", json!({ "verb": "list" }), cx))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("not running"), "{error}");
+    assert_eq!(error.to_string(), bongos_engine_host::MOVING_REFUSAL);
 
     // With pools off every namespace refuses and nothing is written.
     cx.update(|cx| {

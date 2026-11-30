@@ -1462,10 +1462,9 @@ pub(crate) mod real {
         }
 
         fn pools_enabled(&self) -> bool {
-            // Off in the default settings, unlike lanes.
             user_settings()["pools"]["enabled"]
                 .as_bool()
-                .unwrap_or(false)
+                .unwrap_or(true)
         }
 
         fn work_enabled(&self) -> bool {

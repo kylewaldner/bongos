@@ -46,7 +46,7 @@ use bongos_lanes::{BEFORE_JOB, JobEnd};
 use bongos_lanes_model::{EnvEdit, JobRecord, LaneId, RunSubject, WaitReason};
 use bongos_pools_model::{
     Holder, HolderLabel, HolderPath, HostRef, Level, Need, OwnerKey, ProfileSchedule, lane_fields,
-    parse_duration, parse_need,
+    parse_duration, parse_every, parse_need,
 };
 use bongos_project_repo::StateWriter;
 use bongos_workflow::process::ProcessRecord;
@@ -156,13 +156,15 @@ pub fn hook_decls(lanes_toml: &str, kind: &str) -> Result<BTreeMap<String, HookD
                 .map_err(&fail)?,
             Some(entry) => vec![parse_need(entry).map_err(&fail)?],
         };
-        let duration = |key: &str| -> Result<Option<Duration>, String> {
+        let duration = |key: &str,
+                        parse: fn(&str) -> Result<Duration, String>|
+         -> Result<Option<Duration>, String> {
             match table.get(key) {
                 None => Ok(None),
                 Some(value) => value
                     .as_str()
                     .ok_or_else(|| format!("{key} must be a duration like 10m"))
-                    .and_then(parse_duration)
+                    .and_then(parse)
                     .map(Some)
                     .map_err(|message| fail(format!("hook {point}: {message}"))),
             }
@@ -180,8 +182,8 @@ pub fn hook_decls(lanes_toml: &str, kind: &str) -> Result<BTreeMap<String, HookD
                 point: point.clone(),
                 run,
                 needs,
-                timeout: duration("timeout")?,
-                every: duration("every")?,
+                timeout: duration("timeout", parse_duration)?,
+                every: duration("every", parse_every)?,
                 permissions,
             },
         );

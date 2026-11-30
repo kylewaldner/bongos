@@ -476,6 +476,8 @@ struct State {
     clashes: BTreeMap<String, KindClash>,
     /// The declared pools with `hold_while_waiting`.
     hold_while_waiting: BTreeSet<String>,
+    /// The declared pools with a `max_hold` of their own, which wins over the setting's.
+    max_holds: BTreeMap<String, Duration>,
     /// The pools the last declaration named.
     declared: BTreeSet<String>,
     /// The pools an earlier declaration named and a later one did not: their live holds stay,
@@ -642,6 +644,14 @@ impl PoolBroker {
                         state.hold_while_waiting.insert(config.name.clone());
                     } else {
                         state.hold_while_waiting.remove(&config.name);
+                    }
+                    match config.max_hold {
+                        Some(limit) => {
+                            state.max_holds.insert(config.name.clone(), limit);
+                        }
+                        None => {
+                            state.max_holds.remove(&config.name);
+                        }
                     }
                 }
                 for clash in &outcome.refused {
@@ -2599,9 +2609,7 @@ impl Shared {
     }
 
     fn flag_long_holds(self: &Rc<Self>) {
-        let Some(max_hold) = self.parts.timing.max_hold else {
-            return;
-        };
+        let setting = self.parts.timing.max_hold;
         let now = self.context.now();
         let host = self.context.host;
         let project_id = &self.parts.project.id;
@@ -2614,6 +2622,10 @@ impl Shared {
                 (StoreKind::Machine, &state.machine_table),
             ] {
                 for (name, pool) in &table.pools {
+                    // The pool's own limit wins over the setting's.
+                    let Some(max_hold) = state.max_holds.get(name).copied().or(setting) else {
+                        continue;
+                    };
                     let ours = |hold: &&Hold| {
                         hold.holder.host == host && hold.holder.project == *project_id
                     };

@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use bongos_pools_model::{GuardCheck, PoolDecl, PoolKind, PoolScope, PoolState};
+use bongos_pools_model::{GuardCheck, PoolDecl, PoolKind, PoolScope, PoolState, parse_duration};
 use serde::{Deserialize, Serialize};
 
 use crate::PoolsSettings;
@@ -44,6 +44,8 @@ pub struct PoolConfig {
     /// A workflow node's hold of the pool passes to its run when the node finishes, and is kept
     /// until the run ends (`hold_while_waiting`).
     pub hold_while_waiting: bool,
+    /// How long a hold of this pool may last; it wins over the `pools.max_hold` setting.
+    pub max_hold: Option<Duration>,
 }
 
 impl PoolConfig {
@@ -65,6 +67,11 @@ impl PoolConfig {
             guard: decl.guard.as_ref().map(|guard| guard.check.clone()),
             settle_seconds: decl.settle_seconds.unwrap_or(defaults.settle_seconds),
             hold_while_waiting: decl.hold_while_waiting,
+            // The validator refuses a value that does not parse.
+            max_hold: decl
+                .max_hold
+                .as_deref()
+                .and_then(|text| parse_duration(text).ok()),
         }
     }
 

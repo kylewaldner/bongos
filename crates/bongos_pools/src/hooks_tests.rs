@@ -1260,6 +1260,19 @@ fn hook_declarations_are_read_with_their_needs_times_and_permissions() {
 }
 
 #[test]
+fn a_during_job_every_below_a_minute_is_refused_but_a_timeout_may_be_seconds() {
+    let hook = |fields: &str| {
+        format!(
+            "schema = 1\n[[kind]]\nname = \"build\"\n[kind.binding]\n[kind.binding.hooks]\nduring_job = {{ run = \"x\", {fields} }}\n"
+        )
+    };
+    let error = hook_decls(&hook("every = \"30s\""), "build").unwrap_err();
+    assert!(error.contains("below one minute"), "{error}");
+    let decls = hook_decls(&hook("timeout = \"30s\""), "build").unwrap();
+    assert_eq!(decls["during_job"].timeout, Some(Duration::from_secs(30)));
+}
+
+#[test]
 fn the_hook_environment_puts_the_binding_first_and_the_hooks_own_last() {
     let surroundings = Surroundings {
         tree: None,
@@ -1346,6 +1359,45 @@ async fn a_writer_start_after_a_handover_drops_the_drained_broker(cx: &mut TestA
     // No repository is open in the test, so no fresh broker replaces the dropped one.
     assert!(checks.broker("p").is_none());
     assert!(Rc::ptr_eq(&checks.broker("q").unwrap(), &kept.broker));
+}
+
+/// Counts the starts it is told of.
+struct StartCounter(Rc<Cell<u32>>);
+
+impl bongos_engine_host::WriterParticipant for StartCounter {
+    fn started(&self, _project: &str, _cx: &mut App) {
+        self.0.set(self.0.get() + 1);
+    }
+
+    fn drain(&self, _project: &str, _cx: &mut App) -> Task<()> {
+        Task::ready(())
+    }
+
+    fn undrain(&self, _project: &str, _cx: &mut App) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+// A window announces itself as the writer before it lists the repository as open, in the same
+// update: a start that finds no repository is repeated once, after the update, and not again.
+#[gpui::test]
+async fn a_start_before_the_repository_is_listed_is_repeated_once(cx: &mut TestAppContext) {
+    let starts = Rc::new(Cell::new(0));
+    cx.update(|cx| {
+        bongos_engine_host::WriterParticipants::register(Rc::new(StartCounter(starts.clone())), cx);
+        bongos_engine_host::WriterParticipants::register(
+            Rc::new(PoolsParticipant::new(PoolsForChecks::new())),
+            cx,
+        );
+        bongos_engine_host::WriterParticipants::started("p", cx);
+    });
+    assert_eq!(
+        starts.get(),
+        2,
+        "the start is repeated once, after the update"
+    );
+    cx.run_until_parked();
+    assert_eq!(starts.get(), 2, "and not again");
 }
 
 fn settings() -> PoolsSettings {

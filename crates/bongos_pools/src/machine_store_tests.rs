@@ -372,6 +372,7 @@ fn config(name: &str, kind: PoolKind, size: u32) -> PoolConfig {
         guard: None,
         settle_seconds: DeclDefaults { settle_seconds: 5 }.settle_seconds,
         hold_while_waiting: false,
+        max_hold: None,
     }
 }
 

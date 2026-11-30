@@ -18,7 +18,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bongos_engine_host::WriterParticipant;
+use bongos_engine_host::{WriterParticipant, WriterParticipants};
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_engine_host::{EngineHostProcess, HostEvent, WriterHosts};
@@ -33,7 +33,7 @@ use bongos_work::OpenProjectRepos;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt as _, Stream, StreamExt as _};
-use gpui::{App, AsyncApp, BackgroundExecutor, Task};
+use gpui::{App, AsyncApp, BackgroundExecutor, Global, Task};
 use settings::Settings as _;
 
 use crate::broker::{BrokerParts, BrokerTiming, MachineStores, PoolBroker};
@@ -54,6 +54,12 @@ use crate::{
     DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
     StoreContext, TRIGGERS_FILE, TriggersSettings,
 };
+
+/// The projects whose start waits for their repository to be listed as open.
+#[derive(Default)]
+struct RetriedStarts(BTreeSet<String>);
+
+impl Global for RetriedStarts {}
 
 /// Opens, drains and restarts the broker of each project this process holds the writer of.
 pub struct PoolsParticipant {
@@ -250,9 +256,22 @@ impl WriterParticipant for PoolsParticipant {
             .map(|loaded| loaded.repo().clone())
             .find(|repo| repo.location().id == project)
         else {
-            log::info!("pools: no open repository for project {project}; no broker");
+            // A window announces itself as the writer in the same update that lists the
+            // repository as open, a moment after: the start is repeated once the update ends.
+            if cx
+                .default_global::<RetriedStarts>()
+                .0
+                .insert(project.to_string())
+            {
+                let project = project.to_string();
+                cx.defer(move |cx| WriterParticipants::started(&project, cx));
+            } else {
+                cx.default_global::<RetriedStarts>().0.remove(project);
+                log::info!("pools: no open repository for project {project}; no broker");
+            }
             return;
         };
+        cx.default_global::<RetriedStarts>().0.remove(project);
         let settings = PoolsSettings::get_global(cx).clone();
         let checks = self.checks.clone();
         let hooks = self.hooks.clone();
@@ -564,7 +583,7 @@ pub type OnCommit = Rc<dyn Fn(&CommitTexts)>;
 
 /// Reads the texts of a commit of `repo` from a pinned copy, the files off the main thread; the
 /// copy stays while the texts' [`CommitPin`] lives.
-fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit {
+pub(crate) fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> ReadCommit {
     Rc::new(move |commit| {
         let repo = repo.clone();
         let background = background.clone();

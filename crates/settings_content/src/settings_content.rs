@@ -1789,7 +1789,7 @@ pub struct PoolsSettingsContent {
     /// Whether pools, queues, triggers and lane job hooks are on. While it is off, nothing waits
     /// on a pool and the `pools`, `queues` and `triggers` folders are not read.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The directory of the machine-wide pool store. Null means `pools` in the state directory.
     ///

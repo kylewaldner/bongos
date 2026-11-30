@@ -1299,6 +1299,24 @@ pub(crate) fn carry_out_view_command(
             }
             return;
         }
+        LanesViewCommand::Section(crate::lanes_view::SectionCommand::OpenRun(run)) => {
+            return carry_out_view_command(
+                workspace,
+                _view,
+                &LanesViewCommand::OpenRun(run.clone()),
+                window,
+                cx,
+            );
+        }
+        LanesViewCommand::Section(crate::lanes_view::SectionCommand::Action {
+            action,
+            subject,
+        }) => {
+            if !crate::lanes_view::SectionActions::run(action, subject, window, cx) {
+                show_toast(workspace, &format!("`{action}` is not available here"), cx);
+            }
+            return;
+        }
         LanesViewCommand::Pause(lane) => (LanesVerb::Pause, lane),
         LanesViewCommand::Continue(lane) => (LanesVerb::Resume, lane),
         LanesViewCommand::Stop(lane) => (LanesVerb::Stop, lane),
