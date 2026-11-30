@@ -1453,6 +1453,9 @@ fn a_pools_declared_max_hold_flags_a_long_hold_with_no_setting(cx: &mut TestAppC
     let q = watch(cx, a.broker.acquire(ask("y", &[need("q")])));
     cx.run_until_parked();
     let (_db, _q) = (lease(&db), lease(&q));
+    // A waiter keeps the broker polling, which is when long holds are looked for.
+    let _waiting = a.broker.acquire(ask("z", &[need("db")]));
+    cx.run_until_parked();
     let flagged = || -> Vec<String> {
         a.events
             .borrow()
