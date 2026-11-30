@@ -4,6 +4,7 @@
 //! own future, never on the thread that started the task. A hook that fails does not undo the
 //! start: the start stands, and says "started in <primary>; <repository> failed: <reason>".
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,6 +39,10 @@ pub struct TaskStarted {
     pub repositories: Vec<Repository>,
     /// `work.default_worktree_root` when the start was planned.
     pub default_worktree_root: Option<String>,
+    /// The worktree root a registered resolver (`WorktreeRootResolvers`: a project's, a profile's
+    /// or a lane's) gave each repository of `repositories` in the task's project, by name, when
+    /// the start was planned; it wins over the repository's own root and the default.
+    pub root_overrides: BTreeMap<String, String>,
     pub home: PathBuf,
     /// The central worktree directory.
     pub central: PathBuf,

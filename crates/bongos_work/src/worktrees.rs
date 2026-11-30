@@ -15,6 +15,7 @@
 //! Nothing existing is ever overwritten: a path or branch that is already taken refuses with a
 //! toast, and a task gets at most one worktree.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -121,6 +122,9 @@ pub(crate) struct Request {
     file: TaskFile,
     repositories: Vec<Repository>,
     layout: Layout,
+    /// The worktree root a registered resolver gave each repository of `repositories` in the
+    /// task's project, by name, when the start was planned.
+    root_overrides: BTreeMap<String, String>,
 }
 
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
@@ -200,6 +204,7 @@ impl Request {
             project,
             repositories: self.repositories.clone(),
             default_worktree_root: self.layout.default_root.clone(),
+            root_overrides: self.root_overrides.clone(),
             home: self.layout.home.clone(),
             central: self.layout.central.clone(),
         }
@@ -421,7 +426,20 @@ pub(crate) fn plan_with(
             (worktree, location)
         }
     };
+    // The other repositories of the task get their worktrees from the start hooks, under the
+    // roots the resolvers give them now.
+    let root_overrides: BTreeMap<String, String> = project_id
+        .map(|project| {
+            repositories
+                .iter()
+                .filter_map(|other| {
+                    root_override(project, &other.name).map(|(text, _)| (other.name.clone(), text))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let request = |branch| Request {
+        root_overrides: root_overrides.clone(),
         id: id.to_string(),
         repository: repository.clone(),
         repository_path: repository_path.clone(),
