@@ -186,7 +186,8 @@ pub fn effective_terminal_meta(
 pub fn terminal_meta(cx: &gpui::App) -> TerminalMeta {
     effective_terminal_meta(
         cfg!(target_os = "macos"),
-        *<settings::BaseKeymap as settings::Settings>::get_global(cx) == settings::BaseKeymap::Emacs,
+        *<settings::BaseKeymap as settings::Settings>::get_global(cx)
+            == settings::BaseKeymap::Emacs,
         <TerminalSettings as settings::Settings>::get_global(cx).option_as_meta,
         settings::effective_meta_modifier(cx),
     )
@@ -247,7 +248,10 @@ mod meta_tests {
     fn linux_is_alt() {
         for opt in [None, Some(true), Some(false)] {
             for meta in [Alt, Command] {
-                assert_eq!(effective_terminal_meta(false, true, opt, meta), TerminalMeta::Alt);
+                assert_eq!(
+                    effective_terminal_meta(false, true, opt, meta),
+                    TerminalMeta::Alt
+                );
             }
         }
     }
