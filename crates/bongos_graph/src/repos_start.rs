@@ -19,8 +19,8 @@ use bongos_work_model::worktree_path::{Configured, ResolveInput, TemplateLayer, 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
-/// The base of a repository that names no default branch.
-const FALLBACK_BASE: &str = "main";
+/// The default branches tried, in turn, for a repository whose `origin/HEAD` is not set.
+const DEFAULT_BRANCHES: [&str; 2] = ["main", "master"];
 
 /// Starts a task in its repositories after the primary; see the module documentation.
 #[derive(Clone, Default)]
@@ -49,8 +49,11 @@ impl TaskStartHook for ExtraRepositories {
 /// What this run made in one repository, to remove when a later step fails.
 struct Made {
     repository: PathBuf,
-    branch: String,
+    /// The branch, once this run made it (it did not exist before).
+    branch: Option<String>,
     worktree: Option<PathBuf>,
+    /// The directories this run made for the worktree, the deepest first.
+    dirs: Vec<PathBuf>,
     row: Option<String>,
 }
 
@@ -88,7 +91,8 @@ impl ExtraRepositories {
     }
 
     /// The step of the repository `name`: nothing when its row is there, else its branch (and
-    /// worktree), then its row. What it made is pushed to `made` as soon as it exists.
+    /// worktree), then its row. What it made is recorded in `made` as soon as it exists, also when
+    /// git made the branch and then failed.
     async fn start_one(
         &self,
         started: &TaskStarted,
@@ -109,7 +113,7 @@ impl ExtraRepositories {
             .find(|repository| repository.name == name)
             .ok_or_else(|| "it is not in work.repositories".to_string())?;
         let path = expand_home(&repository.path);
-        let base = self.base(&path, started.base.as_deref()).await;
+        let base = self.base(&path, started.base.as_deref()).await?;
         let base_sha = self
             .sha(&path, &base)
             .await
@@ -137,7 +141,15 @@ impl ExtraRepositories {
         } else {
             None
         };
-        match &worktree {
+        made.push(Made {
+            repository: path.clone(),
+            branch: None,
+            worktree: None,
+            dirs: Vec::new(),
+            row: None,
+        });
+        let this = made.last_mut().expect("just pushed");
+        let made_it = match &worktree {
             Some(worktree) => {
                 if std::fs::symlink_metadata(worktree).is_ok() {
                     return Err(format!(
@@ -146,6 +158,7 @@ impl ExtraRepositories {
                     ));
                 }
                 if let Some(parent) = worktree.parent() {
+                    this.dirs = missing_dirs(parent);
                     std::fs::create_dir_all(parent)
                         .map_err(|error| format!("creating {}: {error}", parent.display()))?;
                 }
@@ -163,7 +176,7 @@ impl ExtraRepositories {
                         &base_sha,
                     ],
                 )
-                .await?;
+                .await
             }
             None => {
                 self.git(
@@ -176,15 +189,20 @@ impl ExtraRepositories {
                         &base_sha,
                     ],
                 )
-                .await?;
+                .await
             }
+        };
+        if let Err(reason) = made_it {
+            // git may have made the branch, or the worktree too, before it failed; the branch
+            // did not exist before, so whatever is there now is this run's to remove.
+            if self.has_local_branch(&path, branch).await {
+                this.branch = Some(branch.to_string());
+            }
+            this.worktree = worktree.filter(|worktree| worktree.exists());
+            return Err(reason);
         }
-        made.push(Made {
-            repository: path,
-            branch: branch.to_string(),
-            worktree: worktree.clone(),
-            row: None,
-        });
+        this.branch = Some(branch.to_string());
+        this.worktree = worktree.clone();
         let row = RepoWork {
             branch: branch.to_string(),
             base,
@@ -195,14 +213,13 @@ impl ExtraRepositories {
         writer
             .transact(|tx| tx.kv(REPOS_NAMESPACE).put(&key, value))
             .map_err(|error| format!("recording it: {error:#}"))?;
-        if let Some(last) = made.last_mut() {
-            last.row = Some(key);
-        }
+        this.row = Some(key);
         Ok(())
     }
 
-    /// Removes what this run made, latest first: the rows, the worktrees and the branches. What
-    /// could not be removed, when something could not.
+    /// Removes what this run made, latest first: the rows, the worktrees, the branches and the
+    /// directories made for the worktrees (when empty). What could not be removed, when something
+    /// could not.
     async fn undo(&self, writer: &StateWriter, made: Vec<Made>) -> Result<(), String> {
         let mut left = Vec::new();
         for made in made.into_iter().rev() {
@@ -224,11 +241,16 @@ impl ExtraRepositories {
                     continue;
                 }
             }
-            if let Err(error) = self
-                .git(&made.repository, &["branch", "-D", "--", &made.branch])
-                .await
+            if let Some(branch) = &made.branch
+                && let Err(error) = self
+                    .git(&made.repository, &["branch", "-D", "--", branch])
+                    .await
             {
-                left.push(format!("the branch {} stays: {error}", made.branch));
+                left.push(format!("the branch {branch} stays: {error}"));
+            }
+            // Only an empty directory is removed: anything since put in it is not this run's.
+            for dir in &made.dirs {
+                std::fs::remove_dir(dir).ok();
             }
         }
         if left.is_empty() {
@@ -238,12 +260,14 @@ impl ExtraRepositories {
         }
     }
 
-    /// `primary_base` when the repository has that branch, else its default branch, else `main`.
-    async fn base(&self, repository: &Path, primary_base: Option<&str>) -> String {
+    /// `primary_base` when the repository has that branch, else its default branch: what
+    /// `origin/HEAD` names, else `main` or `master`. Never the branch its checkout is on, which may
+    /// be anyone's work; with no default branch it refuses.
+    async fn base(&self, repository: &Path, primary_base: Option<&str>) -> Result<String, String> {
         if let Some(base) = primary_base
             && self.has_local_branch(repository, base).await
         {
-            return base.to_string();
+            return Ok(base.to_string());
         }
         if let Ok(head) = self
             .git(
@@ -258,16 +282,22 @@ impl ExtraRepositories {
             .await
             && let Some(name) = head.strip_prefix("origin/")
         {
-            return name.to_string();
+            return Ok(name.to_string());
         }
-        for name in ["main", "master"] {
-            if self.has_local_branch(repository, name).await {
-                return name.to_string();
+        for name in DEFAULT_BRANCHES {
+            if self.sha(repository, name).await.is_some() {
+                return Ok(name.to_string());
             }
         }
-        self.git(repository, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .await
-            .unwrap_or_else(|_| FALLBACK_BASE.to_string())
+        let mut tried: Vec<&str> = primary_base
+            .filter(|base| !DEFAULT_BRANCHES.contains(base))
+            .into_iter()
+            .collect();
+        tried.extend(DEFAULT_BRANCHES);
+        Err(format!(
+            "it has no branch to start from: none of {} exists and origin/HEAD is not set",
+            tried.join(", ")
+        ))
     }
 
     async fn has_local_branch(&self, repository: &Path, name: &str) -> bool {
@@ -340,6 +370,14 @@ fn writer_of(started: &TaskStarted) -> Result<std::sync::Arc<StateWriter>, Strin
                 project.location().id
             )
         })
+}
+
+/// The directories `create_dir_all(dir)` would make, the deepest first.
+fn missing_dirs(dir: &Path) -> Vec<PathBuf> {
+    dir.ancestors()
+        .take_while(|ancestor| std::fs::symlink_metadata(ancestor).is_err())
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 /// Where the task's worktree of `repository` goes: its own `worktree_root`, else

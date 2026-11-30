@@ -256,7 +256,10 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
 
     assert_eq!(
         message.as_deref(),
-        Some("started in app; docs failed: it has no branch main to start from")
+        Some(
+            "started in app; docs failed: it has no branch to start from: none of main, master \
+             exists and origin/HEAD is not set"
+        )
     );
     // wiki's branch, worktree and row, made before docs failed, are gone.
     assert!(!world.has_branch(&wiki, SLUG));
@@ -273,6 +276,52 @@ fn a_failing_repository_removes_what_the_run_made_and_says_so() {
     assert_eq!(retried, None);
     assert!(world.has_branch(&wiki, SLUG) && world.has_branch(&docs, SLUG));
     assert_eq!(world.rows().len(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_branch_git_made_before_failing_is_removed_so_a_retry_starts_clean() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let world = World::new();
+    world.code_repository("app", false);
+    let docs = world.code_repository("docs", false);
+    // A post-checkout hook that fails makes `git worktree add -b` fail after it made the branch
+    // and the worktree.
+    let hook = docs.join(".git").join("hooks").join("post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let failed = block_on(world.hook.start(&world.started(BOTH, true))).unwrap_err();
+    assert_eq!(failed.repository, "docs");
+    assert!(!world.has_branch(&docs, SLUG), "{}", failed.reason);
+    assert_eq!(world.worktree_count(&docs), 1);
+    assert!(!world.central().exists(), "the directories it made are gone");
+    assert!(world.rows().is_empty());
+
+    // Once the hook passes, a retry makes docs rather than stopping at "already exists".
+    std::fs::remove_file(&hook).unwrap();
+    block_on(world.hook.start(&world.started(BOTH, true))).unwrap();
+    assert!(world.has_branch(&docs, SLUG));
+    assert_eq!(world.worktree_count(&docs), 2);
+    assert!(world.row("docs").is_some());
+}
+
+#[test]
+fn an_extra_repository_with_no_default_branch_is_not_started_from_its_checkout() {
+    let world = World::new();
+    world.code_repository("app", false);
+    let docs = world.code_repository("docs", false);
+    // docs is on a feature branch and has no main, master or origin/HEAD.
+    world.git(&docs, &["branch", "-m", "main", "feature"]);
+
+    let failed = block_on(world.hook.start(&world.started(BOTH, false))).unwrap_err();
+    assert_eq!(
+        failed.reason,
+        "it has no branch to start from: none of main, master exists and origin/HEAD is not set"
+    );
+    assert!(!world.has_branch(&docs, SLUG));
 }
 
 #[test]
