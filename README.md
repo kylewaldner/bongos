@@ -689,7 +689,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   Each command goes to whichever process holds the writer. With no writer, `lanes start` and `run`
   start a host; `status`, `dry-run` and `pick` read the project's state without one; the others say
   nothing is running. `bongos run` starts a hand-started run, never a lane run, in a window or a
-  host. `trigger`, `queue`, `pool` and `profile` are reserved words for later features.
+  host. `profile` is a reserved word for a later feature; `trigger`, `queue` and `pool` are described under "Pools, queues and triggers".
 - **`status --json`.** A document with `schema` (`"lanes-status 1"`), `project`, `header` and
   `lanes`. `header` has `dispatcher` (`not started`, `running`, `pausing` or `ended`), `lanes`,
   `running`, `idle`, `waiting`, `paused`, `stopped`, `halted`, `table_commit` and `table_wait`. Each
@@ -711,6 +711,113 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by
   whichever process holds the writer (a running host answers them), and `lanes start` carries
   `--until`, `--max-jobs` and `--unattended` to the host.
+
+## Pools, queues and triggers
+
+Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues
+hand lanes work that is not a task, and triggers start runs or push queue items when a time comes
+or something happens. All three are declared by a project and are on by default
+(`pools.enabled`; set it to `false` and nothing waits on a pool, the folders are not read, and
+`bongos trigger`, `queue` and `pool` say "pools are off (pools.enabled)"). A project that declares
+nothing has no pool, queue, trigger or hook, and nothing waits. The words need `lanes.enabled` too.
+
+- **Declarations.** Three files of the project repository, each with `schema = 1`; a missing file
+  declares nothing, an unknown key or a bad value is refused with its line when the change lands, and
+  a name matches `[a-z][a-z0-9-]*` and is unique within its file.
+  - `definitions/pools/pools.toml`, one `[[pool]]` each: `name`, `title`, `kind` (`slots`, `rw`,
+    `mutex` or `guard`), `scope` (`project`, the default, or `machine`: one pool shared by every
+    project on the machine), `size` (`slots` only, at least 1; a `mutex` is a pool of 1), `guard`,
+    `settle_seconds` (how long a guard must keep passing; else `pools.guard_settle_seconds`),
+    `hold_while_waiting` (a run keeps the pool across a gate or question), `max_hold` (such as
+    `4h`; a longer hold is flagged in the Lanes view; else `pools.max_hold`) and `releasable`. A
+    `rw` pool is held shared by many readers or exclusively by one writer, and a waiting writer
+    blocks new readers. A `guard` is exactly one of `{ free_memory_gb = 4 }`,
+    `{ free_disk_gb = 20, path = "<path>" }` and `{ script = "pools/scripts/check" }` (a script of
+    the project's definitions: exit 0 passes, the first line it prints is its reading); a `guard`
+    pool is only that condition. A machine pool takes a memory or disk guard with a literal path.
+  - `definitions/queues/queues.toml`, one `[[queue]]` each: `name`, `title`, `item` (the fields,
+    `{ test = { type = "text" }, task = { type = "task", optional = true } }`, with the types `text`,
+    `number`, `bool` and `task`), `task_field` (the `task` field: an item that sets it runs on that
+    task), `max_attempts` (else `queues.max_attempts`, 3), `on_exhausted` (`notify`, the default, or
+    `stop`, which stops the lane) and `unattended`. Items are pushed (by a person, `bongos queue push`,
+    a program step or a trigger) and are `open`, `claimed`, `done`, `exhausted` (every attempt failed)
+    or `closed`. A failed attempt is counted and the item opens again until it is exhausted;
+    `queue: requeue` opens an exhausted or closed item again with its attempts at 0.
+  - `definitions/triggers/triggers.toml`, one `[[trigger]]` each: `name`, `title`, `on`, `action`,
+    `catch_up` and `unattended`. `on` is exactly one of `{ timer = { at = ["03:00"], days = ["mon"] } }`
+    (local times, every day without `days`) or `{ timer = { every = "15m" } }` (`m`, `h` or `d`,
+    at least a minute), `{ queue = "fixes", consume = true }`, `{ all_done = { work_kind = "feature" } }`
+    or `{ all_done = { under = "<task id>" } }` (fires when the last matching task is done, and again
+    only after one is not), `{ task_done = "<task id>" }` and `{ run_ended = { workflow = "release
+    check", result = "failed" } }` (`succeeded` or `failed`). `action` is exactly one of
+    `{ workflow = "name", task = "<id>", repo = "app", base = "main", merge_into = "release", inputs = {
+    ... } }` (with `task` the run is on that task; with `repo` it runs on a run branch of that
+    repository; with neither it has no code tree), `{ push = { queue = "fixes", fields = { test =
+    "literal:text" } } }` and `{ dispatcher = {} }` (start the lanes). A timer's slot that passed
+    while no process wrote the project fires once when it is within
+    `triggers.scheduled_tolerance_minutes` (30) of now, and is otherwise recorded as missed, unless
+    `catch_up` is true.
+- **In the lane table.** `pulls` on a `[[kind]]` makes its idle lanes take queue items:
+  `pulls = [{ queue = "fixes", priority = "before_picker", workflow = "fix release", repo = "app",
+  base = "main", merge_into = "queue/fixes", inputs = { failing = "item.test" }, unattended =
+  false }]`. `priority` is `before_picker` (an item first, then the picker) or `after_picker` (only
+  when the picker has nothing); `inputs` map workflow inputs to `item.<field>`; an item with no task
+  needs `repo`, or the binding needs `trees`. `[kind.binding] pools = ["jobs"]` holds those pools for
+  the whole of each job of the kind (a lane that waits for one is `waiting`, its reason names the pool
+  and what holds it). `[kind.binding.hooks]` runs scripts at `before_job`, `after_job`, `during_job`
+  (with `every`) and `tree_created`: `before_job = { run = "lanes/hooks/pre.py", needs = ["disk"],
+  timeout = "10m" }`; the script is a Python file of the project's definitions run as a program step
+  with `BONGOS_LANE`, `BONGOS_LANE_KIND` and `BONGOS_LANE_DIR_<NAME>` in its environment, working in the
+  lane's tree (else its first named directory); a failing `before_job` keeps the job from starting. A
+  hook runs only where a program may run (an OS sandbox, or `workflows.programs.unsandboxed` set to
+  `allow`).
+- **`needs`.** One grammar wherever a pool is named: in a lane binding's `pools`, a workflow node
+  (`needs = ["compile"]`), a task check and a hook. An entry is a pool name or `{ pool = "jobs",
+  mode = "exclusive" }` (`mode` is `shared`, the default, or `exclusive`, for `rw` pools only) or `{ pool =
+  "compile", count = 2 }` (`count` for `slots` pools only, at most the pool's size). A node waits for
+  its pools before its process starts; the wait costs no time cap and holds no session. A hold is
+  tied to the node's process: when that process dies the next waiter is granted within one poll
+  (`pools.poll_interval_ms`, 1000).
+- **The command line.** `bongos pool status [--json]`; `bongos queue push <queue> --field
+  name=value ... [--unattended on|off]`, `bongos queue list [<queue>] [--state open|claimed|done|
+  exhausted|closed] [--json]`, `bongos queue requeue <queue>#<n>` and `bongos queue close <queue>#<n>
+  --reason <text>`; `bongos trigger fire <name> [--scheduled]` and `bongos trigger list [--json]`.
+  `--project` and the exit codes are those of `bongos lanes`. Each command goes to the process that
+  holds the writer, so a push shows in `queue list` at once. With no writer, `trigger fire` and
+  `queue push` start an engine host; `list` and `status` read the project's state and start nothing;
+  `requeue` and `close` change nothing and say so. `trigger fire` fires by hand and writes neither the
+  slot nor the last firing; with `--scheduled` (what an operating system timer calls) it fires the
+  latest slot within the tolerance, and outside every slot it only records the call. A project that
+  is not on this machine is recorded in `scheduled-misses.jsonl` in the state folder.
+- **`pool status --json`.** `schema` is `"pools-status 1"`, with `project` and `pools`. Each pool has
+  `name`, `scope`, `kind`, `size`, `guard`, `holds` and `waiters`. A hold has `id` (`pool#ticket`),
+  `holder`, `owner` (the run), `level`, `project`, `since` (milliseconds), `need` and `process` (the
+  pid, or `null`); a waiter has `position` (1 is next), `ticket`, `holder`, `owner`, `project`,
+  `since` and `need`.
+- **`queue list --json`.** `schema` is `"queue-items 1"`, with `project`, `queue`, `state` (the filters
+  asked for) and `items`. An item has `id`, `queue`, `seq`, `ref` (`fixes#3`, which `requeue` and
+  `close` take), `fields`, `state`, `attempts`, `claim` (`by`, `run`, `since`), `failures` (`attempt`,
+  `run`, `reason`, `at`; the last `queues.failures_kept`), `pushed`, `ended` (`by`, `at`, `why`),
+  `unattended` and `refused`; a field with no value is left out.
+- **`trigger list --json`.** `schema` is `"triggers 1"`, with `project` and `triggers`. A trigger
+  has `name`, `title`, `on` (`kind` and its details), `action` (`kind` and its details), `unattended`,
+  `next_slot` (null from a read of the state with no writer), `last_slot`, `last_fired`, `last_run`,
+  `last_result`, `firing` and `history` (the last five: `at`, `firing` of `scheduled`, `event`,
+  `manual` or `missed`, `slot`, `by`, `run`, `result`, `note`). New fields may be added without a
+  new schema name.
+- **Keys and settings.** In the Lanes view the Pools, Queues and Triggers sections list the holds
+  and waiters in order with their times (a hold past its `max_hold` is flagged), the queues' items
+  and the triggers' next slots; `enter` on a row does its section's action. With the Emacs keymap,
+  `C-c f L q` shows a queue (in it `enter` expands an item's failures, `a` pushes, `Q` requeues
+  and `k` closes the item at point, `o` opens its run and `g` reads the queue again), `C-c f L Q`
+  requeues an item, `t` shows the triggers, `f` fires one, `z` releases a hold by hand (after asking, and the holder keeps
+  running) and `h` shows the hooks; every one is also in the palette (`queue: ...`, `trigger: ...`,
+  `pool: release`, `pool: dump`, `hook: show`). Settings, user level: `pools` (`enabled` true,
+  `machine_store_dir`, `poll_interval_ms` 1000, `lock_timeout_seconds` 10, `mixed_head_seconds` 60,
+  `guard_interval_seconds` 5, `guard_settle_seconds` 5, `guard_script_timeout_seconds` 30, `max_hold`
+  none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
+  `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
+  (`timeout_seconds` 900, `output_tail_kb` 16).
 
 ## Emacs keys
 
