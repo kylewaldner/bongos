@@ -261,6 +261,10 @@ fn revert_change(
             if choice != 0 {
                 return;
             }
+            if repo.works_through_host() {
+                revert_through_host(repo, change_id, window, cx);
+                return;
+            }
             let author = keyboard_author(window, cx);
             let making = {
                 let repo = repo.clone();
@@ -289,6 +293,27 @@ fn revert_change(
         window,
         cx,
     );
+}
+
+/// The revert of `change_id` when another process holds the project's writer: that process makes
+/// the revert and lands it, and this window approves the landing for the person at the keyboard.
+fn revert_through_host(
+    repo: ProjectRepo,
+    change_id: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let ctx = keyboard_context(window, cx);
+    let reverting =
+        cx.background_spawn(async move { repo.revert_through_host(&change_id, ctx, now()).await });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let message = match reverting.await {
+            Ok(revert_id) => format!("Reverting: the change {revert_id} undoes it and is landing"),
+            Err(error) => format!("{error:#}"),
+        };
+        toast_error(&workspace, message, cx);
+    })
+    .detach();
 }
 
 fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
