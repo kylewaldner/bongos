@@ -1003,3 +1003,119 @@ async fn a_writer_start_reconciles_with_the_verified_commits_queues(cx: &mut Tes
         "the `stop` queue stops its pulling lane"
     );
 }
+
+/// The watch of cancelled claims over `bench`, as a writer start installs it.
+fn watch_cancels(
+    bench: &LaneBench,
+    book: &QueueBook,
+    pulls: &Arc<QueuePulls>,
+    cx: &mut TestAppContext,
+) -> Told {
+    let (watch, told) = queue_watch("p", bench, book, &QueueClaims::default(), pulls, None);
+    cx.update(|cx| crate::participant::watch_cancelled_claims(watch, cx));
+    told
+}
+
+// A claimed item whose run no lane holds reopens at once when a person cancels the run, with no
+// attempt, and no reconcile of a later writer start is needed.
+#[gpui::test]
+async fn a_cancelled_run_no_lane_holds_reopens_its_claim_at_once(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let pulls = register(cx, &book, &QueueClaims::default());
+    put_claimed(&bench.writer, 1, "0190unheld", 0);
+    bench.engine.record("0190unheld", RunStatus::Running, None);
+    let _told = watch_cancels(&bench, &book, &pulls, cx);
+
+    set(&bench, "0190unheld", RunStatus::Halted, cx);
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Claimed);
+
+    set(&bench, "0190unheld", RunStatus::Cancelled, cx);
+    let item = stored(&bench.writer, 1);
+    assert_eq!(item.state, ItemState::Open);
+    assert!(item.claim.is_none());
+    assert_eq!(item.attempts, 0, "no attempt");
+    assert!(item.failures.is_empty());
+
+    // Told again, it settles nothing more.
+    let before = generation(&bench);
+    set(&bench, "0190unheld", RunStatus::Cancelled, cx);
+    assert_eq!(generation(&bench), before);
+}
+
+// A run that had failed and is closed by a person's cancel counts its attempt once with the
+// failure, and exhausts the item at its last attempt, telling it once.
+#[gpui::test]
+async fn a_cancelled_failed_run_no_lane_holds_counts_its_attempt_once(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", &stop_fixes());
+    let pulls = register(cx, &book, &QueueClaims::default());
+    put_claimed(&bench.writer, 1, "0190unheld", 0);
+    bench.engine.record("0190unheld", RunStatus::Running, None);
+    let told = watch_cancels(&bench, &book, &pulls, cx);
+
+    fail(&bench, "0190unheld", "the tests failed", cx);
+    assert_eq!(
+        stored(&bench.writer, 1).state,
+        ItemState::Claimed,
+        "a failed run can still be retried"
+    );
+    set(&bench, "0190unheld", RunStatus::Cancelled, cx);
+    let item = stored(&bench.writer, 1);
+    assert_eq!(
+        item.state,
+        ItemState::Exhausted,
+        "one attempt is all it has"
+    );
+    assert_eq!(item.attempts, 1);
+    assert_eq!(item.failures.len(), 1);
+    assert_eq!(item.failures[0].reason, "the tests failed");
+    assert_eq!(
+        told.events(),
+        [QueueEvent::Exhausted {
+            project: "p".to_string(),
+            queue: "fixes".to_string(),
+            item: 1
+        }]
+    );
+    set(&bench, "0190unheld", RunStatus::Cancelled, cx);
+    assert_eq!(stored(&bench.writer, 1).attempts, 1, "counted once");
+}
+
+// A lane that holds the run settles its item with its job's end: the watch does not count the
+// attempt a second time, and a trigger's claim is left to its trigger.
+#[gpui::test]
+async fn a_run_a_lane_holds_or_a_trigger_claimed_is_not_settled_by_the_watch(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let pulls = register(cx, &book, &QueueClaims::default());
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    let _told = watch_cancels(&bench, &book, &pulls, cx);
+    let _started = bench.start(cx).await;
+    let run = job_run(&bench, 1);
+
+    fail(&bench, &run, "boom", cx);
+    let item = stored(&bench.writer, 1);
+    assert_eq!(item.attempts, 1, "the lane counted it once: {item:?}");
+    assert_eq!(item.failures.len(), 1);
+
+    let mut other = stored(&bench.writer, 1);
+    other.seq = 2;
+    other.id = "item-2".to_string();
+    other.state = ItemState::Claimed;
+    other.claim = Some(Claim {
+        by: ClaimBy::Trigger("fixer".to_string()),
+        run: "0190trigger".to_string(),
+        since: NOW.to_string(),
+    });
+    put(&bench.writer, &other);
+    bench.engine.record("0190trigger", RunStatus::Running, None);
+    set(&bench, "0190trigger", RunStatus::Cancelled, cx);
+    assert_eq!(
+        stored(&bench.writer, 2).state,
+        ItemState::Claimed,
+        "the trigger settles its own claim"
+    );
+}

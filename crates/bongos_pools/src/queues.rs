@@ -255,13 +255,42 @@ pub(crate) fn settle_trigger_claim(
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
 ) -> Result<Option<Item>> {
+    settle_claim(tx, run, end, limits, max_attempts, now, |by| {
+        matches!(by, ClaimBy::Trigger(_))
+    })
+}
+
+/// [`settle_trigger_claim`] for the item a lane claimed for run `run`, when no lane holds the run
+/// any more (so no job end settles it): the same settling, by `queues`.
+pub(crate) fn settle_unheld_lane_claim(
+    tx: &mut StateTx,
+    run: &str,
+    end: &TriggerRunEnd,
+    limits: QueueLimits,
+    max_attempts: impl Fn(&str) -> u32,
+    now: &str,
+) -> Result<Option<Item>> {
+    settle_claim(tx, run, end, limits, max_attempts, now, |by| {
+        matches!(by, ClaimBy::Lane(_))
+    })
+}
+
+fn settle_claim(
+    tx: &mut StateTx,
+    run: &str,
+    end: &TriggerRunEnd,
+    limits: QueueLimits,
+    max_attempts: impl Fn(&str) -> u32,
+    now: &str,
+    claimed_by: impl Fn(&ClaimBy) -> bool,
+) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let Some(mut item) = items.into_iter().find(|item| {
         item.is_claimed()
             && item
                 .claim
                 .as_ref()
-                .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
+                .is_some_and(|claim| claim.run == run && claimed_by(&claim.by))
     }) else {
         return Ok(None);
     };
@@ -1471,6 +1500,33 @@ impl QueuePulls {
             Ok(())
         })?;
         Ok(reconciled)
+    }
+
+    /// Settles the item a lane claimed for run `run` that a person cancelled while no lane held
+    /// the run (so no job end settles it, and only the next writer start's reconcile would):
+    /// `failure` is the failure the run's last end recorded, which counts an attempt and reopens
+    /// or exhausts the item; with none the item reopens with no attempt. The engine's cancel
+    /// takes no note, so none is attached to the person's cancel. The item settled, `None` when
+    /// no item is claimed by a lane for that run (settled already).
+    pub fn settle_cancelled_unheld(
+        &self,
+        project: &str,
+        writer: &StateWriter,
+        run: &str,
+        failure: Option<String>,
+    ) -> Result<Option<Item>> {
+        let now = (self.now)();
+        let end = TriggerRunEnd::Cancelled { failure };
+        writer.transact(|tx| {
+            settle_unheld_lane_claim(
+                tx,
+                run,
+                &end,
+                self.limits(),
+                |queue| self.max_attempts(Some(project), queue),
+                &now,
+            )
+        })
     }
 
     /// How the claim of `item` on `run` settles, from the run's record; a failed run is closed
