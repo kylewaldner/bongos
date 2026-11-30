@@ -568,6 +568,32 @@ impl World {
         self.endings.borrow_mut().clear();
     }
 
+    /// 48's handover of `run` to the process `to_pid`, as the engine does it: `HandedOver`, the
+    /// run leaves this runtime and the sink drops its landing here; then the other process loads
+    /// every run from its log with a sink of its own.
+    pub fn hand_over(&mut self, run: &str, to_pid: u32, cx: &mut TestAppContext) {
+        self.runtime.hand_over_runs(to_pid, &[run.to_string()]);
+        assert!(self.runtime.unload(run));
+        let sink = self.sink.clone();
+        cx.update(|cx| sink.run_handed_over(run, cx));
+        let mut runtime = Runtime::new(Limits::default(), FakeRunner::new());
+        runtime.runner_mut().auto_finish = true;
+        runtime.set_graph_edits(true);
+        runtime.hold_success(true);
+        for result in runtime.load_all(self.specs.clone()).unwrap() {
+            result.unwrap();
+        }
+        self.runtime = runtime;
+        self.new_sink();
+    }
+
+    /// A new sink over the same projects, as a new process has: the landings of the old one are
+    /// gone with it.
+    pub fn new_sink(&mut self) {
+        self.sink = sink_over(&self.projects);
+        self.endings.borrow_mut().clear();
+    }
+
     /// `workflow: restart` of `run`, as the engine does it: the attempt is cancelled, the sink is
     /// told it stopped, and the run starts over as attempt `attempt` with the same id and no
     /// earlier results.
@@ -657,6 +683,7 @@ impl World {
                 }),
             refs: submission.refs,
             earlier: submission.earlier,
+            earlier_nodes: submission.earlier_nodes,
             submitted: None,
         }
     }

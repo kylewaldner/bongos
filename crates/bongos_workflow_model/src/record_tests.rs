@@ -109,6 +109,7 @@ fn every_event() -> Vec<Event> {
                 Some(plan),
                 "verdict = maybe",
             )),
+            note: None,
         },
         Event::Cancelled,
     ]
@@ -358,6 +359,7 @@ fn replay_of_a_successful_run() {
         Event::Ended {
             state: EndState::Succeeded,
             failure: None,
+            note: None,
         },
     ]);
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Succeeded));
@@ -396,6 +398,7 @@ fn replay_of_a_failed_run_with_a_retry() {
                 Some(build.clone()),
                 "",
             )),
+            note: None,
         },
     ]);
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Failed));
@@ -608,6 +611,7 @@ fn ended(end: EndState, failure: Option<Failure>) -> Event {
     Event::Ended {
         state: end,
         failure,
+        note: None,
     }
 }
 
@@ -1416,6 +1420,7 @@ fn ending_is_set_by_ending_and_cleared_only_by_ended() {
     events.push(Event::Ended {
         state: EndState::Failed,
         failure: None,
+        note: None,
     });
     let state = replay(&events);
     assert_eq!(state.ending, None);
@@ -1432,9 +1437,57 @@ fn ending_is_set_by_ending_and_cleared_only_by_ended() {
     events.push(Event::Ended {
         state: EndState::Succeeded,
         failure: None,
+        note: None,
     });
     let state = replay(&events);
     assert_eq!(state.ending, None);
     assert_eq!(state.ending_changes, ["c-1", "c-2"]);
     assert!(state.is_over());
+}
+
+// 48's handover of a run waiting at its end: `HandedOver` after `Ending` keeps the run ending,
+// with its change, and never interrupts it, so the process that loads it lands from there.
+#[test]
+fn a_hand_over_after_ending_keeps_the_run_ending_and_uninterrupted() {
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+        Event::Ending { change_id: None },
+        Event::Ending {
+            change_id: Some("c-1".to_string()),
+        },
+        Event::HandedOver { to_pid: 200 },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert!(state.interrupted.is_empty());
+    assert!(state.running.is_empty());
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+}
+
+// An `Ended` note is written only when there is one and is read back into the run state.
+#[test]
+fn an_ended_note_round_trips_and_is_kept_by_replay() {
+    let plain = Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: None,
+    };
+    assert!(!plain.to_line().contains("note"));
+    let noted = Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: Some("cancel arrived after the graph edits landed".to_string()),
+    };
+    let line = noted.to_line();
+    let read: Event = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(read, noted);
+    let state = replay(&[Event::Created, noted]);
+    assert_eq!(
+        state.end_note.as_deref(),
+        Some("cancel arrived after the graph edits landed")
+    );
+    assert_eq!(state.ended, Some((EndState::Succeeded, None)));
 }

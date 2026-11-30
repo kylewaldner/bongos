@@ -698,3 +698,48 @@ kind = "success"
     assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
     assert!(!working_copies_left(&world));
 }
+
+// A node's field submitted again (a crash left its key interrupted while its change waited for
+// approval, and the resume submits anew in a new process): the earlier change, still asked to
+// land with no landing of it running, is abandoned first, so one submission never leaves two
+// changes, and the new one lands once.
+#[gpui::test]
+async fn a_field_submitted_again_abandons_its_earlier_change_and_lands_once(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::ClosedHook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let mut events = world.repo.landing_events();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, once" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let first = world.submit(submission.clone(), cx);
+    let (earlier, _) = wait_for_event(&mut events, |_, event| {
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+    })
+    .await;
+    // The process ends: its wait is gone, and a new one serves the resumed key.
+    drop(first);
+    world.new_sink();
+
+    world.open_hook();
+    let receipt = world.submit(submission, cx).await;
+    let GraphEditReceipt::Landed { change_id, .. } = &receipt else {
+        panic!("landed: {receipt:?}");
+    };
+    assert_ne!(*change_id, earlier);
+    assert_eq!(
+        world.repo.change(&earlier).unwrap().unwrap().state,
+        ChangeState::Abandoned
+    );
+    assert_eq!(open_changes(&world, &run), 0);
+    assert_eq!(
+        git(
+            &world.repo,
+            &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")]
+        ),
+        "1"
+    );
+}
