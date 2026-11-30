@@ -20,11 +20,11 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_approvals_model::{
-    ApprovalStatement, Expected, Method, RowState, SignError, SignedApproval,
+    ApprovalStatement, Expected, LandedApproval, Method, RowState, SignError, SignedApproval,
 };
 use bongos_project_repo_model::checks::{
     APPROVAL_CHECK, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
-    CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree,
+    CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree, person_line,
     rollback_opinion,
 };
 use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree};
@@ -36,7 +36,8 @@ use crate::changes::{ChangeRow, ChangeState};
 use crate::check_run::{CheckResult, CheckRun};
 use crate::create::ProjectRepo;
 use crate::integrity::{
-    NeedsSignature, not_counted_reason, row_state, same_approval, statement_basis,
+    APPROVAL_ROOT_KEY_ID_KEY, NeedsSignature, not_counted_reason, row_state, same_approval,
+    statement_basis,
 };
 use crate::state::StateWriter;
 
@@ -582,21 +583,27 @@ impl ProjectRepo {
     /// each one that does not. While signed approvals are enforced, a row counts only when its
     /// signature verifies against the trusted approvers, a weaker one unless the policy refuses
     /// weaker ones, and its signed statement names the row's amendments; otherwise every row of
-    /// the author part counts, as before rows were signed. `now` is the landing check's clock.
+    /// the author part counts, as before rows were signed. Once the project pinned a root key, a
+    /// trusted approvers file with another root verifies no row. `now` is the landing check's
+    /// clock. The second list holds each counted row's signed line, in the same order.
     fn counted_rows(
         &self,
         row: &ChangeRow,
         part: &AuthorPart,
         policy: &ApprovalPolicy,
         now: DateTime<Utc>,
-    ) -> Result<(Vec<PersonApproval>, Vec<String>)> {
+    ) -> Result<(Vec<PersonApproval>, Vec<Option<String>>, Vec<String>)> {
         let enforced = self.approval_integrity_enforced();
-        let trusted = if enforced {
-            self.approval_verifiers()
+        let (trusted, pinned_root) = if enforced {
+            (
+                self.approval_verifiers(),
+                self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?,
+            )
         } else {
-            None
+            (None, None)
         };
         let mut counted = Vec::new();
+        let mut signed = Vec::new();
         let mut not_counted = Vec::new();
         for approval in self.approvals(&row.change_id)? {
             if approval.author_patch_id != part.patch_id {
@@ -615,6 +622,7 @@ impl ProjectRepo {
                     &approval.amend_patch_id,
                     now,
                     trusted.as_deref(),
+                    pinned_root.as_deref(),
                     &expected,
                 );
                 let counts = match &state {
@@ -632,12 +640,14 @@ impl ProjectRepo {
                 name: approval.name,
                 amend_patch_id: approval.amend_patch_id,
             });
+            signed.push(approval.signed);
         }
-        Ok((counted, not_counted))
+        Ok((counted, signed, not_counted))
     }
 
     /// Check 9 on the change `row` whose branch is at `tip`, checked by `run`: its result (stored
-    /// under the author patch id) and the verdict, at `now`.
+    /// under the author patch id), the verdict, and what approved it as a landing records it
+    /// (`None` unless approved), at `now`.
     pub(crate) async fn judge_approval(
         &self,
         writer: &StateWriter,
@@ -645,7 +655,7 @@ impl ProjectRepo {
         run: &mut CheckRun,
         tip: &str,
         now: DateTime<Utc>,
-    ) -> Result<(ApprovalVerdict, CheckResult)> {
+    ) -> Result<(ApprovalVerdict, CheckResult, Option<LandedApproval>)> {
         let master = run.facts.master_commit.clone();
         let part = self.author_part(row, tip, &master).await?;
         let master_project = run
@@ -662,7 +672,7 @@ impl ProjectRepo {
             );
             ApprovalPolicy::strict()
         });
-        let (rows, not_counted) = self.counted_rows(row, &part, &policy, now)?;
+        let (rows, signed, not_counted) = self.counted_rows(row, &part, &policy, now)?;
         let kind = row.author.kind();
         let active = policy.rule_for(kind);
         let mut rule_opinions = Vec::new();
@@ -733,7 +743,42 @@ impl ProjectRepo {
             outcome,
         };
         self.store_result(writer, &row.change_id, &result)?;
-        Ok((verdict, result))
+        let landed = match &verdict {
+            ApprovalVerdict::Approved { line } => Some(landed_approval(
+                line,
+                &rows,
+                &signed,
+                self.approval_integrity_enforced(),
+            )),
+            ApprovalVerdict::NeedsPerson { .. } => None,
+        };
+        Ok((verdict, result, landed))
+    }
+}
+
+/// What a landing records as the approval of the approved verdict `line`, judged from the counted
+/// `rows` (whose signed lines are `signed`). A person's approval records every counted row: their
+/// signed lines while signatures are enforced (only verified rows count then), their names
+/// otherwise. Anything else approved by a rule records the verdict's line.
+fn landed_approval(
+    line: &str,
+    rows: &[PersonApproval],
+    signed: &[Option<String>],
+    enforced: bool,
+) -> LandedApproval {
+    if !rows.iter().any(|row| person_line(row) == line) {
+        return LandedApproval::Automatic {
+            line: line.to_string(),
+        };
+    }
+    if enforced {
+        LandedApproval::Person {
+            rows: signed.iter().flatten().cloned().collect(),
+        }
+    } else {
+        LandedApproval::Unsigned {
+            names: rows.iter().map(|row| row.name.clone()).collect(),
+        }
     }
 }
 
