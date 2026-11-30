@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter};
 
 use crate::{
     self as settings, KeybindSource, KeymapFile, Leader, VIM_KEYMAP_PATH,
-    settings_content::BaseKeymapContent,
+    settings_content::{BaseKeymapContent, MacMetaKeyContent},
 };
 use gpui::{App, KeyBinding};
 use schemars::JsonSchema;
@@ -218,6 +218,37 @@ pub fn profile_keymap_for_platform(
     }
     parts.push(overrides);
     parts
+}
+
+/// Which key acts as Meta on macOS while the base keymap is Emacs.
+///
+/// Default: Option
+#[derive(
+    Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default, RegisterSetting,
+)]
+pub enum MacMetaKey {
+    #[default]
+    Option,
+    Command,
+}
+
+impl From<MacMetaKeyContent> for MacMetaKey {
+    fn from(value: MacMetaKeyContent) -> Self {
+        match value {
+            MacMetaKeyContent::Command => Self::Command,
+            MacMetaKeyContent::Option => Self::Option,
+        }
+    }
+}
+
+impl Settings for MacMetaKey {
+    fn from_settings(s: &crate::settings_content::SettingsContent) -> Self {
+        s.emacs
+            .as_ref()
+            .and_then(|emacs| emacs.macos_meta_key)
+            .unwrap()
+            .into()
+    }
 }
 
 impl Settings for BaseKeymap {
