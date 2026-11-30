@@ -6,6 +6,9 @@ mod keymap_file;
 mod keymap_profiles;
 #[cfg(test)]
 mod keymap_profiles_tests;
+mod meta_keymap;
+#[cfg(test)]
+mod meta_keymap_tests;
 mod settings_file;
 mod settings_store;
 mod vscode_import;
@@ -44,6 +47,7 @@ pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,
 };
+pub use meta_keymap::{MetaModifier, meta_modifier};
 pub use settings_file::*;
 pub use settings_json::*;
 pub use settings_store::{
