@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bongos_approvals_model::{
     ApprovalSigner, ApprovalStatement, FixedApprovers, FixedKey, Method, SignError, SignedApproval,
-    generate_pkcs8, public_key, sign_with,
+    Tone, generate_pkcs8, public_key, sign_with,
 };
 use bongos_project_repo::{
     HistoryFilter, Identity, LandMode, LandRequest, ProjectRepo, WorkingCopy,
@@ -18,7 +18,7 @@ use gpui::TestAppContext;
 
 use crate::approval_rows::{ApprovalRead, read_approvals};
 use crate::command_tests::{dispatch, wait_until};
-use crate::landing_commands::{LandingModal, history_labels};
+use crate::landing_commands::{LandingModal, history_labels, tone_color};
 use crate::landing_view::LandingView;
 use crate::working_copy_tests::{fixture, start};
 
@@ -104,8 +104,7 @@ async fn row_text(repo: &ProjectRepo, change_id: &str, with_approvals: bool) -> 
             matches!(&row.target, crate::landing_view::RowTarget::Change { change_id: id, .. } if id == change_id)
         })
         .expect("the change's row")
-        .text
-        .clone()
+        .full_text()
 }
 
 #[gpui::test]
@@ -140,7 +139,7 @@ async fn show_changes_and_history_show_verified_approvers_in_the_same_words(
         })
         .unwrap();
     let view = modal.read_with(cx, |modal, _| modal.view().clone());
-    let rows: Vec<String> = view.rows().iter().map(|row| row.text.clone()).collect();
+    let rows: Vec<String> = view.rows().iter().map(|row| row.full_text()).collect();
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows.iter().all(|text| text.ends_with(&suffix)), "{rows:?}");
 
@@ -239,8 +238,7 @@ async fn approvals_text(
             matches!(&row.target, crate::landing_view::RowTarget::Change { change_id: id, .. } if id == change_id)
         })
         .expect("the change's row")
-        .text
-        .clone()
+        .full_text()
 }
 
 #[gpui::test]
@@ -257,6 +255,70 @@ async fn a_change_with_no_approval_keeps_its_waiting_text(cx: &mut TestAppContex
     let with = row_text(&fixture.repo, &waiting.change_id, true).await;
     let without = row_text(&fixture.repo, &waiting.change_id, false).await;
     assert_eq!(with, without);
+}
+
+#[gpui::test]
+async fn with_enforce_off_nothing_is_read_so_an_unreadable_store_shows_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _) = fixture(cx).await;
+    // The same project with its state store not open: every read of it fails.
+    let unopened = ProjectRepo::new(fixture.repo.location().clone(), fixture.repo.git().clone());
+    unopened.set_approval_integrity_enforced(false);
+    let ids = vec!["any-change".to_string()];
+    assert!(
+        read_approvals(&unopened, ids.clone(), start())
+            .await
+            .is_empty()
+    );
+
+    unopened.set_approval_integrity_enforced(true);
+    assert_eq!(
+        read_approvals(&unopened, ids, start())
+            .await
+            .get("any-change"),
+        Some(&ApprovalRead::Unavailable)
+    );
+}
+
+#[gpui::test]
+async fn the_landing_view_carries_each_approvers_tone_to_its_color(cx: &mut TestAppContext) {
+    let (fixture, _) = fixture(cx).await;
+    configure(&fixture.repo, true);
+    let landed = landed_copy(&fixture.repo, "landed-one", "the plan\n").await;
+    let waiting = edited_copy(&fixture.repo, "waiting-one", "another plan\n").await;
+    fixture
+        .repo
+        .approve(&waiting.change_id, person(), start())
+        .await
+        .unwrap();
+    // The landed change's approval verifies; the waiting one is read as unsigned.
+    let listing = fixture.repo.change_listing().await.unwrap();
+    let ids = vec![landed.change_id.clone(), waiting.change_id.clone()];
+    let mut approvals = read_approvals(&fixture.repo, ids, start()).await;
+    approvals.insert(
+        waiting.change_id.clone(),
+        ApprovalRead::Approvers(vec![bongos_approvals_model::ApproverState::Row(
+            bongos_approvals_model::RowState::unsigned(person_name()),
+        )]),
+    );
+    let view = LandingView::build(&listing, start(), 14).with_approvals(&approvals);
+    let colors = |change_id: &str| -> Vec<ui::Color> {
+        view.rows()
+            .iter()
+            .find(|row| {
+                matches!(&row.target, crate::landing_view::RowTarget::Change { change_id: id, .. } if id == change_id)
+            })
+            .expect("the change's row")
+            .approvers
+            .iter()
+            .map(|line| tone_color(line.tone))
+            .collect()
+    };
+    assert_eq!(colors(&landed.change_id), vec![ui::Color::Default]);
+    assert_eq!(colors(&waiting.change_id), vec![ui::Color::Error]);
+    assert_eq!(tone_color(Tone::Warning), ui::Color::Warning);
+    assert_eq!(tone_color(Tone::Muted), ui::Color::Muted);
 }
 
 #[gpui::test]

@@ -113,12 +113,13 @@ fn history_uses_the_landing_view_words() {
                     state: ChangeState::Landed,
                 },
                 text: "fix it".to_string(),
+                approvers: Vec::new(),
             }],
         }],
     };
     let mut approvals = ApprovalsByChange::new();
     approvals.insert("c1".to_string(), read.clone());
-    let row_text = view.with_approvals(&approvals).rows()[0].text.clone();
+    let row_text = view.with_approvals(&approvals).rows()[0].full_text();
     let history = history_label_with_approvals("fix it", Some(&read));
     assert_eq!(row_text, history);
     for line in approver_lines(&read) {

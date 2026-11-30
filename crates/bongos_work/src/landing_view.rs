@@ -12,6 +12,7 @@ use bongos_project_repo::{
 };
 use chrono::{DateTime, Utc};
 
+use crate::approval_rows::{ApprovalsByChange, ApproverLine, approver_lines};
 use crate::working_copy_commands::working_copy_label;
 
 /// The parts of the view, in the order they are shown.
@@ -59,6 +60,29 @@ pub enum RowTarget {
 pub struct Row {
     pub target: RowTarget,
     pub text: String,
+    /// Who approved the change, each line with its tone; shown after [`Self::text`].
+    pub approvers: Vec<ApproverLine>,
+}
+
+impl Row {
+    fn new(target: RowTarget, text: String) -> Self {
+        Self {
+            target,
+            text,
+            approvers: Vec::new(),
+        }
+    }
+
+    /// The row as one piece of text: its text, then its approvers in the words the history
+    /// shows.
+    #[cfg(test)]
+    pub fn full_text(&self) -> String {
+        format!(
+            "{}{}",
+            self.text,
+            crate::approval_rows::suffix_of(&self.approvers)
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,18 +213,12 @@ impl LandingView {
         if let Some(split) = &listing.split
             && let Some(text) = MasterStatus::Split(split.clone()).warning()
         {
-            master.push(Row {
-                target: RowTarget::SplitMaster,
-                text,
-            });
+            master.push(Row::new(RowTarget::SplitMaster, text));
         }
         if let Some(outside) = &listing.outside
             && let Some(text) = MasterStatus::Outside(outside.clone()).warning()
         {
-            master.push(Row {
-                target: RowTarget::OutsideCommit,
-                text,
-            });
+            master.push(Row::new(RowTarget::OutsideCommit, text));
         }
         let rows_of = |keep: fn(ChangeState) -> bool, newest_first: bool| {
             let mut listed: Vec<&ListedChange> = listing
@@ -218,22 +236,22 @@ impl LandingView {
             }
             let mut rows = Vec::new();
             for listed in listed {
-                rows.push(Row {
-                    target: RowTarget::Change {
+                rows.push(Row::new(
+                    RowTarget::Change {
                         change_id: listed.row.change_id.clone(),
                         state: listed.row.state,
                     },
-                    text: change_text(listed, now, stale_after_days),
-                });
+                    change_text(listed, now, stale_after_days),
+                ));
                 if let Some(amended) = &listed.amended {
-                    rows.push(Row {
-                        target: RowTarget::Amended {
+                    rows.push(Row::new(
+                        RowTarget::Amended {
                             change_id: listed.row.change_id.clone(),
                             commit: amended.commit.clone(),
                             state: listed.row.state,
                         },
-                        text: format!("  {}", amended_text(amended)),
-                    });
+                        format!("  {}", amended_text(amended)),
+                    ));
                 }
             }
             rows
@@ -265,15 +283,15 @@ impl LandingView {
         }
     }
 
-    /// The view with each change's approvers appended to its row; a change without an entry in
-    /// `approvals` keeps its text.
-    pub fn with_approvals(mut self, approvals: &crate::approval_rows::ApprovalsByChange) -> Self {
+    /// The view with each change's approvers on its row; a change without an entry in
+    /// `approvals` has none.
+    pub fn with_approvals(mut self, approvals: &ApprovalsByChange) -> Self {
         for block in &mut self.sections {
             for row in &mut block.rows {
-                if let RowTarget::Change { change_id, .. } = &row.target {
-                    row.text.push_str(&crate::approval_rows::approvers_suffix(
-                        approvals.get(change_id),
-                    ));
+                if let RowTarget::Change { change_id, .. } = &row.target
+                    && let Some(read) = approvals.get(change_id)
+                {
+                    row.approvers = approver_lines(read);
                 }
             }
         }
@@ -294,7 +312,12 @@ impl LandingView {
         let mut lines = Vec::new();
         for block in &self.sections {
             lines.push(format!("{} ({})", block.section.title(), block.rows.len()));
-            lines.extend(block.rows.iter().map(|row| format!("  {}", row.text)));
+            lines.extend(
+                block
+                    .rows
+                    .iter()
+                    .map(|row| format!("  {}", row.full_text())),
+            );
         }
         lines
     }
