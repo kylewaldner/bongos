@@ -11,6 +11,8 @@ pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_keymap_tests;
 #[cfg(test)]
+mod inbox_keymap_tests;
+#[cfg(test)]
 mod isearch_keymap_tests;
 #[cfg(test)]
 mod keybinding_page_tests;
@@ -32,10 +34,16 @@ pub(crate) mod mac_only_instance;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]
+mod markdown_keymap_tests;
+#[cfg(test)]
 mod meanings_tests;
 mod migrate;
 #[cfg(test)]
 mod minibuffer_keymap_tests;
+#[cfg(test)]
+mod minibuffer_placement_tests;
+#[cfg(test)]
+mod minibuffer_style_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
 #[cfg(test)]
@@ -782,6 +790,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
+        bongos_pools::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -789,6 +798,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
+        let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
         let cursor_position =
             cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
@@ -796,6 +806,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|_| line_ending_selector::LineEndingIndicator::default());
         let merge_conflict_indicator =
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
+        let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(search_button, window, cx);
             status_bar.add_left_item(lsp_button, window, cx);
@@ -810,6 +821,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(active_file_name, window, cx);
             status_bar.add_left_item(merge_conflict_indicator, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
+            // First, so that it is the rightmost item: right items are laid out in reverse.
+            status_bar.add_right_item(inbox_badge, window, cx);
+            status_bar.add_right_item(key_hint, window, cx);
             status_bar.add_right_item(edit_prediction_ui, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(active_buffer_language, window, cx);
@@ -5681,8 +5695,10 @@ mod tests {
                 "git_picker",
                 "go_to_line",
                 "highlights_tree_view",
+                "hook",
                 "icon_theme_selector",
                 "image_viewer",
+                "inbox",
                 "inline_assistant",
                 "isearch",
                 "java",
@@ -5709,6 +5725,7 @@ mod tests {
                 "pane",
                 "panel",
                 "picker",
+                "pool",
                 "project",
                 "project_panel",
                 "project_search",
@@ -5717,6 +5734,7 @@ mod tests {
                 "prompts",
                 "proposal",
                 "query_replace",
+                "queue",
                 "recent_projects",
                 "remote_debug",
                 "repl",
@@ -5740,6 +5758,7 @@ mod tests {
                 "toast",
                 "todo",
                 "toolchain",
+                "trigger",
                 "undo_tree",
                 "variable_list",
                 "vim",

@@ -126,6 +126,10 @@ pub const WORK_DIR_NEEDS_SANDBOX: &str = "a program of a project run with no rep
 /// Why a node with MCP permissions does not start in v1.
 pub const MCP_REFUSAL: &str = "MCP from program nodes needs the bongos MCP server (feature 21)";
 
+/// The failure detail of a clean try whose script wrote no result. A caller that has no use for a
+/// result (a lane hook) treats a failure with this detail as success.
+pub const NO_RESULT: &str = "the script wrote no result to $BONGOS_RESULT";
+
 /// The file descriptor the shim writes denials to.
 const DENIALS_FD: i32 = 3;
 
@@ -629,10 +633,7 @@ pub fn classify(
     }
     let text = match result {
         ResultFile::Missing => {
-            return fail(
-                FailureReason::ProgramResultInvalid,
-                "the script wrote no result to $BONGOS_RESULT".to_string(),
-            );
+            return fail(FailureReason::ProgramResultInvalid, NO_RESULT.to_string());
         }
         ResultFile::NotRegular => {
             return fail(

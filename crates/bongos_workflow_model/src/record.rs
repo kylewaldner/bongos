@@ -271,9 +271,10 @@ pub struct LogError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedLog {
     pub events: Vec<Event>,
-    /// Whether the log ended in an unterminated line (a crash mid-write), which was dropped.
+    /// Whether the log ended in an unterminated or unparseable last line (a crash mid-write), which
+    /// was dropped.
     pub dropped_tail: bool,
-    /// The byte length of the newline-terminated prefix the events came from. [`repair`]
+    /// The byte length of the valid, newline-terminated prefix the events came from. [`repair`]
     /// truncates the file to it so the next append starts on a fresh line.
     pub valid_len: usize,
 }
@@ -281,9 +282,11 @@ pub struct ParsedLog {
 /// Parses `events.jsonl`. An event counts only once its line, newline included, is in the file:
 /// [`append`] writes the newline last, so an unterminated last line is a crash mid-write and is
 /// dropped (`dropped_tail`), even when its JSON happens to be complete; nothing acted on it,
-/// because `append` had not returned. Blank lines are skipped. A terminated line that does not
-/// parse is an error wherever it is, because the log was written one whole line at a time and
-/// something else damaged it.
+/// because `append` had not returned. Blank lines are skipped. A terminated last line that does
+/// not parse, after at least one good line, is dropped the same way (a torn write that a later
+/// writer's newline terminated; `valid_len` stops before it). Any other terminated line that does
+/// not parse is an error, because the log was written one whole line at a time and something
+/// else damaged it.
 pub fn parse_log(bytes: impl AsRef<[u8]>) -> Result<ParsedLog, LogError> {
     let bytes = bytes.as_ref();
     let valid_len = bytes
@@ -291,14 +294,31 @@ pub fn parse_log(bytes: impl AsRef<[u8]>) -> Result<ParsedLog, LogError> {
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |index| index + 1);
     let tail = &bytes[valid_len..];
+    let tail_blank = tail.trim_ascii().is_empty();
     let mut events = Vec::new();
+    let mut offset = 0;
+    let mut kept_len = valid_len;
+    let mut dropped_line = false;
     for (index, line) in bytes[..valid_len].split(|byte| *byte == b'\n').enumerate() {
+        let start = offset;
+        offset += line.len() + 1;
         if line.trim_ascii().is_empty() {
             continue;
         }
         match serde_json::from_slice::<Event>(line) {
             Ok(event) => events.push(event),
             Err(error) => {
+                // A torn last line that still ended in a newline (another writer's partial
+                // write) is dropped like a crash tail, but only after a good line and with
+                // nothing after it.
+                let is_last = bytes[offset.min(valid_len)..valid_len]
+                    .trim_ascii()
+                    .is_empty();
+                if is_last && tail_blank && !events.is_empty() {
+                    kept_len = start;
+                    dropped_line = true;
+                    break;
+                }
                 return Err(LogError {
                     line: index + 1,
                     message: error.to_string(),
@@ -308,8 +328,8 @@ pub fn parse_log(bytes: impl AsRef<[u8]>) -> Result<ParsedLog, LogError> {
     }
     Ok(ParsedLog {
         events,
-        dropped_tail: !tail.trim_ascii().is_empty(),
-        valid_len,
+        dropped_tail: dropped_line || !tail_blank,
+        valid_len: kept_len,
     })
 }
 
@@ -321,7 +341,7 @@ pub enum RepairError {
     Log(#[from] LogError),
 }
 
-/// Reads the open log from its start, truncates an unterminated tail left by a crash (see
+/// Reads the open log from its start, truncates an unterminated or torn last line left by a crash (see
 /// [`parse_log`]) and syncs, then leaves the cursor at the end, ready for [`append`]. A damaged
 /// log is returned as an error and left untouched.
 pub fn repair(file: &mut File) -> Result<ParsedLog, RepairError> {
@@ -352,6 +372,8 @@ pub enum StartedBy {
     Lane,
     /// It was started from the shell.
     Host,
+    /// A project trigger fired it (a timer, a queue, a condition or a manual firing).
+    Trigger,
 }
 
 impl StartedBy {
@@ -403,8 +425,21 @@ pub struct LaneRef {
 #[serde(rename_all = "snake_case")]
 pub enum UnattendedSource {
     Start,
+    /// A queue item, the lane's pull of its queue, or the queue's declaration.
+    Queue,
     Lane,
     Project,
+    /// The `unattended` of the trigger that started the run.
+    Trigger,
+}
+
+/// The trigger that started a run, and the queue item it consumed when it consumed one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RunOrigin {
+    pub trigger: String,
+    /// The id of the queue item the firing took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// Whether a run runs unattended, and who decided it.
@@ -472,6 +507,10 @@ pub struct RunToml {
     pub lane: Option<LaneRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<UnattendedChoice>,
+    /// The trigger that started the run; `None` for any other start and for records older than
+    /// the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RunOrigin>,
     /// The tree the run works in when it is not the task's own run worktree; `None` for a task
     /// run, as records older than the field read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -538,6 +577,8 @@ struct RunTomlFile {
     #[serde(default)]
     unattended: Option<UnattendedChoice>,
     #[serde(default)]
+    origin: Option<RunOrigin>,
+    #[serde(default)]
     tree: Option<RunTreeRecord>,
     #[serde(default)]
     definitions: Option<PathBuf>,
@@ -570,6 +611,7 @@ impl From<RunTomlFile> for RunToml {
             parent: file.parent,
             lane: file.lane,
             unattended: file.unattended,
+            origin: file.origin,
             tree: file.tree,
             definitions: file.definitions,
             env: file.env,

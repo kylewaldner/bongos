@@ -21,6 +21,8 @@ const ALLOWED: &[&str] = &[
     "bongos_checks/src/actions.rs",
     // `lanes: accept graph` lands the graph stamp, and `lanes: adopt` records who adopted.
     "bongos_lanes/src/actions.rs",
+    // The pool, queue and trigger actions run work as the person who pressed the key.
+    "bongos_pools/src/actions.rs",
 ];
 
 /// The one file that defines `from_action`.

@@ -42,6 +42,18 @@ impl LineWrapper {
         fragments: &'a [LineFragment],
         wrap_width: Pixels,
     ) -> impl Iterator<Item = Boundary> + 'a {
+        self.wrap_line_with_alternate(fragments, wrap_width, None)
+    }
+
+    /// Wrap a line of text to the given width, measuring [`LineFragment::AlternateText`]
+    /// fragments with `alternate` (another font) and everything else with this wrapper.
+    /// Without `alternate`, alternate text is measured with this wrapper.
+    pub fn wrap_line_with_alternate<'a>(
+        &'a mut self,
+        fragments: &'a [LineFragment],
+        wrap_width: Pixels,
+        mut alternate: Option<&'a mut LineWrapper>,
+    ) -> impl Iterator<Item = Boundary> + 'a {
         let mut width = px(0.);
         let mut first_non_whitespace_ix = None;
         let mut indent = None;
@@ -60,7 +72,10 @@ impl LineWrapper {
                 index += candidate.len_utf8();
                 let mut new_prev_c = prev_c;
                 let item_width = match candidate {
-                    WrapBoundaryCandidate::Char { character: c } => {
+                    WrapBoundaryCandidate::Char {
+                        character: c,
+                        alternate: in_alternate,
+                    } => {
                         if c == '\n' {
                             continue;
                         }
@@ -84,7 +99,10 @@ impl LineWrapper {
 
                         new_prev_c = c;
 
-                        self.width_for_char(c)
+                        match alternate.as_deref_mut() {
+                            Some(alternate) if in_alternate => alternate.width_for_char(c),
+                            _ => self.width_for_char(c),
+                        }
                     }
                     WrapBoundaryCandidate::Element {
                         width: element_width,
@@ -611,6 +629,12 @@ pub enum LineFragment<'a> {
         /// The text content of the fragment.
         text: &'a str,
     },
+    /// A text fragment measured with the alternate wrapper given to
+    /// [`LineWrapper::wrap_line_with_alternate`], such as code drawn in another font.
+    AlternateText {
+        /// The text content of the fragment.
+        text: &'a str,
+    },
     /// A non-text element with a fixed width.
     Element {
         /// The width of the element in pixels.
@@ -626,15 +650,21 @@ impl<'a> LineFragment<'a> {
         LineFragment::Text { text }
     }
 
+    /// Creates a new text fragment measured with the alternate wrapper.
+    pub fn alternate_text(text: &'a str) -> Self {
+        LineFragment::AlternateText { text }
+    }
+
     /// Creates a new non-text element with the given width and UTF-8 encoded length.
     pub fn element(width: Pixels, len_utf8: usize) -> Self {
         LineFragment::Element { width, len_utf8 }
     }
 
     fn wrap_boundary_candidates(&self) -> impl Iterator<Item = WrapBoundaryCandidate> {
-        let text = match self {
-            LineFragment::Text { text } => text,
-            LineFragment::Element { .. } => "\0",
+        let (text, alternate) = match self {
+            LineFragment::Text { text } => (*text, false),
+            LineFragment::AlternateText { text } => (*text, true),
+            LineFragment::Element { .. } => ("\0", false),
         };
         text.chars().map(move |character| {
             if let LineFragment::Element { width, len_utf8 } = self {
@@ -643,21 +673,24 @@ impl<'a> LineFragment<'a> {
                     len_utf8: *len_utf8,
                 }
             } else {
-                WrapBoundaryCandidate::Char { character }
+                WrapBoundaryCandidate::Char {
+                    character,
+                    alternate,
+                }
             }
         })
     }
 }
 
 enum WrapBoundaryCandidate {
-    Char { character: char },
+    Char { character: char, alternate: bool },
     Element { width: Pixels, len_utf8: usize },
 }
 
 impl WrapBoundaryCandidate {
     pub fn len_utf8(&self) -> usize {
         match self {
-            WrapBoundaryCandidate::Char { character } => character.len_utf8(),
+            WrapBoundaryCandidate::Char { character, .. } => character.len_utf8(),
             WrapBoundaryCandidate::Element { len_utf8: len, .. } => *len,
         }
     }
@@ -855,6 +888,41 @@ mod tests {
                 )
                 .collect::<Vec<_>>(),
             &[Boundary::new(12, 0),], // special chars above take up 3, 2 and 3 bytes, so boundary ends up at 12
+        );
+    }
+
+    #[test]
+    fn test_wrap_line_measures_alternate_text_with_the_alternate_wrapper() {
+        let mut wrapper = build_wrapper();
+        let dispatcher = TestDispatcher::new(0);
+        let cx = TestAppContext::build(dispatcher, None);
+        let id = cx.text_system().resolve_font(&font(".ZedMono"));
+        let mut wide = LineWrapper::new(id, px(32.), cx.text_system().clone());
+        let fragments = [
+            LineFragment::text("aa bb "),
+            LineFragment::alternate_text("cc dd"),
+        ];
+        // Wide enough for the whole line in the wrapper's own font.
+        let wrap_width = wrapper.width_for_char('a') * 13.;
+
+        assert_eq!(
+            wrapper
+                .wrap_line(&fragments, wrap_width)
+                .collect::<Vec<_>>(),
+            &[]
+        );
+        assert_eq!(
+            wrapper
+                .wrap_line_with_alternate(&fragments, wrap_width, None)
+                .collect::<Vec<_>>(),
+            &[]
+        );
+        // The alternate text is twice as wide, so the line wraps before its last word.
+        assert_eq!(
+            wrapper
+                .wrap_line_with_alternate(&fragments, wrap_width, Some(&mut wide))
+                .collect::<Vec<_>>(),
+            &[Boundary::new(9, 0)]
         );
     }
 

@@ -157,6 +157,7 @@ fn queue_job(run_id: Option<&str>) -> Assignment {
             kind: QUEUE.to_string(),
             task: None,
             payload: Default::default(),
+            tree: None,
         },
         workflow: "w".to_string(),
         inputs: Vec::new(),
@@ -166,6 +167,7 @@ fn queue_job(run_id: Option<&str>) -> Assignment {
         refresh_first: false,
         refresh: None,
         run_id: run_id.map(str::to_string),
+        unattended: None,
     }
 }
 
