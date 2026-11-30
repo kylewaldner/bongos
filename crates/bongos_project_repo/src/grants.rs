@@ -80,7 +80,7 @@ pub(crate) fn grant_line(grant: &ApprovalGrant) -> String {
 /// The kind of author a class grant names for a change by an author of `kind`: a person's (a
 /// claimed person's too, as a peer sends it) or an automatic author's. An unattributed change is
 /// in no class.
-fn grant_kind(kind: AuthorKind) -> Option<GrantAuthorKind> {
+pub(crate) fn grant_kind(kind: AuthorKind) -> Option<GrantAuthorKind> {
     match kind {
         // A claimed person is in the person class on purpose: `judge` treats a claimed person's
         // change as a person's, so a grant does too.
@@ -97,7 +97,11 @@ fn time_text(at: DateTime<Utc>) -> String {
 }
 
 /// Whether the trusted approvers say `key_id` was retired by `now`.
-fn key_retired_by(trusted: &dyn TrustedApprovers, key_id: &str, now: DateTime<Utc>) -> bool {
+pub(crate) fn key_retired_by(
+    trusted: &dyn TrustedApprovers,
+    key_id: &str,
+    now: DateTime<Utc>,
+) -> bool {
     matches!(
         trusted.lookup(key_id, now),
         KeyLookup::Retired { retired_at, .. } if retired_at <= now
@@ -114,6 +118,35 @@ pub(crate) fn grant_withdrawn(tx: &mut StateTx, grant_id: &str) -> Result<bool> 
             None => true,
         },
     )
+}
+
+/// The grants among the entries of [`APPROVAL_GRANTS_NAMESPACE`] that read, and each revoked id
+/// with when it was revoked (`None` when that time does not read, which counts as revoked at any
+/// time).
+pub(crate) fn read_grants(
+    entries: Vec<(String, toml::Value)>,
+) -> (Vec<SignedGrant>, Vec<(String, Option<DateTime<Utc>>)>) {
+    let mut grants = Vec::new();
+    let mut revoked = Vec::new();
+    for (id, value) in entries {
+        let Ok(entry) = GrantEntry::read(value) else {
+            log::error!("approval grant {id} cannot be read; it covers nothing");
+            continue;
+        };
+        if let Some(at) = &entry.revoked_at {
+            let at = DateTime::parse_from_rfc3339(at)
+                .ok()
+                .map(|at| at.with_timezone(&Utc));
+            revoked.push((id.clone(), at));
+        }
+        // An entry's line is taken only under its own id.
+        match entry.line.as_deref().map(SignedGrant::from_line) {
+            Some(Ok(signed)) if signed.grant.grant_id == id => grants.push(signed),
+            Some(_) => log::error!("approval grant {id} cannot be read; it covers nothing"),
+            None => {}
+        }
+    }
+    (grants, revoked)
 }
 
 impl ProjectRepo {
@@ -257,24 +290,8 @@ impl ProjectRepo {
     /// The stored grants that read, and the ids of the revoked ones, in one consistent read.
     fn stored_grants(&self) -> Result<(Vec<SignedGrant>, HashSet<String>)> {
         let entries = self.read_state(|read| read.kv(APPROVAL_GRANTS_NAMESPACE).scan(""))?;
-        let mut grants = Vec::new();
-        let mut revoked = HashSet::new();
-        for (id, value) in entries {
-            let Ok(entry) = GrantEntry::read(value) else {
-                log::error!("approval grant {id} cannot be read; it covers nothing");
-                continue;
-            };
-            if entry.revoked_at.is_some() {
-                revoked.insert(id.clone());
-            }
-            // An entry's line is taken only under its own id.
-            match entry.line.as_deref().map(SignedGrant::from_line) {
-                Some(Ok(signed)) if signed.grant.grant_id == id => grants.push(signed),
-                Some(_) => log::error!("approval grant {id} cannot be read; it covers nothing"),
-                None => {}
-            }
-        }
-        Ok((grants, revoked))
+        let (grants, revocations) = read_grants(entries);
+        Ok((grants, revocations.into_iter().map(|(id, _)| id).collect()))
     }
 
     /// The first stored grant that covers the change `change_id` by an author of `kind` at `now`
