@@ -63,11 +63,11 @@ fn write_edits(docs_goal: &str) -> Value {
     ]}})
 }
 
-fn main_head(world: &World) -> String {
+pub(crate) fn main_head(world: &World) -> String {
     git(&world.repo, &["rev-parse", MAIN_BRANCH])
 }
 
-fn commits_since(world: &World, before: &str) -> String {
+pub(crate) fn commits_since(world: &World, before: &str) -> String {
     git(
         &world.repo,
         &["rev-list", "--count", &format!("{before}..{MAIN_BRANCH}")],
@@ -75,7 +75,7 @@ fn commits_since(world: &World, before: &str) -> String {
 }
 
 /// The open and requested changes of `run`.
-fn open_changes(world: &World, run: &str) -> Vec<String> {
+pub(crate) fn open_changes(world: &World, run: &str) -> Vec<String> {
     world
         .repo
         .changes(&ChangeFilter {
@@ -88,7 +88,7 @@ fn open_changes(world: &World, run: &str) -> Vec<String> {
         .collect()
 }
 
-fn ended(world: &World, run: &str) -> Option<EndState> {
+pub(crate) fn ended(world: &World, run: &str) -> Option<EndState> {
     world.state(run).ended.map(|(state, _)| state)
 }
 
@@ -108,7 +108,7 @@ fn endings_with_change(world: &World, run: &str) -> usize {
     })
 }
 
-async fn approval_wait(
+pub(crate) async fn approval_wait(
     events: &mut futures::channel::mpsc::UnboundedReceiver<(String, LandingEvent)>,
 ) -> String {
     wait_for_event(events, |_, event| {

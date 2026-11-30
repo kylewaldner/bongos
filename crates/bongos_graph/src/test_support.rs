@@ -16,7 +16,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
     GraphEditReceipt, GraphEditRequest, GraphEditSink as _, RunEndRequest, SubmittedChange,
-    last_key, run_end_batches, run_end_failure,
+    last_key, rebalance_verified, run_end_batches, run_end_failure,
 };
 use bongos_workflow::runtime::fake::FakeRunner;
 use bongos_workflow::runtime::{GraphEditSubmission, RunSpec, Runtime, Settlement};
@@ -513,6 +513,7 @@ impl World {
             change_id: state.ending.clone().flatten(),
             earlier_changes: state.ending_changes.clone(),
             batches: run_end_batches(&definition, &state),
+            verified: rebalance_verified(&definition, &state),
             record_change: Box::new(move |change_id, _| {
                 endings
                     .borrow_mut()

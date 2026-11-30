@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_engine_host.workspace = true
 bongos_graph_model.workspace = true
 bongos_lanes.workspace = true
 bongos_lanes_model.workspace = true
@@ -24,13 +25,16 @@ bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
+command_palette_hooks.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 util.workspace = true
+workspace.workspace = true
 
 [dev-dependencies]
 bongos_work_model = { workspace = true, features = ["test-support"] }

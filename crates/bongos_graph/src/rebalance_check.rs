@@ -145,7 +145,7 @@ impl On {
 
 /// The work tree of the definitions under `root`, joined with `states`. The files folders are
 /// never read: the analysis and the stamp read only definitions.
-fn tree_at(root: &Path, states: &impl StateLookup) -> Option<WorkTree> {
+pub(crate) fn tree_at(root: &Path, states: &impl StateLookup) -> Option<WorkTree> {
     let definitions = DefinitionTree::parse_dir(&root.join(DEFINITIONS_DIR)).ok()?;
     Some(work_tree_from(&definitions, states, &no_files(root)))
 }
@@ -156,7 +156,7 @@ fn no_files(root: &Path) -> PathBuf {
 
 /// The stamp of the structure of `tree` and `table`; statuses, todos and run state are no part of
 /// it.
-fn stamp_of(tree: &WorkTree, table: &LaneTable) -> Option<StampFile> {
+pub(crate) fn stamp_of(tree: &WorkTree, table: &LaneTable) -> Option<StampFile> {
     let project = tree.projects.first()?;
     let graph = from_work_tree(
         tree,
@@ -167,7 +167,7 @@ fn stamp_of(tree: &WorkTree, table: &LaneTable) -> Option<StampFile> {
 }
 
 /// The stamp recorded in the tree at `root`; `None` when it has none or it does not parse.
-fn recorded_stamp(root: &Path) -> Option<StampFile> {
+pub(crate) fn recorded_stamp(root: &Path) -> Option<StampFile> {
     let text = std::fs::read_to_string(root.join(DEFINITIONS_DIR).join(stamp_path())).ok()?;
     StampFile::parse(&text).ok()
 }
@@ -273,7 +273,12 @@ fn has_agent_row(repo: &ProjectRepo, digest: &str) -> bool {
 
 /// Records the report of the rebalance of the structure whose stamp digest is `digest`, and
 /// whether an agent's proposal made it.
-fn write_row(repo: &ProjectRepo, digest: &str, agent: bool, report: String) -> Result<()> {
+pub(crate) fn write_row(
+    repo: &ProjectRepo,
+    digest: &str,
+    agent: bool,
+    report: String,
+) -> Result<()> {
     let writer = repo
         .state()
         .and_then(|state| state.writer())
@@ -288,7 +293,7 @@ fn write_row(repo: &ProjectRepo, digest: &str, agent: bool, report: String) -> R
     })
 }
 
-fn write_stamp(writable: &Path, stamp: &StampFile) -> Result<()> {
+pub(crate) fn write_stamp(writable: &Path, stamp: &StampFile) -> Result<()> {
     let path = writable.join(DEFINITIONS_DIR).join(stamp_path());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -438,10 +443,12 @@ impl AgentJob {
             }
             LandingRunEnd::Cancelled => return failed("it was cancelled"),
             LandingRunEnd::Failed(detail) => {
-                if field("result").as_deref() == Some("revise") {
+                // Only the `stuck` end says the proposal never got inside its bounds; a run that
+                // failed anywhere else failed for its own reason.
+                if report.failure_end && field("result").as_deref() == Some("revise") {
                     let problems = field(PROBLEMS_FIELD).unwrap_or_default();
                     return AmendOutcome::no_verdict(format!(
-                        "rebalancer proposal outside its bounds: {}",
+                        "rebalancer proposal outside its bounds: {} (run {short})",
                         first_problem(&problems)
                     ));
                 }
@@ -450,7 +457,7 @@ impl AgentJob {
             LandingRunEnd::Succeeded => {}
         }
         if field("result").as_deref() != Some("ok") {
-            return AmendOutcome::no_verdict(NO_VERIFY_NODE);
+            return AmendOutcome::no_verdict(format!("{NO_VERIFY_NODE} (run {short})"));
         }
         let proposal = match parse_proposal(&field("proposal").unwrap_or_default()) {
             Ok(proposal) => proposal,

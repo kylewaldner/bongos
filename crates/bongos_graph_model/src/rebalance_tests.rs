@@ -381,6 +381,42 @@ fn an_unset_max_size_never_yields_oversized() {
     assert!(!limited.fast);
 }
 
+// A group is as big as its unfinished children: finishing one brings it under the limit.
+#[test]
+fn a_group_is_sized_by_its_unfinished_children() {
+    let tree = parse(&master_files());
+    let summary = ChangeSummary {
+        tasks_redefined: vec!["g".to_string()],
+        ..ChangeSummary::default()
+    };
+    let settings = RebalanceSettings {
+        max_size: Some(2),
+        ..RebalanceSettings::default()
+    };
+    let oversized_with = |states: &BTreeMap<String, TaskStateRecord>| {
+        let root = Path::new(FILES_ROOT);
+        let work = work_tree_from(&tree, states, root);
+        analyze(&work, &work, &summary, None, &settings, &Facts::default()).oversized
+    };
+
+    // x, y and z are each one job: three over a limit of two.
+    let open = oversized_with(&BTreeMap::new());
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].task.as_str(), open[0].size, open[0].limit),
+        ("g", 3, 2)
+    );
+    assert!(!open[0].splittable, "a group is never a splittable leaf");
+
+    // With x done, two unfinished children are left: no longer over.
+    let done = TaskStateRecord {
+        status: Status::Done,
+        ..TaskStateRecord::default()
+    };
+    let finished = BTreeMap::from([("x".to_string(), done)]);
+    assert!(oversized_with(&finished).is_empty());
+}
+
 #[test]
 fn the_numbers_count_tasks_and_tags() {
     let fixture = fixture_of(change_files());
