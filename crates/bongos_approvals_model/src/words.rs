@@ -19,6 +19,26 @@ pub enum ApprovalView<'a> {
     Grant { approver: &'a str },
     /// A change that landed before approvals were signed.
     PreFeature,
+    /// A landed approval that does not count, with the audit's reason; `claimed` is who the
+    /// evidence named, empty when it named nobody.
+    Unverified { claimed: &'a str, reason: &'a str },
+}
+
+/// What was read about one approver of a change: the owned form of an [`ApprovalView`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApproverState {
+    Row(RowState),
+    /// A row written from the person's earlier grant that verified.
+    Grant {
+        approver: String,
+    },
+    /// Landed before approvals were signed.
+    PreFeature,
+    /// See [`ApprovalView::Unverified`].
+    Unverified {
+        claimed: String,
+        reason: String,
+    },
 }
 
 /// The one set of words for an approval's state, used by every surface. Unverified words never
@@ -48,6 +68,14 @@ pub fn words(view: &ApprovalView) -> (String, Tone) {
         ApprovalView::PreFeature => (
             "no verifiable approval (landed before approval integrity)".to_string(),
             Tone::Muted,
+        ),
+        ApprovalView::Unverified {
+            claimed: "",
+            reason,
+        } => (format!("unverified approval: {reason}"), Tone::Error),
+        ApprovalView::Unverified { claimed, reason } => (
+            format!("unverified approval claimed by {claimed}: {reason}"),
+            Tone::Error,
         ),
     }
 }
