@@ -10,6 +10,7 @@ mod grant;
 mod keys;
 mod landed;
 mod pairing;
+mod promise;
 mod signer;
 mod statement;
 mod verify;
@@ -34,6 +35,7 @@ pub use landed::{
 pub use pairing::{
     PairingError, pairing_code, parse_request, parse_response, request_line, response_line,
 };
+pub use promise::{Platform, promise};
 pub use signer::{ApprovalSigner, SignError};
 pub use statement::{ApprovalStatement, Basis, LineError, Method, SignedApproval};
 pub use verify::{Expected, RowState, UnverifiedReason, WeakerReason, verify, verify_line};

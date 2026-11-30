@@ -15285,6 +15285,7 @@ dependencies = [
  "agent_skills",
  "anyhow",
  "audio",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
  "bongos_pools",
