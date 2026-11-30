@@ -2170,10 +2170,10 @@ impl Shared {
                     .tx(
                         Stores::of(hold.store),
                         BTreeSet::new(),
-                        Box::new(move |mut machine, mut project| {
+                        Box::new(move |machine, project| {
                             let table = match target.store {
-                                StoreKind::Machine => machine.as_deref_mut(),
-                                StoreKind::Project => project.as_deref_mut(),
+                                StoreKind::Machine => machine,
+                                StoreKind::Project => project,
                             };
                             let Some(table) = table else {
                                 return Ok(None);
