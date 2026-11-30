@@ -250,6 +250,13 @@
     },
   },
   {
+    "context": "RepositoryTreesView",
+    "bindings": {
+      "enter": "menu::Confirm",
+      "g": "repository::RefreshTrees",
+    },
+  },
+  {
     "context": "ProposalView",
     "bindings": {
       "enter": "proposal::Descend",

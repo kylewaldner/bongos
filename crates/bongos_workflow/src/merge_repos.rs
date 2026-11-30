@@ -62,6 +62,72 @@ pub fn declared_repos(with: &toml::Table) -> Result<Option<Vec<String>>, String>
     Ok(Some(names))
 }
 
+/// What a merge key landed so far in a run that landed some of its repositories but not all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartlyLanded {
+    pub key: NodeKey,
+    /// The repositories merged, in the order of the merge.
+    pub merged: Vec<String>,
+    /// The repositories not merged yet, in the order of the merge; the first is the one that failed
+    /// when `failed` is true.
+    pub rest: Vec<String>,
+    /// Whether the run stopped at the key (it failed, or the key is held).
+    pub failed: bool,
+}
+
+impl PartlyLanded {
+    /// "app merged, docs failed" (or "docs pending" while the merge still runs).
+    pub fn text(&self) -> String {
+        let next = self.rest.first().map(String::as_str).unwrap_or("");
+        let verb = if self.failed { "failed" } else { "pending" };
+        format!("{} merged, {next} {verb}", self.merged.join(", "))
+    }
+}
+
+/// The last merge key of the run (in log order) that has some but not all of its repositories
+/// merged. `task_repositories` is the task's list, the default of a merge without `with.repos`.
+pub fn partly_landed(
+    state: &bongos_workflow_model::RunState,
+    definition: &Definition,
+    task_repositories: &[String],
+) -> Option<PartlyLanded> {
+    let mut keys: Vec<&NodeKey> = state
+        .finished
+        .iter()
+        .map(|finished| &finished.key)
+        .filter(|key| state.repos_merged.contains_key(*key))
+        .collect();
+    keys.extend(
+        state
+            .repos_merged
+            .keys()
+            .filter(|key| !keys.contains(key))
+            .collect::<Vec<_>>(),
+    );
+    let key = keys.last().copied()?;
+    let done = state.repos_merged.get(key)?;
+    let declared = definition
+        .node(&key.node)
+        .and_then(|node| declared_repos(&node.with).ok().flatten());
+    let order = declared.unwrap_or_else(|| task_repositories.to_vec());
+    let (merged, rest): (Vec<String>, Vec<String>) = order
+        .into_iter()
+        .partition(|name| done.iter().any(|merge| &merge.repo == name));
+    if merged.is_empty() || rest.is_empty() {
+        return None;
+    }
+    let failed = matches!(
+        state.ended,
+        Some((bongos_workflow_model::record::EndState::Failed, _))
+    ) || state.held.contains_key(key);
+    Some(PartlyLanded {
+        key: key.clone(),
+        merged,
+        rest,
+        failed,
+    })
+}
+
 /// Refuses a `with.repos` that names a repository not in `repositories` (the task's).
 pub fn check_declared(names: &[String], repositories: &[String]) -> Result<(), String> {
     match names.iter().find(|name| !repositories.contains(name)) {

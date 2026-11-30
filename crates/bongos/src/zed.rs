@@ -5722,6 +5722,7 @@ mod tests {
                 "recent_projects",
                 "remote_debug",
                 "repl",
+                "repository",
                 "search",
                 "settings",
                 "settings_editor",
