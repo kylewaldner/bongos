@@ -473,6 +473,10 @@ fn recording_gh(record: &Path, stdout: &str) -> (TempDir, PathBuf) {
 
 /// Whether the real OS sandbox works here; prints why a sandbox row is skipped.
 fn sandbox_ready(place: &Place) -> bool {
+    sandbox::hidden::set(vec![
+        tempfile::tempdir().unwrap().keep(),
+        std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap()).join("bus"),
+    ]);
     // The sandbox mounts an empty /tmp, which would hide a worktree there.
     if place.worktree.starts_with("/tmp") {
         println!("skipped: the temp directory is under /tmp, which the sandbox hides");

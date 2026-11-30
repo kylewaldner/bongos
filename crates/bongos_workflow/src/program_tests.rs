@@ -1453,6 +1453,10 @@ fn tip_subject(fixture: &Fixture, branch: &str) -> Option<String> {
 /// Puts `fixture`'s runner on the real OS sandbox; `false` (the test skips) when the sandbox
 /// cannot be created here.
 fn use_real_sandbox(fixture: &mut Fixture) -> bool {
+    sandbox::hidden::set(vec![
+        tempfile::tempdir().unwrap().keep(),
+        std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap()).join("bus"),
+    ]);
     // Bubblewrap hides the host's /tmp behind its own, so a fixture there cannot be sandboxed.
     if fixture.root.path().starts_with("/tmp") {
         eprintln!("skipped: the fixture is under /tmp");

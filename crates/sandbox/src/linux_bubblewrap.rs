@@ -175,10 +175,14 @@ fn probe_bwrap(bwrap: &Path, bwrap_args: &[String]) -> bool {
 /// `proxy_socket_path` is the host pathname Unix socket used for
 /// [`NetworkAccess::LocalhostPort`]. It is bind-mounted to a unique path inside
 /// the sandbox where the bridge connects to it.
+///
+/// `hidden` lists paths the command must not reach (see [`crate::hidden`]);
+/// they are mounted over after every other bind.
 pub fn build_bwrap_args(
     writable_directories: &[&Path],
     protected_git_dirs: &[&Path],
     read_only_masks: &[&Path],
+    hidden: &[PathBuf],
     permissions: SandboxPermissions,
     cwd: Option<&Path>,
     proxy_socket_path: Option<&Path>,
@@ -190,6 +194,7 @@ pub fn build_bwrap_args(
         writable_directories,
         protected_git_dirs,
         read_only_masks,
+        hidden,
         permissions,
         cwd,
         proxy_socket_path,
@@ -201,6 +206,7 @@ fn build_bwrap_args_with_proxy_socket_sandbox_path(
     writable_directories: &[&Path],
     protected_git_dirs: &[&Path],
     read_only_masks: &[&Path],
+    hidden: &[PathBuf],
     permissions: SandboxPermissions,
     cwd: Option<&Path>,
     proxy_socket_path: Option<&Path>,
@@ -299,6 +305,8 @@ fn build_bwrap_args_with_proxy_socket_sandbox_path(
         NetworkAccess::All => {}
     }
 
+    push_hidden(&mut args, hidden);
+
     if let Some(cwd) = cwd {
         args.push("--chdir".to_string());
         args.push(cwd.to_string_lossy().into_owned());
@@ -320,6 +328,30 @@ fn unique_proxy_socket_sandbox_path() -> PathBuf {
         "{PROXY_SOCKET_SANDBOX_PATH_PREFIX}-{}-{counter}.sock",
         std::process::id()
     ))
+}
+
+/// Mount over each hidden path that exists, after every other bind so no
+/// earlier bind can expose it again (later binds win): a directory gets an
+/// empty tmpfs, anything else (a socket) gets `/dev/null`. A missing path is
+/// skipped. These are the plain `--tmpfs`/`--ro-bind` forms, never the `-try`
+/// ones, so a path that vanishes before launch makes `bwrap` fail the start
+/// (it can't create the mount point on the read-only root) instead of running
+/// the command with the path reachable; with a writable root `bwrap` recreates
+/// the path empty and mounts over it, so it stays hidden either way.
+fn push_hidden(args: &mut Vec<String>, hidden: &[PathBuf]) {
+    for path in hidden {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            continue;
+        };
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let target = canonical.to_string_lossy().into_owned();
+        if metadata.is_dir() {
+            args.push("--tmpfs".to_string());
+            args.push(target);
+        } else {
+            push_bind(args, "--ro-bind", "/dev/null", &target);
+        }
+    }
 }
 
 fn push_bind(args: &mut Vec<String>, flag: &str, source: &str, destination: &str) {
@@ -346,7 +378,16 @@ fn prepare_sandbox(
     // The probe only checks whether a sandbox can be created at all, so Git
     // protection (which doesn't affect createability) is irrelevant here.
     // Read-only masks don't affect createability either.
-    let bwrap_args = build_bwrap_args(writable_dirs, &[], &[], permissions, cwd, proxy_socket_path);
+    // Hidden paths don't affect createability either.
+    let bwrap_args = build_bwrap_args(
+        writable_dirs,
+        &[],
+        &[],
+        &[],
+        permissions,
+        cwd,
+        proxy_socket_path,
+    );
     if !probe_bwrap(&bwrap, &bwrap_args) {
         return Err(LauncherStatus::SandboxProbeFailed);
     }
@@ -370,12 +411,17 @@ pub fn check_can_create_sandbox(
 ///
 /// The host `proxy_socket_path` is bind-mounted to a per-invocation unique path
 /// inside the sandbox, and that same in-sandbox path is handed to the bridge.
+///
+/// `hidden` lists paths mounted over so the command can't reach them, and
+/// `unset_env` lists variables `bwrap` removes from the command's environment.
 pub fn wrap_invocation(
     bridge_program: &str,
     permissions: SandboxPermissions,
     writable_dirs: &[&Path],
     protected_git_dirs: &[&Path],
     read_only_masks: &[&Path],
+    hidden: &[PathBuf],
+    unset_env: &[&str],
     cwd: Option<&Path>,
     program: &str,
     args: &[String],
@@ -412,11 +458,16 @@ pub fn wrap_invocation(
         writable_dirs,
         protected_git_dirs,
         read_only_masks,
+        hidden,
         permissions,
         cwd,
         proxy_socket_path,
         proxy_socket_sandbox_path.as_deref(),
     );
+    for name in unset_env {
+        bwrap_args.push("--unsetenv".to_string());
+        bwrap_args.push((*name).to_string());
+    }
     bwrap_args.push("--".to_string());
 
     match permissions.network {
@@ -667,6 +718,7 @@ mod tests {
             &[missing.as_path()],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
             None,
             None,
@@ -691,6 +743,7 @@ mod tests {
             &[writable.path()],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
             Some(writable.path()),
             None,
@@ -710,10 +763,19 @@ mod tests {
 
     #[test]
     fn test_build_bwrap_args_network_namespace_follows_permission() {
-        let denied = build_bwrap_args(&[], &[], &[], SandboxPermissions::default(), None, None);
+        let denied = build_bwrap_args(
+            &[],
+            &[],
+            &[],
+            &[],
+            SandboxPermissions::default(),
+            None,
+            None,
+        );
         assert!(denied.iter().any(|arg| arg == "--unshare-net"));
 
         let allowed = build_bwrap_args(
+            &[],
             &[],
             &[],
             &[],
@@ -728,6 +790,7 @@ mod tests {
 
         let socket = PathBuf::from("/tmp/zed-proxy.sock");
         let restricted = build_bwrap_args(
+            &[],
             &[],
             &[],
             &[],
@@ -750,7 +813,7 @@ mod tests {
             network: NetworkAccess::None,
             allow_fs_write: true,
         };
-        let args = build_bwrap_args(&[], &[], &[], permissions, None, None);
+        let args = build_bwrap_args(&[], &[], &[], &[], permissions, None, None);
         assert!(windows_contains(&args, &["--bind", "/", "/"]));
         assert!(!windows_contains(&args, &["--ro-bind", "/", "/"]));
         assert!(!windows_contains(&args, &["--tmpfs", "/tmp"]));
@@ -768,6 +831,7 @@ mod tests {
             &[writable.path()],
             &[git_dir.as_path()],
             &[mask.as_path()],
+            &[],
             SandboxPermissions::default(),
             None,
             None,
@@ -806,6 +870,7 @@ mod tests {
         };
         let args = build_bwrap_args_with_proxy_socket_sandbox_path(
             &[writable.path()],
+            &[],
             &[],
             &[],
             permissions,
@@ -925,6 +990,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             permissions,
             None,
             proxy_socket_path,
@@ -954,6 +1020,150 @@ mod tests {
                 None
             }
         })
+    }
+
+    #[test]
+    fn test_build_bwrap_args_hidden_paths_follow_every_other_bind() {
+        let writable = tempfile::tempdir().unwrap();
+        let mask = writable.path().join("masked");
+        std::fs::create_dir(&mask).unwrap();
+        let hidden_dir = writable.path().join("hosts");
+        std::fs::create_dir(&hidden_dir).unwrap();
+        let socket = PathBuf::from("/tmp/zed-proxy.sock");
+        let sandbox_socket = PathBuf::from("/tmp/zed-sandbox-test.sock");
+
+        let args = build_bwrap_args_with_proxy_socket_sandbox_path(
+            &[writable.path()],
+            &[],
+            &[mask.as_path()],
+            std::slice::from_ref(&hidden_dir),
+            SandboxPermissions {
+                network: NetworkAccess::LocalhostPort(8080),
+                allow_fs_write: false,
+            },
+            Some(writable.path()),
+            Some(socket.as_path()),
+            Some(sandbox_socket.as_path()),
+        );
+
+        let hidden_str = hidden_dir.canonicalize().unwrap();
+        let hidden_str = hidden_str.to_string_lossy().into_owned();
+        let hidden_at = args
+            .windows(2)
+            .position(|window| window[0] == "--tmpfs" && window[1] == hidden_str)
+            .expect("the hidden directory gets a tmpfs");
+        let last_bind_at = args
+            .iter()
+            .enumerate()
+            .filter(|(index, arg)| {
+                *index != hidden_at && matches!(arg.as_str(), "--bind" | "--ro-bind" | "--tmpfs")
+            })
+            .map(|(index, _)| index)
+            .max()
+            .unwrap();
+        assert!(
+            hidden_at > last_bind_at,
+            "the hidden entry must follow every other bind: {args:?}"
+        );
+        assert!(windows_contains(
+            &args,
+            &["--bind", "/tmp/zed-proxy.sock", "/tmp/zed-sandbox-test.sock"]
+        ));
+    }
+
+    #[test]
+    fn test_build_bwrap_args_skips_a_missing_hidden_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-there");
+        let with_missing = build_bwrap_args(
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&missing),
+            SandboxPermissions::default(),
+            None,
+            None,
+        );
+        let without = build_bwrap_args(
+            &[],
+            &[],
+            &[],
+            &[],
+            SandboxPermissions::default(),
+            None,
+            None,
+        );
+        assert_eq!(with_missing, without);
+        let missing_str = missing.to_string_lossy().into_owned();
+        assert!(!with_missing.contains(&missing_str));
+    }
+
+    #[test]
+    fn test_build_bwrap_args_binds_dev_null_over_a_hidden_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("bus");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+
+        let args = build_bwrap_args(
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&socket_path),
+            SandboxPermissions::default(),
+            None,
+            None,
+        );
+
+        let socket_str = socket_path.canonicalize().unwrap();
+        let socket_str = socket_str.to_string_lossy().into_owned();
+        assert!(
+            windows_contains(&args, &["--ro-bind", "/dev/null", &socket_str]),
+            "a hidden socket is covered by /dev/null: {args:?}"
+        );
+        assert!(!windows_contains(&args, &["--tmpfs", &socket_str]));
+    }
+
+    #[test]
+    fn test_build_bwrap_args_without_hidden_paths_is_unchanged() {
+        let writable = tempfile::tempdir().unwrap();
+        let args = build_bwrap_args(
+            &[writable.path()],
+            &[],
+            &[],
+            &[],
+            SandboxPermissions {
+                network: NetworkAccess::All,
+                allow_fs_write: false,
+            },
+            None,
+            None,
+        );
+        let writable_str = writable.path().canonicalize().unwrap();
+        let writable_str = writable_str.to_string_lossy().into_owned();
+        let expected: Vec<String> = [
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            &writable_str,
+            &writable_str,
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-pid",
+            "--unshare-cgroup-try",
+            "--die-with-parent",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        assert_eq!(args, expected);
     }
 
     fn windows_contains(haystack: &[String], needle: &[&str]) -> bool {

@@ -98,11 +98,15 @@ impl SeatbeltConfigFile {
     ///
     /// `read_only_masks` lists paths (usually inside a writable directory)
     /// whose writes are denied in place; reads stay allowed.
+    ///
+    /// `hidden` lists paths whose Unix sockets the command may not connect to
+    /// (see [`crate::hidden`]).
     pub fn new(
         writable_directories: &[&Path],
         protected_paths: &[&Path],
         allowed_unix_socket_paths: &[&Path],
         read_only_masks: &[&Path],
+        hidden: &[PathBuf],
         permissions: SandboxPermissions,
     ) -> Result<Self> {
         let mut file =
@@ -113,6 +117,7 @@ impl SeatbeltConfigFile {
             protected_paths,
             allowed_unix_socket_paths,
             read_only_masks,
+            hidden,
             permissions,
         )?;
         file.write_all(config.as_bytes())
@@ -151,6 +156,7 @@ impl SeatbeltConfigFile {
 ///   disabled. This does not permit sending packets to other machines.
 /// * `read_only_masks` - Paths whose writes are denied in place even when they
 ///   fall under a writable directory. Reads stay allowed.
+/// * `hidden` - Paths whose Unix sockets the command may not connect to.
 /// * `permissions` - Sandbox relaxations requested for this command.
 ///
 /// # Returns
@@ -163,6 +169,7 @@ pub fn wrap_invocation(
     protected_paths: &[&Path],
     allowed_unix_socket_paths: &[&Path],
     read_only_masks: &[&Path],
+    hidden: &[PathBuf],
     permissions: SandboxPermissions,
 ) -> Result<(String, Vec<String>, SeatbeltConfigFile)> {
     let config_file = SeatbeltConfigFile::new(
@@ -170,6 +177,7 @@ pub fn wrap_invocation(
         protected_paths,
         allowed_unix_socket_paths,
         read_only_masks,
+        hidden,
         permissions,
     )?;
 
@@ -229,6 +237,7 @@ fn generate_seatbelt_config(
     protected_paths: &[&Path],
     allowed_unix_socket_paths: &[&Path],
     read_only_masks: &[&Path],
+    hidden: &[PathBuf],
     permissions: SandboxPermissions,
 ) -> Result<String> {
     // Canonicalize each writable path to resolve symlinks (e.g.,
@@ -418,6 +427,28 @@ fn generate_seatbelt_config(
         }
     }
 
+    // Hidden paths come last: in Seatbelt a later matching rule wins, so these
+    // denies hold over the socket allows and `(allow network*)` above. Like
+    // the socket allows, the path is emitted as given (plus its canonical form
+    // when that differs), since Seatbelt may match either.
+    for path in hidden {
+        let mut forms = vec![path.clone()];
+        if let Ok(canonical) = path.canonicalize()
+            && canonical != *path
+        {
+            forms.push(canonical);
+        }
+        for form in forms {
+            let escaped_path = escape_sandbox_path(&form)?;
+            config.push_str(&format!(
+                r#"
+; Keep a hidden path's Unix sockets unreachable
+(deny network-outbound (remote unix-socket (subpath "{escaped_path}")))
+"#
+            ));
+        }
+    }
+
     Ok(config)
 }
 
@@ -449,6 +480,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -465,6 +497,7 @@ mod tests {
         let dir = PathBuf::from("/Users/test/projects/myproject");
         let config = generate_seatbelt_config(
             &[dir.as_path()],
+            &[],
             &[],
             &[],
             &[],
@@ -490,6 +523,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -509,6 +543,7 @@ mod tests {
             &[protected.as_path()],
             &[],
             &[mask.as_path()],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -533,6 +568,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -548,6 +584,7 @@ mod tests {
             &[dir.as_path()],
             &[],
             &[socket_path.as_path()],
+            &[],
             &[],
             SandboxPermissions::default(),
         )
@@ -616,6 +653,7 @@ mod tests {
             &[],
             &[socket_path.as_path(), canonical_socket_path.as_path()],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -641,6 +679,7 @@ mod tests {
         let config = generate_seatbelt_config(
             &[dir.as_path()],
             &[protected.as_path()],
+            &[],
             &[],
             &[],
             SandboxPermissions::default(),
@@ -674,6 +713,7 @@ mod tests {
             ],
             &[temp_dir.path()],
             &[protected_file.as_path()],
+            &[],
             &[],
             &[],
             SandboxPermissions::default(),
@@ -719,6 +759,7 @@ mod tests {
             &[protected_file.as_path()],
             &[],
             &[],
+            &[],
             SandboxPermissions {
                 network: NetworkAccess::None,
                 allow_fs_write: true,
@@ -751,6 +792,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions {
                 network: NetworkAccess::All,
                 allow_fs_write: false,
@@ -769,6 +811,7 @@ mod tests {
         let dir = PathBuf::from("/Users/test/projects/myproject");
         let config = generate_seatbelt_config(
             &[dir.as_path()],
+            &[],
             &[],
             &[],
             &[],
@@ -794,6 +837,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -802,6 +846,50 @@ mod tests {
         assert!(config.contains("/private/tmp/zed-agent-command"));
         assert!(!config.contains("; Allow unrestricted filesystem writes"));
         assert!(!config.contains("(allow network*)"));
+    }
+
+    #[test]
+    fn test_generate_seatbelt_config_denies_hidden_unix_sockets_last() {
+        let dir = PathBuf::from("/Users/test/projects/myproject");
+        let socket_path = PathBuf::from("/private/tmp/com.example.test/Listeners");
+        let hidden = PathBuf::from("/Users/test/not-there/gh \"hosts\"");
+        let config = generate_seatbelt_config(
+            &[dir.as_path()],
+            &[],
+            &[socket_path.as_path()],
+            &[],
+            std::slice::from_ref(&hidden),
+            SandboxPermissions {
+                network: NetworkAccess::All,
+                allow_fs_write: false,
+            },
+        )
+        .unwrap();
+
+        let deny = "(deny network-outbound (remote unix-socket (subpath \"/Users/test/not-there/gh \\\"hosts\\\"\")))";
+        let deny_at = config.find(deny).expect("hidden path deny rule is present");
+        let allow_at = config
+            .find("(literal \"/private/tmp/com.example.test/Listeners\")")
+            .expect("socket allow is present");
+        let network_at = config.find("(allow network*)").expect("network allow");
+        assert!(deny_at > allow_at, "hidden deny must follow socket allows");
+        assert!(deny_at > network_at, "hidden deny must follow network allow");
+        assert_eq!(config.matches("remote unix-socket (subpath").count(), 1);
+
+        let without = generate_seatbelt_config(
+            &[dir.as_path()],
+            &[],
+            &[socket_path.as_path()],
+            &[],
+            &[],
+            SandboxPermissions {
+                network: NetworkAccess::All,
+                allow_fs_write: false,
+            },
+        )
+        .unwrap();
+        assert!(!without.contains("(deny network-outbound"));
+        assert!(config.starts_with(&without));
     }
 
     #[test]
@@ -832,6 +920,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -853,6 +942,7 @@ mod tests {
             "/bin/sh",
             &["-c".to_string(), "cat /etc/hosts".to_string()],
             &[temp_dir.path()],
+            &[],
             &[],
             &[],
             &[],
@@ -884,6 +974,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -909,6 +1000,7 @@ mod tests {
             "/bin/sh",
             &["-c".to_string(), "echo test 2>/dev/null".to_string()],
             &[temp_dir.path()],
+            &[],
             &[],
             &[],
             &[],
@@ -945,6 +1037,7 @@ mod tests {
                 format!("echo 'hello' > '{}'", test_file.display()),
             ],
             &[temp_dir.path()],
+            &[],
             &[],
             &[],
             &[],
@@ -986,6 +1079,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -1017,6 +1111,7 @@ mod tests {
                 format!("echo 'hello' > '{}'", test_file.display()),
             ],
             &[temp_dir.path()],
+            &[],
             &[],
             &[],
             &[],
@@ -1052,6 +1147,7 @@ mod tests {
                 format!("echo 'hello' > '{}'", test_file.display()),
             ],
             &[project_dir.path()],
+            &[],
             &[],
             &[],
             &[],
@@ -1093,6 +1189,7 @@ mod tests {
                 format!("echo 'hello' > '{}'", forbidden_file.display()),
             ],
             &[project_dir.path()],
+            &[],
             &[],
             &[],
             &[],

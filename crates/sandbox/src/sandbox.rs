@@ -8,16 +8,22 @@
 //!
 //! # D-Bus session bus
 //!
-//! On Linux the session bus (`$XDG_RUNTIME_DIR/bus`, usually `/run/user/<uid>/bus`) stays
-//! reachable inside the sandbox: the whole filesystem is bound read-only, and connecting to a
-//! Unix socket is not a write, so a sandboxed program can talk to every service on the user's
-//! bus. That includes the Secret Service (the keyring, where `gh` and other tools keep their
-//! tokens) and `systemd --user` (which can start units outside the sandbox). This is accepted on
-//! purpose: hiding the bus would break tools that read their login from the keyring (`gh` would
-//! then need `GH_TOKEN`). The sandbox therefore is not a boundary against the session bus: treat
-//! a sandboxed program as able to read the user's stored secrets and to run code as the user
-//! through the bus. Through the bus a sandboxed program can also get around the filesystem and
-//! network policies, so they bind only programs that do not use the bus.
+//! When hidden paths are set (see [`hidden`]) and they include the session bus
+//! (`$XDG_RUNTIME_DIR/bus`, usually `/run/user/<uid>/bus`, or the path in
+//! `DBUS_SESSION_BUS_ADDRESS`) and the keyring's socket, neither is reachable inside a job. Tools
+//! that read their tokens from the keyring (such as `gh`) then cannot get them inside a job and
+//! need the token some other way (for `gh`, `GH_TOKEN`). An abstract bus address has no path to
+//! hide, so a job that keeps the host network is refused and a job in its own network namespace
+//! runs without `DBUS_SESSION_BUS_ADDRESS`.
+//!
+//! With nothing hidden the bus stays reachable as before: the whole filesystem is bound
+//! read-only, and connecting to a Unix socket is not a write, so a sandboxed program can talk to
+//! every service on the user's bus. That includes the Secret Service (the keyring) and
+//! `systemd --user` (which can start units outside the sandbox). In that case the sandbox is not
+//! a boundary against the session bus: treat a sandboxed program as able to read the user's
+//! stored secrets and to run code as the user through the bus. Through the bus a sandboxed
+//! program can also get around the filesystem and network policies, so they bind only programs
+//! that do not use the bus.
 
 use std::{
     collections::HashMap,
@@ -29,6 +35,8 @@ use std::{
 use http_proxy::ProxyHandle;
 #[cfg(not(target_os = "windows"))]
 use http_proxy::{Allowlist, HostPattern, ProxyConfig, ProxyEvent, UpstreamProxy};
+
+pub mod hidden;
 
 #[cfg(target_os = "linux")]
 mod linux_bubblewrap;
@@ -568,8 +576,47 @@ impl Sandbox {
 
     #[cfg(target_os = "linux")]
     fn wrap_linux(&mut self, command: &CommandAndArgs) -> Result<WrappedCommand, SandboxError> {
+        let hidden = hidden::current();
+        self.wrap_linux_hiding(command, &hidden)
+    }
+
+    /// [`Sandbox::wrap_linux`] against an explicit hidden-path snapshot.
+    #[cfg(target_os = "linux")]
+    fn wrap_linux_hiding(
+        &mut self,
+        command: &CommandAndArgs,
+        hidden: &[PathBuf],
+    ) -> Result<WrappedCommand, SandboxError> {
         check_masks_exist(&self.read_only_masks)?;
+
+        // The command sees its own environment over the inherited one, so the
+        // bus it would use is the one named there, else the inherited one.
+        let bus_address = command
+            .env
+            .get(hidden::SESSION_BUS_VAR)
+            .cloned()
+            .or_else(|| std::env::var(hidden::SESSION_BUS_VAR).ok());
+        let abstract_bus = !hidden.is_empty()
+            && bus_address
+                .as_deref()
+                .is_some_and(hidden::is_abstract_bus_address);
+        if abstract_bus && matches!(self.network, NetSetup::Unrestricted) {
+            // Abstract sockets live in the network namespace, which this job
+            // shares with the host, and no mount can cover them.
+            return Err(SandboxError::UnsupportedPolicy(
+                hidden::ABSTRACT_BUS_REFUSAL.to_string(),
+            ));
+        }
+        let unset_env: &[&str] = if abstract_bus {
+            &[hidden::SESSION_BUS_VAR]
+        } else {
+            &[]
+        };
+
         let mut env = command.env.clone();
+        if abstract_bus {
+            env.remove(hidden::SESSION_BUS_VAR);
+        }
         let proxy = self.ensure_restricted_proxy(&mut env)?;
 
         let network = match &self.network {
@@ -612,6 +659,8 @@ impl Sandbox {
             &writable,
             &protected_git_dirs,
             &read_only_masks,
+            hidden,
+            unset_env,
             command.cwd.as_deref(),
             &command.program,
             &command.args,
@@ -655,6 +704,7 @@ impl Sandbox {
         let protected: Vec<&Path> = git_protected.iter().map(PathBuf::as_path).collect();
         let read_only_masks: Vec<&Path> =
             self.read_only_masks.iter().map(PathBuf::as_path).collect();
+        let hidden = hidden::current();
         let (program, args, config) = macos_seatbelt::wrap_invocation(
             &command.program,
             &command.args,
@@ -662,6 +712,7 @@ impl Sandbox {
             &protected,
             &[],
             &read_only_masks,
+            &hidden,
             permissions,
         )
         .map_err(map_anyhow_error)?;
@@ -1095,6 +1146,181 @@ mod tests {
                 "not absolute"
             ))
         );
+    }
+
+    /// Names the socket [`hidden_socket_connect_probe`] connects to.
+    #[cfg(target_os = "linux")]
+    const CONNECT_PROBE_VAR: &str = "SANDBOX_HIDDEN_TEST_CONNECT_PATH";
+
+    /// Does nothing in a normal run. The confined-connect test runs this test
+    /// binary inside the sandbox with only this test selected and
+    /// [`CONNECT_PROBE_VAR`] set, so it passes exactly when `connect()` does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hidden_socket_connect_probe() {
+        let Ok(path) = std::env::var(CONNECT_PROBE_VAR) else {
+            return;
+        };
+        std::os::unix::net::UnixStream::connect(&path).expect("connect to the probe socket");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn confined_policy(network: SandboxNetPolicy) -> SandboxPolicy {
+        SandboxPolicy {
+            fs: SandboxFsPolicy::Restricted {
+                writable_paths: Vec::new(),
+            },
+            network,
+            git: GitSandboxPolicy::default(),
+            read_only_masks: Vec::new(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test runs the confined command to completion"
+    )]
+    #[test]
+    fn a_confined_connect_to_a_hidden_socket_fails() {
+        let policy = confined_policy(SandboxNetPolicy::Blocked);
+        if let Err(error) = Sandbox::can_create(&policy, None) {
+            eprintln!("skipping: no usable bwrap here ({error})");
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        // The sandbox mounts a fresh tmpfs on /tmp, so the socket must live
+        // elsewhere to be reachable at all; the test binary's directory is.
+        let base = exe.parent().unwrap();
+        if base.starts_with("/tmp") {
+            eprintln!("skipping: the test binary lives under /tmp");
+            return;
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("hidden-sock-")
+            .tempdir_in(base)
+            .unwrap();
+        let socket = dir.path().join("s.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+
+        let connects = |hidden: &[PathBuf]| -> bool {
+            let mut sandbox = Sandbox::new(policy.clone()).unwrap();
+            let command = CommandAndArgs {
+                program: exe.to_str().unwrap().to_string(),
+                args: vec![
+                    "tests::hidden_socket_connect_probe".to_string(),
+                    "--exact".to_string(),
+                    "--test-threads=1".to_string(),
+                ],
+                env: HashMap::from([(
+                    CONNECT_PROBE_VAR.to_string(),
+                    socket.to_str().unwrap().to_string(),
+                )]),
+                cwd: None,
+            };
+            let wrapped = sandbox.wrap_linux_hiding(&command, hidden).unwrap();
+            std::process::Command::new(&wrapped.program)
+                .args(&wrapped.args)
+                .envs(&wrapped.env)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+
+        assert!(connects(&[]), "without hiding the socket is reachable");
+        assert!(
+            !connects(&[dir.path().to_path_buf()]),
+            "a hidden directory hides the socket in it"
+        );
+        assert!(
+            !connects(std::slice::from_ref(&socket)),
+            "a hidden socket file is unreachable"
+        );
+    }
+
+    /// Clears the process-wide hidden set when a test that changed it ends.
+    #[cfg(target_os = "linux")]
+    struct ClearHidden;
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ClearHidden {
+        fn drop(&mut self) {
+            hidden::set(Vec::new());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test runs the confined command to completion"
+    )]
+    #[test]
+    fn an_abstract_bus_is_refused_with_host_network_and_removed_without() {
+        let _lock = hidden::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _clear = ClearHidden;
+        let hosts = tempfile::tempdir().unwrap();
+        hidden::set(vec![hosts.path().to_path_buf()]);
+        let command = CommandAndArgs {
+            program: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                format!("test -z \"${{{}+set}}\"", hidden::SESSION_BUS_VAR),
+            ],
+            env: HashMap::from([(
+                hidden::SESSION_BUS_VAR.to_string(),
+                "unix:abstract=/tmp/dbus-test,guid=0".to_string(),
+            )]),
+            cwd: None,
+        };
+
+        let host_network = confined_policy(SandboxNetPolicy::Unrestricted);
+        let refused =
+            futures::executor::block_on(Sandbox::new(host_network.clone()).unwrap().wrap(&command));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the session bus is an abstract socket and cannot be hidden from a job with network access"
+        );
+
+        let own_network = confined_policy(SandboxNetPolicy::Blocked);
+        if Sandbox::can_create(&own_network, None).is_ok() {
+            let mut sandbox = Sandbox::new(own_network).unwrap();
+            let wrapped = futures::executor::block_on(sandbox.wrap(&command)).unwrap();
+            assert!(!wrapped.env.contains_key(hidden::SESSION_BUS_VAR));
+            let separator = wrapped.args.iter().position(|arg| arg == "--").unwrap();
+            assert!(
+                wrapped.args[..separator]
+                    .windows(2)
+                    .any(|pair| pair[0] == "--unsetenv" && pair[1] == hidden::SESSION_BUS_VAR),
+                "bwrap removes the variable: {:?}",
+                wrapped.args
+            );
+            assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+            let output = std::process::Command::new(&wrapped.program)
+                .args(&wrapped.args)
+                .envs(&wrapped.env)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "the job starts without the variable: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        } else {
+            eprintln!("skipping the launch half: no usable bwrap here");
+        }
+
+        // With nothing hidden the abstract address is not refused.
+        hidden::set(Vec::new());
+        let unhidden = futures::executor::block_on(Sandbox::new(host_network).unwrap().wrap(&command));
+        if let Err(error) = unhidden {
+            assert_ne!(
+                error,
+                SandboxError::UnsupportedPolicy(hidden::ABSTRACT_BUS_REFUSAL.to_string())
+            );
+        }
     }
 
     #[test]
