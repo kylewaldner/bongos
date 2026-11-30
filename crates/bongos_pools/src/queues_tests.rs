@@ -1,0 +1,709 @@
+//! Queue items: pushes into a real state store, and claims in feature 48's picks over its
+//! dispatcher with the fake host and run engine of the lane tests. The clock is the test's;
+//! nothing sleeps.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use anyhow::bail;
+use bongos_lanes::{
+    ExtensionPick, LaneTarget, PickContext, PickExtension as _, PickExtensions, StartLanes,
+    with_pick_context,
+};
+use bongos_lanes_model::{
+    AssignedWork, Author, LaneId, LaneState, PickGraph, PickTask, parse_accepting,
+};
+use bongos_pools_model::{
+    ClaimBy, Item, ItemState, QUEUES_NAMESPACE, QueueDecl, Stamp, item_key, parse_queues, seq_key,
+};
+use bongos_project_repo::{LiveSource as _, StateEvent, StateWriter};
+use bongos_workflow::{StartRequest, StartSubject};
+use bongos_workflow_model::{InputValue, UnattendedChoice, UnattendedSource};
+use gpui::TestAppContext;
+
+use crate::LANE_TABLE_KEYS;
+use crate::lanes_tests::LaneBench;
+use crate::queues::{
+    Clock, PushRefused, QUEUE_WORK, QueueBook, QueueClaims, QueuePulls, Queues, QueuesParts,
+    read_items,
+};
+
+pub(crate) const NOW: &str = "2026-03-01T10:00:00Z";
+
+/// `fixes`: a text field `test` and an optional task, which the items run on.
+pub(crate) const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, task = { type = \"task\", optional = true } }\ntask_field = \"task\"\n";
+
+pub(crate) fn clock() -> Clock {
+    Arc::new(|| NOW.to_string())
+}
+
+pub(crate) fn book(project: &str, text: &str) -> QueueBook {
+    let book = QueueBook::default();
+    book.set_text(project, text);
+    book
+}
+
+/// `count` build lanes pulling `fixes` with `priority`, running workflow `fix` with the item's
+/// `test` as its `failing` input; `extra` is added to the entry.
+pub(crate) fn pulls_table(count: u32, priority: &str, extra: &str) -> String {
+    format!(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = {count}\npulls = [{{ queue = \"fixes\", priority = \"{priority}\", workflow = \"fix\", inputs = {{ failing = \"item.test\" }}{extra} }}]\n"
+    )
+}
+
+pub(crate) fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect()
+}
+
+pub(crate) fn queues(project: &str, writer: &Arc<StateWriter>, book: &QueueBook) -> Queues {
+    Queues::new(QueuesParts {
+        project: project.to_string(),
+        writer: writer.clone(),
+        book: book.clone(),
+        secret_patterns: vec!["token=[a-z]+".to_string()],
+        now: clock(),
+    })
+}
+
+pub(crate) fn items(writer: &StateWriter) -> Vec<Item> {
+    writer
+        .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), "fixes"))
+        .unwrap()
+}
+
+/// Writes an item straight into the store, as a push of an earlier commit would have left it.
+pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
+    let item = Item {
+        id: format!("item-{seq}"),
+        queue: "fixes".to_string(),
+        seq,
+        fields: fields(pairs),
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: "kim".to_string(),
+            at: NOW.to_string(),
+        },
+        ended: None,
+        unattended: None,
+        refused: None,
+    };
+    writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&item_key("fixes", seq), toml::Value::try_from(&item)?)
+        })
+        .unwrap();
+}
+
+fn register(cx: &mut TestAppContext, book: &QueueBook) {
+    let pulls = Arc::new(QueuePulls::new(book.clone(), clock()));
+    cx.update(|cx| PickExtensions::register(pulls, cx));
+}
+
+/// The job starts of queue items, in order.
+pub(crate) fn item_jobs(bench: &LaneBench) -> Vec<StartRequest> {
+    bench
+        .engine
+        .requests()
+        .into_iter()
+        .filter(|request| request.workflow.as_deref() == Some("fix"))
+        .collect()
+}
+
+pub(crate) fn claimed(writer: &StateWriter) -> Vec<(u64, String, String)> {
+    items(writer)
+        .into_iter()
+        .filter(|item| item.state == ItemState::Claimed)
+        .map(|item| {
+            let claim = item.claim.unwrap();
+            let ClaimBy::Lane(lane) = claim.by else {
+                panic!("claimed by a trigger");
+            };
+            (item.seq, lane, claim.run)
+        })
+        .collect()
+}
+
+// PRD 9: a push appears in the store at once, as one write naming the `queues` namespace, and
+// is no landing and makes no working copy.
+#[gpui::test]
+async fn a_push_is_in_the_store_at_once_and_makes_no_working_copy(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    let mut events = bench.writer.subscribe();
+
+    let item = queues
+        .push(
+            "fixes",
+            fields(&[("test", "crates/a::b"), ("task", "top")]),
+            Some(false),
+            "kim",
+        )
+        .unwrap();
+
+    assert_eq!(item.seq, 1);
+    assert_eq!(item.state, ItemState::Open);
+    assert_eq!(item.pushed.at, NOW);
+    assert_eq!(item.unattended, Some(false));
+    assert_eq!(items(&bench.writer), vec![item]);
+    let Ok(StateEvent::Changed { namespaces, .. }) = events.try_recv() else {
+        panic!("the push sent no event");
+    };
+    assert_eq!(namespaces, vec![QUEUES_NAMESPACE.to_string()]);
+    assert!(events.try_recv().is_err(), "one write, one event");
+    assert!(
+        bench
+            .writer
+            .read(|read| read.landings())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !bench.root().join("project/working-copies").exists(),
+        "a push makes no working copy"
+    );
+
+    let second = queues
+        .push("fixes", fields(&[("test", "c")]), None, "a script")
+        .unwrap();
+    assert_eq!(second.seq, 2);
+    assert_eq!(
+        items(&bench.writer)
+            .iter()
+            .map(|item| item.seq)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
+
+#[gpui::test]
+async fn a_refused_push_writes_nothing(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    let generation = bench.writer.generation().unwrap();
+
+    let refused = |pairs: &[(&str, &str)], queue: &str| {
+        queues.push(queue, fields(pairs), None, "kim").unwrap_err()
+    };
+    assert_eq!(
+        refused(&[("test", "a")], "nope"),
+        PushRefused::NoQueue("nope".to_string())
+    );
+    assert_eq!(
+        refused(&[], "fixes"),
+        PushRefused::Fields("queue `fixes`: item field `test` is required".to_string())
+    );
+    assert!(matches!(
+        refused(&[("test", "a"), ("task", "no-such-task")], "fixes"),
+        PushRefused::Fields(_)
+    ));
+    let secret = refused(&[("test", "see token=abc")], "fixes");
+    assert_eq!(
+        secret,
+        PushRefused::Secret {
+            field: "test".to_string()
+        }
+    );
+    assert!(secret.to_string().starts_with("item fields hold no secret"));
+
+    assert_eq!(bench.writer.generation().unwrap(), generation);
+    assert!(items(&bench.writer).is_empty());
+    let seq = bench
+        .writer
+        .read(|read| read.kv(QUEUES_NAMESPACE).get(&seq_key("fixes")))
+        .unwrap();
+    assert_eq!(seq, None);
+}
+
+#[gpui::test]
+async fn concurrent_pushes_each_get_their_own_place(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    std::thread::scope(|scope| {
+        for pusher in 0..4 {
+            let queues = &queues;
+            scope.spawn(move || {
+                for n in 0..5 {
+                    let test = format!("pusher {pusher} test {n}");
+                    queues
+                        .push("fixes", fields(&[("test", &test)]), None, "a script")
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let pushed = items(&bench.writer);
+    assert_eq!(
+        pushed.iter().map(|item| item.seq).collect::<Vec<_>>(),
+        (1..=20).collect::<Vec<u64>>()
+    );
+    let tests: BTreeSet<&String> = pushed.iter().map(|item| &item.fields["test"]).collect();
+    assert_eq!(tests.len(), 20);
+}
+
+// PRD 10: a `before_picker` item is taken before a ready leaf, claimed with the run id of the
+// job, whose inputs come from the item; the lane's owner record is left alone.
+#[gpui::test]
+async fn a_before_picker_item_is_taken_before_a_ready_leaf(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    queues("p", &bench.writer, &book)
+        .push("fixes", fields(&[("test", "crates/a::b")]), None, "kim")
+        .unwrap();
+
+    let _started = bench.start(cx).await;
+
+    let jobs = item_jobs(&bench);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        bench.engine.job_tasks(),
+        [""],
+        "the leaf waits behind the item"
+    );
+    let job = &jobs[0];
+    assert!(matches!(job.subject, StartSubject::Project { .. }));
+    assert_eq!(
+        job.overrides.get("failing"),
+        Some(&InputValue::Text("crates/a::b".to_string()))
+    );
+    let lane = bench.lane(1);
+    let record = lane.job.unwrap();
+    assert_eq!(record.extension.as_deref(), Some(QUEUE_WORK));
+    assert_eq!(job.run_id.as_ref(), Some(&record.run_id));
+    assert_eq!(
+        claimed(&bench.writer),
+        vec![(1, "build-1".to_string(), record.run_id)]
+    );
+    let item = &items(&bench.writer)[0];
+    assert_eq!(item.claim.as_ref().unwrap().since, NOW);
+    assert!(
+        bench.state().owners.is_empty(),
+        "no owner record is written"
+    );
+}
+
+// PRD 10: an `after_picker` item is taken only when the picker has nothing for the lane.
+#[gpui::test]
+async fn an_after_picker_item_waits_until_the_picker_has_nothing(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "after_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    queues("p", &bench.writer, &book)
+        .push("fixes", fields(&[("test", "t")]), None, "kim")
+        .unwrap();
+
+    let _started = bench.start(cx).await;
+    assert_eq!(bench.engine.job_tasks(), ["a"]);
+    assert!(item_jobs(&bench).is_empty());
+    assert_eq!(items(&bench.writer)[0].state, ItemState::Open);
+
+    bench.finish("a", cx);
+    assert_eq!(item_jobs(&bench).len(), 1);
+    assert_eq!(claimed(&bench.writer).len(), 1);
+}
+
+// First use: a lane kind with no `pulls` entry, or no eligible open item, passes to the picker.
+#[gpui::test]
+async fn with_no_pulls_or_no_item_the_picker_decides(cx: &mut TestAppContext) {
+    let plain = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n";
+    let bench = LaneBench::new("p", plain, &["a"]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    let _started = bench.start(cx).await;
+    assert_eq!(bench.engine.job_tasks(), ["a"]);
+    assert!(claimed(&bench.writer).is_empty());
+
+    let empty = LaneBench::new("q", &pulls_table(1, "before_picker", ""), &["a"]);
+    book.set_text("q", FIXES);
+    let _started = empty.start(cx).await;
+    assert_eq!(empty.engine.job_tasks(), ["a"]);
+}
+
+// PRD 13: two lanes free in one pass with one item: exactly one claims it.
+#[gpui::test]
+async fn two_free_lanes_and_one_item_make_one_claim(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    put_item(&bench.writer, 1, &[("test", "t")]);
+
+    let _started = bench.start(cx).await;
+
+    assert_eq!(item_jobs(&bench).len(), 1);
+    let claims = claimed(&bench.writer);
+    assert_eq!(claims.len(), 1);
+    let holders: Vec<String> = bench
+        .state()
+        .lanes
+        .values()
+        .filter(|lane| lane.job.is_some())
+        .map(|lane| lane.id().to_string())
+        .collect();
+    assert_eq!(holders, vec![claims[0].1.clone()]);
+}
+
+// The entry's workflow has room under its instances, counted in the pick's transaction: with
+// one instance of `fix`, two lanes and two items make one claim.
+#[gpui::test]
+async fn an_item_waits_for_room_under_its_workflows_instances(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &[]);
+    bench
+        .engine
+        .limits
+        .borrow_mut()
+        .insert("fix".to_string(), 1);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    put_item(&bench.writer, 2, &[("test", "u")]);
+
+    let _started = bench.start(cx).await;
+
+    let claims = claimed(&bench.writer);
+    assert_eq!(claims.iter().map(|claim| claim.0).collect::<Vec<_>>(), [1]);
+    assert_eq!(items(&bench.writer)[1].state, ItemState::Open);
+}
+
+// An item is taken only when its task is in master and no lane job or other claim is on it.
+#[gpui::test]
+async fn an_item_on_a_busy_or_missing_task_is_not_taken(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    let started = bench.start(cx).await;
+    // The first lane took leaf `a` before any item was pushed.
+    assert_eq!(bench.engine.job_tasks(), ["a"]);
+
+    put_item(&bench.writer, 1, &[("test", "t"), ("task", "gone")]);
+    put_item(&bench.writer, 2, &[("test", "t"), ("task", "a")]);
+    let dispatcher = started.dispatcher.unwrap();
+    cx.update(|cx| dispatcher.pick_now(cx));
+    cx.run_until_parked();
+    assert!(claimed(&bench.writer).is_empty(), "a lane job is on task a");
+
+    bench.finish("a", cx);
+    let claims = claimed(&bench.writer);
+    assert_eq!(claims.iter().map(|claim| claim.0).collect::<Vec<_>>(), [2]);
+    let jobs = item_jobs(&bench);
+    assert_eq!(jobs.len(), 1);
+    assert!(
+        matches!(&jobs[0].subject, StartSubject::Task { id, .. } if id == "a"),
+        "the item's job runs on its task"
+    );
+
+    // A second item on the same task waits while the first is claimed.
+    put_item(&bench.writer, 3, &[("test", "u"), ("task", "a")]);
+    cx.update(|cx| dispatcher.pick_now(cx));
+    cx.run_until_parked();
+    assert_eq!(claimed(&bench.writer).len(), 1);
+}
+
+// A stopped lane takes no item.
+#[gpui::test]
+async fn a_stopped_lane_claims_nothing(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    let started = bench.start(cx).await;
+    cx.update(|cx| {
+        bench
+            .lanes
+            .stop(LaneTarget::All, Author::Person("kim".to_string()), cx)
+            .unwrap()
+    });
+    cx.run_until_parked();
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    cx.update(|cx| started.dispatcher.clone().unwrap().pick_now(cx));
+    cx.run_until_parked();
+    assert!(claimed(&bench.writer).is_empty());
+    assert_eq!(bench.lane(1).state, LaneState::Stopped);
+}
+
+// Several projects: each lane takes items of its own project only.
+#[gpui::test]
+async fn lanes_take_items_of_their_own_project(cx: &mut TestAppContext) {
+    let first = LaneBench::new("p1", &pulls_table(1, "before_picker", ""), &[]);
+    let second = LaneBench::new("p2", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p1", FIXES);
+    book.set_text("p2", FIXES);
+    register(cx, &book);
+    queues("p1", &first.writer, &book)
+        .push("fixes", fields(&[("test", "t")]), None, "kim")
+        .unwrap();
+
+    let _first = first.start(cx).await;
+    let _second = second.start(cx).await;
+
+    assert_eq!(claimed(&first.writer).len(), 1);
+    assert!(claimed(&second.writer).is_empty());
+    assert!(item_jobs(&second).is_empty());
+}
+
+// The unattended choice, first that states it: the start's override, the item, the pulls entry,
+// the queue, the lane kind, then the project, recorded with its source.
+#[gpui::test]
+async fn the_unattended_choice_follows_start_item_pulls_queue_kind_project(
+    cx: &mut TestAppContext,
+) {
+    let queue_unattended = |value: &str| format!("{FIXES}unattended = {value}\n");
+    struct Case {
+        start: Option<bool>,
+        item: Option<bool>,
+        pulls: &'static str,
+        queue: String,
+        kind: &'static str,
+        expected: UnattendedChoice,
+    }
+    let choice = |value, source| UnattendedChoice { value, source };
+    let cases = [
+        Case {
+            start: Some(true),
+            item: Some(false),
+            pulls: ", unattended = false",
+            queue: queue_unattended("false"),
+            kind: "unattended = false\n",
+            expected: choice(true, UnattendedSource::Start),
+        },
+        Case {
+            start: None,
+            item: Some(false),
+            pulls: ", unattended = true",
+            queue: queue_unattended("true"),
+            kind: "unattended = true\n",
+            expected: choice(false, UnattendedSource::Queue),
+        },
+        Case {
+            start: None,
+            item: None,
+            pulls: ", unattended = false",
+            queue: queue_unattended("true"),
+            kind: "unattended = true\n",
+            expected: choice(false, UnattendedSource::Queue),
+        },
+        Case {
+            start: None,
+            item: None,
+            pulls: "",
+            queue: queue_unattended("false"),
+            kind: "unattended = true\n",
+            expected: choice(false, UnattendedSource::Queue),
+        },
+        Case {
+            start: None,
+            item: None,
+            pulls: "",
+            queue: FIXES.to_string(),
+            kind: "unattended = false\n",
+            expected: choice(false, UnattendedSource::Lane),
+        },
+        Case {
+            start: None,
+            item: None,
+            pulls: "",
+            queue: FIXES.to_string(),
+            kind: "",
+            expected: choice(true, UnattendedSource::Project),
+        },
+    ];
+    let book = QueueBook::default();
+    register(cx, &book);
+    for (index, case) in cases.iter().enumerate() {
+        let project = format!("p{index}");
+        let table = format!(
+            "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n{}pulls = [{{ queue = \"fixes\", priority = \"before_picker\", workflow = \"fix\"{} }}]\n",
+            case.kind, case.pulls
+        );
+        let bench = LaneBench::new(&project, &table, &[]);
+        book.set_text(&project, &case.queue);
+        queues(&project, &bench.writer, &book)
+            .push("fixes", fields(&[("test", "t")]), case.item, "kim")
+            .unwrap();
+        let request = StartLanes {
+            bound: None,
+            max_jobs: None,
+            unattended: case.start,
+            by: Author::Person("kim".to_string()),
+        };
+        let starting = cx.update(|cx| bench.lanes.start(request, cx));
+        let _started = starting.await.unwrap();
+        cx.run_until_parked();
+        let jobs = item_jobs(&bench);
+        assert_eq!(jobs.len(), 1, "case {index}");
+        assert_eq!(jobs[0].unattended, Some(case.expected), "case {index}");
+    }
+}
+
+// While an item is claimed its task is started for the landings, and not once it is open again.
+#[gpui::test]
+async fn a_claimed_items_task_is_started_while_the_claim_lasts(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register(cx, &book);
+    put_item(&bench.writer, 1, &[("test", "t"), ("task", "a")]);
+    let claims = QueueClaims::default();
+    let source = claims.source();
+    let refresh = || {
+        bench
+            .writer
+            .read(|read| claims.refresh("p", read, &book))
+            .unwrap()
+    };
+    refresh();
+    assert!(!source.started("a"));
+
+    let _started = bench.start(cx).await;
+    refresh();
+    assert_eq!(claimed(&bench.writer).len(), 1);
+    assert!(source.started("a"));
+    assert!(!source.started("b"));
+    assert!(source.held("a").is_none(), "a claim is no move's hold");
+
+    // The claim ends (the next step settles job ends; here the item is reopened by hand).
+    put_item(&bench.writer, 1, &[("test", "t"), ("task", "a")]);
+    refresh();
+    assert!(!source.started("a"));
+    claims.forget("p");
+}
+
+/// SplitMix64, seeded, so every run checks the same orderings.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// The namespace the property test keeps its stand-in lane records in.
+const LANE_RECORDS: &str = "test-lanes";
+
+// PRD 13, property: lanes freeing together over any ordering, with some of their transactions
+// failing after the pick (a crash before the commit), never claim one item twice, and every
+// claim committed with its lane's record or not at all.
+#[gpui::test]
+async fn lanes_in_any_order_never_claim_one_item_twice(_cx: &mut TestAppContext) {
+    let decls: Vec<QueueDecl> = parse_queues(FIXES).unwrap().decls;
+    let table =
+        Arc::new(parse_accepting(&pulls_table(5, "before_picker", ""), &LANE_TABLE_KEYS).unwrap());
+    for seed in 0..150 {
+        let mut rng = Rng(seed);
+        let bench = LaneBench::new("p", &pulls_table(5, "before_picker", ""), &[]);
+        let book = QueueBook::default();
+        book.set("p", decls.clone());
+        let pulls = QueuePulls::new(book, clock());
+        let item_count = rng.below(4);
+        for seq in 1..=item_count {
+            put_item(&bench.writer, seq, &[("test", "t")]);
+        }
+        let lane_count = 2 + rng.below(4) as u32;
+        let mut order: Vec<u32> = (1..=lane_count).collect();
+        for at in (1..order.len()).rev() {
+            order.swap(at, rng.below(at as u64 + 1) as usize);
+        }
+        let context = PickContext {
+            project: "p".to_string(),
+            table: table.clone(),
+            graph: Arc::new(PickGraph::new(Vec::new(), Vec::<PickTask>::new())),
+            commit: Some("c1".to_string()),
+        };
+        let mut committed = Vec::new();
+        // Each lane asks once in the order drawn; a lane whose transaction failed asks once
+        // more after all the others.
+        let mut asks: Vec<(u32, bool)> = order
+            .iter()
+            .map(|index| (*index, rng.below(3) == 0))
+            .collect();
+        let retries: Vec<(u32, bool)> = asks
+            .iter()
+            .filter(|(_, crash)| *crash)
+            .map(|(index, _)| (*index, false))
+            .collect();
+        asks.extend(retries);
+        for (index, crash) in asks {
+            let lane = LaneId::new("build", index);
+            let outcome = with_pick_context(context.clone(), || {
+                bench.writer.transact(|tx| {
+                    let pick = pulls.before_pick(tx, &lane);
+                    if let ExtensionPick::Assign(assignment) = &pick {
+                        let run = assignment.run_id.clone().unwrap();
+                        tx.kv(LANE_RECORDS)
+                            .put(&lane.to_string(), toml::Value::String(run))?;
+                    }
+                    if crash {
+                        bail!("the host died before the commit");
+                    }
+                    Ok(pick)
+                })
+            });
+            match outcome {
+                Ok(ExtensionPick::Assign(assignment)) => {
+                    let AssignedWork::Extension { kind, payload, .. } = &assignment.work else {
+                        panic!("a queue job is extension work");
+                    };
+                    assert_eq!(kind, QUEUE_WORK);
+                    committed.push((
+                        payload["seq"].as_u64().unwrap(),
+                        lane.to_string(),
+                        assignment.run_id.clone().unwrap(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => assert!(crash, "seed {seed}: {error:#}"),
+            }
+        }
+        let mut claims = claimed(&bench.writer);
+        claims.sort();
+        committed.sort();
+        assert_eq!(claims, committed, "seed {seed}");
+        let seqs: BTreeSet<u64> = claims.iter().map(|claim| claim.0).collect();
+        assert_eq!(
+            seqs.len(),
+            claims.len(),
+            "seed {seed}: an item claimed twice"
+        );
+        assert_eq!(
+            claims.len() as u64,
+            item_count.min(u64::from(lane_count)),
+            "seed {seed}"
+        );
+        let records: BTreeMap<String, String> = bench
+            .writer
+            .read(|read| read.kv(LANE_RECORDS).scan(""))
+            .unwrap()
+            .into_iter()
+            .map(|(lane, run)| (lane, run.as_str().unwrap().to_string()))
+            .collect();
+        let expected: BTreeMap<String, String> = claims
+            .iter()
+            .map(|(_, lane, run)| (lane.clone(), run.clone()))
+            .collect();
+        assert_eq!(
+            records, expected,
+            "seed {seed}: a claim without its lane record"
+        );
+        let open = items(&bench.writer)
+            .iter()
+            .filter(|item| item.state == ItemState::Open && item.claim.is_none())
+            .count() as u64;
+        assert_eq!(open + claims.len() as u64, item_count, "seed {seed}");
+    }
+}

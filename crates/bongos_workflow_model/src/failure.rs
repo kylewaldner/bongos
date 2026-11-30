@@ -64,10 +64,13 @@ pub enum FailureReason {
     /// A merge in several repositories failed after merging at least one of them, and the node
     /// declares no `partial` route. What merged stays merged; a retry step merges the rest.
     PartlyMerged,
+    /// The node's `needs` can never be granted: an undeclared pool, a kind clash, a request that
+    /// would deadlock. Recorded like a runner's start failure.
+    PoolRefused,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 27] = [
+    pub const ALL: [FailureReason; 28] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -95,6 +98,7 @@ impl FailureReason {
         Self::SandboxRefused,
         Self::GraphEditRefused,
         Self::PartlyMerged,
+        Self::PoolRefused,
     ];
 
     /// The text the run view and the run record show.
@@ -127,6 +131,7 @@ impl FailureReason {
             Self::SandboxRefused => crate::unsandboxed::REFUSED_TEXT,
             Self::GraphEditRefused => "graph edit refused",
             Self::PartlyMerged => "partly merged",
+            Self::PoolRefused => "pool request refused",
         }
     }
 
@@ -144,7 +149,8 @@ impl FailureReason {
             | Self::OutcomePromisedNotDelivered
             | Self::ProgramResultInvalid
             | Self::NoRouteForResult
-            | Self::BranchLimitExceeded => FailureClass::Definition,
+            | Self::BranchLimitExceeded
+            | Self::PoolRefused => FailureClass::Definition,
             Self::AgentExitedNonzero
             | Self::ProgramExitedNonzero
             | Self::TurnCapHit

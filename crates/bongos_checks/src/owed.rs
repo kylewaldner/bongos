@@ -775,10 +775,7 @@ fn delete_present(tx: &mut StateTx, namespace: &str, key: &str) -> Result<()> {
 
 /// Whether the leaf with `definition` and state `record` is Done as the Work view derives it,
 /// ignoring any hold. A task with no definition is not; a task with no state row is open.
-pub(crate) fn done_looking(
-    definition: Option<&TaskDefinition>,
-    record: Option<&TaskStateRecord>,
-) -> bool {
+pub fn done_looking(definition: Option<&TaskDefinition>, record: Option<&TaskStateRecord>) -> bool {
     let Some(definition) = definition else {
         return false;
     };

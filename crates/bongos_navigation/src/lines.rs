@@ -148,6 +148,7 @@ pub(crate) fn start(
                         _ => Preview::NoCandidate,
                     }
                 }
+                SessionPreview::NoCandidate => Preview::NoCandidate,
                 SessionPreview::Confirmed => Preview::Confirmed,
                 SessionPreview::Cancelled => Preview::Cancelled,
             };

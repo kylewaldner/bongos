@@ -10,9 +10,10 @@ use gpui::{
     Action, AnyElement, App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     KeyContext, SharedString, Subscription, Task, prelude::*,
 };
-use picker::{Direction, Picker, PickerAction, PickerDelegate};
+use picker::{Direction, MinibufferHint, Picker, PickerAction, PickerDelegate};
+use theme::ActiveTheme as _;
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
-use workspace::{DismissDecision, ModalView};
+use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
 
 use crate::session::{Candidate, Core, DynamicSource, Finish, Outcome, Preview, Source, Value};
 
@@ -30,6 +31,8 @@ pub struct SessionView {
     pub(crate) picker: Entity<Picker<SessionDelegate>>,
     pub(crate) core: Rc<Core>,
     key_context: Option<KeyContext>,
+    /// Where the session opened, fixed for its life.
+    host: Option<MinibufferHost>,
     _dismiss: Subscription,
 }
 
@@ -58,11 +61,14 @@ impl SessionView {
         core.view.replace(Some(cx.entity().downgrade()));
         let history = core.history.ring(&core.history_name);
         let delegate = SessionDelegate::new(core.clone(), source, history, &initial_input);
-        let host = core.host;
+        let host_name = core.host;
+        let placement = core.placement;
+        // Fixed for the session's whole life, as the modal layer fixes it when it opens.
+        let host = workspace::minibuffer_host(host_name, placement, cx);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
                 .initial_width(rems(34.))
-                .minibuffer(host, cx)
+                .minibuffer_hosted(host_name, placement, cx)
         });
         if !initial_input.is_empty() {
             picker.update(cx, |picker, cx| {
@@ -85,8 +91,14 @@ impl SessionView {
             picker,
             core,
             key_context,
+            host,
             _dismiss: dismiss,
         }
+    }
+
+    /// Where the session was opened: the strip, a dialog, or `None` for a plain modal.
+    pub fn host(&self) -> Option<MinibufferHost> {
+        self.host
     }
 
     pub(crate) fn refresh_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -171,6 +183,24 @@ impl ModalView for SessionView {
         Some(self.core.host)
     }
 
+    fn prompt_placement(&self) -> PromptPlacement {
+        self.core.placement
+    }
+
+    fn dialog_has_preview(&self) -> bool {
+        self.core.on_preview.is_some()
+    }
+
+    /// With a preview, the prompt without its trailing colon: "Go to file: " is "Go to file".
+    fn dialog_title(&self) -> Option<SharedString> {
+        if !self.dialog_has_preview() {
+            return None;
+        }
+        let prompt = self.core.prompt.borrow();
+        let title = prompt.trim_end_matches(|c: char| c == ':' || c.is_whitespace());
+        (!title.is_empty()).then(|| SharedString::from(title.to_string()))
+    }
+
     /// Always lets the session go (a session that refused would be stranded, undrawn, when the
     /// strip goes away), and ends it as cancelled when nothing answered it yet.
     fn on_before_dismiss(
@@ -188,8 +218,10 @@ impl Render for SessionView {
         let status = self.core.status.borrow().clone();
         let status =
             (!status.is_empty()).then(|| Label::new(status).color(Color::Muted).single_line());
-        let routed = workspace::routes_to_minibuffer(self.core.host, cx);
-        let body: AnyElement = if routed {
+        let body: AnyElement = if self.host == Some(MinibufferHost::Dialog) {
+            // The dialog's footer draws the status (`PickerDelegate::minibuffer_status`).
+            div().w_full().child(self.picker.clone()).into_any_element()
+        } else if self.host == Some(MinibufferHost::Strip) {
             h_flex()
                 .w_full()
                 .items_center()
@@ -310,6 +342,15 @@ impl SessionDelegate {
             .collect()
     }
 
+    /// The kind label of every candidate that is shown, in order.
+    #[cfg(test)]
+    pub(crate) fn shown_kinds(&self) -> Vec<Option<String>> {
+        (0..self.len())
+            .filter_map(|ix| self.candidate(ix))
+            .map(|candidate| candidate.kind.as_ref().map(ToString::to_string))
+            .collect()
+    }
+
     /// The text of the detail panel for the selected candidate.
     pub(crate) fn detail_text(&self, cx: &App) -> Option<SharedString> {
         let detail = self.core.detail.as_ref()?;
@@ -371,7 +412,8 @@ impl SessionDelegate {
         };
     }
 
-    /// Tells the preview handler which candidate is selected, when that changed.
+    /// Tells the preview handler which candidate is selected, when that changed, and that none
+    /// is when the list went from some rows to none.
     pub(crate) fn highlight(&mut self, window: &mut Window, cx: &mut App) {
         let Some(on_preview) = self.core.on_preview.clone() else {
             return;
@@ -386,13 +428,14 @@ impl SessionDelegate {
             return;
         }
         self.last_highlight = value.clone();
-        let Some(value) = value else {
-            return;
+        let event = match value {
+            Some(value) => Preview::Highlight(value),
+            None => Preview::NoCandidate,
         };
         let core = self.core.clone();
         window.defer(cx, move |window, cx| {
             if !core.done.get() {
-                on_preview(Preview::Highlight(value), window, cx);
+                on_preview(event, window, cx);
             }
         });
     }
@@ -459,6 +502,26 @@ impl PickerDelegate for SessionDelegate {
 
     fn prompt_label(&self, _: &App) -> Option<SharedString> {
         Some(self.core.prompt.borrow().clone())
+    }
+
+    fn minibuffer_hints(&self, _: &App) -> Vec<MinibufferHint> {
+        self.core
+            .hints
+            .iter()
+            .map(|hint| MinibufferHint {
+                action: hint.action.boxed_clone(),
+                label: hint.label.clone(),
+            })
+            .collect()
+    }
+
+    fn minibuffer_dialog_note(&self, _: &App) -> Option<SharedString> {
+        self.core.dialog_note.clone()
+    }
+
+    fn minibuffer_status(&self, _: &App) -> Option<SharedString> {
+        let status = self.core.status.borrow();
+        (!status.is_empty()).then(|| status.clone())
     }
 
     fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {
@@ -689,10 +752,34 @@ impl PickerDelegate for SessionDelegate {
         ix: usize,
         selected: bool,
         _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let candidate = self.candidate(ix)?;
         let (highlights, color) = primary_style(candidate);
+        let in_dialog = workspace::minibuffer_host(self.core.host, self.core.placement, cx)
+            == Some(MinibufferHost::Dialog);
+        let icon = candidate.leading_icon.filter(|_| in_dialog).map(|name| {
+            Icon::new(name)
+                .size(IconSize::XSmall)
+                .color(Color::Custom(cx.theme().colors().icon_muted))
+        });
+        let right_aligned = in_dialog && candidate.secondary_right_aligned;
+        let secondary = candidate.secondary.clone().map(|secondary| {
+            let label = Label::new(secondary)
+                .color(Color::Muted)
+                .size(LabelSize::Small);
+            if right_aligned {
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .debug_selector(|| format!("minibuffer-secondary-{ix}"))
+                    .child(label.truncate_start())
+                    .into_any_element()
+            } else {
+                label.into_any_element()
+            }
+        });
         Some(
             ListItem::new(ix)
                 .inset(true)
@@ -701,15 +788,17 @@ impl PickerDelegate for SessionDelegate {
                 .child(
                     h_flex()
                         .gap_2()
+                        .when(right_aligned, |row| row.w_full())
+                        .children(icon.map(|icon| {
+                            div()
+                                .debug_selector(|| format!("minibuffer-icon-{ix}"))
+                                .child(icon)
+                        }))
                         .child(
                             HighlightedLabel::new(candidate.primary.clone(), highlights)
                                 .color(color),
                         )
-                        .children(candidate.secondary.clone().map(|secondary| {
-                            Label::new(secondary)
-                                .color(Color::Muted)
-                                .size(LabelSize::Small)
-                        }))
+                        .children(secondary)
                         .children(candidate.kind.clone().map(|kind| {
                             Label::new(kind).color(Color::Muted).size(LabelSize::Small)
                         })),

@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_lanes_model::{
-    Assignment, Author, InstanceUse, JobRecord, LaneId, LaneState, LanesState, OwnerState,
-    WaitReason, stop_at_job_boundary,
+    Assignment, Author, InstanceUse, JobRecord, LaneId, LaneState, LaneTable, LanesState,
+    OwnerState, PickGraph, WaitReason, stop_at_job_boundary,
 };
 use bongos_project_repo::StateTx;
 use bongos_workflow::RunStatus;
@@ -63,6 +63,10 @@ pub enum LaneAfterJob {
     /// come back (it succeeded or was cancelled, was refused or never started) this is
     /// [`LaneAfterJob::Idle`].
     KeepRunning,
+    /// As [`LaneAfterJob::KeepRunning`], and the dispatcher then cancels the job's run (a cancel
+    /// closes a failed run), so the extension hears the run's `Cancelled` next. The text says
+    /// why and is logged with the cancel.
+    CloseRun(String),
     /// The lane halts with this text, and so does the job's own task (none for a job with no
     /// task; another task the lane holds is left alone). A run that can be retried stays the
     /// lane's job, so a retry resumes the lane.
@@ -99,8 +103,9 @@ pub trait PickExtension {
     }
 
     /// Lines the dry run adds to its buffer for this extension (for example the pool or queue
-    /// that would hold a lane). Reads `state` only and writes nothing.
-    fn explain(&self, _state: &LanesState) -> Vec<String> {
+    /// that would hold a lane), of project `project`, whose lanes `state` holds and run with
+    /// `table`. Reads them only and writes nothing.
+    fn explain(&self, _project: &str, _state: &LanesState, _table: &LaneTable) -> Vec<String> {
         Vec::new()
     }
 }
@@ -170,6 +175,59 @@ pub(crate) fn extension_job_changed(
 thread_local! {
     /// The engines of the dispatcher transactions running now, innermost last.
     static ENGINES: RefCell<Vec<Rc<dyn JobEngine>>> = const { RefCell::new(Vec::new()) };
+    /// The picks being made now, innermost last.
+    static PICKS: RefCell<Vec<PickContext>> = const { RefCell::new(Vec::new()) };
+    /// The projects of the dispatcher transactions running now, innermost last.
+    static PROJECTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What a pick extension may read about the pick it is asked in, besides the transaction: the
+/// project, the lane table the lanes run with, the task graph of the pick, and the definition
+/// commit the lane's job would use.
+#[derive(Clone)]
+pub struct PickContext {
+    pub project: String,
+    pub table: Arc<LaneTable>,
+    pub graph: Arc<PickGraph>,
+    pub commit: Option<String>,
+}
+
+/// The pick being made now, inside [`PickExtension::before_pick`] or
+/// [`PickExtension::after_pick`]; `None` anywhere else.
+pub fn pick_context() -> Option<PickContext> {
+    PICKS.with(|picks| picks.borrow().last().cloned())
+}
+
+/// Runs `f` with `context` as the pick [`pick_context`] answers. The dispatcher sets it around
+/// each lane's pick; a test of an extension sets it around its own calls.
+pub fn with_pick_context<R>(context: PickContext, f: impl FnOnce() -> R) -> R {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            PICKS.with(|picks| picks.borrow_mut().pop());
+        }
+    }
+    PICKS.with(|picks| picks.borrow_mut().push(context));
+    let _pop = Pop;
+    f()
+}
+
+/// The active run of task `task`, which keeps a second run off it (one active workflow per
+/// task), as the run engine of the dispatcher transaction running now knows it. `None` outside
+/// one.
+pub fn task_active_run(task: &str) -> Option<String> {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .and_then(|engine| engine.active_run_of_task(task))
+}
+
+/// The failure run `run`'s last end recorded, as "<reason>: <detail>", when that end was a
+/// failure (also once a cancel closed the failed run), as the run engine of the dispatcher
+/// transaction running now knows it. `None` for a run that did not fail, or outside one.
+pub fn run_failure(run: &str) -> Option<String> {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .and_then(|engine| engine.run_failure(run))
 }
 
 /// Runs `f` with `engine` as the one [`instance_room`] asks about its runs.
@@ -183,6 +241,26 @@ pub(crate) fn with_engine<R>(engine: &Rc<dyn JobEngine>, f: impl FnOnce() -> R) 
     ENGINES.with(|engines| engines.borrow_mut().push(engine.clone()));
     let _pop = Pop;
     f()
+}
+
+/// Runs `f` as a dispatcher transaction of the lanes `parts`: with their engine
+/// ([`with_engine`]) and their project, which [`transaction_project`] answers.
+pub(crate) fn with_parts<R>(parts: &crate::LanesParts, f: impl FnOnce() -> R) -> R {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            PROJECTS.with(|projects| projects.borrow_mut().pop());
+        }
+    }
+    PROJECTS.with(|projects| projects.borrow_mut().push(parts.host.project_id()));
+    let _pop = Pop;
+    with_engine(&parts.engine, f)
+}
+
+/// The project of the dispatcher transaction running now (a pick, or a change of a job the
+/// extensions hear in [`PickExtension::job_changed`]); `None` outside one.
+pub fn transaction_project() -> Option<String> {
+    PROJECTS.with(|projects| projects.borrow().last().cloned())
 }
 
 /// The use of `workflow`'s instances: its limit, its active runs, and the lane jobs of it whose
@@ -275,13 +353,13 @@ fn lane_after(
     let mut updated = record.clone();
     let mut halted = None;
     match after {
-        LaneAfterJob::KeepRunning if retryable => {
+        LaneAfterJob::KeepRunning | LaneAfterJob::CloseRun(_) if retryable => {
             updated.state = LaneState::Running;
             if !updated.pause_requested {
                 updated.reason = None;
             }
         }
-        LaneAfterJob::Idle | LaneAfterJob::KeepRunning => {
+        LaneAfterJob::Idle | LaneAfterJob::KeepRunning | LaneAfterJob::CloseRun(_) => {
             updated.job = None;
             updated.state = LaneState::Idle;
             if !updated.pause_requested {

@@ -29,7 +29,7 @@ use crate::dispatcher::{
     DispatcherRecord, JobEngine, LanesParts, clear_unstarted, dispatcher_record, put_dispatcher,
 };
 use crate::lane_control::RunEnd;
-use crate::pick_extension::{PickExtensions, with_engine};
+use crate::pick_extension::{PickExtensions, with_parts};
 use crate::settings::LanesOnInterruption;
 use crate::store::{LANES_NAMESPACE, read_state};
 
@@ -182,7 +182,7 @@ pub(crate) fn clear_unstarted_jobs(parts: &LanesParts, cx: &mut App) -> Result<V
     let extensions = PickExtensions::extensions(cx);
     let now = parts.host.now();
     let app: &App = cx;
-    with_engine(&parts.engine, || {
+    with_parts(parts, || {
         parts.writer.transact(|tx| {
             if live_dispatcher(parts, dispatcher_record(tx)?.as_ref()) {
                 return Ok(Vec::new());

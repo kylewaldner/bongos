@@ -815,6 +815,31 @@ async fn a_rerouted_command_in_the_writer_runs_the_handler_locally(cx: &mut Test
     assert_eq!(*seen.borrow(), [true]);
 }
 
+// An extension command's handler can tell which project's writer it serves.
+#[gpui::test]
+async fn an_extension_handler_is_told_the_project_it_serves(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = fixture();
+    cx.update(|cx| {
+        assert_eq!(HostCommands::dispatching_project(cx), None);
+        HostCommands::register(
+            "probe",
+            Rc::new(|_, _, cx: &mut App| {
+                Task::ready(Ok(
+                    json!({ "project": HostCommands::dispatching_project(cx) }),
+                ))
+            }),
+            cx,
+        );
+    });
+    let local = EngineAccess::Local(fixture.repo.clone());
+    let answer = cx
+        .update(|cx| local.extension("probe", json!({}), cx))
+        .await
+        .unwrap();
+    assert_eq!(answer, json!({ "project": "project-1" }));
+}
+
 // ---- The engine host process and `ensure_host` ----
 
 const IDLE_EXIT: Duration = Duration::from_secs(300);
