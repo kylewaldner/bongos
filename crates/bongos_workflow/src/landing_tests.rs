@@ -1369,6 +1369,34 @@ async fn a_project_override_without_the_check_inputs_works_the_same(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn the_shipped_rebalance_workflow_records_the_master_it_was_pinned_to(
+    cx: &mut TestAppContext,
+) {
+    // No project override: the definition comes from the shipped layer, not the project's.
+    let setup = setup_files(cx, &[]).await;
+    write_definition(
+        setup._world.profile(),
+        "rebalance",
+        &rebalancer(CHECK_INPUTS),
+    );
+    cx.run_until_parked();
+    let master = main_commit(&setup.repo);
+    let run = setup.linked.start(rebalance_start(StartedBy::Host), cx);
+    let record = setup
+        .linked
+        .engine
+        .lifecycle()
+        .record(&run)
+        .unwrap()
+        .clone();
+    assert_ne!(record.layer, "project");
+    assert_eq!(
+        record.attempts[0].definition_commit.as_deref(),
+        Some(master.as_str())
+    );
+}
+
+#[gpui::test]
 async fn a_rebalancer_started_by_a_landing_lands_nothing_from_before_end(cx: &mut TestAppContext) {
     let setup = setup_files(cx, &[("workflows/rebalance/workflow.toml", rebalancer(""))]).await;
     cx.run_until_parked();

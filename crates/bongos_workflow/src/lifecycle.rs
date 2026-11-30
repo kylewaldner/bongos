@@ -1942,7 +1942,8 @@ impl<R: Runner> Lifecycle<R> {
         let commit = context
             .definition_commit
             .clone()
-            .filter(|_| resolved.layer == Layer::Project);
+            // A rebalancer reads the master its start pinned whatever layer defines it.
+            .filter(|_| resolved.layer == Layer::Project || is_rebalancer(&definition));
         self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)?;
         if held_back {
             self.runtime.hold_back(&id);
@@ -2417,7 +2418,8 @@ impl<R: Runner> Lifecycle<R> {
         let commit = context
             .definition_commit
             .clone()
-            .filter(|_| resolved.layer == Layer::Project);
+            // A rebalancer reads the master its start pinned whatever layer defines it.
+            .filter(|_| resolved.layer == Layer::Project || is_rebalancer(&definition));
         if let Err(refusal) =
             self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)
         {
