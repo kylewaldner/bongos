@@ -372,6 +372,8 @@ pub enum StartedBy {
     Lane,
     /// It was started from the shell.
     Host,
+    /// A project trigger fired it (a timer, a queue, a condition or a manual firing).
+    Trigger,
 }
 
 impl StartedBy {
@@ -423,8 +425,21 @@ pub struct LaneRef {
 #[serde(rename_all = "snake_case")]
 pub enum UnattendedSource {
     Start,
+    /// A queue item, the lane's pull of its queue, or the queue's declaration.
+    Queue,
     Lane,
     Project,
+    /// The `unattended` of the trigger that started the run.
+    Trigger,
+}
+
+/// The trigger that started a run, and the queue item it consumed when it consumed one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RunOrigin {
+    pub trigger: String,
+    /// The id of the queue item the firing took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// Whether a run runs unattended, and who decided it.
@@ -492,6 +507,10 @@ pub struct RunToml {
     pub lane: Option<LaneRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<UnattendedChoice>,
+    /// The trigger that started the run; `None` for any other start and for records older than
+    /// the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RunOrigin>,
     /// The tree the run works in when it is not the task's own run worktree; `None` for a task
     /// run, as records older than the field read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -558,6 +577,8 @@ struct RunTomlFile {
     #[serde(default)]
     unattended: Option<UnattendedChoice>,
     #[serde(default)]
+    origin: Option<RunOrigin>,
+    #[serde(default)]
     tree: Option<RunTreeRecord>,
     #[serde(default)]
     definitions: Option<PathBuf>,
@@ -590,6 +611,7 @@ impl From<RunTomlFile> for RunToml {
             parent: file.parent,
             lane: file.lane,
             unattended: file.unattended,
+            origin: file.origin,
             tree: file.tree,
             definitions: file.definitions,
             env: file.env,

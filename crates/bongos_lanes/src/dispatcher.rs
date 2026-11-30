@@ -40,7 +40,7 @@ use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{
     Refusal, RunId, RunStatus, RunTree, StartRequest, WorkflowEngine, WorkflowEvent,
 };
-use bongos_workflow_model::record::StartedBy;
+use bongos_workflow_model::record::{EndState, StartedBy};
 use bongos_workflow_model::{EnvEdit, UnattendedChoice, UnattendedSource};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -54,8 +54,9 @@ use crate::lane_control::{BOUND_REASON, LaneEvents, RunEnd, paused_reason};
 use crate::lane_waits::{WaitTracking, ask_in};
 use crate::locations::table_lane_ids;
 use crate::pick_extension::{
-    ExtensionPick, JobChange, PickExtension, PickExtensions, PickPoint, extension_job_changed,
-    extension_pick, instance_use, lane_after_unstarted, with_engine,
+    ExtensionPick, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
+    extension_job_changed, extension_pick, instance_use, lane_after_unstarted, with_parts,
+    with_pick_context,
 };
 use crate::profile::LaneProfiles;
 use crate::staleness::{PinnedTree, Staleness, StalenessCheck};
@@ -319,6 +320,17 @@ pub trait LanesHost {
     /// succeeded, failed or was cancelled, so the app's host takes one here only for a halted
     /// run, which the engine does not snapshot.
     fn snapshot_after_job(&self, _lane: &LaneId, _run: &str, _status: RunStatus, _cx: &mut App) {}
+
+    /// The primary checkout of the project's repository `name`; with `None`, of its only
+    /// repository. `None` when there is no such repository (or, with no name, not exactly one).
+    fn project_repository(&self, _name: Option<&str>, _cx: &App) -> Option<PathBuf> {
+        None
+    }
+
+    /// How many repositories the project has.
+    fn repository_count(&self, _cx: &App) -> usize {
+        0
+    }
 }
 
 /// What the landings of an ahead job's run came to.
@@ -336,6 +348,11 @@ pub enum AheadLanding {
 /// The run engine as the dispatcher uses it: [`WorkflowEngine`] in the app.
 pub trait JobEngine {
     fn start(&self, request: StartRequest, cx: &mut App) -> Result<RunId, Refusal>;
+    /// [`JobEngine::start`] as a task a caller can await (a drain that waits for a start in
+    /// flight). By default the start is made at once and the task is ready with its result.
+    fn start_async(&self, request: StartRequest, cx: &mut App) -> Task<Result<RunId, Refusal>> {
+        Task::ready(self.start(request, cx))
+    }
     /// Whether a run with this id is loaded in the engine now.
     fn knows(&self, run: &str) -> bool;
     /// Whether a run with this id has a record on disk, loaded or not: `false` only for a run
@@ -349,6 +366,23 @@ pub trait JobEngine {
     fn active_runs_of(&self, workflow: &str) -> Vec<RunId>;
     /// The definition's `instances`; `None` is unlimited.
     fn instance_limit(&self, workflow: &str) -> Option<u32>;
+    /// The active run on task `task`, if one is. By default the engine knows of none.
+    fn active_run_of_task(&self, _task: &str) -> Option<RunId> {
+        None
+    }
+    /// The failure the run's last end recorded ("<reason>: <detail>"), when it ended failed,
+    /// including after a cancel closed it. By default the engine knows of none.
+    fn run_failure(&self, _run: &str) -> Option<String> {
+        None
+    }
+    /// The workflow definition the run runs. By default the engine knows of none.
+    fn run_workflow(&self, _run: &str) -> Option<String> {
+        None
+    }
+    /// The project the run is in. By default the engine knows of none.
+    fn run_project(&self, _run: &str) -> Option<String> {
+        None
+    }
     /// Calls `f` with every run status change from now on.
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App);
     /// Ends the dispatcher's own run: cancelled when every lane was stopped on request, succeeded
@@ -406,6 +440,37 @@ impl JobEngine for WorkflowEngine {
         )
         .ok()?;
         bongos_workflow_model::parse(&text).ok()?.instances
+    }
+
+    fn active_run_of_task(&self, task: &str) -> Option<RunId> {
+        let lifecycle = self.lifecycle();
+        lifecycle.active_runs().into_iter().find(|run| {
+            lifecycle
+                .record(run)
+                .is_some_and(|record| record.subject.task_id() == Some(task))
+        })
+    }
+
+    fn run_failure(&self, run: &str) -> Option<String> {
+        let state = self.lifecycle().state(run)?;
+        match &state.ended {
+            Some((EndState::Failed, failure)) => Some(match failure {
+                Some(failure) if failure.detail.is_empty() => failure.reason.to_string(),
+                Some(failure) => format!("{}: {}", failure.reason, failure.detail),
+                None => "failed".to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn run_workflow(&self, run: &str) -> Option<String> {
+        self.lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+    }
+
+    fn run_project(&self, run: &str) -> Option<String> {
+        self.run_project_id(run)
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {
@@ -669,7 +734,7 @@ fn start_verified(
     };
     let extensions = PickExtensions::extensions(cx);
     let app: &App = cx;
-    with_engine(&parts.engine, || {
+    with_parts(&parts, || {
         parts.writer.transact(|tx| {
             put_dispatcher(tx, &record)?;
             clear_unstarted(tx, &*parts.engine, &extensions, &now, app)?;
@@ -700,6 +765,7 @@ fn start_verified(
     });
     dispatcher.run(cx);
     dispatcher.resume_ahead_landings(cx);
+    dispatcher.close_failed_extension_runs(cx);
     dispatcher.evaluate(true, cx);
     Ok(LanesStarted {
         run_id,
@@ -982,6 +1048,8 @@ pub(crate) struct Inner {
     /// The ahead jobs whose run succeeded, by run, waiting for the landings it asked for.
     /// Dropping the dispatcher drops the waits; the next one waits again on its start.
     pub(crate) ahead_landings: RefCell<BTreeMap<String, Task<()>>>,
+    /// The closes of failed runs an extension asked for whose cancel failed, by run, with why.
+    pub(crate) owed_closes: RefCell<BTreeMap<String, String>>,
     /// The questions to the lane wait handlers and the rechecks they asked for.
     pub(crate) waits: RefCell<WaitTracking>,
 }
@@ -1003,6 +1071,8 @@ pub(crate) struct PendingJob {
     pub(crate) inputs: Vec<(String, String)>,
     /// The staleness script runs before the job's run, on a prepared task's first job.
     pub(crate) refresh: Option<RefreshFirst>,
+    /// The unattended choice a pick extension stated for the job.
+    pub(crate) unattended: Option<UnattendedChoice>,
 }
 
 /// What a prepared task's first job checks before it starts (pick rule 8).
@@ -1035,6 +1105,7 @@ impl Dispatcher {
             subscriptions: RefCell::new(Vec::new()),
             hooked: RefCell::new(BTreeMap::new()),
             ahead_landings: RefCell::new(BTreeMap::new()),
+            owed_closes: RefCell::new(BTreeMap::new()),
             waits: RefCell::new(WaitTracking::default()),
         }))
     }
@@ -1387,21 +1458,38 @@ impl Dispatcher {
             let Some(graph) = parts.host.graph(cx) else {
                 return Ok(());
             };
+            let graph = Arc::new(graph);
             let now = parts.host.now();
-            let step = with_engine(&parts.engine, || {
-                parts.writer.transact(|tx| {
-                    self.lane_transaction(
-                        tx,
-                        lane,
-                        full,
-                        generation,
-                        &graph,
-                        &commit,
-                        &now,
-                        &extensions,
-                    )
+            let transact = || {
+                with_parts(&parts, || {
+                    parts.writer.transact(|tx| {
+                        self.lane_transaction(
+                            tx,
+                            lane,
+                            full,
+                            generation,
+                            &graph,
+                            &commit,
+                            &now,
+                            &extensions,
+                        )
+                    })
                 })
-            })?;
+            };
+            let step = if extensions.is_empty() {
+                transact()
+            } else {
+                let context = PickContext {
+                    project: self.0.config.project.clone(),
+                    table: Arc::new(self.0.table.borrow().clone()),
+                    graph: graph.clone(),
+                    commit: match &commit {
+                        JobCommit::Use(commit) => Some(commit.clone()),
+                        JobCommit::Wait(_) | JobCommit::StopFirst(_) => None,
+                    },
+                };
+                with_pick_context(context, transact)
+            }?;
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => return Ok(()),
@@ -1856,6 +1944,7 @@ fn assign_job(
         work: assignment.work,
         inputs: assignment.inputs,
         refresh,
+        unattended: assignment.unattended,
     }))
 }
 
