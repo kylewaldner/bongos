@@ -2158,14 +2158,18 @@ impl Terminal {
         }
     }
 
-    pub fn try_keystroke(&mut self, keystroke: &Keystroke, option_as_meta: bool) -> bool {
+    pub fn try_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        meta: crate::mappings::keys::TerminalMeta,
+    ) -> bool {
         if self.vi_mode_enabled {
             self.vi_motion(keystroke);
             return true;
         }
 
         // Keep default terminal behavior
-        let esc = to_esc_str(keystroke, self.last_content.mode, option_as_meta);
+        let esc = to_esc_str(keystroke, self.last_content.mode, meta);
         if let Some(esc) = esc {
             match esc {
                 Cow::Borrowed(string) => self.input(string.as_bytes()),
@@ -3443,7 +3447,10 @@ mod tests {
         let first_event = event_rx.recv().await.expect("No wakeup event received");
 
         terminal.update(cx, |terminal, _| {
-            let success = terminal.try_keystroke(&Keystroke::parse("ctrl-d").unwrap(), false);
+            let success = terminal.try_keystroke(
+                &Keystroke::parse("ctrl-d").unwrap(),
+                crate::mappings::keys::TerminalMeta::None,
+            );
             assert!(success, "Should have registered ctrl-d sequence");
         });
 
