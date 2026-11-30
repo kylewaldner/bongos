@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_approvals_model::{
-    ApprovalStatement, Expected, LandedApproval, Method, RowState, SignError, SignedApproval,
+    ApprovalGrant, ApprovalStatement, Expected, GrantScope, LandedApproval, Method, RowState,
+    SignError, SignedApproval, SignedGrant, verify_grant,
 };
 use bongos_project_repo_model::checks::{
     APPROVAL_CHECK, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
@@ -83,6 +84,14 @@ pub enum PresignedRefused {
     #[error("the signed approval does not verify against the trusted approvers: {0}")]
     Unverified(&'static str),
 }
+
+/// How long the grant a person signs when confirming a move stands: long enough for both of the
+/// move's landings to run, short enough that a move left waiting asks the person again.
+pub(crate) const MOVE_GRANT_LIFETIME: chrono::Duration = chrono::Duration::minutes(10);
+
+/// Why a move confirmed by a person cannot be approved by a grant on this machine.
+pub const MOVE_NEEDS_A_SIGNATURE: &str =
+    "confirming a move needs a signature with the person's approval key, and this machine has none";
 
 /// How a landing's waiting reason starts when it waits for a person's approval.
 const APPROVAL_WAIT: &str = "waiting for approval";
@@ -188,6 +197,13 @@ pub(crate) struct PersonGrant {
     origin: GrantOrigin,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many grants with no signed line this thread built, for the tests that check a path
+    /// never builds one.
+    pub(crate) static UNSIGNED_PEER_GRANTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where a person's grant came from, which decides how its approval is signed.
 pub(crate) enum GrantOrigin {
     /// A person at a window of this process: the approval is signed here, by the registered
@@ -222,6 +238,8 @@ impl PersonGrant {
 
     /// The host's grant for a window it verified (`host_boundary.rs`), with no signed line.
     pub(crate) fn for_verified_peer(name: String) -> Self {
+        #[cfg(test)]
+        UNSIGNED_PEER_GRANTS.with(|count| count.set(count.get() + 1));
         Self {
             name,
             origin: GrantOrigin::Peer { signed: None },
@@ -525,6 +543,51 @@ impl ProjectRepo {
             Err(SignError::NoKeyStore(reason)) => unsigned(statement, &reason),
             Err(error @ SignError::Failed(_)) => Err(error.into()),
         }
+    }
+
+    /// The one-shot grant `approver`, a person at a window of this process, signs of exactly
+    /// `changes` in this project, valid from `now` for [`MOVE_GRANT_LIFETIME`]. Nothing is
+    /// written. With no signer, or no key store, this is [`MOVE_NEEDS_A_SIGNATURE`]; a failed
+    /// signing is returned; a grant that does not verify against the trusted approvers, which
+    /// would approve nothing, is refused.
+    pub(crate) async fn sign_changes_grant(
+        &self,
+        approver: &str,
+        changes: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<SignedGrant> {
+        let now = now.trunc_subsecs(0);
+        let mut grant = ApprovalGrant {
+            grant_id: bongos_work_model::new_id(),
+            project_id: self.location.id.clone(),
+            approver: approver.to_string(),
+            key_id: String::new(),
+            scope: GrantScope::Changes(changes.to_vec()),
+            created_at: now,
+            expires_at: now + MOVE_GRANT_LIFETIME,
+        };
+        let Some(signer) = self.approval_signer() else {
+            bail!(MOVE_NEEDS_A_SIGNATURE);
+        };
+        let signed = match signer.sign_grant(grant.clone()).await {
+            Ok(signed) => signed,
+            Err(SignError::NoKeyStore(reason)) => bail!("{MOVE_NEEDS_A_SIGNATURE}: {reason}"),
+            Err(error @ SignError::Failed(_)) => return Err(error.into()),
+        };
+        grant.key_id = signed.grant.key_id.clone();
+        if signed.grant != grant {
+            bail!("the approval signer signed a different grant");
+        }
+        let trusted = self
+            .approval_verifiers()
+            .ok_or_else(|| anyhow!("there are no trusted approvers to verify the grant with"))?;
+        verify_grant(&signed, trusted.as_ref()).map_err(|reason| {
+            anyhow!(
+                "the approval grant of {approver} does not verify: {}",
+                reason
+            )
+        })?;
+        Ok(signed)
     }
 
     /// Logs an approval written and wakes the landings waiting for one.

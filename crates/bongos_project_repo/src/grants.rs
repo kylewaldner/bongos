@@ -248,6 +248,45 @@ impl ProjectRepo {
         Ok(id)
     }
 
+    /// Stores `signed`, a grant a person signed at a window of this process (a confirmed move's)
+    /// that verified when it was signed, unless an entry of its id is there already: the same
+    /// grant, or its revocation, which stands. Whether it covers a change is judged again at every
+    /// landing check, so storing it again (after a restart) changes nothing.
+    pub(crate) fn store_signed_grant(&self, signed: &SignedGrant) -> Result<()> {
+        let grant = &signed.grant;
+        if grant.project_id != self.location.id {
+            bail!(
+                "approval grant {} is for another project ({})",
+                grant.grant_id,
+                grant.project_id
+            );
+        }
+        let writer = self.writer_or_error()?;
+        let id = grant.grant_id.clone();
+        let entry = GrantEntry {
+            line: Some(signed.to_line()),
+            revoked_at: None,
+        }
+        .value()?;
+        let added = writer.transact(|tx| {
+            let mut grants = tx.engine_kv(APPROVAL_GRANTS_NAMESPACE);
+            if grants.get(&id)?.is_some() {
+                return Ok(false);
+            }
+            grants.put(&id, entry)?;
+            Ok(true)
+        })?;
+        if added {
+            log::info!(
+                "stored approval grant {id} of {} until {}",
+                grant.approver,
+                grant.expires_at
+            );
+            self.engine.signal.notify();
+        }
+        Ok(())
+    }
+
     /// Revokes the grant `grant_id`: on this process's writer, or through the host that holds
     /// it. Anyone may revoke. One write; when it fails the grant stays as it was and the error is
     /// returned.
@@ -285,6 +324,11 @@ impl ProjectRepo {
         // A landing waiting on the grant is judged again.
         self.engine.signal.notify();
         Ok(())
+    }
+
+    /// The ids of the revoked grants.
+    pub(crate) fn revoked_grants(&self) -> Result<HashSet<String>> {
+        Ok(self.stored_grants()?.1)
     }
 
     /// The stored grants that read, and the ids of the revoked ones, in one consistent read.

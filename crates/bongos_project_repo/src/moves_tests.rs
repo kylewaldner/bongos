@@ -4,20 +4,29 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bongos_project_repo_model::checks::{APPROVAL_CHECK, CheckOutcome, STARTED_UNCHANGED_CHECK};
+use bongos_approvals_model::{GrantScope, SignError, SignedGrant};
+use bongos_project_repo_model::checks::{
+    APPROVAL_CHECK, ApprovalBasis, CheckOutcome, STARTED_UNCHANGED_CHECK,
+};
 use bongos_project_repo_model::moves::MoveRequest;
 use bongos_project_repo_model::{Author, ChangeMeta, TaskStateRecord};
 use bongos_work_model::{Status, TodoState};
+use chrono::{DateTime, Duration, Utc};
 use futures::executor::block_on;
+use futures::future::{Fuse, LocalBoxFuture};
 use futures::{FutureExt as _, StreamExt as _};
+use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use crate::approval::UNSIGNED_PEER_GRANTS;
 use crate::check_fakes::{FakeAmender, FakeCheck};
+use crate::grants::APPROVAL_GRANTS_NAMESPACE;
 use crate::landing::LandingRecord;
 use crate::moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE};
 use crate::test_support::{
-    definition_toml, git, land_as, landed, main_commit, new_copy, person, reopen, request, run_git,
-    start, task_with_todos, with_test_rules, write_definition, writer,
+    FakeSigner, definition_toml, git, keyboard, land_as, landed, main_commit, new_copy, person,
+    reopen, request, run_git, start, task_with_todos, with_test_rules, with_test_signer,
+    write_definition, writer,
 };
 use crate::{
     CheckPhase, ClientKind, HostBoundary, LandMode, LandRequest, LandingEvent, LandingResult,
@@ -1037,9 +1046,15 @@ fn a_landing_between_the_preview_and_the_claim_makes_the_move_plan_again() {
 
     // The claim of the plan made before the landing writes nothing.
     let before = (fingerprint(source), fingerprint(target));
-    let claimed =
-        MoveCoordinator::claim_plan(source, target, plan, verified.as_deref(), mover(), None)
-            .unwrap();
+    let claimed = MoveCoordinator::claim_plan(
+        source,
+        target,
+        plan,
+        verified.as_deref(),
+        mover(),
+        &Default::default(),
+    )
+    .unwrap();
     assert!(matches!(claimed, crate::move_coordinator::Claimed::Stale));
     assert_eq!((fingerprint(source), fingerprint(target)), before);
     assert!(source.moves_in_flight().unwrap().is_empty());
@@ -1202,4 +1217,340 @@ fn a_crash_after_the_target_landed_but_before_the_source_row_followed_resumes_to
     );
     assert!(!source.location().files.join("l1").exists());
     assert!(claims(&source).is_empty() && claims(&target).is_empty());
+}
+
+/// Both projects of `pair` signing with the fake signer and verifying against the fake approvers,
+/// with signed approvals enforced as `enforce` says, and one clock reading `start()` until a
+/// test moves it.
+fn signing(pair: &Pair, enforce: bool) -> Arc<Mutex<DateTime<Utc>>> {
+    let clock = Arc::new(Mutex::new(start()));
+    for repo in [&pair.source, &pair.target] {
+        with_test_signer(repo.clone());
+        repo.set_approval_integrity_enforced(enforce);
+        let read = clock.clone();
+        repo.set_clock(Arc::new(move || *read.lock()));
+    }
+    clock
+}
+
+/// The move of `move_request()` confirmed by the person at the keyboard.
+fn confirmed_by_person(
+    source: &ProjectRepo,
+    target: &ProjectRepo,
+) -> anyhow::Result<MoveCoordinator> {
+    let mut ctx = keyboard();
+    Ok(block_on(MoveCoordinator::confirm(
+        source,
+        target,
+        &move_request(),
+        person(),
+        Some(&mut ctx),
+    ))?
+    .unwrap())
+}
+
+fn move_grants(record: &crate::MoveRecord) -> Vec<SignedGrant> {
+    record
+        .grants
+        .iter()
+        .map(|line| SignedGrant::from_line(line).unwrap())
+        .collect()
+}
+
+fn stored_grants(repo: &ProjectRepo) -> usize {
+    repo.read_state(|read| read.kv(APPROVAL_GRANTS_NAMESPACE).scan(""))
+        .unwrap()
+        .len()
+}
+
+/// The commit `main` is at in `repo`, read without blocking the executor.
+async fn main_now(repo: &ProjectRepo) -> String {
+    repo.git()
+        .rev_parse(&repo.location().repository, "main")
+        .await
+        .unwrap()
+}
+
+/// Drives `running` until `change_id` waits for approval; a move that ends first fails the test.
+async fn until_approval_wait(
+    mut running: &mut Fuse<LocalBoxFuture<'_, anyhow::Result<MoveOutcome>>>,
+    events: &mut futures::channel::mpsc::UnboundedReceiver<(String, LandingEvent)>,
+    change_id: &str,
+) {
+    loop {
+        futures::select! {
+            result = running => panic!("the move ended before {change_id} waited: {result:?}"),
+            next = events.next() => {
+                let (id, event) = next.expect("the landing events");
+                if id == change_id
+                    && matches!(&event, LandingEvent::Waiting { reason, .. }
+                        if reason.starts_with("waiting for approval"))
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_move_confirmed_by_a_person_lands_both_changes_under_enforcement() {
+    let pair = pair(false);
+    let (source, target) = (&pair.source, &pair.target);
+    signing(&pair, true);
+
+    // A signer that fails ends the confirmation with its error, and nothing is written.
+    let before = (fingerprint(source), fingerprint(target));
+    for repo in [source, target] {
+        repo.set_approval_signer(Some(Arc::new(FakeSigner {
+            error: Some(SignError::Failed("the key store is locked".to_string())),
+            ..FakeSigner::new()
+        })));
+    }
+    let error = confirmed_by_person(source, target).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("the key store is locked"),
+        "{error:#}"
+    );
+    assert_eq!((fingerprint(source), fingerprint(target)), before);
+    assert!(source.moves_in_flight().unwrap().is_empty());
+    assert_eq!(stored_grants(source) + stored_grants(target), 0);
+
+    for repo in [source, target] {
+        repo.set_approval_signer(Some(Arc::new(FakeSigner::new())));
+    }
+    UNSIGNED_PEER_GRANTS.with(|count| count.set(0));
+    let coordinator = confirmed_by_person(source, target).unwrap();
+    assert_eq!(run(&coordinator), MoveOutcome::Moved);
+    assert!(has_path(target, "tasks/backfill/task.toml"));
+    assert!(!has_path(source, "tasks/backfill/task.toml"));
+    let record = coordinator.record().unwrap();
+    let grants = move_grants(&record);
+    for (repo, change) in [
+        (source, record.source_change.clone().unwrap()),
+        (target, record.target_change.unwrap()),
+    ] {
+        let grant = &grants
+            .iter()
+            .find(|signed| signed.grant.project_id == repo.location().id)
+            .expect("a grant for each project")
+            .grant;
+        let line = approval_line(repo, &change).unwrap();
+        assert!(
+            line.contains(&format!("(grant {})", grant.grant_id)),
+            "{line}"
+        );
+        // Its only approval is the grant's row: no person's row without a signed line.
+        let rows = repo.approvals(&change).unwrap();
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter().all(|row| row.basis == ApprovalBasis::Grant
+                && row.grant.as_deref() == Some(grant.grant_id.as_str())),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(UNSIGNED_PEER_GRANTS.with(|count| count.get()), 0);
+}
+
+#[test]
+fn the_grant_of_a_confirmed_move_covers_only_its_two_changes() {
+    let pair = pair(false);
+    let (source, target) = (&pair.source, &pair.target);
+    signing(&pair, true);
+    let coordinator = confirmed_by_person(source, target).unwrap();
+    let record = coordinator.record().unwrap();
+    assert_eq!(record.planned_changes.len(), 2);
+    let grants = move_grants(&record);
+    let mut projects: Vec<&str> = grants
+        .iter()
+        .map(|signed| signed.grant.project_id.as_str())
+        .collect();
+    projects.sort();
+    assert_eq!(projects, ["dst-1", "src-1"]);
+    for signed in &grants {
+        assert_eq!(
+            signed.grant.scope,
+            GrantScope::Changes(record.planned_changes.clone())
+        );
+        assert_eq!(signed.grant.approver, person().name);
+        assert_eq!(signed.grant.created_at, start());
+        assert_eq!(signed.grant.expires_at, start() + Duration::minutes(10));
+    }
+    // Each is stored in its own project as the move is confirmed.
+    assert_eq!((stored_grants(source), stored_grants(target)), (1, 1));
+
+    block_on(coordinator.prepare(start())).unwrap();
+    let record = coordinator.record().unwrap();
+    let (source_change, target_change) = (
+        record.source_change.clone().unwrap(),
+        record.target_change.clone().unwrap(),
+    );
+    assert_eq!(
+        record.planned_changes,
+        [source_change.clone(), target_change.clone()]
+    );
+    // Another change of the person in the source is not covered by it.
+    let other = new_copy(source, "other-change", &person());
+    write_definition(
+        &other,
+        "tasks/extra/task.toml",
+        &definition_toml("x1", "Extra", "other", &[]),
+    );
+    let approval = |repo: &ProjectRepo, change_id: &str| {
+        let request = LandRequest {
+            meta: ChangeMeta::new("check it", person()),
+            mode: LandMode::CheckOnly,
+        };
+        match block_on(repo.land_now(change_id, request, start())).unwrap() {
+            LandingResult::Checked { checks, .. } => {
+                checks
+                    .into_iter()
+                    .find(|check| check.check == APPROVAL_CHECK)
+                    .expect("the approval check")
+                    .outcome
+            }
+            other => panic!("expected a check, got {other:?}"),
+        }
+    };
+    let outcome = approval(source, &other.change_id);
+    assert!(
+        matches!(&outcome, CheckOutcome::NoVerdict { reason, .. } if reason.starts_with("waiting for approval")),
+        "{outcome:?}"
+    );
+    assert_eq!(approval(source, &source_change), CheckOutcome::Pass);
+    assert_eq!(approval(target, &target_change), CheckOutcome::Pass);
+}
+
+#[test]
+fn a_move_whose_grant_lapses_while_it_waits_asks_for_confirmation_again() {
+    let pair = pair(false);
+    let (source, target) = (&pair.source, &pair.target);
+    let clock = signing(&pair, true);
+    let coordinator = confirmed_by_person(source, target).unwrap();
+    block_on(coordinator.prepare(start())).unwrap();
+    let first = move_grants(&coordinator.record().unwrap());
+    assert_eq!(coordinator.confirmation_request(start()).unwrap(), None);
+    let target_change = coordinator.record().unwrap().target_change.unwrap();
+    let target_before = main_commit(target);
+
+    // The move waits past its grant's ten minutes before it lands.
+    let later = start() + Duration::minutes(11);
+    *clock.lock() = later;
+    let mut events = target.landing_events();
+    let mut running = coordinator.run(start()).boxed_local().fuse();
+    let outcome = block_on(async {
+        until_approval_wait(&mut running, &mut events, &target_change).await;
+        // It never lands on the lapsed grant, and asks the person to confirm it again.
+        assert_eq!(main_now(target).await, target_before);
+        assert!(coordinator.confirmation_request(start()).unwrap().is_some());
+        coordinator
+            .reconfirm(&mut keyboard(), start())
+            .await
+            .unwrap();
+        running.await
+    });
+    assert_eq!(outcome.unwrap(), MoveOutcome::Moved);
+    let second = move_grants(&coordinator.record().unwrap());
+    assert_eq!(second.len(), 2);
+    for signed in &second {
+        assert!(
+            first
+                .iter()
+                .all(|old| old.grant.grant_id != signed.grant.grant_id)
+        );
+        assert_eq!(signed.grant.created_at, later);
+        assert_eq!(signed.grant.expires_at, later + Duration::minutes(10));
+    }
+    let new_target_grant = second
+        .iter()
+        .find(|signed| signed.grant.project_id == target.location().id)
+        .unwrap();
+    let line = approval_line(target, &target_change).unwrap();
+    assert!(
+        line.contains(&format!("(grant {})", new_target_grant.grant.grant_id)),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_move_with_no_confirming_person_waits() {
+    let pair = pair(false);
+    let (source, target) = (&pair.source, &pair.target);
+    signing(&pair, true);
+    let coordinator = block_on(MoveCoordinator::confirm(
+        source,
+        target,
+        &move_request(),
+        person(),
+        None,
+    ))
+    .unwrap()
+    .unwrap();
+    let record = coordinator.record().unwrap();
+    assert!(record.grants.is_empty() && record.planned_changes.is_empty());
+    block_on(coordinator.prepare(start())).unwrap();
+    let target_change = coordinator.record().unwrap().target_change.unwrap();
+    let target_before = main_commit(target);
+
+    let mut events = target.landing_events();
+    let mut running = coordinator.run(start()).boxed_local().fuse();
+    let outcome = block_on(async {
+        until_approval_wait(&mut running, &mut events, &target_change).await;
+        // Nothing approved it: no grant, no row, nothing landed, and no confirmation to ask
+        // again for.
+        assert_eq!(main_now(target).await, target_before);
+        assert_eq!(stored_grants(source) + stored_grants(target), 0);
+        assert!(target.approvals(&target_change).unwrap().is_empty());
+        assert_eq!(coordinator.confirmation_request(start()).unwrap(), None);
+        target.abandon_now(&target_change, start()).await.unwrap();
+        running.await
+    });
+    assert!(
+        matches!(outcome.unwrap(), MoveOutcome::Refused { .. }),
+        "the abandoned move ends refused"
+    );
+}
+
+#[test]
+fn neither_a_quick_edit_nor_a_confirmed_move_builds_an_unsigned_person_grant() {
+    UNSIGNED_PEER_GRANTS.with(|count| count.set(0));
+    // A person's quick edit at a window, with signed approvals not enforced.
+    let root = TempDir::new().unwrap();
+    let repo = crate::test_support::fixture_project(&root);
+    repo.set_approval_integrity_enforced(false);
+    repo.set_clock(Arc::new(start));
+    let loaded = crate::quick_edit_tests::loaded(&repo);
+    let started = crate::quick_edit_tests::start_edit(
+        &repo,
+        &loaded,
+        keyboard(),
+        crate::quick_edit_tests::rename("l1", "Backfill events"),
+    );
+    landed(block_on(repo.land_quick_edit(&started.change_id, start())).unwrap());
+    let rows = repo.approvals(&started.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].signed.is_some(), "{rows:?}");
+
+    // A move a person confirmed, with signed approvals not enforced: each side's row is the
+    // person's own, signed here.
+    let pair = pair(false);
+    let (source, target) = (&pair.source, &pair.target);
+    signing(&pair, false);
+    let coordinator = confirmed_by_person(source, target).unwrap();
+    assert!(coordinator.record().unwrap().grants.is_empty());
+    assert_eq!(run(&coordinator), MoveOutcome::Moved);
+    let record = coordinator.record().unwrap();
+    for (repo, change) in [
+        (source, record.source_change.unwrap()),
+        (target, record.target_change.unwrap()),
+    ] {
+        let rows = repo.approvals(&change).unwrap();
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| row.basis == ApprovalBasis::PersonLand && row.signed.is_some()),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(UNSIGNED_PEER_GRANTS.with(|count| count.get()), 0);
 }
