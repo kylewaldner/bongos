@@ -493,7 +493,7 @@ pub fn confirm_pairing(
 }
 
 /// This window's key store and approvals directory, or why there are none.
-fn window_keys(cx: &App) -> Result<(SharedKeyStore, PathBuf), TrustError> {
+pub(crate) fn window_keys(cx: &App) -> Result<(SharedKeyStore, PathBuf), TrustError> {
     cx.try_global::<WindowKeys>()
         .map(|keys| (keys.store.clone(), keys.approvals_dir.clone()))
         .ok_or(TrustError::NotAWindow)
