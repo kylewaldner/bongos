@@ -86,6 +86,25 @@ pub(crate) fn task_repo_sources(
     })
 }
 
+/// The task worktrees the starts of `project`'s tasks made in their repositories after the
+/// primary, from every `repos` row with a worktree; none when the project's state is not open
+/// here or does not read.
+pub fn recorded_task_worktrees(project: &ProjectRepo) -> Vec<std::path::PathBuf> {
+    let Some(state) = project.state() else {
+        return Vec::new();
+    };
+    let rows = match state.read(|read| read.kv(REPOS_NAMESPACE).scan("")) {
+        Ok(rows) => rows,
+        Err(error) => {
+            log::warn!("reading the task worktrees of the repos rows: {error:#}");
+            return Vec::new();
+        }
+    };
+    rows.into_iter()
+        .filter_map(|(_, value)| value.try_into::<RepoWork>().ok()?.worktree)
+        .collect()
+}
+
 /// [`task_repo_sources`] with the row of each key read by `row`.
 pub(crate) fn sources_from_rows(
     task_id: &str,

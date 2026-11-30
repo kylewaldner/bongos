@@ -1226,3 +1226,35 @@ async fn a_lane_run_starts_on_a_branch_only_further_repository_and_a_hand_start_
     assert_eq!(trees[0].path, lane_app);
     assert_eq!(trees[1].path, lane_docs);
 }
+
+#[test]
+fn the_recorded_task_worktrees_are_those_of_the_repos_rows_that_have_one() {
+    use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key};
+
+    let temp = TempDir::new().unwrap();
+    let repo = project(&temp, PROJECT_TOML, &[]);
+    let row = |worktree: Option<&str>| {
+        toml::Value::try_from(RepoWork {
+            branch: TASK_BRANCH.to_string(),
+            base: "main".to_string(),
+            base_sha: "0123".to_string(),
+            worktree: worktree.map(PathBuf::from),
+        })
+        .unwrap()
+    };
+    let writer = repo.state().unwrap().writer().unwrap();
+    writer
+        .transact(|tx| {
+            let mut kv = tx.kv(REPOS_NAMESPACE);
+            kv.put(&repo_key("t-1", "docs"), row(Some("/w/docs")))?;
+            kv.put(&repo_key("t-2", "docs"), row(None))?;
+            kv.put(&repo_key("t-3", "wiki"), row(Some("/w/wiki")))
+        })
+        .unwrap();
+    let mut worktrees = crate::repo_trees::recorded_task_worktrees(&repo);
+    worktrees.sort();
+    assert_eq!(
+        worktrees,
+        [PathBuf::from("/w/docs"), PathBuf::from("/w/wiki")]
+    );
+}

@@ -925,7 +925,12 @@ impl ProjectLanesHost {
             .and_then(|store| store.read(cx).snapshot())
             .map(|tree| (*tree).clone())
             .unwrap_or_default();
-        let forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        let mut forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        forbidden
+            .task_worktrees
+            .extend(bongos_workflow::repo_trees::recorded_task_worktrees(
+                &self.repo,
+            ));
         let primary = match self.task_repository(job, &inputs, cx) {
             Some((name, path, branch)) => {
                 let last = last_lane_run(lane, &job.run_id, cx)?;
@@ -1023,7 +1028,12 @@ impl ProjectLanesHost {
             .and_then(|store| store.read(cx).snapshot())
             .map(|tree| (*tree).clone())
             .unwrap_or_default();
-        let forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        let mut forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        forbidden
+            .task_worktrees
+            .extend(bongos_workflow::repo_trees::recorded_task_worktrees(
+                &self.repo,
+            ));
         Some(LeftWork {
             git: Git::new("git"),
             request: ResetRequest {
