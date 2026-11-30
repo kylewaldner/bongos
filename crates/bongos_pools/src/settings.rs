@@ -10,7 +10,7 @@ const DEFINED: &str =
 /// by a project; with nothing declared nothing waits.
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct PoolsSettings {
-    /// Whether pools, queues, triggers and lane job hooks are on (off by default). While false,
+    /// Whether pools, queues, triggers and lane job hooks are on (on by default). While false,
     /// nothing of this feature is registered and nothing waits on a pool.
     pub enabled: bool,
     /// The machine-wide pool store's directory; `None` is `pools` in the state directory.
