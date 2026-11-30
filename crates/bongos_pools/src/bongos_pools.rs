@@ -19,7 +19,9 @@
 //! extension; [`QueueClaims`] makes a claimed item's task started for the landings. The
 //! project's triggers ([`Triggers`], kept in a [`TriggerBook`]) fire in the writer, a timer's
 //! slots by one scheduler per project, and each firing's start is kept in the broker's
-//! [`InFlightStarts`].
+//! [`InFlightStarts`]. The Lanes view's Pools, Queues and Triggers sections and the `lanes: start`
+//! summary's sections ([`lanes_sections`]) read the state store, the machine file and the verified
+//! commit's definitions, so a client window shows them too.
 
 pub mod broker;
 pub mod checks;
