@@ -2,15 +2,18 @@
 //! workflow step's graph edits land ([`GraphEdits`]), what a held step shows while they land, the
 //! `graph` needs-you source, the `workflow: validate` check of a `projects` scope, the
 //! `graph-edits-scope` approval hook ([`scope_hook`]) and the summary lines a person confirms a
-//! definition's graph edits with ([`confirm`]). While `graph_edits.enabled` is false nothing is
-//! registered but the hook and the summary lines, which then judge and show nothing: no sink, no
-//! source, no check, and a step that returns graph edits fails "graph edits are off
+//! definition's graph edits with ([`confirm`]), and the `graph-review` and `graph-settings`
+//! landing checks a project's `[graph]` table configures ([`review_checks`]). While
+//! `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and the
+//! landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
+//! validation check, and a step that returns graph edits fails "graph edits are off
 //! (graph_edits.enabled)".
 
 pub mod confirm;
 pub mod edits;
 pub mod facts;
 pub mod ops_writer;
+pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
 pub mod status;
@@ -22,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
 use bongos_lanes::SummarySections;
-use bongos_project_repo::ApprovalHooks;
+use bongos_project_repo::{ApprovalHooks, LandingChecks};
 use bongos_work::NeedsYouRegistry;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, ValidationHooks};
 use gpui::App;
@@ -46,7 +49,7 @@ pub fn is_on() -> bool {
 pub fn init(cx: &mut App) {
     GraphEditsSettings::register(cx);
     register_approval(cx);
-    // The landing checks of graph edits (`graph-review`, `graph-settings`) register here.
+    register_landing_checks(cx);
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();
@@ -62,6 +65,14 @@ fn register_approval(cx: &mut App) {
     );
     SummaryLines::register(Arc::new(confirm::RunSummaryLines), cx);
     SummarySections::register(Arc::new(confirm::LanesSummarySection), cx);
+}
+
+/// The `graph-review` and `graph-settings` landing checks, once, whatever `graph_edits.enabled`
+/// says: they judge by the project's own `[graph]` table, the same in every app
+/// ([`review_checks`]).
+fn register_landing_checks(cx: &mut App) {
+    LandingChecks::register(Arc::new(review_checks::GraphReview), cx);
+    LandingChecks::register(Arc::new(review_checks::GraphSettingsCheck), cx);
 }
 
 fn follow_enabled(cx: &mut App) {
@@ -112,6 +123,8 @@ fn check_projects_when_on(
 mod confirm_tests;
 #[cfg(test)]
 mod edits_tests;
+#[cfg(test)]
+mod review_checks_tests;
 #[cfg(test)]
 mod run_end_tests;
 #[cfg(test)]

@@ -19,7 +19,15 @@ use tempfile::TempDir;
 use crate::definitions::{
     DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
 };
-use crate::shipped::{DISPATCHERS, FILES, TEMPLATES, files_of, template};
+use crate::shipped::{
+    DISPATCHERS, FILES, LANDING_WORKFLOWS, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of,
+    template,
+};
+
+/// The templates and the workflows landing checks start: every shipped definition with nodes.
+fn with_nodes() -> impl Iterator<Item = &'static Template> {
+    TEMPLATES.iter().chain(LANDING_WORKFLOWS)
+}
 
 fn contents(dir: &str, file: &str) -> &'static str {
     FILES
@@ -119,7 +127,7 @@ fn unbounded_back_edges(definition: &Definition) -> Vec<String> {
 
 #[test]
 fn every_shipped_back_edge_sets_its_own_max_passes() {
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         let loose = unbounded_back_edges(&definition(shipped.dir));
         assert!(
             loose.is_empty(),
@@ -140,15 +148,14 @@ fn the_shipped_set_has_the_four_definitions_and_every_file_belongs_to_one() {
     assert_eq!(paths.len(), FILES.len(), "no file is listed twice");
     for file in FILES {
         assert!(
-            TEMPLATES
-                .iter()
+            with_nodes()
                 .chain(DISPATCHERS)
                 .any(|template| file.path.starts_with(&format!("{}/", template.dir))),
             "{} belongs to no template",
             file.path
         );
     }
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         assert_eq!(definition(shipped.dir).name, shipped.name);
         assert_eq!(
             definition(shipped.dir).description.as_deref(),
@@ -166,7 +173,7 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len() + DISPATCHERS.len()
+        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
@@ -190,7 +197,7 @@ fn every_shipped_file_is_written_once_and_the_scripts_are_python() {
 #[test]
 fn prompts_name_no_host_and_models_are_the_newest_family() {
     let allowed_models = ["sonnet", "claude-opus-5-5"];
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         for (relative, text) in files_of(shipped) {
             if relative.ends_with(".md") {
                 let lower = text.to_lowercase();
@@ -232,7 +239,7 @@ fn prompts_name_no_host_and_models_are_the_newest_family() {
 /// field of a node that is not optional, or `item` in the node a fan-out feeds.
 #[test]
 fn prompt_references_name_declared_inputs_and_fields() {
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         let definition = definition(shipped.dir);
         let fan_targets: BTreeSet<&str> = definition
             .nodes
@@ -277,7 +284,7 @@ fn prompt_references_name_declared_inputs_and_fields() {
 
 #[test]
 fn programs_declare_the_permissions_they_need_and_no_mcp() {
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         let definition = definition(shipped.dir);
         for node in &definition.nodes {
             if let Some(permissions) = &node.permissions {
@@ -309,7 +316,7 @@ fn network_entries(dir: &str) -> Vec<String> {
 #[test]
 fn no_shipped_definition_names_a_dotted_host_in_its_network_entries() {
     let mut seen = 0;
-    for shipped in TEMPLATES {
+    for shipped in with_nodes() {
         for entry in network_entries(shipped.dir) {
             assert!(
                 !entry.contains('.'),
@@ -683,6 +690,72 @@ fn the_shipped_lanes_dispatcher_validates_and_is_no_template() {
     let report = validate_definitions(&dirs, Some("lanes")).unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
+}
+
+#[test]
+fn the_shipped_graph_edit_review_validates_reads_only_the_landing_and_ends_in_ship_or_revise() {
+    assert_eq!(
+        LANDING_WORKFLOWS
+            .iter()
+            .map(|shipped| shipped.name)
+            .collect::<Vec<_>>(),
+        [REVIEW_GRAPH_EDIT]
+    );
+    let shipped = &LANDING_WORKFLOWS[0];
+    assert!(
+        FILES
+            .iter()
+            .any(|file| file.path == format!("{}/{DEFINITION_FILE}", shipped.dir))
+    );
+    assert!(
+        template(REVIEW_GRAPH_EDIT).is_none(),
+        "workflow: new never copies it"
+    );
+    let review = definition(shipped.dir);
+    assert_eq!(review.name, REVIEW_GRAPH_EDIT);
+    assert!(!review.dispatcher);
+    assert!(
+        bongos_workflow_model::project_subject_problems(&review).is_empty(),
+        "it starts as a project run on the change"
+    );
+    let inputs: BTreeSet<&str> = review
+        .inputs
+        .iter()
+        .filter(|input| input.required)
+        .map(|input| input.name.as_str())
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            crate::landing::CHANGE_TREE_INPUT,
+            crate::landing::CHANGE_MASTER_INPUT,
+            crate::landing::CHANGE_SUBJECT_INPUT,
+            crate::landing::CHANGE_SUMMARY_INPUT,
+        ]
+        .into_iter()
+        .collect()
+    );
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, Some(REVIEW_GRAPH_EDIT)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+
+    let mut run = runner(shipped.dir);
+    run.script(
+        "review",
+        [ok(json!({ "verdict": "ship", "review": "fine" }))],
+    );
+    assert_succeeded(&run.run());
+
+    let mut run = runner(shipped.dir);
+    run.script(
+        "review",
+        [ok(json!({ "verdict": "revise", "review": "split b" }))],
+    );
+    assert_eq!(
+        failed_end(&run.run()),
+        "revise: the review asks for changes"
+    );
 }
 
 #[test]

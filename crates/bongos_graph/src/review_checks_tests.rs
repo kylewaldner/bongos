@@ -1,0 +1,397 @@
+//! The `graph-review` and `graph-settings` landing checks, through real landings of a project
+//! repository: with `[graph] require_review` on, a workflow's change starts the review on the
+//! change itself and a `revise` refuses the landing without waiting for a person, while a `ship`
+//! passes; with it off, or for a change no workflow wrote, nothing is reviewed; master's table
+//! rules, not the change's. `graph-settings` accepts the defaults and well-formed tables and
+//! refuses wrong types, unknown keys and integers not above 0. The runs are a fake starter of
+//! landing runs; no engine or agent runs.
+
+use std::sync::{Arc, Mutex};
+
+use bongos_project_repo::{
+    CheckOutcome, LandMode, LandRequest, LandingCheck as _, LandingResult, ProjectRepo,
+};
+use bongos_project_repo_model::{Author, AuthorKind, ChangeMeta};
+use bongos_work_model::ProjectFile;
+use bongos_workflow::landing::{
+    CHANGE_MASTER_INPUT, CHANGE_SUBJECT_INPUT, CHANGE_SUMMARY_INPUT, CHANGE_TREE_INPUT, ChangeRun,
+    LandingRunEnd, LandingRuns, set_landing_runs,
+};
+use bongos_workflow::shipped::REVIEW_GRAPH_EDIT;
+use bongos_workflow_model::InputValue;
+use futures::executor::block_on;
+use futures::future::BoxFuture;
+use tempfile::TempDir;
+
+use crate::review_checks::{
+    GRAPH_REVIEW_CHECK, GRAPH_SETTINGS_CHECK, GraphReview, GraphSettings, GraphSettingsCheck,
+    REVIEW_NOT_REQUIRED, REVIEW_TEXT_FIELD, review_workflow, settings_problems,
+};
+use crate::test_support::{PROJECT_ID, PROJECT_TITLE, now, project_with, task_toml};
+
+/// The tests that set the process-wide starter of landing runs take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn take_turn() -> std::sync::MutexGuard<'static, ()> {
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A review the fake started: its workflow, its request, and whether the change's new task was
+/// in its snapshot while it ran.
+#[derive(Debug, Clone)]
+struct Started {
+    workflow: String,
+    change: ChangeRun,
+    saw_the_change: bool,
+}
+
+/// Starts nothing: every review ends as `end`, and each is recorded.
+struct Reviews {
+    end: LandingRunEnd,
+    started: Arc<Mutex<Vec<Started>>>,
+}
+
+impl LandingRuns for Reviews {
+    fn run(&self, _: &str, _: &str) -> BoxFuture<'static, LandingRunEnd> {
+        panic!("graph-review never starts a run on a task")
+    }
+
+    fn run_on_change(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> BoxFuture<'static, LandingRunEnd> {
+        let saw_the_change = change
+            .snapshot
+            .join("definitions/tasks/run/tasks/d/task.toml")
+            .is_file();
+        self.started.lock().unwrap().push(Started {
+            workflow: workflow.to_string(),
+            change,
+            saw_the_change,
+        });
+        let end = self.end.clone();
+        Box::pin(async move { end })
+    }
+}
+
+/// Makes every review end as `end`; what they were started with.
+fn reviews_end(end: LandingRunEnd) -> Arc<Mutex<Vec<Started>>> {
+    let started: Arc<Mutex<Vec<Started>>> = Arc::default();
+    set_landing_runs(Some(Arc::new(Reviews {
+        end,
+        started: started.clone(),
+    })));
+    started
+}
+
+/// The project's `project.toml` with `tables` after it.
+fn project_toml(tables: &str) -> String {
+    format!("schema = 1\nid = \"{PROJECT_ID}\"\ntitle = \"{PROJECT_TITLE}\"\n{tables}")
+}
+
+/// The test project, `project.toml` holding `tables` on master, with both checks.
+fn project(root: &TempDir, tables: &str) -> ProjectRepo {
+    let repo = project_with(root, &[("project.toml", &project_toml(tables))]);
+    repo.add_landing_check(Arc::new(GraphReview));
+    repo.add_landing_check(Arc::new(GraphSettingsCheck));
+    repo
+}
+
+fn planner() -> Author {
+    let mut author = Author::workflow("planner");
+    author.run = Some("01900000-0000-7000-8000-000000000701".to_string());
+    author.step = Some("plan".to_string());
+    author
+}
+
+/// A change of `repo` by `author` named `name` that adds the task `d` under `run`, and writes
+/// `more` (paths under `definitions/`).
+fn change(repo: &ProjectRepo, name: &str, author: &Author, more: &[(&str, String)]) -> String {
+    let mut files = vec![("tasks/run/tasks/d/task.toml", task_toml("d", "Goal d", ""))];
+    files.extend(more.iter().map(|(path, text)| (*path, text.clone())));
+    block_on(async {
+        let copy = repo
+            .create_working_copy(name, "work/", author, now())
+            .await
+            .unwrap();
+        for (path, text) in files {
+            let path = copy.path.join("definitions").join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        copy.change_id
+    })
+}
+
+fn land(repo: &ProjectRepo, change_id: &str, author: &Author, mode: LandMode) -> LandingResult {
+    let request = LandRequest {
+        meta: ChangeMeta::new("graph: add d", author.clone()),
+        mode,
+    };
+    block_on(repo.land_now(change_id, request, now())).unwrap()
+}
+
+/// The outcome of `check` in a check-only landing of `change_id`.
+fn checked(repo: &ProjectRepo, change_id: &str, author: &Author, check: &str) -> CheckOutcome {
+    match land(repo, change_id, author, LandMode::CheckOnly) {
+        LandingResult::Checked { checks, .. } => {
+            checks
+                .into_iter()
+                .find(|result| result.check == check)
+                .unwrap_or_else(|| panic!("no check {check}"))
+                .outcome
+        }
+        other => panic!("expected the results of the checks, got {other:?}"),
+    }
+}
+
+const REQUIRED: &str = "\n[graph]\nrequire_review = true\n";
+
+#[test]
+fn a_required_review_that_says_revise_refuses_the_landing_with_its_text_and_no_person() {
+    let _turn = take_turn();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, REQUIRED);
+    let started = reviews_end(LandingRunEnd::Failed(
+        "revise: the review asks for changes: split d into two".to_string(),
+    ));
+    let author = planner();
+    let change_id = change(&repo, "revised", &author, &[]);
+
+    let result = land(&repo, &change_id, &author, LandMode::Land);
+    set_landing_runs(None);
+
+    // Refused by the check before the approval step: nobody is asked.
+    let LandingResult::Refused { reasons } = result else {
+        panic!("expected a refusal, got {result:?}");
+    };
+    assert_eq!(
+        reasons,
+        [format!(
+            "{GRAPH_REVIEW_CHECK}: workflow {REVIEW_GRAPH_EDIT} failed: revise: the review asks \
+             for changes: split d into two"
+        )]
+    );
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    let review = &started[0];
+    assert_eq!(review.workflow, REVIEW_GRAPH_EDIT);
+    assert_eq!(review.change.project, PROJECT_ID);
+    assert_eq!(
+        review.change.failure_text.as_deref(),
+        Some(REVIEW_TEXT_FIELD)
+    );
+    assert!(review.saw_the_change, "the review reads the change's tree");
+    for input in [
+        CHANGE_TREE_INPUT,
+        CHANGE_MASTER_INPUT,
+        CHANGE_SUBJECT_INPUT,
+        CHANGE_SUMMARY_INPUT,
+    ] {
+        assert!(
+            matches!(review.change.inputs.get(input), Some(InputValue::Text(text)) if !text.is_empty()),
+            "{input}: {:?}",
+            review.change.inputs
+        );
+    }
+    assert_eq!(
+        review.change.inputs[CHANGE_SUBJECT_INPUT],
+        InputValue::Text("graph: add d".to_string())
+    );
+}
+
+#[test]
+fn a_required_review_that_says_ship_passes() {
+    let _turn = take_turn();
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        "\n[graph]\nrequire_review = true\nreview_workflow = \"our review\"\n",
+    );
+    let started = reviews_end(LandingRunEnd::Succeeded);
+    let author = planner();
+    let change_id = change(&repo, "shipped", &author, &[]);
+    let outcome = checked(&repo, &change_id, &author, GRAPH_REVIEW_CHECK);
+    set_landing_runs(None);
+    assert_eq!(outcome, CheckOutcome::Pass);
+    let started = started.lock().unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].workflow, "our review");
+}
+
+#[test]
+fn no_review_runs_when_it_is_not_required_or_no_workflow_wrote_the_change() {
+    let _turn = take_turn();
+    let started = reviews_end(LandingRunEnd::Failed("never".to_string()));
+
+    // Off by default.
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, "");
+    let author = planner();
+    let change_id = change(&repo, "off", &author, &[]);
+    let off = checked(&repo, &change_id, &author, GRAPH_REVIEW_CHECK);
+
+    // On, but an agent wrote the change.
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, REQUIRED);
+    let agent = Author::agent("helper");
+    let change_id = change(&repo, "by-agent", &agent, &[]);
+    let by_agent = checked(&repo, &change_id, &agent, GRAPH_REVIEW_CHECK);
+
+    // On in master: the change turning it off for itself is still reviewed.
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, REQUIRED);
+    let change_id = change(
+        &repo,
+        "self-exempt",
+        &author,
+        &[(
+            "project.toml",
+            project_toml("\n[graph]\nrequire_review = false\n"),
+        )],
+    );
+    let self_exempt = checked(&repo, &change_id, &author, GRAPH_REVIEW_CHECK);
+    set_landing_runs(None);
+
+    assert_eq!(off, CheckOutcome::Pass);
+    assert_eq!(by_agent, CheckOutcome::Pass);
+    assert_eq!(
+        self_exempt,
+        CheckOutcome::fail(format!("workflow {REVIEW_GRAPH_EDIT} failed: never"))
+    );
+    assert_eq!(
+        started.lock().unwrap().len(),
+        1,
+        "only the last was reviewed"
+    );
+
+    let required = GraphSettings {
+        require_review: true,
+        ..GraphSettings::default()
+    };
+    assert_eq!(
+        review_workflow(AuthorKind::Workflow, &GraphSettings::default()),
+        Err(REVIEW_NOT_REQUIRED)
+    );
+    assert_eq!(
+        review_workflow(AuthorKind::Agent, &required),
+        Err(REVIEW_NOT_REQUIRED)
+    );
+    assert_eq!(
+        review_workflow(AuthorKind::Workflow, &required),
+        Ok(REVIEW_GRAPH_EDIT)
+    );
+}
+
+#[test]
+fn graph_review_applies_only_to_changes_touching_tasks() {
+    let mut summary = bongos_project_repo_model::ChangeSummary::default();
+    assert!(!GraphReview.applies(&summary));
+    summary.tasks_redefined.push("a".to_string());
+    assert!(GraphReview.applies(&summary));
+}
+
+fn parsed(tables: &str) -> ProjectFile {
+    toml::from_str(&project_toml(tables)).unwrap()
+}
+
+#[test]
+fn graph_settings_accepts_the_defaults_and_well_formed_tables() {
+    assert_eq!(GraphSettings::of(&parsed("")), Ok(GraphSettings::default()));
+    assert_eq!(GraphSettings::default().review_workflow, REVIEW_GRAPH_EDIT);
+    assert!(!GraphSettings::default().require_review);
+    let full = parsed(
+        "\n[graph]\nrequire_review = true\nreview_workflow = \"our review\"\n\n\
+         [rebalance]\non_landing = true\nmax_size = 12\nworkflow = \"rebalance\"\nreport_top_tags = 5\n",
+    );
+    assert_eq!(settings_problems(&full), Vec::<String>::new());
+    assert_eq!(
+        GraphSettings::of(&full),
+        Ok(GraphSettings {
+            require_review: true,
+            review_workflow: "our review".to_string(),
+        })
+    );
+    assert_eq!(
+        settings_problems(&parsed("\n[graph]\n\n[rebalance]\n")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn graph_settings_refuses_wrong_types_unknown_keys_and_sizes_not_above_zero() {
+    let cases = [
+        (
+            "\n[graph]\nrequire_review = \"yes\"\n",
+            "[graph] require_review must be true or false",
+        ),
+        (
+            "\n[graph]\nreview_workflow = 3\n",
+            "[graph] review_workflow must be the name of a workflow",
+        ),
+        (
+            "\n[graph]\nreview_workflow = \"  \"\n",
+            "[graph] review_workflow must be the name of a workflow",
+        ),
+        (
+            "\n[graph]\nrequire_reviews = true\n",
+            "[graph] has no key \"require_reviews\"; it takes require_review, review_workflow",
+        ),
+        ("\ngraph = true\n", "[graph] must be a table"),
+        (
+            "\n[rebalance]\nmax_size = 0\n",
+            "[rebalance] max_size must be an integer above 0",
+        ),
+        (
+            "\n[rebalance]\nreport_top_tags = -2\n",
+            "[rebalance] report_top_tags must be an integer above 0",
+        ),
+        (
+            "\n[rebalance]\nmax_size = 1.5\n",
+            "[rebalance] max_size must be an integer above 0",
+        ),
+        (
+            "\n[rebalance]\non_landing = 1\n",
+            "[rebalance] on_landing must be true or false",
+        ),
+        (
+            "\n[rebalance]\nworkflow = false\n",
+            "[rebalance] workflow must be the name of a workflow",
+        ),
+        (
+            "\n[rebalance]\nsize = 3\n",
+            "[rebalance] has no key \"size\"; it takes on_landing, max_size, workflow, report_top_tags",
+        ),
+    ];
+    for (tables, expected) in cases {
+        assert_eq!(settings_problems(&parsed(tables)), [expected], "{tables}");
+    }
+    assert!(GraphSettings::of(&parsed("\n[graph]\nrequire_review = 1\n")).is_err());
+}
+
+#[test]
+fn graph_settings_refuses_a_change_with_a_bad_graph_table_in_the_queue() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, "");
+    let agent = Author::agent("helper");
+    let good = change(&repo, "good", &agent, &[]);
+    let bad = change(
+        &repo,
+        "bad",
+        &agent,
+        &[(
+            "project.toml",
+            project_toml("\n[graph]\nrequire_review = \"no\"\n"),
+        )],
+    );
+    assert_eq!(
+        checked(&repo, &good, &agent, GRAPH_SETTINGS_CHECK),
+        CheckOutcome::Pass
+    );
+    assert_eq!(
+        checked(&repo, &bad, &agent, GRAPH_SETTINGS_CHECK),
+        CheckOutcome::fail("[graph] require_review must be true or false")
+    );
+}

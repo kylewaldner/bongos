@@ -52,10 +52,10 @@ use crate::definitions::{
 };
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
 use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
-use crate::landing::{LandingRunEnd, LandingRuns, set_landing_runs};
+use crate::landing::{ChangeRun, LandingRunEnd, LandingRuns, set_landing_runs};
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
-    RefusalKind, RunId, RunStatus, StartChecks, StartContext, StartRequest, StartSubject,
+    RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
     WorkflowEvent, find_cleared,
 };
 use crate::mcp::{self, McpCache};
@@ -197,7 +197,20 @@ impl Default for McpState {
     }
 }
 
-type LandingWaiters = Arc<Mutex<BTreeMap<RunId, futures::channel::oneshot::Sender<LandingRunEnd>>>>;
+type LandingWaiters = Arc<Mutex<BTreeMap<RunId, LandingWaiter>>>;
+
+/// A landing check waiting on a run: who hears its end, and the output field whose text a failure
+/// end's detail carries ([`ChangeRun::failure_text`]).
+pub(crate) struct LandingWaiter {
+    pub(crate) reply: futures::channel::oneshot::Sender<LandingRunEnd>,
+    pub(crate) failure_text: Option<String>,
+}
+
+impl LandingWaiter {
+    fn send(self, end: LandingRunEnd) {
+        self.reply.send(end).ok();
+    }
+}
 
 fn git_merger() -> Merger {
     Arc::new(|request| {
@@ -1030,7 +1043,7 @@ impl WorkflowEngine {
     fn start_waited(
         &self,
         request: StartRequest,
-        reply: &mut Option<futures::channel::oneshot::Sender<LandingRunEnd>>,
+        reply: &mut Option<LandingWaiter>,
         cx: &mut App,
     ) -> Result<RunId, Refusal> {
         let tree = self.writes.tree(cx).ok_or_else(|| {
@@ -1058,7 +1071,7 @@ impl WorkflowEngine {
         &self,
         request: StartRequest,
         tree: &WorkTree,
-        reply: &mut Option<futures::channel::oneshot::Sender<LandingRunEnd>>,
+        reply: &mut Option<LandingWaiter>,
         cx: &mut App,
     ) -> Result<RunId, Refusal> {
         // The runs on disk are loaded before any new one exists, so the load never meets it.
@@ -1640,29 +1653,44 @@ impl WorkflowEngine {
 
     /// Tells the landing check waiting on `run` how it ended.
     fn end_landing_wait(&self, run: &str, state: RunStatus) {
-        let end = match state {
-            RunStatus::Succeeded => LandingRunEnd::Succeeded,
-            RunStatus::Cancelled => LandingRunEnd::Cancelled,
-            RunStatus::Failed => {
-                let detail = self
-                    .lifecycle()
-                    .state(run)
-                    .and_then(|state| state.ended)
-                    .and_then(|(_, failure)| failure)
-                    .map(|failure| failure.detail)
-                    .unwrap_or_default();
-                LandingRunEnd::Failed(detail)
-            }
-            _ => return,
-        };
+        if !matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+        ) {
+            return;
+        }
         let waiter = self
             .landing_waiters
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(run);
-        if let Some(waiter) = waiter {
-            waiter.send(end).ok();
-        }
+        let Some(waiter) = waiter else {
+            return;
+        };
+        let end = match state {
+            RunStatus::Succeeded => LandingRunEnd::Succeeded,
+            RunStatus::Cancelled => LandingRunEnd::Cancelled,
+            _ => {
+                let state = self.lifecycle().state(run);
+                let failure = state
+                    .as_ref()
+                    .and_then(|state| state.ended.clone())
+                    .and_then(|(_, failure)| failure);
+                let mut detail = failure
+                    .as_ref()
+                    .map(|failure| failure.detail.clone())
+                    .unwrap_or_default();
+                let text = waiter
+                    .failure_text
+                    .as_deref()
+                    .and_then(|field| failure_text(state.as_ref()?, failure.as_ref()?, field));
+                if let Some(text) = text {
+                    detail = format!("{detail}: {text}");
+                }
+                LandingRunEnd::Failed(detail)
+            }
+        };
+        waiter.send(end);
     }
 
     /// Makes the engine start the runs of `workflow` landing checks ([`crate::landing`]): each
@@ -1682,19 +1710,59 @@ impl WorkflowEngine {
     }
 
     pub(crate) fn start_landing_run(&self, request: LandingRequest, cx: &mut App) {
-        let start = StartRequest {
-            workflow: Some(request.workflow),
-            started_by: StartedBy::Landing,
-            ..StartRequest::new(request.task_id)
+        let (start, failure_text) = match request.target {
+            LandingTarget::Task(task_id) => (
+                StartRequest {
+                    workflow: Some(request.workflow),
+                    started_by: StartedBy::Landing,
+                    ..StartRequest::new(task_id)
+                },
+                None,
+            ),
+            LandingTarget::Change(change) => {
+                let project = self.landing_project(&change.project, cx);
+                (
+                    StartRequest {
+                        workflow: Some(request.workflow),
+                        started_by: StartedBy::Landing,
+                        overrides: change.inputs,
+                        tree: RunTree::Snapshot {
+                            path: change.snapshot,
+                        },
+                        ..StartRequest::project(project)
+                    },
+                    change.failure_text,
+                )
+            }
         };
-        let mut reply = Some(request.reply);
+        let mut reply = Some(LandingWaiter {
+            reply: request.reply,
+            failure_text,
+        });
         if let Err(refusal) = self.start_waited(start, &mut reply, cx) {
             if let Some(reply) = reply {
-                reply
-                    .send(LandingRunEnd::NotStarted(refusal.to_string()))
-                    .ok();
+                reply.send(LandingRunEnd::NotStarted(refusal.to_string()));
             }
         }
+    }
+
+    /// The id a project run on `project` is started with: the id of the loaded project's top
+    /// task, found by that id or by its repository's id (a `project.toml` id), else `project`.
+    fn landing_project(&self, project: &str, cx: &App) -> String {
+        let Some(tree) = self.writes.tree(cx) else {
+            return project.to_string();
+        };
+        tree.projects
+            .iter()
+            .map(|loaded| &loaded.task)
+            .find_map(|task| {
+                let id = task.id()?;
+                let matches = id == project
+                    || (self.lookup.repo_of)(task, cx)
+                        .is_some_and(|repo| repo.location().id == project);
+                matches.then(|| id.to_string())
+            })
+            .unwrap_or_else(|| project.to_string())
     }
 
     /// Registers what runs tell a project repository: the live source of active runs and the
@@ -1887,8 +1955,34 @@ impl WorkflowEngine {
 /// A run a landing check asks for.
 pub(crate) struct LandingRequest {
     pub(crate) workflow: String,
-    pub(crate) task_id: String,
+    pub(crate) target: LandingTarget,
     pub(crate) reply: futures::channel::oneshot::Sender<LandingRunEnd>,
+}
+
+/// What a landing check's run is on.
+pub(crate) enum LandingTarget {
+    /// A task, by id.
+    Task(String),
+    /// The change itself, as a project run in its snapshot.
+    Change(ChangeRun),
+}
+
+/// The text of `field` in the result of the node that routed to the failure end `failure` names,
+/// trimmed; `None` when the run failed some other way or the field holds no text.
+fn failure_text(state: &RunState, failure: &Failure, field: &str) -> Option<String> {
+    if failure.reason != FailureReason::FailureEndReached {
+        return None;
+    }
+    let key = failure.node.as_ref()?;
+    let result = state
+        .finished
+        .iter()
+        .rev()
+        .find(|finished| &finished.key == key)?
+        .result
+        .as_ref()?;
+    let text = result.get(field)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// Hands the runs of landing checks to the engine's main-thread loop.
@@ -1902,10 +1996,28 @@ impl LandingRuns for EngineLandingRuns {
         workflow: &str,
         task_id: &str,
     ) -> futures::future::BoxFuture<'static, LandingRunEnd> {
+        self.send(workflow, LandingTarget::Task(task_id.to_string()))
+    }
+
+    fn run_on_change(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> futures::future::BoxFuture<'static, LandingRunEnd> {
+        self.send(workflow, LandingTarget::Change(change))
+    }
+}
+
+impl EngineLandingRuns {
+    fn send(
+        &self,
+        workflow: &str,
+        target: LandingTarget,
+    ) -> futures::future::BoxFuture<'static, LandingRunEnd> {
         let (reply, end) = futures::channel::oneshot::channel();
         let request = LandingRequest {
             workflow: workflow.to_string(),
-            task_id: task_id.to_string(),
+            target,
             reply,
         };
         if self.requests.unbounded_send(request).is_err() {

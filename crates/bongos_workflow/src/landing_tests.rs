@@ -881,7 +881,7 @@ fn a_landing_run_that_ends_while_it_starts_still_gives_the_check_its_verdict(
         engine.start_landing_run(
             crate::engine::LandingRequest {
                 workflow: "single".to_string(),
-                task_id: LEAF.to_string(),
+                target: crate::engine::LandingTarget::Task(LEAF.to_string()),
                 reply,
             },
             cx,
@@ -889,6 +889,118 @@ fn a_landing_run_that_ends_while_it_starts_still_gives_the_check_its_verdict(
     });
     cx.run_until_parked();
     assert!(matches!(block_on(end).unwrap(), LandingRunEnd::Cancelled));
+}
+
+/// A review of a change: `judge` says `ship` or `revise` with its notes.
+const REVIEWING: &str = r#"
+schema = 1
+name = "reviewing"
+start = "judge"
+
+[inputs]
+change_tree = { type = "text", from = "landing.change_tree" }
+
+[nodes.judge]
+kind = "agent"
+prompt = "work.md"
+output = { verdict = { type = "choice", values = ["ship", "revise"] }, notes = { type = "text" } }
+routes = [
+  { when = { verdict = "ship" }, to = "shipped" },
+  { when = { verdict = "revise" }, to = "revise" },
+]
+
+[ends.shipped]
+kind = "success"
+
+[ends.revise]
+kind = "failure"
+reason = "the review asks for changes"
+"#;
+
+/// Starts `reviewing` on a change of the world's project, its `judge` answering `verdict`; the
+/// run's record and how the check heard it end.
+fn review_a_change(verdict: &str, cx: &mut TestAppContext) -> (RunToml, LandingRunEnd) {
+    let world = World::new();
+    write_definition(world.profile(), "reviewing", REVIEWING);
+    let snapshot = world.root.join("change-snapshot");
+    fs::create_dir_all(snapshot.join("definitions")).unwrap();
+    let mut runner = super::task_link_tests::auto_runner();
+    runner.script(
+        "judge",
+        serde_json::json!({ "verdict": verdict, "notes": "  split task b first \n" }),
+    );
+    let linked = linked(&world, runner, cx);
+    let started: Rc<RefCell<Option<String>>> = Rc::default();
+    cx.update(|cx| {
+        let started = started.clone();
+        WorkflowEngine::observe(cx, move |event, _| {
+            let WorkflowEvent::Changed { run, .. } = event;
+            started.borrow_mut().get_or_insert_with(|| run.clone());
+        });
+    });
+    let (reply, end) = oneshot::channel();
+    let change = landing::ChangeRun {
+        project: GROUP.to_string(),
+        snapshot: snapshot.clone(),
+        inputs: [(
+            landing::CHANGE_TREE_INPUT.to_string(),
+            InputValue::Text("tree-1".to_string()),
+        )]
+        .into_iter()
+        .collect(),
+        failure_text: Some("notes".to_string()),
+    };
+    cx.update(|cx| {
+        linked.engine.start_landing_run(
+            crate::engine::LandingRequest {
+                workflow: "reviewing".to_string(),
+                target: crate::engine::LandingTarget::Change(change),
+                reply,
+            },
+            cx,
+        );
+    });
+    linked.drive(cx);
+    let run = started.borrow().clone().expect("the review started");
+    let record = linked.engine.lifecycle().record(&run).unwrap().clone();
+    assert_eq!(
+        record.tree,
+        Some(RunTreeRecord::Snapshot { path: snapshot }),
+        "the review reads the change's tree"
+    );
+    (record, block_on(end).unwrap())
+}
+
+#[gpui::test]
+fn a_review_of_a_change_runs_on_its_snapshot_and_its_revise_carries_the_notes(
+    cx: &mut TestAppContext,
+) {
+    let (record, end) = review_a_change("revise", cx);
+    assert_eq!(record.started_by, StartedBy::Landing);
+    assert_eq!(
+        record.subject,
+        RunSubject::Project {
+            id: GROUP.to_string()
+        }
+    );
+    let input = record
+        .inputs
+        .iter()
+        .find(|input| input.name == landing::CHANGE_TREE_INPUT)
+        .unwrap();
+    assert_eq!(input.value, Some(InputValue::Text("tree-1".to_string())));
+    assert_eq!(
+        end,
+        LandingRunEnd::Failed(
+            "revise: the review asks for changes: split task b first".to_string()
+        )
+    );
+}
+
+#[gpui::test]
+fn a_review_of_a_change_that_ships_succeeds(cx: &mut TestAppContext) {
+    let (_, end) = review_a_change("ship", cx);
+    assert_eq!(end, LandingRunEnd::Succeeded);
 }
 
 /// Takes the restore's hold on the project while the run's worktree is made, which is after
