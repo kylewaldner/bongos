@@ -14,6 +14,8 @@ pub struct AuditInput {
     pub has_format_trailer: bool,
     /// Whether the commit's trailer evidence equals the recorded evidence.
     pub trailer_matches_record: bool,
+    /// Whether the recorded signatures verified against the trusted approvers.
+    pub signatures_verified: bool,
     /// For a grant approval: whether the grant covered the change when it landed.
     pub grant_covered_at_landing: bool,
     /// Whether the landing squashed the approved version with no amendments since.
@@ -78,13 +80,21 @@ pub fn classify(input: &AuditInput) -> LandingState {
         if !input.has_format_trailer && before_since {
             return LandingState::PreFeature;
         }
-        return failing(OUTSIDE_VERIFIED_PATH);
+        return failing(if input.has_format_trailer {
+            EVIDENCE_DIFFERS
+        } else {
+            OUTSIDE_VERIFIED_PATH
+        });
     };
     if !input.has_format_trailer || !input.trailer_matches_record {
         return failing(EVIDENCE_DIFFERS);
     }
     match &evidence.approval {
         None | Some(LandedApproval::Unsigned { .. }) => return failing(OUTSIDE_VERIFIED_PATH),
+        Some(LandedApproval::Person { rows }) if rows.is_empty() => {
+            return failing(OUTSIDE_VERIFIED_PATH);
+        }
+        Some(_) if !input.signatures_verified => return failing(OUTSIDE_VERIFIED_PATH),
         Some(LandedApproval::Grant { .. }) if !input.grant_covered_at_landing => {
             return failing(GRANT_NOT_COVERING);
         }

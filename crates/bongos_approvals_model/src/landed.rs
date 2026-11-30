@@ -66,10 +66,13 @@ pub fn has_format_trailer(trailers: &[(String, String)]) -> bool {
     trailers.iter().any(|(key, _)| key == FORMAT_KEY)
 }
 
-/// The commit trailers for `evidence`, in order. Values are percent-encoded so none spans lines.
+/// The commit trailers for `evidence`, in order. Values are percent-encoded, spaces included, so
+/// none spans lines and none loses leading or trailing spaces to trailer trimming.
 pub fn to_trailer(evidence: &LandedEvidence) -> Vec<(String, String)> {
     let mut out = vec![(FORMAT_KEY.to_string(), FORMAT_VERSION.to_string())];
-    let mut push = |key: &str, value: &str| out.push((key.to_string(), encode(value)));
+    let mut push = |key: &str, value: &str| {
+        out.push((key.to_string(), encode(value).replace(' ', "%20")));
+    };
     match &evidence.approval {
         None => push(KIND_KEY, "none"),
         Some(LandedApproval::Person { rows }) => {
@@ -126,15 +129,20 @@ pub fn from_trailer(trailers: &[(String, String)]) -> Result<LandedEvidence, Tra
         .collect();
     let bad = |what: &str| TrailerError::Bad(what.to_string());
     let mut rest = ours.as_slice();
-    let mut next = |key: &str| -> Result<String, TrailerError> {
+    // Takes the next trailer when it is `key`: `Ok(None)` when it is another one. The position
+    // moves only after the value decodes, and a value that does not decode is an error.
+    let mut take = |key: &str| -> Result<Option<String>, TrailerError> {
         match rest.split_first() {
             Some(((found, value), tail)) if *found == key => {
+                let decoded =
+                    decode(value, key).map_err(|_| bad(&format!("bad value for {key}")))?;
                 rest = tail;
-                decode(value, key).map_err(|_| bad(&format!("bad value for {key}")))
+                Ok(Some(decoded))
             }
-            _ => Err(bad(&format!("expected {key}"))),
+            _ => Ok(None),
         }
     };
+    let missing = |key: &str| bad(&format!("expected {key}"));
 
     match ours.first() {
         Some((FORMAT_KEY, FORMAT_VERSION)) => {}
@@ -142,35 +150,35 @@ pub fn from_trailer(trailers: &[(String, String)]) -> Result<LandedEvidence, Tra
         _ if has_format_trailer(trailers) => return Err(bad("the format trailer is not first")),
         _ => return Err(TrailerError::NoFormat),
     }
-    next(FORMAT_KEY)?;
-    let kind = next(KIND_KEY)?;
+    take(FORMAT_KEY)?.ok_or_else(|| missing(FORMAT_KEY))?;
+    let kind = take(KIND_KEY)?.ok_or_else(|| missing(KIND_KEY))?;
     let approval = match kind.as_str() {
         "none" => None,
         "person" => {
             let mut rows = Vec::new();
-            while let Ok(row) = next(ROW_KEY) {
+            while let Some(row) = take(ROW_KEY)? {
                 rows.push(row);
             }
             Some(LandedApproval::Person { rows })
         }
         "grant" => Some(LandedApproval::Grant {
-            grant: next(GRANT_KEY)?,
-            row: next(ROW_KEY)?,
+            grant: take(GRANT_KEY)?.ok_or_else(|| missing(GRANT_KEY))?,
+            row: take(ROW_KEY)?.ok_or_else(|| missing(ROW_KEY))?,
         }),
         "automatic" => Some(LandedApproval::Automatic {
-            line: next(AUTOMATIC_KEY)?,
+            line: take(AUTOMATIC_KEY)?.ok_or_else(|| missing(AUTOMATIC_KEY))?,
         }),
         "unsigned" => {
             let mut names = Vec::new();
-            while let Ok(name) = next(UNSIGNED_KEY) {
+            while let Some(name) = take(UNSIGNED_KEY)? {
                 names.push(name);
             }
             Some(LandedApproval::Unsigned { names })
         }
         _ => return Err(bad("unknown approval kind")),
     };
-    let approvers_fingerprint = next(FINGERPRINT_KEY)?;
-    let root_key_id = next(ROOT_KEY)?;
+    let approvers_fingerprint = take(FINGERPRINT_KEY)?.ok_or_else(|| missing(FINGERPRINT_KEY))?;
+    let root_key_id = take(ROOT_KEY)?.ok_or_else(|| missing(ROOT_KEY))?;
     if !rest.is_empty() {
         return Err(bad("unexpected approval trailers"));
     }

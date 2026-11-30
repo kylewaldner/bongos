@@ -853,6 +853,7 @@ fn audit_input(evidence: Option<LandedEvidence>, landed_at: DateTime<Utc>) -> Au
         since: Some(base_time()),
         has_format_trailer: has_trailer,
         trailer_matches_record: has_trailer,
+        signatures_verified: true,
         grant_covered_at_landing: true,
         squashed_without_amendments: false,
         patch_id_matches: true,
@@ -893,18 +894,44 @@ fn classify_gives_pre_feature_only_before_since_without_a_format_trailer() {
             since,
             ..audit_input(None, landed_at)
         };
-        assert_eq!(classify(&with_trailer), outside, "{landed_at} {since:?}");
+        assert_eq!(
+            classify(&with_trailer),
+            LandingState::Failing {
+                claimed: String::new(),
+                reason: EVIDENCE_DIFFERS.into()
+            },
+            "{landed_at} {since:?}"
+        );
     }
 }
 
 #[test]
 fn classify_judges_evidence_after_since() {
     let after = base_time() + Duration::hours(1);
-    let person = || Some(evidence(Some(LandedApproval::Person { rows: Vec::new() })));
+    let person = || {
+        Some(evidence(Some(LandedApproval::Person {
+            rows: vec!["ba1.bad".into()],
+        })))
+    };
     let failing = |reason: &str, claimed: &str| LandingState::Failing {
         claimed: claimed.into(),
         reason: reason.into(),
     };
+
+    assert_eq!(
+        classify(&audit_input(
+            Some(evidence(Some(LandedApproval::Person { rows: Vec::new() }))),
+            after
+        )),
+        failing(OUTSIDE_VERIFIED_PATH, "")
+    );
+    assert_eq!(
+        classify(&AuditInput {
+            signatures_verified: false,
+            ..audit_input(person(), after)
+        }),
+        failing(OUTSIDE_VERIFIED_PATH, "unknown")
+    );
 
     assert_eq!(classify(&audit_input(person(), after)), LandingState::Ok);
     // Evidence makes a landing before `since` no longer pre-feature.
@@ -917,7 +944,7 @@ fn classify_judges_evidence_after_since() {
             trailer_matches_record: false,
             ..audit_input(person(), after)
         }),
-        failing(EVIDENCE_DIFFERS, "")
+        failing(EVIDENCE_DIFFERS, "unknown")
     );
     assert_eq!(
         classify(&AuditInput {
@@ -938,7 +965,7 @@ fn classify_judges_evidence_after_since() {
             patch_id_matches: false,
             ..audit_input(person(), after)
         }),
-        failing(DIFFERENT_VERSION, "")
+        failing(DIFFERENT_VERSION, "unknown")
     );
     assert_eq!(
         classify(&AuditInput {
@@ -987,6 +1014,9 @@ fn trailer_text_round_trips_for_every_kind_of_approval() {
         Some(LandedApproval::Unsigned {
             names: vec!["mallory".into(), String::new(), "eve: the\nsecond".into()],
         }),
+        Some(LandedApproval::Unsigned {
+            names: vec!["  padded  ".into(), " ".into()],
+        }),
         Some(LandedApproval::Unsigned { names: Vec::new() }),
     ];
     for approval in cases {
@@ -1009,6 +1039,22 @@ fn trailer_text_round_trips_for_every_kind_of_approval() {
         from_trailer(&parse_trailer_text(&future)),
         Err(TrailerError::UnknownFormat("2".into()))
     );
+    for approval in [
+        LandedApproval::Person {
+            rows: vec!["ba1.one.sig".into(), "ba1.two.sig".into()],
+        },
+        LandedApproval::Unsigned {
+            names: vec!["eve".into()],
+        },
+    ] {
+        let mut trailers = to_trailer(&evidence(Some(approval)));
+        let index = trailers
+            .iter()
+            .position(|(key, _)| key == "Bongos-Approval-Row" || key == "Bongos-Approval-Unsigned")
+            .unwrap();
+        trailers[index].1 = "%zz".into();
+        assert!(matches!(from_trailer(&trailers), Err(TrailerError::Bad(_))));
+    }
     let truncated = trailer_text(&evidence(None)).replacen("Bongos-Approvers-Root", "X", 1);
     assert!(from_trailer(&parse_trailer_text(&truncated)).is_err());
 
