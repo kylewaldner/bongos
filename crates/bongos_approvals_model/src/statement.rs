@@ -143,33 +143,7 @@ impl ApprovalStatement {
     /// Parses signing bytes back into a statement. Only the canonical form is accepted: the bytes
     /// must equal the parsed statement's own [`Self::signing_bytes`].
     pub fn from_signing_bytes(bytes: &[u8]) -> Result<Self, LineError> {
-        let text = std::str::from_utf8(bytes).map_err(|_| LineError::NotUtf8)?;
-        let body = text
-            .strip_prefix(HEADER)
-            .and_then(|rest| rest.strip_prefix('\n'))
-            .ok_or(LineError::BadHeader)?;
-        let body = body
-            .strip_suffix('\n')
-            .ok_or_else(|| LineError::BadField("the last line has no newline".into()))?;
-        let lines: Vec<&str> = body.split('\n').collect();
-        if lines.len() != FIELDS.len() {
-            return Err(LineError::BadField(format!(
-                "expected {} fields, found {}",
-                FIELDS.len(),
-                lines.len()
-            )));
-        }
-        let mut values = Vec::with_capacity(FIELDS.len());
-        for (line, key) in lines.iter().zip(FIELDS) {
-            let value = line
-                .strip_prefix(key)
-                .and_then(|rest| rest.strip_prefix('='))
-                .ok_or_else(|| LineError::BadField(format!("expected the field {key}")))?;
-            if value.contains('=') {
-                return Err(LineError::BadField(format!("the field {key} contains =")));
-            }
-            values.push(value);
-        }
+        let values = split_signing_bytes(bytes, HEADER, &FIELDS)?;
         let field = |index: usize| decode(values[index], FIELDS[index]);
 
         let base = match values[5] {
@@ -250,19 +224,7 @@ impl SignedApproval {
     /// Parses [`Self::to_line`]'s form. It checks the format only; [`crate::verify`] checks the
     /// signature.
     pub fn from_line(line: &str) -> Result<Self, LineError> {
-        let parts: Vec<&str> = line.split('.').collect();
-        let [prefix, statement, signature] = parts.as_slice() else {
-            return Err(LineError::BadShape);
-        };
-        if *prefix != LINE_PREFIX {
-            return Err(LineError::BadPrefix);
-        }
-        let statement = URL_SAFE_NO_PAD
-            .decode(statement)
-            .map_err(|_| LineError::BadBase64)?;
-        let signature = URL_SAFE_NO_PAD
-            .decode(signature)
-            .map_err(|_| LineError::BadBase64)?;
+        let (statement, signature) = split_signed_line(line, LINE_PREFIX)?;
         Ok(SignedApproval {
             statement: ApprovalStatement::from_signing_bytes(&statement)?,
             signature,
@@ -275,13 +237,13 @@ impl SignedApproval {
 pub enum LineError {
     #[error("a signed approval line has three dot-separated parts")]
     BadShape,
-    #[error("a signed approval line starts with {LINE_PREFIX}")]
+    #[error("a signed line starts with the wrong prefix")]
     BadPrefix,
     #[error("a signed approval line is not valid unpadded base64url")]
     BadBase64,
     #[error("an approval statement is not valid UTF-8")]
     NotUtf8,
-    #[error("an approval statement starts with {HEADER}")]
+    #[error("signed bytes do not start with their format's header")]
     BadHeader,
     #[error("an approval statement has a bad field: {0}")]
     BadField(String),
@@ -289,11 +251,68 @@ pub enum LineError {
     NotCanonical,
 }
 
+/// Splits signing bytes into their field values: `header\n`, then exactly one `key=value\n` line
+/// per entry of `fields`, in order. Values are returned still encoded.
+pub(crate) fn split_signing_bytes<'a>(
+    bytes: &'a [u8],
+    header: &str,
+    fields: &[&str],
+) -> Result<Vec<&'a str>, LineError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| LineError::NotUtf8)?;
+    let body = text
+        .strip_prefix(header)
+        .and_then(|rest| rest.strip_prefix('\n'))
+        .ok_or(LineError::BadHeader)?;
+    let body = body
+        .strip_suffix('\n')
+        .ok_or_else(|| LineError::BadField("the last line has no newline".into()))?;
+    let lines: Vec<&str> = body.split('\n').collect();
+    if lines.len() != fields.len() {
+        return Err(LineError::BadField(format!(
+            "expected {} fields, found {}",
+            fields.len(),
+            lines.len()
+        )));
+    }
+    let mut values = Vec::with_capacity(fields.len());
+    for (line, key) in lines.into_iter().zip(fields) {
+        let value = line
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix('='))
+            .ok_or_else(|| LineError::BadField(format!("expected the field {key}")))?;
+        if value.contains('=') {
+            return Err(LineError::BadField(format!("the field {key} contains =")));
+        }
+        values.push(value);
+    }
+    Ok(values)
+}
+
+/// Splits `<prefix>.<base64url(bytes)>.<base64url(signature)>` into the decoded bytes and
+/// signature.
+pub(crate) fn split_signed_line(line: &str, prefix: &str) -> Result<(Vec<u8>, Vec<u8>), LineError> {
+    let parts: Vec<&str> = line.split('.').collect();
+    let [found, bytes, signature] = parts.as_slice() else {
+        return Err(LineError::BadShape);
+    };
+    if *found != prefix {
+        return Err(LineError::BadPrefix);
+    }
+    let bytes = URL_SAFE_NO_PAD
+        .decode(bytes)
+        .map_err(|_| LineError::BadBase64)?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| LineError::BadBase64)?;
+    Ok((bytes, signature))
+}
+
 fn needs_encoding(byte: u8) -> bool {
     matches!(byte, b'%' | b'=' | b',') || byte < 0x20 || byte == 0x7f
 }
 
-fn encode(value: &str) -> String {
+/// Percent-encodes `%`, `=`, `,` and control characters as `%XX`.
+pub(crate) fn encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         if ch.is_ascii() && needs_encoding(ch as u8) {
@@ -305,7 +324,8 @@ fn encode(value: &str) -> String {
     out
 }
 
-fn decode(value: &str, field: &str) -> Result<String, LineError> {
+/// Reverses [`encode`]; a byte that [`encode`] would have escaped is refused.
+pub(crate) fn decode(value: &str, field: &str) -> Result<String, LineError> {
     let bad = || LineError::BadField(format!("bad percent-encoding in {field}"));
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

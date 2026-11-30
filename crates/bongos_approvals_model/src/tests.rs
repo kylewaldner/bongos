@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
@@ -514,4 +516,505 @@ fn an_empty_trusted_list_verifies_nothing() {
         empty.fingerprint(),
         FixedApprovers::new(vec![FixedKey::trusted("alice", key.public)]).fingerprint()
     );
+}
+
+fn grant(scope: GrantScope) -> ApprovalGrant {
+    ApprovalGrant {
+        grant_id: "grant-1".into(),
+        project_id: "project-1".into(),
+        approver: "alice".into(),
+        key_id: String::new(),
+        scope,
+        created_at: base_time(),
+        expires_at: base_time() + Duration::hours(1),
+    }
+}
+
+fn facts(change_id: &str, author_kind: AuthorKind, task_path: &[&str]) -> ChangeFacts {
+    ChangeFacts {
+        project_id: "project-1".into(),
+        change_id: change_id.into(),
+        author_kind,
+        task_path: task_path.iter().map(|task| task.to_string()).collect(),
+    }
+}
+
+fn no_revocations() -> HashSet<String> {
+    HashSet::new()
+}
+
+#[test]
+fn a_grant_covers_its_named_change_and_not_another() {
+    let key = new_key();
+    let trusted = FixedApprovers::new(vec![FixedKey::trusted("alice", key.public.clone())]);
+    let signed = sign_grant_with(
+        &key.pkcs8,
+        grant(GrantScope::Changes(vec![
+            "change-1".into(),
+            "a,b=c\n".into(),
+        ])),
+    )
+    .expect("sign");
+    let line = signed.to_line();
+    assert!(line.starts_with("bag1."));
+    let parsed = SignedGrant::from_line(&line).expect("parse");
+    assert_eq!(parsed, signed);
+    assert_eq!(verify_grant(&parsed, &trusted), Ok(()));
+
+    let now = base_time() + Duration::minutes(5);
+    let revoked = no_revocations();
+    let named = facts("change-1", AuthorKind::Agent, &[]);
+    assert_eq!(covers(&parsed.grant, &named, now, &revoked), Ok(()));
+    let tricky = facts("a,b=c\n", AuthorKind::Agent, &[]);
+    assert_eq!(covers(&parsed.grant, &tricky, now, &revoked), Ok(()));
+    assert_eq!(
+        covers(
+            &parsed.grant,
+            &facts("change-2", AuthorKind::Agent, &[]),
+            now,
+            &revoked
+        ),
+        Err(NotCovered::ChangeNotNamed)
+    );
+    let other_project = ChangeFacts {
+        project_id: "project-2".into(),
+        ..named.clone()
+    };
+    assert_eq!(
+        covers(&parsed.grant, &other_project, now, &revoked),
+        Err(NotCovered::OtherProject)
+    );
+    assert_eq!(first_covering(&[], &named, now, &revoked), None);
+    assert_eq!(
+        first_covering(std::slice::from_ref(&parsed.grant), &named, now, &revoked),
+        Some(&parsed.grant)
+    );
+
+    // A changed field or signature no longer verifies; tampered bytes do not parse.
+    let mut changed = parsed.clone();
+    changed.grant.expires_at += Duration::days(365);
+    let changed = SignedGrant::from_line(&changed.to_line()).expect("parse");
+    assert_eq!(
+        verify_grant(&changed, &trusted),
+        Err(UnverifiedReason::SignatureMismatch)
+    );
+    let text = String::from_utf8(parsed.grant.signing_bytes()).expect("utf-8");
+    assert!(text.starts_with("bongos-approval-grant/1\ngrant_id=grant-1\n"));
+    for forged in [
+        text.replacen("scope=changes,2,", "scope=changes,3,", 1),
+        text.replacen("\napprover=alice\n", "\napprover=alice\napprover=evil\n", 1),
+        text.replacen("bongos-approval-grant/1", "bongos-approval-grant/2", 1),
+        text.replacen("scope=changes", "scope=everything", 1),
+    ] {
+        assert!(ApprovalGrant::parse(forged.as_bytes()).is_err(), "{forged}");
+    }
+    assert!(SignedGrant::from_line(&line.replacen("bag1.", "ba1.", 1)).is_err());
+}
+
+#[test]
+fn a_class_grant_covers_changes_inside_its_task_subtree_only() {
+    let key = new_key();
+    let signed = sign_grant_with(
+        &key.pkcs8,
+        grant(GrantScope::Class {
+            author_kind: AuthorKind::Agent,
+            within_task: Some("task-parent".into()),
+        }),
+    )
+    .expect("sign");
+    let grant = SignedGrant::from_line(&signed.to_line())
+        .expect("parse")
+        .grant;
+    let now = base_time() + Duration::minutes(5);
+    let revoked = no_revocations();
+
+    let inside = facts(
+        "change-1",
+        AuthorKind::Agent,
+        &["task-child", "task-parent", "root"],
+    );
+    let the_task_itself = facts("change-2", AuthorKind::Agent, &["task-parent", "root"]);
+    let outside = facts("change-3", AuthorKind::Agent, &["task-sibling", "root"]);
+    let no_task = facts("change-4", AuthorKind::Agent, &[]);
+    let by_a_person = facts(
+        "change-5",
+        AuthorKind::Person,
+        &["task-child", "task-parent"],
+    );
+    assert_eq!(covers(&grant, &inside, now, &revoked), Ok(()));
+    assert_eq!(covers(&grant, &the_task_itself, now, &revoked), Ok(()));
+    assert_eq!(
+        covers(&grant, &outside, now, &revoked),
+        Err(NotCovered::OutsideTask)
+    );
+    assert_eq!(
+        covers(&grant, &no_task, now, &revoked),
+        Err(NotCovered::OutsideTask)
+    );
+    assert_eq!(
+        covers(&grant, &by_a_person, now, &revoked),
+        Err(NotCovered::OtherAuthorKind)
+    );
+
+    let anywhere = sign_grant_with(
+        &key.pkcs8,
+        ApprovalGrant {
+            scope: GrantScope::Class {
+                author_kind: AuthorKind::Agent,
+                within_task: None,
+            },
+            ..grant
+        },
+    )
+    .expect("sign");
+    let anywhere = SignedGrant::from_line(&anywhere.to_line())
+        .expect("parse")
+        .grant;
+    assert_eq!(covers(&anywhere, &outside, now, &revoked), Ok(()));
+    assert_eq!(covers(&anywhere, &no_task, now, &revoked), Ok(()));
+}
+
+#[test]
+fn a_grant_expires_exactly_at_its_expiry_time() {
+    let grant = grant(GrantScope::Changes(vec!["change-1".into()]));
+    let change = facts("change-1", AuthorKind::Agent, &[]);
+    let revoked = no_revocations();
+    let expires_at = grant.expires_at;
+    assert_eq!(
+        covers(
+            &grant,
+            &change,
+            expires_at - Duration::nanoseconds(1),
+            &revoked
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        covers(&grant, &change, expires_at - Duration::seconds(1), &revoked),
+        Ok(())
+    );
+    assert_eq!(
+        covers(&grant, &change, expires_at, &revoked),
+        Err(NotCovered::Expired)
+    );
+    assert_eq!(
+        covers(&grant, &change, expires_at + Duration::seconds(1), &revoked),
+        Err(NotCovered::Expired)
+    );
+    assert_eq!(covers(&grant, &change, grant.created_at, &revoked), Ok(()));
+    assert_eq!(
+        covers(
+            &grant,
+            &change,
+            grant.created_at - Duration::nanoseconds(1),
+            &revoked
+        ),
+        Err(NotCovered::NotYetValid)
+    );
+}
+
+#[test]
+fn a_revoked_grant_covers_nothing() {
+    let grant = grant(GrantScope::Changes(vec!["change-1".into()]));
+    let change = facts("change-1", AuthorKind::Agent, &[]);
+    let now = base_time() + Duration::minutes(5);
+    let revoked: HashSet<String> = ["grant-1".to_string()].into_iter().collect();
+    let other_revoked: HashSet<String> = ["grant-2".to_string()].into_iter().collect();
+    assert_eq!(
+        covers(&grant, &change, now, &revoked),
+        Err(NotCovered::Revoked)
+    );
+    assert_eq!(covers(&grant, &change, now, &other_revoked), Ok(()));
+    assert_eq!(
+        first_covering(std::slice::from_ref(&grant), &change, now, &revoked),
+        None
+    );
+}
+
+fn paired_statement() -> ApprovalStatement {
+    ApprovalStatement {
+        method: Method::Paired {
+            requested_on: "laptop".into(),
+        },
+        key_id: "0123456789abcdef".into(),
+        ..statement()
+    }
+}
+
+#[test]
+fn a_tampered_pairing_line_is_rejected() {
+    let request = paired_statement();
+    let line = request_line(&request).expect("request line");
+    assert!(line.starts_with("bap1."));
+    assert_eq!(parse_request(&line), Ok(request.clone()));
+    assert_eq!(
+        request_line(&statement()),
+        Err(PairingError::NotPaired),
+        "only a paired statement makes a request"
+    );
+
+    for bad in [
+        String::new(),
+        "bap1".to_string(),
+        line.replacen("bap1.", "bap2.", 1),
+        line.replacen("bap1.", "ba1.", 1),
+        format!("{line}."),
+        format!("{line}!"),
+        format!(
+            "bap1.{}",
+            URL_SAFE_NO_PAD.encode(statement().signing_bytes())
+        ),
+        format!("bap1.{}", URL_SAFE_NO_PAD.encode(b"bongos-approval/1\n")),
+    ] {
+        assert!(parse_request(&bad).is_err(), "{bad:?}");
+    }
+
+    let code = pairing_code(&request.signing_bytes());
+    let alphabet: Vec<char> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_."
+        .chars()
+        .collect();
+    for (index, original) in line.char_indices() {
+        for replacement in [alphabet[0], alphabet[27], alphabet[60]] {
+            if replacement == original {
+                continue;
+            }
+            let mut tampered = line.clone();
+            tampered.replace_range(index..index + original.len_utf8(), &replacement.to_string());
+            if let Ok(parsed) = parse_request(&tampered) {
+                assert_ne!(parsed, request, "{tampered}");
+                assert_ne!(parsed.signing_bytes(), request.signing_bytes());
+                assert_ne!(pairing_code(&parsed.signing_bytes()), code, "{tampered}");
+            }
+        }
+    }
+
+    // A response is accepted only for its request and verifies only with its signature.
+    let key = new_key();
+    let trusted = FixedApprovers::new(vec![FixedKey::trusted("alice", key.public.clone())]);
+    let mut to_sign = request.clone();
+    to_sign.key_id = key_id(&key.public);
+    let signed = sign_with(&key.pkcs8, to_sign.clone()).expect("sign");
+    let response = response_line(&signed);
+    assert!(response.starts_with("bar1."));
+    assert_eq!(parse_response(&response, &to_sign), Ok(signed.clone()));
+    assert_eq!(
+        parse_response(&response, &request),
+        Err(PairingError::OtherRequest)
+    );
+    assert!(parse_response(&signed.to_line(), &to_sign).is_err());
+    for (index, original) in response.char_indices().skip("bar1.".len()) {
+        let replacement = if original == 'A' { 'B' } else { 'A' };
+        let mut tampered = response.clone();
+        tampered.replace_range(index..index + original.len_utf8(), &replacement.to_string());
+        if let Ok(parsed) = parse_response(&tampered, &to_sign) {
+            assert!(
+                matches!(
+                    verify(&parsed, &trusted, &expected()),
+                    RowState::Unverified { .. }
+                ),
+                "{tampered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pairing_code_is_the_same_on_both_machines() {
+    let request = paired_statement();
+    let requesting_side = pairing_code(&request.signing_bytes());
+    let line = request_line(&request).expect("request line");
+    let key_side = pairing_code(&parse_request(&line).expect("parse").signing_bytes());
+    assert_eq!(requesting_side, key_side);
+    assert_eq!(requesting_side.len(), 6);
+    assert!(requesting_side.chars().all(|ch| ch.is_ascii_digit()));
+
+    let other = ApprovalStatement {
+        change_id: "change-2".into(),
+        ..paired_statement()
+    };
+    assert_ne!(pairing_code(&other.signing_bytes()), requesting_side);
+    // Zero-padded: SHA-256("") starts e3 b0 c4 42, and 0xe3b0c442 % 1_000_000 = 12610.
+    assert_eq!(pairing_code(b""), "012610");
+}
+
+fn evidence(approval: Option<LandedApproval>) -> LandedEvidence {
+    LandedEvidence {
+        approval,
+        approvers_fingerprint: fingerprint_of(&["alice key".into(), "bob key".into()]),
+        root_key_id: "0123456789abcdef".into(),
+    }
+}
+
+fn audit_input(evidence: Option<LandedEvidence>, landed_at: DateTime<Utc>) -> AuditInput {
+    let has_trailer = evidence.is_some();
+    AuditInput {
+        evidence,
+        landed_at,
+        since: Some(base_time()),
+        has_format_trailer: has_trailer,
+        trailer_matches_record: has_trailer,
+        grant_covered_at_landing: true,
+        squashed_without_amendments: false,
+        patch_id_matches: true,
+        paired: false,
+    }
+}
+
+#[test]
+fn classify_gives_pre_feature_only_before_since_without_a_format_trailer() {
+    let before = base_time() - Duration::seconds(1);
+    let at_since = base_time();
+    let after = base_time() + Duration::days(1);
+
+    assert_eq!(
+        classify(&audit_input(None, before)),
+        LandingState::PreFeature
+    );
+    assert_eq!(
+        classify(&AuditInput {
+            since: None,
+            ..audit_input(None, after)
+        }),
+        LandingState::PreFeature
+    );
+    let outside = LandingState::Failing {
+        claimed: String::new(),
+        reason: OUTSIDE_VERIFIED_PATH.into(),
+    };
+    assert_eq!(classify(&audit_input(None, at_since)), outside);
+    assert_eq!(classify(&audit_input(None, after)), outside);
+    for (landed_at, since) in [
+        (before, Some(at_since)),
+        (after, None),
+        (at_since, Some(at_since)),
+    ] {
+        let with_trailer = AuditInput {
+            has_format_trailer: true,
+            since,
+            ..audit_input(None, landed_at)
+        };
+        assert_eq!(classify(&with_trailer), outside, "{landed_at} {since:?}");
+    }
+}
+
+#[test]
+fn classify_judges_evidence_after_since() {
+    let after = base_time() + Duration::hours(1);
+    let person = || Some(evidence(Some(LandedApproval::Person { rows: Vec::new() })));
+    let failing = |reason: &str, claimed: &str| LandingState::Failing {
+        claimed: claimed.into(),
+        reason: reason.into(),
+    };
+
+    assert_eq!(classify(&audit_input(person(), after)), LandingState::Ok);
+    // Evidence makes a landing before `since` no longer pre-feature.
+    assert_eq!(
+        classify(&audit_input(person(), base_time() - Duration::days(1))),
+        LandingState::Ok
+    );
+    assert_eq!(
+        classify(&AuditInput {
+            trailer_matches_record: false,
+            ..audit_input(person(), after)
+        }),
+        failing(EVIDENCE_DIFFERS, "")
+    );
+    assert_eq!(
+        classify(&AuditInput {
+            grant_covered_at_landing: false,
+            ..audit_input(
+                Some(evidence(Some(LandedApproval::Grant {
+                    grant: "bag1.bad".into(),
+                    row: "ba1.bad".into(),
+                }))),
+                after
+            )
+        }),
+        failing(GRANT_NOT_COVERING, "unknown")
+    );
+    assert_eq!(
+        classify(&AuditInput {
+            squashed_without_amendments: true,
+            patch_id_matches: false,
+            ..audit_input(person(), after)
+        }),
+        failing(DIFFERENT_VERSION, "")
+    );
+    assert_eq!(
+        classify(&AuditInput {
+            paired: true,
+            ..audit_input(person(), after)
+        }),
+        LandingState::Weaker {
+            reason: "confirmed by pairing from another machine".into()
+        }
+    );
+    assert_eq!(
+        classify(&audit_input(
+            Some(evidence(Some(LandedApproval::Automatic {
+                line: "auto".into()
+            }))),
+            after
+        )),
+        LandingState::Automatic
+    );
+    assert_eq!(
+        classify(&audit_input(
+            Some(evidence(Some(LandedApproval::Unsigned {
+                names: vec!["mallory".into(), "eve".into()]
+            }))),
+            after
+        )),
+        failing(OUTSIDE_VERIFIED_PATH, "mallory, eve")
+    );
+}
+
+#[test]
+fn trailer_text_round_trips_for_every_kind_of_approval() {
+    let cases = [
+        None,
+        Some(LandedApproval::Person { rows: Vec::new() }),
+        Some(LandedApproval::Person {
+            rows: vec!["ba1.one.sig".into(), "ba1.two.sig".into()],
+        }),
+        Some(LandedApproval::Grant {
+            grant: "bag1.grant.sig".into(),
+            row: "ba1.row.sig".into(),
+        }),
+        Some(LandedApproval::Automatic {
+            line: "automatic: rule=x, 100%\nnext".into(),
+        }),
+        Some(LandedApproval::Unsigned {
+            names: vec!["mallory".into(), String::new(), "eve: the\nsecond".into()],
+        }),
+        Some(LandedApproval::Unsigned { names: Vec::new() }),
+    ];
+    for approval in cases {
+        let evidence = evidence(approval);
+        let text = trailer_text(&evidence);
+        assert!(text.starts_with("Bongos-Approval-Format: 1\n"), "{text}");
+        let message = format!("land the change\n\nSigned-off-by: someone\n{text}");
+        let trailers = parse_trailer_text(&message);
+        assert!(has_format_trailer(&trailers));
+        assert_eq!(trailers.len(), text.lines().count() + 1);
+        assert_eq!(from_trailer(&trailers), Ok(evidence.clone()), "{text}");
+        assert_eq!(from_trailer(&to_trailer(&evidence)), Ok(evidence));
+    }
+
+    let no_format = parse_trailer_text("land the change\n\nSigned-off-by: someone\n");
+    assert!(!has_format_trailer(&no_format));
+    assert_eq!(from_trailer(&no_format), Err(TrailerError::NoFormat));
+    let future = trailer_text(&evidence(None)).replacen("Format: 1", "Format: 2", 1);
+    assert_eq!(
+        from_trailer(&parse_trailer_text(&future)),
+        Err(TrailerError::UnknownFormat("2".into()))
+    );
+    let truncated = trailer_text(&evidence(None)).replacen("Bongos-Approvers-Root", "X", 1);
+    assert!(from_trailer(&parse_trailer_text(&truncated)).is_err());
+
+    assert_ne!(
+        fingerprint_of(&["ab".into(), "c".into()]),
+        fingerprint_of(&["a".into(), "bc".into()])
+    );
+    assert_eq!(fingerprint_of(&[]).len(), 64);
 }

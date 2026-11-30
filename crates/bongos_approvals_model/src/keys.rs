@@ -45,7 +45,7 @@ pub fn sign_with(
     })
 }
 
-fn key_pair(pkcs8: &[u8]) -> Result<Ed25519KeyPair, SignError> {
+pub(crate) fn key_pair(pkcs8: &[u8]) -> Result<Ed25519KeyPair, SignError> {
     Ed25519KeyPair::from_pkcs8(pkcs8)
         .map_err(|_| SignError::Failed("the approval key is not a valid Ed25519 key".into()))
 }
