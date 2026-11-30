@@ -1,0 +1,260 @@
+//! `project: verify approvals`, `project: cancel verify approvals` and `project: dump approvals`.
+//! All are unbound. The verify walks the project's landings in the background, shows a progress
+//! line in a read-only buffer, and replaces it with the result; the text, the kept last result
+//! and the dump come from `bongos_approvals::verify_view`.
+
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+
+use bongos_approvals::verify_view::{self, progress_line};
+use bongos_project_repo::{ApprovalAudit, ProjectRepo};
+use gpui::{App, AppContext as _, Context, Window};
+use parking_lot::Mutex;
+use util::ResultExt as _;
+use workspace::Workspace;
+
+use crate::actions::project;
+use crate::commands::show_toast;
+use crate::text_views::{open_file_at_line, open_following_text};
+use crate::working_copy_commands::{now, with_repo};
+
+/// The cancel flags of the verifies running in this process, by project id.
+type Running = Mutex<HashMap<String, Arc<AtomicBool>>>;
+
+static RUNNING: LazyLock<Running> = LazyLock::new(Default::default);
+
+/// A running verify's entry in `running`; dropping it removes the entry, whatever ended the walk.
+struct RunningVerify<'a> {
+    running: &'a Running,
+    project_id: String,
+}
+
+impl<'a> RunningVerify<'a> {
+    /// Registers `cancel` for `project_id`; `None` when that project already has a verify running.
+    fn start(running: &'a Running, project_id: &str, cancel: Arc<AtomicBool>) -> Option<Self> {
+        match running.lock().entry(project_id.to_string()) {
+            Entry::Occupied(_) => None,
+            Entry::Vacant(slot) => {
+                slot.insert(cancel);
+                Some(Self {
+                    running,
+                    project_id: project_id.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Asks the project's running verify to stop; whether there was one.
+    fn cancel(running: &Running, project_id: &str) -> bool {
+        match running.lock().get(project_id) {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for RunningVerify<'_> {
+    fn drop(&mut self) {
+        self.running.lock().remove(&self.project_id);
+    }
+}
+
+pub fn register(workspace: &mut Workspace) {
+    workspace
+        .register_action(|w, _: &project::VerifyApprovals, window, cx| {
+            with_repo(w, window, cx, verify)
+        })
+        .register_action(|w, _: &project::CancelVerifyApprovals, window, cx| {
+            with_repo(w, window, cx, cancel)
+        })
+        .register_action(|w, _: &project::DumpApprovals, window, cx| {
+            with_repo(w, window, cx, dump)
+        });
+}
+
+/// The actions of this module, shown in the palette only while project repositories are.
+pub fn action_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<project::VerifyApprovals>(),
+        TypeId::of::<project::CancelVerifyApprovals>(),
+        TypeId::of::<project::DumpApprovals>(),
+    ]
+}
+
+fn cancel(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    _: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if RunningVerify::cancel(&RUNNING, &repo.location().id) {
+        show_toast(workspace, "Cancelling the approval check".to_string(), cx);
+    } else {
+        show_toast(workspace, "No approval check is running".to_string(), cx);
+    }
+}
+
+fn verify(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project_id = repo.location().id.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let Some(running) = RunningVerify::start(&RUNNING, &project_id, cancel.clone()) else {
+        return show_toast(
+            workspace,
+            "An approval check is already running".to_string(),
+            cx,
+        );
+    };
+    // The buffer follows this text: the progress line, then the result.
+    let shown = Arc::new(Mutex::new((
+        "Verifying approvals: starting (run project: cancel verify approvals to stop)\n"
+            .to_string(),
+        false,
+    )));
+    let follow = shown.clone();
+    open_following_text(
+        workspace,
+        "Verify approvals".to_string(),
+        shown.lock().0.clone(),
+        move |_: &App| follow.lock().clone(),
+        window,
+        cx,
+    );
+    let progress = shown.clone();
+    let walking = cx.background_spawn(async move {
+        // Dropped when the walk ends, even if the window that started it is gone.
+        let _running = running;
+        repo.verify_approvals(
+            move |judged, total| {
+                progress.lock().0 = format!("{}\n", progress_line(judged, total));
+            },
+            &cancel,
+        )
+        .await
+    });
+    cx.spawn_in(window, async move |_, _| {
+        let text = match walking.await {
+            Ok(audit) => {
+                if let Err(error) =
+                    verify_view::write_last_verify(paths::data_dir(), &project_id, &audit, now())
+                {
+                    log::error!("keeping the last approval check: {error}");
+                }
+                verify_view::render(&audit)
+            }
+            Err(error) => format!("Cannot verify approvals: {error:#}\n"),
+        };
+        *shown.lock() = (text, true);
+    })
+    .detach();
+}
+
+fn dump(repo: ProjectRepo, _: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let project_id = repo.location().id.clone();
+    let dumping = cx.background_spawn(async move {
+        let audit: ApprovalAudit = repo
+            .verify_approvals(|_, _| {}, &AtomicBool::new(false))
+            .await?;
+        anyhow::Ok(verify_view::write_dump(
+            paths::data_dir(),
+            &project_id,
+            &audit,
+            now(),
+        )?)
+    });
+    cx.spawn_in(window, async move |workspace, cx| match dumping.await {
+        Ok(path) => {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_file_at_line(path, 0, workspace, window, cx)
+                })
+                .log_err();
+        }
+        Err(error) => {
+            workspace
+                .update(cx, |workspace, cx| {
+                    show_toast(workspace, format!("Cannot dump approvals: {error:#}"), cx)
+                })
+                .log_err();
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{Running, RunningVerify};
+
+    #[test]
+    fn a_running_verify_is_removed_on_drop_and_projects_are_independent() {
+        let running = Running::default();
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = RunningVerify::start(&running, "a", flag.clone()).unwrap();
+        assert!(RunningVerify::start(&running, "a", Arc::default()).is_none());
+        let other = RunningVerify::start(&running, "b", Arc::default()).unwrap();
+        assert!(RunningVerify::cancel(&running, "a"));
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!RunningVerify::cancel(&running, "c"));
+        drop(first);
+        assert!(!RunningVerify::cancel(&running, "a"));
+        assert!(RunningVerify::cancel(&running, "b"));
+        drop(other);
+        assert!(running.lock().is_empty());
+        assert!(RunningVerify::start(&running, "a", Arc::default()).is_some());
+    }
+
+    use editor::Editor;
+    use gpui::TestAppContext;
+    use project::Project;
+    use workspace::{AppState, MultiWorkspace};
+
+    use crate::text_views::open_following_text;
+
+    #[gpui::test]
+    async fn the_verify_buffer_is_read_only(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            editor::init(cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_following_text(
+                workspace,
+                "Verify approvals".to_string(),
+                "All 2 approvals check out\n".to_string(),
+                |_| ("All 2 approvals check out\n".to_string(), true),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the buffer is open")
+        });
+        editor.read_with(cx, |editor, cx| {
+            assert!(editor.read_only(cx));
+            assert_eq!(editor.text(cx), "All 2 approvals check out\n");
+            let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+            assert!(buffer.read(cx).read_only());
+        });
+    }
+}

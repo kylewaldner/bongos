@@ -242,6 +242,17 @@ pub mod project {
             /// the approval with this machine's key (made the first time) and shows the response
             /// line to paste back there.
             ConfirmPairing,
+            /// Walks every landing of the project again in the background, with a progress
+            /// line, and opens a read-only buffer with the counts, the failing approvals, then
+            /// the weaker and the pre-feature ones. Keeps the result for the landing view's
+            /// warning. Unbound.
+            VerifyApprovals,
+            /// Stops the running `project: verify approvals`; its buffer says the result is
+            /// partial. Unbound.
+            CancelVerifyApprovals,
+            /// Writes the approvals of every landing of the project to a file in the data
+            /// directory and opens it. Unbound.
+            DumpApprovals,
         ]
     );
 }

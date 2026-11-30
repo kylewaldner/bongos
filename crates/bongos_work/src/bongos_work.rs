@@ -40,6 +40,7 @@ mod status;
 mod store;
 mod structure;
 mod text_views;
+mod verify_commands;
 mod view;
 mod working_copy_commands;
 mod worktrees;
