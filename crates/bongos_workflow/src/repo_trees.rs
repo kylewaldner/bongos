@@ -28,6 +28,33 @@ pub fn worktree_variable(repo: &str) -> String {
 /// What every [`worktree_variable`] starts with.
 pub const WORKTREE_VARIABLE_PREFIX: &str = "BONGOS_WORKTREE_";
 
+/// Refuses a task in several repositories two of whose names give one [`worktree_variable`]
+/// (`my-app` and `my_app`), which could not name both trees to its nodes. A task in one
+/// repository names no tree, so it always passes.
+pub(crate) fn check_worktree_variables(names: &[String]) -> Result<(), Refusal> {
+    if names.len() < 2 {
+        return Ok(());
+    }
+    for (index, name) in names.iter().enumerate() {
+        let variable = worktree_variable(name);
+        if let Some(other) = names[..index]
+            .iter()
+            .find(|other| *other != name && worktree_variable(other) == variable)
+        {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!(
+                    "This task's repositories {other} and {name} would both name their tree \
+                     {variable}, so a run could not tell them apart."
+                ),
+                "Rename one of the repositories so their names differ in more than punctuation \
+                 or case.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The task's own tree of each of its repositories after the primary, with its branch there, from
 /// the task's `repos` rows in its project's state; none for a task in one repository. Refused when
 /// a further repository has no row (the task was not started there), or its start cut the branch
