@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use bongos_approvals_model::Tone;
 use bongos_project_repo::{AuthorFilter, EndedState, LandMode};
 use bongos_project_repo::{
     ChangeState, HistoryEntry, HistoryFilter, ProjectRepo, ProjectRepositorySettings,
@@ -420,11 +421,17 @@ impl Render for LandingModal {
                         .when(selected, |this| {
                             this.bg(cx.theme().colors().element_selected)
                         })
+                        .gap_1()
                         .child(Label::new(row.text.clone()).color(if selected {
                             Color::Default
                         } else {
                             Color::Muted
-                        })),
+                        }))
+                        .children(
+                            row.approvers
+                                .iter()
+                                .map(|line| Label::new(line.shown()).color(tone_color(line.tone))),
+                        ),
                 );
             }
         }
@@ -445,6 +452,17 @@ impl Render for LandingModal {
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
+    }
+}
+
+/// The theme color an approver line of `tone` is drawn in, so an unverified approval never looks
+/// like a verified one.
+pub(crate) fn tone_color(tone: Tone) -> Color {
+    match tone {
+        Tone::Normal => Color::Default,
+        Tone::Warning => Color::Warning,
+        Tone::Error => Color::Error,
+        Tone::Muted => Color::Muted,
     }
 }
 

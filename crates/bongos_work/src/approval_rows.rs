@@ -42,6 +42,10 @@ fn line_of(state: &ApproverState) -> ApproverLine {
             let (text, tone) = words(&ApprovalView::PreFeature);
             (text, tone, false)
         }
+        ApproverState::Unverified { claimed, reason } => {
+            let (text, tone) = words(&ApprovalView::Unverified { claimed, reason });
+            (text, tone, false)
+        }
     };
     ApproverLine {
         text,
@@ -65,24 +69,30 @@ pub fn approver_lines(read: &ApprovalRead) -> Vec<ApproverLine> {
 /// The approvers as one piece of row text, " [a; b]" (check mark first on verified ones), or
 /// nothing when there is no approval to show.
 pub fn approvers_suffix(read: Option<&ApprovalRead>) -> String {
-    let Some(read) = read else {
-        return String::new();
-    };
-    let lines = approver_lines(read);
+    match read {
+        Some(read) => suffix_of(&approver_lines(read)),
+        None => String::new(),
+    }
+}
+
+/// [`approvers_suffix`] of lines already made.
+pub fn suffix_of(lines: &[ApproverLine]) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let parts: Vec<String> = lines
-        .iter()
-        .map(|line| {
-            if line.check_mark {
-                format!("\u{2713} {}", line.text)
-            } else {
-                line.text.clone()
-            }
-        })
-        .collect();
+    let parts: Vec<String> = lines.iter().map(ApproverLine::shown).collect();
     format!(" [{}]", parts.join("; "))
+}
+
+impl ApproverLine {
+    /// The line as shown: its words, after a check mark when it has one.
+    pub fn shown(&self) -> String {
+        if self.check_mark {
+            format!("\u{2713} {}", self.text)
+        } else {
+            self.text.clone()
+        }
+    }
 }
 
 /// A history entry's label with its approvers, the same words as the landing view.
@@ -103,6 +113,10 @@ pub async fn read_approvals(
     now: DateTime<Utc>,
 ) -> ApprovalsByChange {
     let mut approvals = ApprovalsByChange::new();
+    // Nothing is read while signed approvals are not enforced: every row reads as before.
+    if !repo.approval_integrity_enforced() {
+        return approvals;
+    }
     for change_id in change_ids {
         let read = match repo.change(&change_id) {
             Ok(Some(row)) => match repo.approver_states(&row, now).await {
