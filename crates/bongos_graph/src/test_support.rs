@@ -199,10 +199,6 @@ impl FakeRuns {
     pub fn update(&self, id: &str, change: impl FnOnce(&mut GraphRun)) {
         change(self.0.lock().unwrap().get_mut(id).expect("a live run"));
     }
-
-    pub fn remove(&self, id: &str) {
-        self.0.lock().unwrap().remove(id);
-    }
 }
 
 impl RunLookup for FakeRuns {

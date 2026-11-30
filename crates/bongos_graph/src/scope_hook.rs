@@ -448,7 +448,7 @@ impl ApprovalHook for GraphEditsScope {
         let no_id = String::new;
         let ctx = ApplyCtx {
             project_id: input.project_id.to_string(),
-            run_task: run.run_task.clone().unwrap_or_default(),
+            run_task: run.run_task.unwrap_or_default(),
             scope,
             live: &NoFacts,
             new_id: &no_id,
