@@ -6,9 +6,15 @@
 //! This crate is plain Rust: no gpui, no store, no file access, no clock.
 
 pub mod catalog;
+pub mod classify;
+pub mod confirmation;
 pub mod format;
 pub mod layers;
+pub mod plan;
+pub mod requirements;
+pub mod scheduler;
 pub mod tokens;
+pub mod uninstall;
 pub mod validate;
 
 pub use catalog::{Machine, MatchScore, suggest};

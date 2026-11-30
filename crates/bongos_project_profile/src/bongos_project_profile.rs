@@ -1,0 +1,142 @@
+//! Project profiles in the app: the per-machine values of a project (drives, locations, lane
+//! sizes, timers, variables) kept in `profiles/<slug>/profile.toml` of the project's
+//! definitions, and a local pointer that says which one is active on this machine.
+//!
+//! This crate registers the `profiles/` folder and its validation, the landing check across
+//! folders, the approval hook, the snapshot exporter and the global that answers which profile
+//! is active. While `project_profile.enabled` is off nothing is registered and every seam
+//! answers as with no profile. Opening, cloning or updating a project never sets the pointer
+//! and never installs anything.
+
+pub mod actions;
+pub mod applied;
+pub mod approval;
+pub mod cli_path;
+pub mod command_line;
+pub mod confirmation;
+pub mod definition_files;
+pub mod exporter;
+pub mod facts;
+pub mod folder;
+pub mod install;
+pub mod install_view;
+pub mod landing;
+pub mod lane_source;
+pub mod pool_source;
+pub mod preflight;
+pub mod profiles;
+pub mod report;
+pub mod run_preflight;
+pub mod scheduler;
+pub mod secrets;
+pub mod profile_settings;
+pub mod store;
+pub mod switch;
+pub mod timers;
+pub mod uninstall;
+pub mod verify;
+pub mod view;
+
+use std::sync::{Arc, RwLock};
+
+use bongos_project_profile_model::validate::Rules;
+use bongos_project_repo::{
+    ApprovalHooks, DefinitionFolders, LandingChecks, OVERRIDABLE_PROJECT_KEYS,
+    ProjectRepositorySettings,
+};
+use gpui::{App, Global};
+use ::settings::{Settings as _, SettingsStore};
+
+pub use profiles::{ActiveProfile, MasterProfile, MasterProfiles, ProjectProfiles};
+pub use profile_settings::ProjectProfileSettings;
+
+use crate::approval::ProfileApprovalHook;
+use crate::exporter::ProfileExporter;
+use crate::folder::validate_profiles_folder;
+use crate::landing::{ProfileLandingCheck, SharedRules};
+use crate::store::Store;
+
+/// What the registration keeps: whether it happened, and the rules the landing check reads.
+struct Registration {
+    registered: bool,
+    rules: SharedRules,
+}
+
+impl Global for Registration {}
+
+/// Registers the settings and the global, and everything else once `project_profile.enabled`
+/// is on. Called before any project opens; harmless while the feature is off.
+pub fn init(cx: &mut App) {
+    ProjectProfileSettings::register(cx);
+    let enabled = ProjectProfileSettings::get_global(cx).enabled;
+    cx.set_global(ProjectProfiles::new(Store::in_state_dir(), enabled));
+    cx.set_global(Registration {
+        registered: false,
+        rules: Arc::new(RwLock::new(folder::default_rules())),
+    });
+    sync(cx);
+    cx.observe_global::<SettingsStore>(sync).detach();
+
+    lane_source::init(cx);
+    pool_source::init(cx);
+    applied::init(cx);
+    verify::init(cx);
+    secrets::init(cx);
+    report::init(cx);
+    facts::init(cx);
+    confirmation::init(cx);
+    preflight::init(cx);
+    run_preflight::init(cx);
+    install::init(cx);
+    scheduler::init(cx);
+    cli_path::init(cx);
+    timers::init(cx);
+    install_view::init(cx);
+    uninstall::init(cx);
+    switch::init(cx);
+    view::init(cx);
+    actions::init(cx);
+    command_line::init(cx);
+}
+
+/// Whether the folder, the landing check, the approval hook and the exporter are registered.
+pub fn is_registered(cx: &App) -> bool {
+    cx.try_global::<Registration>()
+        .is_some_and(|registration| registration.registered)
+}
+
+fn sync(cx: &mut App) {
+    let settings = ProjectProfileSettings::get_global(cx).clone();
+    if let Some(profiles) = ProjectProfiles::try_global(cx) {
+        profiles.set_enabled(settings.enabled);
+    }
+    let rules = Rules {
+        overridable_keys: OVERRIDABLE_PROJECT_KEYS
+            .iter()
+            .map(|key| key.to_string())
+            .collect(),
+        secret_patterns: ProjectRepositorySettings::get_global(cx)
+            .secret_patterns
+            .clone(),
+        secret_name_patterns: settings.secret_name_patterns,
+    };
+    let shared = cx.global::<Registration>().rules.clone();
+    *shared.write().unwrap_or_else(|error| error.into_inner()) = rules;
+    if !settings.enabled || is_registered(cx) {
+        return;
+    }
+    cx.global_mut::<Registration>().registered = true;
+    DefinitionFolders::register(definition_files::PROFILES_FOLDER, validate_profiles_folder, cx);
+    LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
+    ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
+    ProfileExporter::register();
+}
+
+#[cfg(test)]
+mod approval_tests;
+#[cfg(test)]
+mod exporter_tests;
+#[cfg(test)]
+mod landing_tests;
+#[cfg(test)]
+mod profiles_tests;
