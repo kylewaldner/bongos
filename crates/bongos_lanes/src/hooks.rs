@@ -55,6 +55,8 @@ pub struct JobHookCx {
     project: String,
     writer: Arc<StateWriter>,
     pending: Rc<Cell<bool>>,
+    /// Whether a refusal of the job has the next pass evaluate the lane again.
+    again: Rc<Cell<bool>>,
     /// The hooks whose `before_job` was called and did not refuse.
     owed: Rc<RefCell<Vec<Arc<dyn JobHook>>>>,
 }
@@ -72,6 +74,7 @@ impl JobHookCx {
             project,
             writer,
             pending: Rc::new(Cell::new(true)),
+            again: Rc::default(),
             owed: Rc::default(),
         }
     }
@@ -116,6 +119,17 @@ impl JobHookCx {
         if let Err(error) = result {
             log::error!("lanes: showing the wait of {}: {error:#}", self.lane);
         }
+    }
+
+    /// Asks that a refusal of the job not leave the lane waiting for its usual triggers: the
+    /// next pass evaluates the lane again, as a full pass would, so it picks again at once.
+    pub fn pick_again(&self) {
+        self.again.set(true);
+    }
+
+    /// Whether [`Self::pick_again`] was asked.
+    pub(crate) fn picks_again(&self) -> bool {
+        self.again.get()
     }
 
     /// Ends the time `set_wait` may write.

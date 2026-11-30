@@ -489,6 +489,7 @@ impl JobPools {
                                     job.run_id
                                 );
                                 drop(lease);
+                                hcx.pick_again();
                                 return BeforeJob::Refuse {
                                     reason: arrived_first_reason(&queue),
                                 };

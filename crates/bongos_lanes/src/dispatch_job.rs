@@ -339,7 +339,7 @@ impl Dispatcher {
         decision: BeforeJob,
         cx: &mut App,
     ) {
-        let before = {
+        let (before, again) = {
             let mut hooked = self.0.hooked.borrow_mut();
             let Some(entry) = hooked
                 .get_mut(&pending.lane)
@@ -348,7 +348,8 @@ impl Dispatcher {
                 return;
             };
             entry.hcx.finish();
-            std::mem::replace(&mut entry.phase, HookPhase::Deciding)
+            let again = entry.hcx.picks_again();
+            (std::mem::replace(&mut entry.phase, HookPhase::Deciding), again)
         };
         // This runs inside that task, at its end; it is let finish rather than cancelled.
         if let HookPhase::Before(task) = before {
@@ -366,6 +367,9 @@ impl Dispatcher {
         }
 
         if let BeforeJob::Refuse { reason } = decision {
+            if again {
+                self.0.waits.borrow_mut().mark_due(pending.lane.clone());
+            }
             let cleared = Cleared::Wait(reason);
             let at = ClearedAt::NotStarted;
             if self.owes_after_job(&pending.lane) {
