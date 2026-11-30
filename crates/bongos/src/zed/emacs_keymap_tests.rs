@@ -430,7 +430,9 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
         // jump stays in the palette. The digit keys carry an argument, so they are tested apart.
         // The goto stack's arrows (center pane editors only) and `xref-history-list` (a workspace
         // key) are tested in `symbol_keymap_tests`.
-        const UNBOUND: [&str; 7] = [
+        // `emacs::ToggleMetaKey` is a palette-only settings toggle, hidden off macOS.
+        const UNBOUND: [&str; 8] = [
+            "emacs::ToggleMetaKey",
             "emacs::GotoStackBack",
             "emacs::GotoStackForward",
             "emacs::GotoStackPush",

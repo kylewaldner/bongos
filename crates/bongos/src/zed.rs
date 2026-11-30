@@ -40,6 +40,8 @@ mod meanings_tests;
 #[cfg(test)]
 mod meta_key_keymap_tests;
 #[cfg(test)]
+mod meta_key_notice_tests;
+#[cfg(test)]
 mod meta_key_stand_in_tests;
 mod migrate;
 #[cfg(test)]
@@ -138,6 +140,7 @@ use sidebar::Sidebar;
 #[cfg(debug_assertions)]
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
+use db::kvp::KeyValueStore;
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -2337,6 +2340,76 @@ fn notify_retired_base_keymap(cx: &mut App) -> bool {
     true
 }
 
+/// The key-value entry that marks the Meta key notice as shown, for good.
+const META_KEY_NOTICE_KEY: &str = "macos_meta_key_notice_shown";
+
+/// The text of the one-time notice that Command is Meta.
+const META_KEY_NOTICE_TEXT: &str = "Command is now Meta. Some Command chords never reach bongos; \
+    see the keymap view. Settings: Meta key on macOS.";
+
+/// Marks that the Meta key notice was handled in this launch, so a stream of settings changes
+/// does not read the store again or show it twice before the entry is written.
+struct MetaKeyNoticeHandled;
+
+impl gpui::Global for MetaKeyNoticeHandled {}
+
+/// The button of the Meta key notice: opens the Meta key setting on the Keymap page and
+/// dismisses the notice.
+fn open_meta_key_settings_from_notice(window: &mut Window, cx: &mut Context<MessageNotification>) {
+    window.dispatch_action(
+        zed_actions::OpenSettingsAt {
+            path: "emacs.macos_meta_key".into(),
+            target: None,
+        }
+        .boxed_clone(),
+        cx,
+    );
+    cx.emit(DismissEvent);
+}
+
+/// Tells the user once, ever, that Command is Meta: the first time on macOS that the effective
+/// Meta key is Command. `kvp` remembers that the notice was shown. Returns whether this call
+/// showed it.
+fn notify_command_is_meta(macos: bool, kvp: &KeyValueStore, cx: &mut App) -> bool {
+    if !macos || cx.has_global::<MetaKeyNoticeHandled>() {
+        return false;
+    }
+    let meta = settings::meta_modifier(
+        macos,
+        *BaseKeymap::get_global(cx),
+        *settings::MacMetaKey::get_global(cx),
+    );
+    if meta != settings::MetaModifier::Command {
+        return false;
+    }
+    cx.set_global(MetaKeyNoticeHandled);
+    if kvp
+        .read_kvp(META_KEY_NOTICE_KEY)
+        .log_err()
+        .flatten()
+        .is_some()
+    {
+        return false;
+    }
+    let kvp = kvp.clone();
+    cx.background_spawn(async move {
+        kvp.write_kvp(META_KEY_NOTICE_KEY.to_string(), "1".to_string())
+            .await
+            .log_err();
+    })
+    .detach();
+    struct MetaKeyNotice;
+    show_app_notification(NotificationId::unique::<MetaKeyNotice>(), cx, |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(META_KEY_NOTICE_TEXT, cx)
+                .primary_message("Open Meta Key Setting")
+                .primary_icon(IconName::Settings)
+                .primary_on_click(open_meta_key_settings_from_notice)
+        })
+    });
+    true
+}
+
 pub fn handle_keymap_file_changes(
     mut user_keymap_file_rx: mpsc::UnboundedReceiver<String>,
     user_keymap_watcher: gpui::Task<()>,
@@ -2349,10 +2422,13 @@ pub fn handle_keymap_file_changes(
     let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
     let mut old_meta = effective_meta_modifier(cx);
 
+    let kvp = KeyValueStore::global(cx);
     notify_retired_base_keymap(cx);
+    notify_command_is_meta(cfg!(target_os = "macos"), &kvp, cx);
 
     cx.observe_global::<SettingsStore>(move |cx| {
         notify_retired_base_keymap(cx);
+        notify_command_is_meta(cfg!(target_os = "macos"), &kvp, cx);
         let new_base_keymap = *BaseKeymap::get_global(cx);
         let new_vim_enabled = VimModeSetting::get_global(cx).0;
         let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
