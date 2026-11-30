@@ -84,11 +84,11 @@ async fn the_vscode_leader_derives_the_stand_in_keys(cx: &mut TestAppContext) {
             Some("query_replace::QueryReplace"),
             "macos={macos}"
         );
-        // The leader derives bongos command rows only, not `emacs::` editing commands, so
-        // `space` (just-one-space) has no leader row.
+        // The leader derives bongos command rows and, of the `emacs::` editing commands, only
+        // just-one-space, whose `space` stand-in the other profiles do not bind.
         assert_eq!(
             first(&keymap, &format!("{leader} space"), &EDITOR),
-            None,
+            Some("emacs::JustOneSpace"),
             "macos={macos}"
         );
     }

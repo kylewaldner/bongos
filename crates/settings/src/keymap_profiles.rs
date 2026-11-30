@@ -14,6 +14,10 @@ use crate::{KeybindSource, KeymapFile, KeymapFileLoadResult, SettingsAssets};
 /// The Emacs prefix of a bongos command row.
 const EMACS_PREFIX: &str = "ctrl-c";
 
+/// The one `emacs` action admitted as a command row: `ctrl-c space` is its stand-in for `alt-space`,
+/// which the other profiles do not bind.
+const EMACS_JUST_ONE_SPACE: &str = "emacs::JustOneSpace";
+
 /// How a profile spells the leading `ctrl-c` of a bongos command row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leader {
@@ -51,8 +55,8 @@ fn action_name(action: &Value) -> Option<&str> {
 }
 
 /// Whether a binding is a bongos command row: two or more keys starting with `ctrl-c`, an action
-/// that is not `null` and not in the `emacs` or `terminal` namespace, in a context that does not
-/// mention `Terminal`.
+/// that is not `null` and not in the `emacs` (except `emacs::JustOneSpace`) or `terminal`
+/// namespace, in a context that does not mention `Terminal`.
 fn is_command_row(context: &str, keystrokes: &str, action: &Value) -> bool {
     let mut keys = keystrokes.split_whitespace();
     if keys.next() != Some(EMACS_PREFIX) || keys.next().is_none() {
@@ -64,6 +68,9 @@ fn is_command_row(context: &str, keystrokes: &str, action: &Value) -> bool {
     let Some(name) = action_name(action) else {
         return false;
     };
+    if name == EMACS_JUST_ONE_SPACE {
+        return true;
+    }
     let namespace = name.split("::").next().unwrap_or_default();
     namespace != "emacs" && namespace != "terminal"
 }

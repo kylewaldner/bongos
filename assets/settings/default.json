@@ -39,8 +39,8 @@
     "terminal_uses_kill_ring": false,
     // Time in milliseconds Avy jump waits after the last typed character before it shows the labels.
     "avy_timeout": 500,
-    // Which key acts as Meta on macOS while `base_keymap` is "Emacs": "option" or "command".
-    "macos_meta_key": "option"
+    // Which key acts as Meta on macOS while `base_keymap` is "Emacs": "command" (the default) or "option".
+    "macos_meta_key": "command"
   },
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to Lilex
