@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_lanes_model::LaneId;
+use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_pools::{PoolsProfileSource, PoolsProfiles};
 use bongos_pools_model::{GuardFigure, ProfileSchedule, schedule::parse_timer};
 use bongos_project_repo::{OVERRIDABLE_PROJECT_KEYS, ProjectValueOverride, ProjectValueOverrides};
@@ -33,7 +33,7 @@ pub fn register(source: &ProfileLaneSource, cx: &mut App) {
 }
 
 /// 51's view of the active profile.
-pub struct ProfilePools(ProfileLaneSource);
+pub struct ProfilePools(pub(crate) ProfileLaneSource);
 
 impl PoolsProfileSource for ProfilePools {
     fn name(&self, project: &str) -> Option<String> {
@@ -86,6 +86,12 @@ impl PoolsProfileSource for ProfilePools {
                 None
             }
         }
+    }
+
+    /// The variables installed for the timer, with its secrets resolved now. A timer's variables
+    /// are never live and never reach a lane job.
+    fn trigger_env(&self, project: &str, trigger: &str) -> Vec<EnvEdit> {
+        self.0.timer_env(project, trigger)
     }
 }
 

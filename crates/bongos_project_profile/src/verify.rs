@@ -61,6 +61,7 @@ use crate::profile_settings::ProjectProfileSettings;
 use crate::profiles::{ProfileEvent, ProjectProfiles};
 use crate::secrets::{Resolved, SecretReader};
 use crate::store::Store;
+use crate::timers::SchedulerRunner;
 
 pub fn init(_cx: &mut App) {}
 
@@ -265,6 +266,7 @@ impl ProfileLaneSource {
             scripts,
             probe_timeout,
             deep_probe_timeout,
+            scheduler: self.scheduler(),
         }
     }
 }
@@ -452,6 +454,8 @@ pub(crate) struct Checker {
     /// The timeout of a probe that sets none, and of a deep one.
     pub(crate) probe_timeout: Duration,
     pub(crate) deep_probe_timeout: Duration,
+    /// Where installed timers are asked about.
+    pub(crate) scheduler: Arc<dyn SchedulerRunner>,
 }
 
 impl Checker {
@@ -880,6 +884,22 @@ fn check<'a>(
             }
         })
         .boxed_local(),
+        Kind::Timer { record, .. } => {
+            let runner = checker.scheduler.clone();
+            let about = record
+                .files
+                .first()
+                .map(|file| file.path.clone())
+                .unwrap_or_default();
+            on_disk(checker, about, move |_| {
+                match crate::timers::check(&record, &*runner) {
+                    Ok(Some(note)) => noted(note),
+                    Ok(None) => ok(),
+                    Err(message) => failed(message),
+                }
+            })
+            .boxed_local()
+        }
         Kind::Unexpandable { what, error } => {
             futures::future::ready(failed(format!("{what}: {error}"))).boxed_local()
         }
