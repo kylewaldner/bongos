@@ -41,6 +41,7 @@ use bongos_project_profile_model::plan::{
     DriveRef, InstallPlan, LineState, PlanLine, PlanMachine, Planned, PlannedDir, build,
     paths_needed, render,
 };
+use bongos_project_profile_model::validate::is_action_id;
 use bongos_project_repo::StateWriter;
 use bongos_work_model::files::write_atomic;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -295,6 +296,14 @@ pub async fn run(plan: &InstallPlan, choices: &Choices, cx: &InstallContext) -> 
             "the machine check failed ({}); install anyway needs its own choice",
             plan.machine_check.join("; ")
         );
+    }
+    // Ids name files beside the manifest (`originals/<id>`, `undo/<id>`, `output/<id>.log`).
+    if let Some(line) = plan
+        .lines
+        .iter()
+        .find(|line| !is_action_id(&line.action_id))
+    {
+        bail!("install id `{}` is not [a-z0-9-]+", line.action_id);
     }
     let _lock = cx.store.lock_install(&cx.project)?;
     let manifest = cx
@@ -642,6 +651,17 @@ fn keep_original(
     action_id: &str,
     path: &Path,
 ) -> std::result::Result<PathBuf, String> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let kind = metadata.file_type();
+    // Copying a FIFO or a device would block or read without end; only a regular file or a
+    // link is ever replaced.
+    if !kind.is_symlink() && !kind.is_file() {
+        return Err(format!(
+            "{} is not a regular file or a link; it is never replaced",
+            path.display()
+        ));
+    }
     let folder = cx.profile_dir()?.join(ORIGINALS_DIR).join(action_id);
     create_private_dir(&folder).map_err(|error| format!("{error:#}"))?;
     let name = path
@@ -654,9 +674,7 @@ fn keep_original(
         copy = folder.join(format!("{name}.{number}"));
         number += 1;
     }
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let kept = if metadata.file_type().is_symlink() {
+    let kept = if kind.is_symlink() {
         std::fs::read_link(path).and_then(|target| symlink(&target, &copy))
     } else {
         std::fs::copy(path, &copy).map(|_| ())
@@ -714,10 +732,13 @@ fn make_link(
     recorder: &mut Recorder<'_>,
 ) -> std::result::Result<(), String> {
     let cx = recorder.cx;
-    let original = match path_state(Path::new(path)) {
-        PathState::Missing => None,
+    // The original an earlier install kept (`entry_for` carries it over) is the one from before
+    // bongos, so it is never dropped or replaced by a later copy, and it stays on the entry when
+    // this action fails before linking.
+    let mut original = entry.link.as_ref().and_then(|link| link.original.clone());
+    let replacing = match path_state(Path::new(path)) {
+        PathState::Missing => false,
         PathState::Link { target: found, .. } if found == target => {
-            let original = entry.link.take().and_then(|link| link.original);
             entry.link = Some(LinkRecord {
                 path: path.to_string(),
                 target: target.to_string(),
@@ -725,18 +746,22 @@ fn make_link(
             });
             return Ok(());
         }
-        _ => Some(prepare_replace(cx, line, path, replace)?),
+        _ => true,
     };
+    if replacing {
+        let copy = prepare_replace(cx, line, path, replace)?;
+        original.get_or_insert(copy);
+    }
     entry.link = Some(LinkRecord {
         path: path.to_string(),
         target: target.to_string(),
-        original: original.clone(),
+        original,
     });
     save(recorder, entry)?;
     if let Some(parent) = Path::new(path).parent() {
         create_missing(parent, entry, recorder)?;
     }
-    if original.is_some() {
+    if replacing {
         std::fs::remove_file(path).map_err(|error| format!("could not replace {path}: {error}"))?;
     }
     symlink(Path::new(target), Path::new(path))
@@ -773,10 +798,12 @@ fn write_file(
              review it"
         ));
     }
-    let original = match path_state(Path::new(path)) {
-        PathState::Missing => None,
+    // As for a link: the first original recorded is kept, and stays on the entry when this
+    // action fails before writing.
+    let mut original = entry.file.as_ref().and_then(|file| file.original.clone());
+    match path_state(Path::new(path)) {
+        PathState::Missing => {}
         PathState::File { sha256: found } if found == sha256 => {
-            let original = entry.file.take().and_then(|file| file.original);
             entry.file = Some(FileRecord {
                 path: path.to_string(),
                 sha256: sha256.to_string(),
@@ -784,8 +811,11 @@ fn write_file(
             });
             return Ok(());
         }
-        _ => Some(prepare_replace(cx, line, path, replace)?),
-    };
+        _ => {
+            let copy = prepare_replace(cx, line, path, replace)?;
+            original.get_or_insert(copy);
+        }
+    }
     entry.file = Some(FileRecord {
         path: path.to_string(),
         sha256: sha256.to_string(),
@@ -807,18 +837,30 @@ fn set_variable(
     entry: &mut Entry,
     recorder: &mut Recorder<'_>,
 ) -> std::result::Result<(), String> {
+    // The plan names the file from the folder it was given; only a file directly in this
+    // profile's `env/` folder of the store is ever written.
+    let cx = recorder.cx;
+    let folder = env_dir(&cx.store, &cx.project, &cx.slug).map_err(|error| format!("{error:#}"))?;
+    let file = Path::new(path);
+    let inside = file.parent() == Some(folder.as_path())
+        && file
+            .file_name()
+            .is_some_and(|name| name != "." && name != "..");
+    if !inside {
+        return Err(format!(
+            "{path} is not in {}, the folder of this profile's environment files",
+            folder.display()
+        ));
+    }
     entry.env = Some(EnvRecord {
         scope: scope.to_string(),
         path: path.to_string(),
         names: names.to_vec(),
     });
     save(recorder, entry)?;
-    let path = Path::new(path);
-    if let Some(folder) = path.parent() {
-        create_private_dir(folder).map_err(|error| format!("{error:#}"))?;
-    }
-    write_atomic(path, text.as_bytes())
-        .map_err(|error| format!("could not write {}: {error}", path.display()))
+    create_private_dir(&folder).map_err(|error| format!("{error:#}"))?;
+    write_atomic(file, text.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", file.display()))
 }
 
 /// The environment a command of the profile gets beside the user's.
@@ -913,7 +955,7 @@ async fn run_command(
                 return Ok(Finished::Recorded(entry));
             }
             Ran::Exited { .. } => {}
-            Ran::TimedOut => {
+            Ran::TimedOut { .. } => {
                 let message = format!(
                     "{skip_if} did not finish within {} and was stopped",
                     seconds(cx.command_timeout)
@@ -959,8 +1001,8 @@ async fn run_command(
     };
     let ran = run_confirmed_with(program, args.clone(), cwd, cx.command_timeout, options).await;
     let tail = match &ran {
-        Ran::Exited { tail, .. } => tail.clone(),
-        Ran::TimedOut | Ran::CouldNotStart(_) => Vec::new(),
+        Ran::Exited { tail, .. } | Ran::TimedOut { tail } => tail.clone(),
+        Ran::CouldNotStart(_) => Vec::new(),
     };
     if let Err(message) = write_log(&log, &tail) {
         log::warn!("project profile: {message}");
@@ -984,7 +1026,7 @@ async fn run_command(
                 None => format!("{script} was stopped by a signal; its output is in {shown}"),
             })
         }
-        Ran::TimedOut => Err(format!(
+        Ran::TimedOut { .. } => Err(format!(
             "{script} did not finish within {} and was stopped",
             seconds(cx.command_timeout)
         )),

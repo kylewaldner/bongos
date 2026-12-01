@@ -56,6 +56,15 @@ pub fn is_secret_name(name: &str, patterns: &[String]) -> bool {
     })
 }
 
+/// Whether `id` is an install action id, `[a-z0-9-]+`. Ids name files beside the manifest
+/// (`originals/<id>`, `undo/<id>`, `output/<id>.log`), so nothing else is ever used as one.
+pub fn is_action_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Problems with files of the profile folder that do not belong there. `paths` are relative to
 /// the profile folder (`workflow.toml`, `workflows/x/workflow.toml`). They are warnings: the
 /// files are ignored.
@@ -473,12 +482,7 @@ impl Check<'_> {
         let mut ids: BTreeMap<&str, usize> = BTreeMap::new();
         for (position, action) in profile.install.iter().enumerate() {
             let at = format!("install.{position}");
-            let valid_id = !action.id.is_empty()
-                && action
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !valid_id {
+            if !is_action_id(&action.id) {
                 self.error(&at, format!("install id `{}` is not [a-z0-9-]+", action.id));
             }
             if ids.insert(action.id.as_str(), position).is_some() {

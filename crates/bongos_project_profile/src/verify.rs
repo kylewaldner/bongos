@@ -859,7 +859,7 @@ async fn check_probe(checker: &Checker, script: String, timeout: Duration) -> St
             ..
         } => failed(line),
         Ran::Exited { code, .. } => failed(format!("probe {script} failed{}", exit_code(code))),
-        Ran::TimedOut => failed(format!(
+        Ran::TimedOut { .. } => failed(format!(
             "probe {script} did not finish within {}",
             seconds(timeout)
         )),
@@ -937,7 +937,7 @@ async fn check_tool_version(checker: &Checker, name: String) -> Status {
             "tool '{name}' version command failed{}",
             exit_code(code)
         )),
-        Ran::TimedOut => failed(format!(
+        Ran::TimedOut { .. } => failed(format!(
             "tool '{name}' version command did not finish within {}",
             seconds(TOOL_VERSION_TIMEOUT)
         )),

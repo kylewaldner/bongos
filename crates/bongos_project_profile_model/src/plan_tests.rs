@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::confirmation::{Files, sha256_hex};
 use crate::format::parse_profile;
 use crate::manifest::{
-    ActionKind, CommandRecord, Entry, EntryState, EnvRecord, INTERRUPTED, Manifest, PathState,
-    env_file_names, settle,
+    ActionKind, CommandRecord, Entry, EntryState, EnvRecord, INTERRUPTED, LinkRecord, Manifest,
+    PathState, env_file_names, settle,
 };
 use crate::plan::{LineState, PlanMachine, Planned, Undo, build, paths_needed};
 use crate::requirements::{Kind, Recorded, installed};
@@ -227,6 +227,28 @@ fn a_script_outside_the_profile_folder_is_a_problem_of_its_line() {
 }
 
 #[test]
+fn set_variable_without_an_absolute_env_folder_is_a_problem_of_its_line() {
+    let profile = parse_profile("profile.toml", PROFILE).unwrap();
+    let mut machine = machine();
+    machine.env_dir = String::new();
+    let plan = build(&profile, &files(), None, &machine);
+    let problem = plan.lines[3].problem.clone().unwrap();
+    assert!(problem.contains("is not an absolute path"), "{problem}");
+}
+
+#[test]
+fn an_action_id_that_is_not_a_file_name_is_a_problem_of_its_line() {
+    let text = PROFILE.replace("id = \"link\"", "id = \"../link\"");
+    let profile = parse_profile("profile.toml", &text).unwrap();
+    let plan = build(&profile, &files(), None, &machine());
+    assert_eq!(
+        plan.lines[1].problem.as_deref(),
+        Some("install id `../link` is not [a-z0-9-]+")
+    );
+    assert!(plan.lines[0].problem.is_none());
+}
+
+#[test]
 fn settling_a_started_entry_counts_an_empty_pending_directory_as_created() {
     let mut manifest = Manifest::default();
     let mut entry = Entry::new("dirs", ActionKind::MakeDirectory, EntryState::Started, "t0");
@@ -253,6 +275,35 @@ fn settling_a_started_entry_counts_an_empty_pending_directory_as_created() {
     assert!(dirs.pending.is_empty());
     assert_eq!(manifest.entries[1].state, EntryState::Done);
     assert!(!settle(&mut manifest, &look, &names, "t2"));
+}
+
+#[test]
+fn settling_an_interrupted_link_keeps_a_record_that_holds_an_original() {
+    let mut manifest = Manifest::default();
+    let mut kept = Entry::new("kept", ActionKind::MakeLink, EntryState::Started, "t0");
+    kept.link = Some(LinkRecord {
+        path: "/home/u/x".to_string(),
+        target: "/t".to_string(),
+        original: Some("/state/originals/kept/x".to_string()),
+    });
+    manifest.put(kept);
+    let mut plain = Entry::new("plain", ActionKind::MakeLink, EntryState::Started, "t0");
+    plain.link = Some(LinkRecord {
+        path: "/home/u/y".to_string(),
+        target: "/t".to_string(),
+        original: None,
+    });
+    manifest.put(plain);
+    let look = |_: &str| PathState::Missing;
+    let names = |_: &str| None;
+    assert!(settle(&mut manifest, &look, &names, "t1"));
+    let kept = &manifest.entries[0];
+    assert_eq!(kept.state, EntryState::Failed);
+    assert_eq!(
+        kept.link.as_ref().and_then(|link| link.original.as_deref()),
+        Some("/state/originals/kept/x")
+    );
+    assert_eq!(manifest.entries[1].link, None);
 }
 
 #[test]

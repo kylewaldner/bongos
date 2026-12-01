@@ -396,7 +396,10 @@ pub enum Ran {
     },
     CouldNotStart(String),
     /// It passed its timeout and was killed, with every process of its group.
-    TimedOut,
+    TimedOut {
+        /// The end of what it wrote before it was killed, as for [`Ran::Exited`].
+        tail: Vec<u8>,
+    },
 }
 
 /// What a process of the confirmed copy gets beside its arguments.
@@ -509,7 +512,15 @@ fn run_blocking(
         if started.elapsed() >= timeout {
             kill_group(&mut child);
             child.wait().ok();
-            return Ran::TimedOut;
+            // The group is dead, so the pipes close at once unless a process that left the
+            // group holds them; the wait for what was read is short.
+            let tail = collect_tail(
+                &stdout,
+                &stderr,
+                options.output_tail,
+                Duration::from_secs(2),
+            );
+            return Ran::TimedOut { tail };
         }
         std::thread::sleep(POLL);
     };
@@ -520,20 +531,27 @@ fn run_blocking(
         .max(Duration::from_millis(100));
     let out = stdout.first.recv_timeout(rest).ok().flatten();
     let first_line = out.or_else(|| stderr.first.recv_timeout(rest).ok().flatten());
-    let mut tail = Vec::new();
-    if options.output_tail > 0 {
-        tail.extend(stdout.tail.recv_timeout(rest).unwrap_or_default());
-        tail.extend(stderr.tail.recv_timeout(rest).unwrap_or_default());
-        if tail.len() > options.output_tail {
-            tail.drain(..tail.len() - options.output_tail);
-        }
-    }
+    let tail = collect_tail(&stdout, &stderr, options.output_tail, rest);
     Ran::Exited {
         success: status.success(),
         code: status.code(),
         first_line,
         tail,
     }
+}
+
+/// The last `keep` bytes of standard output then standard error, each waited for at most
+/// `wait`; empty when `keep` is 0.
+fn collect_tail(stdout: &Output, stderr: &Output, keep: usize, wait: Duration) -> Vec<u8> {
+    let mut tail = Vec::new();
+    if keep > 0 {
+        tail.extend(stdout.tail.recv_timeout(wait).unwrap_or_default());
+        tail.extend(stderr.tail.recv_timeout(wait).unwrap_or_default());
+        if tail.len() > keep {
+            tail.drain(..tail.len() - keep);
+        }
+    }
+    tail
 }
 
 /// What a reader of one pipe answers: its first line as soon as it is seen, and the end of

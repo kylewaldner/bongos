@@ -293,7 +293,11 @@ pub fn settle(
         } else {
             entry.state = EntryState::Failed;
             entry.message = Some(INTERRUPTED.to_string());
-            if entry.kind == ActionKind::MakeLink {
+            // A record that holds an original stays, so an uninstall can still restore it.
+            if entry.kind == ActionKind::MakeLink
+                && let Some(link) = &entry.link
+                && link.original.is_none()
+            {
                 entry.link = None;
             }
             if entry.kind == ActionKind::WriteFile

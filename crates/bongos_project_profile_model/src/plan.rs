@@ -14,6 +14,7 @@ use crate::confirmation::{Files, normalize, sha256_hex};
 use crate::format::{Install, Profile, RunCommand, Variable};
 use crate::manifest::{ActionKind, Entry, Manifest, PathState};
 use crate::tokens::{TokenScope, expand};
+use crate::validate::is_action_id;
 
 /// The extension of an environment file.
 pub const ENV_EXTENSION: &str = "env";
@@ -245,7 +246,11 @@ fn line(
 ) -> PlanLine {
     let kind = kind_of(action);
     let entry = manifest.and_then(|manifest| manifest.entry(&action.id));
-    let (planned, problem) = resolve(profile, files, machine, action);
+    let (planned, mut problem) = resolve(profile, files, machine, action);
+    // The id names files beside the manifest; an id that validation would refuse never runs.
+    if !is_action_id(&action.id) {
+        problem = Some(format!("install id `{}` is not [a-z0-9-]+", action.id));
+    }
     let Some(planned) = planned else {
         return PlanLine {
             action_id: action.id.clone(),
@@ -491,10 +496,16 @@ fn resolve(
             machine.env_dir.trim_end_matches('/'),
             env_file_stem(variable_scope)
         );
-        let (text, names, problem) = match env_text(profile, variable_scope, scope) {
+        let (text, names, mut problem) = match env_text(profile, variable_scope, scope) {
             Ok((text, names)) => (text, names, None),
             Err(error) => (String::new(), Vec::new(), Some(error)),
         };
+        if !machine.env_dir.starts_with('/') {
+            problem.get_or_insert(format!(
+                "the folder of environment files `{}` is not an absolute path",
+                machine.env_dir
+            ));
+        }
         return (
             Some(Planned::SetVariable {
                 scope: variable_scope.clone(),

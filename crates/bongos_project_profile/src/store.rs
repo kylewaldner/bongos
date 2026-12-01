@@ -1,10 +1,10 @@
 //! The local store of project profiles: `<state dir>/project-profiles/<project id>/`, directory
 //! mode 0700, never inside a repository and never committed. This holds the pointer, the one
-//! file that says which profile of a project is active on this machine, and beside it each
-//! profile's confirmation (`<slug>/confirmed.toml` and `<slug>/confirmed/`, see
-//! [`crate::confirmation`]), its install manifest and what the install keeps beside it (see
-//! [`crate::install`]), and the project's `install.lock`. Every file is written with
-//! `write_atomic`.
+//! file that says which profile of a project is active on this machine, the last verify report,
+//! the project's `install.lock`, and beside them each profile's confirmation
+//! (`<slug>/confirmed.toml` and `<slug>/confirmed/`, see [`crate::confirmation`]), its install
+//! manifest and what the install keeps beside it (see [`crate::install`]). Every file is written
+//! with `write_atomic`.
 
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -33,8 +33,6 @@ pub const ORIGINALS_DIR: &str = "originals";
 pub const OUTPUT_DIR: &str = "output";
 /// The copies of undo scripts, by action id, in the profile's folder.
 pub const UNDO_DIR: &str = "undo";
-/// The last verify report of a project's folder: time, scope and results, no secret value.
-pub const LAST_VERIFY_FILE: &str = "last-verify.toml";
 /// The last verify report of a project's folder: time, scope and results, no secret value.
 pub const LAST_VERIFY_FILE: &str = "last-verify.toml";
 
@@ -185,18 +183,27 @@ impl Store {
             Err(std::fs::TryLockError::WouldBlock) => {
                 let mut text = String::new();
                 file.read_to_string(&mut text).ok();
-                return Err(InstallBusy {
-                    pid: text.trim().parse().ok(),
+                let mut pid = text.trim().parse().ok();
+                // A holder that has only just created the lock file may not have written its
+                // pid yet: read once more.
+                if pid.is_none() {
+                    pid = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| text.trim().parse().ok());
                 }
-                .into());
+                return Err(InstallBusy { pid }.into());
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).with_context(|| format!("locking {}", path.display()));
             }
         }
-        file.set_len(0)
-            .and_then(|()| file.rewind())
-            .and_then(|()| write!(file, "{}", std::process::id()))
+        // The pid is written whole in one write over what was there, padded to the width of any
+        // pid, so a reader never sees the file empty or holding part of two pids; `set_len` then
+        // only drops what a longer file of an older version had beyond it.
+        let text = format!("{:<10}\n", std::process::id());
+        file.rewind()
+            .and_then(|()| file.write_all(text.as_bytes()))
+            .and_then(|()| file.set_len(text.len() as u64))
             .and_then(|()| file.flush())
             .with_context(|| format!("writing {}", path.display()))?;
         Ok(InstallLock { _file: file })

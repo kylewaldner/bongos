@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use bongos_project_profile_model::confirmation::Files;
 use bongos_project_profile_model::manifest::{EntryState, Manifest};
-use bongos_project_profile_model::plan::{InstallPlan, LineState, PlanMachine};
+use bongos_project_profile_model::plan::{InstallPlan, LineState, PlanMachine, Planned};
 use bongos_project_repo::{Location, StateApplyHooks, StateStore, StateWriter};
 use chrono::{DateTime, TimeZone as _, Utc};
 use zeroize::Zeroizing;
@@ -440,6 +440,131 @@ fn a_different_link_or_file_is_kept_without_the_replace_choice_and_its_original_
 }
 
 #[test]
+fn a_replaced_original_stays_recorded_when_the_path_goes_missing_or_is_replaced_again() {
+    let m = Machine::new(PROFILE);
+    m.mount_fast();
+    std::os::unix::fs::symlink("/somewhere/else", m.path("home/workspace")).unwrap();
+    std::fs::create_dir_all(m.path("home/.config/tool")).unwrap();
+    std::fs::write(m.path("home/.config/tool/tool.conf"), "mine\n").unwrap();
+    let outcome = m.install(&replace(&["link", "conf"]));
+    assert_eq!(outcome.report(), "5 of 5 done");
+    let profile_dir = m.store.profile_dir(PROJECT, SLUG).unwrap();
+    let link_original = profile_dir.join("originals/link/workspace");
+    let file_original = profile_dir.join("originals/conf/tool.conf");
+    let originals = |m: &Machine| {
+        let manifest = m.manifest().unwrap();
+        (
+            manifest
+                .entry("link")
+                .unwrap()
+                .link
+                .clone()
+                .unwrap()
+                .original,
+            manifest
+                .entry("conf")
+                .unwrap()
+                .file
+                .clone()
+                .unwrap()
+                .original,
+        )
+    };
+    let first = (
+        Some(link_original.to_string_lossy().into_owned()),
+        Some(file_original.to_string_lossy().into_owned()),
+    );
+    assert_eq!(originals(&m), first);
+
+    // The person deletes what the install made; installing again makes it with no original
+    // to keep, and the recorded one stays.
+    std::fs::remove_file(m.path("home/workspace")).unwrap();
+    std::fs::remove_file(m.path("home/.config/tool/tool.conf")).unwrap();
+    let outcome = m.install(&Choices::default());
+    assert_eq!(outcome.report(), "5 of 5 done");
+    assert_eq!(originals(&m), first);
+
+    // The person edits both; replacing again keeps the original from before any install.
+    std::fs::remove_file(m.path("home/workspace")).unwrap();
+    std::os::unix::fs::symlink("/edited", m.path("home/workspace")).unwrap();
+    std::fs::write(m.path("home/.config/tool/tool.conf"), "edited\n").unwrap();
+    let outcome = m.install(&replace(&["link", "conf"]));
+    assert_eq!(outcome.report(), "5 of 5 done");
+    assert_eq!(originals(&m), first);
+    assert_eq!(
+        std::fs::read_link(&link_original).unwrap(),
+        Path::new("/somewhere/else")
+    );
+    assert_eq!(std::fs::read_to_string(&file_original).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_replaced_original_stays_recorded_when_the_replace_is_refused() {
+    let m = Machine::new(PROFILE);
+    m.mount_fast();
+    std::fs::create_dir_all(m.path("home/.config/tool")).unwrap();
+    std::fs::write(m.path("home/.config/tool/tool.conf"), "mine\n").unwrap();
+    assert_eq!(m.install(&replace(&["conf"])).report(), "5 of 5 done");
+    // An edit without the replace choice fails the line; its entry keeps the original.
+    std::fs::write(m.path("home/.config/tool/tool.conf"), "edited\n").unwrap();
+    let outcome = m.install(&Choices::default());
+    assert!(
+        outcome.report().starts_with("2 of 5 done; step 3 failed: "),
+        "{}",
+        outcome.report()
+    );
+    let entry = m.manifest().unwrap().entry("conf").cloned().unwrap();
+    assert_eq!(entry.state, EntryState::Failed);
+    let kept = m
+        .store
+        .profile_dir(PROJECT, SLUG)
+        .unwrap()
+        .join("originals/conf/tool.conf");
+    assert_eq!(
+        entry.file.unwrap().original.as_deref(),
+        Some(kept.to_str().unwrap())
+    );
+}
+
+#[test]
+fn set_variable_writes_only_into_the_store_env_folder() {
+    let profile = PROFILE.split("[[install]]").next().unwrap().to_string()
+        + "[[install]]\nid = \"env\"\nset_variable = \"all\"\n";
+    let m = Machine::new(&profile);
+    let mut plan = m.plan();
+    let Planned::SetVariable { path, .. } = &mut plan.lines[0].action else {
+        panic!("{plan:#?}");
+    };
+    let outside = m.text("home/all.env");
+    *path = outside.clone();
+    let outcome =
+        futures::executor::block_on(run(&plan, &Choices::default(), &m.context(at(1)))).unwrap();
+    let report = outcome.report();
+    assert!(
+        report.starts_with(&format!("0 of 1 done; step 1 failed: {outside} is not in ")),
+        "{report}"
+    );
+    assert!(!m.path("home/all.env").exists());
+    assert!(m.manifest().unwrap().entry("env").unwrap().env.is_none());
+}
+
+#[test]
+fn an_install_refuses_an_action_id_that_is_not_a_file_name() {
+    let m = Machine::new(PROFILE);
+    m.mount_fast();
+    let mut plan = m.plan();
+    plan.lines[1].action_id = "../link".to_string();
+    let refused = futures::executor::block_on(run(&plan, &Choices::default(), &m.context(at(1))))
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "install id `../link` is not [a-z0-9-]+"
+    );
+    assert!(m.manifest().is_none());
+    assert!(!m.path("fast/ws").exists());
+}
+
+#[test]
 fn set_variable_writes_only_its_environment_file_and_never_a_secret_value() {
     let profile = PROFILE.split("[[install]]").next().unwrap().to_string()
         + "[[install]]\nid = \"env\"\nset_variable = \"all\"\n";
@@ -851,41 +976,76 @@ name = "Desk"
 id = "hang"
 run_command = { script = "scripts/hang.sh", args = ["{home}"] }
 "#;
-    let mut m = Machine::new(profile);
-    m.set_files(
-        profile,
-        &[(
-            "scripts/hang.sh",
-            "#!/bin/sh\nsleep 600 &\necho $! > \"$1/child.tmp\"\nmv \"$1/child.tmp\" \"$1/child\"\nwait\n",
-        )],
-    );
-    m.command_timeout = Duration::from_secs(2);
-    let outcome = m.install(&Choices::default());
-    assert_eq!(
-        outcome.report(),
-        "0 of 1 done; step 1 failed: scripts/hang.sh did not finish within 2 s and was stopped"
-    );
-    let pid: i32 = std::fs::read_to_string(m.path("home/child"))
-        .expect("the script wrote its child's pid within the timeout")
-        .trim()
-        .parse()
-        .unwrap();
-    // SAFETY: pidfd_open and poll only look at the process; the descriptor is closed.
-    unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32;
-        if fd >= 0 {
-            let mut poll = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // A generous guard only: the child of the group is already killed.
-            let ready = libc::poll(&mut poll, 1, 30_000);
-            libc::close(fd);
-            assert_eq!(
-                ready, 1,
-                "the background child of the command is still running"
-            );
+    let script = "#!/bin/sh\necho started\nsleep 600 &\necho $! > \"$1/child.tmp\"\n\
+                  mv \"$1/child.tmp\" \"$1/child\"\nwait\n";
+    // On a loaded machine the script may be killed before it wrote its child's pid; the
+    // timeout then grows, so only a group that outlives the kill fails the test.
+    let mut timeout = 2;
+    let (m, pid) = loop {
+        let mut m = Machine::new(profile);
+        m.set_files(profile, &[("scripts/hang.sh", script)]);
+        m.command_timeout = Duration::from_secs(timeout);
+        let outcome = m.install(&Choices::default());
+        assert_eq!(
+            outcome.report(),
+            format!(
+                "0 of 1 done; step 1 failed: scripts/hang.sh did not finish within {timeout} s \
+                 and was stopped"
+            )
+        );
+        if let Ok(text) = std::fs::read_to_string(m.path("home/child")) {
+            break (m, text.trim().parse::<i32>().unwrap());
         }
+        assert!(timeout < 64, "the script never wrote its child's pid");
+        timeout *= 2;
+    };
+    assert_ended(pid);
+    // The end of what it wrote before it was killed is kept in its log.
+    let entry = m.manifest().unwrap().entry("hang").cloned().unwrap();
+    let log = std::fs::read_to_string(entry.command.unwrap().log.unwrap()).unwrap();
+    assert_eq!(log, "started\n");
+}
+
+/// Waits until process `pid` has ended (a zombie counts), failing after a generous guard.
+#[cfg(target_os = "linux")]
+fn assert_ended(pid: i32) {
+    const GUARD_MS: i32 = 30_000;
+    // SAFETY: pidfd_open and poll only look at the process; the descriptor is closed.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+    if fd >= 0 {
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: as above.
+        let ready = unsafe { libc::poll(&mut poll, 1, GUARD_MS) };
+        // SAFETY: the descriptor is this test's own.
+        unsafe { libc::close(fd) };
+        assert_eq!(
+            ready, 1,
+            "the background child of the command is still running"
+        );
+        return;
+    }
+    // No pidfd here (an old kernel, or the process is already gone): read its state instead.
+    let guard = std::time::Instant::now() + Duration::from_millis(GUARD_MS as u64);
+    loop {
+        let ended = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            // The state follows the command name in parentheses: `Z` or `X` has ended.
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|state| matches!(state, "Z" | "X")),
+        };
+        if ended {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < guard,
+            "the background child of the command is still running"
+        );
+        std::thread::yield_now();
     }
 }
