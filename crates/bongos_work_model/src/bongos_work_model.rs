@@ -60,6 +60,9 @@ mod cross_edge_tests;
 mod deps_tests;
 
 #[cfg(test)]
+mod derive_depends_tests;
+
+#[cfg(test)]
 mod derive_tests;
 
 #[cfg(test)]

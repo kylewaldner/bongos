@@ -130,7 +130,58 @@ pub fn blocked(task: &Task, tree: &WorkTree) -> bool {
         return false;
     };
     own_edges_block(task, context.siblings)
+        || !unreached_depends(task, tree).is_empty()
         || context.parent.is_some_and(|parent| blocked(parent, tree))
+}
+
+/// Whether `target` has reached `point`, as an edge sees it. A Cancelled target counts as reached
+/// here; a `depends_on` edge treats a Cancelled target as unreached on its own.
+pub fn edge_reached(target: &Task, point: UnblockPoint) -> bool {
+    reached(target, point)
+}
+
+/// The tasks of the project (or activity) that holds `task`, every level.
+fn scope_tasks<'a>(tree: &'a WorkTree, task: &Task) -> Vec<&'a Task> {
+    for project in &tree.projects {
+        let tasks = project.task.walk();
+        if tasks.iter().any(|found| found.dir == task.dir) {
+            return tasks;
+        }
+    }
+    for activity in &tree.activities {
+        let tasks: Vec<&Task> = activity.oneoffs.iter().flat_map(Task::walk).collect();
+        if tasks.iter().any(|found| found.dir == task.dir) {
+            return tasks;
+        }
+    }
+    Vec::new()
+}
+
+/// The targets of the task's own `depends_on` edges that have not reached their unblock point.
+/// An id naming no task in the project is a broken edge and is skipped; a Cancelled target never
+/// counts as reached.
+fn unreached_depends<'a>(task: &Task, tree: &'a WorkTree) -> Vec<&'a Task> {
+    let Some(file) = &task.file else {
+        return Vec::new();
+    };
+    let edges = file.depends_on();
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let scope = scope_tasks(tree, task);
+    edges
+        .iter()
+        .filter_map(|edge| {
+            scope
+                .iter()
+                .copied()
+                .find(|target| target.id() == Some(edge.id.as_str()))
+                .filter(|target| {
+                    target.dir != task.dir
+                        && (is_cancelled(target) || !reached(target, edge.unblock))
+                })
+        })
+        .collect()
 }
 
 /// Whether the task's `stacked_on` target is Cancelled and so needs a new target.
@@ -277,7 +328,7 @@ fn group_state(task: &Task, file: &TaskFile, tree: &WorkTree) -> State {
         return State::Done;
     }
     if let Some(context) = context(tree, task)
-        && own_edges_block(task, context.siblings)
+        && (own_edges_block(task, context.siblings) || !unreached_depends(task, tree).is_empty())
     {
         return State::Blocked;
     }
@@ -392,6 +443,7 @@ pub fn blocking_targets<'a>(task: &Task, tree: &'a WorkTree) -> Vec<&'a Task> {
         return Vec::new();
     };
     let mut targets = unreached_targets(task, context.siblings);
+    targets.extend(unreached_depends(task, tree));
     if let Some(parent) = context.parent {
         targets.extend(blocking_targets(parent, tree));
     }
