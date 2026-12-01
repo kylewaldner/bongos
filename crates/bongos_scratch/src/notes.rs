@@ -9,9 +9,10 @@
 //! digest and a store write on a background task, with the store behind a mutex that is held for
 //! that one write only. Autosave never edits the buffer, so undo and redo are as without it.
 //! Flushes write at once: the last view released (then the buffer is dropped), a window
-//! deactivated, an explicit [`ScratchNotes::flush`] and quitting.
+//! deactivated, an explicit [`ScratchNotes::flush`] and quitting. A note whose last view is
+//! released with only whitespace in it has its file and entry removed instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,12 +40,16 @@ use crate::ScratchSettings;
 /// What a failed autosave says, followed by the error.
 pub const NOT_SAVED_PREFIX: &str = "Scratch note not saved: ";
 
+/// What a failed removal of an emptied note says, followed by the error.
+pub const NOT_REMOVED_PREFIX: &str = "Scratch note not removed: ";
+
 /// Events of [`ScratchNotes`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScratchNotesEvent {
     /// The notes on disk changed: the store loaded, or a note was written.
     NotesChanged,
-    /// A note could not be saved; sent once per streak of failures, with the echoed message.
+    /// A note could not be saved, or an emptied note could not be removed; a failed save is sent
+    /// once per streak of failures. Carries the echoed message.
     NotSaved { id: NoteId, message: SharedString },
 }
 
@@ -173,12 +178,14 @@ fn read_text(disk: &Mutex<Disk>, id: &NoteId) -> io::Result<LoadedText> {
 
 /// Writes `snapshot` as version `version` of the note. The text and its digest are made before
 /// the store mutex is taken, which is then held for this one write. Runs on a background task.
+/// `opens_on_first_write` sets the note's opened date when this write gives it its file.
 fn write_text(
     disk: &Mutex<Disk>,
     id: &NoteId,
     version: u64,
     snapshot: text::BufferSnapshot,
     edited_at: DateTime<Utc>,
+    opens_on_first_write: bool,
 ) -> io::Result<Saved> {
     let text: String =
         text::chunks_with_line_ending(snapshot.as_rope(), snapshot.line_ending()).collect();
@@ -204,11 +211,19 @@ fn write_text(
     if let Some(error) = &disk.fail_writes {
         return Err(io::Error::other(error.clone()));
     }
+    let now = disk.clock.now();
     let store = disk.store.as_mut().ok_or_else(not_open)?;
+    let first = note.print.is_none();
     match store.write_note(id, &text, edited_at, note.print.as_ref())? {
         WriteOutcome::Written(print) => {
             note.print = Some(print.clone());
             note.written = version;
+            if first && opens_on_first_write {
+                // The text is on disk; a failed index save is retried by the next write.
+                if let Err(error) = store.set_opened(id, now) {
+                    log::warn!("scratch notes: recording note {id} as opened failed: {error}");
+                }
+            }
             Ok(Saved::Written(print))
         }
         WriteOutcome::Unchanged => {
@@ -218,6 +233,62 @@ fn write_text(
         }
         WriteOutcome::Conflict => Ok(Saved::Conflict),
     }
+}
+
+/// Removes the file and entry of a note whose last view was released with only whitespace in
+/// it, covering edits up to `version`. Returns whether there was a file or entry. Runs on a
+/// background task.
+fn remove_text(disk: &Mutex<Disk>, id: &NoteId, version: u64) -> io::Result<bool> {
+    let mut guard = disk.lock();
+    let disk = &mut *guard;
+    disk.ensure_open()?;
+    #[cfg(test)]
+    if let Some(error) = &disk.fail_writes {
+        return Err(io::Error::other(error.clone()));
+    }
+    let store = disk.store.as_mut().ok_or_else(not_open)?;
+    let expected = disk.notes.get(id).and_then(|note| note.print.as_ref());
+    let existed = match store.read_note(id) {
+        Ok((text, current)) => {
+            let changed = expected.is_none_or(|expected| expected.digest != current.digest);
+            // Another process wrote text into the file since this one last saw it: keep it.
+            if changed && !text.trim().is_empty() {
+                log::warn!("scratch notes: note {id} changed on disk; its file is kept");
+                return Ok(false);
+            }
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => store.fingerprint(id).is_some(),
+        Err(error) => return Err(error),
+    };
+    store.delete(id)?;
+    let note = disk.notes.entry(id.clone()).or_default();
+    note.print = None;
+    note.written = note.written.max(version);
+    Ok(existed)
+}
+
+/// Sets the opened date of a note that has an entry. Returns false when it has none. Runs on a
+/// background task.
+fn record_opened(disk: &Mutex<Disk>, id: &NoteId) -> io::Result<bool> {
+    let mut guard = disk.lock();
+    let disk = &mut *guard;
+    disk.ensure_open()?;
+    let now = disk.clock.now();
+    let store = disk.store.as_mut().ok_or_else(not_open)?;
+    if store.fingerprint(id).is_none() {
+        return Ok(false);
+    }
+    store.set_opened(id, now)?;
+    Ok(true)
+}
+
+/// Whether `buffer` holds only whitespace. Reads the rope's chunks without copying the text.
+fn is_blank(buffer: &Buffer) -> bool {
+    buffer
+        .as_rope()
+        .chunks()
+        .all(|chunk| chunk.trim().is_empty())
 }
 
 /// A note being read from disk; every view asked for meanwhile waits on the same task.
@@ -247,6 +318,9 @@ struct OpenNote {
     conflicted: bool,
     /// The last view was released: the buffer is dropped once nothing is pending.
     closing: bool,
+    /// The last view was released with only whitespace in the note: its file and entry are
+    /// removed (once the write in flight finishes) instead of written.
+    removing: bool,
     _edits: Subscription,
 }
 
@@ -259,6 +333,9 @@ pub struct ScratchNotes {
     load: Option<Task<()>>,
     loading: HashMap<NoteId, Loading>,
     open: HashMap<NoteId, OpenNote>,
+    /// Notes made by [`ScratchNotes::new_note`] that have no file yet: the write that gives one
+    /// its file also sets its opened date.
+    fresh: HashSet<NoteId>,
     windows: HashMap<WindowId, Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -295,6 +372,7 @@ impl ScratchNotes {
             load: None,
             loading: HashMap::new(),
             open: HashMap::new(),
+            fresh: HashSet::new(),
             windows: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -335,6 +413,7 @@ impl ScratchNotes {
         loop {
             let id = NoteId::new(now, &mut rand::rng());
             if !self.open.contains_key(&id) && !self.loading.contains_key(&id) {
+                self.fresh.insert(id.clone());
                 return id;
             }
         }
@@ -429,6 +508,7 @@ impl ScratchNotes {
                 failing: false,
                 conflicted: false,
                 closing: views == 0,
+                removing: false,
                 _edits: edits,
             },
         );
@@ -437,7 +517,8 @@ impl ScratchNotes {
     }
 
     /// Gives back one view of the note. When the last view goes, the note is written at once
-    /// and its buffer (and so its undo history) dropped.
+    /// and its buffer (and so its undo history) dropped; a note with only whitespace in it has
+    /// its file and entry removed instead.
     pub fn release(&mut self, id: &NoteId, cx: &mut Context<Self>) {
         if let Some(loading) = self.loading.get_mut(id) {
             loading.views = loading.views.saturating_sub(1);
@@ -449,10 +530,100 @@ impl ScratchNotes {
         note.views = note.views.saturating_sub(1);
         if note.views == 0 {
             note.closing = true;
-            note.autosave.flush();
-            self.schedule(id, cx);
+            if is_blank(note.buffer.read(cx)) {
+                note.removing = true;
+                note.timer = None;
+                note.timer_at = None;
+                self.start_removal(id, cx);
+            } else {
+                note.autosave.flush();
+                self.schedule(id, cx);
+            }
             self.close_if_done(id);
         }
+    }
+
+    /// Starts removing a released blank note, once no write is in flight. A note opened again
+    /// or typed into since its release is written as usual instead.
+    fn start_removal(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        if note.write.is_some() {
+            return;
+        }
+        if note.views > 0 || !is_blank(note.buffer.read(cx)) {
+            note.removing = false;
+            self.schedule(id, cx);
+            return;
+        }
+        let version = note.autosave.version();
+        if note.autosave.pending() {
+            note.autosave.write_started(version);
+        }
+        let disk = self.disk.clone();
+        let remove_id = id.clone();
+        let removal = cx.background_spawn(async move { remove_text(&disk, &remove_id, version) });
+        let id = id.clone();
+        note.write = Some(cx.spawn(async move |this, cx| {
+            let result = removal.await;
+            this.update(cx, |this, cx| this.removal_finished(&id, result, cx))
+                .ok();
+        }));
+    }
+
+    fn removal_finished(&mut self, id: &NoteId, result: io::Result<bool>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        note.write = None;
+        note.removing = false;
+        // The blank text is not written either way: it is gone, or the file keeps what it had.
+        note.autosave.write_finished(true, now);
+        let event = match result {
+            Ok(removed) => {
+                note.disk = None;
+                note.failing = false;
+                note.conflicted = false;
+                removed.then_some(ScratchNotesEvent::NotesChanged)
+            }
+            Err(error) => {
+                log::error!("scratch notes: removing emptied note {id} failed: {error}");
+                let message = SharedString::from(format!("{NOT_REMOVED_PREFIX}{error}"));
+                echo(message.clone(), cx);
+                Some(ScratchNotesEvent::NotSaved {
+                    id: id.clone(),
+                    message,
+                })
+            }
+        };
+        if let Some(event) = event {
+            cx.emit(event);
+        }
+        self.schedule(id, cx);
+        self.close_if_done(id);
+    }
+
+    /// Sets the note's opened date in the index, without touching its file or modified date. A
+    /// note with no entry yet is left alone.
+    pub fn mark_opened(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        self.ensure_loading(cx);
+        let disk = self.disk.clone();
+        let record_id = id.clone();
+        let record = cx.background_spawn(async move { record_opened(&disk, &record_id) });
+        let id = id.clone();
+        cx.spawn(async move |this, cx| match record.await {
+            Ok(true) => {
+                this.update(cx, |_, cx| cx.emit(ScratchNotesEvent::NotesChanged))
+                    .ok();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                log::error!("scratch notes: recording note {id} as opened failed: {error}")
+            }
+        })
+        .detach();
     }
 
     /// Writes the note's pending edits now (`save`).
@@ -516,6 +687,11 @@ impl ScratchNotes {
         let Some(note) = self.open.get_mut(id) else {
             return;
         };
+        if note.removing {
+            note.timer = None;
+            note.timer_at = None;
+            return;
+        }
         match note.autosave.due(now) {
             None => {
                 note.timer = None;
@@ -559,10 +735,11 @@ impl ScratchNotes {
         note.autosave.write_started(version);
         let snapshot = note.buffer.read(cx).text_snapshot();
         let edited_at = note.edited_at;
+        let opens = self.fresh.contains(id);
         let disk = self.disk.clone();
         let write_id = id.clone();
         let write = cx.background_spawn(async move {
-            write_text(&disk, &write_id, version, snapshot, edited_at)
+            write_text(&disk, &write_id, version, snapshot, edited_at, opens)
         });
         let id = id.clone();
         note.write = Some(cx.spawn(async move |this, cx| {
@@ -585,6 +762,7 @@ impl ScratchNotes {
                 note.autosave.write_finished(true, now);
                 note.failing = false;
                 note.conflicted = false;
+                self.fresh.remove(id);
                 event = Some(ScratchNotesEvent::NotesChanged);
             }
             Ok(Saved::Unchanged) => {
@@ -621,17 +799,26 @@ impl ScratchNotes {
             }
             cx.emit(event);
         }
-        self.schedule(id, cx);
+        if self.open.get(id).is_some_and(|note| note.removing) {
+            self.start_removal(id, cx);
+        } else {
+            self.schedule(id, cx);
+        }
         self.close_if_done(id);
     }
 
     /// Drops a released note's buffer once nothing is pending or in flight.
     fn close_if_done(&mut self, id: &NoteId) {
         let done = self.open.get(id).is_some_and(|note| {
-            note.closing && note.views == 0 && note.write.is_none() && !note.autosave.pending()
+            note.closing
+                && note.views == 0
+                && note.write.is_none()
+                && !note.removing
+                && !note.autosave.pending()
         });
         if done {
             self.open.remove(id);
+            self.fresh.remove(id);
         }
     }
 
@@ -645,10 +832,11 @@ impl ScratchNotes {
             let version = note.autosave.version();
             let snapshot = note.buffer.read(cx).text_snapshot();
             let edited_at = note.edited_at;
+            let opens = self.fresh.contains(id);
             let disk = self.disk.clone();
             let id = id.clone();
             writes.push(cx.background_spawn(async move {
-                match write_text(&disk, &id, version, snapshot, edited_at) {
+                match write_text(&disk, &id, version, snapshot, edited_at, opens) {
                     Ok(Saved::Conflict) => {
                         log::warn!("scratch notes: note {id} changed on disk; not saved at quit")
                     }
