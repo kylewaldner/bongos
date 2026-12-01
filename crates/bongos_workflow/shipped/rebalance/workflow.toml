@@ -1,0 +1,59 @@
+schema = 1
+name = "rebalance"
+description = "Refine dependency edges, area tags and sizes after the task list changes"
+start = "analyze"
+
+# The rebalancer of a project's task graph. A landing check starts it on a change, as a project
+# run in the change's tree, which it reads and never writes, and gives both inputs; any other
+# start leaves them unset and the built-ins read the run's pinned master. The proposal is
+# applied by bongos itself, never by the agent.
+[graph_edits]
+scope = "own-project"
+
+[inputs]
+change_tree = { type = "text", from = "landing.change_tree", required = false }
+master = { type = "text", from = "landing.change_master", required = false }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "plan"
+allowed_tools = ["Read", "Glob", "Grep"]
+max_turns = 30
+max_cost_usd = 2.0
+max_minutes = 15
+retries = 1
+
+# Loads the definitions, analyzes them, writes the analysis to its scratch and the agent's brief.
+# Run again after a refused proposal, it hands the problems on.
+[nodes.analyze]
+kind = "program"
+purpose = "Find what the task graph is missing"
+use = "rebalance-analyze"
+output = { brief = { type = "text" }, problems = { type = "text" } }
+routes = [{ to = "propose" }]
+
+[nodes.propose]
+kind = "agent"
+purpose = "Propose the smallest set of edges, tags, sizes and splits"
+prompt = "propose.md"
+output = { proposal = { type = "text" } }
+routes = [{ to = "verify" }]
+
+# Parses the proposal and checks it against the bounds of the run's mode.
+[nodes.verify]
+kind = "program"
+purpose = "Check the proposal against its bounds"
+use = "rebalance-verify"
+output = { result = { type = "choice", values = ["ok", "revise"] }, problems = { type = "text" }, proposal = { type = "text" } }
+routes = [
+  { when = { result = "ok" }, to = "done" },
+  { when = { result = "revise" }, to = "analyze", max_passes = 2, on_bound = "stuck" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.stuck]
+kind = "failure"
+reason = "the proposal stayed outside its bounds"

@@ -274,6 +274,31 @@ fn edge_to_a_missing_sibling_is_a_broken_edge_not_an_error() {
 }
 
 #[test]
+fn unknown_depends_on_id_is_a_broken_edge() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let project = layout::project_dir(root, "p");
+    write(&layout::project_file(&project), &project_toml("P"));
+    write(&layout::task_file(&project), &task_toml("g", "P", ""));
+    let a = layout::child_dir(&project, "a");
+    write(&layout::task_file(&a), &task_toml("a", "A", ""));
+    let b = layout::child_dir(&project, "b");
+    write(
+        &layout::task_file(&b),
+        &task_toml(
+            "b",
+            "B",
+            "depends_on = [{ id = \"a\", unblock = \"merged\" }, { id = \"ghost\", unblock = \"merged\" }]\n",
+        ),
+    );
+    let tree = load(root);
+    let task = tree.task_by_dir(&b).unwrap();
+    assert_eq!(task.broken_edges, ["ghost"]);
+    assert!(task.errors.is_empty());
+    assert!(tree.task_by_dir(&a).unwrap().broken_edges.is_empty());
+}
+
+#[test]
 fn edge_cycle_badges_every_task_on_it_and_keeps_the_good_parse() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();

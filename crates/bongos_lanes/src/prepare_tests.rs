@@ -129,6 +129,7 @@ struct FakeHook {
 impl JobHook for FakeHook {
     fn after_tree_created(
         &self,
+        _project: &str,
         lane: &LaneId,
         repo: &str,
         path: &Path,

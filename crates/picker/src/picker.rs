@@ -33,6 +33,7 @@ use crate::shape::RelativeHeight;
 use crate::shape::RelativeWidth;
 pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
+pub use minibuffer::{MinibufferParts, emacs_binding_text, emacs_keys_text, model_keystroke};
 pub use preview::MatchLocation;
 pub use preview::Preview;
 pub use preview::PreviewSource;
@@ -107,6 +108,10 @@ enum Presentation {
     /// Drawn in the minibuffer strip: an input row with the candidate list above it, no
     /// container of its own, and no resizing, preview or footer.
     Minibuffer,
+    /// A routed prompt drawn in a centered dialog: the workspace draws the frame, the picker
+    /// draws the input row, the list and the key footer inside it, from the same parts as the
+    /// strip. A click selects a row and a double click confirms it.
+    Dialog { resizable: bool },
 }
 
 /// The default size for a given preview layout. With the preview hidden the
@@ -154,6 +159,13 @@ pub enum PickerEditorPosition {
     Start,
     /// Render the editor at the end of the picker. Usually the bottom
     End,
+}
+
+/// A key hint of the minibuffer: an action and what it does. The keys shown come from the
+/// keymap, so a rebinding shows and an unbound action is not shown.
+pub struct MinibufferHint {
+    pub action: Box<dyn Action>,
+    pub label: SharedString,
 }
 
 pub trait PickerDelegate: Sized + 'static {
@@ -272,6 +284,24 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    /// The key hints of the minibuffer: each is an action and its label, shown with the keys
+    /// the action is bound to in the picker's editor, and dropped when it is bound to none.
+    fn minibuffer_hints(&self, _cx: &App) -> Vec<MinibufferHint> {
+        Vec::new()
+    }
+
+    /// A fixed note the dialog draws pushed right in its key footer when there is no status. The
+    /// strip never draws it.
+    fn minibuffer_dialog_note(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    /// A message the minibuffer carries beside the input. The host that draws the picker draws
+    /// it; the parts only carry it.
+    fn minibuffer_status(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// The text of match `ix` that TAB completes over in the minibuffer presentation: the input
     /// is extended to the common prefix of these texts. `None` for a delegate that cannot say,
     /// which makes TAB call [`Self::confirm_completion`] instead.
@@ -338,6 +368,18 @@ pub trait PickerDelegate: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem>;
+
+    /// The row in a centered dialog of the minibuffer; the strip and every other presentation
+    /// draw [`Self::render_match`].
+    fn render_dialog_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        self.render_match(ix, selected, window, cx)
+    }
 
     fn render_header(
         &self,
@@ -664,14 +706,26 @@ impl<D: PickerDelegate> Picker<D> {
     /// size is persisted). Only applies to modal pickers; no-op otherwise.
     /// Defaults to `true` for pickers with a preview and `false` otherwise.
     pub fn resizable(mut self, resizable: bool) -> Self {
-        if let Presentation::Modal { resizable: r } = &mut self.presentation {
+        if let Presentation::Modal { resizable: r } | Presentation::Dialog { resizable: r } =
+            &mut self.presentation
+        {
             *r = resizable;
         }
         self
     }
 
-    /// Whether the picker draws its own elevated background and dismisses on
-    /// blur (modals and popovers, but not embedded pickers).
+    /// Whether losing focus cancels the picker: true for modals and popovers. A dialog stays
+    /// open, so `minibuffer::Focus` can bring focus back to it; embedded pickers leave
+    /// dismissal to their container.
+    fn dismisses_on_blur(&self) -> bool {
+        matches!(
+            self.presentation,
+            Presentation::Modal { .. } | Presentation::Popover
+        )
+    }
+
+    /// Whether the picker draws its own elevated background (modals and popovers, but not
+    /// embedded pickers, nor dialogs, whose frame the workspace draws).
     fn draws_own_container(&self) -> bool {
         matches!(
             self.presentation,
@@ -679,9 +733,12 @@ impl<D: PickerDelegate> Picker<D> {
         )
     }
 
-    /// Whether the picker can be resized (only ever true for modals).
+    /// Whether the picker can be resized (only ever true for modals and dialogs).
     fn is_resizable(&self) -> bool {
-        matches!(self.presentation, Presentation::Modal { resizable: true })
+        matches!(
+            self.presentation,
+            Presentation::Modal { resizable: true } | Presentation::Dialog { resizable: true }
+        )
     }
 
     pub fn list_measure_all(mut self) -> Self {
@@ -968,6 +1025,17 @@ impl<D: PickerDelegate> Picker<D> {
         self.do_confirm(secondary, window, cx)
     }
 
+    /// A click that selects the row `ix` without confirming it.
+    fn select_on_click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.prevent_default();
+        if !self.delegate.can_select(ix, window, cx) {
+            return;
+        }
+        self.set_selected_index(ix, None, false, window, cx);
+        cx.notify();
+    }
+
     fn do_confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(update_query) = self.delegate.confirm_update_query(window, cx) {
             self.set_query(&update_query, window, cx);
@@ -997,7 +1065,7 @@ impl<D: PickerDelegate> Picker<D> {
                 let menu_focused = self.actions_menu_handle.is_focused(window, cx)
                     || self.actions_menu_handle.is_deployed()
                     || self.delegate.has_another_open_menu(window, cx);
-                if self.draws_own_container() && window.is_window_active() && !menu_focused {
+                if self.dismisses_on_blur() && window.is_window_active() && !menu_focused {
                     self.cancel(&menu::Cancel, window, cx);
                 }
             }
@@ -1008,7 +1076,7 @@ impl<D: PickerDelegate> Picker<D> {
         let Head::Empty(_) = &self.head else {
             panic!("unexpected call");
         };
-        if window.is_window_active() {
+        if self.dismisses_on_blur() && window.is_window_active() {
             self.cancel(&menu::Cancel, window, cx);
         }
     }
@@ -1197,7 +1265,12 @@ impl<D: PickerDelegate> Picker<D> {
                 })
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.handle_click(ix, event.modifiers().secondary(), window, cx)
+                // In a dialog one click selects the row and a double click confirms it.
+                if this.is_dialog() && event.click_count() < 2 {
+                    this.select_on_click(ix, window, cx);
+                } else {
+                    this.handle_click(ix, event.modifiers().secondary(), window, cx)
+                }
             }))
             // As of this writing, GPUI intercepts `ctrl-[mouse-event]`s on macOS
             // and produces right mouse button events. This matches platforms norms
@@ -1219,12 +1292,17 @@ impl<D: PickerDelegate> Picker<D> {
                     }
                 }))
             })
-            .children(self.delegate.render_match(
-                ix,
-                ix == self.delegate.selected_index(),
-                window,
-                cx,
-            ))
+            .children(if self.is_dialog() {
+                self.delegate.render_dialog_match(
+                    ix,
+                    ix == self.delegate.selected_index(),
+                    window,
+                    cx,
+                )
+            } else {
+                self.delegate
+                    .render_match(ix, ix == self.delegate.selected_index(), window, cx)
+            })
             .when(
                 self.delegate.separators_after_indices().contains(&ix),
                 |picker| {

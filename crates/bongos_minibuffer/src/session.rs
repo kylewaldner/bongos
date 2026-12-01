@@ -6,14 +6,16 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_minibuffer_model::Cancel;
 use futures::channel::mpsc;
-use gpui::{App, Context, KeyContext, SharedString, WeakEntity, Window};
+use gpui::{Action, App, Context, KeyContext, SharedString, WeakEntity, Window};
+use ui::IconName;
 use util::ResultExt as _;
-use workspace::Workspace;
+use workspace::{PromptPlacement, Workspace};
 
 use crate::history_store::HistoryStore;
 use crate::session_view::SessionView;
@@ -23,7 +25,8 @@ pub type Value = Arc<dyn Any + Send + Sync>;
 
 /// One candidate of a session: the text that is narrowed and shown, an optional second line and
 /// kind, the value the host gets back, and the input that replaces the typed text when the
-/// candidate is confirmed with `descend` set (a directory, as in ivy's `ivy-alt-done`).
+/// candidate is confirmed with `descend` set (a directory, as in ivy's `ivy-alt-done`). A
+/// candidate may also mark parts of its text as highlighted, and be drawn dimmed.
 #[derive(Clone)]
 pub struct Candidate {
     pub primary: SharedString,
@@ -31,6 +34,15 @@ pub struct Candidate {
     pub kind: Option<SharedString>,
     pub value: Value,
     pub descend: Option<String>,
+    /// Byte ranges of `primary` drawn in the highlight color.
+    pub highlights: Vec<Range<usize>>,
+    /// Whether the row is drawn in the muted text color.
+    pub dimmed: bool,
+    /// An icon drawn before the primary text, in the dialog host only.
+    pub leading_icon: Option<IconName>,
+    /// Whether the secondary text is right aligned and fills the rest of the row, cut at its
+    /// start when it is too long, in the dialog host only.
+    pub secondary_right_aligned: bool,
 }
 
 impl Candidate {
@@ -41,6 +53,10 @@ impl Candidate {
             kind: None,
             value: Arc::new(value),
             descend: None,
+            highlights: Vec::new(),
+            dimmed: false,
+            leading_icon: None,
+            secondary_right_aligned: false,
         }
     }
 
@@ -56,6 +72,16 @@ impl Candidate {
         self
     }
 
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn secondary_right_aligned(mut self) -> Self {
+        self.secondary_right_aligned = true;
+        self
+    }
+
     pub fn kind(mut self, kind: impl Into<SharedString>) -> Self {
         self.kind = Some(kind.into());
         self
@@ -64,6 +90,19 @@ impl Candidate {
     /// Confirming this candidate puts `input` in the input row instead of ending the session.
     pub fn descend(mut self, input: impl Into<String>) -> Self {
         self.descend = Some(input.into());
+        self
+    }
+
+    /// Draws these byte ranges of the primary text in the highlight color. A range that is out
+    /// of the text or does not fall on character boundaries is not drawn.
+    pub fn highlights(mut self, highlights: Vec<Range<usize>>) -> Self {
+        self.highlights = highlights;
+        self
+    }
+
+    /// Draws the row in the muted text color.
+    pub fn dimmed(mut self) -> Self {
+        self.dimmed = true;
         self
     }
 }
@@ -87,6 +126,8 @@ pub enum Source {
 pub enum Preview {
     /// The selected candidate changed (also for the first one shown).
     Highlight(Value),
+    /// The list went from some rows to none, so no candidate is selected any more.
+    NoCandidate,
     /// The session ended with an answer.
     Confirmed,
     /// The session ended without one.
@@ -105,6 +146,7 @@ pub(crate) type PreviewHandler = Rc<dyn Fn(Preview, &mut Window, &mut App)>;
 /// Describes a candidate in a panel under the list, from its value: `None` draws no panel.
 pub(crate) type DetailHandler = Rc<dyn Fn(&Value, &App) -> Option<SharedString>>;
 pub(crate) type InputHandler = Rc<dyn Fn(&str, &SessionHandle, &mut Window, &mut App)>;
+pub(crate) type HistoryEntryHandler = Rc<dyn Fn(&str, &SessionHandle, &mut Window, &mut App)>;
 pub(crate) type ConfirmHandler = Box<dyn FnOnce(Outcome, &mut Window, &mut App)>;
 pub(crate) type CancelHandler = Box<dyn FnOnce(&mut Window, &mut App)>;
 /// Decides whether free input may be answered as it is, for a session that refuses some of it:
@@ -120,6 +162,12 @@ pub(crate) struct SessionAction {
     pub(crate) handler: ActionHandler,
 }
 
+/// A key hint of the session: an action and its label, shown with the keys it is bound to.
+pub(crate) struct SessionHint {
+    pub(crate) action: Box<dyn Action>,
+    pub(crate) label: SharedString,
+}
+
 /// A completing read, as the host describes it.
 pub struct Session {
     host: &'static str,
@@ -127,18 +175,24 @@ pub struct Session {
     source: Source,
     initial_input: String,
     select_initial: bool,
+    initial_selection: Option<usize>,
     default: Option<String>,
     free_input: bool,
+    input_on_confirm_input_only: bool,
     accept: Option<InputCheck>,
     history: String,
     keep_history: bool,
     key_context: Option<KeyContext>,
     actions: Vec<SessionAction>,
+    hints: Vec<SessionHint>,
+    dialog_note: Option<SharedString>,
     on_preview: Option<PreviewHandler>,
     detail: Option<DetailHandler>,
     on_input: Option<InputHandler>,
+    on_history_entry: Option<HistoryEntryHandler>,
     on_confirm: Option<ConfirmHandler>,
     on_cancel: Option<CancelHandler>,
+    placement: PromptPlacement,
 }
 
 impl Session {
@@ -152,19 +206,31 @@ impl Session {
             source: Source::Fixed(Vec::new()),
             initial_input: String::new(),
             select_initial: false,
+            initial_selection: None,
             default: None,
             free_input: false,
+            input_on_confirm_input_only: false,
             accept: None,
             history: host.to_string(),
             keep_history: true,
             key_context: None,
             actions: Vec::new(),
+            hints: Vec::new(),
+            dialog_note: None,
             on_preview: None,
             detail: None,
             on_input: None,
+            on_history_entry: None,
             on_confirm: None,
             on_cancel: None,
+            placement: PromptPlacement::Picker,
         }
+    }
+
+    /// Marks the session as a short question answered in place rather than a picker.
+    pub fn inline(mut self) -> Self {
+        self.placement = PromptPlacement::Inline;
+        self
     }
 
     pub fn source(mut self, source: Source) -> Self {
@@ -183,6 +249,14 @@ impl Session {
         self
     }
 
+    /// Selects the row at `index` (the last one when the list is shorter) once the initial input
+    /// has narrowed the list, instead of the first. For a host that reopens a session where the
+    /// user left it.
+    pub fn initial_selection(mut self, index: usize) -> Self {
+        self.initial_selection = Some(index);
+        self
+    }
+
     /// The candidate with this text is selected while the input is empty, and a session with free
     /// input answers it when it is confirmed with an empty input and nothing to select.
     pub fn default(mut self, default: impl Into<String>) -> Self {
@@ -194,6 +268,13 @@ impl Session {
     /// time (C-j).
     pub fn free_input(mut self, free_input: bool) -> Self {
         self.free_input = free_input;
+        self
+    }
+
+    /// With free input, RET answers only a selected row; the input as typed is answered by C-j
+    /// alone.
+    pub fn free_input_only_on_confirm_input(mut self) -> Self {
+        self.input_on_confirm_input_only = true;
         self
     }
 
@@ -259,6 +340,23 @@ impl Session {
         self
     }
 
+    /// A key hint for the minibuffer: `label` is shown with the keys `action` is bound to in the
+    /// input's key context (`Enter open`), and not shown when it is bound to none.
+    pub fn hint(mut self, action: impl Action, label: impl Into<SharedString>) -> Self {
+        self.hints.push(SessionHint {
+            action: Box::new(action),
+            label: label.into(),
+        });
+        self
+    }
+
+    /// A fixed note the dialog draws pushed right in its key footer (`recent first`), when the
+    /// session has no status. The strip does not draw it.
+    pub fn dialog_note(mut self, note: impl Into<SharedString>) -> Self {
+        self.dialog_note = Some(note.into());
+        self
+    }
+
     pub fn on_preview(
         mut self,
         handler: impl Fn(Preview, &mut Window, &mut App) + 'static,
@@ -284,6 +382,16 @@ impl Session {
         handler: impl Fn(&str, &SessionHandle, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_input = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs after M-p or M-n put an entry of the history into the input, with that entry. It
+    /// does not run when M-n goes back past the newest entry to the input that was typed.
+    pub fn on_history_entry(
+        mut self,
+        handler: impl Fn(&str, &SessionHandle, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_history_entry = Some(Rc::new(handler));
         self
     }
 
@@ -322,6 +430,7 @@ pub(crate) struct Core {
     pub(crate) status: RefCell<SharedString>,
     pub(crate) default: Option<String>,
     pub(crate) free_input: bool,
+    pub(crate) input_on_confirm_input_only: bool,
     pub(crate) accept: Option<InputCheck>,
     /// Whether the status shows a refusal, which the next change of the input removes.
     pub(crate) refused: Cell<bool>,
@@ -329,11 +438,15 @@ pub(crate) struct Core {
     pub(crate) keep_history: bool,
     pub(crate) history: HistoryStore,
     pub(crate) actions: Vec<SessionAction>,
+    pub(crate) hints: Vec<SessionHint>,
+    pub(crate) dialog_note: Option<SharedString>,
     pub(crate) on_preview: Option<PreviewHandler>,
     pub(crate) detail: Option<DetailHandler>,
     pub(crate) on_input: Option<InputHandler>,
+    pub(crate) on_history_entry: Option<HistoryEntryHandler>,
     on_confirm: RefCell<Option<ConfirmHandler>>,
     on_cancel: RefCell<Option<CancelHandler>>,
+    pub(crate) placement: PromptPlacement,
 }
 
 impl Core {
@@ -457,6 +570,81 @@ impl SessionHandle {
             .ok();
     }
 
+    /// Asks the source again for the current input, as a new pass: a batch the previous pass
+    /// sends later is dropped. A fixed list is narrowed again.
+    pub fn refresh(&self, window: &mut Window, cx: &mut App) {
+        if self.core.done.get() {
+            return;
+        }
+        self.view
+            .update(cx, |view, cx| view.refresh(window, cx))
+            .ok();
+    }
+
+    /// Whether the session is still open.
+    pub fn is_open(&self) -> bool {
+        !self.core.done.get()
+    }
+
+    /// The text of the input, while the session is open.
+    pub fn input(&self, cx: &App) -> Option<String> {
+        if self.core.done.get() {
+            return None;
+        }
+        let view = self.view.upgrade()?;
+        Some(view.read(cx).picker.read(cx).query(cx))
+    }
+
+    /// The index of the selected row among the rows shown, while the session is open.
+    pub fn selected_index(&self, cx: &App) -> Option<usize> {
+        if self.core.done.get() {
+            return None;
+        }
+        let view = self.view.upgrade()?;
+        Some(view.read(cx).picker.read(cx).delegate.selected_row())
+    }
+
+    /// The key hints the session declared, as each action's name and its label, while the
+    /// session is open (before the keymap drops the unbound ones).
+    pub fn hint_labels(&self, cx: &App) -> Vec<(&'static str, String)> {
+        if self.core.done.get() {
+            return Vec::new();
+        }
+        use picker::PickerDelegate as _;
+        let Some(view) = self.view.upgrade() else {
+            return Vec::new();
+        };
+        view.read(cx)
+            .picker
+            .read(cx)
+            .delegate
+            .minibuffer_hints(cx)
+            .into_iter()
+            .map(|hint| (hint.action.name(), hint.label.to_string()))
+            .collect()
+    }
+
+    /// The value of the selected candidate, if one is shown.
+    pub fn selected(&self, cx: &App) -> Option<Value> {
+        if self.core.done.get() {
+            return None;
+        }
+        let view = self.view.upgrade()?;
+        view.read(cx).picker.read(cx).delegate.selected_value()
+    }
+
+    /// Replaces the candidates of a fixed list, keeping the input, which narrows the new list.
+    /// The selection keeps its row, or the last one when the new list is shorter. A session with
+    /// a dynamic source ignores this.
+    pub fn set_candidates(&self, candidates: Vec<Candidate>, window: &mut Window, cx: &mut App) {
+        if self.core.done.get() {
+            return;
+        }
+        self.view
+            .update(cx, |view, cx| view.set_candidates(candidates, window, cx))
+            .ok();
+    }
+
     /// Ends the session as a cancel: `on_cancel` runs, as it does for C-g.
     pub fn close(&self, window: &mut Window, cx: &mut App) {
         self.core.finish(Finish::Cancel, true, window, cx);
@@ -478,18 +666,24 @@ pub fn open(
         source,
         initial_input,
         select_initial,
+        initial_selection,
         default,
         free_input,
+        input_on_confirm_input_only,
         accept,
         history,
         keep_history,
         key_context,
         actions,
+        hints,
+        dialog_note,
         on_preview,
         detail,
         on_input,
+        on_history_entry,
         on_confirm,
         on_cancel,
+        placement,
     } = session;
     let core = Rc::new(Core {
         host,
@@ -500,30 +694,42 @@ pub fn open(
         status: RefCell::new(SharedString::default()),
         default,
         free_input,
+        input_on_confirm_input_only,
         accept,
         refused: Cell::new(false),
         history: HistoryStore::global(cx),
         history_name: history,
         keep_history,
         actions,
+        hints,
+        dialog_note,
         on_preview,
         detail,
         on_input,
+        on_history_entry,
         on_confirm: RefCell::new(on_confirm),
         on_cancel: RefCell::new(on_cancel),
+        placement,
     });
 
     // `toggle_modal` alone would close a modal of the same type instead of replacing it.
     workspace.hide_modal(window, cx);
-    let mut parts = Some((source, initial_input, select_initial, key_context));
+    let mut parts = Some((
+        source,
+        initial_input,
+        select_initial,
+        initial_selection,
+        key_context,
+    ));
     workspace.toggle_modal(window, cx, |window, cx| {
-        let (source, initial_input, select_initial, key_context) =
+        let (source, initial_input, select_initial, initial_selection, key_context) =
             parts.take().expect("built once");
         SessionView::new(
             core.clone(),
             source,
             initial_input,
             select_initial,
+            initial_selection,
             key_context,
             window,
             cx,

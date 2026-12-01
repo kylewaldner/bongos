@@ -29,9 +29,7 @@ pub use client::{
     ANSWER_TIMEOUT, ClientOptions, HostClient, MOVING_RETRY, MOVING_TIMEOUT, Welcomed,
     not_answering,
 };
-pub use commands::{
-    HostCommands, HostHandler, STUB_NAMESPACES, VerbHandler, local_identity, register_stub_commands,
-};
+pub use commands::{HostCommands, HostHandler, VerbHandler, local_identity};
 pub use ensure::{
     Attach, ENGINE_HOST_FLAG, EnsureHost, HostSpawner, POLL_INTERVAL, ProgramSpawner, SpawnedHost,
     ensure_host,
@@ -48,8 +46,9 @@ pub use host_file::{
     move_in_progress_by, process_is, read_host_file, system_process_check, write_host_file,
 };
 pub use host_process::{
-    BUSY_RECHECK, EngineHostProcess, HostBusy, HostDrain, HostProcessOptions, held_by_message,
-    host_is_busy, open_host_writer, stop_serving, take_host_writer, wait_until_idle,
+    BUSY_RECHECK, EngineHostProcess, HostBusy, HostBusySources, HostDrain, HostProcessOptions,
+    held_by_message, host_is_busy, open_host_writer, stop_serving, take_host_writer,
+    wait_until_idle,
 };
 pub use participants::{WriterParticipant, WriterParticipants};
 pub use protocol::{
@@ -71,7 +70,6 @@ pub fn init(cx: &mut gpui::App) {
     register_checks(cx);
     register_workflow(cx);
     install_workflow_remote(cx);
-    register_stub_commands(cx);
 }
 
 #[cfg(test)]

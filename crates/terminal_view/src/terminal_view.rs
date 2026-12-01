@@ -606,7 +606,7 @@ impl TerminalView {
             self.terminal.update(cx, |term, cx| {
                 term.try_keystroke(
                     &Keystroke::parse("ctrl-cmd-space").unwrap(),
-                    TerminalSettings::get_global(cx).option_as_meta,
+                    terminal::terminal_settings::terminal_meta(cx),
                 )
             });
         } else {
@@ -1259,7 +1259,7 @@ impl TerminalView {
     fn process_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let (handled, vi_mode_enabled) = self.terminal.update(cx, |term, cx| {
             (
-                term.try_keystroke(keystroke, TerminalSettings::get_global(cx).option_as_meta),
+                term.try_keystroke(keystroke, terminal::terminal_settings::terminal_meta(cx)),
                 term.vi_mode_enabled(),
             )
         });
@@ -1638,7 +1638,12 @@ impl Item for TerminalView {
                         cx.update(|window, cx| {
                             let Ok(new_pane) = terminal_panel.update(cx, |terminal_panel, cx| {
                                 let new_pane = terminal_panel::new_terminal_pane(
-                                    workspace, project, is_zoomed, window, cx,
+                                    workspace,
+                                    project,
+                                    is_zoomed,
+                                    terminal_panel.pane_history_timestamp.clone(),
+                                    window,
+                                    cx,
                                 );
                                 terminal_panel.apply_tab_bar_buttons(&new_pane, cx);
                                 terminal_panel.center.split(

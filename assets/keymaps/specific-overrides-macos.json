@@ -72,6 +72,21 @@
       "alt-o": "minibuffer::Actions",
     },
   },
+  // The find in files picker (the `FindInFiles` context of its session).
+  {
+    "context": "FindInFiles > Editor",
+    "bindings": {
+      "ctrl-c ctrl-o": "navigation::ExportToMultibuffer",
+      "ctrl-c ctrl-r": "navigation::ReplaceAll",
+      "alt-%": "navigation::ToggleReplace",
+      "ctrl-c %": "navigation::ToggleReplace", // stand-in for M-% where Command is Meta
+      "alt-r": "navigation::ToggleRegex",
+      "alt-c": "navigation::ToggleCaseSensitive",
+      "alt-w": "navigation::ToggleWholeWord",
+      "alt-b": "navigation::ScopeOpenBuffers",
+      "alt-d": "navigation::ScopeDirectory",
+    },
+  },
   // An isearch session (the `Isearch` context of its prompt). Without `Minibuffer`, so the keys
   // also hold when the prompt is not routed to the strip and opens centered.
   {
@@ -101,6 +116,7 @@
       "ctrl-l": "isearch::Recenter",
       "ctrl-c ctrl-o": "isearch::Occur",
       "alt-%": "isearch::QueryReplace",
+      "ctrl-c %": "isearch::QueryReplace", // stand-in for M-% where Command is Meta
       "ctrl-alt-%": "isearch::QueryReplaceRegexp",
     },
   },
@@ -164,6 +180,15 @@
       "ctrl-g": "query_replace::Abort",
     },
   },
+  // The buffer switcher (the `NavSwitcher` context of its session). Without `Minibuffer`, so the key
+  // also holds when the session opens centered. It is deeper than the Emacs `Editor` row (`ctrl-k`,
+  // kill line).
+  {
+    "context": "NavSwitcher > Editor",
+    "bindings": {
+      "ctrl-k": "navigation::KillBuffer",
+    },
+  },
   {
     "context": "ChatList",
     "bindings": {
@@ -219,6 +244,21 @@
     },
   },
   {
+    "context": "GraphEditsView",
+    "bindings": {
+      "enter": "menu::Confirm",
+      "g": "graph::RefreshEdits",
+      "l": "graph::ShowEditLanding",
+    },
+  },
+  {
+    "context": "RepositoryTreesView",
+    "bindings": {
+      "enter": "menu::Confirm",
+      "g": "repository::RefreshTrees",
+    },
+  },
+  {
     "context": "ProposalView",
     "bindings": {
       "enter": "proposal::Descend",
@@ -238,6 +278,37 @@
       "g": "lanes_view::Refresh",
       "t": "lanes_view::OpenTask",
       "n": "menu::SelectNext",
+    },
+  },
+  // Markdown table cells, while point is on a table row (`markdown_table` is set by the markdown
+  // addon). A snippet tabstop, an edit prediction, a completion menu and a code action menu keep
+  // `tab` and `shift-tab`, as in code.
+  {
+    "context": "Editor && markdown_table && !in_snippet && !edit_prediction && !showing_completions && !showing_code_actions",
+    "bindings": {
+      "tab": "markdown::NextTableCell",
+      "shift-tab": "markdown::PreviousTableCell",
+    },
+  },
+  // The Pools section of the Lanes view: `z` releases the hold at point (`pool: release`).
+  {
+    "context": "LanesPoolsSection",
+    "bindings": {
+      "z": "pool::Release",
+    },
+  },
+  // The queue view: the items of one queue, by state. `enter` shows every attempt's failure.
+  {
+    "context": "QueueView",
+    "bindings": {
+      "enter": "queue::ToggleItem",
+      "a": "queue::Push",
+      "Q": "queue::Requeue",
+      "k": "queue::Close",
+      "o": "queue::OpenRun",
+      "g": "queue::Refresh",
+      "n": "menu::SelectNext",
+      "p": "menu::SelectPrevious",
     },
   },
 ]

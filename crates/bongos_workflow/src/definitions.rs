@@ -41,6 +41,46 @@ pub struct ShippedFile {
 /// The shipped definitions: every file of [`crate::shipped::TEMPLATES`].
 pub const SHIPPED_FILES: &[ShippedFile] = crate::shipped::FILES;
 
+/// The hash a run records as its attempt's `definition_hash` for a definition copied from `dir`.
+pub fn definition_hash(dir: &Path) -> String {
+    crate::lifecycle::hash_dir(dir)
+}
+
+/// The text of the `workflow.toml` of the shipped definition named `name` whose files hash to
+/// `hash`, as an attempt copied from it records: bongos's embedded copy, which nothing on disk
+/// can change. `None` when no shipped definition of that name has that hash.
+pub fn shipped_definition_text(name: &str, hash: &str) -> Option<&'static str> {
+    let mut dirs: Vec<&str> = SHIPPED_FILES
+        .iter()
+        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
+        .collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    dirs.into_iter().find_map(|dir| {
+        let prefix = format!("{dir}/");
+        let files: Vec<(&str, &'static str)> = SHIPPED_FILES
+            .iter()
+            .filter_map(|file| {
+                file.path
+                    .strip_prefix(&prefix)
+                    .map(|relative| (relative, file.contents))
+            })
+            .collect();
+        let text = files
+            .iter()
+            .find(|(relative, _)| *relative == DEFINITION_FILE)
+            .map(|(_, contents)| *contents)?;
+        let hashed = crate::lifecycle::hash_files(
+            files
+                .iter()
+                .map(|(relative, contents)| (PathBuf::from(relative), contents.as_bytes().to_vec()))
+                .collect(),
+        );
+        let named = parse(text).is_ok_and(|definition| definition.name == name);
+        (hashed == hash && named).then_some(text)
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DefinitionError {
     #[error("There is no profile directory to create the workflow in")]
@@ -389,13 +429,29 @@ pub fn check_parsed_in(
             return (report, None);
         }
     };
-    let definition = match parse(&text) {
+    let mut definition = match parse(&text) {
         Ok(definition) => definition,
         Err(error) => {
             report.load_error = Some(error.to_string());
             return (report, None);
         }
     };
+    // A node with `output_schema` takes its fields and its one compiled schema from the file,
+    // read here at load, before validation looks at the node's routes.
+    let mut schema_errors = Vec::new();
+    let mut from_file = Vec::new();
+    for node in &mut definition.nodes {
+        if node.output_schema.is_some() && node.output.is_empty() {
+            match bongos_workflow_model::document(node, &resolved.dir) {
+                Ok(schema) => {
+                    from_file.push(node.name.clone());
+                    node.output = schema.fields().to_vec();
+                    node.schema = std::sync::Arc::new(schema);
+                }
+                Err(diagnostic) => schema_errors.push(diagnostic),
+            }
+        }
+    }
     let mut context = ValidationContext {
         files: list_files(&resolved.dir),
         ..base
@@ -403,6 +459,26 @@ pub fn check_parsed_in(
     adjust(&definition, &mut context);
     report.warnings = definition.warnings();
     report.diagnostics = validate(&definition, &context);
+    // A node's `needs` is judged by whoever reads it, or refused when nothing does.
+    let needs = crate::admission::NodeNeeds::check(&definition);
+    if !needs.is_empty() {
+        report.diagnostics.extend(needs);
+        report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
+    }
+    // Fields the loader took from a schema file are not a second declaration beside it.
+    report.diagnostics.retain(|diagnostic| {
+        !(diagnostic
+            .message
+            .starts_with("set either `output` or `output_schema`")
+            && diagnostic
+                .node
+                .as_ref()
+                .is_some_and(|node| from_file.contains(node)))
+    });
+    if !schema_errors.is_empty() {
+        report.diagnostics.extend(schema_errors);
+        report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
+    }
     (report, Some(definition))
 }
 

@@ -217,6 +217,7 @@ impl FakeRunner {
             Command::End { state, failure } => self.events.push(Event::Ended {
                 state: *state,
                 failure: failure.clone(),
+                note: None,
             }),
         }
         true

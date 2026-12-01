@@ -42,6 +42,17 @@ pub fn stamp_path() -> String {
     format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{STAMP_FILE}")
 }
 
+/// The text of `lanes/lanes.toml` in `commit`, `None` when it has none: what another feature
+/// reads its own lane table keys from at a job's definition commit.
+pub async fn lane_table_at(repo: &ProjectRepo, commit: &str) -> Result<Option<String>> {
+    file_at(
+        repo,
+        commit,
+        &format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}"),
+    )
+    .await
+}
+
 /// The text of the file at `path` in `commit`, `None` when it has none.
 pub(crate) async fn file_at(
     repo: &ProjectRepo,

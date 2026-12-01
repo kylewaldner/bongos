@@ -580,6 +580,9 @@ fn leaf_details(task: &Task, inputs: &Inputs) -> Vec<String> {
         } else {
             format!("blocked by {}", holding.join(", "))
         });
+        if let Some(needs) = derive::needs_text(&derive::cross_links(task, tree)) {
+            details.push(needs);
+        }
     }
     match inputs.rebase.get(id) {
         Some(RebaseState::RebaseNeeded { .. }) => details.push("rebase needed".to_string()),

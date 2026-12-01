@@ -430,7 +430,9 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
         // jump stays in the palette. The digit keys carry an argument, so they are tested apart.
         // The goto stack's arrows (center pane editors only) and `xref-history-list` (a workspace
         // key) are tested in `symbol_keymap_tests`.
-        const UNBOUND: [&str; 7] = [
+        // `emacs::ToggleMetaKey` is a palette-only settings toggle, hidden off macOS.
+        const UNBOUND: [&str; 8] = [
+            "emacs::ToggleMetaKey",
             "emacs::GotoStackBack",
             "emacs::GotoStackForward",
             "emacs::GotoStackPush",
@@ -676,7 +678,6 @@ async fn ctrl_c_y_leaves_the_chat_and_work_keys_alone(cx: &mut gpui::TestAppCont
 /// Keys other features own (D13), and the only actions the Emacs base may bind on them until
 /// each owner replaces its row.
 const RESERVED: &[(&str, &[&str])] = &[
-    ("ctrl-x b", &["tab_switcher::Toggle"]),
     // Incremental search, and the search bar's own next and previous match.
     ("ctrl-s", &["isearch::Forward", "search::SelectNextMatch"]),
     (
@@ -818,9 +819,10 @@ fn only_vscode_base_bindings(keymap: &[KeyBinding]) -> bool {
                 .iter()
                 .map(|key| key.inner().unparse())
                 .collect();
+            let name = binding.action().name();
             let leader_row = keys.len() > 2
                 && keys[..2] == leader
-                && !binding.action().name().starts_with("emacs::");
+                && (!name.starts_with("emacs::") || name == "emacs::JustOneSpace");
             leader_row
                 || matches!(
                     binding.action().name(),
@@ -856,11 +858,19 @@ async fn another_base_keymap_has_no_emacs_binding(cx: &mut gpui::TestAppContext)
     let keymap = reload_keymap(cx);
     assert!(!keymap.is_empty());
     assert!(only_vscode_base_bindings(&keymap));
+    // The one `emacs::` binding left is the derived leader row of just-one-space.
     for binding in &keymap {
+        let name = binding.action().name();
+        let keys: Vec<String> = binding
+            .keystrokes()
+            .iter()
+            .map(|key| key.inner().unparse())
+            .collect();
+        let leader_just_one_space =
+            name == "emacs::JustOneSpace" && keys.len() == 3 && keys[2] == "space";
         assert!(
-            !binding.action().name().starts_with("emacs::"),
-            "{}",
-            binding.action().name()
+            !name.starts_with("emacs::") || leader_just_one_space,
+            "{name} on {keys:?}"
         );
     }
     #[cfg(not(target_os = "macos"))]

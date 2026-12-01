@@ -101,6 +101,47 @@ pub fn take_host_writer(
 /// dispatcher is running).
 pub type HostBusy = Rc<dyn Fn(&App) -> bool>;
 
+/// What else asks the engine host to stay, registered by the features that need it.
+///
+/// - A work source ([`HostBusySources::register`]) says that something is in progress that the
+///   host must see to its end (a trigger's firing that has not started its run yet). It keeps the
+///   host from its idle exit and is waited on by a stop at the job boundary.
+/// - A keep-alive source ([`HostBusySources::register_keep_alive`]) says that something may need
+///   the host later (a timer trigger, when the user asked for it). It keeps the host from its
+///   idle exit only: a requested stop does not wait for it.
+#[derive(Default)]
+pub struct HostBusySources {
+    work: Vec<HostBusy>,
+    keep_alive: Vec<HostBusy>,
+}
+
+impl Global for HostBusySources {}
+
+impl HostBusySources {
+    /// Adds a source of work in progress.
+    pub fn register(source: HostBusy, cx: &mut App) {
+        cx.default_global::<Self>().work.push(source);
+    }
+
+    /// Adds a source that keeps an idle host running.
+    pub fn register_keep_alive(source: HostBusy, cx: &mut App) {
+        cx.default_global::<Self>().keep_alive.push(source);
+    }
+
+    /// Whether a work source says something is in progress.
+    pub fn working(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|sources| sources.work.iter().any(|source| source(cx)))
+    }
+
+    /// Whether a keep-alive source asks an idle host to stay. [`host_is_busy`] asks it; the
+    /// work sources are ORed into the [`HostBusy`] closure the host is started with.
+    pub fn keeping_alive(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|sources| sources.keep_alive.iter().any(|source| source(cx)))
+    }
+}
+
 /// What a stop at the job boundary asks first, so that [`HostBusy`] can turn false: the lanes'
 /// dispatcher picks no new job, lets its running jobs finish and then ends.
 pub type HostDrain = Rc<dyn Fn(&mut App)>;
@@ -261,7 +302,8 @@ fn forward(
     .detach();
 }
 
-/// Whether the engine host is busy: a client is connected, a run is active, or `busy` says so.
+/// Whether the engine host is busy: a client is connected, a run is active, `busy` says so, or a
+/// keep-alive source of [`HostBusySources`] asks it to stay.
 pub fn host_is_busy(busy: &HostBusy, cx: &App) -> bool {
     let connected = cx.try_global::<WriterHosts>().is_some_and(|hosts| {
         hosts
@@ -275,6 +317,7 @@ pub fn host_is_busy(busy: &HostBusy, cx: &App) -> bool {
             .try_global::<WorkflowEngine>()
             .is_some_and(|engine| !engine.active_runs().is_empty())
         || busy(cx)
+        || HostBusySources::keeping_alive(cx)
 }
 
 /// How often a busy host looks again with no poke, in case something ended without one.

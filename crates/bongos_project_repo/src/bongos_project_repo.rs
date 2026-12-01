@@ -122,8 +122,8 @@ pub use script_check::ScriptCheck;
 pub use settings::ProjectRepositorySettings;
 pub use sink::{LocalSink, PersonClaim, RefusingSink, RepoCommand, RepoReply, StateSink};
 pub use snapshot::{
-    FORMAT_FILE, FORMAT_LINE, RESERVED_NAMES, RUNS_FILE, RUNS_NAMESPACE, Snapshot, TASKS_DIR,
-    WITHHELD_FILE, WITHHELD_SECRET, Withheld, WithheldReason,
+    FORMAT_FILE, FORMAT_LINE, RESERVED_NAMES, RUNS_FILE, RUNS_NAMESPACE, Secrets, Snapshot,
+    TASKS_DIR, WITHHELD_FILE, WITHHELD_SECRET, Withheld, WithheldReason,
 };
 pub use state::{
     ImportReason, KvRead, KvTx, OpenError, RELEASED_MESSAGE, StateEvent, StateRead, StateReader,

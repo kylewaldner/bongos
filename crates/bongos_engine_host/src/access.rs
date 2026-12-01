@@ -75,14 +75,14 @@ impl EngineAccess {
     ) -> Task<Result<serde_json::Value>> {
         match self {
             Self::Remote(client) => client.extension(namespace, payload),
-            Self::Local(_) => {
+            Self::Local(repo) => {
                 let Some(handler) = HostCommands::handler(namespace, cx) else {
                     return Task::ready(Err(anyhow!(
                         "this process serves no {namespace} commands"
                     )));
                 };
                 match local_identity() {
-                    Ok(peer) => handler(payload, &peer, cx),
+                    Ok(peer) => crate::commands::call_extension(&handler, repo, payload, &peer, cx),
                     Err(error) => Task::ready(Err(error)),
                 }
             }

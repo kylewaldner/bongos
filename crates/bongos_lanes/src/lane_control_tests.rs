@@ -430,6 +430,36 @@ async fn exit_when_idle_ends_the_run_once_nothing_is_left_to_take(cx: &mut TestA
     assert_eq!(harness.lane("build", 1).state, LaneState::Idle);
 }
 
+// The picker's reasons of a project do not outlive its dispatcher's run.
+#[gpui::test]
+async fn the_pick_reasons_end_with_the_dispatcher(cx: &mut TestAppContext) {
+    use_exit_when_idle(true, cx);
+    let runs = crate::LaneRuns::default();
+    cx.update(|cx| cx.set_global(runs.clone()));
+    let mut held = leaf("b");
+    held.held = Some("restore in progress".to_string());
+    let harness = harness(&builds(1), graph(vec![leaf("a"), held]), &[]);
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+    let task = TaskId::new("b");
+
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    harness.set_run("a", RunStatus::Succeeded, cx);
+    timed_pass(cx);
+    assert!(!dispatcher.has_ended());
+    assert!(runs.pick_reason("project-1", &task).is_some());
+
+    harness.update_graph(|tasks| {
+        for task in tasks.iter_mut() {
+            task.held = None;
+        }
+        finish(tasks, "b");
+    });
+    timed_pass(cx);
+    assert!(dispatcher.has_ended());
+    assert_eq!(runs.pick_reason("project-1", &task), None);
+}
+
 // With `lanes.exit_when_idle` false (the default) an idle dispatcher with nothing left keeps
 // running.
 #[gpui::test]
