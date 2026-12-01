@@ -23,30 +23,40 @@
 //! applies to trees created afterwards. Lane locations are stop-first: they answer from the
 //! lane's applied row ([`crate::applied`]), which the writer moves to master's only once the
 //! lane is stopped, never from master directly. The verify checks answer as with no profile
-//! until later steps fill them. Variables backed by a secret stay unresolved: no value is set
-//! for them.
+//! until later steps fill them.
+//!
+//! A variable backed by a secret is answered from the writer's secret cache: the writer
+//! resolves every secret a live variable references at `started` and on every new verified
+//! commit, into memory only (zeroed on drop), and drops them on `drain`. A secret not in the
+//! cache sets no value.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bongos_lanes::{
     LANES_NAMESPACE, LaneProfileSource, LaneProfiles, Problem, WriterParticipant,
     WriterParticipants,
 };
 use bongos_lanes_model::{EnvEdit, LaneId};
-use bongos_project_profile_model::tokens::expand;
+use bongos_project_profile_model::Profile;
+use bongos_project_profile_model::requirements::{Applied, live_secret_names, secret_sources};
+use bongos_project_profile_model::tokens::{TokenScope, expand};
 use bongos_project_repo::{RepoEvent, StateEvent};
 use bongos_work::OpenProjectRepos;
+use credentials_provider::CredentialsProvider;
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 
 use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::lane_values::{MachineTokens, ProfileAt};
+use crate::machine_facts::{MachineFacts, RealFacts};
 use crate::profiles::{ActiveProfile, ProjectProfiles};
+use crate::secrets::{Resolved, SecretCache, SecretReader};
+use crate::verify::CHECK_DEADLINE;
 
 /// The lane source of the app, kept from `init` on; registered with 48 once the feature is on.
 struct LaneSourceGlobal {
@@ -89,6 +99,12 @@ pub fn register(cx: &mut App) {
     source.register(cx);
 }
 
+/// The lane source of the app, when [`init`] ran.
+pub fn global_source(cx: &App) -> Option<ProfileLaneSource> {
+    cx.try_global::<LaneSourceGlobal>()
+        .map(|global| global.source.clone())
+}
+
 fn machine_tokens() -> MachineTokens {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .or_else(|_| std::fs::read_to_string("/etc/hostname"))
@@ -116,6 +132,22 @@ struct Shared {
     /// The applied rows of each project this process is the writer of, from its `started` to
     /// its `drain`; a project in the map is one whose rows the writer keeps up to date.
     applied: Mutex<HashMap<String, Option<AppliedRows>>>,
+    /// The secrets a live variable references, resolved by the writer of each project it
+    /// keeps the applied rows of, in memory only.
+    secrets: SecretCache,
+    /// What verify and the secret sources ask of the machine.
+    facts: RwLock<Arc<dyn MachineFacts>>,
+    /// The keychain; `None` is the app's.
+    credentials: RwLock<Option<Arc<dyn CredentialsProvider>>>,
+}
+
+/// What a verify of one project runs over: the active profile at master and the lane
+/// locations as they apply now.
+pub(crate) struct VerifyInputs {
+    pub(crate) slug: String,
+    pub(crate) profile: Arc<Profile>,
+    pub(crate) scope: TokenScope,
+    pub(crate) applied: Applied,
 }
 
 impl ProfileLaneSource {
@@ -130,7 +162,158 @@ impl ProfileLaneSource {
             machine,
             watched: Mutex::new(BTreeSet::new()),
             applied: Mutex::new(HashMap::new()),
+            secrets: SecretCache::default(),
+            facts: RwLock::new(Arc::new(RealFacts)),
+            credentials: RwLock::new(None),
         }))
+    }
+
+    /// Makes verify and the secret sources ask `facts` and `credentials` (the keychain) in
+    /// place of the machine's.
+    pub fn set_machine(
+        &self,
+        facts: Arc<dyn MachineFacts>,
+        credentials: Option<Arc<dyn CredentialsProvider>>,
+    ) {
+        *self.0.facts.write().unwrap_or_else(|e| e.into_inner()) = facts;
+        *self
+            .0
+            .credentials
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = credentials;
+    }
+
+    pub(crate) fn profiles(&self) -> &ProjectProfiles {
+        &self.0.profiles
+    }
+
+    /// The reader of `project`'s secrets from the sources a profile names.
+    pub(crate) fn secret_reader(&self, project: &str, cx: &App) -> SecretReader {
+        let credentials = self
+            .0
+            .credentials
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| zed_credentials_provider::global(cx));
+        SecretReader {
+            project: project.to_string(),
+            facts: self
+                .0
+                .facts
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            credentials,
+            executor: cx.background_executor().clone(),
+            deadline: CHECK_DEADLINE,
+        }
+    }
+
+    /// The names of the secrets the writer keeps for `project`.
+    pub fn cached_secret_names(&self, project: &str) -> Vec<String> {
+        self.0.secrets.names(project)
+    }
+
+    /// Resolves every secret a live variable of master's active profile references into the
+    /// writer's cache of `project`, replacing what it held. Does nothing unless this process
+    /// keeps the project's rows (it is the writer); a resolution that a newer one or a drain
+    /// overtook keeps nothing.
+    pub(crate) fn resolve_secrets(&self, project: &str, cx: &mut App) {
+        let Some(ticket) = self.0.secrets.begin(project) else {
+            return;
+        };
+        let wanted: Vec<(String, Vec<_>)> = match self.master_values(project) {
+            Some((active, at)) => match at.profiles.get(&active.slug) {
+                Some(profile) => {
+                    let scope = ProfileAt {
+                        profile,
+                        slug: &active.slug,
+                        kinds: at.kinds.as_ref(),
+                    }
+                    .scope(project, &self.0.machine, None);
+                    live_secret_names(profile)
+                        .into_iter()
+                        .map(|name| {
+                            let sources = secret_sources(profile, &name, &scope);
+                            (name, sources)
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let reader = self.secret_reader(project, cx);
+        let this = self.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            let mut values = BTreeMap::new();
+            for (name, sources) in wanted {
+                match reader.resolve(&name, &sources, cx).await {
+                    Resolved::Found { value, .. } => {
+                        values.insert(name, value);
+                    }
+                    Resolved::Missing { tried } => log::warn!(
+                        "project profile: secret '{name}' of {project} does not resolve \
+                         (looked in: {}); variables that use it are not set",
+                        tried.join(", ")
+                    ),
+                }
+            }
+            this.0.secrets.store(&project, ticket, values);
+        })
+        .detach();
+    }
+
+    /// Reads master's verified commit of `project` (and follows its new ones) when it is not
+    /// read yet; resolves once it is read or failed.
+    pub(crate) fn read_master(&self, project: &str, cx: &mut App) -> Task<()> {
+        self.watch(project, cx);
+        let commits = self.repos().verified_commit(project).into_iter().collect();
+        self.read_all(project, commits, cx)
+    }
+
+    /// The active profile at master and every lane location as it applies now: a lane's
+    /// applied row when the writer keeps one, else master's locations for it.
+    pub(crate) fn verify_inputs(&self, project: &str) -> Option<VerifyInputs> {
+        let (active, commit, at) = self.master_at(project)?;
+        let profile = at.profiles.get(&active.slug)?.clone();
+        let profile_at = ProfileAt {
+            profile: &profile,
+            slug: &active.slug,
+            kinds: at.kinds.as_ref(),
+        };
+        let master = Master {
+            project,
+            commit: &commit,
+            at: profile_at,
+            machine: &self.0.machine,
+        };
+        let stored = self.applied_rows().get(project).cloned().flatten();
+        let mut lanes = master.lanes();
+        if let Some(rows) = &stored {
+            lanes.extend(rows.lanes.keys().cloned());
+        }
+        let applied = Applied {
+            lanes: lanes
+                .into_iter()
+                .map(|lane| {
+                    let row = stored
+                        .as_ref()
+                        .and_then(|rows| rows.lanes.get(&lane).cloned())
+                        .unwrap_or_else(|| master.lane(&lane));
+                    (lane, row.locations)
+                })
+                .collect(),
+        };
+        let scope = profile_at.scope(project, &self.0.machine, None);
+        Some(VerifyInputs {
+            slug: active.slug.clone(),
+            profile: profile.clone(),
+            scope,
+            applied,
+        })
     }
 
     fn applied_rows(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<AppliedRows>>> {
@@ -247,11 +430,14 @@ impl ProfileLaneSource {
     /// Starts keeping the applied rows of `project`, which this process is the writer of.
     fn follow(&self, project: &str) {
         self.applied_rows().entry(project.to_string()).or_default();
+        self.0.secrets.open(project);
     }
 
-    /// Drops the applied rows of `project` from memory: this process no longer writes them.
+    /// Drops the applied rows and the secrets of `project` from memory (the secrets are
+    /// zeroed): this process no longer writes them.
     fn unfollow(&self, project: &str) {
         self.applied_rows().remove(project);
+        self.0.secrets.close(project);
     }
 
     /// Rewrites the applied rows of `project` from master in one writer transaction (see
@@ -415,6 +601,7 @@ impl ProfileLaneSource {
         let load = cx.update(|cx| self.0.commits.load(project, commit, cx));
         load.await;
         self.apply(project);
+        cx.update(|cx| self.resolve_secrets(project, cx));
         if self.counts(project) != before {
             cx.update(|cx| LaneProfiles::changed(cx));
         }
@@ -542,13 +729,15 @@ impl LaneProfileSource for ProfileLaneSource {
         let Some(profile) = at.profiles.get(&active.slug) else {
             return Vec::new();
         };
-        // Secret-backed variables are left out: they are not resolved yet.
+        // A secret-backed variable is set only from the writer's cache.
         ProfileAt {
             profile,
             slug: &active.slug,
             kinds: at.kinds.as_ref(),
         }
-        .env(project, lane, &self.0.machine)
+        .env_with(project, lane, &self.0.machine, &|secret| {
+            self.0.secrets.env_value(project, secret)
+        })
     }
 
     fn floor(&self, project: &str, lane: &LaneId, location: &str) -> Option<u64> {
@@ -639,8 +828,8 @@ fn unreadable(message: String) -> Problem {
 
 /// What the profile keeps in the process that is a project's writer, set up on `started` and
 /// dropped on `drain`: the repository followed for new verified commits, and the applied rows
-/// with the subscription that rewrites them on every lane-state change. Another part kept only
-/// in the writer is added next to the applied rows, in both `begin` and `drain`.
+/// with the subscription that rewrites them on every lane-state change, and the secrets live
+/// variables use, resolved into memory only.
 struct Participant {
     source: ProfileLaneSource,
     /// The subscription to each project's state writer, by project.
@@ -668,8 +857,9 @@ impl Participant {
             follows.borrow_mut().insert(project.to_string(), task);
         }
         // Reads the rows kept in run state (a restart keeps a running lane's tree) and rewrites
-        // those that may move now.
+        // those that may move now, then resolves the secrets live variables use.
         source.apply(project);
+        source.resolve_secrets(project, cx);
     }
 
     /// Rewrites the applied rows on every change of the lanes' state. With no state writer
@@ -738,8 +928,9 @@ impl WriterParticipant for Participant {
         }
     }
 
-    /// Stops rewriting the applied rows and drops them from memory; the rows stay in run state
-    /// for the next writer. A `begin` still deferred from `started` is dropped.
+    /// Stops rewriting the applied rows and drops them and the secrets from memory (the secrets
+    /// are zeroed); the rows stay in run state for the next writer. A `begin` still deferred
+    /// from `started` is dropped, and so is a secret resolution still running.
     fn drain(&self, project: &str, _cx: &mut App) -> Task<()> {
         *self
             .drains

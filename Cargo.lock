@@ -3077,6 +3077,7 @@ dependencies = [
  "bongos_work",
  "bongos_work_model",
  "chrono",
+ "credentials_provider",
  "futures 0.3.32",
  "gpui",
  "log",
@@ -3085,9 +3086,13 @@ dependencies = [
  "semver",
  "serde",
  "settings",
+ "sysinfo 0.37.2",
  "tempfile",
  "toml 0.8.23",
  "util",
+ "which 6.0.3",
+ "zed_credentials_provider",
+ "zeroize",
 ]
 
 [[package]]

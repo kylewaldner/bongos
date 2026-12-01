@@ -1,5 +1,803 @@
-//! Filled in by a later step of the project profile feature.
+//! Verify: runs the requirement graph of the active profile against this machine and reports
+//! each requirement ok, failed or skipped (a requirement whose dependency failed is skipped and
+//! names it).
+//!
+//! - Every check that touches the file system runs as a job of [`MachineFacts::run`] (a thread
+//!   of its own on a real machine) and is awaited only until its deadline on the background
+//!   executor: a hung mount fails that requirement "no answer from P within 500 ms" and its
+//!   thread is left behind, never awaited.
+//! - Verify changes nothing on the machine: the only thing it creates is the probe file of a
+//!   writability check, made with `create_new` and removed at once.
+//! - A secret is read into a zeroed buffer, checked for being non-empty and dropped; the report
+//!   holds requirement ids, statuses and messages only, never a value.
+//! - Probes and tool version commands run only from a confirmed copy of the profile; none exists
+//!   yet, so they report "not reviewed" and nothing runs.
+//! - With no active profile verify reports "no project profile is active on this machine" and
+//!   passes.
 
-use gpui::App;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use bongos_lanes_model::LaneId;
+use bongos_project_profile_model::catalog::glob_matches;
+use bongos_project_profile_model::requirements::{GB, Kind, Requirement, SecretSource};
+use bongos_project_repo::RepositoryLocations;
+use bongos_work::WorkSettings;
+use futures::FutureExt as _;
+use futures::future::{Either, LocalBoxFuture};
+use gpui::{App, AsyncApp, BackgroundExecutor, Task};
+use settings::Settings as _;
+
+use crate::lane_source::ProfileLaneSource;
+use crate::machine_facts::MachineFacts;
+use crate::profiles::ProjectProfiles;
+use crate::secrets::{Resolved, SecretReader};
 
 pub fn init(_cx: &mut App) {}
+
+/// How long a file-system check, or a secret source, may take before it fails "no answer".
+pub const CHECK_DEADLINE: Duration = Duration::from_millis(500);
+
+/// What verify reports with no active profile.
+pub const NO_PROFILE: &str = "no project profile is active on this machine";
+
+/// The message of a probe or tool version check before a confirmation exists.
+pub const NOT_REVIEWED: &str = "not reviewed: run project profile: install to review the scripts";
+
+/// Which requirements a verify runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyScope {
+    /// Every requirement but the deep ones.
+    Fast,
+    /// Every requirement.
+    Deep,
+    /// The requirements a lane uses, and what they depend on; not the deep ones.
+    Lane(LaneId),
+}
+
+/// The outcome of one requirement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ok {
+        note: Option<String>,
+    },
+    Failed {
+        message: String,
+        hint: Option<String>,
+    },
+    /// Not checked: `because` names the requirement that failed first, or says why.
+    Skipped {
+        because: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequirementResult {
+    pub id: String,
+    pub advisory: bool,
+    pub status: Status,
+}
+
+/// What a verify found: requirement ids, statuses and messages, never a secret value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyReport {
+    pub scope: VerifyScope,
+    /// The active profile's slug; `None` with no active profile.
+    pub profile: Option<String>,
+    pub results: Vec<RequirementResult>,
+    /// A line about the whole run, such as [`NO_PROFILE`].
+    pub note: Option<String>,
+}
+
+impl VerifyReport {
+    pub fn no_profile(scope: VerifyScope) -> Self {
+        Self {
+            scope,
+            profile: None,
+            results: Vec::new(),
+            note: Some(NO_PROFILE.to_string()),
+        }
+    }
+
+    /// Whether no requirement that is not advisory failed.
+    pub fn passed(&self) -> bool {
+        !self
+            .results
+            .iter()
+            .any(|result| !result.advisory && matches!(result.status, Status::Failed { .. }))
+    }
+
+    /// The result of requirement `id`.
+    pub fn result(&self, id: &str) -> Option<&Status> {
+        self.results
+            .iter()
+            .find(|result| result.id == id)
+            .map(|result| &result.status)
+    }
+}
+
+impl ProjectProfiles {
+    /// Verifies the active profile of `project` on this machine.
+    pub fn verify(&self, project: &str, scope: VerifyScope, cx: &mut App) -> Task<VerifyReport> {
+        match crate::lane_source::global_source(cx) {
+            Some(source) => source.verify(project, scope, cx),
+            None => Task::ready(VerifyReport::no_profile(scope)),
+        }
+    }
+}
+
+impl ProfileLaneSource {
+    /// Verifies the active profile of `project`: reads master's verified commit first, then
+    /// runs the requirements `scope` selects, each lane location as it applies now.
+    pub fn verify(&self, project: &str, scope: VerifyScope, cx: &mut App) -> Task<VerifyReport> {
+        if !self.profiles().has_pointer(project) {
+            return Task::ready(VerifyReport::no_profile(scope));
+        }
+        let read = self.read_master(project, cx);
+        let this = self.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            read.await;
+            let prepared = cx.update(|cx| {
+                let inputs = this.verify_inputs(&project)?;
+                let requirements = select(
+                    bongos_project_profile_model::requirements::graph(
+                        &inputs.profile,
+                        &inputs.applied,
+                        &inputs.scope,
+                    ),
+                    &scope,
+                );
+                Some((inputs.slug, requirements, this.checker(&project, cx)))
+            });
+            let Some((slug, requirements, checker)) = prepared else {
+                return VerifyReport::no_profile(scope);
+            };
+            let results = run(requirements, &checker, cx).await;
+            VerifyReport {
+                scope,
+                profile: Some(slug),
+                results,
+                note: None,
+            }
+        })
+    }
+
+    /// What the checks of `project` read from this machine and from the app.
+    fn checker(&self, project: &str, cx: &App) -> Checker {
+        let repository = cx
+            .try_global::<RepositoryLocations>()
+            .and_then(|locations| locations.location(project))
+            .map(|location| location.repository.clone());
+        let repos = WorkSettings::try_get(cx)
+            .map(|settings| {
+                settings
+                    .repositories
+                    .iter()
+                    .map(|repo| (repo.name.clone(), home_path(&repo.path)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Checker {
+            secrets: self.secret_reader(project, cx),
+            repository,
+            repos,
+        }
+    }
+}
+
+/// `~` and `~/...` are the home directory.
+fn home_path(path: &str) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            paths::home_dir().join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The requirements `scope` runs, in the graph's order.
+pub fn select(requirements: Vec<Requirement>, scope: &VerifyScope) -> Vec<Requirement> {
+    match scope {
+        VerifyScope::Deep => requirements,
+        VerifyScope::Fast => requirements.into_iter().filter(|r| !r.deep).collect(),
+        VerifyScope::Lane(lane) => {
+            let by_id: HashMap<&str, &Requirement> =
+                requirements.iter().map(|r| (r.id.as_str(), r)).collect();
+            let mut wanted: Vec<&str> = requirements
+                .iter()
+                .filter(|r| !r.deep && r.lanes.contains(lane))
+                .map(|r| r.id.as_str())
+                .collect();
+            let mut at = 0;
+            while at < wanted.len() {
+                if let Some(requirement) = by_id.get(wanted[at]) {
+                    for dependency in &requirement.depends_on {
+                        if by_id.contains_key(dependency.as_str())
+                            && !wanted.contains(&dependency.as_str())
+                        {
+                            wanted.push(dependency);
+                        }
+                    }
+                }
+                at += 1;
+            }
+            let wanted: Vec<String> = wanted.into_iter().map(str::to_string).collect();
+            requirements
+                .into_iter()
+                .filter(|r| wanted.contains(&r.id))
+                .collect()
+        }
+    }
+}
+
+/// What the checks read besides the requirement itself.
+pub(crate) struct Checker {
+    pub(crate) secrets: SecretReader,
+    /// Where 46's record says the project's repository is.
+    pub(crate) repository: Option<PathBuf>,
+    /// The checkout of each code repository of 38's `work.repositories`, by name.
+    pub(crate) repos: BTreeMap<String, PathBuf>,
+}
+
+impl Checker {
+    fn facts(&self) -> &Arc<dyn MachineFacts> {
+        &self.secrets.facts
+    }
+
+    fn executor(&self) -> &BackgroundExecutor {
+        &self.secrets.executor
+    }
+
+    fn deadline(&self) -> Duration {
+        self.secrets.deadline
+    }
+}
+
+/// Runs `requirements` concurrently, each once every requirement it depends on has an answer;
+/// one whose dependency failed or was skipped is skipped, naming the requirement that failed.
+pub(crate) async fn run(
+    requirements: Vec<Requirement>,
+    checker: &Checker,
+    cx: &AsyncApp,
+) -> Vec<RequirementResult> {
+    let known: Vec<String> = requirements.iter().map(|r| r.id.clone()).collect();
+    let mut done: HashMap<String, Status> = HashMap::new();
+    let mut pending: Vec<&Requirement> = requirements.iter().collect();
+    while !pending.is_empty() {
+        let (ready, waiting): (Vec<&Requirement>, Vec<&Requirement>) =
+            pending.into_iter().partition(|requirement| {
+                requirement
+                    .depends_on
+                    .iter()
+                    .all(|id| done.contains_key(id) || !known.contains(id))
+            });
+        if ready.is_empty() {
+            for requirement in waiting {
+                done.insert(
+                    requirement.id.clone(),
+                    Status::Skipped {
+                        because: "its dependencies form a cycle".to_string(),
+                    },
+                );
+            }
+            break;
+        }
+        let checks = ready.iter().map(|requirement| {
+            match skipped_by(requirement, &done) {
+                Some(because) => futures::future::ready(Status::Skipped { because }).boxed_local(),
+                None => check(requirement, checker, cx),
+            }
+            .map(move |status| (requirement.id.clone(), status))
+        });
+        for (id, status) in futures::future::join_all(checks).await {
+            done.insert(id, status);
+        }
+        pending = waiting;
+    }
+    requirements
+        .iter()
+        .map(|requirement| RequirementResult {
+            id: requirement.id.clone(),
+            advisory: requirement.advisory,
+            status: done.remove(&requirement.id).unwrap_or(Status::Skipped {
+                because: "not checked".to_string(),
+            }),
+        })
+        .collect()
+}
+
+/// The requirement that failed first among the dependencies of `requirement`.
+fn skipped_by(requirement: &Requirement, done: &HashMap<String, Status>) -> Option<String> {
+    requirement
+        .depends_on
+        .iter()
+        .find_map(|id| match done.get(id)? {
+            Status::Failed { .. } => Some(id.clone()),
+            Status::Skipped { because } => Some(because.clone()),
+            Status::Ok { .. } => None,
+        })
+}
+
+/// What a job sent off with a deadline gave back.
+pub enum Answer<T> {
+    Given(T),
+    /// The deadline passed first; the job is left behind.
+    NoAnswer,
+    /// The job ended without an answer.
+    Stopped,
+}
+
+/// Runs `job`, which touches `about`, through `facts` and waits for it until `deadline` passes
+/// on `executor`. A job that never ends is not awaited.
+pub async fn within<T: Send + 'static>(
+    facts: &Arc<dyn MachineFacts>,
+    executor: &BackgroundExecutor,
+    deadline: Duration,
+    about: &Path,
+    job: impl FnOnce(&dyn MachineFacts) -> T + Send + 'static,
+) -> Answer<T> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    let job_facts = facts.clone();
+    facts.run(
+        about,
+        Box::new(move || {
+            sender.send(job(&*job_facts)).ok();
+        }),
+    );
+    let timer = executor.timer(deadline);
+    match futures::future::select(receiver, timer).await {
+        Either::Left((Ok(value), _)) => Answer::Given(value),
+        Either::Left((Err(_), _)) => Answer::Stopped,
+        Either::Right(_) => Answer::NoAnswer,
+    }
+}
+
+/// Runs a file-system check of `about` with the checker's deadline.
+async fn on_disk(
+    checker: &Checker,
+    about: String,
+    job: impl FnOnce(&dyn MachineFacts) -> Status + Send + 'static,
+) -> Status {
+    let answer = within(
+        checker.facts(),
+        checker.executor(),
+        checker.deadline(),
+        Path::new(&about),
+        job,
+    )
+    .await;
+    match answer {
+        Answer::Given(status) => status,
+        Answer::NoAnswer => Status::Failed {
+            message: format!(
+                "no answer from {about} within {} ms",
+                checker.deadline().as_millis()
+            ),
+            hint: Some("a drive or mount there may hang; check it and verify again".to_string()),
+        },
+        Answer::Stopped => Status::Failed {
+            message: format!("the check of {about} stopped without an answer"),
+            hint: None,
+        },
+    }
+}
+
+fn failed(message: String) -> Status {
+    Status::Failed {
+        message,
+        hint: None,
+    }
+}
+
+fn ok() -> Status {
+    Status::Ok { note: None }
+}
+
+fn noted(note: String) -> Status {
+    Status::Ok { note: Some(note) }
+}
+
+fn gigabytes(bytes: u64) -> u64 {
+    bytes / GB
+}
+
+/// Runs the check of one requirement.
+fn check<'a>(
+    requirement: &'a Requirement,
+    checker: &'a Checker,
+    cx: &'a AsyncApp,
+) -> LocalBoxFuture<'a, Status> {
+    match requirement.kind.clone() {
+        Kind::Machine {
+            host,
+            os,
+            drive_labels,
+        } => on_disk(checker, String::new(), move |facts| {
+            check_machine(facts, host, os, drive_labels)
+        })
+        .boxed_local(),
+        Kind::Drive {
+            name,
+            mount,
+            role,
+            hint,
+        } => on_disk(checker, mount.clone(), move |facts| {
+            if is_mounted(facts, Path::new(&mount)) {
+                return noted(format!("mounted at {mount}"));
+            }
+            let role = role
+                .map(|role| format!(" (role: {role})"))
+                .unwrap_or_default();
+            Status::Failed {
+                message: format!("drive '{name}'{role} is not mounted at {mount}"),
+                hint,
+            }
+        })
+        .boxed_local(),
+        Kind::DriveLabel { mount, label, .. } => on_disk(checker, mount.clone(), move |facts| {
+            check_label(facts, &mount, &label)
+        })
+        .boxed_local(),
+        Kind::OnDrive {
+            path, drive, mount, ..
+        } => on_disk(checker, path.clone(), move |facts| {
+            let drive_device = facts.device(Path::new(&mount));
+            let here = Path::new(&path)
+                .ancestors()
+                .find_map(|ancestor| facts.device(ancestor).ok());
+            match (drive_device, here) {
+                (Ok(drive_device), Some(here)) if drive_device == here => ok(),
+                _ => failed(format!("{path} is not on drive '{drive}'")),
+            }
+        })
+        .boxed_local(),
+        Kind::Exists { path, .. } => {
+            on_disk(checker, path.clone(), move |_| {
+                match std::fs::metadata(&path) {
+                    Ok(metadata) if metadata.is_dir() => ok(),
+                    Ok(_) => failed(format!("{path} is not a directory")),
+                    Err(_) => failed(format!("{path} does not exist")),
+                }
+            })
+            .boxed_local()
+        }
+        Kind::Writable { path, .. } => on_disk(checker, path.clone(), move |_| {
+            if probe_writable(Path::new(&path)) {
+                ok()
+            } else {
+                failed(format!("{path} is not writable"))
+            }
+        })
+        .boxed_local(),
+        Kind::Link { path, target, .. } => {
+            on_disk(checker, path.clone(), move |_| check_link(&path, &target)).boxed_local()
+        }
+        Kind::FreeDrive {
+            name,
+            mount,
+            floor_bytes,
+        } => on_disk(checker, mount.clone(), move |facts| {
+            check_free(facts, &mount, floor_bytes, &format!("drive '{name}'"))
+        })
+        .boxed_local(),
+        Kind::FreeLocation {
+            path, floor_bytes, ..
+        } => on_disk(checker, path.clone(), move |facts| {
+            check_free(facts, &path, floor_bytes, &path)
+        })
+        .boxed_local(),
+        Kind::Length { path, limit, .. } => {
+            let length = path.len() as u64;
+            futures::future::ready(if length > limit {
+                failed(format!("{path} is {length} bytes; the limit is {limit}"))
+            } else {
+                ok()
+            })
+            .boxed_local()
+        }
+        Kind::Separate { locations } => {
+            let about = locations
+                .first()
+                .map(|(_, path)| path.clone())
+                .unwrap_or_default();
+            on_disk(checker, about, move |_| check_separate(&locations)).boxed_local()
+        }
+        Kind::Tool { name, hint } => on_disk(checker, String::new(), move |facts| {
+            if facts.which(&name) {
+                ok()
+            } else {
+                Status::Failed {
+                    message: format!("tool '{name}' not found on PATH"),
+                    hint,
+                }
+            }
+        })
+        .boxed_local(),
+        Kind::ToolVersion { .. } | Kind::Probe { .. } => futures::future::ready(Status::Failed {
+            message: NOT_REVIEWED.to_string(),
+            hint: Some("project profile: install shows them for review".to_string()),
+        })
+        .boxed_local(),
+        Kind::Secret {
+            name,
+            sources,
+            logged_out,
+        } => async move {
+            let resolved = checker.secrets.resolve(&name, &sources, cx).await;
+            match resolved {
+                Resolved::Found { value, source } => {
+                    // The value is only checked for being there; it is dropped (and zeroed)
+                    // here.
+                    drop(value);
+                    let session_only = matches!(source, SecretSource::Env | SecretSource::Keychain);
+                    if logged_out && session_only && checker.facts().os() == "linux" {
+                        failed(format!(
+                            "secret '{name}' resolves only from your session; the timer cannot \
+                             see it while you are logged out"
+                        ))
+                    } else {
+                        noted(format!("resolves from the {}", source.label()))
+                    }
+                }
+                Resolved::Missing { tried } => Status::Failed {
+                    message: format!(
+                        "secret '{name}' does not resolve (looked in: {})",
+                        tried.join(", ")
+                    ),
+                    hint: None,
+                },
+            }
+        }
+        .boxed_local(),
+        Kind::Repository { expected } => {
+            let actual = checker.repository.clone();
+            on_disk(checker, expected.clone(), move |_| match actual {
+                Some(actual) if same_place(&actual, Path::new(&expected)) => ok(),
+                Some(actual) => failed(format!(
+                    "repository is at {}; the project profile expects {expected}",
+                    actual.display()
+                )),
+                None => failed(format!(
+                    "the repository's place is not recorded on this machine; the project \
+                     profile expects {expected}"
+                )),
+            })
+            .boxed_local()
+        }
+        Kind::Repo { name, expected } => {
+            let actual = checker.repos.get(&name).cloned();
+            on_disk(checker, expected.clone(), move |_| match actual {
+                Some(actual) if same_place(&actual, Path::new(&expected)) => ok(),
+                Some(actual) => failed(format!(
+                    "repository {name} is at {}; the project profile expects {expected}",
+                    actual.display()
+                )),
+                None => failed(format!(
+                    "repository {name} is not in work.repositories; the project profile \
+                     expects {expected}"
+                )),
+            })
+            .boxed_local()
+        }
+        Kind::Unexpandable { what, error } => {
+            futures::future::ready(failed(format!("{what}: {error}"))).boxed_local()
+        }
+    }
+}
+
+fn check_machine(
+    facts: &dyn MachineFacts,
+    host: Option<String>,
+    os: Option<String>,
+    drive_labels: Vec<String>,
+) -> Status {
+    let mut problems = Vec::new();
+    if let Some(pattern) = host {
+        let here = facts.host_name();
+        if !glob_matches(&pattern, &here) {
+            problems.push(format!(
+                "project profile expects host {pattern}; this is {here}"
+            ));
+        }
+    }
+    if let Some(os) = os {
+        let here = facts.os();
+        if !os.eq_ignore_ascii_case(&here) {
+            problems.push(format!("project profile expects os {os}; this is {here}"));
+        }
+    }
+    if !drive_labels.is_empty() {
+        let present = facts.labels();
+        for label in drive_labels {
+            if !present.contains(&label) {
+                problems.push(format!(
+                    "project profile expects a drive labeled {label}; none is present"
+                ));
+            }
+        }
+    }
+    if problems.is_empty() {
+        ok()
+    } else {
+        failed(problems.join("; "))
+    }
+}
+
+/// Whether `mount` is a mount point of the mount table and on a device other than its
+/// parent's: an unmounted mount point is an empty folder, so the path alone proves nothing.
+fn is_mounted(facts: &dyn MachineFacts, mount: &Path) -> bool {
+    let real = mount.canonicalize().unwrap_or_else(|_| mount.to_path_buf());
+    let listed = facts
+        .mount_points()
+        .is_ok_and(|points| points.contains(&real));
+    if !listed {
+        return false;
+    }
+    match real.parent() {
+        Some(parent) => match (facts.device(&real), facts.device(parent)) {
+            (Ok(device), Ok(parent)) => device != parent,
+            _ => false,
+        },
+        None => true,
+    }
+}
+
+fn check_label(facts: &dyn MachineFacts, mount: &str, label: &str) -> Status {
+    let os = facts.os();
+    if os == "macos" && !mount.starts_with("/Volumes/") {
+        return Status::Skipped {
+            because: "label check needs a /Volumes mount on macOS".to_string(),
+        };
+    }
+    if os != "linux" && os != "macos" {
+        return Status::Skipped {
+            because: format!("label check is not available on {os}"),
+        };
+    }
+    match facts.label_of(Path::new(mount)) {
+        Ok(Some(found)) if found == label => ok(),
+        Ok(Some(found)) => failed(format!(
+            "drive at {mount} has label {found}, expected {label}"
+        )),
+        Ok(None) | Err(_) => failed(format!("drive at {mount} has no label, expected {label}")),
+    }
+}
+
+fn check_link(path: &str, target: &str) -> Status {
+    match std::fs::symlink_metadata(path) {
+        Err(_) => failed(format!("{path} is missing")),
+        Ok(metadata) if !metadata.file_type().is_symlink() => failed(format!(
+            "{path} is not a link; expected it to point to {target}"
+        )),
+        Ok(_) => match std::fs::read_link(path) {
+            Ok(found) if found == Path::new(target) => ok(),
+            Ok(found) => failed(format!(
+                "{path} points to {}, expected {target}",
+                found.display()
+            )),
+            Err(_) => failed(format!("{path} is missing")),
+        },
+    }
+}
+
+fn check_free(facts: &dyn MachineFacts, path: &str, floor_bytes: u64, what: &str) -> Status {
+    match facts.free_bytes(Path::new(path)) {
+        Ok(Some(free)) if free >= floor_bytes => noted(format!("{} GB free", gigabytes(free))),
+        Ok(Some(free)) => failed(format!(
+            "{what} has {} GB free; floor is {} GB",
+            gigabytes(free),
+            gigabytes(floor_bytes)
+        )),
+        Ok(None) => noted("free space cannot be told".to_string()),
+        Err(_) => failed(format!("the free space of {path} cannot be read")),
+    }
+}
+
+fn check_separate(locations: &[(String, String)]) -> Status {
+    let real: Vec<(&str, &str, PathBuf)> = locations
+        .iter()
+        .map(|(name, path)| (name.as_str(), path.as_str(), real_path(Path::new(path))))
+        .collect();
+    let mut problems = Vec::new();
+    for (at, (name, path, real_a)) in real.iter().enumerate() {
+        for (other, other_path, real_b) in &real[at + 1..] {
+            if real_a == real_b {
+                problems.push(format!(
+                    "locations '{name}' and '{other}' are the same place, {path}"
+                ));
+            } else if real_a.starts_with(real_b) {
+                problems.push(format!(
+                    "location '{name}' is inside location '{other}' at {other_path}"
+                ));
+            } else if real_b.starts_with(real_a) {
+                problems.push(format!(
+                    "location '{other}' is inside location '{name}' at {path}"
+                ));
+            }
+        }
+    }
+    if problems.is_empty() {
+        ok()
+    } else {
+        failed(problems.join("; "))
+    }
+}
+
+/// The real path of `path`: its nearest existing ancestor resolved, the rest appended.
+fn real_path(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            let mut out = real;
+            for component in rest.iter().rev() {
+                out.push(component);
+            }
+            return out;
+        }
+        match (at.file_name(), at.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return normalized(path),
+        }
+    }
+}
+
+/// `path` with `.` dropped and `..` applied, without reading the disk.
+fn normalized(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn same_place(a: &Path, b: &Path) -> bool {
+    real_path(a) == real_path(b)
+}
+
+/// Makes each probe file name unique in the process.
+static PROBES: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a file can be made in `folder`: a probe file is made with `create_new` and removed
+/// at once.
+fn probe_writable(folder: &Path) -> bool {
+    for _ in 0..8 {
+        let probe = folder.join(format!(
+            ".bongos-verify-{}-{}",
+            std::process::id(),
+            PROBES.fetch_add(1, Ordering::SeqCst)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                if let Err(error) = std::fs::remove_file(&probe) {
+                    log::warn!(
+                        "project profile: the probe file {} could not be removed: {error}",
+                        probe.display()
+                    );
+                }
+                return true;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
