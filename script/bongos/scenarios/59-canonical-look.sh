@@ -8,8 +8,8 @@
 #   dark calm: the most frequent color is #000000.
 #   dark picker: at least 20000 pixels of #141414.
 #   light calm: the most frequent color is #ffffff and at least 20000 pixels of #f7f8fa.
-#   light picker: no #141414, and the border color #dfe1e5 covers at least 500 more pixels than in the
-#     calm light frame.
+#   light picker: fewer than 100 pixels of #141414 (icon antialiasing yields a few), and the border color #dfe1e5 covers at least 500 more pixels inside the picker's box
+#     (580x470 at +352+78) than the same box in the calm light frame (the picker dims the window behind it).
 # A last capture with the theme key removed shows the defaults; it is informational and asserts nothing.
 # The scenario leaves the app quit and restores settings.json; it never writes final.png.
 
@@ -54,11 +54,11 @@ capture() {
   say "smoke: screenshot $RUN/$1.png"
 }
 
-# The number of pixels of <$2> (like "#141414") in frame <$1>.
+# The number of pixels of <$2> (like "#141414") in frame <$1>, or only inside the crop geometry <$3> (like "580x470+352+78").
 count_color() {
   local hex
   hex=$(printf '%s' "${2#\#}" | tr 'A-F' 'a-f')
-  convert "$RUN/$1.png" -format %c histogram:info: |
+  convert "$RUN/$1.png" ${3:+-crop "$3" +repage} -format %c histogram:info: |
     awk -v want="#${hex}" '
       { n = $1; sub(/:/, "", n); if (match($0, /#[0-9A-Fa-f]+/)) {
           c = tolower(substr($0, RSTART, 7)); if (c == want) total += n } }
@@ -132,8 +132,8 @@ n=$(count_color design-look-calm-light "#f7f8fa")
 [ "$n" -ge 20000 ] || fail "light calm: only $n pixels of #f7f8fa (top: $(top_colors design-look-calm-light))"
 
 n=$(count_color design-look-picker-light "#141414")
-[ "$n" -eq 0 ] || fail "light picker: $n pixels of #141414"
-calm=$(count_color design-look-calm-light "#dfe1e5")
-picker=$(count_color design-look-picker-light "#dfe1e5")
-[ $((picker - calm)) -ge 500 ] || fail "light picker: #dfe1e5 covers $picker pixels, the calm frame $calm: the picker border is missing (top: $(top_colors design-look-picker-light))"
-say "smoke: canonical look: calm light #dfe1e5=$calm, picker light #dfe1e5=$picker"
+[ "$n" -lt 100 ] || fail "light picker: $n pixels of #141414 (want fewer than 100)"
+calm=$(count_color design-look-calm-light "#dfe1e5" 580x470+352+78)
+picker=$(count_color design-look-picker-light "#dfe1e5" 580x470+352+78)
+[ $((picker - calm)) -ge 500 ] || fail "light picker: inside the picker's box #dfe1e5 covers $picker pixels, the calm frame $calm: the picker border is missing (top: $(top_colors design-look-picker-light))"
+say "smoke: canonical look: calm light #dfe1e5=$calm, picker light #dfe1e5=$picker (inside the picker box)"
