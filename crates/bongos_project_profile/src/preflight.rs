@@ -1,5 +1,324 @@
-//! Filled in by a later step of the project profile feature.
+//! The preflight: the checks of the active profile that run before a dispatcher, a lane job, a
+//! triggered run or any other run starts.
+//!
+//! - One function, [`ProjectProfiles::preflight`], answers every [`PreflightScope`]. `Run`,
+//!   `Dispatcher` and `Trigger` run the fast set (every requirement that is not `deep`); `Lane`
+//!   runs the lane subset: the drives its locations are on, the `on-drive`, `exists`,
+//!   `writable`, `free` and `length` requirements of its applied locations, the `separate`
+//!   groups that hold one of them, and `tool` (presence only). No probe and no subprocess runs
+//!   per lane job, so the budget holds.
+//! - The requirements run concurrently and the whole preflight has
+//!   `project_profile.preflight_budget_ms` (on the executor's clock); a requirement still
+//!   running at the deadline fails "did not finish within the preflight budget" and is named.
+//!   A probe past its own limit fails before that and is named by verify's check.
+//! - A failed requirement that is not advisory refuses the start with the list of problems and
+//!   no override; a failed advisory one only logs a warning. A profile location never falls back
+//!   to the project's own: an unmounted drive or an unwritable root fails.
+//! - Every refusal is written to the project's `kv("project-profile")` key `last-refusal` by the
+//!   writer (scope, time, requirement ids and messages, never a secret) and announced as
+//!   [`ProfileEvent::Refused`].
+//! - With no active profile every seam passes at once.
 
-use gpui::App;
+use std::path::Path;
+use std::time::Duration;
+
+use bongos_lanes::Problem;
+use bongos_lanes_model::LaneId;
+use bongos_pools::TriggerPreflight;
+use bongos_project_profile_model::requirements::{Kind, Requirement};
+use gpui::{App, AsyncApp, Task};
+use settings::Settings as _;
+
+use crate::exporter::KV_NAMESPACE;
+use crate::lane_source::{ProfileLaneSource, global_source};
+use crate::profile_settings::ProjectProfileSettings;
+use crate::profiles::{ProfileEvent, ProjectProfiles};
+use crate::verify::{Sink, Status, VerifyScope, results_of, run_into, select, trusted_requirements};
 
 pub fn init(_cx: &mut App) {}
+
+/// What a requirement that is still running at the deadline fails with, after its name.
+pub const BUDGET_MISSED: &str = "did not finish within the preflight budget";
+
+/// The `kv` key of the last refusal.
+pub const LAST_REFUSAL_KEY: &str = "last-refusal";
+
+/// What a triggered run's refusal says before its problems.
+pub const TRIGGER_REFUSAL: &str = "project profile verify failed: ";
+
+/// The budget when the settings are not registered: the default of
+/// `project_profile.preflight_budget_ms`.
+const DEFAULT_BUDGET: Duration = Duration::from_millis(2_000);
+
+/// Where a start is checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreflightScope {
+    /// Any other workflow run of the project, and the per-run verify.
+    Run,
+    /// A dispatcher start.
+    Dispatcher,
+    /// A lane job, before its tree or directory is made.
+    Lane(LaneId),
+    /// A firing of the named trigger.
+    Trigger(String),
+}
+
+impl PreflightScope {
+    /// The scope as the record of the last refusal and the log say it.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Run => "run".to_string(),
+            Self::Dispatcher => "dispatcher".to_string(),
+            Self::Lane(lane) => format!("lane {lane}"),
+            Self::Trigger(name) => format!("trigger {name}"),
+        }
+    }
+}
+
+impl ProjectProfiles {
+    /// Checks the machine against the active profile of `project` before a start of `scope`.
+    /// Resolves to `Ok` with no active profile, and to the problems that refuse the start
+    /// otherwise.
+    pub fn preflight(
+        &self,
+        project: &str,
+        scope: PreflightScope,
+        cx: &mut App,
+    ) -> Task<Result<(), Vec<Problem>>> {
+        match global_source(cx) {
+            Some(source) => source.preflight(project, scope, cx),
+            None => Task::ready(Ok(())),
+        }
+    }
+}
+
+impl ProfileLaneSource {
+    /// [`ProjectProfiles::preflight`] on this source.
+    pub fn preflight(
+        &self,
+        project: &str,
+        scope: PreflightScope,
+        cx: &mut App,
+    ) -> Task<Result<(), Vec<Problem>>> {
+        let Some(before) = self.before_preflight(project, &scope, cx) else {
+            return Task::ready(Ok(()));
+        };
+        let this = self.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            let outcome = match before.read.await {
+                Err(problems) => Err(problems),
+                Ok(()) => {
+                    this.machine_problems(&project, &scope, before.pinned, cx)
+                        .await
+                }
+            };
+            if let Err(problems) = &outcome {
+                this.refuse(&project, &scope, problems);
+            }
+            outcome
+        })
+    }
+
+    /// Runs the requirements `scope` selects within the budget.
+    async fn machine_problems(
+        &self,
+        project: &str,
+        scope: &PreflightScope,
+        pinned: Option<String>,
+        cx: &mut AsyncApp,
+    ) -> Result<(), Vec<Problem>> {
+        let prepared = cx.update(|cx| {
+            let inputs = self.verify_inputs(project)?;
+            let scripts =
+                crate::confirmation::Scripts::read(self.profiles().store(), project, &inputs.slug);
+            let all = trusted_requirements(&inputs, &scripts);
+            let requirements = match scope {
+                PreflightScope::Lane(lane) => lane_subset(all, lane),
+                _ => select(all, &VerifyScope::Fast),
+            };
+            let secrets = match (scope, &pinned) {
+                (PreflightScope::Lane(lane), Some(commit)) => {
+                    self.lane_secret_problems(project, lane, commit, &inputs.slug)
+                }
+                _ => Vec::new(),
+            };
+            let budget = ProjectProfileSettings::try_get(cx)
+                .map_or(DEFAULT_BUDGET, |settings| settings.preflight_budget);
+            Some((requirements, self.checker(project, scripts, cx), budget, secrets))
+        });
+        let Some((requirements, checker, budget, mut problems)) = prepared else {
+            return Ok(());
+        };
+
+        let sink = Sink::default();
+        let timer = cx.background_executor().timer(budget);
+        {
+            let run = run_into(&requirements, &checker, cx, &sink);
+            futures::pin_mut!(run);
+            // Either every requirement answered, or the deadline passed and the rest is
+            // dropped here; what answered is in the sink.
+            futures::future::select(run, timer).await;
+        }
+        let results = results_of(&requirements, &sink, |requirement| Status::Failed {
+            message: format!("{} {BUDGET_MISSED}", subject(requirement)),
+            hint: Some("a drive or mount there may hang; check it and try again".to_string()),
+        });
+        for result in results {
+            let Status::Failed { message, hint } = result.status else {
+                continue;
+            };
+            if result.advisory {
+                log::warn!("project profile: {project}: {}: {message}", result.id);
+            } else {
+                problems.push(Problem {
+                    requirement: result.id,
+                    message,
+                    hint,
+                });
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// Records a refusal: the writer stores it as `last-refusal`, and the followers of the
+    /// profiles' events are told.
+    fn refuse(&self, project: &str, scope: &PreflightScope, problems: &[Problem]) {
+        log::warn!(
+            "project profile: {} of {project} refused: {}",
+            scope.title(),
+            problems
+                .iter()
+                .map(|problem| problem.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        if let Some(writer) = self.repos().writer(project) {
+            let value = refusal_value(scope, &self.profiles().now().to_rfc3339(), problems);
+            let stored = writer.transact(|tx| tx.kv(KV_NAMESPACE).put(LAST_REFUSAL_KEY, value));
+            if let Err(error) = stored {
+                log::warn!("project profile: the refusal of {project} was not stored: {error:#}");
+            }
+        }
+        self.profiles().emit(ProfileEvent::Refused {
+            project: project.to_string(),
+            scope: scope.clone(),
+            problems: problems.to_vec(),
+        });
+    }
+}
+
+/// What a requirement is called in a message about it.
+fn subject(requirement: &Requirement) -> String {
+    match &requirement.kind {
+        Kind::Probe { script, .. } => format!("probe {script}"),
+        _ => requirement.id.clone(),
+    }
+}
+
+/// The value of `last-refusal`: the scope, the time, and the ids and messages of the problems,
+/// which hold no secret.
+fn refusal_value(scope: &PreflightScope, at: &str, problems: &[Problem]) -> toml::Value {
+    let mut table = toml::Table::new();
+    table.insert("scope".to_string(), scope.title().into());
+    table.insert("at".to_string(), at.to_string().into());
+    table.insert(
+        "requirements".to_string(),
+        toml::Value::Array(
+            problems
+                .iter()
+                .map(|problem| problem.requirement.clone().into())
+                .collect(),
+        ),
+    );
+    table.insert(
+        "messages".to_string(),
+        toml::Value::Array(
+            problems
+                .iter()
+                .map(|problem| problem.message.clone().into())
+                .collect(),
+        ),
+    );
+    toml::Value::Table(table)
+}
+
+/// The requirements of a lane job: see the module's description. A `separate` group is kept
+/// when one of its places is, or is inside or around, a place the lane uses.
+fn lane_subset(all: Vec<Requirement>, lane: &LaneId) -> Vec<Requirement> {
+    let mut out: Vec<Requirement> = select(all.clone(), &VerifyScope::Lane(lane.clone()))
+        .into_iter()
+        .filter(|requirement| {
+            matches!(
+                requirement.kind,
+                Kind::Drive { .. }
+                    | Kind::DriveLabel { .. }
+                    | Kind::OnDrive { .. }
+                    | Kind::Exists { .. }
+                    | Kind::Writable { .. }
+                    | Kind::FreeDrive { .. }
+                    | Kind::FreeLocation { .. }
+                    | Kind::Length { .. }
+                    | Kind::Unexpandable { .. }
+            )
+        })
+        .collect();
+    let used: Vec<String> = out
+        .iter()
+        .filter_map(|requirement| match &requirement.kind {
+            Kind::OnDrive { path, .. }
+            | Kind::Exists { path, .. }
+            | Kind::Writable { path, .. }
+            | Kind::Length { path, .. }
+            | Kind::FreeLocation { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    for requirement in &all {
+        let holds = match &requirement.kind {
+            Kind::Separate { locations } => locations.iter().any(|(_, place)| {
+                used.iter().any(|path| {
+                    Path::new(path).starts_with(place) || Path::new(place).starts_with(path)
+                })
+            }),
+            Kind::Tool { .. } => true,
+            _ => false,
+        };
+        if holds {
+            out.push(requirement.clone());
+        }
+    }
+    out
+}
+
+/// Registers the preflight with 51: a triggered run is refused with the problems' messages
+/// after "project profile verify failed: ".
+pub fn register_trigger(source: &ProfileLaneSource, cx: &mut App) {
+    let source = source.clone();
+    TriggerPreflight::register(trigger_check(source), cx);
+}
+
+/// The check 51 runs for a firing: the fast set, its problems' messages prefixed so that the
+/// failed firing reads "project profile verify failed: drive 'fast' not mounted".
+pub(crate) fn trigger_check(
+    source: ProfileLaneSource,
+) -> impl Fn(&str, &str, &mut App) -> Task<Result<(), Vec<Problem>>> + 'static {
+    move |project, trigger, cx| {
+        let task = source.preflight(project, PreflightScope::Trigger(trigger.to_string()), cx);
+        cx.spawn(async move |_| {
+            task.await.map_err(|problems| {
+                problems
+                    .into_iter()
+                    .map(|problem| Problem {
+                        message: format!("{TRIGGER_REFUSAL}{}", problem.message),
+                        ..problem
+                    })
+                    .collect()
+            })
+        })
+    }
+}

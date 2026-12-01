@@ -53,6 +53,7 @@ use gpui::{App, Global};
 pub use actions::{init_palette, project_profile, register};
 pub use facts::{ProfileDrive, ProfileFloor};
 pub use profile_settings::ProjectProfileSettings;
+pub use preflight::PreflightScope;
 pub use profiles::{ActiveProfile, MasterProfile, MasterProfiles, ProfileEvent, ProjectProfiles};
 pub use verify::{RequirementResult, Status, VerifyReport, VerifyScope};
 

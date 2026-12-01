@@ -22,8 +22,8 @@
 //! The worktree root is read from master at each call, not from a lane's commit: a new root
 //! applies to trees created afterwards. Lane locations are stop-first: they answer from the
 //! lane's applied row ([`crate::applied`]), which the writer moves to master's only once the
-//! lane is stopped, never from master directly. The verify checks answer as with no profile
-//! until later steps fill them.
+//! lane is stopped, never from master directly. `verify_dispatcher` and `verify_lane` check the
+//! machine through [`crate::preflight`] once the commits are read.
 //!
 //! A variable backed by a secret is answered from the writer's secret cache: the writer
 //! resolves every secret a live variable references at `started` and on every new verified
@@ -42,7 +42,9 @@ use bongos_lanes::{
 };
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_project_profile_model::Profile;
-use bongos_project_profile_model::requirements::{Applied, live_secret_names, secret_sources};
+use bongos_project_profile_model::requirements::{
+    Applied, live_secret_names, scope_covers, secret_sources,
+};
 use bongos_project_profile_model::tokens::{TokenScope, expand};
 use bongos_project_repo::{RepoEvent, StateEvent};
 use bongos_work::OpenProjectRepos;
@@ -54,6 +56,7 @@ use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
+use crate::preflight::PreflightScope;
 use crate::profiles::{ActiveProfile, ProjectProfiles};
 use crate::secrets::{Resolved, SecretCache, SecretReader};
 use crate::verify::CHECK_DEADLINE;
@@ -340,7 +343,7 @@ impl ProfileLaneSource {
         })
     }
 
-    fn repos(&self) -> &Arc<dyn ProfileRepos> {
+    pub(crate) fn repos(&self) -> &Arc<dyn ProfileRepos> {
         self.0.commits.repos()
     }
 
@@ -351,6 +354,7 @@ impl ProfileLaneSource {
         LaneProfiles::register(Arc::new(self.clone()), cx);
         WriterParticipants::register(self.participant(), cx);
         crate::pool_source::register(self, cx);
+        crate::preflight::register_trigger(self, cx);
     }
 
     /// The active profile, when the feature is on and the pointer names a profile master has.
@@ -758,70 +762,165 @@ impl LaneProfileSource for ProfileLaneSource {
         .floor(lane, location)
     }
 
-    /// Checks nothing yet (a later step verifies the machine); reads master and the lane-table
-    /// commit the dispatcher record names first, so the dispatcher starts with the profile's
-    /// counts. An ended run's commit is read too (counts still answer from master for it), so a
-    /// dispatcher that adopts it finds it read.
+    /// Reads master and the lane-table commit the dispatcher record names first, so the
+    /// dispatcher starts with the profile's counts, then checks the machine with the fast set
+    /// (see [`crate::preflight`]). An ended run's commit is read too (counts still answer from
+    /// master for it), so a dispatcher that adopts it finds it read. The counts are computed
+    /// before the new dispatcher record is written.
     fn verify_dispatcher(&self, project: &str, cx: &mut App) -> Task<Result<(), Vec<Problem>>> {
-        if !self.0.profiles.has_pointer(project) {
-            return Task::ready(Ok(()));
-        }
-        self.watch(project, cx);
-        let commits = [
-            self.repos().verified_commit(project),
-            self.repos().recorded_table_commit(project),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let read = self.read_all(project, commits, cx);
-        cx.background_spawn(async move {
-            read.await;
-            Ok(())
-        })
+        self.preflight(project, PreflightScope::Dispatcher, cx)
     }
 
     /// Reads the commit the lane's job is pinned to (master for a lane with no job) before the
-    /// job is prepared, so its `env` and floors are that commit's. When that commit or the
-    /// lanes' state cannot be read the lane waits: a problem is returned, and the next verify
-    /// reads again. A later step verifies the machine.
+    /// job is prepared, so its `env` and floors are that commit's, then checks the lane's part
+    /// of the machine. When that commit or the lanes' state cannot be read the lane waits: a
+    /// problem is returned, and the next verify reads again.
     fn verify_lane(
         &self,
         project: &str,
         lane: &LaneId,
         cx: &mut App,
     ) -> Task<Result<(), Vec<Problem>>> {
-        if !self.0.profiles.has_pointer(project) {
-            return Task::ready(Ok(()));
-        }
-        self.watch(project, cx);
-        let commit = match self.repos().job_commit(project, lane) {
-            Ok(Some(commit)) => commit,
-            Ok(None) => match self.repos().verified_commit(project) {
-                Some(commit) => commit,
-                None => return Task::ready(Ok(())),
-            },
-            Err(error) => {
-                return Task::ready(Err(vec![unreadable(format!(
-                    "the job of {lane} cannot be read: {error:#}"
-                ))]));
-            }
-        };
-        self.0.commits.note_lane(project, lane, &commit);
-        let read = self.0.commits.load(project, &commit, cx);
-        cx.background_spawn(async move {
-            match read.await {
-                Some(_) => Ok(()),
-                None => Err(vec![unreadable(format!(
-                    "the profile at commit {commit} cannot be read"
-                ))]),
-            }
-        })
+        self.preflight(project, PreflightScope::Lane(lane.clone()), cx)
     }
 }
 
+impl ProfileLaneSource {
+    /// What a preflight of `scope` waits for before it checks the machine; `None` when the
+    /// preflight passes at once (no pointer, or a lane with no commit to read). Only the
+    /// dispatcher and lane scopes read commits, and only here: a process that is not the
+    /// writer reads none until something verifies.
+    pub(crate) fn before_preflight(
+        &self,
+        project: &str,
+        scope: &PreflightScope,
+        cx: &mut App,
+    ) -> Option<Before> {
+        if !self.0.profiles.has_pointer(project) {
+            return None;
+        }
+        match scope {
+            PreflightScope::Run | PreflightScope::Trigger(_) => {
+                let read = self.read_master(project, cx);
+                Some(Before {
+                    read: cx.background_spawn(async move {
+                        read.await;
+                        Ok(())
+                    }),
+                    pinned: None,
+                })
+            }
+            PreflightScope::Dispatcher => {
+                self.watch(project, cx);
+                let commits = [
+                    self.repos().verified_commit(project),
+                    self.repos().recorded_table_commit(project),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let read = self.read_all(project, commits, cx);
+                Some(Before {
+                    read: cx.background_spawn(async move {
+                        read.await;
+                        Ok(())
+                    }),
+                    pinned: None,
+                })
+            }
+            PreflightScope::Lane(lane) => {
+                self.watch(project, cx);
+                let commit = match self.repos().job_commit(project, lane) {
+                    Ok(Some(commit)) => commit,
+                    Ok(None) => self.repos().verified_commit(project)?,
+                    Err(error) => {
+                        return Some(Before {
+                            read: Task::ready(Err(vec![unreadable(format!(
+                                "the job of {lane} cannot be read: {error:#}"
+                            ))])),
+                            pinned: None,
+                        });
+                    }
+                };
+                self.0.commits.note_lane(project, lane, &commit);
+                let read = self.0.commits.load(project, &commit, cx);
+                let pinned = commit.clone();
+                Some(Before {
+                    read: cx.background_spawn(async move {
+                        match read.await {
+                            Some(_) => Ok(()),
+                            None => Err(vec![unreadable(format!(
+                                "the profile at commit {commit} cannot be read"
+                            ))]),
+                        }
+                    }),
+                    pinned: Some(pinned),
+                })
+            }
+        }
+    }
+
+    /// The required secrets the variables `lane` gets at `commit` reference that the writer's
+    /// cache holds no value for. The cache resolves only the secrets of master's live
+    /// variables, never those of a pinned commit, so a secret only an older pinned commit
+    /// references is missing here and the lane waits rather than run with the variable unset.
+    /// Empty in a process that does not keep the project's cache (not the writer), which sets
+    /// no secret-backed variable either.
+    pub(crate) fn lane_secret_problems(
+        &self,
+        project: &str,
+        lane: &LaneId,
+        commit: &str,
+        slug: &str,
+    ) -> Vec<Problem> {
+        if !self.0.secrets.is_open(project) {
+            return Vec::new();
+        }
+        let At::Read(at) = self.0.commits.at(project, commit) else {
+            return Vec::new();
+        };
+        let Some(profile) = at.profiles.get(slug) else {
+            return Vec::new();
+        };
+        let kept = self.0.secrets.names(project);
+        let wanted: BTreeSet<&str> = profile
+            .variable
+            .iter()
+            .filter(|variable| scope_covers(&variable.scope, lane))
+            .filter_map(|variable| variable.secret.as_deref())
+            .filter(|name| {
+                profile
+                    .secrets
+                    .get(*name)
+                    .is_some_and(|secret| secret.required == Some(true))
+            })
+            .collect();
+        wanted
+            .into_iter()
+            .filter(|name| !kept.iter().any(|kept| kept == name))
+            .map(|name| Problem {
+                requirement: format!("secret:{name}"),
+                message: format!("secret '{name}' does not resolve for {lane}"),
+                hint: Some(
+                    "make it available from a source the profile names; the lane's next check \
+                     passes once it resolves"
+                        .to_string(),
+                ),
+            })
+            .collect()
+    }
+}
+
+/// What a preflight waits for before it checks the machine.
+pub(crate) struct Before {
+    /// Resolves once the commits are read, or to the problems that stop the preflight.
+    pub(crate) read: Task<Result<(), Vec<Problem>>>,
+    /// The commit a lane's job is pinned to.
+    pub(crate) pinned: Option<String>,
+}
+
 /// The problem that keeps a lane waiting while its profile values cannot be read.
-fn unreadable(message: String) -> Problem {
+pub(crate) fn unreadable(message: String) -> Problem {
     Problem {
         requirement: "project profile".to_string(),
         message,

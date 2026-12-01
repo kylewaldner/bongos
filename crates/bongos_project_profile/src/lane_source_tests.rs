@@ -224,6 +224,17 @@ impl ProfileRepos for FakeRepos {
     }
 }
 
+/// Whether a start's check got as far as the profile: these tests are about what is read from
+/// the commits, and say nothing of the machine, which a profile of fixed paths does not match.
+fn profile_was_read(outcome: Result<(), Vec<bongos_lanes::Problem>>) -> bool {
+    match outcome {
+        Ok(()) => true,
+        Err(problems) => problems
+            .iter()
+            .all(|problem| problem.requirement != "project profile"),
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) repos: Arc<FakeRepos>,
     pub(crate) profiles: ProjectProfiles,
@@ -259,13 +270,13 @@ impl Harness {
     pub(crate) fn start_dispatcher(&self, cx: &mut TestAppContext) -> bool {
         let verify = cx.update(|cx| self.source.verify_dispatcher(PROJECT, cx));
         cx.run_until_parked();
-        futures::executor::block_on(verify).is_ok()
+        profile_was_read(futures::executor::block_on(verify))
     }
 
     pub(crate) fn start_job(&self, lane: &LaneId, cx: &mut TestAppContext) -> bool {
         let verify = cx.update(|cx| self.source.verify_lane(PROJECT, lane, cx));
         cx.run_until_parked();
-        futures::executor::block_on(verify).is_ok()
+        profile_was_read(futures::executor::block_on(verify))
     }
 
     /// The job values of `lane` as 48 asks for them once its `verify_lane` resolved.

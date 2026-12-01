@@ -29,6 +29,10 @@ use crate::verify::{CHECK_DEADLINE, NO_PROFILE, NOT_REVIEWED, Status, VerifyRepo
 #[path = "facts_tests.rs"]
 mod facts_tests;
 
+/// The preflight, over the same machine.
+#[path = "preflight_tests.rs"]
+mod preflight_tests;
+
 /// The machine as a test sets it: the mount table, devices and free space by path prefix,
 /// drive labels, the host, the tools on `PATH` and the environment. A path under `hang` never
 /// answers: its jobs run on a thread of their own that blocks until the test ends.
