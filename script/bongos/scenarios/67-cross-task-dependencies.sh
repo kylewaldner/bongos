@@ -631,11 +631,9 @@ focus_center
 wkeys e
 choose "Strip picker / step 1"
 choose "Modal minibuffer / step 3"
-LAST_SCREEN=$(screen_hash)
+# The unblock point is asked next; answering it refuses the edge with a toast and closes the picker.
+# act waits for the screen to change after the key and then to settle, so the toast is up after it.
 act keys Return
-# The refusal is a toast and the picker closes: wait for the screen to change, then to settle.
-poll 30 "the cycle refusal to show" screen_changed || fail "the screen did not change after the cycle edge was chosen"
-wait_for_settled
 shot dependencies-cycle-refused
 frame_has_ui dependencies-cycle-refused
 git -C "$REPO" grep -qF "$A3_ID" main -- definitions/tasks/strip-picker && fail "the cycle edge landed in master"
