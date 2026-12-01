@@ -20,6 +20,7 @@
 //! ([`trees_view`]).
 
 pub mod confirm;
+pub mod edge_scope;
 pub mod edits;
 pub mod edits_view;
 pub mod facts;
@@ -76,6 +77,7 @@ pub fn is_on() -> bool {
 /// follows the setting from then on. Call after `bongos_lanes::init`.
 pub fn init(cx: &mut App) {
     GraphEditsSettings::register(cx);
+    edge_scope::follow(cx);
     register_approval(cx);
     register_landing_checks(cx);
     register_rebalancer(cx);
@@ -189,6 +191,8 @@ fn check_projects_when_on(
 
 #[cfg(test)]
 mod confirm_tests;
+#[cfg(test)]
+mod edge_scope_tests;
 #[cfg(test)]
 mod edits_tests;
 #[cfg(test)]
