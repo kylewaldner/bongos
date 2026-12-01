@@ -31,3 +31,5 @@ mod confirmation_tests;
 mod model_tests;
 #[cfg(test)]
 mod requirements_tests;
+#[cfg(test)]
+mod scheduler_tests;
