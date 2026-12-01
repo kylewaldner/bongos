@@ -111,6 +111,7 @@ async fn with_the_setting_on_the_picker_lists_cousins_and_stores_the_id(cx: &mut
 #[gpui::test]
 async fn with_the_setting_off_the_picker_lists_siblings_only(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
+    set_cross_task_edges(cx, false);
     harness
         .run(cx, "task::AddEdge", &[Input::Pick("beta")])
         .await;

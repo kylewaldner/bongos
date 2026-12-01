@@ -760,6 +760,21 @@ false in user settings to turn it off.
   lists pending and landed edits, newest first (`enter` opens the run, `g` refreshes, `l` the landing
   view); `C-c f L r` `repository: show trees`. `graph: dump` is a debug command with no key.
 
+## Dependencies across tasks
+
+A task can wait on a leaf or a step of another task, not only on a sibling.
+
+- **Adding an edge.** `task: add edge` (`C-c w e`) picks the task to wait on, and a step of it if
+  you want one. The waiting task shows `needs <task> / step N`. `task: remove edge` (`C-c w E`)
+  takes it away.
+- **Blockers.** `task: show blockers` (`C-c w W`) lists what a task is waiting on.
+- **Lanes.** The lane picker holds a leaf behind its blockers and reports the reason, a
+  dependency or a shared area, so you can see why it has not started.
+- **Landings.** A landing that would remove a blocker is refused.
+- **Cycles.** An edge that would close a cycle is refused, and the message names the chain.
+- **Setting.** `work.cross_task_edges` is on by default. Set it to `false` to allow edges between
+  siblings only.
+
 ## Pools, queues and triggers
 
 Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues
