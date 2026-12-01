@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use bongos_project_profile_model::confirmation::Files;
+
 pub const PROFILES_FOLDER: &str = "profiles";
 pub const LANES_FOLDER: &str = "lanes";
 pub const POOLS_FOLDER: &str = "pools";
@@ -17,20 +19,40 @@ pub const PROFILE_FILE: &str = "profile.toml";
 /// The largest file read; a bigger one is left out (the schema check limits file sizes).
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The texts of the relevant files, by path relative to `definitions/`, and the links among
-/// them that leave the folder.
+/// The texts of the relevant files, by path relative to `definitions/`, the bytes of every
+/// file under `profiles/` (what a confirmation copies and compares), and the links among them
+/// that leave the folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DefinitionFiles {
     files: BTreeMap<String, String>,
+    profile_bytes: BTreeMap<String, Vec<u8>>,
     escaping: BTreeSet<String>,
 }
 
 impl DefinitionFiles {
+    /// The files given as texts; those under `profiles/` are also the profile folders' bytes.
     pub fn new(files: impl IntoIterator<Item = (String, String)>) -> Self {
+        let files: BTreeMap<String, String> = files.into_iter().collect();
+        let profile_bytes = files
+            .iter()
+            .filter(|(path, _)| path.starts_with("profiles/"))
+            .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
+            .collect();
         Self {
-            files: files.into_iter().collect(),
+            files,
+            profile_bytes,
             escaping: BTreeSet::new(),
         }
+    }
+
+    /// Every file of the folder `profiles/<slug>/`, by path inside that folder. A symbolic link
+    /// is not a file of the folder.
+    pub fn profile_folder(&self, slug: &str) -> Files {
+        let prefix = format!("profiles/{slug}/");
+        self.profile_bytes
+            .iter()
+            .filter_map(|(path, bytes)| Some((path.strip_prefix(&prefix)?.to_string(), bytes.clone())))
+            .collect()
     }
 
     /// Marks `path` as a symbolic link that leaves the project.
@@ -98,11 +120,21 @@ impl DefinitionFiles {
                 }
             } else if kind.is_dir() {
                 self.walk(&path, &relative, root);
-            } else if kind.is_file() && is_read(&relative) {
+            } else if kind.is_file() {
                 let small = entry
                     .metadata()
                     .is_ok_and(|metadata| metadata.len() <= MAX_FILE_BYTES);
-                if small && let Ok(text) = std::fs::read_to_string(&path) {
+                if !small {
+                    continue;
+                }
+                if relative.starts_with("profiles/")
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    self.profile_bytes.insert(relative.clone(), bytes);
+                }
+                if is_read(&relative)
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                {
                     self.files.insert(relative, text);
                 }
             }
