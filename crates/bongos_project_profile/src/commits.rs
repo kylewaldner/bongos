@@ -26,7 +26,7 @@ use crate::profiles::{MasterProfile, MasterProfiles};
 use crate::store::is_slug;
 
 /// How many commits are kept parsed for one project; the least recently used goes first, never
-/// master's.
+/// master's, the counts' or one a lane's job is pinned to.
 pub const KEPT_COMMITS: usize = 32;
 
 /// What the repository side of a project answers.
@@ -41,6 +41,12 @@ pub trait ProfileRepos: Send + Sync + 'static {
 
     /// The lane-table commit the project's dispatcher adopted, while its run has not ended.
     fn table_commit(&self, project: &str) -> Option<String>;
+
+    /// The lane-table commit the project's dispatcher record names, whether or not its run
+    /// ended: the commit a dispatcher started from that record adopts.
+    fn recorded_table_commit(&self, project: &str) -> Option<String> {
+        self.table_commit(project)
+    }
 
     /// The definition files of `commit`, read from the repository's objects.
     fn read(&self, project: &str, commit: &str) -> BoxFuture<'static, Result<DefinitionFiles>>;
@@ -113,6 +119,9 @@ struct Cache {
     master: HashMap<String, String>,
     /// The commit lane counts were last answered from, by project.
     counts: HashMap<String, String>,
+    /// The commit each lane's job was last verified at, by project: the commits running jobs
+    /// are pinned to, which eviction keeps.
+    lanes: HashMap<String, HashMap<LaneId, String>>,
 }
 
 /// The commits read so far, by project.
@@ -238,6 +247,16 @@ impl ProfileCommits {
             .insert(project.to_string(), commit.to_string());
     }
 
+    /// Records that the job of `lane` in `project` is pinned to `commit`, replacing the commit
+    /// the lane's previous job was pinned to; eviction keeps it.
+    pub fn note_lane(&self, project: &str, lane: &LaneId, commit: &str) {
+        self.cache()
+            .lanes
+            .entry(project.to_string())
+            .or_default()
+            .insert(lane.clone(), commit.to_string());
+    }
+
     /// The commit master was last answered from, while it is still read.
     pub fn last_master(&self, project: &str) -> Option<(String, Arc<CommitProfiles>)> {
         let commit = self.cache().master.get(project).cloned()?;
@@ -258,11 +277,18 @@ impl ProfileCommits {
 }
 
 /// Drops `project`'s least recently used commits beyond [`KEPT_COMMITS`], failed ones first,
-/// never the last master or counts commit.
+/// never the last master or counts commit nor one a lane's job is pinned to.
 fn evict(cache: &mut Cache, project: &str) {
     let keep: BTreeSet<&String> = [cache.master.get(project), cache.counts.get(project)]
         .into_iter()
         .flatten()
+        .chain(
+            cache
+                .lanes
+                .get(project)
+                .into_iter()
+                .flat_map(|lanes| lanes.values()),
+        )
         .collect();
     let mut candidates: Vec<(u64, String)> = cache
         .slots
@@ -336,6 +362,22 @@ impl OpenRepos {
             .map(|loaded| loaded.repo().clone())
             .find(|repo| repo.location().id == project)
     }
+
+    /// The project's dispatcher record, `None` when there is none or it cannot be read.
+    fn dispatcher_record(&self, project: &str) -> Option<DispatcherRecord> {
+        let repo = self.repo(project)?;
+        let record = repo.state()?.read(|read| {
+            read.kv(LANES_NAMESPACE)
+                .get(DISPATCHER_KEY)?
+                .map(|value| value.try_into::<DispatcherRecord>())
+                .transpose()
+                .context("reading the dispatcher record")
+        });
+        record.unwrap_or_else(|error| {
+            log::warn!("project profile: {error:#}");
+            None
+        })
+    }
 }
 
 impl ProfileRepos for OpenRepos {
@@ -365,22 +407,13 @@ impl ProfileRepos for OpenRepos {
     }
 
     fn table_commit(&self, project: &str) -> Option<String> {
-        let repo = self.repo(project)?;
-        let record = repo.state()?.read(|read| {
-            read.kv(LANES_NAMESPACE)
-                .get(DISPATCHER_KEY)?
-                .map(|value| value.try_into::<DispatcherRecord>())
-                .transpose()
-                .context("reading the dispatcher record")
-        });
-        match record {
-            Ok(Some(record)) if record.ended.is_none() => record.table_commit,
-            Ok(_) => None,
-            Err(error) => {
-                log::warn!("project profile: {error:#}");
-                None
-            }
-        }
+        self.dispatcher_record(project)
+            .filter(|record| record.ended.is_none())?
+            .table_commit
+    }
+
+    fn recorded_table_commit(&self, project: &str) -> Option<String> {
+        self.dispatcher_record(project)?.table_commit
     }
 
     fn read(&self, project: &str, commit: &str) -> BoxFuture<'static, Result<DefinitionFiles>> {

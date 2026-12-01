@@ -5,7 +5,7 @@
 //! A stale entry, one naming a lane kind the lane table of the same commit no longer declares,
 //! is ignored here: it gives no count, and no kind, binding or lane values.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use bongos_lanes_model::{EnvEdit, LaneId};
@@ -118,13 +118,11 @@ impl ProfileAt<'_> {
 
     /// The least free space, in bytes, the disk of `location` of `lane` must keep: the larger of
     /// the binding's `floors_gb` for the location and the `floor_gb` of the drive the location
-    /// is on. Location names are 48's: `<dir>`, `<dir>-base`, `tree:<repo>`, `tree:<repo>:base`.
+    /// is on. Location names are 48's: `<dir>`, `<dir>-base`, `tree:<repo>`, `tree:<repo>:base`;
+    /// `floors_gb` names the profile's dir or repository, as `dirs` and `trees` do.
     pub fn floor(&self, lane: &LaneId, location: &str) -> Option<u64> {
         let binding = self.binding(lane)?;
-        let own = binding
-            .floors_gb
-            .get(location)
-            .map(|gb| gb.saturating_mul(GB));
+        let own = by_location(&binding.floors_gb, location).map(|gb| gb.saturating_mul(GB));
         let drive = binding_location(binding, location)
             .map(|place| place.drive.as_ref().or(binding.drive.as_ref()))
             .and_then(|drive| self.profile.drives.get(drive?))
@@ -251,17 +249,25 @@ pub fn pattern_matches(pattern: &str, lane: &LaneId) -> bool {
 
 /// The place of the binding a 48 location name stands for.
 fn binding_location<'a>(binding: &'a LaneBinding, location: &str) -> Option<&'a Location> {
-    if let Some(tree) = location.strip_prefix("tree:") {
-        return binding.trees.get(tree).or_else(|| {
-            tree.strip_suffix(":base")
-                .and_then(|repo| binding.trees.get(repo))
-        });
+    if location.starts_with("tree:") {
+        by_location(&binding.trees, location)
+    } else {
+        by_location(&binding.dirs, location)
     }
-    binding.dirs.get(location).or_else(|| {
-        location
-            .strip_suffix("-base")
-            .and_then(|dir| binding.dirs.get(dir))
-    })
+}
+
+/// The entry of `map`, keyed by a profile's dir or repository name, that a 48 location name
+/// stands for: `tree:<repo>` and `tree:<repo>:base` map to `<repo>`, `<dir>-base` to `<dir>`
+/// (a dir literally named `<dir>-base` wins).
+fn by_location<'a, T>(map: &'a BTreeMap<String, T>, location: &str) -> Option<&'a T> {
+    match location.strip_prefix("tree:") {
+        Some(tree) => map
+            .get(tree)
+            .or_else(|| tree.strip_suffix(":base").and_then(|repo| map.get(repo))),
+        None => map
+            .get(location)
+            .or_else(|| location.strip_suffix("-base").and_then(|dir| map.get(dir))),
+    }
 }
 
 fn value_text(value: &toml::Value) -> String {

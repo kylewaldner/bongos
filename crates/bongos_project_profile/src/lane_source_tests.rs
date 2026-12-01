@@ -94,6 +94,8 @@ fn machine() -> MachineTokens {
 struct FakeRepos {
     verified: Mutex<Option<String>>,
     table: Mutex<Option<String>>,
+    /// The table commit of an ended run's dispatcher record.
+    recorded: Mutex<Option<String>>,
     jobs: Mutex<HashMap<LaneId, Option<String>>>,
     jobs_unreadable: Mutex<bool>,
     files: Arc<Mutex<HashMap<String, DefinitionFiles>>>,
@@ -174,6 +176,14 @@ impl ProfileRepos for FakeRepos {
         (project == PROJECT)
             .then(|| self.table.lock().unwrap().clone())
             .flatten()
+    }
+
+    fn recorded_table_commit(&self, project: &str) -> Option<String> {
+        self.table_commit(project).or_else(|| {
+            (project == PROJECT)
+                .then(|| self.recorded.lock().unwrap().clone())
+                .flatten()
+        })
     }
 
     fn read(&self, _project: &str, commit: &str) -> BoxFuture<'static, Result<DefinitionFiles>> {
@@ -439,21 +449,110 @@ async fn a_lane_pinned_to_an_older_commit_keeps_that_commits_values(cx: &mut Tes
     assert_eq!(repos.reads_of("c1"), 1);
     assert_eq!(repos.reads_of("c2"), 1);
 
-    // A job pinned to a commit that cannot be read gets no values, not master's, and the
-    // failure is not kept: once it can be read, the next job gets its values.
+    // When the lanes' state cannot be read no lane gets values.
+    *repos.jobs_unreadable.lock().unwrap() = true;
+    assert_eq!(harness.source.env(PROJECT, &canary), []);
+    assert_eq!(harness.source.floor(PROJECT, &canary, "target"), None);
+}
+
+#[gpui::test]
+async fn a_lane_waits_while_its_profile_cannot_be_read(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    let source = &harness.source;
+    repos.commit("c1", files(&desk(2, "one", 20)));
+    repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+
+    // A job pinned to a commit that cannot be read: the lane's check fails, so the job is not
+    // started with no values, and it never gets master's.
     let broken = lane("build", 4);
     repos.job(broken.clone(), Some("c9"));
-    assert_eq!(harness.job(&broken, cx), (vec![], None));
+    let verify = cx.update(|cx| source.verify_lane(PROJECT, &broken, cx));
+    cx.run_until_parked();
+    let problems = futures::executor::block_on(verify).unwrap_err();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].requirement, "project profile");
+    assert_eq!(
+        problems[0].message,
+        "the profile at commit c9 cannot be read"
+    );
+    assert!(problems[0].hint.is_some());
+    assert_eq!(source.env(PROJECT, &broken), []);
+    assert_eq!(source.floor(PROJECT, &broken, "target"), None);
+
+    // The failure is not kept: once the commit can be read the next check passes and the job
+    // gets its values.
     repos.commit("c9", files(&desk(2, "nine", 40)));
     let (env, floor) = harness.job(&broken, cx);
     assert_eq!(env[0], set("FLAG", "nine"));
     assert_eq!(floor, Some(40 * GB));
     assert_eq!(repos.reads_of("c9"), 2);
 
-    // When the lanes' state cannot be read no lane gets values.
+    // The lanes' state cannot be read: the check fails, and passes again once it can be read.
     *repos.jobs_unreadable.lock().unwrap() = true;
-    assert_eq!(harness.source.env(PROJECT, &canary), []);
-    assert_eq!(harness.source.floor(PROJECT, &canary, "target"), None);
+    let verify = cx.update(|cx| source.verify_lane(PROJECT, &broken, cx));
+    let problems = futures::executor::block_on(verify).unwrap_err();
+    assert_eq!(problems[0].requirement, "project profile");
+    assert!(!harness.start_job(&broken, cx));
+    *repos.jobs_unreadable.lock().unwrap() = false;
+    assert!(harness.start_job(&broken, cx));
+
+    // With no verified commit there is nothing to read: a lane with no job does not wait.
+    *repos.verified.lock().unwrap() = None;
+    assert!(harness.start_job(&lane("build", 7), cx));
+}
+
+#[gpui::test]
+async fn eviction_keeps_the_commits_lanes_are_pinned_to(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    repos.commit("c0", files(&desk(2, "zero", 20)));
+    repos.commit("master", files(&desk(2, "master", 30)));
+    repos.verify("master");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+
+    let held = lane("build", 1);
+    let busy = lane("build", 2);
+    repos.job(held.clone(), Some("c0"));
+    assert!(harness.start_job(&held, cx));
+    // Another lane runs more jobs, each on a new commit, than the cache keeps.
+    let churn = crate::commits::KEPT_COMMITS + 8;
+    for index in 0..churn {
+        let commit = format!("n{index}");
+        repos.commit(&commit, files(&desk(2, &commit, 25)));
+        repos.job(busy.clone(), Some(&commit));
+        assert!(harness.start_job(&busy, cx));
+    }
+    // The held lane's commit was kept: its values answer with no new read.
+    assert_eq!(harness.source.env(PROJECT, &held)[0], set("FLAG", "zero"));
+    assert!(harness.start_job(&held, cx));
+    assert_eq!(repos.reads_of("c0"), 1);
+    // A commit no lane is pinned to any more was dropped, and is read again when asked for.
+    repos.job(busy.clone(), Some("n0"));
+    assert!(harness.start_job(&busy, cx));
+    assert_eq!(repos.reads_of("n0"), 2);
+}
+
+#[gpui::test]
+async fn the_dispatcher_reads_an_ended_runs_table_commit(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    repos.commit("c1", files(&desk(2, "one", 20)));
+    repos.commit("c0", files(&desk(7, "zero", 20)));
+    repos.verify("c1");
+    *repos.recorded.lock().unwrap() = Some("c0".to_string());
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    assert_eq!(repos.reads_of("c0"), 1);
+    // Counts of an ended run still come from master.
+    assert_eq!(harness.source.count(PROJECT, "build"), Some(2));
+    // A new run adopting that commit finds it read.
+    repos.adopt(Some("c0"));
+    assert_eq!(harness.source.count(PROJECT, "build"), Some(7));
+    assert_eq!(repos.reads_of("c0"), 1);
 }
 
 fn parsed(text: &str) -> bongos_project_profile_model::Profile {
@@ -593,9 +692,22 @@ fn floors_are_bytes_from_the_lane_and_its_drive() {
     };
     let build = lane("build", 1);
     assert_eq!(values.floor(&build, "target"), Some(25_000_000_000));
-    assert_eq!(values.floor(&build, "target-base"), Some(10 * GB));
-    // A tree on the lane's drive keeps the drive's floor.
+    // A base location takes its dir's floor.
+    assert_eq!(values.floor(&build, "target-base"), Some(25 * GB));
+    // A tree on the lane's drive with no floor of its own keeps the drive's.
     assert_eq!(values.floor(&build, "tree:app"), Some(10 * GB));
+    // A tree's floor is named by its repository, for the tree and its base.
+    let trees = parsed(&desk(2, "on", 25).replace(
+        "floors_gb = { target = 25 }",
+        "floors_gb = { target = 25, app = 30 }",
+    ));
+    let tree_values = ProfileAt {
+        profile: &trees,
+        slug: "desk",
+        kinds: None,
+    };
+    assert_eq!(tree_values.floor(&build, "tree:app"), Some(30 * GB));
+    assert_eq!(tree_values.floor(&build, "tree:app:base"), Some(30 * GB));
     assert_eq!(values.floor(&build, "scratch"), None);
     assert_eq!(values.floor(&lane("review", 1), "target"), None);
     let low = parsed(&desk(2, "on", 5));

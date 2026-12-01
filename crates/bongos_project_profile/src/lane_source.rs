@@ -14,8 +14,10 @@
 //!
 //! A commit not read yet, or whose read failed, gives no job values: a lane never gets another
 //! commit's environment or floors. Its `verify_lane` reads the job's commit before the job is
-//! prepared, so a job normally finds its commit read. While a newly adopted commit is still being
-//! read, counts keep answering from the commit they were last read at, and move once it is read.
+//! prepared, so a job normally finds its commit read; when the commit or the lanes' state cannot
+//! be read, `verify_lane` fails and the lane waits for its next check. While a newly adopted
+//! commit is still being read, counts keep answering from the commit they were last read at, and
+//! move once it is read.
 //!
 //! The lane locations, the worktree root and the verify checks answer as with no profile until
 //! later steps fill them. Variables backed by a secret stay unresolved: no value is set for them.
@@ -337,8 +339,10 @@ impl LaneProfileSource for ProfileLaneSource {
         .floor(lane, location)
     }
 
-    /// Checks nothing yet (a later step verifies the machine); reads master and the adopted
-    /// lane-table commit first, so the dispatcher starts with the profile's counts.
+    /// Checks nothing yet (a later step verifies the machine); reads master and the lane-table
+    /// commit the dispatcher record names first, so the dispatcher starts with the profile's
+    /// counts. An ended run's commit is read too (counts still answer from master for it), so a
+    /// dispatcher that adopts it finds it read.
     fn verify_dispatcher(&self, project: &str, cx: &mut App) -> Task<Result<(), Vec<Problem>>> {
         if !self.0.profiles.has_pointer(project) {
             return Task::ready(Ok(()));
@@ -346,7 +350,7 @@ impl LaneProfileSource for ProfileLaneSource {
         self.watch(project, cx);
         let commits = [
             self.repos().verified_commit(project),
-            self.repos().table_commit(project),
+            self.repos().recorded_table_commit(project),
         ]
         .into_iter()
         .flatten()
@@ -358,9 +362,10 @@ impl LaneProfileSource for ProfileLaneSource {
         })
     }
 
-    /// Checks nothing yet (a later step verifies the machine); reads the commit the lane's job
-    /// is pinned to (master for a lane with no job) before the job is prepared, so its `env`
-    /// and floors are that commit's.
+    /// Reads the commit the lane's job is pinned to (master for a lane with no job) before the
+    /// job is prepared, so its `env` and floors are that commit's. When that commit or the
+    /// lanes' state cannot be read the lane waits: a problem is returned, and the next verify
+    /// reads again. A later step verifies the machine.
     fn verify_lane(
         &self,
         project: &str,
@@ -372,15 +377,40 @@ impl LaneProfileSource for ProfileLaneSource {
         }
         self.watch(project, cx);
         let commit = match self.repos().job_commit(project, lane) {
-            Ok(Some(commit)) => Some(commit),
-            Ok(None) => self.repos().verified_commit(project),
-            Err(_) => None,
+            Ok(Some(commit)) => commit,
+            Ok(None) => match self.repos().verified_commit(project) {
+                Some(commit) => commit,
+                None => return Task::ready(Ok(())),
+            },
+            Err(error) => {
+                return Task::ready(Err(vec![unreadable(format!(
+                    "the job of {lane} cannot be read: {error:#}"
+                ))]));
+            }
         };
-        let read = self.read_all(project, commit.into_iter().collect(), cx);
+        self.0.commits.note_lane(project, lane, &commit);
+        let read = self.0.commits.load(project, &commit, cx);
         cx.background_spawn(async move {
-            read.await;
-            Ok(())
+            match read.await {
+                Some(_) => Ok(()),
+                None => Err(vec![unreadable(format!(
+                    "the profile at commit {commit} cannot be read"
+                ))]),
+            }
         })
+    }
+}
+
+/// The problem that keeps a lane waiting while its profile values cannot be read.
+fn unreadable(message: String) -> Problem {
+    Problem {
+        requirement: "project profile".to_string(),
+        message,
+        hint: Some(
+            "the lane waits and its next check reads the profile again; see the log for the \
+             cause"
+                .to_string(),
+        ),
     }
 }
 
