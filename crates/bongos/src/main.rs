@@ -643,6 +643,12 @@ fn main() {
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
+        bongos_scratch::init_notes(
+            bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
+            Arc::new(bongos_scratch::SystemClock),
+            languages.clone(),
+            cx,
+        );
         bongos_graph::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
