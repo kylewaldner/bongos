@@ -42,6 +42,16 @@ echo -n "" >"$OUTPUT_FILE"
     echo -e "\nThe HCL, Terraform and Terraform Vars queries in crates/bongos_languages/src/hcl, terraform and terraform-vars are from zed-extensions/terraform (Zed Industries, Inc.), licensed Apache-2.0.\n"
     cat crates/bongos_languages/LICENSE-TERRAFORM-EXTENSION
 
+    echo -e "\n# ###### FONT LICENSES ######"
+    for font_dir in assets/fonts/*/; do
+        for font_license in "${font_dir}OFL.txt" "${font_dir}license.txt"; do
+            if [ -f "$font_license" ]; then
+                echo -e "\n## $(basename "$font_dir")\n"
+                cat "$font_license"
+            fi
+        done
+    done
+
     echo -e "\n# ###### CODE LICENSES ######\n"
 } >>"$OUTPUT_FILE"
 
