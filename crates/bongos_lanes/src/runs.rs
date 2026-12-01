@@ -146,6 +146,16 @@ impl LaneRuns {
         })
     }
 
+    /// The lanes state of the project whose owner records name the top-level task `top`.
+    /// `None` when no project's do.
+    pub fn state_owning(&self, top: &TaskId) -> Option<LanesState> {
+        self.read()
+            .projects
+            .values()
+            .find(|state| state.owners.contains_key(top))
+            .cloned()
+    }
+
     /// Whether a restore holds new lane work back in `project_id`.
     pub fn is_held(&self, project_id: &str) -> bool {
         self.read().holds.contains_key(project_id)

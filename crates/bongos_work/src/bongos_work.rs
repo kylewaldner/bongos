@@ -6,6 +6,7 @@
 pub mod actions;
 mod artifacts;
 mod backup_commands;
+mod blockers;
 mod changes;
 mod commands;
 mod convert_commands;
@@ -53,6 +54,7 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
+pub use blockers::{BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text};
 pub use changes::CHANGES_INTERVAL;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
@@ -62,6 +64,7 @@ pub use detail::{
     show_details_with_sources,
 };
 pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
+pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
@@ -204,6 +207,8 @@ impl WorkStore {
 
 #[cfg(test)]
 mod artifact_tests;
+#[cfg(test)]
+mod blockers_tests;
 #[cfg(test)]
 mod branch_start_tests;
 #[cfg(test)]

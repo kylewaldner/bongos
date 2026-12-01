@@ -9,12 +9,15 @@ use bongos_work_model::graph::state_label;
 use bongos_work_model::rules::{EdgeKind, Place};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{EdgeScope, Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
-use gpui::{Context, Window};
+use editor::{Editor, MultiBuffer};
+use gpui::{AppContext as _, Context, Window};
+use language::Capability;
 use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::WorkSettings;
 use crate::actions::task;
+use crate::blockers::{BLOCKERS_TITLE, BlockerSources, blockers_text};
 use crate::commands::{ready, show_toast, submit, with_task};
 use crate::modals::{self, Then};
 
@@ -428,14 +431,62 @@ fn show_blockers(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
         "Show what blocks which task?",
         "There is no task to show",
         |task, _| task.file.is_some(),
-        Box::new(|id, workspace, _, cx| {
+        Box::new(|id, workspace, window, cx| {
             let Some(tree) = ready(workspace, cx) else {
                 return;
             };
-            let message = blockers_message(&tree, &id);
-            show_toast(workspace, message, cx);
+            let sources = cx
+                .try_global::<BlockerSources>()
+                .cloned()
+                .unwrap_or_default();
+            let text = {
+                let app: &gpui::App = cx;
+                blockers_text(&tree, &id, &|project, task, top| {
+                    sources.standing(project, task, top, app)
+                })
+            };
+            open_blockers_buffer(text, workspace, window, cx);
         }),
     );
+}
+
+/// Opens `text` in a new read-only buffer, in memory only.
+fn open_blockers_buffer(
+    text: String,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let buffer = project.update(cx, |project, cx| project.create_buffer(None, false, cx));
+    cx.spawn_in(window, async move |workspace, cx| {
+        let Ok(buffer) = buffer.await else {
+            workspace
+                .update(cx, |workspace, cx| {
+                    show_toast(workspace, "Could not open the blockers".to_string(), cx)
+                })
+                .ok();
+            return;
+        };
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_text(text, cx);
+            buffer.set_capability(Capability::ReadOnly, cx);
+        });
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let multi_buffer = cx
+                    .new(|cx| MultiBuffer::singleton(buffer, cx).with_title(BLOCKERS_TITLE.into()));
+                let editor = cx.new(|cx| {
+                    let mut editor =
+                        Editor::for_multibuffer(multi_buffer, Some(project), window, cx);
+                    editor.set_read_only(true);
+                    editor
+                });
+                workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+            })
+            .ok();
+    })
+    .detach();
 }
 
 fn set_unblock_point(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
