@@ -15,6 +15,10 @@
 //!   confirmed profile's, never master's. Before any confirmation a probe fails "not reviewed"
 //!   and a tool version check is skipped "not reviewed", and nothing runs. When master's folder
 //!   differs from the confirmed copy an advisory line says how many scripts changed.
+//! - What an install recorded is checked too: every directory, link and file the manifest
+//!   records as made (`manifest:<action id>`) and every name of an installed environment file
+//!   (`variable:<scope>:<name>`). An entry an interrupted install left `started` is settled
+//!   first by checking the machine; that writes the manifest, never the machine.
 //! - With no active profile verify reports "no project profile is active on this machine" and
 //!   passes.
 
@@ -27,7 +31,11 @@ use std::time::Duration;
 use bongos_lanes_model::LaneId;
 use bongos_project_profile_model::catalog::glob_matches;
 use bongos_project_profile_model::confirmation::Comparison;
-use bongos_project_profile_model::requirements::{GB, Kind, Requirement, SecretSource};
+use bongos_project_profile_model::confirmation::sha256_hex;
+use bongos_project_profile_model::manifest::env_file_names;
+use bongos_project_profile_model::requirements::{
+    GB, Kind, Recorded, Requirement, SecretSource, installed,
+};
 use bongos_project_repo::RepositoryLocations;
 use bongos_work::WorkSettings;
 use futures::FutureExt as _;
@@ -41,6 +49,7 @@ use crate::machine_facts::MachineFacts;
 use crate::profile_settings::ProjectProfileSettings;
 use crate::profiles::ProjectProfiles;
 use crate::secrets::{Resolved, SecretReader};
+use crate::store::Store;
 
 pub fn init(_cx: &mut App) {}
 
@@ -159,8 +168,11 @@ impl ProfileLaneSource {
             read.await;
             let prepared = cx.update(|cx| {
                 let inputs = this.verify_inputs(&project)?;
-                let scripts = Scripts::read(this.profiles().store(), &project, &inputs.slug);
-                let requirements = select(trusted_requirements(&inputs, &scripts), &scope);
+                let store = this.profiles().store();
+                let scripts = Scripts::read(store, &project, &inputs.slug);
+                let mut requirements = trusted_requirements(&inputs, &scripts);
+                requirements.extend(recorded_requirements(store, &project, &inputs.slug));
+                let requirements = select(requirements, &scope);
                 let comparison = this.comparison(&project);
                 Some((
                     inputs.slug,
@@ -252,6 +264,31 @@ pub(crate) fn trusted_requirements(inputs: &VerifyInputs, scripts: &Scripts) -> 
             .filter(runs),
     );
     out
+}
+
+/// The requirements of what the install of `slug` recorded, after settling any entry an
+/// interrupted install left started. A manifest that cannot be read gives none, and says so in
+/// the log.
+fn recorded_requirements(store: &Store, project: &str, slug: &str) -> Vec<Requirement> {
+    // An entry is settled at the time this verify looked.
+    let now = chrono::Utc::now();
+    if let Err(error) = crate::install::settle_started(store, project, slug, now) {
+        log::warn!(
+            "project profile: the install record of {slug} in {project} could not be settled: \
+             {error:#}"
+        );
+    }
+    match store.read_manifest(project, slug) {
+        Ok(Some(manifest)) => installed(&manifest),
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            log::warn!(
+                "project profile: the install record of {slug} in {project} cannot be read: \
+                 {error:#}"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// `~` and `~/...` are the home directory.
@@ -660,6 +697,29 @@ fn check<'a>(
             })
             .boxed_local()
         }
+        Kind::Manifest { recorded, .. } => {
+            let about = recorded
+                .first()
+                .map(|recorded| match recorded {
+                    Recorded::Directory { path }
+                    | Recorded::Link { path, .. }
+                    | Recorded::File { path, .. } => path.clone(),
+                })
+                .unwrap_or_default();
+            on_disk(checker, about, move |_| check_recorded(&recorded)).boxed_local()
+        }
+        Kind::Variable { scope, name, file } => on_disk(checker, file.clone(), move |_| {
+            let holds = std::fs::read_to_string(&file)
+                .is_ok_and(|text| env_file_names(&text).contains(&name));
+            if holds {
+                ok()
+            } else {
+                failed(format!(
+                    "variable {name} is missing from the environment file for {scope}"
+                ))
+            }
+        })
+        .boxed_local(),
         Kind::Unexpandable { what, error } => {
             futures::future::ready(failed(format!("{what}: {error}"))).boxed_local()
         }
@@ -724,8 +784,24 @@ async fn check_tool_version(checker: &Checker, name: String) -> Status {
             "tool '{name}' has no version command in the confirmed copy"
         ));
     };
+    // A program named by a path inside the profile folder runs only from the confirmed copy
+    // with the recorded bytes; a bare name is looked up on PATH and an absolute path is the
+    // machine's own tool.
+    let program = if program.contains('/') && !program.starts_with('/') {
+        match copy.trusted(program) {
+            Ok(path) => path,
+            Err(why) => {
+                return failed(format!(
+                    "tool '{name}' version command {program} {}",
+                    untrusted_text(&why)
+                ));
+            }
+        }
+    } else {
+        PathBuf::from(program)
+    };
     let ran = run_confirmed(
-        program.clone(),
+        program,
         args.to_vec(),
         copy.dir().to_path_buf(),
         TOOL_VERSION_TIMEOUT,
@@ -820,7 +896,7 @@ fn check_machine(
 
 /// Whether `mount` is a mount point of the mount table and on a device other than its
 /// parent's: an unmounted mount point is an empty folder, so the path alone proves nothing.
-fn is_mounted(facts: &dyn MachineFacts, mount: &Path) -> bool {
+pub(crate) fn is_mounted(facts: &dyn MachineFacts, mount: &Path) -> bool {
     let real = mount.canonicalize().unwrap_or_else(|_| mount.to_path_buf());
     let listed = facts
         .mount_points()
@@ -855,6 +931,46 @@ fn check_label(facts: &dyn MachineFacts, mount: &str, label: &str) -> Status {
             "drive at {mount} has label {found}, expected {label}"
         )),
         Ok(None) | Err(_) => failed(format!("drive at {mount} has no label, expected {label}")),
+    }
+}
+
+/// Whether everything an install recorded as made is still there as recorded.
+fn check_recorded(recorded: &[Recorded]) -> Status {
+    let mut problems = Vec::new();
+    for recorded in recorded {
+        match recorded {
+            Recorded::Directory { path } => {
+                if !Path::new(path).is_dir() {
+                    problems.push(format!(
+                        "directory {path} is recorded as installed and is gone"
+                    ));
+                }
+            }
+            Recorded::Link { path, target } => match std::fs::read_link(path) {
+                Ok(found) if found == Path::new(target) => {}
+                Ok(found) => problems.push(format!(
+                    "link {path} is recorded as installed to {target} and points to {}",
+                    found.display()
+                )),
+                Err(_) => {
+                    problems.push(format!("link {path} is recorded as installed and is gone"))
+                }
+            },
+            Recorded::File { path, sha256 } => match std::fs::read(path) {
+                Ok(bytes) if sha256_hex(&bytes) == *sha256 => {}
+                Ok(_) => problems.push(format!(
+                    "file {path} is recorded as installed and was changed since"
+                )),
+                Err(_) => {
+                    problems.push(format!("file {path} is recorded as installed and is gone"))
+                }
+            },
+        }
+    }
+    if problems.is_empty() {
+        ok()
+    } else {
+        failed(problems.join("; "))
     }
 }
 

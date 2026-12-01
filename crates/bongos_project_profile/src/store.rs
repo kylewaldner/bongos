@@ -2,12 +2,15 @@
 //! mode 0700, never inside a repository and never committed. This holds the pointer, the one
 //! file that says which profile of a project is active on this machine, and beside it each
 //! profile's confirmation (`<slug>/confirmed.toml` and `<slug>/confirmed/`, see
-//! [`crate::confirmation`]); later steps add their files. Every file is written with
+//! [`crate::confirmation`]), its install manifest and what the install keeps beside it (see
+//! [`crate::install`]), and the project's `install.lock`. Every file is written with
 //! `write_atomic`.
 
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use bongos_project_profile_model::manifest::Manifest;
 use bongos_work_model::files::write_atomic;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,18 @@ pub const STORE_DIR: &str = "project-profiles";
 pub const POINTER_FILE: &str = "pointer.toml";
 /// The pointer's schema number.
 pub const POINTER_SCHEMA: u32 = 1;
+/// The lock an install or an uninstall of a project holds, in the project's folder.
+pub const INSTALL_LOCK_FILE: &str = "install.lock";
+/// The install manifest of a profile, in the profile's folder.
+pub const MANIFEST_FILE: &str = "manifest.toml";
+/// The environment files `set_variable` writes, in the profile's folder.
+pub const ENV_DIR: &str = "env";
+/// The originals of what an install replaced, by action id, in the profile's folder.
+pub const ORIGINALS_DIR: &str = "originals";
+/// The end of each command's output, by action id, in the profile's folder.
+pub const OUTPUT_DIR: &str = "output";
+/// The copies of undo scripts, by action id, in the profile's folder.
+pub const UNDO_DIR: &str = "undo";
 
 /// The active profile of a project on this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +108,98 @@ impl Store {
         let text = toml::to_string(&pointer).context("serializing the pointer")?;
         write_atomic(&dir.join(POINTER_FILE), text.as_bytes())
             .with_context(|| format!("writing the pointer of project {project}"))
+    }
+}
+
+/// Why the install lock was not taken: another install or uninstall of the project holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallBusy {
+    /// The holder's pid, when its lock file says it.
+    pub pid: Option<u32>,
+}
+
+impl std::fmt::Display for InstallBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.pid {
+            Some(pid) => write!(f, "another install of this project is running (pid {pid})"),
+            None => write!(f, "another install of this project is running"),
+        }
+    }
+}
+
+impl std::error::Error for InstallBusy {}
+
+/// The held `install.lock` of a project: an `flock(LOCK_EX | LOCK_NB)` on the open file, which
+/// the kernel lets go when the file is closed, so a killed holder never blocks the next
+/// install. Dropping it unlocks.
+#[derive(Debug)]
+pub struct InstallLock {
+    _file: std::fs::File,
+}
+
+impl Store {
+    /// Takes the install lock of `project` without waiting. Refused with [`InstallBusy`]
+    /// ("another install of this project is running (pid N)") while an install or an uninstall
+    /// of the project holds it, in this process or another.
+    pub fn lock_install(&self, project: &str) -> Result<InstallLock> {
+        let dir = self.project_dir(project)?;
+        create_private_dir(&dir)?;
+        let path = dir.join(INSTALL_LOCK_FILE);
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let mut text = String::new();
+                file.read_to_string(&mut text).ok();
+                return Err(InstallBusy {
+                    pid: text.trim().parse().ok(),
+                }
+                .into());
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("locking {}", path.display()));
+            }
+        }
+        file.set_len(0)
+            .and_then(|()| file.rewind())
+            .and_then(|()| write!(file, "{}", std::process::id()))
+            .and_then(|()| file.flush())
+            .with_context(|| format!("writing {}", path.display()))?;
+        Ok(InstallLock { _file: file })
+    }
+
+    /// The manifest of profile `slug` of `project`; `None` when nothing was installed.
+    pub fn read_manifest(&self, project: &str, slug: &str) -> Result<Option<Manifest>> {
+        let file = self.manifest_path(project, slug)?;
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", file.display())),
+        };
+        Manifest::parse(&text)
+            .map(Some)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("reading {}", file.display()))
+    }
+
+    /// Writes the manifest of profile `slug` of `project` with `write_atomic`.
+    pub fn write_manifest(&self, project: &str, slug: &str, manifest: &Manifest) -> Result<()> {
+        let file = self.manifest_path(project, slug)?;
+        if let Some(parent) = file.parent() {
+            create_private_dir(parent)?;
+        }
+        let text = manifest.to_toml().map_err(anyhow::Error::msg)?;
+        write_atomic(&file, text.as_bytes()).with_context(|| format!("writing {}", file.display()))
+    }
+
+    pub fn manifest_path(&self, project: &str, slug: &str) -> Result<PathBuf> {
+        Ok(self.profile_dir(project, slug)?.join(MANIFEST_FILE))
     }
 }
 
