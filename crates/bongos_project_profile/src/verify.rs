@@ -14,6 +14,10 @@
 //!   yet, so they report "not reviewed" and nothing runs.
 //! - With no active profile verify reports "no project profile is active on this machine" and
 //!   passes.
+//! - `deep` requirements run only in a deep verify, a deep probe under
+//!   `project_profile.deep_probe_timeout_seconds`.
+//! - A finished verify of an active profile replaces the project's `last-verify.toml` whole
+//!   and is announced as [`ProfileEvent::VerifyFinished`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -26,14 +30,16 @@ use bongos_project_profile_model::catalog::glob_matches;
 use bongos_project_profile_model::requirements::{GB, Kind, Requirement, SecretSource};
 use bongos_project_repo::RepositoryLocations;
 use bongos_work::WorkSettings;
+use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
 use futures::future::{Either, LocalBoxFuture};
 use gpui::{App, AsyncApp, BackgroundExecutor, Task};
 use settings::Settings as _;
 
+use crate::ProjectProfileSettings;
 use crate::lane_source::ProfileLaneSource;
 use crate::machine_facts::MachineFacts;
-use crate::profiles::ProjectProfiles;
+use crate::profiles::{ProfileEvent, ProjectProfiles};
 use crate::secrets::{Resolved, SecretReader};
 
 pub fn init(_cx: &mut App) {}
@@ -90,6 +96,8 @@ pub struct VerifyReport {
     pub results: Vec<RequirementResult>,
     /// A line about the whole run, such as [`NO_PROFILE`].
     pub note: Option<String>,
+    /// When the checks finished; `None` for a report that ran no check.
+    pub at: Option<DateTime<Utc>>,
 }
 
 impl VerifyReport {
@@ -99,7 +107,21 @@ impl VerifyReport {
             profile: None,
             results: Vec::new(),
             note: Some(NO_PROFILE.to_string()),
+            at: None,
         }
+    }
+
+    /// How many results are ok, failed and skipped.
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for result in &self.results {
+            match result.status {
+                Status::Ok { .. } => counts.0 += 1,
+                Status::Failed { .. } => counts.1 += 1,
+                Status::Skipped { .. } => counts.2 += 1,
+            }
+        }
+        counts
     }
 
     /// Whether no requirement that is not advisory failed.
@@ -153,16 +175,20 @@ impl ProfileLaneSource {
                 );
                 Some((inputs.slug, requirements, this.checker(&project, cx)))
             });
-            let Some((slug, requirements, checker)) = prepared else {
-                return VerifyReport::no_profile(scope);
+            let report = match prepared {
+                Some((slug, requirements, checker)) => {
+                    let results = run(requirements, &checker, cx).await;
+                    VerifyReport {
+                        scope,
+                        profile: Some(slug),
+                        results,
+                        note: None,
+                        at: Some(this.profiles().now()),
+                    }
+                }
+                None => VerifyReport::no_profile(scope),
             };
-            let results = run(requirements, &checker, cx).await;
-            VerifyReport {
-                scope,
-                profile: Some(slug),
-                results,
-                note: None,
-            }
+            finish(this.profiles().clone(), project, report, cx).await
         })
     }
 
@@ -232,6 +258,65 @@ pub fn select(requirements: Vec<Requirement>, scope: &VerifyScope) -> Vec<Requir
                 .collect()
         }
     }
+}
+
+/// Logs a line about a finished verify, stores a report of an active profile as the project's
+/// `last-verify.toml` (whole, with `write_atomic`: of two verifies the one that ends last wins)
+/// and tells the followers of [`ProjectProfiles::events`]. Neither the line nor the file holds
+/// more than the report's ids, statuses and messages.
+async fn finish(
+    profiles: ProjectProfiles,
+    project: String,
+    report: VerifyReport,
+    cx: &AsyncApp,
+) -> VerifyReport {
+    let (ok, failed, skipped) = report.counts();
+    log::info!(
+        "project profile: {} of {project}: {}; {ok} ok, {failed} failed, {skipped} skipped",
+        crate::report::scope_title(&report.scope),
+        if report.passed() { "passed" } else { "failed" },
+    );
+    if report.profile.is_some() {
+        let stored = match crate::report::to_toml(&report) {
+            Ok(text) => {
+                let store = profiles.store().clone();
+                let to = project.clone();
+                cx.background_executor()
+                    .spawn(async move { store.write_last_verify(&to, &text) })
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = stored {
+            log::warn!("project profile: the verify report of {project} was not stored: {error:#}");
+        }
+    }
+    profiles.emit(ProfileEvent::VerifyFinished {
+        project,
+        report: report.clone(),
+    });
+    report
+}
+
+/// How long the probe `requirement` may run: its own `timeout_seconds`, else
+/// `project_profile.deep_probe_timeout_seconds` for a deep probe (which runs only in a deep
+/// verify) and `project_profile.probe_timeout_seconds` for the others. `None` for a
+/// requirement that is not a probe.
+pub fn probe_timeout(
+    requirement: &Requirement,
+    settings: &ProjectProfileSettings,
+) -> Option<Duration> {
+    let Kind::Probe {
+        timeout_seconds, ..
+    } = &requirement.kind
+    else {
+        return None;
+    };
+    Some(match timeout_seconds {
+        Some(seconds) => Duration::from_secs(u64::from(*seconds)),
+        None if requirement.deep => settings.deep_probe_timeout,
+        None => settings.probe_timeout,
+    })
 }
 
 /// What the checks read besides the requirement itself.
@@ -362,6 +447,19 @@ async fn on_disk(
     about: String,
     job: impl FnOnce(&dyn MachineFacts) -> Status + Send + 'static,
 ) -> Status {
+    let hint = "a drive or mount there may hang; check it and verify again";
+    on_machine(checker, about.clone(), about, hint, job).await
+}
+
+/// Runs a check that touches `about` (empty when it touches no path) with the checker's
+/// deadline; a check with no answer fails naming `what`.
+async fn on_machine(
+    checker: &Checker,
+    about: String,
+    what: String,
+    hint: &str,
+    job: impl FnOnce(&dyn MachineFacts) -> Status + Send + 'static,
+) -> Status {
     let answer = within(
         checker.facts(),
         checker.executor(),
@@ -374,13 +472,13 @@ async fn on_disk(
         Answer::Given(status) => status,
         Answer::NoAnswer => Status::Failed {
             message: format!(
-                "no answer from {about} within {} ms",
+                "no answer from {what} within {} ms",
                 checker.deadline().as_millis()
             ),
-            hint: Some("a drive or mount there may hang; check it and verify again".to_string()),
+            hint: Some(hint.to_string()),
         },
         Answer::Stopped => Status::Failed {
-            message: format!("the check of {about} stopped without an answer"),
+            message: format!("the check of {what} stopped without an answer"),
             hint: None,
         },
     }
@@ -416,9 +514,13 @@ fn check<'a>(
             host,
             os,
             drive_labels,
-        } => on_disk(checker, String::new(), move |facts| {
-            check_machine(facts, host, os, drive_labels)
-        })
+        } => on_machine(
+            checker,
+            String::new(),
+            "the machine's host, os and drive labels".to_string(),
+            "the system may be slow to answer; verify again",
+            move |facts| check_machine(facts, host, os, drive_labels),
+        )
         .boxed_local(),
         Kind::Drive {
             name,
@@ -506,16 +608,22 @@ fn check<'a>(
                 .unwrap_or_default();
             on_disk(checker, about, move |_| check_separate(&locations)).boxed_local()
         }
-        Kind::Tool { name, hint } => on_disk(checker, String::new(), move |facts| {
-            if facts.which(&name) {
-                ok()
-            } else {
-                Status::Failed {
-                    message: format!("tool '{name}' not found on PATH"),
-                    hint,
+        Kind::Tool { name, hint } => on_machine(
+            checker,
+            String::new(),
+            format!("the PATH lookup of tool '{name}'"),
+            "a folder on PATH may be on a drive that hangs; check it and verify again",
+            move |facts| {
+                if facts.which(&name) {
+                    ok()
+                } else {
+                    Status::Failed {
+                        message: format!("tool '{name}' not found on PATH"),
+                        hint,
+                    }
                 }
-            }
-        })
+            },
+        )
         .boxed_local(),
         Kind::ToolVersion { .. } | Kind::Probe { .. } => futures::future::ready(Status::Failed {
             message: NOT_REVIEWED.to_string(),
