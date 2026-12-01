@@ -40,6 +40,8 @@ const DEFAULT_ROUTES: [&str; 24] = [
     "find_directory",
     "markdown_block",
     "set_style",
+    "scratch_sort",
+    "scratch_delete",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {
