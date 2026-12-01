@@ -336,19 +336,42 @@ fn edge_commands() {
     let (a, b, c) = (id_of(&t, "a"), id_of(&t, "b"), id_of(&t, "c"));
 
     let change = accept(&mut t, |t| {
-        add_edge(t, &ctx(), &b, &a, EdgeKind::StackedOn, None)
+        add_edge(
+            t,
+            &ctx(),
+            &b,
+            &a,
+            EdgeKind::StackedOn,
+            None,
+            EdgeScope::Siblings,
+        )
     });
     assert_eq!(
         change.entry.detail.as_deref(),
         Some("stacked on a (review)")
     );
     let change = accept(&mut t, |t| {
-        add_edge(t, &ctx(), &c, &a, EdgeKind::After, None)
+        add_edge(
+            t,
+            &ctx(),
+            &c,
+            &a,
+            EdgeKind::After,
+            None,
+            EdgeScope::Siblings,
+        )
     });
     assert_eq!(change.entry.detail.as_deref(), Some("after a (merged)"));
 
     accept(&mut t, |t| {
-        set_unblock_point(t, &ctx(), &b, "a", UnblockPoint::Implemented)
+        set_unblock_point(
+            t,
+            &ctx(),
+            &b,
+            "a",
+            UnblockPoint::Implemented,
+            EdgeScope::Siblings,
+        )
     });
     assert_eq!(
         find(&t, "b")
@@ -362,7 +385,14 @@ fn edge_commands() {
         UnblockPoint::Implemented
     );
     assert_eq!(
-        refusal(set_unblock_point(&t, &ctx(), &b, "c", UnblockPoint::Merged)),
+        refusal(set_unblock_point(
+            &t,
+            &ctx(),
+            &b,
+            "c",
+            UnblockPoint::Merged,
+            EdgeScope::Siblings
+        )),
         "b has no edge to c"
     );
 
@@ -401,11 +431,13 @@ fn edge_commands() {
     accept(&mut t, |t| retarget(t, &ctx(), &b, Retarget::Main));
     assert!(find(&t, "b").file.as_ref().unwrap().stacked_on.is_none());
 
-    accept(&mut t, |t| remove_edge(t, &ctx(), &c, "a"));
+    accept(&mut t, |t| {
+        remove_edge(t, &ctx(), &c, "a", EdgeScope::Siblings)
+    });
     assert!(find(&t, "c").file.as_ref().unwrap().after.is_empty());
     // A broken edge, naming no sibling, can be removed.
     let t = tree(vec![after(pr_ship("x"), "gone", UnblockPoint::Merged)]);
-    assert!(remove_edge(&t, &ctx(), &id_of(&t, "x"), "gone").is_ok());
+    assert!(remove_edge(&t, &ctx(), &id_of(&t, "x"), "gone", EdgeScope::Siblings).is_ok());
 }
 
 #[test]
@@ -462,9 +494,9 @@ fn every_command_refuses_a_task_with_an_invalid_file() {
         reopen(&t, &c, &a),
         set_result(&t, &c, &a, result),
         clear_result(&t, &c, &a),
-        add_edge(&t, &c, &a, &b, EdgeKind::After, None),
-        remove_edge(&t, &c, &a, "b"),
-        set_unblock_point(&t, &c, &a, "b", UnblockPoint::Merged),
+        add_edge(&t, &c, &a, &b, EdgeKind::After, None, EdgeScope::Siblings),
+        remove_edge(&t, &c, &a, "b", EdgeScope::Siblings),
+        set_unblock_point(&t, &c, &a, "b", UnblockPoint::Merged, EdgeScope::Siblings),
         set_merge_ship(&t, &c, &a, Some(false)),
         retarget(&t, &c, &a, Retarget::Main),
         clear_rebase(&t, &c, &a, "9ac0"),
