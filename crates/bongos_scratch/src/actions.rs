@@ -6,7 +6,7 @@ use gpui::{Action, App, Context, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::Workspace;
 
-use crate::ScratchSettings;
+use crate::{ScratchNotes, ScratchSettings, note_view};
 
 pub mod scratch {
     use gpui::actions;
@@ -144,9 +144,34 @@ fn register_action<A: Action>(workspace: &mut Workspace) {
     );
 }
 
+/// `scratch: new`: a new note in the active pane, focused. While the notes are off, or before
+/// they are set up, it echoes as the other commands do.
+fn new_note(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let notes = ScratchNotes::global(cx);
+    let Some(notes) = notes.filter(|_| ScratchSettings::get_global(cx).enabled) else {
+        let message = if ScratchSettings::get_global(cx).enabled {
+            NOT_AVAILABLE_MESSAGE
+        } else {
+            OFF_MESSAGE
+        };
+        bongos_minibuffer::message(window, cx, message);
+        return;
+    };
+    let opened = note_view::new_note(workspace, notes, window, cx);
+    cx.spawn_in(window, async move |_, cx| {
+        if let Err(error) = opened.await {
+            log::error!("scratch notes: opening a new note failed: {error:#}");
+            cx.update(|window, cx| bongos_minibuffer::message(window, cx, error.to_string()))
+                .ok();
+        }
+    })
+    .detach();
+}
+
 /// Registers the handlers of the `scratch` actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_action::<scratch::New>(workspace);
+    workspace
+        .register_action(|workspace, _: &scratch::New, window, cx| new_note(workspace, window, cx));
     register_action::<scratch::List>(workspace);
     register_action::<scratch::Sort>(workspace);
     register_action::<scratch::SortByCreated>(workspace);
