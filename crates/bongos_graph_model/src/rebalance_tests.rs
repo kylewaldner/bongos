@@ -1198,7 +1198,7 @@ fn a_mention_the_graph_already_joins_is_not_listed() {
 fn a_proposal_with_a_cross_task_edge_verifies_only_with_project_scope() {
     let fixture = fixture_of(zed_files(AFTER_G, "Goal a", ""));
     let value = json!({
-        "edges": [{ "from": "a", "to": "zed", "kind": "after", "add": true, "reason": "r" }],
+        "edges": [{ "from": "a", "to": "x", "kind": "after", "add": true, "reason": "r" }],
     });
     let check = |scope: EdgeScope| {
         with_scope(
@@ -1212,7 +1212,7 @@ fn a_proposal_with_a_cross_task_edge_verifies_only_with_project_scope() {
     assert_eq!(check(EdgeScope::Project), Vec::<String>::new());
     let refused = check(EdgeScope::Siblings).join("\n");
     assert!(
-        refused.contains("edges join siblings only: a and zed"),
+        refused.contains("edges join siblings only: a and x"),
         "{refused}"
     );
 }
@@ -1222,9 +1222,9 @@ fn a_proposal_refuses_a_cross_task_cycle_and_a_stack_across() {
     let fixture = fixture_of(zed_files(AFTER_G, "Goal a", ""));
     let value = json!({
         "edges": [
-            { "from": "a", "to": "zed", "kind": "after", "add": true, "reason": "r" },
-            { "from": "zed", "to": "a", "kind": "after", "add": true, "reason": "r" },
-            { "from": "b", "to": "zed", "kind": "stacked_on", "add": true, "reason": "r" },
+            { "from": "a", "to": "x", "kind": "after", "add": true, "reason": "r" },
+            { "from": "x", "to": "a", "kind": "after", "add": true, "reason": "r" },
+            { "from": "b", "to": "x", "kind": "stacked_on", "add": true, "reason": "r" },
         ],
     });
     let problems = with_scope(
