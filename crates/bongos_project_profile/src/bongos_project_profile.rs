@@ -152,6 +152,8 @@ mod confirmation_tests;
 #[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
+mod install_tests;
+#[cfg(test)]
 mod landing_tests;
 #[cfg(test)]
 mod lane_source_tests;

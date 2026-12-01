@@ -1078,3 +1078,96 @@ secret = "API_TOKEN"
         "{env:?}"
     );
 }
+
+const INSTALLED: &str = r#"schema = 1
+name = "Desk"
+"#;
+
+/// Writes the manifest of `desk` as an install would have left it.
+fn write_manifest(m: &Machine, entries: Vec<bongos_project_profile_model::manifest::Entry>) {
+    use bongos_project_profile_model::manifest::{MANIFEST_SCHEMA, Manifest};
+    let manifest = Manifest {
+        schema: MANIFEST_SCHEMA,
+        project_id: PROJECT.to_string(),
+        project_name: "Project".to_string(),
+        profile: "desk".to_string(),
+        commit: "c1".to_string(),
+        installed_at: "2030-01-02T03:04:05Z".to_string(),
+        entries,
+        ..Manifest::default()
+    };
+    m.harness
+        .profiles
+        .store()
+        .write_manifest(PROJECT, "desk", &manifest)
+        .unwrap();
+}
+
+#[gpui::test]
+async fn a_started_entry_left_by_a_killed_install_is_settled_by_the_next_verify(
+    cx: &mut TestAppContext,
+) {
+    use bongos_project_profile_model::manifest::{ActionKind, Entry, EntryState, INTERRUPTED};
+    let m = Machine::new(cx);
+    m.activate(INSTALLED);
+    // The install was killed right after it made `made` and before it moved it to `created`.
+    m.mkdir("made");
+    let mut entry = Entry::new(
+        "dirs",
+        ActionKind::MakeDirectory,
+        EntryState::Started,
+        "2030-01-02T03:04:05Z",
+    );
+    entry.pending = vec![m.text("made")];
+    write_manifest(&m, vec![entry]);
+
+    let report = m.verify(VerifyScope::Fast, cx);
+    assert!(is_ok(&report, "manifest:dirs"), "{report:#?}");
+    let manifest = m
+        .harness
+        .profiles
+        .store()
+        .read_manifest(PROJECT, "desk")
+        .unwrap()
+        .unwrap();
+    let entry = manifest.entry("dirs").unwrap();
+    assert_eq!(entry.state, EntryState::Failed);
+    assert_eq!(entry.message.as_deref(), Some(INTERRUPTED));
+    assert_eq!(entry.created, [m.text("made")]);
+    assert!(entry.pending.is_empty());
+    assert!(entry.ended.is_some());
+}
+
+#[gpui::test]
+async fn a_recorded_directory_that_is_gone_and_a_missing_variable_fail_with_their_messages(
+    cx: &mut TestAppContext,
+) {
+    use bongos_project_profile_model::manifest::{ActionKind, Entry, EntryState, EnvRecord};
+    let m = Machine::new(cx);
+    m.activate(INSTALLED);
+    let mut dirs = Entry::new("dirs", ActionKind::MakeDirectory, EntryState::Done, "t");
+    dirs.created = vec![m.text("gone")];
+    let mut env = Entry::new("env", ActionKind::SetVariable, EntryState::Done, "t");
+    env.env = Some(EnvRecord {
+        scope: "all".to_string(),
+        path: m.text("all.env"),
+        names: vec!["FLAG".to_string(), "LOST".to_string()],
+    });
+    std::fs::write(m.path("all.env"), "FLAG='on'\n").unwrap();
+    write_manifest(&m, vec![dirs, env]);
+
+    let report = m.verify(VerifyScope::Fast, cx);
+    assert_eq!(
+        failed(&report, "manifest:dirs"),
+        format!(
+            "directory {} is recorded as installed and is gone",
+            m.text("gone")
+        )
+    );
+    assert_eq!(
+        failed(&report, "variable:all:LOST"),
+        "variable LOST is missing from the environment file for all"
+    );
+    assert!(is_ok(&report, "variable:all:FLAG"), "{report:#?}");
+    assert!(!report.passed());
+}
