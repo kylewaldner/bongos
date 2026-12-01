@@ -146,6 +146,8 @@ mod applied_tests;
 #[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
+mod confirmation_tests;
+#[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
 mod landing_tests;

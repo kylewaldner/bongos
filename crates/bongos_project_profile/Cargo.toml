@@ -29,6 +29,7 @@ futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 paths.workspace = true
+regex.workspace = true
 serde.workspace = true
 settings.workspace = true
 sysinfo.workspace = true

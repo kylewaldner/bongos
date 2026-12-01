@@ -14,6 +14,7 @@ use bongos_lanes::{
     DISPATCHER_KEY, DispatcherRecord, LANES_NAMESPACE, LanesHost as _, ProjectLanesHost,
 };
 use bongos_lanes_model::LaneId;
+use bongos_project_profile_model::confirmation::Files;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{ProjectRepo, RepoEvent, StateWriter};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
@@ -71,6 +72,9 @@ pub struct CommitProfiles {
     /// Every profile that parses, by slug. One that does not parse is left out: at this commit
     /// it answers as no profile.
     pub profiles: HashMap<String, Arc<Profile>>,
+    /// The bytes of every file of each profile's folder, by slug: what a confirmation copies
+    /// and what is compared with the confirmed copy.
+    pub folders: HashMap<String, Arc<Files>>,
 }
 
 impl CommitProfiles {
@@ -90,8 +94,16 @@ impl CommitProfiles {
                     None
                 }
             })
+            .collect::<HashMap<_, _>>();
+        let folders = profiles
+            .keys()
+            .map(|slug| (slug.clone(), Arc::new(files.profile_folder(slug))))
             .collect();
-        Self { kinds, profiles }
+        Self {
+            kinds,
+            profiles,
+            folders,
+        }
     }
 }
 

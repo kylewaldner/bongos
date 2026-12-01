@@ -26,6 +26,8 @@ pub use validate::validate;
 #[cfg(test)]
 mod classify_tests;
 #[cfg(test)]
+mod confirmation_tests;
+#[cfg(test)]
 mod model_tests;
 #[cfg(test)]
 mod requirements_tests;
