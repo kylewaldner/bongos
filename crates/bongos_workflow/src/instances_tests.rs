@@ -452,7 +452,7 @@ fn runs_made(world: &World) -> usize {
 }
 
 #[test]
-fn a_run_cancelled_during_its_start_check_gets_no_tree_when_the_check_passes() {
+fn a_cancelled_start_gets_no_tree_when_a_late_check_passes() {
     let world = World::new();
     let mut lifecycle = world.lifecycle();
     lifecycle.set_gating(true);
@@ -467,6 +467,35 @@ fn a_run_cancelled_during_its_start_check_gets_no_tree_when_the_check_passes() {
     assert_eq!(runs_made(&world), 0);
     assert!(started_runs(&lifecycle).is_empty());
     assert!(lifecycle.worktree(&run).unwrap().branch.is_empty());
+}
+
+#[test]
+fn a_restarted_gated_run_makes_no_second_tree_when_the_check_answers() {
+    for refuse in [false, true] {
+        let world = World::new();
+        let mut lifecycle = world.lifecycle();
+        lifecycle.set_gating(true);
+        let run = world.start(&mut lifecycle, request(1, "limited")).unwrap();
+        assert!(lifecycle.is_gated(&run));
+        lifecycle.restart(&run, &world.dirs, None).unwrap();
+        assert!(!lifecycle.is_gated(&run));
+        let made = runs_made(&world);
+        let record = lifecycle.record(&run).cloned();
+
+        if refuse {
+            lifecycle.refuse_gate(
+                &run,
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                "no".to_string(),
+            );
+        } else {
+            lifecycle.release_gate(&run);
+        }
+        lifecycle.tick();
+        assert_eq!(runs_made(&world), made);
+        assert_eq!(lifecycle.record(&run).cloned(), record);
+        assert_ne!(lifecycle.status(&run), Some(RunStatus::Cancelled));
+    }
 }
 
 #[test]

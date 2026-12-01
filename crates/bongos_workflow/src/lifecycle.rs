@@ -2057,7 +2057,7 @@ impl<R: Runner> Lifecycle<R> {
         if let Some(trees) = gated.trees
             && let Err(refusal) = self.make_deferred(run, trees)
         {
-            self.refuse_gate(
+            self.refuse_start_of(
                 run,
                 bongos_workflow_model::FailureReason::WorktreeUnavailable,
                 refusal.message,
@@ -2078,7 +2078,19 @@ impl<R: Runner> Lifecycle<R> {
         reason: bongos_workflow_model::FailureReason,
         detail: String,
     ) {
-        self.gated.remove(run);
+        // A run no longer gated (cancelled or restarted meanwhile) is left alone.
+        if self.gated.remove(run).is_none() {
+            return;
+        }
+        self.refuse_start_of(run, reason, detail);
+    }
+
+    fn refuse_start_of(
+        &mut self,
+        run: &str,
+        reason: bongos_workflow_model::FailureReason,
+        detail: String,
+    ) {
         // A run cancelled while its preflight ran has ended already.
         if !self.status(run).is_some_and(RunStatus::is_active) {
             return;
@@ -2158,16 +2170,16 @@ impl<R: Runner> Lifecycle<R> {
             .iter_mut()
             .find(|entry| entry.id == run)
             .ok_or_else(|| Refusal::io(format!("No run {run}.")))?;
-        entry.worktree = worktree.clone();
-        entry.setup.trees = repo_trees.clone();
         if let Some(attempt) = entry.record.attempts.last_mut() {
             attempt.worktree = worktree.path.to_string_lossy().into_owned();
             attempt.branch = worktree.branch.clone();
             attempt.git_dir = Some(worktree.git_dir.to_string_lossy().into_owned())
                 .filter(|git_dir| !git_dir.is_empty());
-            attempt.trees = repo_trees;
+            attempt.trees = repo_trees.clone();
         }
         write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;
+        entry.worktree = worktree;
+        entry.setup.trees = repo_trees;
         let binding = entry.binding();
         self.runtime.bind(run, binding);
         Ok(())
@@ -2836,6 +2848,13 @@ impl<R: Runner> Lifecycle<R> {
             .map(|entry| entry.id.clone())
             .collect();
         for id in unmade {
+            // A crash between the two appends of a refusal left the run ended: only cancel it.
+            if self.state(&id).is_some_and(|state| state.ended.is_some()) {
+                if let Err(error) = self.runtime.cancel(&id) {
+                    log::warn!("workflows: could not close out the unstarted run {id}: {error}");
+                }
+                continue;
+            }
             let failure = bongos_workflow_model::Failure::new(
                 bongos_workflow_model::FailureReason::WorktreeUnavailable,
                 None,
@@ -3440,6 +3459,8 @@ impl<R: Runner> Lifecycle<R> {
         if status.is_active() {
             self.runtime.cancel(run).map_err(Refusal::runtime)?;
         }
+        // A restarted run is no longer waiting for its start check.
+        self.gated.remove(run);
         self.runtime.remove(run);
         let mut entry = self.runs.remove(index);
         let (old_record, old_worktree, old_rev, old_trees) = (
