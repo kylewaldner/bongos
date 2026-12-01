@@ -1109,7 +1109,11 @@ fn a_depends_on_edge_in_or_out_satisfies_the_need_for_edges() {
 
     // `zed` has no edge of its own, but `a` depends on it.
     let analysis = analysis_of_zed(zed_files("", "Goal a", DEPENDS_ON_ZED));
-    assert!(needs_of(&analysis, "zed").is_empty(), "{:?}", analysis.needs);
+    assert!(
+        needs_of(&analysis, "zed").is_empty(),
+        "{:?}",
+        analysis.needs
+    );
 
     // Without either edge `zed` still needs edges.
     let analysis = analysis_of_zed(zed_files("", "Goal a", ""));

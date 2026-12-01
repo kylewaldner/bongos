@@ -120,7 +120,9 @@ pub fn report(before: &Analysis, after: &Analysis, proposal: &Proposal) -> Strin
                     tag,
                     mention,
                 } => Some(if *mention {
-                    format!("{from} names {to}, which comes later and shares area `{tag}` (mention)")
+                    format!(
+                        "{from} names {to}, which comes later and shares area `{tag}` (mention)"
+                    )
                 } else {
                     format!("{from} depends on {to}, which comes later and shares area `{tag}`")
                 }),
