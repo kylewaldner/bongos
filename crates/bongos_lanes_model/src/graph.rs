@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use bongos_work_model::deps::{DepGraph, DepNode};
 use bongos_work_model::derive::{self, Shape as WorkShape, State as WorkState};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{TodoState, UnblockPoint};
@@ -116,6 +117,9 @@ pub struct PickTask {
     pub active_run: Option<String>,
     /// Why the task is held, from the host.
     pub held: Option<String>,
+    /// The task's run is parked on a prerequisite wait with no process, from the host. A parked
+    /// leaf's run or lane job is not a live job for the area rule.
+    pub parked: bool,
 }
 
 impl PickTask {
@@ -136,6 +140,7 @@ impl PickTask {
             started: false,
             active_run: None,
             held: None,
+            parked: false,
         }
     }
 
@@ -158,6 +163,8 @@ impl PickTask {
 pub struct LiveFacts {
     pub active_runs: BTreeMap<TaskId, String>,
     pub held: BTreeMap<TaskId, String>,
+    /// Leaves whose run is parked on a prerequisite wait with no process.
+    pub parked: BTreeSet<TaskId>,
 }
 
 /// The tasks of one project under its top group, walked depth first in child order.
@@ -332,6 +339,62 @@ impl PickGraph {
             .collect()
     }
 
+    /// Whether `id` is `under` or one of its descendants (`under` itself included).
+    pub fn is_under(&self, id: &TaskId, under: &TaskId) -> bool {
+        self.path(id).contains(under)
+    }
+
+    /// Whether some task has a `depends_on` edge that is not reached.
+    pub fn has_unreached_depends_on(&self) -> bool {
+        self.tasks
+            .values()
+            .any(|task| task.depends_on.iter().any(|edge| !edge.reached))
+    }
+
+    /// The dependency graph of every task: the parent from `children`, `edges` as the sibling
+    /// edges and the `depends_on` targets, the name as slug and goal.
+    pub fn dep_graph(&self) -> DepGraph {
+        DepGraph::from_nodes(self.walk().map(|task| {
+            DepNode {
+                id: task.id.0.clone(),
+                parent: self.parent(&task.id).map(|parent| parent.0.clone()),
+                slug: task.name.clone(),
+                goal: task.name.clone(),
+                children: task
+                    .children
+                    .iter()
+                    .filter(|child| self.parent(child) == Some(&task.id))
+                    .map(|child| child.0.clone())
+                    .collect(),
+                siblings_after: task
+                    .edges
+                    .iter()
+                    .map(|edge| edge.target.0.clone())
+                    .collect(),
+                depends_on: task
+                    .depends_on
+                    .iter()
+                    .map(|edge| edge.target.0.clone())
+                    .collect(),
+            }
+        }))
+    }
+
+    /// The unfinished leaves under `unit` on whose done the done of `target` depends in `deps`:
+    /// `target`'s own leaves and what they wait for, among the leaves under `unit`.
+    pub fn prerequisites(&self, deps: &DepGraph, target: &TaskId, unit: &TaskId) -> Vec<TaskId> {
+        let own = self.leaves_under(target);
+        self.leaves_under(unit)
+            .into_iter()
+            .filter(|leaf| !leaf.is_finished())
+            .filter(|leaf| {
+                own.iter()
+                    .any(|from| from.id == leaf.id || deps.waits_for(&from.id.0, &leaf.id.0))
+            })
+            .map(|leaf| leaf.id.clone())
+            .collect()
+    }
+
     /// The area tags of `id` and every task under it.
     pub fn subtree_areas(&self, id: &TaskId) -> BTreeSet<String> {
         let mut areas = self.areas(id);
@@ -431,6 +494,7 @@ fn collect(
         started: file.todos.iter().any(|todo| todo.started.is_some()),
         active_run: live.active_runs.get(&id).cloned(),
         held: live.held.get(&id).cloned(),
+        parked: live.parked.contains(&id),
         id: id.clone(),
     });
     Some(id)
