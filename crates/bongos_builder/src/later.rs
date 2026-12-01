@@ -9,8 +9,9 @@
 //! A proposal may apply on its own when `task_builder.enabled` is true, the effective switch of
 //! its root's project is on (D15), its header says `by chat <id>` and that chat is indexed under a
 //! task T, its root is T or under T, the root has no open `plans` todo, no record of its number
-//! exists, it has no error, and its diff changes something without a drop, a move, a kept line, a
-//! rename or kind change of the root, or a split whose keeper is not marked. Everything else
+//! exists, it has no error, and its diff changes something without a drop, a move, a removed edge
+//! to another level, a kept line, a rename or kind change of the root, or a split whose keeper is
+//! not marked. Everything else
 //! waits, and the "needs you" source (see [`crate::needs_you`]) reports it on its root.
 //!
 //! The auto-apply goes through the same writer command as `task: apply proposal`
@@ -432,6 +433,7 @@ pub(crate) fn wait_reason(
     diff.ops.iter().find_map(|op| match op {
         Op::Cancel { .. } => Some("it drops a task".to_string()),
         Op::Move { .. } => Some("it moves a task".to_string()),
+        Op::RemoveDependency { .. } => Some("it removes an edge to another level".to_string()),
         Op::Kept { .. } => Some("it has a kept line".to_string()),
         Op::Rename { id, .. } if *id == diff.root => Some("it renames its root".to_string()),
         Op::SetKind { id, .. } if *id == diff.root => {

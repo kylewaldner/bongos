@@ -127,9 +127,11 @@ pub fn print(tree: &WorkTree, root_id: &str, live: &LiveSet) -> Option<String> {
     print_with(tree, root_id, live, false)
 }
 
-/// [`print`], told `work.cross_task_edges`. While it is true, each `depends_on` edge of a task in
-/// the root's project prints as `after <slug path>`, the path from the project's top group; an
-/// edge whose target is in no such task (a broken edge) is left out, and the apply keeps it.
+/// [`print`], told `work.cross_task_edges`. While it is true, the header has `edges across` and
+/// each `depends_on` edge of a task in the root's project prints as `after <slug path>`, the path
+/// from the project's top group; an edge whose target is in no such task (a broken edge), or is
+/// the task's sibling, ancestor or descendant, is left out (see [`prints_dep`]), and the apply
+/// keeps it.
 pub fn print_with(
     tree: &WorkTree,
     root_id: &str,
@@ -147,6 +149,7 @@ pub fn print_with(
         String::new(),
     ];
     let paths = if cross_task_edges {
+        lines.insert(lines.len() - 1, "edges across".to_string());
         project_paths(tree, root_id)
     } else {
         HashMap::new()
@@ -211,6 +214,24 @@ pub(crate) fn project_paths(tree: &WorkTree, root_id: &str) -> HashMap<TaskId, S
         .collect()
 }
 
+/// Whether the `depends_on` edge of the task `from` to `to` prints as `after <slug path>`, given
+/// the slug paths of the project: both are tasks below its top group, and `to` is neither `from`,
+/// a sibling of it, nor its ancestor or descendant, which a path cannot name. The diff reads and
+/// removes only these edges, so the others are kept as they are.
+pub(crate) fn prints_dep(paths: &HashMap<TaskId, String>, from: &str, to: &str) -> bool {
+    let (Some(from), Some(to)) = (paths.get(from), paths.get(to)) else {
+        return false;
+    };
+    fn parent(path: &str) -> &str {
+        path.rsplit_once('/').map_or("", |(parent, _)| parent)
+    }
+    fn below(path: &str, above: &str) -> bool {
+        path.strip_prefix(above)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+    from != to && parent(from) != parent(to) && !below(from, to) && !below(to, from)
+}
+
 struct Printer<'a> {
     tree: &'a WorkTree,
     live: &'a LiveSet,
@@ -244,7 +265,9 @@ impl Printer<'_> {
             lines.push(edge_line(&inner, EdgeKind::After, &edge.task, edge.unblock));
         }
         for edge in file.depends_on() {
-            if let Some(path) = self.paths.get(&edge.id) {
+            if prints_dep(&self.paths, &file.id, &edge.id)
+                && let Some(path) = self.paths.get(&edge.id)
+            {
                 lines.push(edge_line(&inner, EdgeKind::After, path, edge.unblock));
             }
         }

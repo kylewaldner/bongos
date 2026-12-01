@@ -435,3 +435,139 @@ fn an_apply_whose_target_was_removed_meanwhile_is_refused() {
         format!("no task has the id {}; the tree changed", id_of("step-1"))
     );
 }
+
+fn dependency_ops(diff: &crate::diff::Diff) -> Vec<&Op> {
+    diff.ops
+        .iter()
+        .filter(|op| matches!(op, Op::AddDependency { .. } | Op::RemoveDependency { .. }))
+        .collect()
+}
+
+#[test]
+fn a_proposal_printed_with_the_setting_off_never_removes_depends_on() {
+    let tree = project(|groups| {
+        depends(
+            find(groups, &["billing", "api"]),
+            "step-1",
+            UnblockPoint::Review,
+        );
+    });
+    let live = LiveSet::default();
+    let plain = print(&tree, &id_of("billing"), &live).expect("prints");
+    assert!(!plain.contains("edges across"), "{plain}");
+    assert!(
+        print_with(&tree, &id_of("billing"), &live, true)
+            .expect("prints")
+            .contains("\nwhy\nedges across\n\n"),
+    );
+
+    // Applied with the setting on, the file it was printed under lists no edge across levels, so
+    // the edge on disk stays.
+    let parsed = valid(&tree, &plain);
+    let unchanged = diff(&parsed, &tree, &live, &choices_on());
+    assert!(unchanged.is_empty(), "{:?}", unchanged.ops);
+
+    // A line written into it still adds its edge, and removes none.
+    let mut added = String::new();
+    for line in plain.lines() {
+        added.push_str(line);
+        added.push('\n');
+        if line.starts_with("  task api: ") {
+            added.push_str("    after strip-picker/step-2\n");
+        }
+    }
+    assert!(added.contains("    after strip-picker/step-2\n"), "{added}");
+    let parsed = valid(&tree, &added);
+    let ops = diff(&parsed, &tree, &live, &choices_on());
+    let deps = dependency_ops(&ops);
+    assert_eq!(deps.len(), 1, "{deps:?}");
+    assert!(matches!(
+        deps[0],
+        Op::AddDependency { target: TaskRef::Existing { id, .. }, .. } if *id == id_of("step-2")
+    ));
+}
+
+#[test]
+fn depends_on_a_sibling_or_an_ancestor_is_not_printed_and_diffs_unchanged() {
+    let tree = project(|groups| {
+        let api = find(groups, &["billing", "api"]);
+        depends(api, "docs", UnblockPoint::Merged);
+        depends(api, "billing", UnblockPoint::Merged);
+        depends(api, "step-1", UnblockPoint::Merged);
+        depends(find(groups, &["billing"]), "api", UnblockPoint::Merged);
+    });
+    let live = LiveSet::default();
+    let printed = print_with(&tree, &id_of("billing"), &live, true).expect("prints");
+    let after_lines: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.trim_start().starts_with("after "))
+        .collect();
+    assert_eq!(
+        after_lines,
+        vec!["    after strip-picker/step-1"],
+        "{printed}"
+    );
+
+    let parsed = valid(&tree, &printed);
+    let unchanged = diff(&parsed, &tree, &live, &choices_on());
+    assert!(unchanged.is_empty(), "{:?}", unchanged.ops);
+
+    // Leaving out the one printed edge removes it and nothing else.
+    let without = printed.replace("    after strip-picker/step-1\n", "");
+    let ops = diff(&parse(&without), &tree, &live, &choices_on());
+    let deps = dependency_ops(&ops);
+    assert_eq!(deps.len(), 1, "{deps:?}");
+    assert!(matches!(
+        deps[0],
+        Op::RemoveDependency { target, .. } if *target == id_of("step-1")
+    ));
+}
+
+#[test]
+fn a_broken_or_outside_depends_on_is_neither_printed_nor_removed() {
+    let mut tree = project(|groups| {
+        let api = find(groups, &["billing", "api"]);
+        depends(api, "gone", UnblockPoint::Merged);
+        depends(api, "elsewhere", UnblockPoint::Merged);
+    });
+    let other = crate::test_support::tree(group(
+        "other",
+        "other",
+        vec![leaf("elsewhere", "elsewhere", Kind::PrShip)],
+    ));
+    tree.projects.extend(other.projects);
+    let live = LiveSet::default();
+    let printed = print_with(&tree, &id_of("billing"), &live, true).expect("prints");
+    assert!(!printed.contains("    after "), "{printed}");
+
+    let parsed = valid(&tree, &printed);
+    let unchanged = diff(&parsed, &tree, &live, &choices_on());
+    assert!(unchanged.is_empty(), "{:?}", unchanged.ops);
+}
+
+#[test]
+fn a_live_tasks_unlisted_depends_on_is_kept() {
+    let tree = project(|groups| {
+        depends(
+            find(groups, &["billing", "api"]),
+            "step-1",
+            UnblockPoint::Merged,
+        );
+    });
+    let mut live = LiveSet::default();
+    live.add_chat(id_of("api"));
+    let printed = print_with(&tree, &id_of("billing"), &live, true).expect("prints");
+    let without = printed.replace("    after strip-picker/step-1\n", "");
+    assert_ne!(without, printed);
+    let ops = diff(&parse(&without), &tree, &live, &choices_on());
+    assert!(dependency_ops(&ops).is_empty(), "{:?}", ops.ops);
+    assert!(
+        ops.ops.iter().any(|op| matches!(
+            op,
+            Op::Kept { id, what, .. }
+                if *id == id_of("api") && what == "edge 'api after strip-picker/step-1' not removed"
+        )),
+        "{:?}",
+        ops.ops
+    );
+}

@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cross::{self, Hop};
 use crate::grammar::{self, Node, Parsed, kind_name};
-use crate::print::{LiveSet, project_paths};
+use crate::print::{LiveSet, prints_dep, project_paths};
 
 /// The choices the user makes between the preview and the apply.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -420,6 +420,7 @@ pub fn diff(parsed: &Parsed, tree: &WorkTree, live: &LiveSet, choices: &Choices)
         plan_todo: None,
         paths: None,
         dep_paths: HashMap::new(),
+        deps_listed: parsed.header.edges_across.is_some(),
     };
     if choices.cross_task_edges {
         differ.paths = cross::Paths::new(tree, root_node);
@@ -625,6 +626,9 @@ struct Differ<'a> {
     /// The slug path of every task of the root's project, by id; empty while cross-level edges
     /// are off. A `depends_on` edge naming a task outside it is never changed.
     dep_paths: HashMap<TaskId, String>,
+    /// The proposal's header has `edges across`: it lists every `depends_on` edge it can, so an
+    /// edge on disk it leaves out is removed. Without it such an edge is kept.
+    deps_listed: bool,
 }
 
 impl<'a> Differ<'a> {
@@ -2122,21 +2126,22 @@ impl<'a> Differ<'a> {
         }
     }
 
-    /// The `depends_on` edges of `task` this proposal reads, as (target id, unblock): those naming
-    /// a task of the root's project. Empty while cross-level edges are off.
+    /// The `depends_on` edges of `task` this proposal reads, as (target id, unblock): those the
+    /// printer writes as paths (see [`prints_dep`]). Empty while cross-level edges are off.
     fn disk_deps(&self, task: &Task) -> Vec<(TaskId, UnblockPoint)> {
         let Some(file) = &task.file else {
             return Vec::new();
         };
         file.depends_on()
             .into_iter()
-            .filter(|edge| self.dep_paths.contains_key(&edge.id))
+            .filter(|edge| prints_dep(&self.dep_paths, &file.id, &edge.id))
             .map(|edge| (edge.id, edge.unblock))
             .collect()
     }
 
     /// Whether the cross-level edge lines of `node` name exactly the `depends_on` edges of
-    /// `task` (by id and unblock point). True while cross-level edges are off.
+    /// `task` (by id and unblock point), or only some of them when the proposal does not list
+    /// them all (no `edges across`). True while cross-level edges are off.
     fn deps_as_on_disk(&self, node: &Node, task: &Task) -> bool {
         if self.paths.is_none() {
             return true;
@@ -2151,6 +2156,9 @@ impl<'a> Differ<'a> {
             }
         }
         let mut disk = self.disk_deps(task);
+        if !self.deps_listed {
+            return proposed.iter().all(|edge| disk.contains(edge));
+        }
         let order = |edge: &(TaskId, UnblockPoint)| (edge.0.clone(), format!("{:?}", edge.1));
         proposed.sort_by_key(order);
         disk.sort_by_key(order);
@@ -2158,7 +2166,8 @@ impl<'a> Differ<'a> {
     }
 
     /// The `depends_on` edges of a task line at its proposal place: an edge on disk the line does
-    /// not list goes, unless the task is live; a listed edge not on disk is added. A task keeps its
+    /// not list goes, unless the task is live or the proposal does not list them all (no `edges
+    /// across`); a listed edge not on disk is added. A task keeps its
     /// `depends_on` edges when it moves, so they are compared for a moved task too.
     fn reconcile_deps(
         &mut self,
@@ -2200,6 +2209,7 @@ impl<'a> Differ<'a> {
                         }
                         edge.line
                     }
+                    None if !self.deps_listed => continue,
                     None => {
                         if let Some(reason) = &live {
                             self.edge_ops.push(Op::Kept {
