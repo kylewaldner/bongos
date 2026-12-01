@@ -794,6 +794,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_lanes::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
+        bongos_project_profile::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5732,6 +5733,7 @@ mod tests {
                 "pool",
                 "project",
                 "project_panel",
+                "project_profile",
                 "project_search",
                 "project_symbols",
                 "projects",
