@@ -25,6 +25,10 @@ use crate::secrets::{Resolved, SecretReader, SecretValue, keychain_url};
 use crate::store::{STORE_DIR, Store};
 use crate::verify::{CHECK_DEADLINE, NO_PROFILE, NOT_REVIEWED, Status, VerifyReport, VerifyScope};
 
+/// The stored report, the commands and the environment facts, over the machine of these tests.
+#[path = "facts_tests.rs"]
+mod facts_tests;
+
 /// The machine as a test sets it: the mount table, devices and free space by path prefix,
 /// drive labels, the host, the tools on `PATH` and the environment. A path under `hang` never
 /// answers: its jobs run on a thread of their own that blocks until the test ends.

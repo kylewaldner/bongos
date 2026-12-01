@@ -1,9 +1,9 @@
 //! The local store of project profiles: `<state dir>/project-profiles/<project id>/`, directory
 //! mode 0700, never inside a repository and never committed. This holds the pointer, the one
-//! file that says which profile of a project is active on this machine, and beside it each
-//! profile's confirmation (`<slug>/confirmed.toml` and `<slug>/confirmed/`, see
-//! [`crate::confirmation`]); later steps add their files. Every file is written with
-//! `write_atomic`.
+//! file that says which profile of a project is active on this machine, the last verify report,
+//! and each profile's confirmation (`<slug>/confirmed.toml` and `<slug>/confirmed/`, see
+//! [`crate::confirmation`]); later steps add their files beside them. Every file is written
+//! with `write_atomic`.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,8 @@ pub const STORE_DIR: &str = "project-profiles";
 pub const POINTER_FILE: &str = "pointer.toml";
 /// The pointer's schema number.
 pub const POINTER_SCHEMA: u32 = 1;
+/// The last verify report of a project's folder: time, scope and results, no secret value.
+pub const LAST_VERIFY_FILE: &str = "last-verify.toml";
 
 /// The active profile of a project on this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,30 @@ impl Store {
         let text = toml::to_string(&pointer).context("serializing the pointer")?;
         write_atomic(&dir.join(POINTER_FILE), text.as_bytes())
             .with_context(|| format!("writing the pointer of project {project}"))
+    }
+
+    /// The file of `project`'s last verify report.
+    pub fn last_verify_path(&self, project: &str) -> Result<PathBuf> {
+        Ok(self.project_dir(project)?.join(LAST_VERIFY_FILE))
+    }
+
+    /// Replaces `project`'s last verify report with `text`, whole: a reader sees the old report
+    /// or the new one, never part of either.
+    pub fn write_last_verify(&self, project: &str, text: &str) -> Result<()> {
+        let dir = self.project_dir(project)?;
+        create_private_dir(&dir)?;
+        write_atomic(&dir.join(LAST_VERIFY_FILE), text.as_bytes())
+            .with_context(|| format!("writing the last verify report of project {project}"))
+    }
+
+    /// The text of `project`'s last verify report; `None` when no verify stored one.
+    pub fn read_last_verify(&self, project: &str) -> Result<Option<String>> {
+        let file = self.last_verify_path(project)?;
+        match std::fs::read_to_string(&file) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("reading {}", file.display())),
+        }
     }
 }
 

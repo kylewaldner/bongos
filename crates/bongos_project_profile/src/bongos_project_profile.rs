@@ -50,8 +50,10 @@ use bongos_project_repo::{
 };
 use gpui::{App, Global};
 
+pub use actions::{init_palette, project_profile, register};
+pub use facts::{ProfileDrive, ProfileFloor};
 pub use profile_settings::ProjectProfileSettings;
-pub use profiles::{ActiveProfile, MasterProfile, MasterProfiles, ProjectProfiles};
+pub use profiles::{ActiveProfile, MasterProfile, MasterProfiles, ProfileEvent, ProjectProfiles};
 pub use verify::{RequirementResult, Status, VerifyReport, VerifyScope};
 
 use crate::approval::ProfileApprovalHook;

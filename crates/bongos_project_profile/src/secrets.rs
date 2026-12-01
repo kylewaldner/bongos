@@ -160,13 +160,22 @@ fn read_secret_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
             return Err("readable by group or others".to_string());
         }
     }
-    let mut file = std::fs::File::open(path).map_err(|_| "cannot be read".to_string())?;
-    let capacity = usize::try_from(metadata.len())
-        .unwrap_or(0)
-        .saturating_add(1);
-    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
-    file.read_to_end(&mut bytes)
-        .map_err(|_| "cannot be read".to_string())?;
+    let file = std::fs::File::open(path).map_err(|_| "cannot be read".to_string())?;
+    let length = usize::try_from(metadata.len()).map_err(|_| "too large".to_string())?;
+    // The buffer is sized once and read into in place, at most `length` bytes: it never grows,
+    // so no copy of the value is left in memory that is not zeroed.
+    let mut bytes = Zeroizing::new(vec![0u8; length]);
+    let mut file = file.take(metadata.len());
+    let mut filled = 0;
+    while filled < length {
+        match file.read(&mut bytes[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("cannot be read".to_string()),
+        }
+    }
+    bytes.truncate(filled);
     while matches!(bytes.last(), Some(b'\n' | b'\r')) {
         bytes.pop();
     }

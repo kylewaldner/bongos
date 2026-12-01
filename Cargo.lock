@@ -3077,6 +3077,7 @@ dependencies = [
  "bongos_work",
  "bongos_work_model",
  "chrono",
+ "command_palette_hooks",
  "credentials_provider",
  "futures 0.3.32",
  "gpui",
@@ -3092,6 +3093,7 @@ dependencies = [
  "toml 0.8.23",
  "util",
  "which 6.0.3",
+ "workspace",
  "zed_credentials_provider",
  "zeroize",
 ]

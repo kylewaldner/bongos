@@ -8,9 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use bongos_project_profile_model::parse_profile;
+use chrono::{DateTime, Utc};
+use futures::channel::mpsc;
 use gpui::{App, Global};
 
+use crate::lane_source::VerifyInputs;
 use crate::store::{Store, is_slug};
+use crate::verify::VerifyReport;
 
 /// The profile of master a pointer names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,11 +60,32 @@ pub fn missing_on_master(slug: &str) -> String {
 #[derive(Clone)]
 pub struct ProjectProfiles(Arc<Shared>);
 
+/// What happened to a project's profile, for whoever follows [`ProjectProfiles::events`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileEvent {
+    /// A verify of `project` finished with `report` (ids, statuses and messages, no secret
+    /// value).
+    VerifyFinished {
+        project: String,
+        report: VerifyReport,
+    },
+}
+
+/// The time verify reports carry; the machine's clock unless a test sets one.
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// Answers the active profile of a project at master, with the lane locations as they apply
+/// now, from what is already read into memory.
+pub(crate) type EffectiveSource = Arc<dyn Fn(&str) -> Option<VerifyInputs> + Send + Sync>;
+
 struct Shared {
     store: Store,
     enabled: AtomicBool,
     master: RwLock<Option<Arc<dyn MasterProfiles>>>,
     warned: Mutex<BTreeSet<(String, String)>>,
+    effective: RwLock<Option<EffectiveSource>>,
+    listeners: Mutex<Vec<mpsc::UnboundedSender<ProfileEvent>>>,
+    clock: RwLock<Clock>,
 }
 
 impl Global for ProjectProfiles {}
@@ -72,7 +97,89 @@ impl ProjectProfiles {
             enabled: AtomicBool::new(enabled),
             master: RwLock::new(None),
             warned: Mutex::new(BTreeSet::new()),
+            effective: RwLock::new(None),
+            listeners: Mutex::new(Vec::new()),
+            clock: RwLock::new(Arc::new(Utc::now)),
         }))
+    }
+
+    /// Makes reports carry the time `clock` tells, in place of the machine's.
+    pub fn set_clock(&self, clock: Clock) {
+        *self.0.clock.write().unwrap_or_else(|e| e.into_inner()) = clock;
+    }
+
+    pub fn now(&self) -> DateTime<Utc> {
+        let clock = self
+            .0
+            .clock
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        clock()
+    }
+
+    /// Where the effective profile of a project is answered from, in place of any earlier
+    /// source.
+    pub(crate) fn set_effective(&self, source: EffectiveSource) {
+        *self.0.effective.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// The active profile of `project` at master with the lane locations as they apply now;
+    /// `None` with no active profile or before master is read in this process.
+    pub(crate) fn effective(&self, project: &str) -> Option<VerifyInputs> {
+        let source = self
+            .0
+            .effective
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        source(project)
+    }
+
+    /// Every event from now on. A receiver that is dropped stops getting them.
+    pub fn events(&self) -> mpsc::UnboundedReceiver<ProfileEvent> {
+        let (sender, receiver) = mpsc::unbounded();
+        self.0
+            .listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sender);
+        receiver
+    }
+
+    pub(crate) fn emit(&self, event: ProfileEvent) {
+        self.0
+            .listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|sender| sender.unbounded_send(event.clone()).is_ok());
+    }
+
+    /// The report the last verify of `project` stored (`last-verify.toml`); `None` while the
+    /// feature is off, before any verify stored one, or when it cannot be read (which is
+    /// logged).
+    pub fn last_verify(&self, project: &str) -> Option<VerifyReport> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let text = match self.0.store.read_last_verify(project) {
+            Ok(text) => text?,
+            Err(error) => {
+                log::warn!(
+                    "project profile: the last verify of {project} cannot be read: {error:#}"
+                );
+                return None;
+            }
+        };
+        match crate::report::from_toml(&text) {
+            Ok(report) => Some(report),
+            Err(error) => {
+                log::warn!(
+                    "project profile: the last verify of {project} cannot be read: {error:#}"
+                );
+                None
+            }
+        }
     }
 
     /// Whether the feature is on and `project` has a readable pointer: the only case in which
