@@ -28,7 +28,7 @@ use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ProjectRepo,
 };
 use bongos_project_repo_model::layout::{TASK_FILE, TASKS_DIR};
-use bongos_project_repo_model::{AuthorKind, DefinitionNode, DefinitionTree, EdgeChange};
+use bongos_project_repo_model::{AuthorKind, DefinitionNode, DefinitionTree, EdgeChange, EdgeKind};
 use bongos_workflow::definitions::shipped_definition_text;
 use bongos_workflow_model::definition::Scope;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE, Entry};
@@ -259,8 +259,15 @@ fn in_scope(input: &ApprovalInput, ctx: &ApplyCtx, id: &str) -> bool {
     found
 }
 
-/// The id of the sibling slug `target` of the task holding `edge` in `tree`.
+/// The id of the task `edge` names in `tree`: the sibling slug `target` of the task holding it,
+/// or for a `depends_on` edge the task whose id is `target`.
 fn edge_target(tree: &DefinitionTree, edge: &EdgeChange) -> Option<String> {
+    if edge.kind == EdgeKind::DependsOn {
+        // A cross-task edge names its target by id, anywhere in the tree.
+        return tree
+            .node(&edge.target)
+            .map(|node| node.definition.id.clone());
+    }
     let holder = tree.node(&edge.task)?;
     let (parent, _) = holder.folder.rsplit_once('/')?;
     let folder = format!("{parent}/{}", edge.target);

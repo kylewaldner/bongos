@@ -1,5 +1,5 @@
 use crate::summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, summarize};
-use crate::test_trees::{after, todo, tree};
+use crate::test_trees::{after, depends, todo, tree};
 
 #[test]
 fn a_summary_names_added_removed_and_redefined_tasks_and_edges() {
@@ -101,4 +101,22 @@ fn files_name_the_workflows_they_touch() {
     let documents =
         ChangeSummary::default().with_files(vec![("documents/notes.md".into(), FileChange::Added)]);
     assert_eq!(documents.row_text(), "changes 1 file");
+}
+
+#[test]
+fn a_depends_on_edge_is_counted_with_its_target_id() {
+    let master = tree(&[("tasks/a", ""), ("tasks/b", "")]);
+    let new = tree(&[("tasks/a", &depends(&["b"])), ("tasks/b", "")]);
+    let summary = summarize(&master, &new);
+    assert_eq!(
+        summary.edges_added,
+        [EdgeChange {
+            task: "a".to_string(),
+            kind: EdgeKind::DependsOn,
+            target: "b".to_string(),
+        }]
+    );
+    assert_eq!(summary.row_text(), "adds 1 edge");
+    assert_eq!(EdgeKind::DependsOn.display(), "depends-on");
+    assert_eq!(summarize(&new, &master).row_text(), "removes 1 edge");
 }
