@@ -128,7 +128,7 @@ impl FakeRepos {
     }
 
     /// Holds the next read of `commit` until the sender is used or dropped.
-    fn gate(&self, commit: &str) -> oneshot::Sender<()> {
+    pub(crate) fn gate(&self, commit: &str) -> oneshot::Sender<()> {
         let (sender, receiver) = oneshot::channel();
         self.gates
             .lock()

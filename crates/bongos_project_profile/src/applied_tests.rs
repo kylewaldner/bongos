@@ -521,6 +521,48 @@ async fn a_restart_before_master_is_read_answers_a_running_lanes_stored_location
 }
 
 #[gpui::test]
+async fn a_master_once_read_without_the_profile_keeps_stale_rows_from_a_running_lane(
+    cx: &mut TestAppContext,
+) {
+    let w = Writer::new(cx);
+    let repos = &w.harness.repos;
+    // Master names no profile `elsewhere`, which the pointer names.
+    repos.commit("c1", files(&placed("{home}/fast", "/t/{lane}", 2, "")));
+    repos.verify("c1");
+    w.harness.point_at("elsewhere");
+    let build = lane("build", 1);
+    // A row an earlier profile wrote is still in run state.
+    w.transact(cx, |tx| {
+        tx.kv(KV_NAMESPACE).put(
+            "applied/build-1",
+            toml::from_str("commit = \"c0\"\nlocations = { target = \"/stale\" }").unwrap(),
+        )
+    });
+    w.set_lane(&build, LaneState::Running, cx);
+    w.start(cx);
+    assert_eq!(w.source().name(PROJECT), None);
+    assert_eq!(w.location(&build, "target"), None);
+
+    // While the next master is being read, the stale row still answers nothing.
+    repos.commit("c2", files(&placed("{home}/fast", "/t/{lane}", 2, "")));
+    let gate = repos.gate("c2");
+    repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(w.location(&build, "target"), None);
+    assert_eq!(w.source().applied_lane(PROJECT, &build), None);
+    drop(gate);
+    cx.run_until_parked();
+    assert_eq!(w.location(&build, "target"), None);
+
+    // Nor once a later master's read fails.
+    repos.land("unreadable");
+    cx.run_until_parked();
+    assert_eq!(w.location(&build, "target"), None);
+    assert_eq!(w.source().applied_lane(PROJECT, &build), None);
+    assert_eq!(w.stored().lanes[&build].commit, "c0");
+}
+
+#[gpui::test]
 async fn a_writer_drained_before_it_began_follows_nothing(cx: &mut TestAppContext) {
     let w = Writer::new(cx);
     let repos = &w.harness.repos;

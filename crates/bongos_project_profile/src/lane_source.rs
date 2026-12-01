@@ -303,14 +303,18 @@ impl ProfileLaneSource {
     }
 
     /// Whether the applied rows of `project` answer: with a profile active, or with a pointer
-    /// while master's profiles are not read yet (or their read failed), when only the stored
-    /// rows say where a running lane's trees are. A master that is read and has no active
-    /// profile answers nothing.
+    /// while no master has been read in this process yet (or its read failed), when only the
+    /// stored rows say where a running lane's trees are. Once any master was read with no
+    /// active profile, nothing answers, even while a later master is read or fails: the stored
+    /// rows may predate it.
     fn rows_answer(&self, project: &str) -> bool {
         if self.active(project).is_some() {
             return true;
         }
         if !self.0.profiles.has_pointer(project) {
+            return false;
+        }
+        if self.0.commits.last_master(project).is_some() {
             return false;
         }
         match self.repos().verified_commit(project) {
