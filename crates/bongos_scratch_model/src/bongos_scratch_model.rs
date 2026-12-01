@@ -4,12 +4,20 @@
 pub mod autosave;
 #[cfg(test)]
 mod autosave_tests;
+mod dates;
+#[cfg(test)]
+mod dates_tests;
 mod index;
+mod list;
+#[cfg(test)]
+mod list_tests;
 mod note;
 mod store;
 #[cfg(test)]
 mod store_tests;
 
+pub use dates::{format_date, full_timestamp};
 pub use index::{Damaged, Fingerprint, Index, IndexEntry, SortChoice, SortKey};
+pub use list::{Column, ColumnKey, DateCell, ListModel, Row, rows, sort};
 pub use note::{NoteId, NoteMeta, ScratchClock, ScratchDirs, SystemClock, title_of};
 pub use store::{LoadReport, NoteStore, WriteOutcome};
