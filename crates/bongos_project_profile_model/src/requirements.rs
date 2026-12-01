@@ -6,13 +6,15 @@
 //! drive depends on `drive:<name>`, `writable` and `free` of a location depend on its `exists`,
 //! and `tool-version` depends on `tool`.
 //!
-//! The `manifest`, `variable` and `timer` requirements are not built here.
+//! The `manifest` and `variable` requirements read what an install recorded: [`installed`]
+//! builds them from the manifest. The `timer` requirements are not built here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_lanes_model::LaneId;
 
 use crate::format::{LaneBinding, Location, Profile};
+use crate::manifest::{EntryState, Manifest};
 use crate::tokens::{TokenScope, expand};
 
 /// Bytes in one `_gb`: profile sizes are gigabytes of 10^9 bytes.
@@ -162,6 +164,18 @@ pub enum Kind {
     Probe {
         script: String,
         timeout_seconds: Option<u32>,
+    },
+    /// What the install manifest records as made by action `action_id` is still there as
+    /// recorded.
+    Manifest {
+        action_id: String,
+        recorded: Vec<Recorded>,
+    },
+    /// The installed environment file of `scope` holds `name`.
+    Variable {
+        scope: String,
+        name: String,
+        file: String,
     },
     /// A path of the profile whose tokens do not expand.
     Unexpandable {
@@ -426,6 +440,66 @@ pub fn graph(profile: &Profile, applied: &Applied, machine: &TokenScope) -> Vec<
                 },
             )
         });
+    }
+    out
+}
+
+/// One thing an install recorded as made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recorded {
+    Directory { path: String },
+    Link { path: String, target: String },
+    File { path: String, sha256: String },
+}
+
+/// The requirements of what an install recorded: `manifest:<action id>` for every entry that
+/// made something (created directories; the link or file of an entry that ended done), and
+/// `variable:<scope>:<name>` for every name of an installed environment file.
+pub fn installed(manifest: &Manifest) -> Vec<Requirement> {
+    let mut out = Vec::new();
+    for entry in &manifest.entries {
+        let mut recorded: Vec<Recorded> = entry
+            .created
+            .iter()
+            .map(|path| Recorded::Directory { path: path.clone() })
+            .collect();
+        if entry.state == EntryState::Done {
+            if let Some(link) = &entry.link {
+                recorded.push(Recorded::Link {
+                    path: link.path.clone(),
+                    target: link.target.clone(),
+                });
+            }
+            if let Some(file) = &entry.file {
+                recorded.push(Recorded::File {
+                    path: file.path.clone(),
+                    sha256: file.sha256.clone(),
+                });
+            }
+        }
+        if !recorded.is_empty() {
+            out.push(plain(
+                format!("manifest:{}", entry.id),
+                Kind::Manifest {
+                    action_id: entry.id.clone(),
+                    recorded,
+                },
+            ));
+        }
+        if let Some(env) = &entry.env
+            && entry.state.is_done()
+        {
+            for name in &env.names {
+                out.push(plain(
+                    format!("variable:{}:{name}", env.scope),
+                    Kind::Variable {
+                        scope: env.scope.clone(),
+                        name: name.clone(),
+                        file: env.path.clone(),
+                    },
+                ));
+            }
+        }
     }
     out
 }
