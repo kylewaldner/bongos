@@ -81,7 +81,7 @@ pub fn no_cycle(tree: &DefinitionTree, summary: &ChangeSummary) -> CheckOutcome 
 }
 
 /// The dependency graph of a definition tree, as the work model builds it from a project.
-pub(super) fn dep_graph(tree: &DefinitionTree) -> DepGraph {
+pub(crate) fn dep_graph(tree: &DefinitionTree) -> DepGraph {
     let mut nodes = Vec::new();
     for node in tree.nodes() {
         let parent = tree.nodes().into_iter().find(|candidate| {
