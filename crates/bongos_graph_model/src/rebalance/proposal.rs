@@ -11,6 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use bongos_project_repo_model::checks::split_goal;
+use bongos_project_repo_model::checks::dep_graph;
 use bongos_project_repo_model::layout::{DOCUMENTS_DIR, TASK_FILE, TASKS_DIR};
 use bongos_project_repo_model::moves::child_folder;
 use bongos_project_repo_model::{
@@ -22,7 +23,7 @@ use bongos_work_model::derive::child_order;
 use bongos_work_model::rules::{self, Place};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
-use bongos_work_model::{Edge, Extra, StackedOn, TaskFile, TaskId};
+use bongos_work_model::{CrossEdge, Edge, EdgeScope, Extra, StackedOn, TaskFile, TaskId};
 use serde::{Deserialize, Serialize};
 
 use crate::apply::StartedFacts;
@@ -51,6 +52,8 @@ pub struct ProposalCtx<'a> {
     pub live: &'a dyn StartedFacts,
     /// A new UUID v7 task id, for the tasks a split creates.
     pub new_id: &'a dyn Fn() -> TaskId,
+    /// Which tasks an edge may join; follows `work.cross_task_edges`.
+    pub edge_scope: EdgeScope,
 }
 
 /// What the rebalancer proposes. Tasks are named by id.
@@ -524,10 +527,20 @@ impl<'c, 'a> Work<'c, 'a> {
         if from == to {
             return Err(format!("{from} cannot have an edge to itself"));
         }
-        if self.parent_id(from).is_none() || self.parent_id(from) != self.parent_id(to) {
-            return Err(format!("edges join siblings only: {from} and {to}"));
-        }
         let kind = entry.kind;
+        let siblings = self.parent_id(from).is_some() && self.parent_id(from) == self.parent_id(to);
+        if !siblings {
+            if self.parent_id(from).is_none() || self.ctx.edge_scope == EdgeScope::Siblings {
+                return Err(format!("edges join siblings only: {from} and {to}"));
+            }
+            if kind == EdgeKind::StackedOn {
+                return Err("stacked on joins siblings only".to_string());
+            }
+            return self.cross_edge(entry);
+        }
+        if entry.add && self.ctx.edge_scope == EdgeScope::Project {
+            self.check_dependency_cycle(from, to)?;
+        }
         if entry.add {
             let current = &self.node(from)?.definition;
             if holds_edge_to(current, &target) {
@@ -589,6 +602,40 @@ impl<'c, 'a> Work<'c, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// An `after` edge between tasks that are not siblings: a `depends_on` entry on `from`.
+    fn cross_edge(&mut self, entry: &ProposedEdge) -> Result<(), String> {
+        let (from, to) = (entry.from.as_str(), entry.to.as_str());
+        let mut edges = self.node(from)?.definition.depends_on();
+        if entry.add {
+            if edges.iter().any(|edge| edge.id == to) {
+                return Err(format!("{from} already has an edge to {to}"));
+            }
+            self.check_dependency_cycle(from, to)?;
+            edges.push(CrossEdge {
+                id: to.to_string(),
+                unblock: default_unblock(entry.kind.to_rules()),
+                extra: Extra::new(),
+            });
+        } else {
+            let before = edges.len();
+            edges.retain(|edge| edge.id != to);
+            if edges.len() == before {
+                return Err(format!("{from} has no {} edge to {to}", entry.kind.as_str()));
+            }
+        }
+        self.node_mut(from)?.definition.set_depends_on(&edges);
+        Ok(())
+    }
+
+    /// Refuses an edge from `from` to `to` that closes a dependency cycle, naming the chain.
+    fn check_dependency_cycle(&self, from: &str, to: &str) -> Result<(), String> {
+        let graph = dep_graph(&self.tree);
+        match graph.cycle_with(from, to) {
+            Some(chain) => Err(chain.text(&graph)),
+            None => Ok(()),
+        }
     }
 
     fn split(&mut self, task: &str, parts: &[SplitPart]) -> Result<Vec<TaskId>, String> {

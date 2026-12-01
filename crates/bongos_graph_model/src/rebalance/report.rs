@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use super::analyze::{Analysis, Numbers};
+use super::analyze::{Analysis, Conflict, Numbers};
 use super::proposal::{Proposal, SplitPart};
 
 /// The report of a rebalance that turned `before` into `after` with `proposal`: each edge, tag,
@@ -108,6 +108,26 @@ pub fn report(before: &Analysis, after: &Analysis, proposal: &Proposal) -> Strin
             )],
         );
     }
+    section(
+        "Dependencies against the planned order",
+        after
+            .conflicts
+            .iter()
+            .filter_map(|conflict| match conflict {
+                Conflict::DependencyBehindArea {
+                    from,
+                    to,
+                    tag,
+                    mention,
+                } => Some(if *mention {
+                    format!("{from} names {to}, which comes later and shares area `{tag}` (mention)")
+                } else {
+                    format!("{from} depends on {to}, which comes later and shares area `{tag}`")
+                }),
+                _ => None,
+            })
+            .collect(),
+    );
     section("Before", numbers(&before.numbers));
     section("After", numbers(&after.numbers));
     out

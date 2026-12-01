@@ -460,6 +460,7 @@ impl ApprovalHook for GraphEditsScope {
             live: &NoFacts,
             new_id: &no_id,
             refs: &no_refs,
+            edge_scope: crate::edge_scope::edge_scope(),
         };
         if let Some(task) = task_outside(input, &ctx) {
             return outside(&task);

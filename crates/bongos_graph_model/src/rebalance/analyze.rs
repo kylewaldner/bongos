@@ -10,7 +10,9 @@ use bongos_lanes_model::{
     from_work_tree, parallel,
 };
 use bongos_project_repo_model::ChangeSummary;
+use bongos_work_model::mentions::{self, MentionTarget};
 use bongos_work_model::store::{Task, WorkTree};
+use bongos_work_model::deps::DepGraph;
 use bongos_work_model::{TaskId, TodoState};
 use serde::Serialize;
 
@@ -43,8 +45,26 @@ impl Need {
 pub enum Conflict {
     /// `task` carries `tag`, which no task of master and no lane exemption uses.
     NewTag { tag: String, task: TaskId },
-    /// The task `from` has an edge to its Cancelled sibling `to`.
+    /// The task `from` has an edge to its Cancelled sibling `to`, or a `depends_on` edge to a
+    /// Cancelled task anywhere in the project.
     EdgeToCancelled { from: TaskId, to: TaskId },
+    /// `from` depends on `to`, which sits later in the planned order of the top group's children
+    /// while both carry the area `tag`. With `mention` set there is no edge: the text of `from`
+    /// names `to`. Listed in the analysis and the report; it does not clear
+    /// [`Analysis::fast`].
+    DependencyBehindArea {
+        from: TaskId,
+        to: TaskId,
+        tag: String,
+        mention: bool,
+    },
+}
+
+impl Conflict {
+    /// Whether the conflict keeps a landing from being fast.
+    fn blocks_fast(&self) -> bool {
+        !matches!(self, Conflict::DependencyBehindArea { .. })
+    }
 }
 
 /// A task of the change over the project's `max_size`.
@@ -95,7 +115,8 @@ pub struct Analysis {
     pub conflicts: Vec<Conflict>,
     pub oversized: Vec<Oversized>,
     pub numbers: Numbers,
-    /// Nothing is needed, conflicts or is oversized: the landing needs no rebalancing.
+    /// Nothing is needed, conflicts (a [`Conflict::DependencyBehindArea`] does not count) or is
+    /// oversized: the landing needs no rebalancing.
     pub fast: bool,
 }
 
@@ -161,7 +182,15 @@ pub fn analyze(
             });
         }
         let has_sibling = graph.siblings(&key).iter().any(|sibling| sibling != &key);
-        if has_sibling && task.edges.is_empty() && graph.dependents(&key).is_empty() {
+        let depended_on = graph
+            .walk()
+            .any(|other| other.depends_on.iter().any(|edge| edge.target == key));
+        if has_sibling
+            && task.edges.is_empty()
+            && task.depends_on.is_empty()
+            && !depended_on
+            && graph.dependents(&key).is_empty()
+        {
             needs.push(Need::Edges {
                 task: id.to_string(),
             });
@@ -196,6 +225,11 @@ pub fn analyze(
                 .collect()
         })
         .unwrap_or_default();
+    let deps = graph.dep_graph();
+    let top_order: Vec<String> = graph.top().iter().map(|id| id.0.clone()).collect();
+    let areas_of = |id: &str| -> Vec<String> {
+        graph.areas(&PickId::new(id)).into_iter().collect()
+    };
     let mut conflicts = BTreeSet::new();
     for id in &part {
         let Some(task) = graph.task(&PickId::new(*id)) else {
@@ -206,6 +240,26 @@ pub fn analyze(
                 conflicts.insert(Conflict::NewTag {
                     tag: tag.clone(),
                     task: id.to_string(),
+                });
+            }
+        }
+        for edge in &task.depends_on {
+            let to = edge.target.0.as_str();
+            if graph
+                .task(&edge.target)
+                .is_some_and(|target| target.state == TaskState::Cancelled)
+            {
+                conflicts.insert(Conflict::EdgeToCancelled {
+                    from: id.to_string(),
+                    to: to.to_string(),
+                });
+            }
+            if let Some(tag) = deps.against_order(&top_order, id, to, areas_of) {
+                conflicts.insert(Conflict::DependencyBehindArea {
+                    from: id.to_string(),
+                    to: to.to_string(),
+                    tag,
+                    mention: false,
                 });
             }
         }
@@ -222,15 +276,81 @@ pub fn analyze(
         }
     }
 
+    for id in &part {
+        let Some(task) = tasks.get(id) else {
+            continue;
+        };
+        mention_conflicts(id, task, &graph, &deps, &top_order, &areas_of, &mut conflicts);
+    }
+
     let numbers = numbers(&graph, table, settings);
     let conflicts: Vec<Conflict> = conflicts.into_iter().collect();
-    let fast = needs.is_empty() && conflicts.is_empty() && oversized.is_empty();
+    let fast = needs.is_empty()
+        && !conflicts.iter().any(Conflict::blocks_fast)
+        && oversized.is_empty();
     Analysis {
         needs,
         conflicts,
         oversized,
         numbers,
         fast,
+    }
+}
+
+/// The unlinked mentions in the text of `task` (goal and todo names) of another task that would
+/// be against the planned order. The task's ancestors and descendants are left out, and so is a
+/// mention the dependency graph already joins.
+fn mention_conflicts(
+    id: &str,
+    task: &Task,
+    graph: &PickGraph,
+    deps: &DepGraph,
+    top_order: &[String],
+    areas_of: &dyn Fn(&str) -> Vec<String>,
+    conflicts: &mut BTreeSet<Conflict>,
+) {
+    let Some(file) = &task.file else {
+        return;
+    };
+    let key = PickId::new(id);
+    let targets: Vec<MentionTarget> = graph
+        .walk()
+        .filter(|other| other.id != key)
+        .filter(|other| !graph.is_under(&other.id, &key) && !graph.is_under(&key, &other.id))
+        .map(|other| {
+            let other_id = other.id.0.as_str();
+            MentionTarget::new(
+                other_id,
+                Some(&deps.display_path(other_id)),
+                Some(&deps.slug_path(other_id)),
+                Some(&other.name),
+            )
+        })
+        .collect();
+    let task_marks = file.not_a_dependency();
+    let texts = std::iter::once((Vec::new(), file.goal.as_str())).chain(
+        file.todos
+            .iter()
+            .map(|todo| (todo.not_a_dependency(), todo.name.as_str())),
+    );
+    for (marks, text) in texts {
+        for mention in mentions::find(text, &targets) {
+            let to = mention.target.as_str();
+            if marks.iter().chain(&task_marks).any(|mark| mark == to)
+                || deps.waits_for(id, to)
+                || deps.waits_for(to, id)
+            {
+                continue;
+            }
+            if let Some(tag) = deps.against_order(top_order, id, to, areas_of) {
+                conflicts.insert(Conflict::DependencyBehindArea {
+                    from: id.to_string(),
+                    to: to.to_string(),
+                    tag,
+                    mention: true,
+                });
+            }
+        }
     }
 }
 

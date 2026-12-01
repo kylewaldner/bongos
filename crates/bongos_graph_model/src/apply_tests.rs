@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_project_repo_model::{DefinitionOp, TaskDefinition};
-use bongos_work_model::UnblockPoint;
+use bongos_work_model::{EdgeScope, UnblockPoint};
 use bongos_workflow_model::definition::Scope;
 use serde_json::{Value, json};
 
 use crate::apply::{Applied, todo_id};
-use crate::test_support::{Facts, fixture, fixture_files, nth_id, parse, refusal, run, run_with};
+use crate::test_support::{Facts, fixture, fixture_files, nth_id, parse, refusal, run, run_scoped, run_with};
 
 /// One line per op: `move <from> -> <to>`, `delete <path>`, `write <path>`.
 fn summary(applied: &Applied) -> Vec<String> {
@@ -722,4 +722,95 @@ fn generated_batches_only_change_task_files_under_tasks() {
         }
     }
     assert!(applied_count >= 250, "only {applied_count} batches applied");
+}
+
+fn run_project(ops: Value) -> Result<Applied, crate::apply::EditRefusal> {
+    run_scoped(
+        &fixture(),
+        batch(ops),
+        Scope::OwnProject,
+        &Facts::default(),
+        &BTreeMap::new(),
+        EdgeScope::Project,
+    )
+}
+
+#[test]
+fn a_cross_task_after_edge_lands_as_depends_on() {
+    let applied =
+        run_project(json!([{ "op": "add_edge", "from": "a", "to": "x", "kind": "after" }]))
+            .unwrap();
+    let definition = written(&applied, "tasks/run/tasks/a/task.toml");
+    let edges = definition.depends_on();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].id, "x");
+    assert_eq!(edges[0].unblock, UnblockPoint::Merged);
+    assert!(definition.after.is_empty());
+}
+
+#[test]
+fn a_cross_task_edge_is_removed_from_depends_on() {
+    let applied = run_project(json!([
+        { "op": "add_edge", "from": "a", "to": "x", "kind": "after" },
+        { "op": "remove_edge", "from": "a", "to": "x", "kind": "after" },
+    ]))
+    .unwrap();
+    assert!(
+        !applied
+            .ops
+            .iter()
+            .any(|op| matches!(op, DefinitionOp::Write { path, .. } if path.as_str() == "tasks/run/tasks/a/task.toml")),
+        "a task back to its first definition is not written: {:?}",
+        summary(&applied)
+    );
+}
+
+#[test]
+fn a_cross_task_cycle_is_refused_with_the_chain() {
+    let refusal = run_project(json!([
+        { "op": "add_edge", "from": "a", "to": "x", "kind": "after" },
+        { "op": "add_edge", "from": "x", "to": "a", "kind": "after" },
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        refusal,
+        "cycle: Goal x needs Goal run / Goal a, which is after Goal x"
+            .replace("is after Goal x", "needs Goal x")
+    );
+}
+
+#[test]
+fn a_duplicate_cross_task_edge_is_refused() {
+    let refusal = run_project(json!([
+        { "op": "add_edge", "from": "a", "to": "x", "kind": "after" },
+        { "op": "add_edge", "from": "a", "to": "x", "kind": "after" },
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert_eq!(refusal, "a already has an edge to x");
+}
+
+#[test]
+fn stacked_on_across_tasks_is_refused() {
+    let refusal =
+        run_project(json!([{ "op": "add_edge", "from": "a", "to": "x", "kind": "stacked_on" }]))
+            .unwrap_err()
+            .to_string();
+    assert_eq!(refusal, "stacked on joins siblings only");
+}
+
+#[test]
+fn siblings_only_scope_still_refuses_cross_task_edges() {
+    let refusal = run_scoped(
+        &fixture(),
+        batch(json!([{ "op": "add_edge", "from": "a", "to": "x", "kind": "after" }])),
+        Scope::OwnProject,
+        &Facts::default(),
+        &BTreeMap::new(),
+        EdgeScope::Siblings,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(refusal, "edges join siblings only: a and x");
 }

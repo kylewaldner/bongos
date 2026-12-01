@@ -491,6 +491,7 @@ impl AgentJob {
             change: &self.summary,
             live: &live,
             new_id: &new_id,
+            edge_scope: crate::edge_scope::edge_scope(),
         };
         let applied = match apply_proposal(&definitions, proposal, &ctx) {
             Ok(applied) => applied,

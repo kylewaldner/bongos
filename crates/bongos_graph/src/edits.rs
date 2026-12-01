@@ -852,6 +852,7 @@ async fn submit(
         live: &facts,
         new_id: &new_task_id,
         refs: &request.refs,
+        edge_scope: crate::edge_scope::edge_scope(),
     };
     let applied = match apply(&tree, &batch, &ctx) {
         Ok(applied) => applied,
@@ -1111,6 +1112,7 @@ async fn stage(
         live: &facts,
         new_id: &new_task_id,
         refs: &request.refs,
+        edge_scope: crate::edge_scope::edge_scope(),
     };
     match apply(&tree, &combined, &ctx) {
         Ok(applied) => GraphEditReceipt::Staged {
@@ -1302,6 +1304,7 @@ async fn run_end(
         live: &facts,
         new_id: &new_task_id,
         refs: &refs,
+        edge_scope: crate::edge_scope::edge_scope(),
     };
     let combined = |count: usize| GraphEditBatch {
         project: Some(target.id().to_string()),
