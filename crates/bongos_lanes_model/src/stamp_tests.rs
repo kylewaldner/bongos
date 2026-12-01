@@ -274,7 +274,7 @@ fn depends(mut task: PickTask, target: &str) -> PickTask {
 fn a_graph_without_depends_on_stamps_as_before() {
     assert_eq!(
         compute(&graph_of(tasks()), &table()).digest_hex(),
-        "DIGEST"
+        "d4abf28bae0b4d47def22d48e0075b695a4c1139ac92755d64e12b60a93ae219"
     );
 }
 

@@ -2404,10 +2404,7 @@ fn a_cancelled_depends_on_target_keeps_the_task_waiting() {
 #[test]
 fn a_depends_on_edge_does_not_change_rank_chains() {
     let plain = graph(&["a", "b"], vec![w("a"), w("b")]);
-    let linked = graph(
-        &["a", "b"],
-        vec![w("a"), depends(w("b"), "a", false, "x")],
-    );
+    let linked = graph(&["a", "b"], vec![w("a"), depends(w("b"), "a", false, "x")]);
     assert_eq!(critical_path(&linked), critical_path(&plain));
     assert!(linked.dependents(&id("a")).is_empty());
     let chains = crate::rank::Chains::compute(&linked);

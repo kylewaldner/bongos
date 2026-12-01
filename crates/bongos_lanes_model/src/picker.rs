@@ -449,11 +449,11 @@ fn plainly_ready(graph: &PickGraph, leaf: &PickTask) -> bool {
     !leaf.is_finished()
         && leaf.active_run.is_none()
         && graph.path(&leaf.id).iter().all(|step| {
-            graph
-                .task(step)
-                .is_some_and(|task| task.held.is_none()
+            graph.task(step).is_some_and(|task| {
+                task.held.is_none()
                     && task.edges.iter().all(|e| e.reached)
-                    && task.depends_on.iter().all(|e| e.reached))
+                    && task.depends_on.iter().all(|e| e.reached)
+            })
         })
 }
 
