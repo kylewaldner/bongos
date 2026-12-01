@@ -539,6 +539,35 @@ fn a_task_or_an_edge_outside_the_subtree_waits() {
     );
 }
 
+// A cross-task edge names its target by id: between two tasks in scope it passes, to a task
+// outside the subtree it waits.
+#[test]
+fn a_cross_task_edge_is_judged_by_the_task_it_names() {
+    let judged = judged();
+    let edge = |task: &str, target: &str| ChangeSummary {
+        files: vec![(
+            format!("tasks/run/tasks/{task}/task.toml"),
+            FileChange::Modified,
+        )],
+        tasks_redefined: vec![task.to_string()],
+        edges_added: vec![EdgeChange {
+            task: task.to_string(),
+            kind: EdgeKind::DependsOn,
+            target: target.to_string(),
+        }],
+        ..ChangeSummary::default()
+    };
+    assert!(matches!(
+        judged.opinion(author_of(RUN), &edge("c", "a"), &[]),
+        ApprovalOpinion::Approve(_)
+    ));
+    let outside = judged.opinion(author_of(RUN), &edge("c", "other"), &[]);
+    assert!(
+        is_outside(&outside, "task other (an edge of c)"),
+        "{outside:?}"
+    );
+}
+
 // The submitted row is matched to this run, this project and this hash: another run's change,
 // a change of another project and a change of another definition never borrow it, and a change
 // without one waits. A person's or an agent's change gets no opinion here.
