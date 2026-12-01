@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use bongos_lanes::{LaneProfileSource as _, LaneProfiles};
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_project_profile_model::parse_profile;
-use bongos_project_repo::RepoEvent;
+use bongos_project_repo::{RepoEvent, StateWriter};
 use chrono::{TimeZone as _, Utc};
 use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
@@ -21,14 +21,14 @@ use crate::lane_values::{GB, MachineTokens, ProfileAt};
 use crate::profiles::ProjectProfiles;
 use crate::store::{STORE_DIR, Store};
 
-const PROJECT: &str = "p1";
+pub(crate) const PROJECT: &str = "p1";
 
-const LANES: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 4\n[kind.binding]\ndirs = [\"target\"]\n\
+pub(crate) const LANES: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 4\n[kind.binding]\ndirs = [\"target\"]\n\
 trees = [{ repo = \"app\", mode = \"persistent\" }]\n\n[[kind]]\nname = \"review\"\ncount = 1\n";
 
 /// The profile `desk` with a build count, a flag every lane gets and a floor for the build
 /// lanes' `target`.
-fn desk(count: u32, flag: &str, floor_gb: u64) -> String {
+pub(crate) fn desk(count: u32, flag: &str, floor_gb: u64) -> String {
     r#"schema = 1
 name = "Desk"
 
@@ -60,7 +60,7 @@ value = "@FLAG@"
     .replace("@FLOOR@", &floor_gb.to_string())
 }
 
-fn files(profile: &str) -> DefinitionFiles {
+pub(crate) fn files(profile: &str) -> DefinitionFiles {
     DefinitionFiles::new([
         ("lanes/lanes.toml".to_string(), LANES.to_string()),
         (
@@ -70,18 +70,18 @@ fn files(profile: &str) -> DefinitionFiles {
     ])
 }
 
-fn lane(kind: &str, index: u32) -> LaneId {
+pub(crate) fn lane(kind: &str, index: u32) -> LaneId {
     LaneId::new(kind, index)
 }
 
-fn set(name: &str, value: &str) -> EnvEdit {
+pub(crate) fn set(name: &str, value: &str) -> EnvEdit {
     EnvEdit::Set {
         name: name.to_string(),
         value: value.to_string(),
     }
 }
 
-fn machine() -> MachineTokens {
+pub(crate) fn machine() -> MachineTokens {
     MachineTokens {
         home: "/home/u".to_string(),
         host: "desk-1".to_string(),
@@ -91,7 +91,7 @@ fn machine() -> MachineTokens {
 /// The repository side of one project: its commits' files, the verified commit, the lanes' jobs
 /// and the dispatcher's lane-table commit, as a test sets them.
 #[derive(Default)]
-struct FakeRepos {
+pub(crate) struct FakeRepos {
     verified: Mutex<Option<String>>,
     table: Mutex<Option<String>>,
     /// The table commit of an ended run's dispatcher record.
@@ -100,24 +100,27 @@ struct FakeRepos {
     jobs_unreadable: Mutex<bool>,
     files: Arc<Mutex<HashMap<String, DefinitionFiles>>>,
     gates: Mutex<HashMap<String, oneshot::Receiver<()>>>,
-    reads: Arc<Mutex<Vec<String>>>,
+    pub(crate) reads: Arc<Mutex<Vec<String>>>,
     events: Mutex<Vec<mpsc::UnboundedSender<RepoEvent>>>,
+    pub(crate) writer: Mutex<Option<Arc<StateWriter>>>,
+    /// The dispatcher hosts that are alive.
+    pub(crate) live_hosts: Mutex<BTreeSet<String>>,
 }
 
 impl FakeRepos {
-    fn commit(&self, commit: &str, files: DefinitionFiles) {
+    pub(crate) fn commit(&self, commit: &str, files: DefinitionFiles) {
         self.files.lock().unwrap().insert(commit.to_string(), files);
     }
 
-    fn verify(&self, commit: &str) {
+    pub(crate) fn verify(&self, commit: &str) {
         *self.verified.lock().unwrap() = Some(commit.to_string());
     }
 
-    fn adopt(&self, commit: Option<&str>) {
+    pub(crate) fn adopt(&self, commit: Option<&str>) {
         *self.table.lock().unwrap() = commit.map(str::to_string);
     }
 
-    fn job(&self, lane: LaneId, commit: Option<&str>) {
+    pub(crate) fn job(&self, lane: LaneId, commit: Option<&str>) {
         self.jobs
             .lock()
             .unwrap()
@@ -143,7 +146,7 @@ impl FakeRepos {
             .count()
     }
 
-    fn land(&self, commit: &str) {
+    pub(crate) fn land(&self, commit: &str) {
         self.verify(commit);
         for sender in self.events.lock().unwrap().iter() {
             sender
@@ -209,17 +212,27 @@ impl ProfileRepos for FakeRepos {
         self.events.lock().unwrap().push(sender);
         Some(receiver)
     }
+
+    fn writer(&self, project: &str) -> Option<Arc<StateWriter>> {
+        (project == PROJECT)
+            .then(|| self.writer.lock().unwrap().clone())
+            .flatten()
+    }
+
+    fn host_live(&self, _project: &str, host: &str) -> bool {
+        self.live_hosts.lock().unwrap().contains(host)
+    }
 }
 
-struct Harness {
-    repos: Arc<FakeRepos>,
-    profiles: ProjectProfiles,
-    source: ProfileLaneSource,
-    _home: tempfile::TempDir,
+pub(crate) struct Harness {
+    pub(crate) repos: Arc<FakeRepos>,
+    pub(crate) profiles: ProjectProfiles,
+    pub(crate) source: ProfileLaneSource,
+    pub(crate) _home: tempfile::TempDir,
 }
 
 impl Harness {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         let home = tempfile::tempdir().unwrap();
         let profiles = ProjectProfiles::new(Store::new(home.path().join(STORE_DIR)), true);
         let repos = Arc::new(FakeRepos::default());
@@ -235,7 +248,7 @@ impl Harness {
         }
     }
 
-    fn point_at(&self, slug: &str) {
+    pub(crate) fn point_at(&self, slug: &str) {
         let at = Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap();
         self.profiles
             .store()
@@ -243,20 +256,24 @@ impl Harness {
             .unwrap();
     }
 
-    fn start_dispatcher(&self, cx: &mut TestAppContext) -> bool {
+    pub(crate) fn start_dispatcher(&self, cx: &mut TestAppContext) -> bool {
         let verify = cx.update(|cx| self.source.verify_dispatcher(PROJECT, cx));
         cx.run_until_parked();
         futures::executor::block_on(verify).is_ok()
     }
 
-    fn start_job(&self, lane: &LaneId, cx: &mut TestAppContext) -> bool {
+    pub(crate) fn start_job(&self, lane: &LaneId, cx: &mut TestAppContext) -> bool {
         let verify = cx.update(|cx| self.source.verify_lane(PROJECT, lane, cx));
         cx.run_until_parked();
         futures::executor::block_on(verify).is_ok()
     }
 
     /// The job values of `lane` as 48 asks for them once its `verify_lane` resolved.
-    fn job(&self, lane: &LaneId, cx: &mut TestAppContext) -> (Vec<EnvEdit>, Option<u64>) {
+    pub(crate) fn job(
+        &self,
+        lane: &LaneId,
+        cx: &mut TestAppContext,
+    ) -> (Vec<EnvEdit>, Option<u64>) {
         assert!(self.start_job(lane, cx));
         (
             self.source.env(PROJECT, lane),

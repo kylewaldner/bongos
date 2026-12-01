@@ -20,24 +20,30 @@
 //! move once it is read.
 //!
 //! The worktree root is read from master at each call, not from a lane's commit: a new root
-//! applies to trees created afterwards. The lane locations and the verify checks answer as with
-//! no profile until later steps fill them. Variables backed by a secret stay unresolved: no value is set for them.
+//! applies to trees created afterwards. Lane locations are stop-first: they answer from the
+//! lane's applied row ([`crate::applied`]), which the writer moves to master's only once the
+//! lane is stopped, never from master directly. The verify checks answer as with no profile
+//! until later steps fill them. Variables backed by a secret stay unresolved: no value is set
+//! for them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use bongos_lanes::{
-    LaneProfileSource, LaneProfiles, Problem, WriterParticipant, WriterParticipants,
+    LANES_NAMESPACE, LaneProfileSource, LaneProfiles, Problem, WriterParticipant,
+    WriterParticipants,
 };
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_project_profile_model::tokens::expand;
-use bongos_project_repo::RepoEvent;
+use bongos_project_repo::{RepoEvent, StateEvent};
 use bongos_work::OpenProjectRepos;
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 
+use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::profiles::{ActiveProfile, ProjectProfiles};
@@ -107,6 +113,9 @@ struct Shared {
     machine: MachineTokens,
     /// The projects whose repository events are followed.
     watched: Mutex<BTreeSet<String>>,
+    /// The applied rows of each project this process is the writer of, from its `started` to
+    /// its `drain`; a project in the map is one whose rows the writer keeps up to date.
+    applied: Mutex<HashMap<String, Option<AppliedRows>>>,
 }
 
 impl ProfileLaneSource {
@@ -120,7 +129,24 @@ impl ProfileLaneSource {
             commits,
             machine,
             watched: Mutex::new(BTreeSet::new()),
+            applied: Mutex::new(HashMap::new()),
         }))
+    }
+
+    fn applied_rows(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<AppliedRows>>> {
+        self.0
+            .applied
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The writer participant of this source: it keeps the applied rows from `started` to
+    /// `drain`.
+    pub fn participant(&self) -> Rc<dyn WriterParticipant> {
+        Rc::new(Participant {
+            source: self.clone(),
+            follows: Rc::default(),
+        })
     }
 
     fn repos(&self) -> &Arc<dyn ProfileRepos> {
@@ -132,7 +158,7 @@ impl ProfileLaneSource {
     /// project this process becomes the writer of.
     pub fn register(&self, cx: &mut App) {
         LaneProfiles::register(Arc::new(self.clone()), cx);
-        WriterParticipants::register(Rc::new(Participant(self.clone())), cx);
+        WriterParticipants::register(self.participant(), cx);
         crate::pool_source::register(self, cx);
     }
 
@@ -183,11 +209,120 @@ impl ProfileLaneSource {
         &self,
         project: &str,
     ) -> Option<(ActiveProfile, Arc<CommitProfiles>)> {
+        self.master_at(project).map(|(active, _, at)| (active, at))
+    }
+
+    /// [`Self::master_values`] with the commit the profiles were read at.
+    fn master_at(&self, project: &str) -> Option<(ActiveProfile, String, Arc<CommitProfiles>)> {
         let active = self.active(project)?;
         match self.0.commits.at(project, &active.commit) {
-            At::Read(at) => Some((active, at)),
-            _ => Some((active, self.0.commits.last_master(project)?.1)),
+            At::Read(at) => {
+                let commit = active.commit.clone();
+                Some((active, commit, at))
+            }
+            _ => {
+                let (commit, at) = self.0.commits.last_master(project)?;
+                Some((active, commit, at))
+            }
         }
+    }
+
+    /// Calls `f` with master's stop-first values of `project`; `None` with no active profile.
+    fn with_master<T>(&self, project: &str, f: impl FnOnce(Option<&Master>) -> T) -> Option<T> {
+        let (active, commit, at) = self.master_at(project)?;
+        let master = at.profiles.get(&active.slug).map(|profile| Master {
+            project,
+            commit: &commit,
+            at: ProfileAt {
+                profile,
+                slug: &active.slug,
+                kinds: at.kinds.as_ref(),
+            },
+            machine: &self.0.machine,
+        });
+        Some(f(master.as_ref()))
+    }
+
+    /// Starts keeping the applied rows of `project`, which this process is the writer of.
+    fn follow(&self, project: &str) {
+        self.applied_rows().entry(project.to_string()).or_default();
+    }
+
+    /// Drops the applied rows of `project` from memory: this process no longer writes them.
+    fn unfollow(&self, project: &str) {
+        self.applied_rows().remove(project);
+    }
+
+    /// Rewrites the applied rows of `project` from master in one writer transaction (see
+    /// [`applied::rewrite`]) and keeps what it leaves. Does nothing unless this process keeps
+    /// the project's rows and a profile is active. A failed transaction changes no row, and the
+    /// rows kept before keep answering until the next change rewrites them.
+    pub fn apply(&self, project: &str) {
+        if !self.applied_rows().contains_key(project) {
+            return;
+        }
+        let Some(writer) = self.repos().writer(project) else {
+            return;
+        };
+        let repos = self.repos().clone();
+        let host_live = |host: &str| repos.host_live(project, host);
+        let Some(result) = self.with_master(project, |master| {
+            writer.transact(|tx| applied::rewrite(tx, master, &host_live))
+        }) else {
+            return;
+        };
+        match result {
+            Ok(rows) => {
+                if let Some(kept) = self.applied_rows().get_mut(project) {
+                    *kept = Some(rows);
+                }
+            }
+            Err(error) => log::warn!(
+                "project profile: the applied locations of {project} were not rewritten \
+                 ({error:#}); the next lane or commit change tries again"
+            ),
+        }
+    }
+
+    /// The applied row of `lane`; `None` with no active profile (nothing is read then).
+    pub fn applied_lane(&self, project: &str, lane: &LaneId) -> Option<AppliedLane> {
+        self.active(project)?;
+        self.applied_rows()
+            .get(project)?
+            .as_ref()?
+            .lanes
+            .get(lane)
+            .cloned()
+    }
+
+    /// The project-wide applied row; `None` with no active profile.
+    pub fn applied_project(&self, project: &str) -> Option<AppliedProject> {
+        self.active(project)?;
+        self.applied_rows().get(project)?.as_ref()?.project.clone()
+    }
+
+    /// The "waiting for stop: target moves to P" lines of `lane`: one for each location whose
+    /// applied path differs from master's. Empty with no active profile.
+    pub fn waiting_for_stop(&self, project: &str, lane: &LaneId) -> Vec<String> {
+        let applied = self.applied_lane(project, lane);
+        self.with_master(project, |master| {
+            master.map_or_else(Vec::new, |master| {
+                applied::lane_lines(applied.as_ref(), &master.lane(lane))
+            })
+        })
+        .unwrap_or_default()
+    }
+
+    /// The "waiting for stop" lines of the project-wide values (drive mounts, the repository
+    /// location, the active profile), which move once no lane runs.
+    pub fn project_waiting_for_stop(&self, project: &str) -> Vec<String> {
+        let applied = self.applied_project(project);
+        self.with_master(project, |master| {
+            master.map_or_else(Vec::new, |master| {
+                applied::project_lines(applied.as_ref(), &master.project())
+            })
+        })
+        .unwrap_or_default()
     }
 
     /// The commit counts are read at and its profiles: the dispatcher's adopted lane-table
@@ -236,6 +371,7 @@ impl ProfileLaneSource {
         let before = self.counts(project);
         let load = cx.update(|cx| self.0.commits.load(project, commit, cx));
         load.await;
+        self.apply(project);
         if self.counts(project) != before {
             cx.update(|cx| LaneProfiles::changed(cx));
         }
@@ -319,9 +455,14 @@ impl LaneProfileSource for ProfileLaneSource {
         .count(kind)
     }
 
-    /// Lane locations are a later step's; until then every lane uses 48's.
-    fn location(&self, _project: &str, _lane: &LaneId, _name: &str) -> Option<PathBuf> {
-        None
+    /// The path of `name` (`<dir>`, `<dir>-base`, `tree:<repo>`, `tree:<repo>:base`) in the
+    /// lane's applied row, never master's: a running lane keeps its locations until it stops.
+    /// A name the row lacks, or a lane with no row, uses 48's location.
+    fn location(&self, project: &str, lane: &LaneId, name: &str) -> Option<PathBuf> {
+        self.applied_lane(project, lane)?
+            .locations
+            .get(name)
+            .map(PathBuf::from)
     }
 
     /// The profile's worktree root for `repo`: the location `worktrees.<repo>`, else `worktrees`,
@@ -453,8 +594,50 @@ fn unreadable(message: String) -> Problem {
     }
 }
 
-/// Follows the repository of each project this process becomes the writer of.
-struct Participant(ProfileLaneSource);
+/// What the profile keeps in the process that is a project's writer, set up on `started` and
+/// dropped on `drain`: the repository followed for new verified commits, and the applied rows
+/// with the subscription that rewrites them on every lane-state change. Another part kept only
+/// in the writer is added next to the applied rows, in both `begin` and `drain`.
+struct Participant {
+    source: ProfileLaneSource,
+    /// The subscription to each project's state writer, by project.
+    follows: Rc<RefCell<HashMap<String, Task<()>>>>,
+}
+
+impl Participant {
+    fn begin(
+        source: &ProfileLaneSource,
+        follows: &Rc<RefCell<HashMap<String, Task<()>>>>,
+        project: &str,
+        cx: &mut App,
+    ) {
+        source.watch(project, cx);
+        source.follow(project);
+        if !follows.borrow().contains_key(project)
+            && let Some(writer) = source.repos().writer(project)
+        {
+            let mut events = writer.subscribe();
+            let this = source.clone();
+            let followed = project.to_string();
+            let task = cx.spawn(async move |_| {
+                while let Some(event) = events.next().await {
+                    let StateEvent::Changed { namespaces, .. } = event;
+                    // The rows' own writes come back here too; only the lanes' state matters.
+                    if namespaces
+                        .iter()
+                        .any(|namespace| namespace == LANES_NAMESPACE)
+                    {
+                        this.apply(&followed);
+                    }
+                }
+            });
+            follows.borrow_mut().insert(project.to_string(), task);
+        }
+        // Reads the rows kept in run state (a restart keeps a running lane's tree) and rewrites
+        // those that may move now.
+        source.apply(project);
+    }
+}
 
 impl WriterParticipant for Participant {
     fn started(&self, project: &str, cx: &mut App) {
@@ -462,20 +645,26 @@ impl WriterParticipant for Participant {
             .iter()
             .any(|loaded| loaded.repo().location().id == project);
         if listed {
-            self.0.watch(project, cx);
+            Self::begin(&self.source, &self.follows, project, cx);
         } else {
             // A window lists its repository as open a moment after it announces itself as the
             // writer: try again once this update ends.
-            let source = self.0.clone();
+            let source = self.source.clone();
+            let follows = self.follows.clone();
             let project = project.to_string();
-            cx.defer(move |cx| source.watch(&project, cx));
+            cx.defer(move |cx| Self::begin(&source, &follows, &project, cx));
         }
     }
 
-    fn drain(&self, _project: &str, _cx: &mut App) -> Task<()> {
+    /// Stops rewriting the applied rows and drops them from memory; the rows stay in run state
+    /// for the next writer.
+    fn drain(&self, project: &str, _cx: &mut App) -> Task<()> {
+        self.follows.borrow_mut().remove(project);
+        self.source.unfollow(project);
         Task::ready(())
     }
 
+    /// `started` comes again after an undrain and sets everything up anew.
     fn undrain(&self, _project: &str, _cx: &mut App) -> anyhow::Result<()> {
         Ok(())
     }

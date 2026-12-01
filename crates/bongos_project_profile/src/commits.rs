@@ -10,10 +10,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use bongos_lanes::{DISPATCHER_KEY, DispatcherRecord, LANES_NAMESPACE};
+use bongos_lanes::{
+    DISPATCHER_KEY, DispatcherRecord, LANES_NAMESPACE, LanesHost as _, ProjectLanesHost,
+};
 use bongos_lanes_model::LaneId;
 use bongos_project_profile_model::{Profile, parse_profile};
-use bongos_project_repo::{ProjectRepo, RepoEvent};
+use bongos_project_repo::{ProjectRepo, RepoEvent, StateWriter};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work::OpenProjectRepos;
 use futures::FutureExt as _;
@@ -53,6 +55,12 @@ pub trait ProfileRepos: Send + Sync + 'static {
 
     /// The project repository's events from now on; `None` when it is not open.
     fn repo_events(&self, project: &str) -> Option<mpsc::UnboundedReceiver<RepoEvent>>;
+
+    /// The project's state writer while this process holds it; `None` otherwise.
+    fn writer(&self, project: &str) -> Option<Arc<StateWriter>>;
+
+    /// Whether the process a dispatcher record of `project` names as its host is alive.
+    fn host_live(&self, project: &str, host: &str) -> bool;
 }
 
 /// The profiles and the declared lane kinds of one commit.
@@ -431,5 +439,15 @@ impl ProfileRepos for OpenRepos {
 
     fn repo_events(&self, project: &str) -> Option<mpsc::UnboundedReceiver<RepoEvent>> {
         Some(self.repo(project)?.repo_events())
+    }
+
+    fn writer(&self, project: &str) -> Option<Arc<StateWriter>> {
+        self.repo(project)?.state()?.writer().cloned()
+    }
+
+    /// A project that is not open answers alive, so nothing moves on a guess.
+    fn host_live(&self, project: &str, host: &str) -> bool {
+        self.repo(project)
+            .is_none_or(|repo| ProjectLanesHost::new(repo).host_live(host))
     }
 }
