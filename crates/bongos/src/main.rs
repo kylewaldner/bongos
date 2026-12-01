@@ -6,6 +6,9 @@ mod engine_host;
 mod engine_host_tests;
 mod zed;
 
+#[cfg(test)]
+mod bundled_fonts_tests;
+
 #[cfg(all(test, not(target_os = "windows")))]
 mod chat_report_args_tests;
 
