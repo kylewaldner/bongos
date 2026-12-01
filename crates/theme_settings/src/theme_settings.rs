@@ -7,6 +7,8 @@
 
 #[cfg(test)]
 mod inner_light_tests;
+#[cfg(test)]
+mod look_defaults_tests;
 mod schema;
 mod settings;
 #[cfg(test)]
