@@ -3,12 +3,15 @@
 //! from master's verified commit at the time of the call, so a landed change reaches the next
 //! grant or tick with no restart.
 //!
-//! Lane hook scripts and the environment of trigger runs answer nothing until later steps fill
-//! them. A project with no profile answers nothing from any of these.
+//! A lane hook script is answered from the confirmed copy of the profile only, never from
+//! master (see [`crate::confirmation`]). The environment of trigger runs answers nothing until a
+//! later step fills it. A project with no profile answers nothing from any of these.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_lanes_model::LaneId;
 use bongos_pools::{PoolsProfileSource, PoolsProfiles};
 use bongos_pools_model::{GuardFigure, ProfileSchedule, schedule::parse_timer};
 use bongos_project_repo::{OVERRIDABLE_PROJECT_KEYS, ProjectValueOverride, ProjectValueOverrides};
@@ -50,6 +53,13 @@ impl PoolsProfileSource for ProfilePools {
             figure: *figure as f64,
             path: None,
         })
+    }
+
+    /// The hook script inside the confirmed copy; `None` before any confirmation, when the
+    /// confirmed copy has no hook for `point`, or when the copy does not match its record (the
+    /// project's own hook then runs, if its declaration names one).
+    fn hook_script(&self, project: &str, lane: &LaneId, point: &str) -> Option<PathBuf> {
+        self.0.confirmed_hook(project, lane, point)
     }
 
     fn schedule(&self, project: &str, trigger: &str) -> Option<ProfileSchedule> {

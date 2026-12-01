@@ -3083,6 +3083,7 @@ dependencies = [
  "gpui",
  "log",
  "paths",
+ "regex",
  "release_channel",
  "semver",
  "serde",
@@ -3105,6 +3106,7 @@ dependencies = [
  "bongos_pools_model",
  "bongos_project_repo_model",
  "serde",
+ "sha2",
  "toml 0.8.23",
  "toml_edit 0.22.27",
 ]

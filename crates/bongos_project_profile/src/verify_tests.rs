@@ -464,7 +464,6 @@ async fn each_requirement_kind_fails_with_its_own_message(cx: &mut TestAppContex
             "tool:nothere",
             "tool 'nothere' not found on PATH".to_string(),
         ),
-        ("tool-version:git", NOT_REVIEWED.to_string()),
         (
             "secret:API_TOKEN",
             "secret 'API_TOKEN' does not resolve (looked in: environment, keychain)".to_string(),
@@ -490,9 +489,16 @@ async fn each_requirement_kind_fails_with_its_own_message(cx: &mut TestAppContex
     for (id, message) in &expected {
         assert_eq!(&failed(&report, id), message, "{id}");
     }
-    // Each kind has a message of its own; only the two "not reviewed" lines are alike.
+    // Each kind has a message of its own. Before any confirmation a tool version check is
+    // skipped "not reviewed" and runs nothing.
     let messages: BTreeSet<String> = expected.iter().map(|(id, _)| failed(&report, id)).collect();
-    assert_eq!(messages.len(), expected.len() - 1);
+    assert_eq!(messages.len(), expected.len());
+    assert_eq!(
+        report.result("tool-version:git"),
+        Some(&Status::Skipped {
+            because: NOT_REVIEWED.to_string()
+        })
+    );
     assert_eq!(
         report.result("drive:bulk"),
         Some(&Status::Failed {

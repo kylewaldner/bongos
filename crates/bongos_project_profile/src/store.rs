@@ -1,7 +1,9 @@
 //! The local store of project profiles: `<state dir>/project-profiles/<project id>/`, directory
 //! mode 0700, never inside a repository and never committed. This holds the pointer, the one
-//! file that says which profile of a project is active on this machine, and the last verify
-//! report; later steps add their files beside them. Every file is written with `write_atomic`.
+//! file that says which profile of a project is active on this machine, the last verify report,
+//! and each profile's confirmation (`<slug>/confirmed.toml` and `<slug>/confirmed/`, see
+//! [`crate::confirmation`]); later steps add their files beside them. Every file is written
+//! with `write_atomic`.
 
 use std::path::{Path, PathBuf};
 
@@ -138,7 +140,7 @@ fn is_plain_name(text: &str) -> bool {
 }
 
 /// Creates `dir` and its missing parents with mode 0700, and makes `dir` itself 0700.
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};

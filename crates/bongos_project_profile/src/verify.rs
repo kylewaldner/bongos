@@ -10,8 +10,11 @@
 //!   writability check, made with `create_new` and removed at once.
 //! - A secret is read into a zeroed buffer, checked for being non-empty and dropped; the report
 //!   holds requirement ids, statuses and messages only, never a value.
-//! - Probes and tool version commands run only from a confirmed copy of the profile; none exists
-//!   yet, so they report "not reviewed" and nothing runs.
+//! - Probes and tool version commands run only from the confirmed copy of the profile (see
+//!   [`crate::confirmation`]): their scripts, argv, patterns, `deep` flags and timeouts are the
+//!   confirmed profile's, never master's. Before any confirmation a probe fails "not reviewed"
+//!   and a tool version check is skipped "not reviewed", and nothing runs. When master's folder
+//!   differs from the confirmed copy an advisory line says how many scripts changed.
 //! - With no active profile verify reports "no project profile is active on this machine" and
 //!   passes.
 //! - `deep` requirements run only in a deep verify, a deep probe under
@@ -27,6 +30,7 @@ use std::time::Duration;
 
 use bongos_lanes_model::LaneId;
 use bongos_project_profile_model::catalog::glob_matches;
+use bongos_project_profile_model::confirmation::Comparison;
 use bongos_project_profile_model::requirements::{GB, Kind, Requirement, SecretSource};
 use bongos_project_repo::RepositoryLocations;
 use bongos_work::WorkSettings;
@@ -36,9 +40,10 @@ use futures::future::{Either, LocalBoxFuture};
 use gpui::{App, AsyncApp, BackgroundExecutor, Task};
 use settings::Settings as _;
 
-use crate::ProjectProfileSettings;
-use crate::lane_source::ProfileLaneSource;
+use crate::confirmation::{Ran, Scripts, run_confirmed, untrusted_text};
+use crate::lane_source::{ProfileLaneSource, VerifyInputs};
 use crate::machine_facts::MachineFacts;
+use crate::profile_settings::ProjectProfileSettings;
 use crate::profiles::{ProfileEvent, ProjectProfiles};
 use crate::secrets::{Resolved, SecretReader};
 
@@ -52,6 +57,16 @@ pub const NO_PROFILE: &str = "no project profile is active on this machine";
 
 /// The message of a probe or tool version check before a confirmation exists.
 pub const NOT_REVIEWED: &str = "not reviewed: run project profile: install to review the scripts";
+
+/// The id of the advisory line that says master's profile differs from the confirmed copy.
+pub const CONFIRMATION: &str = "confirmation";
+
+/// How long a tool version command may run.
+pub const TOOL_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// The probe timeouts when the settings are not registered: `probe_timeout_seconds` and
+/// `deep_probe_timeout_seconds` of the defaults.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const DEEP_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Which requirements a verify runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,35 +180,50 @@ impl ProfileLaneSource {
             read.await;
             let prepared = cx.update(|cx| {
                 let inputs = this.verify_inputs(&project)?;
-                let requirements = select(
-                    bongos_project_profile_model::requirements::graph(
-                        &inputs.profile,
-                        &inputs.applied,
-                        &inputs.scope,
-                    ),
-                    &scope,
-                );
-                Some((inputs.slug, requirements, this.checker(&project, cx)))
+                let scripts = Scripts::read(this.profiles().store(), &project, &inputs.slug);
+                let requirements = select(trusted_requirements(&inputs, &scripts), &scope);
+                let comparison = this.comparison(&project);
+                Some((
+                    inputs.slug,
+                    requirements,
+                    comparison,
+                    this.checker(&project, scripts, cx),
+                ))
             });
-            let report = match prepared {
-                Some((slug, requirements, checker)) => {
-                    let results = run(requirements, &checker, cx).await;
-                    VerifyReport {
-                        scope,
-                        profile: Some(slug),
-                        results,
-                        note: None,
-                        at: Some(this.profiles().now()),
-                    }
-                }
-                None => VerifyReport::no_profile(scope),
+            let Some((slug, requirements, comparison, checker)) = prepared else {
+                let report = VerifyReport::no_profile(scope);
+                return finish(this.profiles().clone(), project, report, cx).await;
+            };
+            let mut results = run(requirements, &checker, cx).await;
+            if !matches!(scope, VerifyScope::Lane(_))
+                && let Some(comparison @ Comparison::Differs { .. }) = comparison
+            {
+                results.push(RequirementResult {
+                    id: CONFIRMATION.to_string(),
+                    advisory: true,
+                    status: Status::Failed {
+                        message: comparison.status().unwrap_or_default(),
+                        hint: Some(
+                            "the confirmed copy keeps running; project profile: install shows \
+                             the changes for review"
+                                .to_string(),
+                        ),
+                    },
+                });
+            }
+            let report = VerifyReport {
+                scope,
+                profile: Some(slug),
+                results,
+                note: None,
+                at: Some(this.profiles().now()),
             };
             finish(this.profiles().clone(), project, report, cx).await
         })
     }
 
     /// What the checks of `project` read from this machine and from the app.
-    fn checker(&self, project: &str, cx: &App) -> Checker {
+    fn checker(&self, project: &str, scripts: Scripts, cx: &App) -> Checker {
         let repository = cx
             .try_global::<RepositoryLocations>()
             .and_then(|locations| locations.location(project))
@@ -207,12 +237,45 @@ impl ProfileLaneSource {
                     .collect()
             })
             .unwrap_or_default();
+        let (probe_timeout, deep_probe_timeout) = ProjectProfileSettings::try_get(cx)
+            .map(|settings| (settings.probe_timeout, settings.deep_probe_timeout))
+            .unwrap_or((PROBE_TIMEOUT, DEEP_PROBE_TIMEOUT));
         Checker {
             secrets: self.secret_reader(project, cx),
             repository,
             repos,
+            scripts,
+            probe_timeout,
+            deep_probe_timeout,
         }
     }
+}
+
+/// The requirements of the active profile: master's graph, but with the probes and tool
+/// version checks of the confirmed profile when one is trusted (master's are kept only to say
+/// "not reviewed"; they never run).
+pub(crate) fn trusted_requirements(inputs: &VerifyInputs, scripts: &Scripts) -> Vec<Requirement> {
+    use bongos_project_profile_model::requirements::graph;
+    let runs = |requirement: &Requirement| {
+        matches!(
+            requirement.kind,
+            Kind::Probe { .. } | Kind::ToolVersion { .. }
+        )
+    };
+    let master = graph(&inputs.profile, &inputs.applied, &inputs.scope);
+    let Scripts::Confirmed(copy) = scripts else {
+        return master;
+    };
+    let Some(confirmed) = copy.profile() else {
+        return master;
+    };
+    let mut out: Vec<Requirement> = master.into_iter().filter(|r| !runs(r)).collect();
+    out.extend(
+        graph(confirmed, &inputs.applied, &inputs.scope)
+            .into_iter()
+            .filter(runs),
+    );
+    out
 }
 
 /// `~` and `~/...` are the home directory.
@@ -326,6 +389,11 @@ pub(crate) struct Checker {
     pub(crate) repository: Option<PathBuf>,
     /// The checkout of each code repository of 38's `work.repositories`, by name.
     pub(crate) repos: BTreeMap<String, PathBuf>,
+    /// What may run of the profile's scripts.
+    pub(crate) scripts: Scripts,
+    /// The timeout of a probe that sets none, and of a deep one.
+    pub(crate) probe_timeout: Duration,
+    pub(crate) deep_probe_timeout: Duration,
 }
 
 impl Checker {
@@ -625,11 +693,18 @@ fn check<'a>(
             },
         )
         .boxed_local(),
-        Kind::ToolVersion { .. } | Kind::Probe { .. } => futures::future::ready(Status::Failed {
-            message: NOT_REVIEWED.to_string(),
-            hint: Some("project profile: install shows them for review".to_string()),
-        })
-        .boxed_local(),
+        Kind::ToolVersion { name } => check_tool_version(checker, name).boxed_local(),
+        Kind::Probe {
+            script,
+            timeout_seconds,
+        } => {
+            let timeout = match timeout_seconds {
+                Some(seconds) => Duration::from_secs(u64::from(seconds)),
+                None if requirement.deep => checker.deep_probe_timeout,
+                None => checker.probe_timeout,
+            };
+            check_probe(checker, script, timeout).boxed_local()
+        }
         Kind::Secret {
             name,
             sources,
@@ -694,6 +769,120 @@ fn check<'a>(
         Kind::Unexpandable { what, error } => {
             futures::future::ready(failed(format!("{what}: {error}"))).boxed_local()
         }
+    }
+}
+
+/// A probe of the confirmed copy: run from its folder, its first output line the message.
+async fn check_probe(checker: &Checker, script: String, timeout: Duration) -> Status {
+    let copy = match &checker.scripts {
+        Scripts::NotReviewed => {
+            return Status::Failed {
+                message: NOT_REVIEWED.to_string(),
+                hint: Some("project profile: install shows them for review".to_string()),
+            };
+        }
+        Scripts::Untrusted(message) => return failed(message.clone()),
+        Scripts::Confirmed(copy) => copy.clone(),
+    };
+    let program = match copy.trusted(&script) {
+        Ok(program) => program,
+        Err(why) => return failed(format!("probe {script} {}", untrusted_text(&why))),
+    };
+    match run_confirmed(program, Vec::new(), copy.dir().to_path_buf(), timeout).await {
+        Ran::Exited {
+            success: true,
+            first_line,
+            ..
+        } => Status::Ok { note: first_line },
+        Ran::Exited {
+            first_line: Some(line),
+            ..
+        } => failed(line),
+        Ran::Exited { code, .. } => failed(format!("probe {script} failed{}", exit_code(code))),
+        Ran::TimedOut => failed(format!(
+            "probe {script} did not finish within {}",
+            seconds(timeout)
+        )),
+        Ran::CouldNotStart(error) => failed(format!("probe {script} could not start: {error}")),
+    }
+}
+
+/// A tool version command of the confirmed profile, its first line against its pattern.
+async fn check_tool_version(checker: &Checker, name: String) -> Status {
+    let copy = match &checker.scripts {
+        Scripts::NotReviewed => {
+            return Status::Skipped {
+                because: NOT_REVIEWED.to_string(),
+            };
+        }
+        Scripts::Untrusted(message) => return failed(message.clone()),
+        Scripts::Confirmed(copy) => copy.clone(),
+    };
+    let Some(tool) = copy
+        .profile()
+        .and_then(|profile| profile.tools.get(&name))
+        .cloned()
+    else {
+        return failed(format!("tool '{name}' is not in the confirmed copy"));
+    };
+    let Some((program, args)) = tool.version.split_first() else {
+        return failed(format!(
+            "tool '{name}' has no version command in the confirmed copy"
+        ));
+    };
+    let ran = run_confirmed(
+        program.clone(),
+        args.to_vec(),
+        copy.dir().to_path_buf(),
+        TOOL_VERSION_TIMEOUT,
+    )
+    .await;
+    match ran {
+        Ran::Exited {
+            success: true,
+            first_line,
+            ..
+        } => {
+            let line = first_line.unwrap_or_default();
+            let Some(pattern) = &tool.pattern else {
+                return noted(line);
+            };
+            match regex::Regex::new(pattern) {
+                Ok(pattern) if pattern.is_match(&line) => noted(line),
+                Ok(_) => failed(format!(
+                    "tool '{name}' version output did not match: {line}"
+                )),
+                Err(error) => failed(format!(
+                    "tool '{name}' version pattern does not parse: {error}"
+                )),
+            }
+        }
+        Ran::Exited { code, .. } => failed(format!(
+            "tool '{name}' version command failed{}",
+            exit_code(code)
+        )),
+        Ran::TimedOut => failed(format!(
+            "tool '{name}' version command did not finish within {}",
+            seconds(TOOL_VERSION_TIMEOUT)
+        )),
+        Ran::CouldNotStart(error) => failed(format!(
+            "tool '{name}' version command could not start: {error}"
+        )),
+    }
+}
+
+fn exit_code(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!(" (exit code {code})"),
+        None => " (stopped by a signal)".to_string(),
+    }
+}
+
+fn seconds(duration: Duration) -> String {
+    if duration.subsec_millis() == 0 {
+        format!("{} s", duration.as_secs())
+    } else {
+        format!("{} ms", duration.as_millis())
     }
 }
 
