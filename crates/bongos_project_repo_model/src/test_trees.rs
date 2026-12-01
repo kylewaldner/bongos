@@ -76,3 +76,12 @@ pub fn after(targets: &[&str]) -> String {
 pub fn todo(id: &str, name: &str) -> String {
     format!("[[todos]]\nid = \"{id}\"\nname = \"{name}\"\n")
 }
+
+/// A `depends_on` edge list naming the task ids `ids`.
+pub fn depends(ids: &[&str]) -> String {
+    let edges: Vec<String> = ids
+        .iter()
+        .map(|id| format!("{{ id = \"{id}\", unblock = \"merged\" }}"))
+        .collect();
+    format!("depends_on = [{}]\n", edges.join(", "))
+}

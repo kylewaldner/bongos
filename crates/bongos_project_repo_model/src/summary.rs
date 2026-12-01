@@ -25,9 +25,23 @@ pub enum FileChange {
 pub enum EdgeKind {
     After,
     StackedOn,
+    /// A cross-task `depends_on` edge; its target is a task id, not a sibling slug.
+    DependsOn,
 }
 
-/// One edge: the task holding it, by id, and the sibling it names, by slug.
+impl EdgeKind {
+    /// The kind as the summary text and checks name it.
+    pub fn display(self) -> &'static str {
+        match self {
+            EdgeKind::After => "after",
+            EdgeKind::StackedOn => "stacked on",
+            EdgeKind::DependsOn => "depends-on",
+        }
+    }
+}
+
+/// One edge: the task holding it, by id, and what it names: a sibling by slug, or for a
+/// `depends_on` edge a task by id.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct EdgeChange {
     pub task: String,
@@ -237,10 +251,17 @@ pub(crate) fn edges_of(node: &DefinitionNode) -> BTreeSet<EdgeChange> {
                 .iter()
                 .map(|edge| (EdgeKind::StackedOn, &edge.task)),
         )
+        .map(|(kind, target)| (kind, target.clone()))
+        .chain(
+            node.definition
+                .depends_on()
+                .into_iter()
+                .map(|edge| (EdgeKind::DependsOn, edge.id)),
+        )
         .map(|(kind, target)| EdgeChange {
             task: id.clone(),
             kind,
-            target: target.clone(),
+            target,
         })
         .collect()
 }
