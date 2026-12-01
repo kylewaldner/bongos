@@ -274,11 +274,15 @@ fn failed_index_rename_keeps_note_and_retries_on_next_write() {
     fs::create_dir_all(dirs.index_path().join("inside")).unwrap();
 
     let edited = now() + Duration::minutes(1);
-    assert!(
-        store
-            .write_note(&kept, "# Kept twice\n", edited, Some(&seen))
-            .is_err()
-    );
+    // The note landed, so the caller gets its new fingerprint; the index error is kept aside.
+    let outcome = store
+        .write_note(&kept, "# Kept twice\n", edited, Some(&seen))
+        .unwrap();
+    let WriteOutcome::Written(print) = outcome else {
+        panic!("write after the note rename was not reported as written: {outcome:?}");
+    };
+    assert_eq!(store.fingerprint(&kept), Some(print));
+    assert!(store.index_error().is_some());
     assert_eq!(fs::read(dirs.note_path(&kept)).unwrap(), b"# Kept twice\n");
     assert!(dirs.index_path().join("inside").is_dir());
     let leftovers: Vec<_> = fs::read_dir(&dirs.root)
@@ -295,8 +299,174 @@ fn failed_index_rename_keeps_note_and_retries_on_next_write() {
             reversed: true,
         })
         .unwrap();
+    assert!(store.index_error().is_none());
     let index = disk_index(&dirs);
     assert_eq!(index.notes[&kept].modified, edited);
     assert_eq!(index.notes[&kept].title, "Kept twice");
     assert_eq!(index.sort.by, SortKey::Created);
+}
+
+#[test]
+fn index_with_unknown_version_is_set_aside() {
+    let (_temp, dirs) = scratch();
+    fs::create_dir_all(&dirs.root).unwrap();
+    let future = br#"{"version":2,"notes":{}}"#;
+    fs::write(dirs.index_path(), future).unwrap();
+    fs::write(dirs.note_path(&id("kept")), "# Kept\n").unwrap();
+
+    let (store, report) = NoteStore::open(dirs.clone(), clock()).unwrap();
+    assert!(report.damaged_index.is_some());
+    assert_eq!(report.added, vec![id("kept")]);
+    assert_eq!(
+        fs::read(dirs.root.join("index.json.damaged")).unwrap(),
+        future
+    );
+    assert_eq!(disk_index(&dirs).version, 1);
+    assert_eq!(store.notes().len(), 1);
+}
+
+#[test]
+fn newer_damaged_index_replaces_older_one() {
+    let (_temp, dirs) = scratch();
+    fs::create_dir_all(&dirs.root).unwrap();
+    let damaged = dirs.root.join("index.json.damaged");
+    fs::write(&damaged, "older damage").unwrap();
+    fs::write(dirs.index_path(), "{newer damage").unwrap();
+
+    let (_store, report) = NoteStore::open(dirs.clone(), clock()).unwrap();
+    assert!(report.damaged_index.is_some());
+    assert_eq!(fs::read(&damaged).unwrap(), b"{newer damage");
+    assert_eq!(disk_index(&dirs), Index::default());
+}
+
+#[test]
+fn failed_note_write_returns_err_and_keeps_entry() {
+    let (_temp, dirs) = scratch();
+    let mut store = open(&dirs);
+    let note = id("blocked");
+    let WriteOutcome::Written(seen) = store.write_note(&note, "# Old\n", now(), None).unwrap()
+    else {
+        panic!("first write did not write");
+    };
+    // A directory in the note's place makes the write fail before anything is renamed.
+    let path = dirs.note_path(&note);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    let edited = now() + Duration::minutes(1);
+    assert!(
+        store
+            .write_note(&note, "# New\n", edited, Some(&seen))
+            .is_err()
+    );
+    assert!(path.is_dir());
+    assert_eq!(store.fingerprint(&note), Some(seen.clone()));
+    assert_eq!(disk_index(&dirs).notes[&note].title, "Old");
+    assert_eq!(store.notes()[0].modified, now());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_note_write_in_read_only_folder_keeps_old_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_temp, dirs) = scratch();
+    let mut store = open(&dirs);
+    let note = id("locked");
+    let WriteOutcome::Written(seen) = store.write_note(&note, "# Old\n", now(), None).unwrap()
+    else {
+        panic!("first write did not write");
+    };
+    fs::set_permissions(&dirs.root, fs::Permissions::from_mode(0o500)).unwrap();
+    // A privileged user ignores the mode, so there is nothing to test.
+    let probe = dirs.root.join("probe");
+    let writable = fs::write(&probe, "x").is_ok();
+    let outcome = (!writable)
+        .then(|| store.write_note(&note, "# New\n", now() + Duration::minutes(1), Some(&seen)));
+    fs::set_permissions(&dirs.root, fs::Permissions::from_mode(0o700)).unwrap();
+    let Some(outcome) = outcome else {
+        return;
+    };
+
+    assert!(outcome.is_err());
+    assert_eq!(fs::read(dirs.note_path(&note)).unwrap(), b"# Old\n");
+    assert_eq!(store.fingerprint(&note), Some(seen));
+    assert_eq!(disk_index(&dirs).notes[&note].title, "Old");
+    let leftovers: Vec<_> = fs::read_dir(&dirs.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn blank_note_with_entry_is_swept_at_open() {
+    let (_temp, dirs) = scratch();
+    let emptied = id("emptied");
+    let untitled = id("untitled");
+    {
+        let mut store = open(&dirs);
+        store.write_note(&emptied, "# Gone\n", now(), None).unwrap();
+        store.write_note(&untitled, "  \n", now(), None).unwrap();
+        assert_eq!(disk_index(&dirs).notes.len(), 2);
+    }
+    // The titled note was emptied by an outside editor; the untitled one was blank all along.
+    fs::write(dirs.note_path(&emptied), "\n\t \n").unwrap();
+
+    let (store, report) = NoteStore::open(dirs.clone(), clock()).unwrap();
+    assert_eq!(report.swept_blank, vec![emptied.clone(), untitled.clone()]);
+    assert!(report.dropped.is_empty());
+    assert!(!dirs.note_path(&emptied).exists());
+    assert!(!dirs.note_path(&untitled).exists());
+    assert!(store.notes().is_empty());
+    assert!(disk_index(&dirs).notes.is_empty());
+}
+
+#[test]
+fn retry_with_old_expected_after_text_landed_is_unchanged() {
+    let (_temp, dirs) = scratch();
+    let mut store = open(&dirs);
+    let note = id("retry");
+    let WriteOutcome::Written(seen) = store.write_note(&note, "# One\n", now(), None).unwrap()
+    else {
+        panic!("first write did not write");
+    };
+    // An earlier attempt put the new text on disk but the caller only saw an error, so it
+    // retries with the fingerprint it had before.
+    let path = dirs.note_path(&note);
+    fs::write(&path, "# Two\n").unwrap();
+    let landed = now() + Duration::minutes(1);
+    set_mtime(&path, landed);
+
+    let outcome = store
+        .write_note(&note, "# Two\n", now() + Duration::minutes(2), Some(&seen))
+        .unwrap();
+    assert_eq!(outcome, WriteOutcome::Unchanged);
+    assert_eq!(fs::read(&path).unwrap(), b"# Two\n");
+    let synced = store.fingerprint(&note).unwrap();
+    assert_ne!(synced.digest, seen.digest);
+    assert_eq!(synced.mtime, landed);
+    let on_disk = &disk_index(&dirs).notes[&note];
+    assert_eq!(on_disk.digest, synced.digest);
+    assert_eq!(on_disk.title, "Two");
+    assert_eq!(on_disk.modified, landed);
+}
+
+#[test]
+fn unchanged_write_with_no_entry_saves_new_entry() {
+    let (_temp, dirs) = scratch();
+    let mut store = open(&dirs);
+    let note = id("fresh");
+    let path = dirs.note_path(&note);
+    fs::write(&path, "# Fresh\n").unwrap();
+    let written = now() - Duration::minutes(3);
+    set_mtime(&path, written);
+
+    let outcome = store.write_note(&note, "# Fresh\n", now(), None).unwrap();
+    assert_eq!(outcome, WriteOutcome::Unchanged);
+    let on_disk = &disk_index(&dirs).notes[&note];
+    assert_eq!(on_disk.title, "Fresh");
+    assert_eq!(on_disk.mtime, written);
+    assert_eq!(store.fingerprint(&note).unwrap().mtime, written);
 }

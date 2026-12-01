@@ -67,6 +67,9 @@ pub struct NoteStore {
     index: Index,
     /// The in-memory index has changes that are not on disk yet.
     index_dirty: bool,
+    /// Why the last index save (or the folder sync after a note write) failed; the next save
+    /// retries it.
+    index_error: Option<String>,
 }
 
 impl NoteStore {
@@ -102,6 +105,7 @@ impl NoteStore {
             clock,
             index,
             index_dirty,
+            index_error: None,
         };
         store.scan(true, &mut report)?;
         store.save_after_scan(&mut report);
@@ -174,7 +178,9 @@ impl NoteStore {
     /// for a note the caller believes has no file yet. The write is a `Conflict`, and the file is
     /// left untouched, when the file's contents differ from `expected`, when `expected` is `None`
     /// and a file exists, or when `expected` is set and the file is gone. A touched-only file (same
-    /// contents, new mtime) is not a conflict.
+    /// contents, new mtime) is not a conflict, and a file that already holds `text` is `Unchanged`.
+    /// The check and the rename are not atomic together: an outside write landing between them is
+    /// overwritten.
     pub fn write_note(
         &mut self,
         id: &NoteId,
@@ -188,42 +194,44 @@ impl NoteStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
+        let new_digest = Fingerprint::of(text.as_bytes(), edited_at).digest;
+
+        // A file that already holds the caller's text is never a conflict, whatever `expected`
+        // says: this covers a retry after an error and an outside writer saving the same text.
+        if let Some(current) = current
+            .as_ref()
+            .filter(|current| current.digest == new_digest)
+        {
+            self.sync_unchanged_entry(id, text, edited_at, current);
+            if self.index_dirty {
+                // The file is right; an index failure is kept for the next write to retry.
+                self.save_index().ok();
+            }
+            return Ok(WriteOutcome::Unchanged);
+        }
         match (&current, expected) {
             (None, None) => {}
             (Some(current), Some(expected)) if current.digest == expected.digest => {}
             _ => return Ok(WriteOutcome::Conflict),
         }
-        let new_digest = Fingerprint::of(text.as_bytes(), edited_at).digest;
 
-        if let Some(current) = current.filter(|current| current.digest == new_digest) {
-            let entry = self
-                .index
-                .notes
-                .entry(id.clone())
-                .or_insert_with(|| IndexEntry {
-                    created: edited_at,
-                    modified: current.mtime,
-                    opened: None,
-                    title: title_of(text).unwrap_or_default(),
-                    len: current.len,
-                    mtime: current.mtime,
-                    digest: current.digest.clone(),
-                });
-            if entry.len != current.len || entry.mtime != current.mtime {
-                entry.len = current.len;
-                entry.mtime = current.mtime;
-                self.index_dirty = true;
+        // Errors up to and including the rename leave the old file and entry whole.
+        replace_file(&self.dirs.root, &path, text.as_bytes())?;
+        // From here the new text is on disk, so the caller must get its fingerprint: a later
+        // failure (folder sync, metadata, index save) is recorded in `index_error` and the index
+        // is saved again by the next write instead of failing this one.
+        let mut late_error = sync_dir(&self.dirs.root).err();
+        let mtime = match fs::metadata(&path).and_then(|metadata| mtime_of(&metadata)) {
+            Ok(mtime) => mtime,
+            Err(error) => {
+                // A wrong mtime only makes the next reconcile rehash the file.
+                late_error.get_or_insert(error);
+                edited_at
             }
-            if self.index_dirty {
-                self.save_index()?;
-            }
-            return Ok(WriteOutcome::Unchanged);
-        }
-
-        write_atomic(&self.dirs.root, &path, text.as_bytes())?;
+        };
         let print = Fingerprint {
             len: text.len() as u64,
-            mtime: mtime_of(&fs::metadata(&path)?)?,
+            mtime,
             digest: new_digest,
         };
         let title = title_of(text).unwrap_or_default();
@@ -246,8 +254,61 @@ impl NoteStore {
         entry.mtime = print.mtime;
         entry.digest = print.digest.clone();
         self.index_dirty = true;
-        self.save_index()?;
+        // A failed save records itself in `index_error` and leaves the index dirty.
+        self.save_index().ok();
+        if let Some(error) = late_error {
+            // Saving again on the next write syncs the folder again.
+            self.index_dirty = true;
+            self.index_error = Some(error.to_string());
+        }
         Ok(WriteOutcome::Written(print))
+    }
+
+    /// Brings the entry of a note whose file already holds `text` in line with the file, marking
+    /// the index dirty when anything changed or the entry is new.
+    fn sync_unchanged_entry(
+        &mut self,
+        id: &NoteId,
+        text: &str,
+        edited_at: DateTime<Utc>,
+        current: &Fingerprint,
+    ) {
+        match self.index.notes.get_mut(id) {
+            None => {
+                self.index.notes.insert(
+                    id.clone(),
+                    IndexEntry {
+                        created: edited_at,
+                        modified: current.mtime,
+                        opened: None,
+                        title: title_of(text).unwrap_or_default(),
+                        len: current.len,
+                        mtime: current.mtime,
+                        digest: current.digest.clone(),
+                    },
+                );
+                self.index_dirty = true;
+            }
+            Some(entry) => {
+                if entry.digest != current.digest {
+                    entry.modified = current.mtime;
+                    entry.title = title_of(text).unwrap_or_default();
+                    entry.digest = current.digest.clone();
+                    self.index_dirty = true;
+                }
+                if entry.len != current.len || entry.mtime != current.mtime {
+                    entry.len = current.len;
+                    entry.mtime = current.mtime;
+                    self.index_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// The last index save error, if the index on disk is still behind; cleared by the next
+    /// successful save. `write_note` reports a failure after its note rename here, not as `Err`.
+    pub fn index_error(&self) -> Option<&str> {
+        self.index_error.as_deref()
     }
 
     pub fn set_opened(&mut self, id: &NoteId, time: DateTime<Utc>) -> io::Result<()> {
@@ -281,14 +342,21 @@ impl NoteStore {
         self.save_index()
     }
 
+    /// Saves the index, recording a failure in `index_error` (and clearing it on success).
     fn save_index(&mut self) -> io::Result<()> {
-        write_atomic(
+        let result = write_atomic(
             &self.dirs.root,
             &self.dirs.index_path(),
             &self.index.to_bytes(),
-        )?;
-        self.index_dirty = false;
-        Ok(())
+        );
+        match &result {
+            Ok(()) => {
+                self.index_dirty = false;
+                self.index_error = None;
+            }
+            Err(error) => self.index_error = Some(error.to_string()),
+        }
+        result
     }
 
     fn save_after_scan(&mut self, report: &mut LoadReport) {
@@ -479,8 +547,16 @@ fn create_private_dir(root: &Path) -> io::Result<()> {
 }
 
 /// Writes `bytes` to `target` through a synced temp file renamed over it, then syncs the folder.
-/// On failure the temp file is removed and `target` is left as it was.
+/// On failure before the rename the temp file is removed and `target` is left as it was.
 fn write_atomic(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_file(dir, target, bytes)?;
+    sync_dir(dir)
+}
+
+/// Writes `bytes` to a synced temp file in `dir` and renames it over `target`, without syncing
+/// the folder. On error the temp file is removed (only if this call created it) and `target` is
+/// left as it was.
+fn replace_file(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = target
         .file_name()
         .and_then(|name| name.to_str())
@@ -490,20 +566,20 @@ fn write_atomic(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
         .map(|_| char::from(b'a' + rng.random_range(0..26u8)))
         .collect();
     let tmp = dir.join(format!(".{name}{TMP_MARKER}{suffix}"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // An `AlreadyExists` error here is another writer's temp file, which must not be removed.
+    let mut file = options.open(&tmp)?;
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, target)?;
-        sync_dir(dir)
+        fs::rename(&tmp, target)
     })();
     if result.is_err() {
         fs::remove_file(&tmp).ok();
