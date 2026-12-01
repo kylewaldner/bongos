@@ -67,7 +67,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     vec![
         general_page(cx),
         appearance_page(),
-        keymap_page(),
+        keymap_page(cfg!(target_os = "macos")),
         editor_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
@@ -82,6 +82,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         work_page(
             bongos_linear::sync::token_is_set(cx),
             confinement_switches(cx),
+            bongos_pools::effective_settings(cx),
         ),
         project_repository_page(),
         chats_page(),
@@ -104,7 +105,11 @@ pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
     )
 }
 
-fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> SettingsPage {
+fn work_page(
+    token_set: bool,
+    (agent_steps, task_checks): (bool, bool),
+    effective: Option<bongos_pools::EffectiveLines>,
+) -> SettingsPage {
     fn work_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Work"),
@@ -172,8 +177,27 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 3] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 4] {
         [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cross-task dependencies",
+                description: "Allow a task to depend on a task elsewhere in the tree.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("work.cross_task_edges"),
+                    pick: |settings_content| {
+                        settings_content.work.as_ref()?.cross_task_edges.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .work
+                            .get_or_insert_default()
+                            .cross_task_edges = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stale After Days",
                 description: "Days without activity after which an open project or one-off is stale.",
@@ -1005,6 +1029,145 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
         ]
     }
 
+    /// A line of text under a section: the project's values, which only its definitions change.
+    fn text(title: String) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: None,
+            button_text: "".into(),
+            on_click: Arc::new(|_, _, _| {}),
+            files: USER,
+        })
+    }
+
+    /// The project's effective values of one section, each with the layer it comes from.
+    fn effective_items(
+        project: Option<&str>,
+        lines: &[String],
+        nothing: &'static str,
+    ) -> Vec<SettingsPageItem> {
+        let Some(project) = project else {
+            return vec![text("Focused project: none open".to_string())];
+        };
+        let mut items = vec![text(format!(
+            "Effective for project {project} (read-only here; its definitions set them):"
+        ))];
+        if lines.is_empty() {
+            items.push(text(nothing.to_string()));
+        }
+        items.extend(lines.iter().map(|line| text(line.clone())));
+        items
+    }
+
+    macro_rules! pools_item {
+        ($section:ident, $title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!(stringify!($section), ".", stringify!($key))),
+                    pick: |settings_content| settings_content.$section.as_ref()?.$key.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.$section.get_or_insert_default().$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn pools_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Pools"),
+            pools_item!(
+                pools,
+                "Enable Pools",
+                "Whether pools, queues, triggers and lane job hooks are on. A project declares its pools, queues and triggers in its definitions; with nothing declared nothing waits. The other settings are edited in settings.json.",
+                enabled
+            ),
+            pools_item!(
+                pools,
+                "Poll Interval",
+                "Milliseconds between two looks at a pool a request waits on.",
+                poll_interval_ms
+            ),
+            pools_item!(
+                pools,
+                "Guard Interval Seconds",
+                "Seconds between two readings of a pool's guard.",
+                guard_interval_seconds
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.pools.as_slice()),
+            "No pool is declared; nothing waits.",
+        ));
+        items
+    }
+
+    fn queues_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Queues"),
+            pools_item!(
+                queues,
+                "Max Attempts",
+                "Attempts at an item when its queue sets no max_attempts.",
+                max_attempts
+            ),
+            pools_item!(
+                queues,
+                "Failures Kept",
+                "Failures kept with each item.",
+                failures_kept
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.queues.as_slice()),
+            "No queue is declared.",
+        ));
+        items
+    }
+
+    fn triggers_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Triggers"),
+            pools_item!(
+                triggers,
+                "Keep Host Alive",
+                "Whether the engine host keeps running while a trigger may still fire.",
+                keep_host_alive
+            ),
+            pools_item!(
+                triggers,
+                "Scheduled Tolerance Minutes",
+                "Minutes after its time a missed timer still fires.",
+                scheduled_tolerance_minutes
+            ),
+            pools_item!(
+                triggers,
+                "History Limit",
+                "Firings kept in each trigger's history.",
+                history_limit
+            ),
+            pools_item!(
+                triggers,
+                "Preflight Timeout Seconds",
+                "Seconds the checks before a scheduled firing may take.",
+                preflight_timeout_seconds
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.triggers.as_slice()),
+            "No trigger is declared; none fires.",
+        ));
+        items
+    }
+
     fn lanes_section() -> [SettingsPageItem; 10] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
@@ -1167,7 +1330,10 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
             workflows_section(),
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
-            lanes_section()
+            lanes_section(),
+            pools_section(effective.as_ref()),
+            queues_section(effective.as_ref()),
+            triggers_section(effective.as_ref())
         ]
         .into_boxed_slice(),
     }
@@ -3384,7 +3550,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
-fn keymap_page() -> SettingsPage {
+fn keymap_page(macos: bool) -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Keybindings"),
@@ -3443,8 +3609,66 @@ fn keymap_page() -> SettingsPage {
         ]
     }
 
-    let items: Box<[SettingsPageItem]> =
-        concat_sections!(keybindings_section(), base_keymap_section(),);
+    fn minibuffer_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Minibuffer"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Style",
+                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("minibuffer.style"),
+                    pick: |settings_content| {
+                        settings_content
+                            .minibuffer
+                            .as_ref()
+                            .and_then(|minibuffer| minibuffer.style.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.minibuffer.get_or_insert_default().style = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    // Only macOS has a choice of Meta key, so the section is left out elsewhere.
+    fn meta_key_section(macos: bool) -> Vec<SettingsPageItem> {
+        if !macos {
+            return Vec::new();
+        }
+        vec![
+            SettingsPageItem::SectionHeader("Meta Key"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Meta key on macOS",
+                description: "Which key acts as Meta on macOS: Option keeps its special characters, Command frees Option to type them. Applies to the Emacs keymap.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("emacs.macos_meta_key"),
+                    pick: |settings_content| {
+                        settings_content.emacs.as_ref()?.macos_meta_key.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .emacs
+                            .get_or_insert_default()
+                            .macos_meta_key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    let items: Box<[SettingsPageItem]> = concat_sections!(
+        keybindings_section(),
+        base_keymap_section(),
+        meta_key_section(macos),
+        minibuffer_section(),
+    );
 
     SettingsPage {
         title: "Keymap",
@@ -4974,6 +5198,49 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn markdown_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Markdown"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Live View",
+                description: "Whether markdown files open in the live view: markup is hidden and styled, and the text is set in the UI font. `markdown: toggle live view` switches one file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("markdown.live_view"),
+                    pick: |settings_content| settings_content.markdown.as_ref()?.live_view.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.markdown.get_or_insert_default().live_view = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Live View Max File Size",
+                description: "The largest markdown file, in bytes, that opens in the live view; a larger one opens as source. 0 means no limit.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("markdown.live_view_max_file_size"),
+                    pick: |settings_content| {
+                        settings_content
+                            .markdown
+                            .as_ref()?
+                            .live_view_max_file_size
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .markdown
+                            .get_or_insert_default()
+                            .live_view_max_file_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
         which_key_section(),
@@ -4987,6 +5254,7 @@ fn editor_page() -> SettingsPage {
         minimap_section(),
         toolbar_section(),
         vim_settings_section(),
+        markdown_section(),
         language_settings_data(),
     );
 
@@ -5648,9 +5916,66 @@ fn search_and_files_page() -> SettingsPage {
         ]
     }
 
+    fn navigation_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Navigation Pickers"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Include Recently Closed",
+                description: "Whether the buffer switcher lists recently closed files after the open buffers.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("navigation.include_recent_closed"),
+                    pick: |settings_content| {
+                        settings_content
+                            .navigation
+                            .as_ref()?
+                            .include_recent_closed
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .navigation
+                            .get_or_insert_default()
+                            .include_recent_closed = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Preview Max File Size",
+                description: "The largest file, in bytes, that a picker preview shows.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("navigation.preview_max_file_size"),
+                    pick: |settings_content| {
+                        settings_content
+                            .navigation
+                            .as_ref()?
+                            .preview_max_file_size
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .navigation
+                            .get_or_insert_default()
+                            .preview_max_file_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Search & Files",
-        items: concat_sections![search_section(), file_finder_section(), file_scan_section()],
+        items: concat_sections![
+            search_section(),
+            file_finder_section(),
+            file_scan_section(),
+            navigation_section()
+        ],
     }
 }
 
@@ -8860,7 +9185,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
-                description: "Whether the option key behaves as the meta key.",
+                description: "Whether the option key behaves as the meta key. When unset, it follows the Meta key setting on macOS.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.option_as_meta"),
@@ -12098,7 +12423,7 @@ mod tests {
     /// Vim and Helix are chosen through the Base Keymap, never through their own toggles.
     #[test]
     fn test_keymap_page_has_no_vim_or_helix_mode_item() {
-        let page = keymap_page();
+        let page = keymap_page(false);
         for item in page.items.iter() {
             match item {
                 SettingsPageItem::SettingItem(item) => {
@@ -12113,13 +12438,30 @@ mod tests {
         }
     }
 
+    /// The Meta key choice exists on the Keymap page only when built for macOS.
+    #[test]
+    fn test_keymap_page_meta_key_item_is_macos_only() {
+        let has_item = |macos: bool| {
+            keymap_page(macos).items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("emacs.macos_meta_key")
+                        && item.title == "Meta key on macOS"
+                        && item.description.contains("Applies to the Emacs keymap")
+                }
+                _ => false,
+            })
+        };
+        assert!(has_item(true));
+        assert!(!has_item(false));
+    }
+
     /// Every key of the `work` block of `default.json` has an item on the Work page.
     #[test]
     fn test_work_page_covers_the_work_settings() {
         let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
         let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
         let keys: Vec<&String> = default["work"].as_object().unwrap().keys().collect();
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12189,7 +12531,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_workflows_settings() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12223,7 +12565,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_repositories_and_add_repository() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         assert_eq!(page.title, "Work");
         let titles: Vec<String> = page
             .items
@@ -12261,7 +12603,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_task_builder_settings() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12303,7 +12645,7 @@ mod tests {
                 .collect()
         };
         for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
-            let page = work_page(set, (false, true));
+            let page = work_page(set, (false, true), None);
             let paths: Vec<&str> = page
                 .items
                 .iter()
@@ -12356,6 +12698,28 @@ mod tests {
                 "prompts.marker_open",
                 "prompts.marker_close",
             ]
+        );
+    }
+
+    #[test]
+    fn test_editor_page_lists_the_markdown_settings() {
+        let page = editor_page();
+        let section = page
+            .items
+            .iter()
+            .position(|item| matches!(item, SettingsPageItem::SectionHeader("Markdown")))
+            .expect("the editor page has a Markdown section");
+        let paths: Vec<&str> = page.items[section + 1..]
+            .iter()
+            .take(2)
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            ["markdown.live_view", "markdown.live_view_max_file_size"]
         );
     }
 
@@ -12422,7 +12786,7 @@ mod task_checks_tests {
     fn work_page_lists_every_task_checks_setting_with_its_default() {
         let defaults =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
-        let page = work_page(false, (false, true));
+        let page = work_page(false, (false, true), None);
         let mut listed = Vec::new();
         for item in page.items.iter() {
             if let SettingsPageItem::SettingItem(item) = item {
@@ -12459,7 +12823,7 @@ mod task_checks_tests {
     #[test]
     fn work_page_confinement_notes_follow_the_switches() {
         let notes = |switches: (bool, bool)| -> Vec<String> {
-            work_page(false, switches)
+            work_page(false, switches, None)
                 .items
                 .iter()
                 .filter_map(|item| match item {
@@ -12479,5 +12843,77 @@ mod task_checks_tests {
         );
         assert!(notes((true, true)).is_empty());
         assert_eq!(notes((false, false)).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod pools_page_tests {
+    use super::*;
+
+    fn headers(page: &SettingsPage) -> Vec<&'static str> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SectionHeader(title) => Some(*title),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(page: &SettingsPage) -> Vec<String> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::ActionLink(link) => Some(link.title.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // The Pools, Queues and Triggers sections follow the Lanes section; each lists the user's
+    // settings and, for the focused project, its effective values with their layers as text.
+    #[test]
+    fn work_page_has_pools_queues_and_triggers_sections_after_lanes() {
+        let effective = bongos_pools::EffectiveLines {
+            project: "p".to_string(),
+            pools: vec!["jobs: slots, project, size 2 (declaration)".to_string()],
+            queues: vec!["fixes: 3 attempts (user setting queues.max_attempts)".to_string()],
+            triggers: Vec::new(),
+        };
+        let page = work_page(false, (false, true), Some(effective));
+        let headers = headers(&page);
+        let lanes = headers.iter().position(|title| *title == "Lanes").unwrap();
+        assert_eq!(headers[lanes..], ["Lanes", "Pools", "Queues", "Triggers"]);
+        let texts = texts(&page);
+        assert!(texts.contains(&"jobs: slots, project, size 2 (declaration)".to_string()));
+        assert!(
+            texts.contains(&"fixes: 3 attempts (user setting queues.max_attempts)".to_string())
+        );
+        assert!(texts.contains(&"No trigger is declared; none fires.".to_string()));
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| {
+                ["pools.", "queues.", "triggers."]
+                    .iter()
+                    .any(|p| path.starts_with(p))
+            })
+            .collect();
+        assert!(paths.contains(&"pools.enabled"));
+        assert!(paths.contains(&"queues.max_attempts"));
+        assert!(paths.contains(&"triggers.history_limit"));
+
+        // With no single project open the sections say so and list only the user's values.
+        let page = work_page(false, (false, true), None);
+        let none = "Focused project: none open".to_string();
+        assert_eq!(texts_of(&page, &none), 3);
+    }
+
+    fn texts_of(page: &SettingsPage, wanted: &String) -> usize {
+        texts(page).iter().filter(|text| *text == wanted).count()
     }
 }

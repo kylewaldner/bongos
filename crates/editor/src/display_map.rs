@@ -75,6 +75,7 @@ mod custom_highlights;
 mod fold_map;
 mod inlay_map;
 mod invisibles;
+mod row_text_scales;
 mod tab_map;
 mod wrap_map;
 
@@ -136,6 +137,7 @@ use crate::{
 use block_map::{BlockPointCursor, BlockRow, BlockSnapshot};
 use fold_map::{FoldPointCursor, FoldSnapshot};
 use inlay_map::{BufferOffsetToInlayPointCursor, InlaySnapshot};
+use row_text_scales::RowTextScales;
 use tab_map::{TabPointCursor, TabSnapshot};
 use wrap_map::{WrapMap, WrapPatch, WrapPointCursor};
 
@@ -178,6 +180,8 @@ pub enum HighlightKey {
     InlineAssist,
     InputComposition,
     Isearch,
+    /// Live markdown styling; the value is the style slot index.
+    MarkdownLive(u8),
     MatchingBracket,
     NavigationOverlay(NavigationOverlayKey),
     PendingInput,
@@ -233,6 +237,8 @@ pub struct DisplayMap {
     block_map: BlockMap,
     /// Regions of text that should be highlighted.
     text_highlights: TextHighlights,
+    /// Whether a monospace text highlight changed since the wrap map last got them.
+    monospace_highlights_changed: bool,
     /// Regions of inlays that should be highlighted.
     inlay_highlights: InlayHighlights,
     /// The semantic tokens from the language server.
@@ -409,6 +415,7 @@ impl DisplayMap {
             fold_placeholder,
             diagnostics_max_severity,
             text_highlights: Default::default(),
+            monospace_highlights_changed: false,
             inlay_highlights: Default::default(),
             semantic_token_highlights: Default::default(),
             clip_at_line_ends: false,
@@ -568,8 +575,34 @@ impl DisplayMap {
         let (snapshot, edits) = self.inlay_map.sync(buffer_snapshot, edits);
         let (snapshot, edits) = self.fold_map.read(snapshot, edits);
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
-        self.wrap_map
-            .update(cx, |map, cx| map.sync(snapshot, edits, cx))
+        if !self.monospace_highlights_changed {
+            return self
+                .wrap_map
+                .update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        }
+
+        // Hand the wrap map the monospace highlights, so it measures their text in the code
+        // font, and rewrap the rows whose monospace text changed.
+        self.monospace_highlights_changed = false;
+        let tab_snapshot = snapshot.clone();
+        let (_, wrap_edits) = self
+            .wrap_map
+            .update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        let new: HashMap<_, _> = self
+            .text_highlights
+            .iter()
+            .filter(|(_, highlights)| highlights.0.monospace == Some(true))
+            .map(|(key, highlights)| (*key, highlights.clone()))
+            .collect();
+        let new = (!new.is_empty()).then(|| Arc::new(new));
+        let old = self.wrap_map.read(cx).monospace_highlights().cloned();
+        let changed_rows =
+            changed_highlight_rows(old.as_ref(), new.as_ref(), tab_snapshot.buffer_snapshot());
+        self.wrap_map.update(cx, |map, cx| {
+            map.set_monospace_highlights(new, changed_rows, cx);
+            let (wrap_snapshot, more_edits) = map.sync(tab_snapshot, Vec::new(), cx);
+            (wrap_snapshot, wrap_edits.compose(more_edits))
+        })
     }
 
     fn with_synced_companion_mut<R>(
@@ -669,6 +702,8 @@ impl DisplayMap {
             masked: self.masked,
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
+            conceal_tags: crate::fold::conceal_tags(cx),
+            row_text_scales: self.wrap_map.read(cx).row_text_scales().clone(),
         }
     }
 
@@ -693,6 +728,8 @@ impl DisplayMap {
             masked: self.masked,
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
+            conceal_tags: crate::fold::conceal_tags(cx),
+            row_text_scales: self.wrap_map.read(cx).row_text_scales().clone(),
         }
     }
 
@@ -831,6 +868,19 @@ impl DisplayMap {
         inclusive: bool,
         cx: &mut Context<Self>,
     ) -> WrapSnapshot {
+        self.unfold_intersecting_keeping(ranges, inclusive, &HashSet::default(), cx)
+    }
+
+    /// Removes any folds whose ranges intersect any of the given ranges, except
+    /// folds whose type tag is in `keep_tags`.
+    #[instrument(skip_all)]
+    pub fn unfold_intersecting_keeping<T: ToOffset>(
+        &mut self,
+        ranges: impl IntoIterator<Item = Range<T>>,
+        inclusive: bool,
+        keep_tags: &HashSet<TypeId>,
+        cx: &mut Context<Self>,
+    ) -> WrapSnapshot {
         let snapshot = self.buffer.read(cx).snapshot(cx);
         let offset_ranges = ranges
             .into_iter()
@@ -847,8 +897,11 @@ impl DisplayMap {
             .update(cx, |map, cx| map.sync(snapshot, edits, cx));
         self.block_map.read(snapshot, edits, None);
 
-        let (snapshot, edits) =
-            fold_map.unfold_intersecting(offset_ranges.iter().cloned(), inclusive);
+        let (snapshot, edits) = fold_map.unfold_intersecting_keeping(
+            offset_ranges.iter().cloned(),
+            inclusive,
+            keep_tags,
+        );
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
         let (self_new_wrap_snapshot, self_new_wrap_edits) = self
             .wrap_map
@@ -1148,6 +1201,14 @@ impl DisplayMap {
         cx: &App,
     ) {
         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        if style.monospace == Some(true)
+            || self
+                .text_highlights
+                .get(&key)
+                .is_some_and(|highlights| highlights.0.monospace == Some(true))
+        {
+            self.monospace_highlights_changed = true;
+        }
         match Arc::make_mut(&mut self.text_highlights).entry(key) {
             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
                 Some((_, previous_ranges)) if merge => {
@@ -1220,20 +1281,28 @@ impl DisplayMap {
     }
 
     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
-        let mut cleared = Arc::make_mut(&mut self.text_highlights)
-            .remove(&key)
-            .is_some();
+        let removed = Arc::make_mut(&mut self.text_highlights).remove(&key);
+        if removed
+            .as_ref()
+            .is_some_and(|highlights| highlights.0.monospace == Some(true))
+        {
+            self.monospace_highlights_changed = true;
+        }
+        let mut cleared = removed.is_some();
         cleared |= self.inlay_highlights.remove(&key).is_some();
         cleared
     }
 
     pub fn clear_highlights_with(&mut self, f: &mut dyn FnMut(&HighlightKey) -> bool) -> bool {
         let mut cleared = false;
-        Arc::make_mut(&mut self.text_highlights).retain(|k, _| {
+        let mut monospace_cleared = false;
+        Arc::make_mut(&mut self.text_highlights).retain(|k, highlights| {
             let b = !f(k);
             cleared |= b;
+            monospace_cleared |= !b && highlights.0.monospace == Some(true);
             b
         });
+        self.monospace_highlights_changed |= monospace_cleared;
         self.inlay_highlights.retain(|k, _| {
             let b = !f(k);
             cleared |= b;
@@ -1247,9 +1316,72 @@ impl DisplayMap {
             .update(cx, |map, cx| map.set_font_with_size(font, font_size, cx))
     }
 
+    /// Sets the font that text highlighted as monospace is measured in when soft wrapping;
+    /// `None` when it is the text font.
+    pub(crate) fn set_code_font(&self, code_font: Option<Font>, cx: &mut Context<Self>) {
+        self.wrap_map
+            .update(cx, |map, cx| map.set_code_font(code_font, cx));
+    }
+
+    /// The code font the wrap map measures monospace text in, and the keys of the monospace
+    /// highlights it has.
+    #[cfg(test)]
+    pub(crate) fn wrap_code_font(&self, cx: &App) -> (Option<Font>, Vec<HighlightKey>) {
+        let wrap_map = self.wrap_map.read(cx);
+        (
+            wrap_map.code_font().cloned(),
+            wrap_map
+                .monospace_highlights()
+                .map(|highlights| highlights.keys().copied().collect())
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn set_wrap_width(&self, width: Option<Pixels>, cx: &mut Context<Self>) -> bool {
         self.wrap_map
             .update(cx, |map, cx| map.set_wrap_width(width, cx))
+    }
+
+    /// Draws, measures and soft-wraps the rows touched by `ranges` at the font size times each
+    /// range's scale, replacing the ranges set before under `key` (an empty list clears them).
+    /// See the `row_text_scales` module for which rows a range scales. Returns whether any row's scale
+    /// changed.
+    #[instrument(skip_all)]
+    pub fn set_row_text_scales(
+        &mut self,
+        key: HighlightKey,
+        ranges: Vec<(Range<Anchor>, f32)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let old = self.wrap_map.read(cx).row_text_scales().clone();
+        if old.is_empty() && ranges.is_empty() {
+            return false;
+        }
+        // Bring the wrap map up to date with the buffer the anchors belong to.
+        let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
+        self.block_map.read(wrap_snapshot, wrap_edits, None);
+
+        let buffer = self.buffer.read(cx).snapshot(cx);
+        let new = old.with(key, ranges, &buffer);
+        let old_rows = old.rows_of(key, &buffer);
+        let new_rows = new.rows_of(key, &buffer);
+        let same = |a: &(Range<u32>, f32), b: &(Range<u32>, f32)| {
+            a.0 == b.0 && a.1.to_bits() == b.1.to_bits()
+        };
+        let changed_rows: Vec<Range<u32>> = old_rows
+            .iter()
+            .filter(|old| !new_rows.iter().any(|new| same(old, new)))
+            .chain(
+                new_rows
+                    .iter()
+                    .filter(|new| !old_rows.iter().any(|old| same(old, new))),
+            )
+            .map(|(rows, _)| rows.clone())
+            .collect();
+        let changed = !changed_rows.is_empty();
+        self.wrap_map
+            .update(cx, |map, cx| map.set_row_text_scales(new, changed_rows, cx));
+        changed
     }
 
     #[instrument(skip_all)]
@@ -1383,6 +1515,51 @@ impl DisplayMap {
     pub fn invalidate_semantic_highlights(&mut self, buffer_id: BufferId) {
         Arc::make_mut(&mut self.semantic_token_highlights).remove(&buffer_id);
     }
+}
+
+/// The buffer rows of the ranges that are in `old` or `new` but not in both, for the keys whose
+/// highlights changed.
+fn changed_highlight_rows(
+    old: Option<&TextHighlights>,
+    new: Option<&TextHighlights>,
+    buffer: &MultiBufferSnapshot,
+) -> Vec<Range<u32>> {
+    let points = |highlights: Option<&Arc<(HighlightStyle, Vec<Range<Anchor>>)>>| {
+        let mut points: Vec<(Point, Point)> = highlights
+            .into_iter()
+            .flat_map(|highlights| highlights.1.iter())
+            .map(|range| (range.start.to_point(buffer), range.end.to_point(buffer)))
+            .collect();
+        points.sort_unstable();
+        points
+    };
+    let mut rows = Vec::new();
+    let keys = old
+        .into_iter()
+        .chain(new)
+        .flat_map(|highlights| highlights.keys())
+        .collect::<HashSet<_>>();
+    for key in keys {
+        let old = old.and_then(|highlights| highlights.get(key));
+        let new = new.and_then(|highlights| highlights.get(key));
+        if let (Some(old), Some(new)) = (old, new)
+            && Arc::ptr_eq(old, new)
+        {
+            continue;
+        }
+        let old = points(old);
+        let new = points(new);
+        let only_in = |these: &[(Point, Point)], those: &[(Point, Point)]| {
+            these
+                .iter()
+                .filter(|range| those.binary_search(range).is_err())
+                .map(|(start, end)| start.row..end.row + 1)
+                .collect::<Vec<_>>()
+        };
+        rows.extend(only_in(&old, &new));
+        rows.extend(only_in(&new, &old));
+    }
+    rows
 }
 
 #[derive(Debug, Default)]
@@ -1536,6 +1713,10 @@ pub struct DisplaySnapshot {
     /// When true, LSP folding ranges are used via the crease map and the
     /// indent-based fallback in `crease_for_buffer_row` is skipped.
     pub(crate) use_lsp_folding_ranges: bool,
+    /// Fold type tags registered as conceals when this snapshot was taken.
+    conceal_tags: Arc<HashSet<TypeId>>,
+    /// Rows drawn at a multiple of the font size (see the `row_text_scales` module).
+    row_text_scales: RowTextScales,
 }
 
 impl DisplaySnapshot {
@@ -2009,8 +2190,65 @@ impl DisplaySnapshot {
             }
         }
 
-        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+        let font_size =
+            editor_style.text.font_size.to_pixels(*rem_size) * self.row_text_scale(display_row);
         text_system.layout_line(&line, font_size, &runs, None)
+    }
+
+    /// The text scale of each display row in `rows` (see the `row_text_scales` module), or an
+    /// empty list when no row is scaled. Rows past the last display row are not scaled.
+    pub(crate) fn row_text_scales(&self, rows: Range<DisplayRow>) -> Vec<f32> {
+        if self.row_text_scales.is_empty() || rows.start >= rows.end {
+            return Vec::new();
+        }
+        let max_row = self.max_point().row();
+        if rows.start > max_row {
+            return Vec::new();
+        }
+        let first = self.display_point_to_point(DisplayPoint::new(rows.start, 0), Bias::Left);
+        let last_row = rows.end.previous_row().min(max_row);
+        let last = self.display_point_to_point(
+            DisplayPoint::new(last_row, self.line_len(last_row)),
+            Bias::Right,
+        );
+        let buffer = self.buffer_snapshot();
+        let scaled = self
+            .row_text_scales
+            .rows_in(first.row..last.row + 1, buffer);
+        if scaled.is_empty() {
+            return Vec::new();
+        }
+        let mut scales: Vec<Option<f32>> = vec![None; (rows.end.0 - rows.start.0) as usize];
+        for (buffer_rows, scale) in scaled {
+            let start = self
+                .point_to_display_point(Point::new(buffer_rows.start, 0), Bias::Left)
+                .row();
+            // Up to the display row of the next buffer row's start, so every soft-wrapped piece
+            // of the last row is included (the rows of a block between them have no text).
+            let end = if buffer_rows.end > buffer.max_point().row {
+                max_row.0 + 1
+            } else {
+                self.point_to_display_point(Point::new(buffer_rows.end, 0), Bias::Left)
+                    .row()
+                    .0
+            };
+            for row in start.0.max(rows.start.0)..end.min(rows.end.0) {
+                let slot = &mut scales[(row - rows.start.0) as usize];
+                *slot = Some(slot.map_or(scale, |current| current.max(scale)));
+            }
+        }
+        scales
+            .into_iter()
+            .map(|scale| scale.unwrap_or(1.))
+            .collect()
+    }
+
+    /// The text scale of `row` (see the `row_text_scales` module); 1 for a row that is not scaled.
+    pub fn row_text_scale(&self, row: DisplayRow) -> f32 {
+        self.row_text_scales(row..row.next_row())
+            .first()
+            .copied()
+            .unwrap_or(1.)
     }
 
     pub fn x_for_display_point(
@@ -2155,9 +2393,32 @@ impl DisplaySnapshot {
         self.fold_snapshot().intersects_fold(offset)
     }
 
+    /// Whether the row holds a fold or a replace block. Conceals (folds with a
+    /// registered conceal tag) alone do not make a row folded.
     pub fn is_line_folded(&self, buffer_row: MultiBufferRow) -> bool {
         self.block_snapshot.is_line_replaced(buffer_row)
-            || self.fold_snapshot().is_line_folded(buffer_row)
+            || (self.fold_snapshot().is_line_folded(buffer_row)
+                && (self.conceal_tags.is_empty() || self.row_has_non_conceal_fold(buffer_row)))
+    }
+
+    fn row_has_non_conceal_fold(&self, buffer_row: MultiBufferRow) -> bool {
+        // Indent and crease folds start at the row's end, so the lookup must
+        // include folds touching the range's endpoints. A fold that only ends
+        // at the row's start belongs to the rows above.
+        let buffer = self.buffer_snapshot();
+        let row_start = MultiBufferPoint::new(buffer_row.0, 0);
+        let row_end = MultiBufferPoint::new(buffer_row.0, buffer.line_len(buffer_row));
+        self.fold_snapshot()
+            .folds_touching_range(row_start..row_end)
+            .any(|fold| {
+                let start = fold.range.start.to_point(buffer);
+                let end = fold.range.end.to_point(buffer);
+                (start.row == buffer_row.0 || end > row_start)
+                    && !fold
+                        .placeholder
+                        .type_tag
+                        .is_some_and(|tag| self.conceal_tags.contains(&tag))
+            })
     }
 
     pub fn is_block_line(&self, display_row: DisplayRow) -> bool {

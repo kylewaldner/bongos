@@ -127,6 +127,7 @@ fn drop_edges(path: &Path, plan: &MovePlan, holder_moves: bool) -> Result<()> {
         return Ok(());
     }
     use bongos_project_repo_model::EdgeKind;
+    // Only sibling edges are dropped; a move with a crossing `depends_on` is refused.
     definition.after.retain(|edge| {
         !dropped
             .iter()

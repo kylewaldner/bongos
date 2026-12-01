@@ -356,6 +356,33 @@ fn hooks_run_in_registration_order() {
     assert_eq!(*order.lock(), ["first", "second", "third"]);
 }
 
+#[test]
+fn a_hook_registered_before_another_runs_just_before_it() {
+    struct Ordered(&'static str, Arc<Mutex<Vec<&'static str>>>);
+    impl StateApplyHook for Ordered {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn apply(&self, _tx: &mut StateTx, _change: &StateApplyChange) -> Result<()> {
+            self.1.lock().push(self.0);
+            Ok(())
+        }
+    }
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let hooks = StateApplyHooks::new();
+    for name in ["first", "second"] {
+        hooks.register(Arc::new(Ordered(name, order.clone())));
+    }
+    hooks.register_before("second", Arc::new(Ordered("snapshot", order.clone())));
+    hooks.register_before("missing", Arc::new(Ordered("last", order.clone())));
+    let root = TempDir::new().unwrap();
+    let writer = StateStore::open_writer_with_hooks(&location(&root), &hooks).unwrap();
+    writer
+        .transact(|tx| tx.set_task("a", TaskStateRecord::default()))
+        .unwrap();
+    assert_eq!(*order.lock(), ["first", "snapshot", "second", "last"]);
+}
+
 /// Records the goals and definitions a hook saw for each touched task.
 struct DefinitionHook {
     seen: Mutex<Vec<(String, Option<String>, Option<String>, bool)>>,

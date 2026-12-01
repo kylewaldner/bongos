@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use super::tasks::{check_goal, free_slug, give_up_todos};
 use super::{Change, Context, Move, Outcome, Write, writable};
 use crate::activity::to_utc;
+use crate::deps::DepGraph;
 use crate::layout::{self, CHATS_DIR, RUNS_DIR};
 use crate::rules::{self, Place, Refusal};
 use crate::slug::{oneoff_dir_name, oneoff_slug, slugify, unique_slug};
-use crate::store::{Task, WorkTree};
+use crate::store::{Project, Task, WorkTree};
 use crate::types::TaskFile;
 
 /// `task: split`: the leaf with `id` becomes a group whose one new child takes its work: the
@@ -272,6 +273,14 @@ fn relocate(
                 return Err(format!("{slug} is already under {}", parent.slug()));
             }
             rules::check_add_child(parent, tree)?;
+            if let Some(project) = place.project {
+                let stays = parent
+                    .project
+                    .is_some_and(|other| other.task.dir == project.task.dir);
+                if !stays {
+                    check_no_crossing(project, place.task)?;
+                }
+            }
             let mut parent_file = others.get(parent_task)?;
             let siblings: Vec<&str> = parent_task
                 .children
@@ -288,6 +297,9 @@ fn relocate(
         Destination::OneOff(activity) => {
             if is_oneoff {
                 return Err(format!("{slug} is already a one-off"));
+            }
+            if let Some(project) = place.project {
+                check_no_crossing(project, place.task)?;
             }
             let date = to_utc(&file.created)
                 .ok_or_else(|| format!("{slug} has no creation date"))?
@@ -341,6 +353,28 @@ fn relocate(
         details.push(format!("edges removed: {}", removed.join(", ")));
     }
 
+    // Dependency edges ride in the moved files and keep naming ids, so they survive a move within
+    // the project; under the new parent they must not close a cycle.
+    if let (Destination::Under(parent), Some(project)) = (&destination, place.project) {
+        if parent
+            .project
+            .is_some_and(|other| other.task.dir == project.task.dir)
+        {
+            let new_slug = new_dir
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            check_no_cycle(
+                project,
+                place.task,
+                &file,
+                &parent.task.dir,
+                &new_slug,
+                &others,
+            )?;
+        }
+    }
+
     // A worktree or branch stays in the repository it was made in, also one in the subtree that
     // inherits its repository from the moved task.
     let before = place.repository(&file);
@@ -392,4 +426,115 @@ fn relocate(
             to: new_dir,
         }],
     })
+}
+
+/// Whether any task of `project` has a `depends_on` entry.
+fn has_dependencies(project: &Project) -> bool {
+    project.task.walk().into_iter().any(|task| {
+        task.file
+            .as_ref()
+            .is_some_and(|file| !file.depends_on_ids().is_empty())
+    })
+}
+
+/// A move out of `project` (to another project or to a one-off) is refused while any `depends_on`
+/// crosses the boundary of the moved subtree, in either direction.
+fn check_no_crossing(project: &Project, moved: &Task) -> Result<(), Refusal> {
+    if !has_dependencies(project) {
+        return Ok(());
+    }
+    let graph = DepGraph::from_project(&project.task);
+    let name = |task: &Task| {
+        task.id()
+            .map_or_else(|| task.slug.clone(), |id| graph.display_path(id))
+    };
+    let inside: Vec<&Task> = moved.walk();
+    let in_subtree = |id: &str| inside.iter().any(|task| task.id() == Some(id));
+    for task in project.task.walk() {
+        let Some(file) = &task.file else {
+            continue;
+        };
+        let task_inside = inside.iter().any(|other| other.dir == task.dir);
+        for edge_id in file.depends_on_ids() {
+            if task_inside == in_subtree(&edge_id) {
+                continue;
+            }
+            let target = project
+                .task
+                .walk()
+                .into_iter()
+                .find(|other| other.id() == Some(edge_id.as_str()));
+            let target_name = target.map_or_else(|| edge_id.clone(), name);
+            return Err(format!(
+                "remove the edge first: {} depends on {target_name}",
+                name(task)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a move inside `project` when, with the moved task (carrying `file`) under the task at
+/// `parent_dir` as `new_slug`, a dependency cycle goes through the moved subtree that was not
+/// there before. The other files `others` rewrites count too.
+fn check_no_cycle(
+    project: &Project,
+    moved: &Task,
+    file: &TaskFile,
+    parent_dir: &Path,
+    new_slug: &str,
+    others: &Others,
+) -> Result<(), Refusal> {
+    if !has_dependencies(project) {
+        return Ok(());
+    }
+    let ids: Vec<String> = moved
+        .walk()
+        .into_iter()
+        .filter_map(|task| task.id().map(str::to_string))
+        .collect();
+    let touches = |chain: &crate::deps::Chain| chain.steps.iter().any(|(id, _)| ids.contains(id));
+    if DepGraph::from_project(&project.task)
+        .cycles()
+        .iter()
+        .any(touches)
+    {
+        return Ok(());
+    }
+
+    fn rewrite(task: &mut Task, others: &Others) {
+        if let Some((_, file)) = others.files.iter().find(|(dir, _)| *dir == task.dir) {
+            task.file = Some(file.clone());
+        }
+        for child in &mut task.children {
+            rewrite(child, others);
+        }
+    }
+    fn detach(task: &mut Task, dir: &Path) {
+        task.children.retain(|child| child.dir != dir);
+        for child in &mut task.children {
+            detach(child, dir);
+        }
+    }
+    fn attach(task: &mut Task, parent_dir: &Path, moved: &Task) -> bool {
+        if task.dir == parent_dir {
+            task.children.push(moved.clone());
+            return true;
+        }
+        task.children
+            .iter_mut()
+            .any(|child| attach(child, parent_dir, moved))
+    }
+    let mut top = project.task.clone();
+    rewrite(&mut top, others);
+    detach(&mut top, &moved.dir);
+    let mut moved = moved.clone();
+    moved.slug = new_slug.to_string();
+    moved.file = Some(file.clone());
+    attach(&mut top, parent_dir, &moved);
+    let graph = DepGraph::from_project(&top);
+    match graph.cycles().into_iter().find(touches) {
+        Some(chain) => Err(chain.text(&graph)),
+        None => Ok(()),
+    }
 }

@@ -1,0 +1,580 @@
+//! The commands of `bongos pool`, `bongos queue` and `bongos trigger` as the writer serves them:
+//! the extension commands `pool`, `queue` and `trigger` of the engine host, which the command line
+//! and a window send with `EngineAccess::extension(namespace, payload)`. The payload names its
+//! command in `verb`; each handler runs in the process that holds the project's writer, so a
+//! push is in the store (and `queue list` shows it) the moment the push's answer is sent.
+//!
+//! - `pool`: `status` (the holds and waiters of the project's and the machine's pools, document
+//!   [`POOLS_SCHEMA`]) and `release` (a hold released by hand).
+//! - `queue`: `push`, `list` (document [`QUEUE_ITEMS_SCHEMA`]), `requeue` and `close`.
+//! - `trigger`: `fire` (by hand, or with `scheduled` at the latest slot of the effective schedule
+//!   within the tolerance; with no such slot the call is recorded in the trigger's history as
+//!   "scheduled firing outside its slot" and nothing fires), `list` (document
+//!   [`TRIGGERS_SCHEMA`]) and `record_result`.
+//!
+//! The `by` a command writes is the person's name when the peer may speak for a person (a window of
+//! this executable, which sends the name in `person`), else `cli`. These are labels, not
+//! approvals: nothing here decides anything by them.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
+use bongos_lanes_model::short_run;
+use bongos_pools_model::{Action, Item, ItemState, On, PoolTable, TriggerDecl};
+use bongos_project_repo::{PeerIdentity, ProjectRepositorySettings, StateWriter};
+use bongos_work::OpenProjectRepos;
+use gpui::{App, Task};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+use settings::Settings as _;
+
+use crate::broker::PoolBroker;
+use crate::queues::{Queues, QueuesParts, state_name, system_clock};
+use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
+use crate::{PoolsSettings, queue_book, trigger_book};
+
+/// The namespace of the pools' host commands.
+pub const POOL_NAMESPACE: &str = "pool";
+
+/// The namespace of the queues' host commands.
+pub const QUEUE_NAMESPACE: &str = "queue";
+
+/// The schema `pool status --json` names.
+pub const POOLS_SCHEMA: &str = "pools-status 1";
+
+/// The schema `queue list --json` names.
+pub const QUEUE_ITEMS_SCHEMA: &str = "queue-items 1";
+
+/// The schema `trigger list --json` names.
+pub const TRIGGERS_SCHEMA: &str = "triggers 1";
+
+/// The text of the refusal while `pools.enabled` is off.
+pub const POOLS_OFF: &str = "pools are off (pools.enabled)";
+
+/// The `by` of a command that did not come from a window.
+pub const CLI_BY: &str = "cli";
+
+/// The commands of the `pool` namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum PoolCommand {
+    Status,
+    /// Releases hold `hold` (`pool#ticket`, as the status names it) by hand; host command only.
+    Release {
+        hold: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+}
+
+/// The commands of the `queue` namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum QueueCommand {
+    Push {
+        queue: String,
+        #[serde(default)]
+        fields: BTreeMap<String, String>,
+        /// The item's own unattended choice: a bool, or `"on"` or `"off"`.
+        #[serde(default, deserialize_with = "on_off")]
+        unattended: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+    List {
+        #[serde(default)]
+        queue: Option<String>,
+        /// Only the items in this state (`open`, `claimed`, `done`, `exhausted`, `closed`).
+        #[serde(default)]
+        state: Option<String>,
+    },
+    Requeue {
+        /// `<queue>#<seq>`, or an item id.
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+    Close {
+        item: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+}
+
+/// Reads an unattended choice written as a bool or as `on`/`off`.
+fn on_off<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OnOff {
+        Bool(bool),
+        Text(String),
+    }
+    match Option::<OnOff>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(OnOff::Bool(value)) => Ok(Some(value)),
+        Some(OnOff::Text(text)) => match text.as_str() {
+            "on" => Ok(Some(true)),
+            "off" => Ok(Some(false)),
+            other => Err(serde::de::Error::custom(format!(
+                "unattended is on or off, not {other}"
+            ))),
+        },
+    }
+}
+
+/// Who a command is by: the person it names when the sender may speak for one, else `cli`.
+pub fn by_of(person: Option<&str>, may_attest: bool) -> String {
+    match person {
+        Some(name) if may_attest && !name.trim().is_empty() => name.to_string(),
+        _ => CLI_BY.to_string(),
+    }
+}
+
+fn message(text: impl Into<String>) -> Value {
+    json!({ "message": text.into() })
+}
+
+/// An item as its document shows it: its fields as stored, and `ref`, which the commands take.
+fn item_json(item: &Item) -> Result<Value> {
+    let mut value = serde_json::to_value(item)?;
+    value["ref"] = json!(format!("{}#{}", item.queue, item.seq));
+    Ok(value)
+}
+
+/// The `queue-items 1` document of `items`, as filtered by `queue` and `state`.
+pub fn queue_items_doc(
+    project: &str,
+    items: &[Item],
+    queue: Option<&str>,
+    state: Option<&str>,
+) -> Result<Value> {
+    let shown = items
+        .iter()
+        .filter(|item| queue.is_none_or(|queue| item.queue == queue))
+        .filter(|item| state.is_none_or(|state| state_name(item.state) == state))
+        .map(item_json)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "schema": QUEUE_ITEMS_SCHEMA,
+        "project": project,
+        "queue": queue,
+        "state": state,
+        "items": shown,
+    }))
+}
+
+/// The states `queue list --state` takes.
+const STATES: [ItemState; 5] = [
+    ItemState::Open,
+    ItemState::Claimed,
+    ItemState::Done,
+    ItemState::Exhausted,
+    ItemState::Closed,
+];
+
+/// Refuses a `--state` that names no state.
+pub fn check_state(state: Option<&str>) -> Result<()> {
+    match state {
+        Some(state) if !STATES.iter().any(|known| state_name(*known) == state) => {
+            let known: Vec<&str> = STATES.iter().map(|state| state_name(*state)).collect();
+            bail!("{state} is not an item state ({})", known.join(", "))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Runs one command of the `queue` namespace over `queues`; `may_attest` says whether the sender
+/// may speak for a person.
+pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> Result<Value> {
+    match command {
+        QueueCommand::Push {
+            queue,
+            fields,
+            unattended,
+            person,
+        } => {
+            let by = by_of(person.as_deref(), may_attest);
+            let item = queues
+                .push(&queue, fields, unattended, &by)
+                .map_err(|refused| anyhow!("{refused}"))?;
+            let mut reply = message(format!("pushed item {}#{}", item.queue, item.seq));
+            reply["item"] = item_json(&item)?;
+            Ok(reply)
+        }
+        QueueCommand::List { queue, state } => {
+            check_state(state.as_deref())?;
+            let items = match &queue {
+                Some(queue) => queues.items(queue)?,
+                None => queues.all_items()?,
+            };
+            let doc = queue_items_doc(queues.project(), &items, None, state.as_deref())?;
+            Ok(
+                json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc }),
+            )
+        }
+        QueueCommand::Requeue { item, person } => {
+            let by = by_of(person.as_deref(), may_attest);
+            let (queue, seq) = queues.find_item(&item)?;
+            let item = queues.requeue(&queue, seq, &by)?;
+            let mut reply = message(format!("item {queue}#{seq} is open again"));
+            reply["item"] = item_json(&item)?;
+            Ok(reply)
+        }
+        QueueCommand::Close {
+            item,
+            reason,
+            person,
+        } => {
+            let by = by_of(person.as_deref(), may_attest);
+            if reason.trim().is_empty() {
+                bail!("say why the item is closed (--reason)");
+            }
+            let (queue, seq) = queues.find_item(&item)?;
+            let item = queues.close(&queue, seq, &by, &reason)?;
+            let mut reply = message(format!("item {queue}#{seq} is closed"));
+            reply["item"] = item_json(&item)?;
+            Ok(reply)
+        }
+    }
+}
+
+/// The `pools-status 1` document of a project's pools: each pool of the two tables with its holds
+/// (each named `pool#ticket`, which `release` takes) and its waiters in line.
+pub fn pools_doc(project: &str, project_table: &PoolTable, machine_table: &PoolTable) -> Value {
+    let mut pools = Vec::new();
+    for (scope, table) in [("project", project_table), ("machine", machine_table)] {
+        for (name, pool) in &table.pools {
+            let holds: Vec<Value> = pool
+                .holds
+                .iter()
+                .map(|hold| {
+                    json!({
+                        "id": format!("{name}#{}", hold.ticket),
+                        "holder": hold.holder.label.0,
+                        "owner": hold.holder.path.owner.0,
+                        "level": hold.holder.path.level,
+                        "project": hold.holder.project,
+                        "since": hold.since.0,
+                        "need": hold.need,
+                        "process": hold.holder.process.map(|process| process.pid),
+                    })
+                })
+                .collect();
+            let waiters: Vec<Value> = pool
+                .waiters
+                .iter()
+                .enumerate()
+                .map(|(index, waiter)| {
+                    json!({
+                        "position": index + 1,
+                        "ticket": waiter.ticket,
+                        "holder": waiter.holder.label.0,
+                        "owner": waiter.holder.path.owner.0,
+                        "project": waiter.holder.project,
+                        "since": waiter.since.0,
+                        "need": waiter.need,
+                    })
+                })
+                .collect();
+            pools.push(json!({
+                "name": name,
+                "scope": scope,
+                "kind": pool.kind.word(),
+                "size": pool.size,
+                "guard": pool.guard,
+                "holds": holds,
+                "waiters": waiters,
+            }));
+        }
+    }
+    json!({ "schema": POOLS_SCHEMA, "project": project, "pools": pools })
+}
+
+/// Runs one command of the `pool` namespace over `broker`.
+pub fn pool_reply(
+    broker: &PoolBroker,
+    command: PoolCommand,
+    may_attest: bool,
+) -> Result<Task<Result<Value>>> {
+    match command {
+        PoolCommand::Status => {
+            let (project, machine) = broker.tables();
+            let doc = pools_doc(&broker.project().id, &project, &machine);
+            let count = doc["pools"].as_array().map_or(0, Vec::len);
+            Ok(Task::ready(Ok(
+                json!({ "message": format!("{count} pools"), "status": doc }),
+            )))
+        }
+        PoolCommand::Release { hold, person } => {
+            let by = by_of(person.as_deref(), may_attest);
+            let releasing = broker.release_by_hand(&hold, &by)?;
+            Ok(broker.foreground().spawn(async move {
+                let holder = releasing.await?;
+                Ok(message(format!(
+                    "released {hold} (it was held by {holder})"
+                )))
+            }))
+        }
+    }
+}
+
+/// The `triggers 1` document of a project's triggers. `next` gives a timer trigger's next slot.
+pub fn triggers_doc(
+    project: &str,
+    decls: &[TriggerDecl],
+    records: &BTreeMap<String, TriggerRecord>,
+    next: &dyn Fn(&TriggerDecl) -> Option<String>,
+) -> Value {
+    let triggers: Vec<Value> = decls
+        .iter()
+        .map(|decl| {
+            let record = records.get(&decl.name).cloned().unwrap_or_default();
+            let history: Vec<&crate::triggers::HistoryEntry> =
+                record.history.iter().rev().take(5).rev().collect();
+            json!({
+                "name": decl.name,
+                "title": decl.title,
+                "on": on_json(&decl.on),
+                "action": action_json(&decl.action),
+                "unattended": decl.unattended,
+                "next_slot": next(decl),
+                "last_slot": record.last_slot,
+                "last_fired": record.last_fired,
+                "last_run": record.last_run,
+                "last_result": record.last_result.as_ref().map(|result| result.text()),
+                "firing": record.firing.is_some(),
+                "history": history,
+            })
+        })
+        .collect();
+    json!({ "schema": TRIGGERS_SCHEMA, "project": project, "triggers": triggers })
+}
+
+fn on_json(on: &On) -> Value {
+    match on {
+        On::Timer(_) => json!({ "kind": "timer" }),
+        On::Queue { queue, consume } => {
+            json!({ "kind": "queue", "queue": queue, "consume": consume })
+        }
+        On::AllDone(_) => json!({ "kind": "all_done" }),
+        On::TaskDone(task) => json!({ "kind": "task_done", "task": task }),
+        On::RunEnded { workflow, result } => json!({
+            "kind": "run_ended",
+            "workflow": workflow,
+            "result": format!("{result:?}").to_lowercase(),
+        }),
+    }
+}
+
+fn action_json(action: &Action) -> Value {
+    match action {
+        Action::Workflow { workflow, task, .. } => {
+            json!({ "kind": "workflow", "workflow": workflow, "task": task })
+        }
+        Action::Push { queue, .. } => json!({ "kind": "push", "queue": queue }),
+        Action::Dispatcher => json!({ "kind": "dispatcher" }),
+    }
+}
+
+/// Runs one command of the `trigger` namespace over `triggers`.
+pub fn trigger_reply(
+    triggers: &Triggers,
+    command: TriggersCommand,
+    may_attest: bool,
+    cx: &mut App,
+) -> Result<Value> {
+    match command {
+        TriggersCommand::Fire {
+            name,
+            scheduled,
+            person,
+        } => {
+            let decl = triggers
+                .decl(&name)
+                .ok_or_else(|| anyhow!("no trigger {name} is declared"))?;
+            let firing = if scheduled {
+                if !matches!(decl.on, On::Timer(_)) {
+                    bail!("trigger {name} has no timer");
+                }
+                match triggers.scheduled_slot(&name) {
+                    Some(slot) => Firing::Scheduled { slot },
+                    None => {
+                        triggers.note_outside_slot(&name)?;
+                        return Ok(json!({
+                            "message": format!("{name}: {}; nothing fired", crate::OUTSIDE_SLOT),
+                            "outcome": "outside_slot",
+                        }));
+                    }
+                }
+            } else {
+                Firing::Manual {
+                    by: by_of(person.as_deref(), may_attest),
+                }
+            };
+            fired_reply(&name, triggers.fire(&name, firing, cx))
+        }
+        TriggersCommand::List => {
+            let writer = triggers
+                .writer()
+                .context("this process no longer writes the project")?;
+            let records: BTreeMap<String, TriggerRecord> = writer
+                .read(crate::triggers::read_all_records)?
+                .into_iter()
+                .collect();
+            let decls = triggers.decls();
+            let doc = triggers_doc(triggers.project(), &decls, &records, &|decl| {
+                triggers.next_slot(&decl.name).map(|slot| stamp(&slot))
+            });
+            Ok(json!({ "message": format!("{} triggers", decls.len()), "triggers": doc }))
+        }
+        TriggersCommand::RecordResult(record) => {
+            let recorded = triggers.record_result(&record.name, &record.run, &record.result)?;
+            Ok(json!({
+                "message": if recorded { "recorded" } else { "no such firing" },
+                "recorded": recorded,
+            }))
+        }
+    }
+}
+
+/// What a firing answers: a refused or failed one is a refusal of the writer, the others say what
+/// they did.
+fn fired_reply(name: &str, outcome: FireOutcome) -> Result<Value> {
+    Ok(match outcome {
+        FireOutcome::Refused { why } | FireOutcome::Failed { why } => bail!("{name}: {why}"),
+        FireOutcome::Claimed { run } => json!({
+            "message": format!("{name}: firing, run {}", short_run(&run)),
+            "outcome": "claimed",
+            "run": run,
+        }),
+        FireOutcome::Duplicate => json!({
+            "message": format!("{name}: that slot fired already"),
+            "outcome": "duplicate",
+        }),
+        FireOutcome::Skipped { why } => json!({
+            "message": format!("{name}: skipped: {why}"),
+            "outcome": "skipped",
+            "why": why,
+        }),
+        FireOutcome::NothingToTake => json!({
+            "message": format!("{name}: nothing to take now"),
+            "outcome": "nothing_to_take",
+        }),
+    })
+}
+
+fn pools_enabled(cx: &App) -> Result<()> {
+    if PoolsSettings::try_get(cx).is_some_and(|settings| settings.enabled) {
+        Ok(())
+    } else {
+        bail!(POOLS_OFF)
+    }
+}
+
+fn parse<C: serde::de::DeserializeOwned>(payload: Value, what: &str) -> Result<C> {
+    serde_json::from_value(payload).map_err(|error| anyhow!("reading the {what} command: {error}"))
+}
+
+/// The project the command being served is for: the one the host dispatches it for, else the only
+/// project this process holds a writer of.
+fn serving_project(cx: &App) -> Result<String> {
+    if let Some(project) = HostCommands::dispatching_project(cx) {
+        return Ok(project);
+    }
+    let mut writers = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .filter(|repo| repo.state().and_then(|state| state.writer()).is_some());
+    match (writers.next(), writers.next()) {
+        (Some(repo), None) => Ok(repo.location().id.clone()),
+        _ => bail!("open exactly one project repository to serve this command"),
+    }
+}
+
+fn writer_of(project: &str, cx: &App) -> Result<Arc<StateWriter>> {
+    OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .find(|repo| repo.location().id == project)
+        .and_then(|repo| repo.state().and_then(|state| state.writer()).cloned())
+        .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))
+}
+
+fn handle_pool(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
+    pools_enabled(cx)?;
+    let command: PoolCommand = parse(payload, "pool")?;
+    let project = serving_project(cx)?;
+    // The pools open a moment after the writer starts: a command that comes first is asked again.
+    let broker = crate::pools_for_checks(cx)
+        .and_then(|brokers| brokers.broker(&project))
+        .ok_or_else(|| anyhow!(MOVING_REFUSAL))?;
+    pool_reply(&broker, command, peer.may_attest_person())
+}
+
+fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Value> {
+    pools_enabled(cx)?;
+    let command: QueueCommand = parse(payload, "queue")?;
+    let project = serving_project(cx)?;
+    let book = queue_book(cx).ok_or_else(|| anyhow!(POOLS_OFF))?;
+    // The queues are read in a moment after the writer starts: a command that comes first is
+    // asked again.
+    let writer = writer_of(&project, cx).map_err(|_| anyhow!(MOVING_REFUSAL))?;
+    if !book.is_set(&project) {
+        bail!(MOVING_REFUSAL);
+    }
+    let secret_patterns = ProjectRepositorySettings::try_get(cx)
+        .map(|settings| settings.secret_patterns.clone())
+        .unwrap_or_default();
+    let queues = Queues::new(QueuesParts {
+        project,
+        writer,
+        book,
+        secret_patterns,
+        now: system_clock(),
+    });
+    queue_reply(&queues, command, peer.may_attest_person())
+}
+
+fn handle_trigger(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Value> {
+    pools_enabled(cx)?;
+    let command: TriggersCommand = parse(payload, "trigger")?;
+    let project = serving_project(cx)?;
+    let triggers = trigger_book(cx)
+        .and_then(|book| book.get(&project))
+        // The triggers start a moment after the writer: a command that comes first is asked again.
+        .ok_or_else(|| anyhow!(MOVING_REFUSAL))?;
+    trigger_reply(&triggers, command, peer.may_attest_person(), cx)
+}
+
+fn ready(answer: Result<Value>) -> Task<Result<Value>> {
+    Task::ready(answer)
+}
+
+/// Serves the `pool`, `queue` and `trigger` commands in this process's writer.
+pub fn register(cx: &mut App) {
+    HostCommands::register(
+        POOL_NAMESPACE,
+        Rc::new(|payload, peer, cx| match handle_pool(payload, peer, cx) {
+            Ok(task) => task,
+            Err(error) => ready(Err(error)),
+        }),
+        cx,
+    );
+    HostCommands::register(
+        QUEUE_NAMESPACE,
+        Rc::new(|payload, peer, cx| ready(handle_queue(payload, peer, cx))),
+        cx,
+    );
+    HostCommands::register(
+        crate::TRIGGERS_COMMANDS,
+        Rc::new(|payload, peer, cx| ready(handle_trigger(payload, peer, cx))),
+        cx,
+    );
+}

@@ -184,6 +184,9 @@ pub struct SettingsContent {
     /// The settings for the markdown preview.
     pub markdown_preview: Option<MarkdownPreviewSettingsContent>,
 
+    /// Settings for the markdown editor: the live view of markdown buffers.
+    pub markdown: Option<MarkdownSettingsContent>,
+
     pub repl: Option<ReplSettingsContent>,
 
     /// Whether or not to enable Helix mode.
@@ -256,11 +259,17 @@ pub struct SettingsContent {
     /// Settings for the minibuffer: the strip at the bottom of the window that hosts prompts.
     pub minibuffer: Option<MinibufferSettingsContent>,
 
+    /// Settings for the navigation pickers: the buffer switcher, go to file and find in files.
+    pub navigation: Option<NavigationSettingsContent>,
     /// Settings for the undo tree: a view of a buffer's undo history as a tree.
     pub undo_tree: Option<UndoTreeSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
+
+    /// Settings for the inbox: items that agents and tools deliver as files under
+    /// `~/.bongos/inbox`.
+    pub inbox: Option<InboxSettingsContent>,
 
     /// Settings for project repositories: a project's definitions kept in a git repository.
     pub project_repository: Option<ProjectRepositorySettingsContent>,
@@ -282,6 +291,21 @@ pub struct SettingsContent {
 
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
+
+    /// Settings for graph edits: workflow steps that change the task graph.
+    pub graph_edits: Option<GraphEditsSettingsContent>,
+
+    /// Settings for pools: named limits on how much work runs at once.
+    pub pools: Option<PoolsSettingsContent>,
+
+    /// Settings for queues: lists of work items that lanes and triggers take from.
+    pub queues: Option<QueuesSettingsContent>,
+
+    /// Settings for triggers: workflows started by a timer or an event.
+    pub triggers: Option<TriggersSettingsContent>,
+
+    /// Settings for the lane job hooks: scripts run around a lane's jobs.
+    pub hooks: Option<HooksSettingsContent>,
 
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
@@ -1439,6 +1463,49 @@ pub struct MinibufferSettingsContent {
     ///
     /// Default: 500
     pub key_hint_delay: Option<u64>,
+    /// Where routed prompts open: `modal` opens pickers in a centered dialog and keeps inline
+    /// questions in the strip; `minibuffer` opens every routed prompt in the strip.
+    ///
+    /// Default: minibuffer
+    pub style: Option<MinibufferStyleContent>,
+}
+
+/// Where routed prompts open.
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MinibufferStyleContent {
+    /// Pickers open in a centered dialog; inline questions stay in the strip.
+    Modal,
+    /// Every routed prompt opens in the strip.
+    #[default]
+    Minibuffer,
+}
+
+/// Settings for the navigation pickers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NavigationSettingsContent {
+    /// Whether the buffer switcher lists recently closed files after the open buffers.
+    ///
+    /// Default: true
+    pub include_recent_closed: Option<bool>,
+    /// The largest file, in bytes, that a picker preview shows.
+    ///
+    /// Default: 2097152
+    pub preview_max_file_size: Option<u64>,
 }
 
 /// How edits are grouped into undo states.
@@ -1466,6 +1533,17 @@ pub struct UndoTreeSettingsContent {
     ///
     /// Default: "zed"
     pub grouping: Option<UndoGroupingContent>,
+}
+
+/// Settings for the inbox.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct InboxSettingsContent {
+    /// Whether the inbox is on. While it is off, bongos neither creates, reads nor watches
+    /// `~/.bongos/inbox`.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
 }
 
 #[with_fallible_options]
@@ -1504,6 +1582,10 @@ pub struct WorkSettingsContent {
     ///
     /// Default: null, the central directory
     pub default_worktree_root: Option<String>,
+    /// Whether dependency edges between tasks that are not siblings are read and written.
+    ///
+    /// Default: true
+    pub cross_task_edges: Option<bool>,
 }
 
 /// Where each part of a project folder goes. `{folder}` is the project folder.
@@ -1607,6 +1689,21 @@ pub struct PromptsSettingsContent {
     pub marker_close: Option<String>,
 }
 
+/// Settings for the markdown editor.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct MarkdownSettingsContent {
+    /// Whether markdown buffers start in the live view, with markup hidden and styled.
+    ///
+    /// Default: true
+    pub live_view: Option<bool>,
+    /// The largest markdown file, in bytes, that starts in the live view. A larger one starts as
+    /// source. 0 means no limit.
+    ///
+    /// Default: 5000000
+    pub live_view_max_file_size: Option<u64>,
+}
+
 /// Settings for the task builder.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1688,6 +1785,21 @@ pub struct LanesSettingsContent {
     pub host: Option<LanesHostSettingsContent>,
 }
 
+/// Settings for graph edits: workflow steps that create, change, move and remove tasks.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GraphEditsSettingsContent {
+    /// Whether a workflow step may change the task graph. While it is off, a step that returns
+    /// graph edits fails with "graph edits are off (graph_edits.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The most landed graph edits `graph: show edits` lists.
+    ///
+    /// Default: 50
+    pub show_limit: Option<u32>,
+}
+
 /// What happens to a lane run that an interruption stopped.
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
@@ -1736,6 +1848,100 @@ pub struct LanesHostSettingsContent {
     ///
     /// Default: 1048576
     pub log_max_bytes: Option<u64>,
+}
+
+/// Settings for pools. Pools, their sizes and their guards are declared by a project in
+/// `pools/pools.toml`; these settings only say how bongos waits on them.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct PoolsSettingsContent {
+    /// Whether pools, queues, triggers and lane job hooks are on. While it is off, nothing waits
+    /// on a pool and the `pools`, `queues` and `triggers` folders are not read.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The directory of the machine-wide pool store. Null means `pools` in the state directory.
+    ///
+    /// Default: null
+    pub machine_store_dir: Option<String>,
+    /// Milliseconds between two looks at a pool a request waits on.
+    ///
+    /// Default: 1000
+    pub poll_interval_ms: Option<u64>,
+    /// Seconds to wait for the lock of the machine-wide pool store.
+    ///
+    /// Default: 10
+    pub lock_timeout_seconds: Option<u64>,
+    /// Seconds a waiter from another host may stay at the head of a machine pool's queue.
+    ///
+    /// Default: 60
+    pub mixed_head_seconds: Option<u64>,
+    /// Seconds between two readings of a pool's guard.
+    ///
+    /// Default: 5
+    pub guard_interval_seconds: Option<u64>,
+    /// Seconds a guard must keep passing before a request is granted, unless the pool says.
+    ///
+    /// Default: 5
+    pub guard_settle_seconds: Option<u64>,
+    /// Seconds a guard script may run before it counts as failed.
+    ///
+    /// Default: 30
+    pub guard_script_timeout_seconds: Option<u64>,
+    /// Minutes a hold may last when its pool sets no `max_hold`. Null means no limit.
+    ///
+    /// Default: null
+    pub max_hold: Option<u64>,
+}
+
+/// Settings for queues.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct QueuesSettingsContent {
+    /// Attempts at an item when its queue sets no `max_attempts`.
+    ///
+    /// Default: 3
+    pub max_attempts: Option<u32>,
+    /// Failures kept with each item.
+    ///
+    /// Default: 10
+    pub failures_kept: Option<u32>,
+}
+
+/// Settings for triggers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TriggersSettingsContent {
+    /// Whether the engine host keeps running while a trigger may still fire.
+    ///
+    /// Default: false
+    pub keep_host_alive: Option<bool>,
+    /// Minutes after its time a missed timer still fires.
+    ///
+    /// Default: 30
+    pub scheduled_tolerance_minutes: Option<u32>,
+    /// Firings kept in each trigger's history.
+    ///
+    /// Default: 50
+    pub history_limit: Option<u32>,
+    /// Seconds the checks before a scheduled firing may take.
+    ///
+    /// Default: 120
+    pub preflight_timeout_seconds: Option<u64>,
+}
+
+/// Settings for the lane job hooks.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct HooksSettingsContent {
+    /// Seconds a hook may run when it sets no `timeout`.
+    ///
+    /// Default: 900
+    pub timeout_seconds: Option<u64>,
+    /// Kilobytes of a hook's output kept at its end.
+    ///
+    /// Default: 16
+    pub output_tail_kb: Option<u64>,
 }
 
 /// Settings for workflows.
@@ -1903,6 +2109,52 @@ pub struct WorkflowProgramsSettingsContent {
     ///
     /// Default: true
     pub allow_network: Option<bool>,
+    /// What a program node does when no OS sandbox is available: "ask" asks a person to approve
+    /// the run once, "refuse" never runs it, "allow" runs it unsandboxed without asking. A project
+    /// can only tighten this. The script's own audit checks are not a security boundary.
+    ///
+    /// Default: "ask"
+    pub unsandboxed: Option<WorkflowUnsandboxed>,
+}
+
+/// What a program node does when no OS sandbox is available.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema, MergeFrom)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowUnsandboxed {
+    /// Ask a person to approve the run once.
+    #[default]
+    Ask,
+    /// Never run a program without a sandbox.
+    Refuse,
+    /// Run without a sandbox and without asking.
+    Allow,
+}
+
+impl WorkflowUnsandboxed {
+    /// The value a setting string names; an unknown one (a leftover "fallback" included) is `Ask`,
+    /// the safe answer that still lets a person decide.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "ask" => Self::Ask,
+            "refuse" => Self::Refuse,
+            "allow" => Self::Allow,
+            other => {
+                log::warn!(
+                    "workflows.programs.unsandboxed: unknown value {other:?}, reading it as \"ask\""
+                );
+                Self::Ask
+            }
+        }
+    }
+}
+
+// Hand-written: serde's derive rejects an unknown value, which would fail the whole settings
+// file; an unknown string reads as `ask` with a warning instead.
+impl<'de> Deserialize<'de> for WorkflowUnsandboxed {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(Self::from_setting(&value))
+    }
 }
 
 /// Settings for task checks.

@@ -291,7 +291,8 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, merge, wait)",
+        "'mrege' is not a shipped program node (shipped: checks, merge, rebalance-analyze, \
+         rebalance-verify, wait)",
     );
 }
 
@@ -1290,4 +1291,71 @@ fn project_subject_problems_name_every_task_or_todo_input() {
     );
     assert_eq!(problems[0].line, 5);
     assert!(problems.iter().all(Diagnostic::is_error));
+}
+
+#[test]
+fn a_route_on_a_schema_data_field_is_refused() {
+    let mut definition = parse(&mutate(
+        FIX_ROUTES,
+        "output = { notes = { type = \"text\" } }\nroutes = [{ when = { notes = \"x\" }, to = \"test\" }, { default = true, to = \"test\" }]",
+    ))
+    .unwrap();
+    let fix = definition
+        .nodes
+        .iter_mut()
+        .find(|node| node.name == "fix")
+        .unwrap();
+    fix.output[0].field_type = crate::definition::FieldType::Data;
+    let diagnostics = validate(&definition, &context());
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic.is_error()
+            && diagnostic.message == "route on data field 'notes'"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn graph_edits_output_needs_a_declaration() {
+    let field = "output = { edits = { type = \"graph_edits\" } }";
+    let text = mutate(
+        IMPLEMENT_ROUTES,
+        &format!("{field}\nroutes = [{{ to = \"test\" }}]"),
+    );
+    assert_error(
+        &text,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "output edits is graph_edits but the workflow declares no graph edits",
+    );
+
+    let declared = format!("{text}\n[graph_edits]\nscope = \"own-subtree\"\n");
+    assert_no_errors(&declared);
+
+    let none = format!("{text}\n[graph_edits]\nscope = \"none\"\n");
+    assert_error(
+        &none,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "declares no graph edits",
+    );
+}
+
+// Codex's strict output schema cannot hold a graph_edits field, so a codex node with one is
+// refused up front instead of failing at its first try; a claude node with it is fine.
+#[test]
+fn a_codex_node_cannot_return_graph_edits() {
+    let field = "output = { edits = { type = \"graph_edits\" } }";
+    let codex = mutate(
+        IMPLEMENT_ROUTES,
+        &format!("{field}\nagent = \"codex\"\nroutes = [{{ to = \"test\" }}]"),
+    );
+    let codex = format!("{codex}\n[graph_edits]\nscope = \"own-subtree\"\n");
+    assert_error(
+        &codex,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "output edits is graph_edits, which the codex agent kind cannot return; use agent = \"claude\" for this node",
+    );
+    let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
+    assert_no_errors(&claude);
 }

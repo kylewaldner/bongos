@@ -155,6 +155,21 @@ pub fn level_graph(group: &Task, tree: &WorkTree) -> Vec<GraphLine> {
             };
             lines.push(GraphLine { text, node: None });
         }
+        for link in derive::cross_links(kid, tree) {
+            let (mark, tail) = if link.found {
+                ("v", "")
+            } else {
+                ("?", " (missing)")
+            };
+            lines.push(GraphLine {
+                text: format!(
+                    "  {mark}  needs ({}) {}{tail}",
+                    unblock_label(link.unblock),
+                    link.path
+                ),
+                node: None,
+            });
+        }
         let padding = " ".repeat(width.saturating_sub(label.chars().count()));
         for text in [rule.clone(), format!("| {label}{padding} |"), rule.clone()] {
             lines.push(GraphLine {

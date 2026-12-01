@@ -54,7 +54,9 @@ use crate::runtime::Finish;
 pub const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
-/// `BONGOS_RUN_ID`.
+/// `BONGOS_RUN_ID`. A program of a run in more than one repository gets one more per repository,
+/// `BONGOS_WORKTREE_<REPO>` ([`crate::repo_trees::worktree_variable`]), its run's tree there;
+/// `BONGOS_WORKTREE` stays the primary's.
 pub const ENV_NAMES: &[&str] = &[
     "BONGOS_RUN_ID",
     "BONGOS_RUN_NODE",
@@ -191,6 +193,11 @@ impl NodeCaps {
 pub struct ClaudeNode {
     pub caps: NodeCaps,
     pub output: Vec<OutputField>,
+    /// The node's compiled schema; every result is checked against it.
+    pub schema: std::sync::Arc<bongos_workflow_model::OutputSchema>,
+    /// The text of the schema file of the run's current definition revision, handed to the CLI
+    /// with `--json-schema`. It is never read back to validate.
+    pub schema_text: String,
     /// Servers `workflows.mcp_exclude` removes (`--disallowedTools mcp__<name>__*`).
     pub mcp_exclude: Vec<String>,
     /// The MCP servers discovered for Claude (`mcp::discover`); a start that allows one that is not
@@ -315,7 +322,7 @@ impl ClaudeCli {
             args.push(caps.max_cost_usd.to_string());
         }
         args.push("--json-schema".to_string());
-        args.push(schema::json_schema(&node.output).to_string());
+        args.push(node.schema_text.clone());
         args.push("--append-system-prompt-file".to_string());
         args.push(system_file.to_string_lossy().into_owned());
         args.push("--session-id".to_string());
@@ -367,6 +374,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
+            trees: &[],
         },
     )
 }
@@ -394,6 +402,9 @@ pub(crate) struct NodeEnv<'a> {
     /// The run's edits, applied after the passed variables and before [`ENV_NAMES`], which no
     /// edit changes.
     pub edits: &'a [EnvEdit],
+    /// The run's tree of each repository, by name, each set as its
+    /// [`crate::repo_trees::worktree_variable`]; empty for a run in one repository.
+    pub trees: &'a [(String, PathBuf)],
 }
 
 pub(crate) fn node_env(
@@ -418,6 +429,9 @@ pub(crate) fn node_env(
         ("BONGOS_NODE_RESULT", path(node.node_result)),
     ] {
         env.insert(name.to_string(), value);
+    }
+    for (repo, tree) in node.trees {
+        env.insert(crate::repo_trees::worktree_variable(repo), path(tree));
     }
     env
 }
@@ -618,7 +632,7 @@ pub fn classify(
             FailureReason::NodeOutputInvalid,
             "the agent returned no structured result".to_string(),
         ),
-        Some(value) => match schema::check(&node.output, value) {
+        Some(value) => match schema::check(&node.schema, value) {
             Ok(typed) => done(Ok(typed.to_json())),
             Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
         },

@@ -6,6 +6,7 @@
 pub mod actions;
 mod artifacts;
 mod backup_commands;
+mod blockers;
 mod changes;
 mod commands;
 mod convert_commands;
@@ -34,6 +35,7 @@ mod restore_commands;
 mod root_resolvers;
 mod seams;
 mod settings;
+mod start_hooks;
 mod status;
 mod store;
 mod structure;
@@ -52,6 +54,7 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
+pub use blockers::{BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text};
 pub use changes::CHANGES_INTERVAL;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
@@ -61,6 +64,7 @@ pub use detail::{
     show_details_with_sources,
 };
 pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
+pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
@@ -87,6 +91,9 @@ pub use seams::{
     ChangeId, DefinitionWriter, DefinitionWriters, ProjectSource, ProjectSources, WriteOutcome,
 };
 pub use settings::{DEFAULT_BRANCH_TEMPLATE, Repository, WorkSettings};
+pub use start_hooks::{
+    StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted, failure_message,
+};
 pub use status::{FocusStatus, breadcrumb};
 pub use store::{
     CONVERSION_EXPLANATION, CONVERSION_NOTICE_KEY, ConversionNotice, ConvertedOld, ECHO_TTL,
@@ -97,7 +104,9 @@ pub use text_views::{open_file_at_line, open_following_text};
 pub use working_copy_commands::{
     edit_in_working_copy, working_copy_open_path, working_copy_to_edit,
 };
-pub use worktrees::{BranchStart, expand_home, make_branch, plan_branch_start, probe_writable};
+pub use worktrees::{
+    BranchStart, exclude_for, expand_home, make_branch, plan_branch_start, probe_writable,
+};
 
 /// Where the work tree lives. The app passes `~/.bongos`; tests pass a temporary directory, so no
 /// test touches the real home.
@@ -199,6 +208,8 @@ impl WorkStore {
 #[cfg(test)]
 mod artifact_tests;
 #[cfg(test)]
+mod blockers_tests;
+#[cfg(test)]
 mod branch_start_tests;
 #[cfg(test)]
 mod command_tests;
@@ -206,6 +217,8 @@ mod command_tests;
 mod command_tests_more;
 #[cfg(test)]
 mod convert_command_tests;
+#[cfg(test)]
+mod cross_edge_command_tests;
 #[cfg(test)]
 mod detail_tests;
 #[cfg(test)]

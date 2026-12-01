@@ -208,6 +208,43 @@ impl KeymapFile {
         }
     }
 
+    /// The sections of a bundled keymap asset as JSON values.
+    pub fn asset_sections(asset_path: &str) -> anyhow::Result<Vec<Value>> {
+        let content = asset_str::<SettingsAssets>(asset_path);
+        parse_json_with_comments::<Vec<Value>>(content.as_ref())
+            .with_context(|| format!("JSON parse error in built-in keymap \"{asset_path}\""))
+    }
+
+    /// Loads already-parsed keymap sections (from `asset_path`, for error messages) like
+    /// `load_asset` does, with `source` set on every binding.
+    pub fn load_asset_sections(
+        asset_path: &str,
+        sections: Vec<Value>,
+        source: Option<KeybindSource>,
+        cx: &App,
+    ) -> anyhow::Result<Vec<KeyBinding>> {
+        let keymap = Self(
+            serde_json::from_value::<Vec<KeymapSection>>(Value::Array(sections))
+                .with_context(|| format!("invalid sections in built-in keymap \"{asset_path}\""))?,
+        );
+        match keymap.load_keymap(cx) {
+            KeymapFileLoadResult::Success { mut key_bindings } => {
+                if let Some(source) = source {
+                    for key_binding in &mut key_bindings {
+                        key_binding.set_meta(source.meta());
+                    }
+                }
+                Ok(key_bindings)
+            }
+            KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
+                anyhow::bail!("Error loading built-in keymap \"{asset_path}\": {error_message}")
+            }
+            KeymapFileLoadResult::JsonParseFailure { error } => {
+                anyhow::bail!("JSON parse error in built-in keymap \"{asset_path}\": {error}")
+            }
+        }
+    }
+
     pub fn load_asset_allow_partial_failure(
         asset_path: &str,
         cx: &App,
@@ -263,16 +300,38 @@ impl KeymapFile {
     }
 
     pub fn load(content: &str, cx: &App) -> KeymapFileLoadResult {
+        Self::load_with_meta(content, None, cx)
+    }
+
+    /// Like `load`, but resolves the modifier word `meta` in every binding key to the given
+    /// modifier first. The content is never modified.
+    pub fn load_with_meta(
+        content: &str,
+        meta: Option<crate::meta_keymap::MetaModifier>,
+        cx: &App,
+    ) -> KeymapFileLoadResult {
         let keymap_file = match Self::parse(content) {
             Ok(keymap_file) => keymap_file,
             Err(error) => {
                 return KeymapFileLoadResult::JsonParseFailure { error };
             }
         };
-        keymap_file.load_keymap(cx)
+        keymap_file.load_keymap_with_meta(meta, cx)
     }
 
     pub fn load_keymap(&self, cx: &App) -> KeymapFileLoadResult {
+        self.load_keymap_with_meta(None, cx)
+    }
+
+    fn load_keymap_with_meta(
+        &self,
+        meta: Option<crate::meta_keymap::MetaModifier>,
+        cx: &App,
+    ) -> KeymapFileLoadResult {
+        let resolve = |keystrokes: &str| match meta {
+            Some(meta) => crate::meta_keymap::resolve_meta_word(keystrokes, meta),
+            None => keystrokes.to_string(),
+        };
         // Accumulate errors in order to support partial load of user keymap in the presence of
         // errors in context and binding parsing.
         let mut errors = Vec::new();
@@ -317,7 +376,7 @@ impl KeymapFile {
             if let Some(unbind) = unbind {
                 for (keystrokes, action) in unbind {
                     let result = Self::load_unbinding(
-                        keystrokes,
+                        &resolve(keystrokes),
                         action,
                         context_predicate.clone(),
                         *use_key_equivalents,
@@ -349,7 +408,7 @@ impl KeymapFile {
             if let Some(bindings) = bindings {
                 for (keystrokes, action) in bindings {
                     let result = Self::load_keybinding(
-                        keystrokes,
+                        &resolve(keystrokes),
                         action,
                         context_predicate.clone(),
                         *use_key_equivalents,
@@ -900,6 +959,7 @@ impl KeymapFile {
         mut keymap_contents: String,
         tab_size: usize,
         keyboard_mapper: &dyn gpui::PlatformKeyboardMapper,
+        meta: crate::meta_keymap::MetaModifier,
     ) -> Result<String> {
         // When replacing or removing a non-user binding, we may need to write an unbind entry
         // to suppress the original default binding.
@@ -945,7 +1005,7 @@ impl KeymapFile {
                     .action_value()
                     .context("Failed to generate target action JSON value")?;
                 let Some(binding_location) =
-                    find_binding(&keymap, target, &target_action_value, keyboard_mapper)
+                    find_binding(&keymap, target, &target_action_value, keyboard_mapper, meta)
                 else {
                     anyhow::bail!("Failed to find keybinding to remove");
                 };
@@ -980,9 +1040,13 @@ impl KeymapFile {
                 .action_value()
                 .context("Failed to generate source action JSON value")?;
 
-            if let Some(binding_location) =
-                find_binding(&keymap, &target, &target_action_value, keyboard_mapper)
-            {
+            if let Some(binding_location) = find_binding(
+                &keymap,
+                &target,
+                &target_action_value,
+                keyboard_mapper,
+                meta,
+            ) {
                 if target.context == source.context {
                     // if we are only changing the keybinding (common case)
                     // not the context, etc. Then just update the binding in place
@@ -1079,7 +1143,7 @@ impl KeymapFile {
             let use_key_equivalents = from.and_then(|from| {
                 let action_value = from.action_value().context("Failed to serialize action value. `use_key_equivalents` on new keybinding may be incorrect.").log_err()?;
                 let binding_location =
-                    find_binding(&keymap, &from, &action_value, keyboard_mapper)?;
+                    find_binding(&keymap, &from, &action_value, keyboard_mapper, meta)?;
                 Some(keymap.0[binding_location.index].use_key_equivalents)
             }).unwrap_or(false);
             if use_key_equivalents {
@@ -1129,6 +1193,7 @@ impl KeymapFile {
             target: &KeybindUpdateTarget<'a>,
             target_action_value: &Value,
             keyboard_mapper: &dyn gpui::PlatformKeyboardMapper,
+            meta: crate::meta_keymap::MetaModifier,
         ) -> Option<BindingLocation<'b>> {
             let target_context_parsed =
                 KeyBindingContextPredicate::parse(target.context.unwrap_or("")).ok();
@@ -1146,6 +1211,7 @@ impl KeymapFile {
                     target,
                     target_action_value,
                     keyboard_mapper,
+                    meta,
                     |action| &action.0,
                 ) {
                     return Some(binding_location);
@@ -1158,6 +1224,7 @@ impl KeymapFile {
                     target,
                     target_action_value,
                     keyboard_mapper,
+                    meta,
                     |action| &action.0,
                 ) {
                     return Some(binding_location);
@@ -1173,11 +1240,13 @@ impl KeymapFile {
             target: &KeybindUpdateTarget<'a>,
             target_action_value: &Value,
             keyboard_mapper: &dyn gpui::PlatformKeyboardMapper,
+            meta: crate::meta_keymap::MetaModifier,
             action_value: impl Fn(&T) -> &Value,
         ) -> Option<BindingLocation<'b>> {
             let entries = entries?;
             for (keystrokes_str, action) in entries {
-                let Ok(keystrokes) = keystrokes_str
+                let resolved = crate::meta_keymap::resolve_meta_word(keystrokes_str, meta);
+                let Ok(keystrokes) = resolved
                     .split_whitespace()
                     .map(|source| {
                         let keystroke = Keystroke::parse(source)?;
@@ -1749,11 +1818,27 @@ mod tests {
         operation: KeybindUpdateOperation,
         expected: impl ToString,
     ) {
+        check_keymap_update_with_meta(
+            input,
+            operation,
+            expected,
+            crate::meta_keymap::MetaModifier::Alt,
+        );
+    }
+
+    #[track_caller]
+    fn check_keymap_update_with_meta(
+        input: impl ToString,
+        operation: KeybindUpdateOperation,
+        expected: impl ToString,
+        meta: crate::meta_keymap::MetaModifier,
+    ) {
         let result = KeymapFile::update_keybinding(
             operation,
             input.to_string(),
             4,
             &gpui::DummyKeyboardMapper,
+            meta,
         )
         .expect("Update succeeded");
         pretty_assertions::assert_eq!(expected.to_string(), result);
@@ -2611,6 +2696,115 @@ mod tests {
               },
             ]
             "#,
+        );
+    }
+
+    fn meta_load_error(
+        content: &str,
+        meta: Option<crate::meta_keymap::MetaModifier>,
+        cx: &App,
+    ) -> bool {
+        !matches!(
+            KeymapFile::load_with_meta(content, meta, cx),
+            crate::keymap_file::KeymapFileLoadResult::Success { .. }
+        )
+    }
+
+    #[gpui::test]
+    fn plain_load_rejects_meta_word(cx: &mut App) {
+        let content = r#"[{ "bindings": { "meta-x": "test_keymap_file::StringAction" } }]"#;
+        assert!(meta_load_error(content, None, cx));
+        assert!(!meta_load_error(
+            content,
+            Some(crate::meta_keymap::MetaModifier::Command),
+            cx
+        ));
+    }
+
+    #[gpui::test]
+    fn load_with_meta_leaves_content_unchanged(cx: &mut App) {
+        let content =
+            String::from(r#"[{ "bindings": { "meta-x": "test_keymap_file::StringAction" } }]"#);
+        let before = content.clone().into_bytes();
+        for meta in [
+            crate::meta_keymap::MetaModifier::Alt,
+            crate::meta_keymap::MetaModifier::Command,
+        ] {
+            assert!(!meta_load_error(&content, Some(meta), cx));
+            assert_eq!(content.as_bytes(), before.as_slice());
+        }
+    }
+
+    #[test]
+    fn update_keybinding_replaces_meta_row() {
+        let written = parse_keystrokes("cmd-y")[0].inner().unparse();
+        check_keymap_update_with_meta(
+            r#"[
+                {
+                    "bindings": {
+                        "meta-x": "foo::bar",
+                    }
+                },
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Replace {
+                target: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("cmd-x"),
+                    action_name: "foo::bar",
+                    action_arguments: None,
+                },
+                target_keybind_source: KeybindSource::User,
+                source: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("cmd-y"),
+                    action_name: "foo::bar",
+                    action_arguments: None,
+                },
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "WRITTEN": "foo::bar",
+                    }
+                },
+            ]"#
+            .replace("WRITTEN", &written)
+            .unindent(),
+            crate::meta_keymap::MetaModifier::Command,
+        );
+    }
+
+    #[test]
+    fn update_keybinding_removes_meta_row() {
+        check_keymap_update_with_meta(
+            r#"[
+                {
+                    "bindings": {
+                        "meta-x": "foo::bar",
+                        "c": "foo::baz",
+                    }
+                },
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Remove {
+                target: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("alt-x"),
+                    action_name: "foo::bar",
+                    action_arguments: None,
+                },
+                target_keybind_source: KeybindSource::User,
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "c": "foo::baz",
+                    }
+                },
+            ]"#
+            .unindent(),
+            crate::meta_keymap::MetaModifier::Alt,
         );
     }
 }

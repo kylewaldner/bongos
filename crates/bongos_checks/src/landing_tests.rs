@@ -636,6 +636,7 @@ fn judge(hook: &ChecksLoosening, edited: &str, checks: &str) -> ApprovalOpinion 
         change: &change,
         master_root: &master_root,
         change_root: &change_root,
+        stamp_paths: &[],
     })
 }
 

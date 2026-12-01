@@ -24,7 +24,8 @@ pub const COUNT_FIELDS: [(&str, &str); 2] = [
 ];
 
 /// Actions that have no use for an argument: it is cleared and they run once.
-pub const IGNORED: [&str; 12] = [
+pub const IGNORED: [&str; 13] = [
+    "emacs::ToggleMetaKey",
     "isearch::Forward",
     "isearch::Backward",
     "isearch::ForwardRegexp",
