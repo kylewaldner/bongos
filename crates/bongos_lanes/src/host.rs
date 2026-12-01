@@ -420,6 +420,7 @@ pub fn live_facts(tree: &WorkTree, cx: &App) -> LiveFacts {
             LiveFacts {
                 active_runs,
                 held: Default::default(),
+                parked: Default::default(),
             }
         }
         None => live_facts_on_disk(tree),
@@ -434,6 +435,7 @@ pub fn live_facts_on_disk(tree: &WorkTree) -> LiveFacts {
             .map(|(task, run)| (TaskId::new(task), run))
             .collect(),
         held: Default::default(),
+        parked: Default::default(),
     }
 }
 
