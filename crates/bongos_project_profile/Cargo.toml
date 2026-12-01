@@ -27,6 +27,7 @@ chrono.workspace = true
 credentials_provider.workspace = true
 futures.workspace = true
 gpui.workspace = true
+libc.workspace = true
 log.workspace = true
 paths.workspace = true
 regex.workspace = true

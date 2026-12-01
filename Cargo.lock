@@ -3080,6 +3080,7 @@ dependencies = [
  "credentials_provider",
  "futures 0.3.32",
  "gpui",
+ "libc",
  "log",
  "paths",
  "regex",

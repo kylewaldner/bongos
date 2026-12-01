@@ -390,10 +390,22 @@ pub enum Ran {
         code: Option<i32>,
         /// The first non-empty line of its output (standard output, else standard error).
         first_line: Option<String>,
+        /// The end of its output, standard output then standard error, at most
+        /// [`RunOptions::output_tail`] bytes; empty when no tail was asked for.
+        tail: Vec<u8>,
     },
     CouldNotStart(String),
-    /// It passed its timeout and was killed.
+    /// It passed its timeout and was killed, with every process of its group.
     TimedOut,
+}
+
+/// What a process of the confirmed copy gets beside its arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    /// Variables added to the user's environment.
+    pub env: Vec<(String, String)>,
+    /// How many bytes of the end of its output to keep; 0 keeps none.
+    pub output_tail: usize,
 }
 
 /// Runs `program` with `args` in `cwd` (a confirmed copy's folder), standard input `/dev/null`,
@@ -405,13 +417,33 @@ pub fn run_confirmed(
     cwd: PathBuf,
     timeout: Duration,
 ) -> BoxFuture<'static, Ran> {
+    run_confirmed_with(program, args, cwd, timeout, RunOptions::default())
+}
+
+/// [`run_confirmed`] with an environment and an output tail.
+///
+/// The process starts in a process group of its own, and a timeout kills the whole group, so
+/// a child it left running in the background dies with it.
+///
+/// The caller takes `program` from [`ConfirmedCopy::trusted`], which compares the bytes it
+/// read of the copy with the record; the process then starts from the path. A process of the
+/// same user could swap the file between the two (the store is mode 0700, so no other user
+/// can), which is the risk the owner accepted for same-user processes: anything that can
+/// write the store can already change what runs.
+pub fn run_confirmed_with(
+    program: impl Into<PathBuf>,
+    args: Vec<String>,
+    cwd: PathBuf,
+    timeout: Duration,
+    options: RunOptions,
+) -> BoxFuture<'static, Ran> {
     let program = program.into();
     let (sender, receiver) = futures::channel::oneshot::channel();
     let spawned = std::thread::Builder::new()
         .name("project-profile-process".to_string())
         .spawn(move || {
             sender
-                .send(run_blocking(&program, &args, &cwd, timeout))
+                .send(run_blocking(&program, &args, &cwd, timeout, &options))
                 .ok();
         });
     match spawned {
@@ -422,36 +454,60 @@ pub fn run_confirmed(
     }
 }
 
+/// Kills `child` and every process of its group (it leads one, see `run_blocking`).
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: killpg only sends a signal to the group the child leads.
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    child.kill().ok();
+}
+
 // This runs on a thread of its own (see `run_confirmed`), so blocking on the process is
 // intended; its deadline is real time, kept here rather than by an executor timer.
 #[allow(clippy::disallowed_methods)]
-fn run_blocking(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Ran {
+fn run_blocking(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    options: &RunOptions,
+) -> Ran {
     let started = Instant::now();
-    let child = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .args(args)
         .current_dir(cwd)
+        .envs(options.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Ran::CouldNotStart(error.to_string()),
     };
-    let stdout = first_line(child.stdout.take());
-    let stderr = first_line(child.stderr.take());
+    let stdout = read_output(child.stdout.take(), options.output_tail);
+    let stderr = read_output(child.stderr.take(), options.output_tail);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
-                child.kill().ok();
+                kill_group(&mut child);
                 child.wait().ok();
                 return Ran::CouldNotStart(error.to_string());
             }
         }
         if started.elapsed() >= timeout {
-            child.kill().ok();
+            kill_group(&mut child);
             child.wait().ok();
             return Ran::TimedOut;
         }
@@ -462,33 +518,48 @@ fn run_blocking(program: &Path, args: &[String], cwd: &Path, timeout: Duration) 
     let rest = timeout
         .saturating_sub(started.elapsed())
         .max(Duration::from_millis(100));
-    let first_line = stdout
-        .recv_timeout(rest)
-        .ok()
-        .flatten()
-        .or_else(|| stderr.recv_timeout(rest).ok().flatten());
+    let out = stdout.first.recv_timeout(rest).ok().flatten();
+    let first_line = out.or_else(|| stderr.first.recv_timeout(rest).ok().flatten());
+    let mut tail = Vec::new();
+    if options.output_tail > 0 {
+        tail.extend(stdout.tail.recv_timeout(rest).unwrap_or_default());
+        tail.extend(stderr.tail.recv_timeout(rest).unwrap_or_default());
+        if tail.len() > options.output_tail {
+            tail.drain(..tail.len() - options.output_tail);
+        }
+    }
     Ran::Exited {
         success: status.success(),
         code: status.code(),
         first_line,
+        tail,
     }
 }
 
+/// What a reader of one pipe answers: its first line as soon as it is seen, and the end of
+/// what it read once the pipe closes.
+struct Output {
+    first: std::sync::mpsc::Receiver<Option<String>>,
+    tail: std::sync::mpsc::Receiver<Vec<u8>>,
+}
+
 /// Reads `pipe` on a thread of its own and answers its first non-empty line (or what came
-/// before the end), then drains the rest so the process never blocks on a full pipe.
-fn first_line(
-    pipe: Option<impl std::io::Read + Send + 'static>,
-) -> std::sync::mpsc::Receiver<Option<String>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
+/// before the end), then drains the rest so the process never blocks on a full pipe, keeping
+/// the last `keep` bytes.
+fn read_output(pipe: Option<impl std::io::Read + Send + 'static>, keep: usize) -> Output {
+    let (sender, first) = std::sync::mpsc::channel();
+    let (tail_sender, tail) = std::sync::mpsc::channel();
     let Some(mut pipe) = pipe else {
         sender.send(None).ok();
-        return receiver;
+        tail_sender.send(Vec::new()).ok();
+        return Output { first, tail };
     };
-    // A thread that cannot start drops the sender, which answers as no line.
+    // A thread that cannot start drops the senders, which answers as no line and no output.
     std::thread::Builder::new()
         .name("project-profile-output".to_string())
         .spawn(move || {
             let mut seen = Vec::new();
+            let mut kept: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
             let mut chunk = [0u8; 1024];
             let mut answered = false;
             loop {
@@ -496,6 +567,12 @@ fn first_line(
                     Ok(0) | Err(_) => break,
                     Ok(read) => read,
                 };
+                if keep > 0 {
+                    kept.extend(&chunk[..read]);
+                    if kept.len() > keep {
+                        kept.drain(..kept.len() - keep);
+                    }
+                }
                 if answered {
                     continue;
                 }
@@ -510,9 +587,10 @@ fn first_line(
             if !answered {
                 sender.send(first_non_empty(&seen, true)).ok();
             }
+            tail_sender.send(kept.into_iter().collect()).ok();
         })
         .ok();
-    receiver
+    Output { first, tail }
 }
 
 /// The first non-empty line of `seen`, trimmed; the last line only when `complete`.
