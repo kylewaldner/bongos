@@ -64,9 +64,11 @@ impl fmt::Display for TaskState {
 pub enum EdgeKind {
     After,
     StackedOn,
+    /// A cross-task `depends_on` edge, to a task anywhere in the project.
+    DependsOn,
 }
 
-/// One edge of a task to a sibling.
+/// One edge of a task to another task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickEdge {
     pub kind: EdgeKind,
@@ -99,6 +101,9 @@ pub struct PickTask {
     pub state: TaskState,
     /// Edges to siblings, `after` edges first, then `stacked_on`.
     pub edges: Vec<PickEdge>,
+    /// Cross-task `depends_on` edges (kind [`EdgeKind::DependsOn`]), kept apart from `edges` so
+    /// sibling-only logic (dependents, rank chains, the strict check) never sees them.
+    pub depends_on: Vec<PickEdge>,
     pub work_kind: Option<String>,
     /// The task's own area tags; [`PickGraph::areas`] adds every ancestor's.
     pub areas: Vec<String>,
@@ -123,6 +128,7 @@ impl PickTask {
             shape: Shape::Leaf,
             state: TaskState::Ready,
             edges: Vec::new(),
+            depends_on: Vec::new(),
             work_kind: None,
             areas: Vec::new(),
             size: None,
@@ -417,6 +423,7 @@ fn collect(
         shape,
         state: task_state(derive::state(task, tree)),
         edges: edges(task, parent, tree),
+        depends_on: depends_on(task, tree),
         work_kind: file.work_kind.clone(),
         areas: file.areas.clone(),
         size: file.size,
@@ -489,6 +496,48 @@ fn edges(task: &Task, parent: &Task, tree: &WorkTree) -> Vec<PickEdge> {
         })
     })
     .collect()
+}
+
+/// The task's `depends_on` edges whose target exists in the same project. An id naming no task
+/// (a broken edge) is left out. A Cancelled target is never reached.
+fn depends_on(task: &Task, tree: &WorkTree) -> Vec<PickEdge> {
+    let Some(file) = &task.file else {
+        return Vec::new();
+    };
+    let edges = file.depends_on();
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let Some(scope) = tree
+        .projects
+        .iter()
+        .map(|project| project.task.walk())
+        .find(|tasks| tasks.iter().any(|found| found.dir == task.dir))
+    else {
+        return Vec::new();
+    };
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let target = scope
+                .iter()
+                .copied()
+                .find(|found| found.id() == Some(edge.id.as_str()) && found.dir != task.dir)?;
+            let cancelled = derive::state(target, tree) == WorkState::Cancelled;
+            let reached = !cancelled && derive::edge_reached(target, edge.unblock);
+            Some(PickEdge {
+                kind: EdgeKind::DependsOn,
+                target: TaskId::new(edge.id.clone()),
+                unblock: unblock_label(edge.unblock).to_string(),
+                reached,
+                progress: if reached {
+                    String::new()
+                } else {
+                    progress(target, edge.unblock, tree)
+                },
+            })
+        })
+        .collect()
 }
 
 /// "step 5 of 8 not done" for a group target, "in-progress; needs merged" for a leaf.
