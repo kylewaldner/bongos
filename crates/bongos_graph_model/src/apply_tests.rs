@@ -775,8 +775,7 @@ fn a_cross_task_cycle_is_refused_with_the_chain() {
     .to_string();
     assert_eq!(
         refusal,
-        "cycle: Goal x needs Goal run / Goal a, which is after Goal x"
-            .replace("is after Goal x", "needs Goal x")
+        "cycle: Goal other / Goal x needs Goal run / Goal a, which needs Goal other / Goal x"
     );
 }
 
