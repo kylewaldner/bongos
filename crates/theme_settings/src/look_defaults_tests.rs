@@ -1,6 +1,7 @@
 //! Checks that True Dark and The Inner Light are the default dark and light themes, in the
 //! default settings, in the initial user settings file and in `set_mode`, and that One Light and
-//! One Dark can still be chosen by name.
+//! One Dark can still be chosen by name. It also checks the default UI font (Inter, 14) and
+//! buffer font (JetBrains Mono, 15) in the default settings and the initial user settings.
 
 use std::borrow::Cow;
 
@@ -107,6 +108,51 @@ fn a_user_setting_can_still_select_one_light_and_one_dark() {
             .unwrap_or_else(|_| panic!("{name} is registered"));
         assert_eq!(theme.appearance(), appearance, "{name}");
     }
+}
+
+fn parse(settings_text: &str) -> SettingsContent {
+    settings::parse_json_with_comments::<SettingsContent>(settings_text).expect("settings parse")
+}
+
+#[test]
+fn default_ui_font_is_inter_at_14() {
+    let content = parse(DEFAULT_SETTINGS);
+    assert_eq!(
+        content
+            .theme
+            .ui_font_family
+            .expect("ui font family")
+            .0
+            .as_ref(),
+        "Inter"
+    );
+    assert_eq!(content.theme.ui_font_size.expect("ui font size").0, 14.0);
+}
+
+#[test]
+fn default_buffer_font_is_jetbrains_mono_at_15() {
+    let content = parse(DEFAULT_SETTINGS);
+    assert_eq!(
+        content
+            .theme
+            .buffer_font_family
+            .expect("buffer font family")
+            .0
+            .as_ref(),
+        "JetBrains Mono"
+    );
+    assert_eq!(
+        content.theme.buffer_font_size.expect("buffer font size").0,
+        15.0
+    );
+}
+
+#[test]
+fn initial_user_settings_ui_font_size_matches_the_default_settings() {
+    let initial = parse(INITIAL_USER_SETTINGS);
+    let default = parse(DEFAULT_SETTINGS);
+    assert_eq!(initial.theme.ui_font_size, default.theme.ui_font_size);
+    assert_eq!(initial.theme.ui_font_size.expect("ui font size").0, 14.0);
 }
 
 struct BundledThemes;
