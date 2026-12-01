@@ -12,6 +12,7 @@ pub mod prefix_arg;
 pub mod recenter;
 pub mod rectangle;
 pub mod rectangle_ops;
+pub mod sentence;
 mod space;
 pub mod symbol;
 mod text;
@@ -41,6 +42,8 @@ mod recenter_tests;
 mod rectangle_ops_tests;
 #[cfg(test)]
 mod rectangle_tests;
+#[cfg(test)]
+mod sentence_tests;
 #[cfg(test)]
 mod space_tests;
 #[cfg(test)]
