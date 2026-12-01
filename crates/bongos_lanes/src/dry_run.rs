@@ -80,6 +80,9 @@ pub fn dry_run_text(
                     assignment.workflow
                 )
                 .ok();
+                for exemption in &assignment.exemptions {
+                    writeln!(out, "  {}", exemption.text(graph)).ok();
+                }
             }
             PickOutcome::Nothing { .. } => {
                 writeln!(out, "{lane} would pick: nothing").ok();
