@@ -22,7 +22,8 @@ pub(crate) fn register(workspace: &mut Workspace) {
 
 fn toggle_live_view(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let editor = workspace
-        .active_item_as::<Editor>(cx)
+        .active_item(cx)
+        .and_then(|item| item.act_as::<Editor>(cx))
         .filter(|editor| is_attached(editor.read(cx)));
     let Some((editor, buffer)) = editor.and_then(|editor| {
         let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;

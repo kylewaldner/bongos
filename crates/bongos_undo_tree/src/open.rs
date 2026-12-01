@@ -30,7 +30,7 @@ pub(crate) fn vundo(
         return;
     }
     let opened = active
-        .and_then(|item| item.downcast::<Editor>())
+        .and_then(|item| item.act_as::<Editor>(cx))
         .filter(|editor| editor.read(cx).mode().is_full())
         .context(NEEDS_SINGLE_BUFFER_MESSAGE)
         .and_then(|editor| open_beside(workspace, &editor, &pane, window, cx));

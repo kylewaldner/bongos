@@ -76,7 +76,7 @@ pub(crate) fn symbol_in(line: &str, column: usize) -> Option<&str> {
 
 /// The editor a picker may search: a full editor over a single buffer.
 fn searchable(workspace: &Workspace, cx: &App) -> Option<(Entity<Editor>, Entity<Buffer>)> {
-    let editor = workspace.active_item_as::<Editor>(cx)?;
+    let editor = workspace.active_item(cx)?.act_as::<Editor>(cx)?;
     let ed = editor.read(cx);
     if !ed.mode().is_full() {
         return None;

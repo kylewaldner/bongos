@@ -12,8 +12,8 @@ use editor::{
     Anchor, Bias, DisplayPoint, Editor, MultiBufferOffset, ToOffset, ToPoint,
     display_map::{DisplayRow, DisplaySnapshot},
 };
-use gpui::{App, Entity, EntityId, LineLayout, WeakEntity, Window};
-use workspace::Workspace;
+use gpui::{App, Entity, EntityId, Focusable as _, LineLayout, WeakEntity, Window};
+use workspace::{ItemHandle, Workspace};
 
 /// A place a label can jump to.
 #[derive(Clone, Debug)]
@@ -101,10 +101,18 @@ impl PaneText {
     }
 }
 
+/// The editor a pane item is, or wraps as its whole view: an item that acts as an editor and
+/// whose focus is that editor's (a scratch note's tab). Results views that hold an editor among
+/// other things, as project search and diagnostics do, have their own focus and are left out.
+pub(crate) fn item_editor(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Editor>> {
+    let editor = item.act_as::<Editor>(cx)?;
+    (item.item_focus_handle(cx) == editor.focus_handle(cx)).then_some(editor)
+}
+
 /// The visible text of every window a jump can reach: the active item of each target pane when
-/// it is itself a full editor (project search and diagnostics results, terminals and panels
-/// without an editor are left out), only the zoomed pane while one is zoomed, and nothing for an
-/// editor that has not been painted yet.
+/// it is a full editor or wraps one as [`item_editor`] says (project search and diagnostics
+/// results, terminals and panels without an editor are left out), only the zoomed pane while one
+/// is zoomed, and nothing for an editor that has not been painted yet.
 pub fn panes(workspace: &Workspace, window: &mut Window, cx: &mut App) -> Vec<PaneText> {
     let mut panes = targets(workspace, window, cx);
     if let Some(zoomed) = workspace.zoomed_item() {
@@ -113,7 +121,7 @@ pub fn panes(workspace: &Workspace, window: &mut Window, cx: &mut App) -> Vec<Pa
     }
     let editors: Vec<Entity<Editor>> = panes
         .iter()
-        .filter_map(|pane| pane.read(cx).active_item()?.downcast::<Editor>())
+        .filter_map(|pane| item_editor(pane.read(cx).active_item()?.as_ref(), cx))
         .collect();
     editors
         .iter()

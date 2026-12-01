@@ -84,7 +84,8 @@ fn markdown_editor(
     cx: &mut App,
 ) -> Option<Entity<Editor>> {
     let editor = workspace
-        .active_item_as::<Editor>(cx)
+        .active_item(cx)
+        .and_then(|item| item.act_as::<Editor>(cx))
         .filter(|editor| is_attached(editor.read(cx)));
     if editor.is_none() {
         bongos_minibuffer::message(window, cx, NOT_MARKDOWN);
