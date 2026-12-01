@@ -499,6 +499,62 @@ fn a_replaced_original_stays_recorded_when_the_path_goes_missing_or_is_replaced_
 }
 
 #[test]
+fn a_recorded_original_is_carried_only_for_the_same_path() {
+    let mut m = Machine::new(PROFILE);
+    m.mount_fast();
+    std::os::unix::fs::symlink("/somewhere/else", m.path("home/workspace")).unwrap();
+    std::fs::create_dir_all(m.path("home/.config/tool")).unwrap();
+    std::fs::write(m.path("home/.config/tool/tool.conf"), "mine\n").unwrap();
+    assert_eq!(
+        m.install(&replace(&["link", "conf"])).report(),
+        "5 of 5 done"
+    );
+    let profile_dir = m.store.profile_dir(PROJECT, SLUG).unwrap();
+    let link_original = profile_dir.join("originals/link/workspace");
+    let file_original = profile_dir.join("originals/conf/tool.conf");
+
+    // The actions move to new paths, where nothing is: no original is recorded for them, and
+    // the copies of the old paths stay on disk.
+    let moved = PROFILE
+        .replace("{home}/workspace", "{home}/workspace2")
+        .replace("tool/tool.conf", "tool/tool2.conf");
+    m.set_files(&moved, &[("templates/tool.conf", TEMPLATE)]);
+    assert_eq!(m.install(&Choices::default()).report(), "5 of 5 done");
+    let manifest = m.manifest().unwrap();
+    let link = manifest.entry("link").unwrap().link.clone().unwrap();
+    let file = manifest.entry("conf").unwrap().file.clone().unwrap();
+    assert_eq!(link.path, m.text("home/workspace2"));
+    assert_eq!(link.original, None);
+    assert_eq!(file.path, m.text("home/.config/tool/tool2.conf"));
+    assert_eq!(file.original, None);
+    assert!(link_original.symlink_metadata().is_ok());
+    assert_eq!(std::fs::read_to_string(&file_original).unwrap(), "mine\n");
+
+    // They move again to paths that hold other things: those are the originals now.
+    let moved_again = PROFILE
+        .replace("{home}/workspace", "{home}/workspace3")
+        .replace("tool/tool.conf", "tool/tool3.conf");
+    m.set_files(&moved_again, &[("templates/tool.conf", TEMPLATE)]);
+    std::os::unix::fs::symlink("/third", m.path("home/workspace3")).unwrap();
+    std::fs::write(m.path("home/.config/tool/tool3.conf"), "third\n").unwrap();
+    assert_eq!(
+        m.install(&replace(&["link", "conf"])).report(),
+        "5 of 5 done"
+    );
+    let manifest = m.manifest().unwrap();
+    let link = manifest.entry("link").unwrap().link.clone().unwrap();
+    let file = manifest.entry("conf").unwrap().file.clone().unwrap();
+    let link_kept = link.original.unwrap();
+    let file_kept = file.original.unwrap();
+    assert_ne!(Path::new(&link_kept), link_original);
+    assert_ne!(Path::new(&file_kept), file_original);
+    assert_eq!(std::fs::read_link(&link_kept).unwrap(), Path::new("/third"));
+    assert_eq!(std::fs::read_to_string(&file_kept).unwrap(), "third\n");
+    assert!(link_original.symlink_metadata().is_ok());
+    assert_eq!(std::fs::read_to_string(&file_original).unwrap(), "mine\n");
+}
+
+#[test]
 fn a_replaced_original_stays_recorded_when_the_replace_is_refused() {
     let m = Machine::new(PROFILE);
     m.mount_fast();

@@ -735,7 +735,12 @@ fn make_link(
     // The original an earlier install kept (`entry_for` carries it over) is the one from before
     // bongos, so it is never dropped or replaced by a later copy, and it stays on the entry when
     // this action fails before linking.
-    let mut original = entry.link.as_ref().and_then(|link| link.original.clone());
+    // Only for the same path: after the action moved, the old copy stays on disk, unrecorded.
+    let mut original = entry
+        .link
+        .as_ref()
+        .filter(|link| link.path == path)
+        .and_then(|link| link.original.clone());
     let replacing = match path_state(Path::new(path)) {
         PathState::Missing => false,
         PathState::Link { target: found, .. } if found == target => {
@@ -800,7 +805,11 @@ fn write_file(
     }
     // As for a link: the first original recorded is kept, and stays on the entry when this
     // action fails before writing.
-    let mut original = entry.file.as_ref().and_then(|file| file.original.clone());
+    let mut original = entry
+        .file
+        .as_ref()
+        .filter(|file| file.path == path)
+        .and_then(|file| file.original.clone());
     match path_state(Path::new(path)) {
         PathState::Missing => {}
         PathState::File { sha256: found } if found == sha256 => {
