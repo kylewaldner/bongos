@@ -177,8 +177,27 @@ fn work_page(
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 3] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 4] {
         [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cross-task dependencies",
+                description: "Allow a task to depend on a task elsewhere in the tree.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("work.cross_task_edges"),
+                    pick: |settings_content| {
+                        settings_content.work.as_ref()?.cross_task_edges.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .work
+                            .get_or_insert_default()
+                            .cross_task_edges = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stale After Days",
                 description: "Days without activity after which an open project or one-off is stale.",

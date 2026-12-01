@@ -449,9 +449,11 @@ fn plainly_ready(graph: &PickGraph, leaf: &PickTask) -> bool {
     !leaf.is_finished()
         && leaf.active_run.is_none()
         && graph.path(&leaf.id).iter().all(|step| {
-            graph
-                .task(step)
-                .is_some_and(|task| task.held.is_none() && task.edges.iter().all(|e| e.reached))
+            graph.task(step).is_some_and(|task| {
+                task.held.is_none()
+                    && task.edges.iter().all(|e| e.reached)
+                    && task.depends_on.iter().all(|e| e.reached)
+            })
         })
 }
 
@@ -921,7 +923,12 @@ impl<'a> Picker<'a> {
             let Some(task) = self.graph.task(step) else {
                 continue;
             };
-            if let Some(edge) = task.edges.iter().find(|edge| !edge.reached) {
+            if let Some(edge) = task
+                .edges
+                .iter()
+                .chain(&task.depends_on)
+                .find(|edge| !edge.reached)
+            {
                 return Err(WaitReason::Dependency {
                     on: edge.target.clone(),
                     progress: edge.progress.clone(),
