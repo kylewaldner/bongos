@@ -24,6 +24,7 @@ pub mod install_view;
 pub mod landing;
 pub mod lane_source;
 pub mod lane_values;
+pub mod machine_facts;
 pub mod pool_source;
 pub mod preflight;
 pub mod profile_settings;
@@ -51,6 +52,7 @@ use gpui::{App, Global};
 
 pub use profile_settings::ProjectProfileSettings;
 pub use profiles::{ActiveProfile, MasterProfile, MasterProfiles, ProjectProfiles};
+pub use verify::{RequirementResult, Status, VerifyReport, VerifyScope};
 
 use crate::approval::ProfileApprovalHook;
 use crate::exporter::ProfileExporter;
@@ -151,3 +153,5 @@ mod landing_tests;
 mod lane_source_tests;
 #[cfg(test)]
 mod profiles_tests;
+#[cfg(test)]
+mod verify_tests;

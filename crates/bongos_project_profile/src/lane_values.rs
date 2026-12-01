@@ -68,13 +68,27 @@ impl ProfileAt<'_> {
     /// `kind:<kind>`, then the lane's binding `env`, then `lane:<pattern>`, then `lane:<name>`;
     /// a later one replaces an earlier one of the same name. Every token is expanded.
     ///
-    /// A variable backed by a secret is not resolved here: no value is set for it (and it
-    /// hides a value an earlier scope gave the same name), until the writer keeps the secrets
-    /// it resolved in memory and this reads them from there.
+    /// A variable backed by a secret sets no value here (and hides a value an earlier scope
+    /// gave the same name); see [`Self::env_with`].
     pub fn env(&self, project: &str, lane: &LaneId, machine: &MachineTokens) -> Vec<EnvEdit> {
+        self.env_with(project, lane, machine, &|_| None)
+    }
+
+    /// [`Self::env`] with a variable backed by a secret set from `secrets` (by secret name);
+    /// one `secrets` does not answer sets no value.
+    pub fn env_with(
+        &self,
+        project: &str,
+        lane: &LaneId,
+        machine: &MachineTokens,
+        secrets: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<EnvEdit> {
         let plain = self.scope(project, machine, None);
         let in_lane = self.scope(project, machine, Some(lane));
-        let mut merged = Merged::default();
+        let mut merged = Merged {
+            edits: Vec::new(),
+            secrets,
+        };
         let variables = &self.profile.variable;
 
         for variable in variables.iter().filter(|variable| variable.scope == "all") {
@@ -177,36 +191,46 @@ impl ProfileAt<'_> {
 }
 
 /// Edits by variable name, in the order each name first came; a later edit of a name replaces
-/// the earlier one, and `None` (a secret) removes it from the result.
-#[derive(Default)]
-struct Merged(Vec<(String, Option<EnvEdit>)>);
+/// the earlier one, and `None` (an unresolved secret) removes it from the result.
+struct Merged<'a> {
+    edits: Vec<(String, Option<EnvEdit>)>,
+    /// A secret's value by its name.
+    secrets: &'a dyn Fn(&str) -> Option<String>,
+}
 
-impl Merged {
+impl Merged<'_> {
     fn put(&mut self, name: &str, edit: Option<EnvEdit>) {
-        match self.0.iter_mut().find(|(known, _)| known == name) {
+        match self.edits.iter_mut().find(|(known, _)| known == name) {
             Some(slot) => slot.1 = edit,
-            None => self.0.push((name.to_string(), edit)),
+            None => self.edits.push((name.to_string(), edit)),
         }
     }
 
     fn variable(&mut self, variable: &Variable, scope: &TokenScope) {
-        if let Some(edit) = variable_edit(variable, scope) {
+        if let Some(edit) = variable_edit(variable, scope, self.secrets) {
             self.put(&variable.name, edit);
         }
     }
 
     fn edits(self) -> Vec<EnvEdit> {
-        self.0.into_iter().filter_map(|(_, edit)| edit).collect()
+        self.edits
+            .into_iter()
+            .filter_map(|(_, edit)| edit)
+            .collect()
     }
 }
 
 /// The edit `variable` makes: `None` when it is invalid (validation refuses such a file, so
-/// only a broken landed file gets here), `Some(None)` for a secret, which sets nothing yet.
-fn variable_edit(variable: &Variable, scope: &TokenScope) -> Option<Option<EnvEdit>> {
+/// only a broken landed file gets here), `Some(None)` for a secret `secrets` does not answer,
+/// which sets nothing.
+fn variable_edit(
+    variable: &Variable,
+    scope: &TokenScope,
+    secrets: &dyn Fn(&str) -> Option<String>,
+) -> Option<Option<EnvEdit>> {
     let name = variable.name.clone();
-    if variable.secret.is_some() {
-        // Unresolved: secrets are resolved by the writer in a later step.
-        return Some(None);
+    if let Some(secret) = &variable.secret {
+        return Some(secrets(secret).map(|value| EnvEdit::Set { name, value }));
     }
     if variable.unset == Some(true) {
         return Some(Some(EnvEdit::Unset { name }));
