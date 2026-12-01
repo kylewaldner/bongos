@@ -12,7 +12,10 @@ use chrono::{DateTime, Utc};
 use futures::channel::mpsc;
 use gpui::{App, Global};
 
+use bongos_lanes::Problem;
+
 use crate::lane_source::VerifyInputs;
+use crate::preflight::PreflightScope;
 use crate::store::{Store, is_slug};
 use crate::verify::VerifyReport;
 
@@ -68,6 +71,13 @@ pub enum ProfileEvent {
     VerifyFinished {
         project: String,
         report: VerifyReport,
+    },
+    /// A start of `scope` in `project` was refused by the preflight, with these problems (ids
+    /// and messages, no secret value).
+    Refused {
+        project: String,
+        scope: PreflightScope,
+        problems: Vec<Problem>,
     },
 }
 

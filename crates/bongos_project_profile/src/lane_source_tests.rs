@@ -224,6 +224,53 @@ impl ProfileRepos for FakeRepos {
     }
 }
 
+/// Whether a start's check got as far as the profile: these tests are about what is read from
+/// the commits, and say nothing of the machine, which a profile of fixed paths does not match.
+fn profile_was_read(outcome: Result<(), Vec<bongos_lanes::Problem>>) -> bool {
+    match outcome {
+        Ok(()) => true,
+        Err(problems) => problems
+            .iter()
+            .all(|problem| problem.requirement != "project profile"),
+    }
+}
+
+/// A machine with nothing on it whose jobs run at once, so a check ends before a test looks.
+struct Bare;
+
+impl crate::machine_facts::MachineFacts for Bare {
+    fn run(&self, _about: &std::path::Path, job: crate::machine_facts::Job) {
+        job();
+    }
+    fn mount_points(&self) -> std::io::Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+    fn device(&self, _path: &std::path::Path) -> std::io::Result<u64> {
+        Ok(1)
+    }
+    fn free_bytes(&self, _path: &std::path::Path) -> std::io::Result<Option<u64>> {
+        Ok(None)
+    }
+    fn label_of(&self, _mount: &std::path::Path) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+    fn labels(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn host_name(&self) -> String {
+        "desk-1".to_string()
+    }
+    fn os(&self) -> String {
+        "linux".to_string()
+    }
+    fn which(&self, _tool: &str) -> bool {
+        false
+    }
+    fn env_var(&self, _name: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        None
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) repos: Arc<FakeRepos>,
     pub(crate) profiles: ProjectProfiles,
@@ -239,6 +286,7 @@ impl Harness {
         let commits = ProfileCommits::new(repos.clone());
         profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
         let source = ProfileLaneSource::new(profiles.clone(), commits, machine());
+        source.set_machine(Arc::new(Bare), None);
         cx.update(|cx| source.register(cx));
         Self {
             repos,
@@ -259,13 +307,13 @@ impl Harness {
     pub(crate) fn start_dispatcher(&self, cx: &mut TestAppContext) -> bool {
         let verify = cx.update(|cx| self.source.verify_dispatcher(PROJECT, cx));
         cx.run_until_parked();
-        futures::executor::block_on(verify).is_ok()
+        profile_was_read(futures::executor::block_on(verify))
     }
 
     pub(crate) fn start_job(&self, lane: &LaneId, cx: &mut TestAppContext) -> bool {
         let verify = cx.update(|cx| self.source.verify_lane(PROJECT, lane, cx));
         cx.run_until_parked();
-        futures::executor::block_on(verify).is_ok()
+        profile_was_read(futures::executor::block_on(verify))
     }
 
     /// The job values of `lane` as 48 asks for them once its `verify_lane` resolved.
@@ -510,6 +558,7 @@ async fn a_lane_waits_while_its_profile_cannot_be_read(cx: &mut TestAppContext) 
     // The lanes' state cannot be read: the check fails, and passes again once it can be read.
     *repos.jobs_unreadable.lock().unwrap() = true;
     let verify = cx.update(|cx| source.verify_lane(PROJECT, &broken, cx));
+    cx.run_until_parked();
     let problems = futures::executor::block_on(verify).unwrap_err();
     assert_eq!(problems[0].requirement, "project profile");
     assert!(!harness.start_job(&broken, cx));

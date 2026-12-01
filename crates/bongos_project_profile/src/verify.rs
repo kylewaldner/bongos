@@ -20,9 +20,14 @@
 //! - `deep` requirements run only in a deep verify, a deep probe under
 //!   `project_profile.deep_probe_timeout_seconds`.
 //! - A finished verify of an active profile replaces the project's `last-verify.toml` whole
-//!   and is announced as [`ProfileEvent::VerifyFinished`].
+//!   and is announced as [`ProfileEvent::VerifyFinished`]. A verify that finds no active
+//!   profile before it starts (the feature is off, there is no pointer, or no lane source)
+//!   answers at once and logs, stores and announces nothing: there is no verify to report.
+//! - [`run`] is also what the preflight ([`crate::preflight`]) runs, with a sink it can read
+//!   at its deadline.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,8 +40,9 @@ use bongos_project_profile_model::requirements::{GB, Kind, Requirement, SecretSo
 use bongos_project_repo::RepositoryLocations;
 use bongos_work::WorkSettings;
 use chrono::{DateTime, Utc};
-use futures::FutureExt as _;
 use futures::future::{Either, LocalBoxFuture};
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AsyncApp, BackgroundExecutor, Task};
 use settings::Settings as _;
 
@@ -223,7 +229,7 @@ impl ProfileLaneSource {
     }
 
     /// What the checks of `project` read from this machine and from the app.
-    fn checker(&self, project: &str, scripts: Scripts, cx: &App) -> Checker {
+    pub(crate) fn checker(&self, project: &str, scripts: Scripts, cx: &App) -> Checker {
         let repository = cx
             .try_global::<RepositoryLocations>()
             .and_then(|locations| locations.location(project))
@@ -375,11 +381,26 @@ pub fn probe_timeout(
     else {
         return None;
     };
-    Some(match timeout_seconds {
-        Some(seconds) => Duration::from_secs(u64::from(*seconds)),
-        None if requirement.deep => settings.deep_probe_timeout,
-        None => settings.probe_timeout,
-    })
+    Some(probe_limit(
+        *timeout_seconds,
+        requirement.deep,
+        settings.probe_timeout,
+        settings.deep_probe_timeout,
+    ))
+}
+
+/// The rule of [`probe_timeout`] over plain values, which the checker holds.
+fn probe_limit(
+    own_seconds: Option<u32>,
+    deep: bool,
+    probe: Duration,
+    deep_probe: Duration,
+) -> Duration {
+    match own_seconds {
+        Some(seconds) => Duration::from_secs(u64::from(seconds)),
+        None if deep => deep_probe,
+        None => probe,
+    }
 }
 
 /// What the checks read besides the requirement itself.
@@ -410,6 +431,9 @@ impl Checker {
     }
 }
 
+/// The answers of a run so far, by requirement id.
+pub(crate) type Sink = RefCell<HashMap<String, Status>>;
+
 /// Runs `requirements` concurrently, each once every requirement it depends on has an answer;
 /// one whose dependency failed or was skipped is skipped, naming the requirement that failed.
 pub(crate) async fn run(
@@ -417,48 +441,77 @@ pub(crate) async fn run(
     checker: &Checker,
     cx: &AsyncApp,
 ) -> Vec<RequirementResult> {
-    let known: Vec<String> = requirements.iter().map(|r| r.id.clone()).collect();
-    let mut done: HashMap<String, Status> = HashMap::new();
-    let mut pending: Vec<&Requirement> = requirements.iter().collect();
-    while !pending.is_empty() {
-        let (ready, waiting): (Vec<&Requirement>, Vec<&Requirement>) =
-            pending.into_iter().partition(|requirement| {
-                requirement
-                    .depends_on
-                    .iter()
-                    .all(|id| done.contains_key(id) || !known.contains(id))
-            });
-        if ready.is_empty() {
-            for requirement in waiting {
-                done.insert(
-                    requirement.id.clone(),
-                    Status::Skipped {
-                        because: "its dependencies form a cycle".to_string(),
-                    },
-                );
+    let sink = Sink::default();
+    run_into(&requirements, checker, cx, &sink).await;
+    results_of(&requirements, &sink, |_| Status::Skipped {
+        because: "not checked".to_string(),
+    })
+}
+
+/// [`run`], putting each answer into `sink` as it comes, so that a caller that stops waiting
+/// still holds what answered.
+pub(crate) async fn run_into(
+    requirements: &[Requirement],
+    checker: &Checker,
+    cx: &AsyncApp,
+    sink: &Sink,
+) {
+    let known: Vec<&str> = requirements.iter().map(|r| r.id.as_str()).collect();
+    let answered = |id: &str| sink.borrow().contains_key(id);
+    let mut started: HashSet<&str> = HashSet::new();
+    let mut running = FuturesUnordered::new();
+    loop {
+        // A requirement starts as soon as what it depends on has answered, not when the
+        // slowest of the others has.
+        for requirement in requirements {
+            let id = requirement.id.as_str();
+            let ready = requirement
+                .depends_on
+                .iter()
+                .all(|id| answered(id) || !known.contains(&id.as_str()));
+            if ready && started.insert(id) {
+                let skipped = skipped_by(requirement, &sink.borrow());
+                running.push(async move {
+                    let status = match skipped {
+                        Some(because) => Status::Skipped { because },
+                        None => check(requirement, checker, cx).await,
+                    };
+                    sink.borrow_mut().insert(requirement.id.clone(), status);
+                });
             }
+        }
+        if running.next().await.is_none() {
             break;
         }
-        let checks = ready.iter().map(|requirement| {
-            match skipped_by(requirement, &done) {
-                Some(because) => futures::future::ready(Status::Skipped { because }).boxed_local(),
-                None => check(requirement, checker, cx),
-            }
-            .map(move |status| (requirement.id.clone(), status))
-        });
-        for (id, status) in futures::future::join_all(checks).await {
-            done.insert(id, status);
-        }
-        pending = waiting;
     }
+    for requirement in requirements {
+        if !started.contains(requirement.id.as_str()) {
+            sink.borrow_mut().insert(
+                requirement.id.clone(),
+                Status::Skipped {
+                    because: "its dependencies form a cycle".to_string(),
+                },
+            );
+        }
+    }
+}
+
+/// The results of `requirements` in order from what `sink` holds; `missing` answers for one
+/// with no answer.
+pub(crate) fn results_of(
+    requirements: &[Requirement],
+    sink: &Sink,
+    missing: impl Fn(&Requirement) -> Status,
+) -> Vec<RequirementResult> {
+    let mut answers = sink.borrow_mut();
     requirements
         .iter()
         .map(|requirement| RequirementResult {
             id: requirement.id.clone(),
             advisory: requirement.advisory,
-            status: done.remove(&requirement.id).unwrap_or(Status::Skipped {
-                because: "not checked".to_string(),
-            }),
+            status: answers
+                .remove(&requirement.id)
+                .unwrap_or_else(|| missing(requirement)),
         })
         .collect()
 }
@@ -698,11 +751,12 @@ fn check<'a>(
             script,
             timeout_seconds,
         } => {
-            let timeout = match timeout_seconds {
-                Some(seconds) => Duration::from_secs(u64::from(seconds)),
-                None if requirement.deep => checker.deep_probe_timeout,
-                None => checker.probe_timeout,
-            };
+            let timeout = probe_limit(
+                timeout_seconds,
+                requirement.deep,
+                checker.probe_timeout,
+                checker.deep_probe_timeout,
+            );
             check_probe(checker, script, timeout).boxed_local()
         }
         Kind::Secret {
