@@ -141,7 +141,7 @@ impl SecretReader {
 
 /// Reads a secret file into a zeroed buffer: it must be a regular file nobody but its owner
 /// can read. A trailing line end is dropped.
-fn read_secret_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
+pub(crate) fn read_secret_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
     use std::io::Read as _;
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,

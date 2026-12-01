@@ -22,6 +22,10 @@ const PROJECT: &str = "p1";
 const SLUG: &str = "desk";
 
 /// Five actions: step 4 makes a directory under `{home}/cache`, which a test blocks with a file.
+/// Installing and verifying timers, over the machine of these tests and a fake scheduler.
+#[path = "timers_tests.rs"]
+mod timers_tests;
+
 const PROFILE: &str = r#"schema = 1
 name = "Desk"
 
@@ -145,6 +149,8 @@ struct Machine {
     files: Files,
     command_timeout: Duration,
     writer: Option<Arc<StateWriter>>,
+    timers: crate::timers::TimerSetup,
+    scheduler: Arc<timers_tests::FakeScheduler>,
     _dir: tempfile::TempDir,
 }
 
@@ -160,7 +166,10 @@ impl Machine {
         std::fs::create_dir_all(root.join("fast")).unwrap();
         std::fs::write(root.join("secret"), SECRET_VALUE).unwrap();
         let store = Store::new(root.join("state").join(STORE_DIR));
+        let (timers, scheduler) = timers_tests::setup(&root);
         let mut machine = Self {
+            timers,
+            scheduler,
             root,
             store,
             facts: Arc::new(FakeFacts::default()),
@@ -226,6 +235,10 @@ impl Machine {
     }
 
     fn plan(&self) -> InstallPlan {
+        self.plan_on("linux")
+    }
+
+    fn plan_on(&self, os: &str) -> InstallPlan {
         let copy = self.copy();
         let profile = copy.profile().unwrap().clone();
         let scope = ProfileAt {
@@ -243,7 +256,7 @@ impl Machine {
         );
         let machine = PlanMachine {
             scope,
-            os: "linux".to_string(),
+            os: os.to_string(),
             lane_dirs: BTreeMap::new(),
             env_dir: env_dir(&self.store, PROJECT, SLUG)
                 .unwrap()
@@ -274,6 +287,7 @@ impl Machine {
             machine_check_overridden: false,
             writer: self.writer.clone(),
             now: Arc::new(move || now),
+            timers: self.timers.clone(),
         }
     }
 
