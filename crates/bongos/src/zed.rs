@@ -801,6 +801,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
+        bongos_scratch::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
@@ -5876,6 +5877,8 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "scratch",
+                "scratch_list",
                 "search",
                 "settings",
                 "settings_editor",

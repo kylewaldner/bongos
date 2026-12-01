@@ -2701,7 +2701,7 @@
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
     // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
-    // "markdown_block", "set_style".
+    // "markdown_block", "set_style", "scratch_sort", "scratch_delete".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2728,7 +2728,9 @@
       "search_buffer_lines",
       "find_directory",
       "markdown_block",
-      "set_style"
+      "set_style",
+      "scratch_sort",
+      "scratch_delete"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -3000,6 +3002,13 @@
       // asking. The default is "ask". A project can only tighten this.
       "unsandboxed": "ask",
     },
+  },
+  "scratch": {
+    // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    // say "Scratch notes are off (scratch.enabled)".
+    "enabled": false,
+    // Milliseconds after the last edit before a scratch note is saved (clamped to 200..10000).
+    "autosave_delay": 1000,
   },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only
