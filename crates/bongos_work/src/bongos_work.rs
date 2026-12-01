@@ -213,6 +213,8 @@ mod command_tests_more;
 #[cfg(test)]
 mod convert_command_tests;
 #[cfg(test)]
+mod cross_edge_command_tests;
+#[cfg(test)]
 mod detail_tests;
 #[cfg(test)]
 mod done_hold_tests;

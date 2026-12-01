@@ -160,6 +160,18 @@ pub fn read_depends_on(extra: &Extra) -> Vec<CrossEdge> {
         .collect()
 }
 
+/// The ids named by the raw `depends_on` list, including entries that do not parse as an edge
+/// (an unknown `unblock`, say) as long as they are tables with a string `id`.
+pub fn read_depends_on_ids(extra: &Extra) -> Vec<String> {
+    let Some(toml::Value::Array(items)) = extra.get(DEPENDS_ON_KEY) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.get("id")?.as_str().map(str::to_string))
+        .collect()
+}
+
 /// Replaces the whole `depends_on` key in `extra` with `edges`; an empty list removes the key.
 /// This is a replacement, not a merge: entries the getter skipped as unreadable are lost, so
 /// call it only when the caller means to rewrite the list.
@@ -202,6 +214,11 @@ impl TaskFile {
     /// The task's cross-task dependency edges; unreadable entries are skipped.
     pub fn depends_on(&self) -> Vec<CrossEdge> {
         read_depends_on(&self.extra)
+    }
+
+    /// The ids of the raw `depends_on` entries, readable or not.
+    pub fn depends_on_ids(&self) -> Vec<String> {
+        read_depends_on_ids(&self.extra)
     }
 
     /// Replaces the whole `depends_on` key; an empty list removes it. Unreadable entries in the

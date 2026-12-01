@@ -433,7 +433,7 @@ fn has_dependencies(project: &Project) -> bool {
     project.task.walk().into_iter().any(|task| {
         task.file
             .as_ref()
-            .is_some_and(|file| !file.depends_on().is_empty())
+            .is_some_and(|file| !file.depends_on_ids().is_empty())
     })
 }
 
@@ -455,16 +455,16 @@ fn check_no_crossing(project: &Project, moved: &Task) -> Result<(), Refusal> {
             continue;
         };
         let task_inside = inside.iter().any(|other| other.dir == task.dir);
-        for edge in file.depends_on() {
-            if task_inside == in_subtree(&edge.id) {
+        for edge_id in file.depends_on_ids() {
+            if task_inside == in_subtree(&edge_id) {
                 continue;
             }
             let target = project
                 .task
                 .walk()
                 .into_iter()
-                .find(|other| other.id() == Some(edge.id.as_str()));
-            let target_name = target.map_or_else(|| edge.id.clone(), name);
+                .find(|other| other.id() == Some(edge_id.as_str()));
+            let target_name = target.map_or_else(|| edge_id.clone(), name);
             return Err(format!(
                 "remove the edge first: {} depends on {target_name}",
                 name(task)
