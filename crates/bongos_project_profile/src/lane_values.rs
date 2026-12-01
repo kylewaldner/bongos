@@ -131,7 +131,8 @@ impl ProfileAt<'_> {
         own.max(drive)
     }
 
-    fn scope(&self, project: &str, machine: &MachineTokens, lane: Option<&LaneId>) -> TokenScope {
+    /// The tokens of the profile for `project`; `lane` is set inside a lane binding only.
+    pub(crate) fn scope(&self, project: &str, machine: &MachineTokens, lane: Option<&LaneId>) -> TokenScope {
         let profile = self.profile;
         let mut scope = TokenScope {
             home: machine.home.clone(),

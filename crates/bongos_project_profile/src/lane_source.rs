@@ -19,8 +19,9 @@
 //! commit is still being read, counts keep answering from the commit they were last read at, and
 //! move once it is read.
 //!
-//! The lane locations, the worktree root and the verify checks answer as with no profile until
-//! later steps fill them. Variables backed by a secret stay unresolved: no value is set for them.
+//! The worktree root is read from master at each call, not from a lane's commit: a new root
+//! applies to trees created afterwards. The lane locations and the verify checks answer as with
+//! no profile until later steps fill them. Variables backed by a secret stay unresolved: no value is set for them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -31,6 +32,7 @@ use bongos_lanes::{
     LaneProfileSource, LaneProfiles, Problem, WriterParticipant, WriterParticipants,
 };
 use bongos_lanes_model::{EnvEdit, LaneId};
+use bongos_project_profile_model::tokens::expand;
 use bongos_project_repo::RepoEvent;
 use bongos_work::OpenProjectRepos;
 use futures::StreamExt as _;
@@ -79,6 +81,7 @@ pub fn register(cx: &mut App) {
     let source = global.source.clone();
     cx.global_mut::<LaneSourceGlobal>().registered = true;
     source.register(cx);
+    crate::pool_source::register(&source, cx);
 }
 
 fn machine_tokens() -> MachineTokens {
@@ -170,6 +173,19 @@ impl ProfileLaneSource {
                 );
                 None
             }
+        }
+    }
+
+    /// The profiles of master's verified commit the active profile was read at; while that
+    /// commit is not read, the one master was last answered from.
+    pub(crate) fn master_values(
+        &self,
+        project: &str,
+    ) -> Option<(ActiveProfile, Arc<CommitProfiles>)> {
+        let active = self.active(project)?;
+        match self.0.commits.at(project, &active.commit) {
+            At::Read(at) => Some((active, at)),
+            _ => Some((active, self.0.commits.last_master(project)?.1)),
         }
     }
 
@@ -307,9 +323,31 @@ impl LaneProfileSource for ProfileLaneSource {
         None
     }
 
-    /// The worktree root is a later step's; until then 38's settings decide.
-    fn worktree_root(&self, _project: &str, _repo: &str) -> Option<String> {
-        None
+    /// The profile's worktree root for `repo`: the location `worktrees.<repo>`, else `worktrees`,
+    /// with every token but `{repo}` and `{slug}` expanded. Read from master at each call: a new
+    /// root applies to trees created afterwards.
+    fn worktree_root(&self, project: &str, repo: &str) -> Option<String> {
+        let (active, at) = self.master_values(project)?;
+        let profile = at.profiles.get(&active.slug)?;
+        let named = &profile.locations.named;
+        let root = named
+            .get(&format!("worktrees.{repo}"))
+            .or_else(|| named.get("worktrees"))?;
+        let scope = ProfileAt {
+            profile,
+            slug: &active.slug,
+            kinds: at.kinds.as_ref(),
+        }
+        .scope(project, &self.0.machine, None);
+        match expand(&root.path, &scope) {
+            Ok(template) => Some(template),
+            Err(error) => {
+                log::warn!(
+                    "project profile: the worktree root of {repo} in {project} is ignored: {error}"
+                );
+                None
+            }
+        }
     }
 
     fn env(&self, project: &str, lane: &LaneId) -> Vec<EnvEdit> {
