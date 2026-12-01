@@ -9,7 +9,7 @@ use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_project_repo_model::{
     ChangeSummary, DefinitionOp, DefinitionTree, TaskStateRecord, summarize, work_tree_from,
 };
-use bongos_work_model::{ProjectFile, Status, TaskId};
+use bongos_work_model::{EdgeScope, ProjectFile, Status, TaskId};
 use serde_json::json;
 
 use crate::rebalance::{
@@ -191,6 +191,17 @@ fn with_ctx<T>(
     facts: &Facts,
     body: impl FnOnce(&ProposalCtx) -> T,
 ) -> T {
+    with_scope(bound, change, facts, EdgeScope::Siblings, body)
+}
+
+/// [`with_ctx`] with the given edge scope.
+fn with_scope<T>(
+    bound: Bound,
+    change: &ChangeSummary,
+    facts: &Facts,
+    edge_scope: EdgeScope,
+    body: impl FnOnce(&ProposalCtx) -> T,
+) -> T {
     let counter = Cell::new(0u64);
     let new_id = || -> TaskId {
         let n = counter.get() + 1;
@@ -202,6 +213,7 @@ fn with_ctx<T>(
         change,
         live: facts,
         new_id: &new_id,
+        edge_scope,
     };
     body(&ctx)
 }

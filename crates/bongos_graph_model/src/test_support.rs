@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_project_repo_model::{DefinitionTree, RelPath};
-use bongos_work_model::TaskId;
+use bongos_work_model::{EdgeScope, TaskId};
 use bongos_workflow_model::definition::Scope;
 use serde_json::Value;
 
@@ -105,6 +105,18 @@ pub fn run_with(
     facts: &Facts,
     refs: &BTreeMap<String, TaskId>,
 ) -> Result<Applied, EditRefusal> {
+    run_scoped(tree, batch, scope, facts, refs, EdgeScope::Siblings)
+}
+
+/// [`run_with`] with the given edge scope.
+pub fn run_scoped(
+    tree: &DefinitionTree,
+    batch: Value,
+    scope: Scope,
+    facts: &Facts,
+    refs: &BTreeMap<String, TaskId>,
+    edge_scope: EdgeScope,
+) -> Result<Applied, EditRefusal> {
     let counter = Cell::new(0u64);
     let new_id = || {
         let n = counter.get() + 1;
@@ -118,6 +130,7 @@ pub fn run_with(
         live: facts,
         new_id: &new_id,
         refs,
+        edge_scope,
     };
     let batch: GraphEditBatch = serde_json::from_value(batch).expect("the batch parses");
     apply(tree, &batch, &ctx)

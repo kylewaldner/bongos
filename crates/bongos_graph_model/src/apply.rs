@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use bongos_project_repo_model::checks::dep_graph;
 use bongos_project_repo_model::layout::{DOCUMENTS_DIR, TASK_FILE, TASKS_DIR};
 use bongos_project_repo_model::moves::child_folder;
 use bongos_project_repo_model::{
@@ -26,7 +27,10 @@ use bongos_work_model::commands::{default_todos, default_unblock, free_slug};
 use bongos_work_model::rules::{self, Place};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
-use bongos_work_model::{Edge, Extra, Kind, SCHEMA, StackedOn, TaskId, Timestamp};
+use bongos_work_model::deps::DepGraph;
+use bongos_work_model::{
+    CrossEdge, Edge, EdgeScope, Extra, Kind, SCHEMA, StackedOn, TaskId, Timestamp, UnblockPoint,
+};
 use bongos_workflow_model::definition::Scope;
 
 use crate::ops::{BatchError, EdgeKind, GraphEditBatch, GraphOp, NewTodo, TaskRef, check_batch};
@@ -57,6 +61,9 @@ pub struct ApplyCtx<'a> {
     /// The refs the run's earlier batches created, and on a rebuild the ids this batch's creates
     /// got the first time.
     pub refs: &'a BTreeMap<String, TaskId>,
+    /// Which tasks an edge may join: only siblings, or any two tasks of the project (`after`
+    /// across tasks becomes a `depends_on` entry). Follows `work.cross_task_edges`.
+    pub edge_scope: EdgeScope,
 }
 
 /// What a batch does.
@@ -118,6 +125,10 @@ pub enum EditRefusal {
     },
     /// The slugs of the chain the new edge closes, `[a, b, a]`.
     Cycle(Vec<String>),
+    /// The text of the dependency cycle a cross-task edge closes (`Chain::text`).
+    DependencyCycle(String),
+    /// A `stacked_on` edge between tasks that are not siblings.
+    StackedAcross,
     Started {
         goal: String,
         change: StartedChange,
@@ -183,6 +194,8 @@ impl fmt::Display for EditRefusal {
                 write!(f, "edges join siblings only: {a} and {b}")
             }
             EditRefusal::Cycle(path) => write!(f, "cycle: {}", path.join(" -> ")),
+            EditRefusal::DependencyCycle(text) => f.write_str(text),
+            EditRefusal::StackedAcross => f.write_str("stacked on joins siblings only"),
             EditRefusal::Started { goal, change } => {
                 write!(f, "started task `{goal}` cannot be {}", change.words())
             }
@@ -692,8 +705,9 @@ impl<'c, 'a> Work<'c, 'a> {
         Ok(())
     }
 
-    /// The two ends of an edge op: both in scope, distinct siblings. Returns their parent.
-    fn edge_ends(&self, a: &str, b: &str) -> Result<TaskId, EditRefusal> {
+    /// The two ends of an edge op: both in scope and distinct. Returns their parent when they
+    /// are siblings, `None` when they are not and the scope lets the edge cross tasks.
+    fn edge_ends(&self, a: &str, b: &str, kind: EdgeKind) -> Result<Option<TaskId>, EditRefusal> {
         self.in_scope(a)?;
         self.in_scope(b)?;
         let slug_a = self.node(a)?.slug.clone();
@@ -702,12 +716,23 @@ impl<'c, 'a> Work<'c, 'a> {
             return Err(EditRefusal::SelfEdge(slug_a));
         }
         match (self.parent_id(a), self.parent_id(b)) {
-            (Some(pa), Some(pb)) if pa == pb => Ok(pa),
-            _ => Err(EditRefusal::SiblingsOnly {
+            (Some(pa), Some(pb)) if pa == pb => Ok(Some(pa)),
+            _ if self.ctx.edge_scope == EdgeScope::Siblings => Err(EditRefusal::SiblingsOnly {
                 a: slug_a,
                 b: slug_b,
             }),
+            _ if kind == EdgeKind::StackedOn => Err(EditRefusal::StackedAcross),
+            _ => Ok(None),
         }
+    }
+
+    /// The refusal for the edge from `from` to `to` closing a dependency cycle in the tree as it
+    /// is now, naming the chain.
+    fn dependency_cycle(&self, from: &str, to: &str) -> Option<EditRefusal> {
+        let graph: DepGraph = dep_graph(&self.tree);
+        graph
+            .cycle_with(from, to)
+            .map(|chain| EditRefusal::DependencyCycle(chain.text(&graph)))
     }
 
     fn add_edge(
@@ -715,17 +740,21 @@ impl<'c, 'a> Work<'c, 'a> {
         from: &TaskRef,
         to: &TaskRef,
         kind: EdgeKind,
-        unblock: Option<bongos_work_model::UnblockPoint>,
+        unblock: Option<UnblockPoint>,
     ) -> Result<(), EditRefusal> {
         let a = self.resolve(from)?;
         let b = self.resolve(to)?;
-        let parent = self.edge_ends(&a, &b)?;
+        let parent = self.edge_ends(&a, &b, kind)?;
         self.not_held(&a)?;
         self.require_not_started(&a, StartedChange::Reordered)?;
         let holder = self.node(&a)?;
         let slug_a = holder.slug.clone();
         let slug_b = self.node(&b)?.slug.clone();
-        if holds_edge_to(&holder.definition, &slug_b) {
+        let duplicate = match parent {
+            Some(_) => holds_edge_to(&holder.definition, &slug_b),
+            None => holder.definition.depends_on().iter().any(|edge| edge.id == b),
+        };
+        if duplicate {
             return Err(EditRefusal::DuplicateEdge {
                 a: slug_a,
                 b: slug_b,
@@ -739,8 +768,29 @@ impl<'c, 'a> Work<'c, 'a> {
                 on: existing.task.clone(),
             });
         }
+        let Some(parent) = parent else {
+            if let Some(refusal) = self.dependency_cycle(&a, &b) {
+                return Err(refusal);
+            }
+            let unblock = unblock.unwrap_or_else(|| default_unblock(kind.to_rules()));
+            let definition = &mut self.node_mut(&a)?.definition;
+            let mut edges = definition.depends_on();
+            edges.push(CrossEdge {
+                id: b,
+                unblock,
+                extra: Extra::new(),
+            });
+            definition.set_depends_on(&edges);
+            self.touched.insert(a);
+            return Ok(());
+        };
         if let Some(path) = sibling_cycle(self.node(&parent)?, &a, &slug_b) {
             return Err(EditRefusal::Cycle(path));
+        }
+        if self.ctx.edge_scope == EdgeScope::Project
+            && let Some(refusal) = self.dependency_cycle(&a, &b)
+        {
+            return Err(refusal);
         }
         let unblock = unblock.unwrap_or_else(|| default_unblock(kind.to_rules()));
         let definition = &mut self.node_mut(&a)?.definition;
@@ -770,27 +820,38 @@ impl<'c, 'a> Work<'c, 'a> {
     ) -> Result<(), EditRefusal> {
         let a = self.resolve(from)?;
         let b = self.resolve(to)?;
-        self.edge_ends(&a, &b)?;
+        let parent = self.edge_ends(&a, &b, kind)?;
         self.not_held(&a)?;
         self.require_not_started(&a, StartedChange::Reordered)?;
         let slug_a = self.node(&a)?.slug.clone();
         let slug_b = self.node(&b)?.slug.clone();
         let definition = &mut self.node_mut(&a)?.definition;
-        let removed = match kind {
-            EdgeKind::After => {
-                let before = definition.after.len();
-                definition.after.retain(|edge| edge.task != slug_b);
-                definition.after.len() != before
+        let removed = if parent.is_none() {
+            let mut edges = definition.depends_on();
+            let before = edges.len();
+            edges.retain(|edge| edge.id != b);
+            let removed = edges.len() != before;
+            if removed {
+                definition.set_depends_on(&edges);
             }
-            EdgeKind::StackedOn => {
-                let names = definition
-                    .stacked_on
-                    .as_ref()
-                    .is_some_and(|edge| edge.task == slug_b);
-                if names {
-                    definition.stacked_on = None;
+            removed
+        } else {
+            match kind {
+                EdgeKind::After => {
+                    let before = definition.after.len();
+                    definition.after.retain(|edge| edge.task != slug_b);
+                    definition.after.len() != before
                 }
-                names
+                EdgeKind::StackedOn => {
+                    let names = definition
+                        .stacked_on
+                        .as_ref()
+                        .is_some_and(|edge| edge.task == slug_b);
+                    if names {
+                        definition.stacked_on = None;
+                    }
+                    names
+                }
             }
         };
         if !removed {
