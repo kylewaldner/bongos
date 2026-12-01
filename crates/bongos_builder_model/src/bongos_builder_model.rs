@@ -10,6 +10,7 @@ mod cross;
 pub mod diff;
 pub mod grammar;
 pub mod help;
+pub mod offers;
 pub mod parse;
 pub mod preview;
 pub mod print;
@@ -35,6 +36,8 @@ mod cross_tests;
 mod diff_tests;
 #[cfg(test)]
 mod grammar_tests;
+#[cfg(test)]
+mod offers_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]

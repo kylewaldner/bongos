@@ -5673,6 +5673,7 @@ mod tests {
                 "bongos",
                 "branches",
                 "buffer_search",
+                "builder",
                 "chat",
                 "cli",
                 "command_palette",
