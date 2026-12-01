@@ -146,6 +146,7 @@ impl ProfileLaneSource {
         Rc::new(Participant {
             source: self.clone(),
             follows: Rc::default(),
+            drains: Rc::default(),
         })
     }
 
@@ -255,8 +256,10 @@ impl ProfileLaneSource {
 
     /// Rewrites the applied rows of `project` from master in one writer transaction (see
     /// [`applied::rewrite`]) and keeps what it leaves. Does nothing unless this process keeps
-    /// the project's rows and a profile is active. A failed transaction changes no row, and the
-    /// rows kept before keep answering until the next change rewrites them.
+    /// the project's rows. While master is not read (no profile is active yet) the stored rows
+    /// are read as they are and nothing is written, so a restarted writer answers a running
+    /// lane's stored locations from the start. A failed transaction changes no row: the rows
+    /// kept before (else the stored ones) keep answering until the next change rewrites them.
     pub fn apply(&self, project: &str) {
         if !self.applied_rows().contains_key(project) {
             return;
@@ -266,27 +269,61 @@ impl ProfileLaneSource {
         };
         let repos = self.repos().clone();
         let host_live = |host: &str| repos.host_live(project, host);
-        let Some(result) = self.with_master(project, |master| {
-            writer.transact(|tx| applied::rewrite(tx, master, &host_live))
-        }) else {
-            return;
-        };
-        match result {
-            Ok(rows) => {
-                if let Some(kept) = self.applied_rows().get_mut(project) {
-                    *kept = Some(rows);
+        let result = self
+            .with_master(project, |master| {
+                writer.transact(|tx| applied::rewrite(tx, master, &host_live))
+            })
+            .unwrap_or_else(|| writer.read(applied::read_rows));
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!(
+                    "project profile: the applied locations of {project} were not rewritten \
+                     ({error:#}); the next lane or commit change tries again"
+                );
+                let kept = matches!(self.applied_rows().get(project), Some(Some(_)));
+                if kept {
+                    return;
+                }
+                match writer.read(applied::read_rows) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        log::warn!(
+                            "project profile: the applied locations of {project} cannot be \
+                             read ({error:#})"
+                        );
+                        return;
+                    }
                 }
             }
-            Err(error) => log::warn!(
-                "project profile: the applied locations of {project} were not rewritten \
-                 ({error:#}); the next lane or commit change tries again"
-            ),
+        };
+        if let Some(kept) = self.applied_rows().get_mut(project) {
+            *kept = Some(rows);
         }
     }
 
-    /// The applied row of `lane`; `None` with no active profile (nothing is read then).
+    /// Whether the applied rows of `project` answer: with a profile active, or with a pointer
+    /// while master's profiles are not read yet (or their read failed), when only the stored
+    /// rows say where a running lane's trees are. A master that is read and has no active
+    /// profile answers nothing.
+    fn rows_answer(&self, project: &str) -> bool {
+        if self.active(project).is_some() {
+            return true;
+        }
+        if !self.0.profiles.has_pointer(project) {
+            return false;
+        }
+        match self.repos().verified_commit(project) {
+            Some(commit) => !matches!(self.0.commits.at(project, &commit), At::Read(_)),
+            None => true,
+        }
+    }
+
+    /// The applied row of `lane`; `None` when no profile applies (see [`Self::rows_answer`]).
     pub fn applied_lane(&self, project: &str, lane: &LaneId) -> Option<AppliedLane> {
-        self.active(project)?;
+        if !self.rows_answer(project) {
+            return None;
+        }
         self.applied_rows()
             .get(project)?
             .as_ref()?
@@ -295,9 +332,11 @@ impl ProfileLaneSource {
             .cloned()
     }
 
-    /// The project-wide applied row; `None` with no active profile.
+    /// The project-wide applied row; `None` when no profile applies.
     pub fn applied_project(&self, project: &str) -> Option<AppliedProject> {
-        self.active(project)?;
+        if !self.rows_answer(project) {
+            return None;
+        }
         self.applied_rows().get(project)?.as_ref()?.project.clone()
     }
 
@@ -602,9 +641,16 @@ struct Participant {
     source: ProfileLaneSource,
     /// The subscription to each project's state writer, by project.
     follows: Rc<RefCell<HashMap<String, Task<()>>>>,
+    /// How many times each project was drained: a `begin` deferred before a drain finds the
+    /// count moved and does nothing.
+    drains: Rc<RefCell<HashMap<String, u64>>>,
 }
 
 impl Participant {
+    fn drains_of(drains: &Rc<RefCell<HashMap<String, u64>>>, project: &str) -> u64 {
+        drains.borrow().get(project).copied().unwrap_or(0)
+    }
+
     fn begin(
         source: &ProfileLaneSource,
         follows: &Rc<RefCell<HashMap<String, Task<()>>>>,
@@ -613,29 +659,55 @@ impl Participant {
     ) {
         source.watch(project, cx);
         source.follow(project);
-        if !follows.borrow().contains_key(project)
-            && let Some(writer) = source.repos().writer(project)
-        {
-            let mut events = writer.subscribe();
-            let this = source.clone();
-            let followed = project.to_string();
-            let task = cx.spawn(async move |_| {
-                while let Some(event) = events.next().await {
-                    let StateEvent::Changed { namespaces, .. } = event;
-                    // The rows' own writes come back here too; only the lanes' state matters.
-                    if namespaces
-                        .iter()
-                        .any(|namespace| namespace == LANES_NAMESPACE)
-                    {
-                        this.apply(&followed);
-                    }
-                }
-            });
+        if !follows.borrow().contains_key(project) {
+            let task = Self::rewrite_on_change(source, project, cx);
             follows.borrow_mut().insert(project.to_string(), task);
         }
         // Reads the rows kept in run state (a restart keeps a running lane's tree) and rewrites
         // those that may move now.
         source.apply(project);
+    }
+
+    /// Rewrites the applied rows on every change of the lanes' state. With no state writer
+    /// yet, waits for one at each new verified commit, then reads the rows and follows it.
+    fn rewrite_on_change(source: &ProfileLaneSource, project: &str, cx: &mut App) -> Task<()> {
+        let this = source.clone();
+        let followed = project.to_string();
+        let (writer, mut commits) = match source.repos().writer(project) {
+            Some(writer) => (Some(writer), None),
+            None => (None, source.repos().repo_events(project)),
+        };
+        let mut events = writer.as_ref().map(|writer| writer.subscribe());
+        cx.spawn(async move |_| {
+            if events.is_none() {
+                let Some(commits) = commits.as_mut() else {
+                    return;
+                };
+                while let Some(event) = commits.next().await {
+                    if !matches!(event, RepoEvent::VerifiedCommitChanged { .. }) {
+                        continue;
+                    }
+                    if let Some(writer) = this.repos().writer(&followed) {
+                        events = Some(writer.subscribe());
+                        this.apply(&followed);
+                        break;
+                    }
+                }
+            }
+            let Some(mut events) = events else {
+                return;
+            };
+            while let Some(event) = events.next().await {
+                let StateEvent::Changed { namespaces, .. } = event;
+                // The rows' own writes come back here too; only the lanes' state matters.
+                if namespaces
+                    .iter()
+                    .any(|namespace| namespace == LANES_NAMESPACE)
+                {
+                    this.apply(&followed);
+                }
+            }
+        })
     }
 }
 
@@ -648,17 +720,28 @@ impl WriterParticipant for Participant {
             Self::begin(&self.source, &self.follows, project, cx);
         } else {
             // A window lists its repository as open a moment after it announces itself as the
-            // writer: try again once this update ends.
+            // writer: try again once this update ends, unless the project is drained by then.
             let source = self.source.clone();
             let follows = self.follows.clone();
+            let drains = self.drains.clone();
+            let drained = Self::drains_of(&drains, project);
             let project = project.to_string();
-            cx.defer(move |cx| Self::begin(&source, &follows, &project, cx));
+            cx.defer(move |cx| {
+                if Self::drains_of(&drains, &project) == drained {
+                    Self::begin(&source, &follows, &project, cx);
+                }
+            });
         }
     }
 
     /// Stops rewriting the applied rows and drops them from memory; the rows stay in run state
-    /// for the next writer.
+    /// for the next writer. A `begin` still deferred from `started` is dropped.
     fn drain(&self, project: &str, _cx: &mut App) -> Task<()> {
+        *self
+            .drains
+            .borrow_mut()
+            .entry(project.to_string())
+            .or_default() += 1;
         self.follows.borrow_mut().remove(project);
         self.source.unfollow(project);
         Task::ready(())

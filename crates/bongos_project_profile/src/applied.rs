@@ -120,6 +120,8 @@ pub struct Master<'a> {
 impl Master<'_> {
     /// The locations master gives `lane`: each dir of its binding by its name, each tree as
     /// `tree:<repo>`. A path whose tokens do not expand is left out (48's location is used).
+    /// The profile has no places for a lane's second tree, so `tree:<repo>:base` and
+    /// `<dir>-base` are never in a row and keep 48's locations.
     pub fn lane(&self, lane: &LaneId) -> AppliedLane {
         let mut locations = BTreeMap::new();
         if let Some(binding) = self.at.binding(lane) {
