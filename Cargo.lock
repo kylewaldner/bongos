@@ -3182,6 +3182,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_scratch_model"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "bongos_terraform"
 version = "0.1.0"
 dependencies = [
