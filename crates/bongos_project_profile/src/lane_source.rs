@@ -156,8 +156,8 @@ impl ProfileLaneSource {
         commits: Arc<ProfileCommits>,
         machine: MachineTokens,
     ) -> Self {
-        Self(Arc::new(Shared {
-            profiles,
+        let this = Self(Arc::new(Shared {
+            profiles: profiles.clone(),
             commits,
             machine,
             watched: Mutex::new(BTreeSet::new()),
@@ -165,7 +165,14 @@ impl ProfileLaneSource {
             secrets: SecretCache::default(),
             facts: RwLock::new(Arc::new(RealFacts)),
             credentials: RwLock::new(None),
-        }))
+        }));
+        // The profiles answer the environment facts from this source; a weak reference, as
+        // this source holds the profiles.
+        let weak = Arc::downgrade(&this.0);
+        profiles.set_effective(Arc::new(move |project: &str| {
+            Self(weak.upgrade()?).verify_inputs(project)
+        }));
+        this
     }
 
     /// Makes verify and the secret sources ask `facts` and `credentials` (the keychain) in
@@ -930,7 +937,8 @@ impl WriterParticipant for Participant {
 
     /// Stops rewriting the applied rows and drops them and the secrets from memory (the secrets
     /// are zeroed); the rows stay in run state for the next writer. A `begin` still deferred
-    /// from `started` is dropped, and so is a secret resolution still running.
+    /// from `started` is dropped. A secret resolution still running finishes, but its store
+    /// is refused, so the values it read are zeroed and nothing is kept.
     fn drain(&self, project: &str, _cx: &mut App) -> Task<()> {
         *self
             .drains
