@@ -1067,30 +1067,27 @@ fn a_proposal_reads_from_json_and_refuses_unknown_fields() {
 
 const DEPENDS_ON_ZED: &str = "depends_on = [{ id = \"zed\", unblock = \"merged\" }]\n";
 
-/// Master plus `zed`, a new complete top-level task tagged `editor` that comes after every other
-/// top-level task by name, with `extra` lines, and `a` rewritten with `a_extra` lines.
-fn zed_files(zed_extra: &str, a_goal: &str, a_extra: &str) -> BTreeMap<String, String> {
+/// Master plus `zed`, a new complete top-level task tagged `core` that comes after every other
+/// top-level task by name, with `zed_extra` lines, and `x` (under `g`, so also `core`) rewritten
+/// with the goal `x_goal` and `x_extra` lines.
+fn zed_files(zed_extra: &str, x_goal: &str, x_extra: &str) -> BTreeMap<String, String> {
     let mut files = master_files();
     files.insert(
         "tasks/zed/task.toml".to_string(),
         task_toml(
             "zed",
             "Goal zed",
-            &format!("areas = [\"editor\"]\nsize = 1\n{zed_extra}"),
+            &format!("areas = [\"core\"]\nsize = 1\n{zed_extra}"),
         ),
     );
     files.insert(
-        "tasks/a/task.toml".to_string(),
-        task_toml(
-            "a",
-            a_goal,
-            &format!("areas = [\"editor\"]\nsize = 1\n{a_extra}"),
-        ),
+        "tasks/g/tasks/x/task.toml".to_string(),
+        task_toml("x", x_goal, &format!("size = 1\n{x_extra}")),
     );
     files
 }
 
-const AFTER_G: &str = "after = [{ task = \"g\", unblock = \"merged\" }]\n";
+const AFTER_A: &str = "after = [{ task = \"a\", unblock = \"merged\" }]\n";
 
 #[test]
 fn a_depends_on_edge_in_or_out_satisfies_the_need_for_edges() {
@@ -1107,8 +1104,8 @@ fn a_depends_on_edge_in_or_out_satisfies_the_need_for_edges() {
     let analysis = analysis(&fixture_of(outbound));
     assert!(needs_of(&analysis, "c").is_empty(), "{:?}", analysis.needs);
 
-    // `zed` has no edge of its own, but `a` depends on it.
-    let analysis = analysis_of_zed(zed_files("", "Goal a", DEPENDS_ON_ZED));
+    // `zed` has no edge of its own, but `x` depends on it.
+    let analysis = analysis_of_zed(zed_files("", "Goal x", DEPENDS_ON_ZED));
     assert!(
         needs_of(&analysis, "zed").is_empty(),
         "{:?}",
@@ -1116,7 +1113,7 @@ fn a_depends_on_edge_in_or_out_satisfies_the_need_for_edges() {
     );
 
     // Without either edge `zed` still needs edges.
-    let analysis = analysis_of_zed(zed_files("", "Goal a", ""));
+    let analysis = analysis_of_zed(zed_files("", "Goal x", ""));
     assert_eq!(
         needs_of(&analysis, "zed"),
         vec![Need::Edges {
@@ -1131,7 +1128,7 @@ fn analysis_of_zed(files: BTreeMap<String, String>) -> Analysis {
 
 #[test]
 fn a_depends_on_edge_to_a_cancelled_task_conflicts() {
-    let mut files = complete_files();
+    let mut files = master_files();
     files.insert(
         "tasks/g/tasks/c/task.toml".to_string(),
         task_toml(
@@ -1153,13 +1150,13 @@ fn a_depends_on_edge_to_a_cancelled_task_conflicts() {
 
 #[test]
 fn a_dependency_against_the_area_order_is_listed_and_does_not_clear_fast() {
-    let analysis = analysis_of_zed(zed_files(AFTER_G, "Goal a", DEPENDS_ON_ZED));
+    let analysis = analysis_of_zed(zed_files("", "Goal x", DEPENDS_ON_ZED));
     assert_eq!(
         analysis.conflicts,
         vec![Conflict::DependencyBehindArea {
-            from: "a".to_string(),
+            from: "x".to_string(),
             to: "zed".to_string(),
-            tag: "editor".to_string(),
+            tag: "core".to_string(),
             mention: false,
         }]
     );
@@ -1167,40 +1164,43 @@ fn a_dependency_against_the_area_order_is_listed_and_does_not_clear_fast() {
     assert!(analysis.fast);
     let text = report(&analysis, &analysis, &Proposal::default());
     assert!(
-        text.contains("a depends on zed, which comes later and shares area `editor`"),
+        text.contains("x depends on zed, which comes later and shares area `core`"),
         "{text}"
     );
 }
 
 #[test]
 fn an_unlinked_mention_against_the_area_order_is_listed_with_fast_kept() {
-    let analysis = analysis_of_zed(zed_files(AFTER_G, "Goal a waits on zed", ""));
+    let analysis = analysis_of_zed(zed_files(AFTER_A, "Goal x waits on zed", ""));
     assert_eq!(
         analysis.conflicts,
         vec![Conflict::DependencyBehindArea {
-            from: "a".to_string(),
+            from: "x".to_string(),
             to: "zed".to_string(),
-            tag: "editor".to_string(),
+            tag: "core".to_string(),
             mention: true,
         }]
     );
     assert!(analysis.fast);
     let text = report(&analysis, &analysis, &Proposal::default());
-    assert!(text.contains("a names zed"), "{text}");
+    assert!(text.contains("x names zed"), "{text}");
     assert!(text.contains("(mention)"), "{text}");
 }
 
 #[test]
 fn a_mention_the_graph_already_joins_is_not_listed() {
-    // `zed` is after `b`, which is after `a`: `zed` waits for `a`.
-    let after_b = "after = [{ task = \"b\", unblock = \"merged\" }]\n";
-    let analysis = analysis_of_zed(zed_files(after_b, "Goal a waits on zed", ""));
-    assert!(analysis.conflicts.is_empty(), "{:?}", analysis.conflicts);
+    // `x` depends on `zed`, so its mention of `zed` adds nothing: only the edge is listed.
+    let analysis = analysis_of_zed(zed_files(AFTER_A, "Goal x waits on zed", DEPENDS_ON_ZED));
+    assert_eq!(analysis.conflicts.len(), 1, "{:?}", analysis.conflicts);
+    assert!(matches!(
+        analysis.conflicts[0],
+        Conflict::DependencyBehindArea { mention: false, .. }
+    ));
 }
 
 #[test]
 fn a_proposal_with_a_cross_task_edge_verifies_only_with_project_scope() {
-    let fixture = fixture_of(zed_files(AFTER_G, "Goal a", ""));
+    let fixture = fixture_of(zed_files(AFTER_A, "Goal x", ""));
     let value = json!({
         "edges": [{ "from": "a", "to": "x", "kind": "after", "add": true, "reason": "r" }],
     });
@@ -1223,7 +1223,7 @@ fn a_proposal_with_a_cross_task_edge_verifies_only_with_project_scope() {
 
 #[test]
 fn a_proposal_refuses_a_cross_task_cycle_and_a_stack_across() {
-    let fixture = fixture_of(zed_files(AFTER_G, "Goal a", ""));
+    let fixture = fixture_of(zed_files(AFTER_A, "Goal x", ""));
     let value = json!({
         "edges": [
             { "from": "a", "to": "x", "kind": "after", "add": true, "reason": "r" },
