@@ -7,7 +7,7 @@ use crate::checks::{
     CheckOutcome, HoldReason, LiveFacts, LiveSource, MoveHold, StagedTodoMove, StartedInput,
     started_unchanged, strip_move_meta, strip_move_text,
 };
-use crate::test_trees::{todo, tree};
+use crate::test_trees::{after, depends, todo, tree};
 use crate::{
     Author, ChangeMeta, ChangeSummary, DefinitionTree, TaskStateRecord, TodoStateRecord, summarize,
 };
@@ -291,4 +291,25 @@ fn only_the_moves_own_change_may_touch_a_held_task() {
     assert_eq!(stripped.notes, "");
     assert_eq!(stripped.subject, "part of move-7");
     assert_eq!(strip_move_text("a\nsee Bongos-Move: x\nb"), "a\nb");
+}
+
+#[test]
+fn a_started_task_may_change_depends_on_but_not_its_sibling_edges() {
+    let base = format!("areas = [\"ui\"]\n{}", todos(&["t1", "t2", "t3"]));
+    let gained = tree(&[
+        ("tasks/a", &format!("{}{base}", depends(&["b"]))),
+        ("tasks/b", ""),
+    ]);
+    assert_eq!(check(&gained), CheckOutcome::Pass);
+    let both = tree(&[
+        (
+            "tasks/a",
+            &format!("{}{}{base}", after(&["b"]), depends(&["b"])),
+        ),
+        ("tasks/b", ""),
+    ]);
+    assert_eq!(
+        check(&both).message(),
+        Some("started task a: its edges may not change")
+    );
 }
