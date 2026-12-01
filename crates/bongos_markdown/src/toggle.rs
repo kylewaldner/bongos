@@ -5,7 +5,7 @@
 //! [`NOT_MARKDOWN`] and changes nothing. It also turns the live view on for a buffer that the size
 //! limit opened in source mode.
 
-use editor::Editor;
+use bongos_emacs::item_editor::item_editor;
 use gpui::{Context, Window};
 use workspace::Workspace;
 
@@ -23,7 +23,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
 fn toggle_live_view(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let editor = workspace
         .active_item(cx)
-        .and_then(|item| item.act_as::<Editor>(cx))
+        .and_then(|item| item_editor(item.as_ref(), cx))
         .filter(|editor| is_attached(editor.read(cx)));
     let Some((editor, buffer)) = editor.and_then(|editor| {
         let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;

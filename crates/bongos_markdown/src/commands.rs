@@ -7,6 +7,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use bongos_emacs::item_editor::item_editor;
 use bongos_emacs::prefix_arg;
 use bongos_markdown_model::{
     BlockKind, BlockSelection, BlockTree, CellDirection, Direction, LABELS, insert_block,
@@ -85,7 +86,7 @@ fn markdown_editor(
 ) -> Option<Entity<Editor>> {
     let editor = workspace
         .active_item(cx)
-        .and_then(|item| item.act_as::<Editor>(cx))
+        .and_then(|item| item_editor(item.as_ref(), cx))
         .filter(|editor| is_attached(editor.read(cx)));
     if editor.is_none() {
         bongos_minibuffer::message(window, cx, NOT_MARKDOWN);

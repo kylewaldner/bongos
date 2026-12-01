@@ -9,7 +9,7 @@ use std::{
     rc::Rc,
 };
 
-use bongos_emacs::mark;
+use bongos_emacs::{item_editor::item_editor, mark};
 use bongos_minibuffer::{
     HistoryStore, Outcome, Preview as SessionPreview, Session, SessionHandle, Source, Value,
 };
@@ -398,7 +398,7 @@ pub fn open(
 ) -> Rc<FindPicker> {
     let editor = workspace
         .active_item(cx)
-        .and_then(|item| item.act_as::<Editor>(cx));
+        .and_then(|item| item_editor(item.as_ref(), cx));
     let input = seed(editor.as_ref(), window, cx);
     let base_dir = scoped
         .then(|| file_directory(editor.as_ref(), workspace, cx))
@@ -421,7 +421,7 @@ pub fn open_with(
 ) -> Rc<FindPicker> {
     let editor = workspace
         .active_item(cx)
-        .and_then(|item| item.act_as::<Editor>(cx));
+        .and_then(|item| item_editor(item.as_ref(), cx));
     let Start {
         input: seed,
         select_input,
