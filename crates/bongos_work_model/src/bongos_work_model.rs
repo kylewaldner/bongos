@@ -8,6 +8,7 @@ pub mod activity;
 pub mod artifacts;
 pub mod author;
 pub mod commands;
+pub mod deps;
 pub mod derive;
 mod error;
 pub mod files;
@@ -55,6 +56,12 @@ mod commands_tests;
 
 #[cfg(test)]
 mod cross_edge_tests;
+
+#[cfg(test)]
+mod deps_tests;
+
+#[cfg(test)]
+mod derive_depends_tests;
 
 #[cfg(test)]
 mod derive_tests;
