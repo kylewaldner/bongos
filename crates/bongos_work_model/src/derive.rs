@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use crate::deps::DepGraph;
 pub use crate::graph::{child_order, level_graph};
 use crate::store::{Task, WorkTree};
 use crate::types::{
@@ -182,6 +183,76 @@ fn unreached_depends<'a>(task: &Task, tree: &'a WorkTree) -> Vec<&'a Task> {
                 })
         })
         .collect()
+}
+
+/// One `depends_on` edge of a task as a view shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrossLink {
+    pub id: String,
+    pub unblock: UnblockPoint,
+    /// The target's goals from its top-level task down, joined " / "; the id when the project
+    /// holds no such task.
+    pub path: String,
+    /// Whether the target is in the project.
+    pub found: bool,
+    /// Whether the target has reached the unblock point (never true for a Cancelled target or a
+    /// missing one).
+    pub reached: bool,
+}
+
+/// The task's `depends_on` edges, resolved within its project, in file order. A readable edge is
+/// listed whatever the `work.cross_task_edges` setting says.
+pub fn cross_links(task: &Task, tree: &WorkTree) -> Vec<CrossLink> {
+    let Some(file) = &task.file else {
+        return Vec::new();
+    };
+    let edges = file.depends_on();
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let project = tree.projects.iter().find(|project| {
+        project
+            .task
+            .walk()
+            .iter()
+            .any(|found| found.dir == task.dir)
+    });
+    let tasks = project
+        .map(|project| project.task.walk())
+        .unwrap_or_default();
+    let graph = project.map(|project| DepGraph::from_project(&project.task));
+    edges
+        .into_iter()
+        .map(|edge| {
+            let target = tasks
+                .iter()
+                .copied()
+                .find(|target| target.id() == Some(edge.id.as_str()));
+            let path = match (&graph, target) {
+                (Some(graph), Some(_)) => graph.display_path(&edge.id),
+                _ => edge.id.clone(),
+            };
+            CrossLink {
+                found: target.is_some(),
+                reached: target
+                    .is_some_and(|target| !is_cancelled(target) && reached(target, edge.unblock)),
+                id: edge.id,
+                unblock: edge.unblock,
+                path,
+            }
+        })
+        .collect()
+}
+
+/// The row text of a task's `depends_on` edges: `needs <path>` for the first unreached target
+/// (else the first), then `+n` for the others. `None` when there is no edge.
+pub fn needs_text(links: &[CrossLink]) -> Option<String> {
+    let shown = links.iter().find(|link| !link.reached).or(links.first())?;
+    let mut text = format!("needs {}", shown.path);
+    if links.len() > 1 {
+        text.push_str(&format!(" +{}", links.len() - 1));
+    }
+    Some(text)
 }
 
 /// Whether the task's `stacked_on` target is Cancelled and so needs a new target.
