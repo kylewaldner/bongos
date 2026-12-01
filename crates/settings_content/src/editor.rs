@@ -829,6 +829,57 @@ pub struct EmacsSettingsContent {
     ///
     /// Default: 500
     pub avy_timeout: Option<DelayMs>,
+    /// Which key acts as Meta on macOS while the base keymap is Emacs: "option" keeps Option as
+    /// Meta and its special characters, "command" makes Command the Meta key and leaves Option
+    /// free to type them. An unknown value is ignored.
+    ///
+    /// Default: command
+    // `std::option::Option` keeps `with_fallible_options` off this field: an unknown value is
+    // logged and ignored instead of being reported as a settings error.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_macos_meta_key"
+    )]
+    pub macos_meta_key: std::option::Option<MacMetaKeyContent>,
+}
+
+/// Which key acts as Meta on macOS under the Emacs base keymap.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum MacMetaKeyContent {
+    /// Command is Meta; Option types special characters
+    Command,
+    /// Option is Meta
+    Option,
+}
+
+fn deserialize_macos_meta_key<'de, D>(
+    deserializer: D,
+) -> Result<Option<MacMetaKeyContent>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match MacMetaKeyContent::deserialize(&value) {
+        Ok(choice) => Ok(Some(choice)),
+        Err(error) => {
+            log::warn!("ignoring invalid emacs.macos_meta_key {value}: {error}");
+            Ok(None)
+        }
+    }
 }
 
 /// Which cursor shape the Emacs mode asks for.

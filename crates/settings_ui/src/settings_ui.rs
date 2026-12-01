@@ -174,6 +174,13 @@ impl<T: 'static> SettingField<T> {
     }
 }
 
+/// Settings with no value in `default.json` on purpose: unset means "follow another setting".
+const UNSET_BY_DESIGN: &[&str] = &["terminal.option_as_meta"];
+
+fn is_unset_by_design(json_path: Option<&'static str>) -> bool {
+    json_path.is_some_and(|path| UNSET_BY_DESIGN.contains(&path))
+}
+
 trait AnySettingField {
     fn as_any(&self) -> &dyn Any;
     fn type_name(&self) -> &'static str;
@@ -595,6 +602,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::AutoIndentMode>(render_dropdown)
         .add_basic_renderer::<settings::ScrollBeyondLastLine>(render_dropdown)
         .add_basic_renderer::<settings::EmacsCursorStyle>(render_dropdown)
+        .add_basic_renderer::<settings::MacMetaKeyContent>(render_dropdown)
         .add_basic_renderer::<settings::SnippetSortOrder>(render_dropdown)
         .add_basic_renderer::<settings::ClosePosition>(render_dropdown)
         .add_basic_renderer::<settings::DockSide>(render_dropdown)
@@ -1121,7 +1129,10 @@ impl SettingsPageItem {
                     renderers.get(&AnySettingField::type_id(setting_item.field.as_ref()));
                 let field_renderer_or_warning =
                     field_renderer.ok_or("NO RENDERER").and_then(|renderer| {
-                        if cfg!(debug_assertions) && !found {
+                        if cfg!(debug_assertions)
+                            && !found
+                            && !is_unset_by_design(setting_item.field.json_path())
+                        {
                             Err("NO DEFAULT")
                         } else {
                             Ok(renderer)

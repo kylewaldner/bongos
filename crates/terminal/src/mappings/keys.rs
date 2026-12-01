@@ -44,10 +44,23 @@ impl TerminalModifiers {
     }
 }
 
+/// Which chord the terminal encodes as Meta (an ESC prefix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalMeta {
+    /// `alt` chords are Meta (non-macOS).
+    Alt,
+    /// `alt` chords are Meta (Option as Meta on macOS).
+    Option,
+    /// `cmd` chords are Meta.
+    Command,
+    /// No chord is Meta.
+    None,
+}
+
 pub(crate) fn to_esc_str(
     keystroke: &Keystroke,
     mode: Modes,
-    option_as_meta: bool,
+    meta: TerminalMeta,
 ) -> Option<Cow<'static, str>> {
     let modifiers = TerminalModifiers::new(keystroke);
 
@@ -210,19 +223,19 @@ pub(crate) fn to_esc_str(
         }
     }
 
-    if !cfg!(target_os = "macos") || option_as_meta {
-        let is_alt_lowercase_ascii =
-            modifiers == TerminalModifiers::Alt && keystroke.key.is_ascii();
-        let is_alt_uppercase_ascii =
-            keystroke.modifiers.alt && keystroke.modifiers.shift && keystroke.key.is_ascii();
-        if is_alt_lowercase_ascii || is_alt_uppercase_ascii {
-            let key = if is_alt_uppercase_ascii {
-                &keystroke.key.to_ascii_uppercase()
-            } else {
-                &keystroke.key
-            };
-            return Some(Cow::Owned(format!("\x1b{}", key)));
-        }
+    let m = keystroke.modifiers;
+    let (meta_held, meta_only) = match meta {
+        TerminalMeta::Alt | TerminalMeta::Option => (m.alt, modifiers == TerminalModifiers::Alt),
+        TerminalMeta::Command => (m.platform, m.platform && !m.alt && !m.control && !m.shift),
+        TerminalMeta::None => (false, false),
+    };
+    if (meta_only || (meta_held && m.shift)) && keystroke.key.is_ascii() {
+        let key = if m.shift {
+            keystroke.key.to_ascii_uppercase()
+        } else {
+            keystroke.key.clone()
+        };
+        return Some(Cow::Owned(format!("\x1b{}", key)));
     }
 
     None
@@ -272,7 +285,7 @@ mod test {
             key: "🖖🏻".to_string(), //2 char string
             key_char: None,
         };
-        assert_eq!(to_esc_str(&ks, Modes::NONE, false), None);
+        assert_eq!(to_esc_str(&ks, Modes::NONE, TerminalMeta::None), None);
     }
 
     #[test]
@@ -285,38 +298,77 @@ mod test {
         let left = Keystroke::parse("left").unwrap();
         let right = Keystroke::parse("right").unwrap();
 
-        assert_eq!(to_esc_str(&up, none, false), Some("\x1b[A".into()));
-        assert_eq!(to_esc_str(&down, none, false), Some("\x1b[B".into()));
-        assert_eq!(to_esc_str(&right, none, false), Some("\x1b[C".into()));
-        assert_eq!(to_esc_str(&left, none, false), Some("\x1b[D".into()));
+        assert_eq!(
+            to_esc_str(&up, none, TerminalMeta::None),
+            Some("\x1b[A".into())
+        );
+        assert_eq!(
+            to_esc_str(&down, none, TerminalMeta::None),
+            Some("\x1b[B".into())
+        );
+        assert_eq!(
+            to_esc_str(&right, none, TerminalMeta::None),
+            Some("\x1b[C".into())
+        );
+        assert_eq!(
+            to_esc_str(&left, none, TerminalMeta::None),
+            Some("\x1b[D".into())
+        );
 
-        assert_eq!(to_esc_str(&up, app_cursor, false), Some("\x1bOA".into()));
-        assert_eq!(to_esc_str(&down, app_cursor, false), Some("\x1bOB".into()));
-        assert_eq!(to_esc_str(&right, app_cursor, false), Some("\x1bOC".into()));
-        assert_eq!(to_esc_str(&left, app_cursor, false), Some("\x1bOD".into()));
+        assert_eq!(
+            to_esc_str(&up, app_cursor, TerminalMeta::None),
+            Some("\x1bOA".into())
+        );
+        assert_eq!(
+            to_esc_str(&down, app_cursor, TerminalMeta::None),
+            Some("\x1bOB".into())
+        );
+        assert_eq!(
+            to_esc_str(&right, app_cursor, TerminalMeta::None),
+            Some("\x1bOC".into())
+        );
+        assert_eq!(
+            to_esc_str(&left, app_cursor, TerminalMeta::None),
+            Some("\x1bOD".into())
+        );
 
         let home = Keystroke::parse("home").unwrap();
         let end = Keystroke::parse("end").unwrap();
-        assert_eq!(to_esc_str(&home, none, false), Some("\x1b[H".into()));
-        assert_eq!(to_esc_str(&end, none, false), Some("\x1b[F".into()));
-        assert_eq!(to_esc_str(&home, app_cursor, false), Some("\x1bOH".into()));
-        assert_eq!(to_esc_str(&end, app_cursor, false), Some("\x1bOF".into()));
+        assert_eq!(
+            to_esc_str(&home, none, TerminalMeta::None),
+            Some("\x1b[H".into())
+        );
+        assert_eq!(
+            to_esc_str(&end, none, TerminalMeta::None),
+            Some("\x1b[F".into())
+        );
+        assert_eq!(
+            to_esc_str(&home, app_cursor, TerminalMeta::None),
+            Some("\x1bOH".into())
+        );
+        assert_eq!(
+            to_esc_str(&end, app_cursor, TerminalMeta::None),
+            Some("\x1bOF".into())
+        );
 
         let shift_up = Keystroke::parse("shift-up").unwrap();
         let shift_down = Keystroke::parse("shift-down").unwrap();
         let shift_home = Keystroke::parse("shift-home").unwrap();
         let shift_end = Keystroke::parse("shift-end").unwrap();
-        assert_eq!(to_esc_str(&shift_up, none, false), Some("\x1b[1;2A".into()));
         assert_eq!(
-            to_esc_str(&shift_down, none, false),
+            to_esc_str(&shift_up, none, TerminalMeta::None),
+            Some("\x1b[1;2A".into())
+        );
+        assert_eq!(
+            to_esc_str(&shift_down, none, TerminalMeta::None),
             Some("\x1b[1;2B".into())
         );
         assert_eq!(
-            to_esc_str(&shift_home, none, false),
+            to_esc_str(&shift_home, none, TerminalMeta::None),
             Some("\x1b[1;2H".into())
         );
         assert_eq!(
-            to_esc_str(&shift_end, none, false),
+            to_esc_str(&shift_end, none, TerminalMeta::None),
             Some("\x1b[1;2F".into())
         );
     }
@@ -332,12 +384,12 @@ mod test {
                 to_esc_str(
                     &Keystroke::parse(&format!("ctrl-shift-{}", lower)).unwrap(),
                     mode,
-                    false
+                    TerminalMeta::None
                 ),
                 to_esc_str(
                     &Keystroke::parse(&format!("ctrl-{}", upper)).unwrap(),
                     mode,
-                    false
+                    TerminalMeta::None
                 ),
                 "On letter: {}/{}",
                 lower,
@@ -354,7 +406,7 @@ mod test {
                 to_esc_str(
                     &Keystroke::parse(&format!("alt-{}", character)).unwrap(),
                     Modes::NONE,
-                    true
+                    TerminalMeta::Option
                 )
                 .unwrap(),
                 format!("\x1b{}", character)
@@ -372,12 +424,45 @@ mod test {
                 to_esc_str(
                     &Keystroke::parse(&format!("alt-{}", key)).unwrap(),
                     Modes::NONE,
-                    true
+                    TerminalMeta::Option
                 )
                 .unwrap(),
                 format!("\x1b{}", key)
             );
         }
+    }
+
+    #[test]
+    fn command_meta_encodes_cmd_chords() {
+        let cmd_b = Keystroke::parse("cmd-b").unwrap();
+        let cmd_shift_b = Keystroke::parse("cmd-shift-b").unwrap();
+        let alt_b = Keystroke::parse("alt-b").unwrap();
+        let alt_shift_b = Keystroke::parse("alt-shift-b").unwrap();
+        let m = Modes::NONE;
+        assert_eq!(
+            to_esc_str(&cmd_b, m, TerminalMeta::Command),
+            Some("\x1bb".into())
+        );
+        assert_eq!(
+            to_esc_str(&cmd_shift_b, m, TerminalMeta::Command),
+            Some("\x1bB".into())
+        );
+        assert_eq!(to_esc_str(&cmd_b, m, TerminalMeta::Option), None);
+        assert_eq!(to_esc_str(&alt_b, m, TerminalMeta::Command), None);
+        assert_eq!(
+            to_esc_str(&alt_b, m, TerminalMeta::Option),
+            Some("\x1bb".into())
+        );
+        assert_eq!(
+            to_esc_str(&alt_b, m, TerminalMeta::Alt),
+            Some("\x1bb".into())
+        );
+        assert_eq!(
+            to_esc_str(&alt_shift_b, m, TerminalMeta::Option),
+            Some("\x1bB".into())
+        );
+        assert_eq!(to_esc_str(&alt_b, m, TerminalMeta::None), None);
+        assert_eq!(to_esc_str(&cmd_b, m, TerminalMeta::None), None);
     }
 
     #[test]
@@ -387,10 +472,16 @@ mod test {
         let mode = Modes::NONE;
 
         // Shift-enter should send line feed (newline)
-        assert_eq!(to_esc_str(&shift_enter, mode, false), Some("\x0a".into()));
+        assert_eq!(
+            to_esc_str(&shift_enter, mode, TerminalMeta::None),
+            Some("\x0a".into())
+        );
 
         // Regular enter should still send carriage return
-        assert_eq!(to_esc_str(&regular_enter, mode, false), Some("\x0d".into()));
+        assert_eq!(
+            to_esc_str(&regular_enter, mode, TerminalMeta::None),
+            Some("\x0d".into())
+        );
     }
 
     #[test]

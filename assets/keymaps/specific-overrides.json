@@ -108,6 +108,7 @@
       "ctrl-c ctrl-o": "navigation::ExportToMultibuffer",
       "ctrl-c ctrl-r": "navigation::ReplaceAll",
       "alt-%": "navigation::ToggleReplace",
+      "ctrl-c %": "navigation::ToggleReplace", // stand-in for M-% where Command is Meta
       "alt-r": "navigation::ToggleRegex",
       "alt-c": "navigation::ToggleCaseSensitive",
       "alt-w": "navigation::ToggleWholeWord",
@@ -144,6 +145,7 @@
       "ctrl-l": "isearch::Recenter",
       "ctrl-c ctrl-o": "isearch::Occur",
       "alt-%": "isearch::QueryReplace",
+      "ctrl-c %": "isearch::QueryReplace", // stand-in for M-% where Command is Meta
       "ctrl-alt-%": "isearch::QueryReplaceRegexp",
     },
   },

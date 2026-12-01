@@ -871,7 +871,7 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
 
 Emacs is the default base keymap, so a fresh install has these keys with no setting. They work in
 editors; terminals keep their own keys except C-c, C-g and the C-x chords C-x C-c, C-x C-f,
-C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS Command keys stay as they are in Zed.
+C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS, Command is Meta by default; see [Command or Option as Meta on macOS](docs/macos-meta-key.md).
 
 | Key | Command |
 |---|---|
