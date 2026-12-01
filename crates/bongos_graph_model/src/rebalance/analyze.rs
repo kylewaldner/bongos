@@ -3,14 +3,15 @@
 //! graph, the tasks over the project's size limit, and the numbers the report shows. Everything
 //! is computed on demand from the trees it is handed; nothing is stored.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bongos_lanes_model::{
     Chains, LaneTable, LiveFacts, PickGraph, Shape, TaskId as PickId, TaskState, critical_path,
     from_work_tree, parallel,
 };
 use bongos_project_repo_model::ChangeSummary;
-use bongos_work_model::deps::DepGraph;
+use bongos_work_model::deps::{DepGraph, effective_areas};
+use bongos_work_model::graph::child_order;
 use bongos_work_model::mentions::{self, MentionTarget};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{TaskId, TodoState};
@@ -225,10 +226,19 @@ pub fn analyze(
                 .collect()
         })
         .unwrap_or_default();
-    let deps = graph.dep_graph();
-    let top_order: Vec<String> = graph.top().iter().map(|id| id.0.clone()).collect();
-    let areas_of =
-        |id: &str| -> Vec<String> { graph.areas(&PickId::new(id)).into_iter().collect() };
+    // The project's own tree, top group included: the planned order is the top group's children.
+    let (deps, top_order, area_tags) = match change.projects.first() {
+        Some(project) => (
+            DepGraph::from_project(&project.task),
+            child_order(&project.task)
+                .into_iter()
+                .filter_map(|task| task.id().map(str::to_string))
+                .collect(),
+            effective_areas(&project.task),
+        ),
+        None => (DepGraph::from_nodes([]), Vec::new(), HashMap::new()),
+    };
+    let areas_of = |id: &str| -> Vec<String> { area_tags.get(id).cloned().unwrap_or_default() };
     let mut conflicts = BTreeSet::new();
     for id in &part {
         let Some(task) = graph.task(&PickId::new(*id)) else {
