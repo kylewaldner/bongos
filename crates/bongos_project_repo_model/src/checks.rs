@@ -27,6 +27,7 @@ pub use declared::{
     SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
+pub(crate) use no_cycle::dep_graph;
 pub use no_cycle::no_cycle;
 pub use no_state::no_state;
 pub use outcome::{AmendOutcome, CheckOutcome, CheckPhase, Stamp};

@@ -24,7 +24,7 @@ pub use split::{
     RESERVED_STATE_KEYS, TaskDefinition, TaskStateRecord, TodoDefinition, TodoStateRecord, join,
     reserved_keys_in, split,
 };
-pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, summarize};
+pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
 
 #[cfg(test)]
 mod change_record_tests;

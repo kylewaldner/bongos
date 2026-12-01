@@ -225,6 +225,15 @@ impl LandingView {
                     },
                     text: change_text(listed, now, stale_after_days),
                 });
+                for finding in &listed.findings {
+                    rows.push(Row {
+                        target: RowTarget::Change {
+                            change_id: listed.row.change_id.clone(),
+                            state: listed.row.state,
+                        },
+                        text: format!("  warning: {finding}"),
+                    });
+                }
                 if let Some(amended) = &listed.amended {
                     rows.push(Row {
                         target: RowTarget::Amended {
