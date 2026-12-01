@@ -1,0 +1,690 @@
+//! Open scratch notes and their autosave.
+//!
+//! One global [`ScratchNotes`] entity holds the note store and a registry of open notes. Every
+//! view of a note, in any pane or window of the process, gets the same Markdown [`Buffer`], so
+//! two windows see each other's typing at once and the note is written once.
+//!
+//! Each open note has an [`Autosave`] machine. Edits feed it; an executor timer fires the write
+//! it asks for. The write takes a snapshot of the buffer (a cheap clone) and turns it into text, a
+//! digest and a store write on a background task, with the store behind a mutex that is held for
+//! that one write only. Autosave never edits the buffer, so undo and redo are as without it.
+//! Flushes write at once: the last view released (then the buffer is dropped), a window
+//! deactivated, an explicit [`ScratchNotes::flush`] and quitting.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use bongos_scratch_model::autosave::Autosave;
+use bongos_scratch_model::{
+    Fingerprint, NoteId, NoteStore, ScratchClock, ScratchDirs, WriteOutcome,
+};
+use chrono::{DateTime, Utc};
+use futures::FutureExt as _;
+use futures::future::Shared;
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task,
+    Window, WindowId,
+};
+use language::{Buffer, BufferEvent, Language, LanguageRegistry};
+use parking_lot::Mutex;
+use settings::{Settings as _, SettingsStore};
+use text::{LineEnding, Rope};
+use workspace::Workspace;
+
+use crate::ScratchSettings;
+
+/// What a failed autosave says, followed by the error.
+pub const NOT_SAVED_PREFIX: &str = "Scratch note not saved: ";
+
+/// Events of [`ScratchNotes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScratchNotesEvent {
+    /// The notes on disk changed: the store loaded, or a note was written.
+    NotesChanged,
+    /// A note could not be saved; sent once per streak of failures, with the echoed message.
+    NotSaved { id: NoteId, message: SharedString },
+}
+
+struct GlobalScratchNotes(Entity<ScratchNotes>);
+
+impl Global for GlobalScratchNotes {}
+
+/// Creates the global [`ScratchNotes`] over `dirs`, with `clock` for the dates written to the
+/// index. The store is opened on a background task as soon as `scratch.enabled` is on.
+pub fn init_notes(
+    dirs: ScratchDirs,
+    clock: Arc<dyn ScratchClock>,
+    languages: Arc<LanguageRegistry>,
+    cx: &mut App,
+) -> Entity<ScratchNotes> {
+    let notes = cx.new(|cx| ScratchNotes::new(dirs, clock, languages, cx));
+    cx.set_global(GlobalScratchNotes(notes.clone()));
+    let observed = notes.downgrade();
+    cx.observe_new(move |_: &mut Workspace, window, cx| {
+        if let (Some(window), Some(notes)) = (window, observed.upgrade()) {
+            notes.update(cx, |notes, cx| notes.observe_window(window, cx));
+        }
+    })
+    .detach();
+    notes
+}
+
+/// The text of a note as read from disk, ready to become a buffer.
+pub(crate) struct LoadedText {
+    rope: Rope,
+    line_ending: LineEnding,
+    /// The file's fingerprint, `None` when the note has no file yet.
+    print: Option<Fingerprint>,
+}
+
+impl LoadedText {
+    /// Normalizes the line endings of `text` and builds its rope. Runs on a background task.
+    pub(crate) fn new(mut text: String, print: Option<Fingerprint>) -> Self {
+        let line_ending = LineEnding::detect(&text);
+        LineEnding::normalize(&mut text);
+        Self {
+            rope: Rope::from(text.as_str()),
+            line_ending,
+            print,
+        }
+    }
+}
+
+/// What one background write did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Saved {
+    Written(Fingerprint),
+    /// The file already held the text, or a later write already covered this one, or the text is
+    /// only whitespace and the note has no file yet: nothing was written.
+    Unchanged,
+    /// The file changed under this process; it was left untouched.
+    Conflict,
+}
+
+/// What this process last knew of a note's file.
+#[derive(Default)]
+struct DiskNote {
+    /// The fingerprint read or written last, `None` while the note has no file.
+    print: Option<Fingerprint>,
+    /// The autosave version the last successful write covered.
+    written: u64,
+}
+
+/// The store and what this process knows of each note's file, behind one mutex.
+struct Disk {
+    dirs: ScratchDirs,
+    clock: Arc<dyn ScratchClock>,
+    /// `None` until the store is opened; a failed open is tried again by the next call.
+    store: Option<NoteStore>,
+    notes: HashMap<NoteId, DiskNote>,
+    #[cfg(test)]
+    fail_writes: Option<String>,
+}
+
+impl Disk {
+    /// Opens the store if it is not open yet. Whoever locks first opens it, so a write that comes
+    /// before the load waits for the load.
+    fn ensure_open(&mut self) -> io::Result<()> {
+        if self.store.is_none() {
+            let (store, report) = NoteStore::open(self.dirs.clone(), self.clock.clone())?;
+            if let Some(error) = &report.index_error {
+                log::warn!("scratch notes: saving the index failed: {error}");
+            }
+            if report.damaged_index.is_some() {
+                log::warn!("scratch notes: the index was damaged and has been rebuilt");
+            }
+            self.store = Some(store);
+        }
+        Ok(())
+    }
+}
+
+fn not_open() -> io::Error {
+    io::Error::other("the scratch notes folder is not open")
+}
+
+/// Reads a note's text under the store mutex, then builds its rope outside it. A note with no
+/// file yet reads as empty. Runs on a background task.
+fn read_text(disk: &Mutex<Disk>, id: &NoteId) -> io::Result<LoadedText> {
+    let (text, print) = {
+        let mut guard = disk.lock();
+        let disk = &mut *guard;
+        disk.ensure_open()?;
+        let store = disk.store.as_ref().ok_or_else(not_open)?;
+        let (text, print) = match store.read_note(id) {
+            Ok((text, print)) => (text, Some(print)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (String::new(), None),
+            Err(error) => return Err(error),
+        };
+        disk.notes.insert(
+            id.clone(),
+            DiskNote {
+                print: print.clone(),
+                written: 0,
+            },
+        );
+        (text, print)
+    };
+    Ok(LoadedText::new(text, print))
+}
+
+/// Writes `snapshot` as version `version` of the note. The text and its digest are made before
+/// the store mutex is taken, which is then held for this one write. Runs on a background task.
+fn write_text(
+    disk: &Mutex<Disk>,
+    id: &NoteId,
+    version: u64,
+    snapshot: text::BufferSnapshot,
+    edited_at: DateTime<Utc>,
+) -> io::Result<Saved> {
+    let text: String =
+        text::chunks_with_line_ending(snapshot.as_rope(), snapshot.line_ending()).collect();
+    let digest = Fingerprint::of(text.as_bytes(), edited_at).digest;
+    let mut guard = disk.lock();
+    let disk = &mut *guard;
+    disk.ensure_open()?;
+    let note = disk.notes.entry(id.clone()).or_default();
+    // A quit flush may race the write in flight; whichever covers the later version wins.
+    if version <= note.written {
+        return Ok(Saved::Unchanged);
+    }
+    let unchanged = match &note.print {
+        Some(print) => print.digest == digest,
+        // A note that was never written gets its file at the first text that is not blank.
+        None => text.trim().is_empty(),
+    };
+    if unchanged {
+        note.written = version;
+        return Ok(Saved::Unchanged);
+    }
+    #[cfg(test)]
+    if let Some(error) = &disk.fail_writes {
+        return Err(io::Error::other(error.clone()));
+    }
+    let store = disk.store.as_mut().ok_or_else(not_open)?;
+    match store.write_note(id, &text, edited_at, note.print.as_ref())? {
+        WriteOutcome::Written(print) => {
+            note.print = Some(print.clone());
+            note.written = version;
+            Ok(Saved::Written(print))
+        }
+        WriteOutcome::Unchanged => {
+            note.print = store.fingerprint(id).or(note.print.take());
+            note.written = version;
+            Ok(Saved::Unchanged)
+        }
+        WriteOutcome::Conflict => Ok(Saved::Conflict),
+    }
+}
+
+/// A note being read from disk; every view asked for meanwhile waits on the same task.
+struct Loading {
+    views: usize,
+    task: Shared<Task<Result<Entity<Buffer>, SharedString>>>,
+}
+
+/// One open note.
+struct OpenNote {
+    buffer: Entity<Buffer>,
+    autosave: Autosave,
+    /// How many views hold the buffer.
+    views: usize,
+    /// The fingerprint of the note's file as last read or written, `None` while it has none.
+    disk: Option<Fingerprint>,
+    /// The time of the newest edit, by the injected clock: the modified date of the next write.
+    edited_at: DateTime<Utc>,
+    /// The timer of the next write and when it fires.
+    timer: Option<Task<()>>,
+    timer_at: Option<Instant>,
+    /// The write in flight.
+    write: Option<Task<()>>,
+    /// The last write failed; the failure was echoed and is not echoed again until one succeeds.
+    failing: bool,
+    /// The last write was refused because the file changed under this process.
+    conflicted: bool,
+    /// The last view was released: the buffer is dropped once nothing is pending.
+    closing: bool,
+    _edits: Subscription,
+}
+
+/// The open scratch notes of the process and their autosave.
+pub struct ScratchNotes {
+    disk: Arc<Mutex<Disk>>,
+    clock: Arc<dyn ScratchClock>,
+    languages: Arc<LanguageRegistry>,
+    /// The background task that opens the store, started once.
+    load: Option<Task<()>>,
+    loading: HashMap<NoteId, Loading>,
+    open: HashMap<NoteId, OpenNote>,
+    windows: HashMap<WindowId, Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ScratchNotesEvent> for ScratchNotes {}
+
+impl ScratchNotes {
+    fn new(
+        dirs: ScratchDirs,
+        clock: Arc<dyn ScratchClock>,
+        languages: Arc<LanguageRegistry>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let disk = Arc::new(Mutex::new(Disk {
+            dirs,
+            clock: clock.clone(),
+            store: None,
+            notes: HashMap::new(),
+            #[cfg(test)]
+            fail_writes: None,
+        }));
+        let subscriptions = vec![
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                if ScratchSettings::get_global(cx).enabled {
+                    this.ensure_loading(cx);
+                }
+            }),
+            cx.on_app_quit(Self::flush_on_quit),
+        ];
+        let mut this = Self {
+            disk,
+            clock,
+            languages,
+            load: None,
+            loading: HashMap::new(),
+            open: HashMap::new(),
+            windows: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        if ScratchSettings::get_global(cx).enabled {
+            this.ensure_loading(cx);
+        }
+        this
+    }
+
+    /// The global registry, once [`init_notes`] has run.
+    pub fn global(cx: &App) -> Option<Entity<ScratchNotes>> {
+        cx.try_global::<GlobalScratchNotes>()
+            .map(|global| global.0.clone())
+    }
+
+    /// Starts opening the store on a background task, once.
+    fn ensure_loading(&mut self, cx: &mut Context<Self>) {
+        if self.load.is_some() {
+            return;
+        }
+        let disk = self.disk.clone();
+        let open = cx.background_spawn(async move { disk.lock().ensure_open() });
+        self.load = Some(cx.spawn(async move |this, cx| match open.await {
+            Ok(()) => {
+                this.update(cx, |_, cx| cx.emit(ScratchNotesEvent::NotesChanged))
+                    .ok();
+            }
+            // The next read or write tries again.
+            Err(error) => log::error!("scratch notes: opening the folder failed: {error}"),
+        }));
+    }
+
+    /// A new note's id. Nothing is written until the note has text (a whitespace-only note
+    /// never gets a file).
+    pub fn new_note(&mut self, cx: &mut Context<Self>) -> NoteId {
+        self.ensure_loading(cx);
+        let now = self.clock.now();
+        loop {
+            let id = NoteId::new(now, &mut rand::rng());
+            if !self.open.contains_key(&id) && !self.loading.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// The note's one buffer, for one more view; give it back with [`ScratchNotes::release`].
+    /// The file is read and its rope built on a background task; a note with no file opens
+    /// empty.
+    pub fn open_buffer(
+        &mut self,
+        id: NoteId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Buffer>>> {
+        self.ensure_loading(cx);
+        if let Some(note) = self.open.get_mut(&id) {
+            note.views += 1;
+            note.closing = false;
+            return Task::ready(Ok(note.buffer.clone()));
+        }
+        if !self.loading.contains_key(&id) {
+            let task = self.load_note(id.clone(), cx).shared();
+            self.loading.insert(id.clone(), Loading { views: 0, task });
+        }
+        let Some(loading) = self.loading.get_mut(&id) else {
+            return Task::ready(Err(anyhow!("scratch note {id} is not loading")));
+        };
+        loading.views += 1;
+        let task = loading.task.clone();
+        cx.spawn(async move |_, _| task.await.map_err(|error| anyhow!(error)))
+    }
+
+    fn load_note(
+        &mut self,
+        id: NoteId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Buffer>, SharedString>> {
+        let disk = self.disk.clone();
+        let languages = self.languages.clone();
+        cx.spawn(async move |this, cx| {
+            let read_id = id.clone();
+            let loaded = cx
+                .background_spawn(async move { read_text(&disk, &read_id) })
+                .await;
+            let language = languages.language_for_name("Markdown").await.ok();
+            this.update(cx, |this, cx| this.finish_open(id, loaded, language, cx))
+                .map_err(|error| SharedString::from(error.to_string()))
+                .and_then(|result| result)
+        })
+    }
+
+    /// The foreground part of opening: wraps the text read in the background into the note's
+    /// buffer and registers it.
+    pub(crate) fn finish_open(
+        &mut self,
+        id: NoteId,
+        loaded: io::Result<LoadedText>,
+        language: Option<Arc<Language>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<Buffer>, SharedString> {
+        let views = self.loading.remove(&id).map_or(1, |loading| loading.views);
+        let loaded = loaded.map_err(|error| {
+            log::error!("scratch notes: reading note {id} failed: {error}");
+            SharedString::from(format!("Scratch note not opened: {error}"))
+        })?;
+        let languages = self.languages.clone();
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local_normalized(loaded.rope, loaded.line_ending, cx);
+            buffer.set_language_registry(languages);
+            if language.is_some() {
+                buffer.set_language(language, cx);
+            }
+            buffer
+        });
+        let edited_id = id.clone();
+        let edits = cx.subscribe(&buffer, move |this, _, event, cx| {
+            if let BufferEvent::Edited { .. } = event {
+                this.buffer_edited(&edited_id, cx);
+            }
+        });
+        let delay = Duration::from_millis(ScratchSettings::get_global(cx).autosave_delay);
+        self.open.insert(
+            id.clone(),
+            OpenNote {
+                buffer: buffer.clone(),
+                autosave: Autosave::new(delay),
+                views,
+                disk: loaded.print,
+                edited_at: self.clock.now(),
+                timer: None,
+                timer_at: None,
+                write: None,
+                failing: false,
+                conflicted: false,
+                closing: views == 0,
+                _edits: edits,
+            },
+        );
+        self.close_if_done(&id);
+        Ok(buffer)
+    }
+
+    /// Gives back one view of the note. When the last view goes, the note is written at once
+    /// and its buffer (and so its undo history) dropped.
+    pub fn release(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        if let Some(loading) = self.loading.get_mut(id) {
+            loading.views = loading.views.saturating_sub(1);
+            return;
+        }
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        note.views = note.views.saturating_sub(1);
+        if note.views == 0 {
+            note.closing = true;
+            note.autosave.flush();
+            self.schedule(id, cx);
+            self.close_if_done(id);
+        }
+    }
+
+    /// Writes the note's pending edits now (`save`).
+    pub fn flush(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        if let Some(note) = self.open.get_mut(id) {
+            note.autosave.flush();
+            self.schedule(id, cx);
+        }
+    }
+
+    /// Writes every open note's pending edits now.
+    pub fn flush_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<NoteId> = self.open.keys().cloned().collect();
+        for id in ids {
+            self.flush(&id, cx);
+        }
+    }
+
+    /// Flushes every open note when `window` is deactivated. Every workspace window is observed
+    /// by [`init_notes`]; observing a window twice does nothing.
+    pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let window_id = window.window_handle().window_id();
+        if self.windows.contains_key(&window_id) {
+            return;
+        }
+        let subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.flush_all(cx);
+            }
+        });
+        self.windows.insert(window_id, subscription);
+    }
+
+    /// The buffer of an open note.
+    pub fn buffer(&self, id: &NoteId) -> Option<Entity<Buffer>> {
+        self.open.get(id).map(|note| note.buffer.clone())
+    }
+
+    /// Whether the note has edits that are not on disk yet.
+    pub fn pending(&self, id: &NoteId) -> bool {
+        self.open
+            .get(id)
+            .is_some_and(|note| note.autosave.pending())
+    }
+
+    /// The `BufferEvent::Edited` handler: records the edit and sets the timer of the write.
+    pub(crate) fn buffer_edited(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let edited_at = self.clock.now();
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        note.autosave.edited(now);
+        note.edited_at = edited_at;
+        self.schedule(id, cx);
+    }
+
+    /// Starts the write the machine asks for now, or sets a timer for when it will.
+    fn schedule(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        match note.autosave.due(now) {
+            None => {
+                note.timer = None;
+                note.timer_at = None;
+            }
+            Some(at) if at <= now => {
+                note.timer = None;
+                note.timer_at = None;
+                self.start_write(id, cx);
+            }
+            Some(at) => {
+                if note.timer_at == Some(at) {
+                    return;
+                }
+                note.timer_at = Some(at);
+                let id = id.clone();
+                note.timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(at - now).await;
+                    this.update(cx, |this, cx| {
+                        if let Some(note) = this.open.get_mut(&id) {
+                            note.timer_at = None;
+                        }
+                        this.schedule(&id, cx);
+                    })
+                    .ok();
+                }));
+            }
+        }
+    }
+
+    /// The timer's work: takes the buffer's snapshot and spawns its write. One write per note is
+    /// in flight at a time.
+    pub(crate) fn start_write(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        if note.write.is_some() || !note.autosave.pending() {
+            return;
+        }
+        let version = note.autosave.version();
+        note.autosave.write_started(version);
+        let snapshot = note.buffer.read(cx).text_snapshot();
+        let edited_at = note.edited_at;
+        let disk = self.disk.clone();
+        let write_id = id.clone();
+        let write = cx.background_spawn(async move {
+            write_text(&disk, &write_id, version, snapshot, edited_at)
+        });
+        let id = id.clone();
+        note.write = Some(cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |this, cx| this.write_finished(&id, result, cx))
+                .ok();
+        }));
+    }
+
+    fn write_finished(&mut self, id: &NoteId, result: io::Result<Saved>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(note) = self.open.get_mut(id) else {
+            return;
+        };
+        note.write = None;
+        let mut event = None;
+        match result {
+            Ok(Saved::Written(print)) => {
+                note.disk = Some(print);
+                note.autosave.write_finished(true, now);
+                note.failing = false;
+                note.conflicted = false;
+                event = Some(ScratchNotesEvent::NotesChanged);
+            }
+            Ok(Saved::Unchanged) => {
+                note.autosave.write_finished(true, now);
+                note.failing = false;
+                note.conflicted = false;
+            }
+            Ok(Saved::Conflict) => {
+                // The file changed under this process. The text stays in the buffer and pending,
+                // and the write is tried again after a delay; keeping it as a separate note is
+                // handled elsewhere.
+                note.autosave.write_finished(false, now);
+                if !note.conflicted {
+                    note.conflicted = true;
+                    log::warn!("scratch notes: note {id} changed on disk; its edits stay unsaved");
+                }
+            }
+            Err(error) => {
+                note.autosave.write_finished(false, now);
+                if !note.failing {
+                    note.failing = true;
+                    let message = SharedString::from(format!("{NOT_SAVED_PREFIX}{error}"));
+                    log::error!("scratch notes: writing note {id} failed: {error}");
+                    event = Some(ScratchNotesEvent::NotSaved {
+                        id: id.clone(),
+                        message,
+                    });
+                }
+            }
+        }
+        if let Some(event) = event {
+            if let ScratchNotesEvent::NotSaved { message, .. } = &event {
+                echo(message.clone(), cx);
+            }
+            cx.emit(event);
+        }
+        self.schedule(id, cx);
+        self.close_if_done(id);
+    }
+
+    /// Drops a released note's buffer once nothing is pending or in flight.
+    fn close_if_done(&mut self, id: &NoteId) {
+        let done = self.open.get(id).is_some_and(|note| {
+            note.closing && note.views == 0 && note.write.is_none() && !note.autosave.pending()
+        });
+        if done {
+            self.open.remove(id);
+        }
+    }
+
+    /// Writes every note with pending edits before the app quits, whatever is in flight.
+    fn flush_on_quit(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        let mut writes = Vec::new();
+        for (id, note) in &self.open {
+            if !note.autosave.pending() {
+                continue;
+            }
+            let version = note.autosave.version();
+            let snapshot = note.buffer.read(cx).text_snapshot();
+            let edited_at = note.edited_at;
+            let disk = self.disk.clone();
+            let id = id.clone();
+            writes.push(cx.background_spawn(async move {
+                match write_text(&disk, &id, version, snapshot, edited_at) {
+                    Ok(Saved::Conflict) => {
+                        log::warn!("scratch notes: note {id} changed on disk; not saved at quit")
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::error!("scratch notes: saving note {id} at quit failed: {error}")
+                    }
+                }
+            }));
+        }
+        async move {
+            futures::future::join_all(writes).await;
+        }
+    }
+
+    /// Makes every write fail with `error` (or succeed again with `None`).
+    #[cfg(test)]
+    pub(crate) fn fail_writes(&self, error: Option<&str>) {
+        self.disk.lock().fail_writes = error.map(str::to_string);
+    }
+
+    /// Whether the note's buffer is held by the registry.
+    #[cfg(test)]
+    pub(crate) fn is_open(&self, id: &NoteId) -> bool {
+        self.open.contains_key(id)
+    }
+}
+
+/// Echoes `message` in the active window, or the first one; with no window it is only logged.
+fn echo(message: SharedString, cx: &mut App) {
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            bongos_minibuffer::message(window, cx, message)
+        })
+        .ok();
+}

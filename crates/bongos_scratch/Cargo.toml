@@ -13,18 +13,29 @@ path = "src/bongos_scratch.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
 bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
+bongos_scratch_model.workspace = true
+chrono.workspace = true
 command_palette_hooks.workspace = true
+futures.workspace = true
 gpui.workspace = true
+language.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
 settings.workspace = true
+text.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
 bongos_emacs.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 workspace = { workspace = true, features = ["test-support"] }
