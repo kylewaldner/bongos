@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use bongos_builder_model::help::FORMAT;
-use bongos_builder_model::{next_number, print};
+use bongos_builder_model::{next_number, print_with};
 use bongos_chat::ContextExtension;
 use bongos_work::WorkStore;
 use bongos_work::model::layout::proposal_file;
@@ -53,7 +53,8 @@ impl ContextExtension for BuilderContext {
             return Some(pointer_section(&format_path));
         };
         let live = live::collect(&tree, cx);
-        let printed = task_id.and_then(|id| print(&tree, id, &live));
+        let cross_task_edges = live::cross_task_edges(cx);
+        let printed = task_id.and_then(|id| print_with(&tree, id, &live, cross_task_edges));
         Some(plan_section(
             &format_path,
             task,

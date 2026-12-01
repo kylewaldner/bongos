@@ -14,8 +14,7 @@ use std::sync::Arc;
 use bongos_builder_model::grammar::{kind_name, unblock_name};
 use bongos_builder_model::validate::ProposalFile;
 use bongos_builder_model::{
-    Checks, Choices, Edge, LiveSet, Node, Op, Parsed, Problem, Severity, TaskRef, diff, parse,
-    validate,
+    Checks, Edge, LiveSet, Node, Op, Parsed, Problem, Severity, TaskRef, diff, parse, validate,
 };
 use bongos_work::WorkStore;
 use bongos_work::model::Kind;
@@ -116,11 +115,12 @@ pub(crate) fn analyze(
             number,
             task_id: task_id.to_string(),
         }),
+        cross_task_edges: workflow_names.cross_task_edges,
     };
     let mut problems = parsed.problems.clone();
     problems.extend(validate(&parsed, tree, &checks));
     problems.sort_by_key(|problem| problem.line);
-    let diff = diff(&parsed, tree, live, &Choices::default());
+    let diff = diff(&parsed, tree, live, &workflow_names.choices());
     let mut ops: HashMap<&str, Mark> = HashMap::new();
     for op in &diff.ops {
         let (id, mark) = match op {
@@ -131,15 +131,20 @@ pub(crate) fn analyze(
             Op::AddEdge {
                 from: TaskRef::Existing { id, .. },
                 ..
+            }
+            | Op::AddDependency {
+                from: TaskRef::Existing { id, .. },
+                ..
             } => (id.as_str(), Mark::Changed),
             Op::Rename { id, .. }
             | Op::SetKind { id, .. }
             | Op::SetPlannedResult { id, .. }
             | Op::Todos { id, .. }
             | Op::RemoveEdge { id, .. }
+            | Op::RemoveDependency { id, .. }
             | Op::Move { id, .. }
             | Op::PlanDone { id, .. } => (id.as_str(), Mark::Changed),
-            Op::Create { .. } | Op::AddEdge { .. } => continue,
+            Op::Create { .. } | Op::AddEdge { .. } | Op::AddDependency { .. } => continue,
         };
         let entry = ops.entry(id).or_insert(mark);
         *entry = (*entry).max(mark);

@@ -31,8 +31,8 @@ use std::time::SystemTime;
 
 use bongos_builder_model::apply::{APPLIED_EVENT, Request, file_hash};
 use bongos_builder_model::{
-    By, Choices, Diff, KeeperSource, LiveSet, Op, Parsed, Severity, applied_summary, diff,
-    fingerprint, parse,
+    By, Diff, KeeperSource, LiveSet, Op, Parsed, Severity, applied_summary, diff, fingerprint,
+    parse,
 };
 use bongos_chat::ChatStore;
 use bongos_work::model::commands::{Change, Context as WorkContext, Outcome, Write};
@@ -344,6 +344,7 @@ fn classify(
     let Some(task_id) = task.id() else {
         return (Status::Pending, false);
     };
+    let choices = workflow_names.choices();
     let analysis = view::analyze(
         text,
         number,
@@ -357,7 +358,7 @@ fn classify(
     if errors > 0 {
         return (Status::Problems(errors), false);
     }
-    let diff = diff(&analysis.parsed, tree, live, &Choices::default());
+    let diff = diff(&analysis.parsed, tree, live, &choices);
     if diff.is_empty() {
         return (Status::Untouched, false);
     }
@@ -490,6 +491,7 @@ pub(crate) fn auto_apply_command(
 ) -> Outcome {
     let text =
         std::str::from_utf8(bytes).map_err(|_| format!("proposal {number} is not UTF-8 text"))?;
+    let choices = workflow_names.choices();
     let analysis = view::analyze(
         text,
         number,
@@ -504,7 +506,6 @@ pub(crate) fn auto_apply_command(
         return Err(format!("proposal {number} has errors"));
     }
     let parsed = analysis.parsed;
-    let choices = Choices::default();
     let diff = diff(&parsed, tree, live, &choices);
     if let Some(reason) = wait_reason(&parsed, &diff, number, tree, chats, switch) {
         return Err(format!("not applied on its own: {reason}"));
