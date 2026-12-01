@@ -18,9 +18,12 @@ pub mod uninstall;
 pub mod validate;
 
 pub use catalog::{Machine, MatchScore, suggest};
+pub use classify::{ChangeClass, ProfileChange};
 pub use format::{Profile, ProfileProblem, parse_profile};
 pub use layers::{Layer, Sources, effective};
 pub use validate::validate;
 
+#[cfg(test)]
+mod classify_tests;
 #[cfg(test)]
 mod model_tests;

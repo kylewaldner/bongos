@@ -13,6 +13,7 @@ pub mod applied;
 pub mod approval;
 pub mod cli_path;
 pub mod command_line;
+pub mod commits;
 pub mod confirmation;
 pub mod definition_files;
 pub mod exporter;
@@ -22,6 +23,7 @@ pub mod install;
 pub mod install_view;
 pub mod landing;
 pub mod lane_source;
+pub mod lane_values;
 pub mod pool_source;
 pub mod preflight;
 pub mod profile_settings;
@@ -134,6 +136,7 @@ fn sync(cx: &mut App) {
     LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
     ProfileExporter::register();
+    lane_source::register(cx);
 }
 
 #[cfg(test)]
@@ -142,5 +145,7 @@ mod approval_tests;
 mod exporter_tests;
 #[cfg(test)]
 mod landing_tests;
+#[cfg(test)]
+mod lane_source_tests;
 #[cfg(test)]
 mod profiles_tests;
