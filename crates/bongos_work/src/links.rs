@@ -7,7 +7,7 @@ use bongos_work_model::derive::{self, Shape};
 use bongos_work_model::graph::state_label;
 use bongos_work_model::rules::{EdgeKind, Place};
 use bongos_work_model::store::{Task, WorkTree};
-use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
+use bongos_work_model::{EdgeScope, Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
 use gpui::{Context, Window};
 use workspace::Workspace;
 
@@ -221,7 +221,15 @@ fn add_edge(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
                                 Some(model::default_unblock(kind)),
                                 Box::new(move |point, workspace, window, cx| {
                                     submit(workspace, window, cx, move |tree, ctx| {
-                                        model::add_edge(tree, ctx, &id, &target, kind, Some(point))
+                                        model::add_edge(
+                                            tree,
+                                            ctx,
+                                            &id,
+                                            &target,
+                                            kind,
+                                            Some(point),
+                                            EdgeScope::Siblings,
+                                        )
                                     })
                                 }),
                             )
@@ -253,7 +261,7 @@ fn remove_edge(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                 "Remove which edge?",
                 Box::new(move |target, workspace, window, cx| {
                     submit(workspace, window, cx, move |tree, ctx| {
-                        model::remove_edge(tree, ctx, &id, &target)
+                        model::remove_edge(tree, ctx, &id, &target, EdgeScope::Siblings)
                     })
                 }),
             )
@@ -325,7 +333,14 @@ fn set_unblock_point(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
                         None,
                         Box::new(move |point, workspace, window, cx| {
                             submit(workspace, window, cx, move |tree, ctx| {
-                                model::set_unblock_point(tree, ctx, &id, &target, point)
+                                model::set_unblock_point(
+                                    tree,
+                                    ctx,
+                                    &id,
+                                    &target,
+                                    point,
+                                    EdgeScope::Siblings,
+                                )
                             })
                         }),
                     )
