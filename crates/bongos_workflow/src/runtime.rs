@@ -1268,6 +1268,21 @@ impl<R: Runner> Runtime<R> {
         Ok(())
     }
 
+    /// Refuses the start of run `id`: appends a failed `Ended` with `failure`, then `Cancelled`,
+    /// which closes the run out so it never counts as active.
+    pub fn refuse_start(&mut self, id: &str, failure: Failure) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        self.runs[index].append(Event::Ended {
+            state: record::EndState::Failed,
+            failure: Some(failure),
+            note: None,
+        });
+        self.runs[index].append(Event::Cancelled);
+        self.hold(index);
+        self.notify_drained();
+        Ok(())
+    }
+
     /// Pauses run `id`: appends `Paused`. No new key starts; the running ones finish, and the
     /// run ends once nothing is left to do (the scheduler's paused rule).
     pub fn pause(&mut self, id: &str) -> Result<(), RuntimeError> {

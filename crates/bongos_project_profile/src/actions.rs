@@ -47,7 +47,40 @@ pub const ONE_PROJECT_MESSAGE: &str = "Open one project repository to use its pr
 /// The file `project profile: dump` writes in the logs folder.
 pub const DUMP_FILE: &str = "project-profile.txt";
 
-pub fn init(_cx: &mut App) {}
+pub fn init(cx: &mut App) {
+    cx.observe_new(
+        |workspace: &mut Workspace, _, cx: &mut Context<Workspace>| {
+            watch_refusals(workspace, cx);
+        },
+    )
+    .detach();
+}
+
+/// Shows a notification in the window for every run the preflight refuses, with the problems and
+/// a button that runs `project profile: verify`.
+fn watch_refusals(_workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(profiles) = ProjectProfiles::try_global(cx).cloned() else {
+        return;
+    };
+    let events = profiles.events();
+    cx.spawn(async move |workspace, cx| {
+        crate::run_preflight::pump_refusals(events, |message| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.show_toast(
+                        Toast::new(NotificationId::unique::<ProjectProfileToast>(), message)
+                            .on_click(crate::run_preflight::VERIFY_BUTTON, |window, cx| {
+                                window.dispatch_action(Box::new(project_profile::Verify), cx)
+                            }),
+                        cx,
+                    )
+                })
+                .is_ok()
+        })
+        .await;
+    })
+    .detach();
+}
 
 /// Every action of this feature, for hiding them from the command palette.
 pub fn action_types() -> Vec<TypeId> {
