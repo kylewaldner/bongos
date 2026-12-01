@@ -102,9 +102,9 @@ pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
-    HOST_PREFIX, HostDispatcher, LanesPayload, ProjectLanesHost, WINDOW_PREFIX, dispatcher_running,
-    drain_dispatcher, ensure_window_lanes, live_facts, live_facts_on_disk, pick_now_in,
-    register_host,
+    HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
+    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes, live_facts,
+    live_facts_on_disk, pick_now_in, register_host,
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
@@ -217,6 +217,8 @@ pub fn init(cx: &mut App) {
 mod accept_graph_tests;
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod area_exemption_view_tests;
 #[cfg(test)]
 mod create_tests;
 #[cfg(test)]
