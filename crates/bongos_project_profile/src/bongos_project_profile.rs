@@ -140,6 +140,8 @@ fn sync(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod applied_tests;
+#[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
 mod exporter_tests;
