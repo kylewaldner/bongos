@@ -1064,3 +1064,180 @@ fn a_proposal_reads_from_json_and_refuses_unknown_fields() {
         .is_err()
     );
 }
+
+const DEPENDS_ON_ZED: &str = "depends_on = [{ id = \"zed\", unblock = \"merged\" }]\n";
+
+/// Master plus `zed`, a new complete top-level task tagged `editor` that comes after every other
+/// top-level task by name, with `extra` lines, and `a` rewritten with `a_extra` lines.
+fn zed_files(zed_extra: &str, a_goal: &str, a_extra: &str) -> BTreeMap<String, String> {
+    let mut files = master_files();
+    files.insert(
+        "tasks/zed/task.toml".to_string(),
+        task_toml(
+            "zed",
+            "Goal zed",
+            &format!("areas = [\"editor\"]\nsize = 1\n{zed_extra}"),
+        ),
+    );
+    files.insert(
+        "tasks/a/task.toml".to_string(),
+        task_toml(
+            "a",
+            a_goal,
+            &format!("areas = [\"editor\"]\nsize = 1\n{a_extra}"),
+        ),
+    );
+    files
+}
+
+const AFTER_G: &str = "after = [{ task = \"g\", unblock = \"merged\" }]\n";
+
+#[test]
+fn a_depends_on_edge_in_or_out_satisfies_the_need_for_edges() {
+    // `c` has no sibling edge but depends on `x` under `g`.
+    let mut outbound = complete_files();
+    outbound.insert(
+        "tasks/c/task.toml".to_string(),
+        task_toml(
+            "c",
+            "Goal c",
+            "areas = [\"editor\"]\nsize = 1\ndepends_on = [{ id = \"x\", unblock = \"merged\" }]\n",
+        ),
+    );
+    let analysis = analysis(&fixture_of(outbound));
+    assert!(needs_of(&analysis, "c").is_empty(), "{:?}", analysis.needs);
+
+    // `zed` has no edge of its own, but `a` depends on it.
+    let analysis = analysis_of_zed(zed_files("", "Goal a", DEPENDS_ON_ZED));
+    assert!(needs_of(&analysis, "zed").is_empty(), "{:?}", analysis.needs);
+
+    // Without either edge `zed` still needs edges.
+    let analysis = analysis_of_zed(zed_files("", "Goal a", ""));
+    assert_eq!(
+        needs_of(&analysis, "zed"),
+        vec![Need::Edges {
+            task: "zed".to_string()
+        }]
+    );
+}
+
+fn analysis_of_zed(files: BTreeMap<String, String>) -> Analysis {
+    analysis(&fixture_of(files))
+}
+
+#[test]
+fn a_depends_on_edge_to_a_cancelled_task_conflicts() {
+    let mut files = complete_files();
+    files.insert(
+        "tasks/g/tasks/c/task.toml".to_string(),
+        task_toml(
+            "c",
+            "Goal c",
+            "size = 1\ndepends_on = [{ id = \"old\", unblock = \"merged\" }]\n",
+        ),
+    );
+    let analysis = analysis(&fixture_of(files));
+    assert!(
+        analysis.conflicts.contains(&Conflict::EdgeToCancelled {
+            from: "c".to_string(),
+            to: "old".to_string(),
+        }),
+        "{:?}",
+        analysis.conflicts
+    );
+}
+
+#[test]
+fn a_dependency_against_the_area_order_is_listed_and_does_not_clear_fast() {
+    let analysis = analysis_of_zed(zed_files(AFTER_G, "Goal a", DEPENDS_ON_ZED));
+    assert_eq!(
+        analysis.conflicts,
+        vec![Conflict::DependencyBehindArea {
+            from: "a".to_string(),
+            to: "zed".to_string(),
+            tag: "editor".to_string(),
+            mention: false,
+        }]
+    );
+    assert!(analysis.needs.is_empty(), "{:?}", analysis.needs);
+    assert!(analysis.fast);
+    let text = report(&analysis, &analysis, &Proposal::default());
+    assert!(
+        text.contains("a depends on zed, which comes later and shares area `editor`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_unlinked_mention_against_the_area_order_is_listed_with_fast_kept() {
+    let analysis = analysis_of_zed(zed_files(AFTER_G, "Goal a waits on zed", ""));
+    assert_eq!(
+        analysis.conflicts,
+        vec![Conflict::DependencyBehindArea {
+            from: "a".to_string(),
+            to: "zed".to_string(),
+            tag: "editor".to_string(),
+            mention: true,
+        }]
+    );
+    assert!(analysis.fast);
+    let text = report(&analysis, &analysis, &Proposal::default());
+    assert!(text.contains("a names zed"), "{text}");
+    assert!(text.contains("(mention)"), "{text}");
+}
+
+#[test]
+fn a_mention_the_graph_already_joins_is_not_listed() {
+    // `zed` is after `b`, which is after `a`: `zed` waits for `a`.
+    let after_b = "after = [{ task = \"b\", unblock = \"merged\" }]\n";
+    let analysis = analysis_of_zed(zed_files(after_b, "Goal a waits on zed", ""));
+    assert!(analysis.conflicts.is_empty(), "{:?}", analysis.conflicts);
+}
+
+#[test]
+fn a_proposal_with_a_cross_task_edge_verifies_only_with_project_scope() {
+    let fixture = fixture_of(zed_files(AFTER_G, "Goal a", ""));
+    let value = json!({
+        "edges": [{ "from": "a", "to": "zed", "kind": "after", "add": true, "reason": "r" }],
+    });
+    let check = |scope: EdgeScope| {
+        with_scope(
+            Bound::Full,
+            &fixture.summary,
+            &Facts::default(),
+            scope,
+            |ctx| verify(&fixture.change, &proposal(value.clone()), ctx),
+        )
+    };
+    assert_eq!(check(EdgeScope::Project), Vec::<String>::new());
+    let refused = check(EdgeScope::Siblings).join("\n");
+    assert!(
+        refused.contains("edges join siblings only: a and zed"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_proposal_refuses_a_cross_task_cycle_and_a_stack_across() {
+    let fixture = fixture_of(zed_files(AFTER_G, "Goal a", ""));
+    let value = json!({
+        "edges": [
+            { "from": "a", "to": "zed", "kind": "after", "add": true, "reason": "r" },
+            { "from": "zed", "to": "a", "kind": "after", "add": true, "reason": "r" },
+            { "from": "b", "to": "zed", "kind": "stacked_on", "add": true, "reason": "r" },
+        ],
+    });
+    let problems = with_scope(
+        Bound::Full,
+        &fixture.summary,
+        &Facts::default(),
+        EdgeScope::Project,
+        |ctx| verify(&fixture.change, &proposal(value), ctx),
+    )
+    .join("\n");
+    assert!(problems.contains("cycle: "), "{problems}");
+    assert!(
+        problems.contains("stacked on joins siblings only"),
+        "{problems}"
+    );
+}
