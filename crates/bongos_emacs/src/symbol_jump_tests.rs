@@ -19,6 +19,9 @@ use crate::symbol_jump::{FLASH_PEAK, FLASH_STEP, FLASH_STEPS};
 
 /// The themes of the One family, as they ship with the app.
 const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+const TRUE_DARK_THEMES: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
+const INNER_LIGHT_THEMES: &str =
+    include_str!("../../../assets/themes/inner-light/inner-light.json");
 
 async fn context(cx: &mut TestAppContext, marked: &str) -> EditorTestContext {
     init_test(cx);
@@ -263,13 +266,14 @@ async fn the_flash_is_readable_and_follows_the_theme_in_one_light_and_one_dark(
     let mut cx = context(cx, "fˇoo bar foo").await;
     cx.update(|_, cx| {
         let registry = ThemeRegistry::global(cx);
-        theme_settings::load_user_theme(&registry, ONE_THEMES.as_bytes())
-            .expect("the One themes load");
+        for themes in [ONE_THEMES, TRUE_DARK_THEMES, INNER_LIGHT_THEMES] {
+            theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
+        }
     });
     cx.dispatch_action(SymbolJumpNext);
 
     let mut seen = Vec::new();
-    for name in ["One Light", "One Dark"] {
+    for name in ["One Light", "One Dark", "True Dark", "The Inner Light"] {
         // The flash was drawn once; the color is read from the theme each time.
         use_theme(name, &mut cx);
         let shown = flash(&mut cx);
@@ -285,6 +289,7 @@ async fn the_flash_is_readable_and_follows_the_theme_in_one_light_and_one_dark(
         seen.push(shown[0].1);
     }
     assert_ne!(seen[0], seen[1], "the color follows the theme");
+    assert_ne!(seen[2], seen[3], "the color follows the theme");
 }
 
 #[gpui::test]
