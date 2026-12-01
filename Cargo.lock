@@ -3076,6 +3076,8 @@ dependencies = [
  "bongos_project_repo_model",
  "bongos_work",
  "bongos_work_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
  "chrono",
  "command_palette_hooks",
  "credentials_provider",

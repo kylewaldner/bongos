@@ -142,6 +142,7 @@ fn sync(cx: &mut App) {
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
     ProfileExporter::register();
     lane_source::register(cx);
+    run_preflight::register(cx);
 }
 
 #[cfg(test)]

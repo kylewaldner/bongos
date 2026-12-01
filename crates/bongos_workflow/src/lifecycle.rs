@@ -1206,6 +1206,30 @@ pub struct Lifecycle<R: Runner> {
     observed: Vec<ObservedRun>,
     /// The wall clock an answer to a sandbox ask is timed by; tests set a fixed one.
     clock: WallClock,
+    /// Whether a start of a checked run is held until its start preflight passed.
+    gating: bool,
+    /// The runs held for their start preflight, with what the start left to make.
+    gated: BTreeMap<RunId, Gated>,
+}
+
+/// A run held for its start preflight ([`Lifecycle::set_gating`]).
+struct Gated {
+    /// The run waits Queued for an instance slot too: the gate leaves that hold.
+    held_back: bool,
+    /// The trees the start left unmade.
+    trees: Option<DeferredTrees>,
+}
+
+/// What a gated start leaves to make once its preflight passed.
+enum DeferredTrees {
+    Task {
+        checkout: TaskCheckout,
+        primary_repo: String,
+        repos: Vec<RepoTree>,
+    },
+    Project {
+        checkout: TaskCheckout,
+    },
 }
 
 /// A run another process drives, as its records on disk say.
@@ -1248,6 +1272,8 @@ impl<R: Runner> Lifecycle<R> {
             moving: Vec::new(),
             observed: Vec::new(),
             clock: consent::system_clock(),
+            gating: false,
+            gated: BTreeMap::new(),
         }
     }
 
@@ -1867,6 +1893,15 @@ impl<R: Runner> Lifecycle<R> {
             )
         })?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
+        let gate = self.gates(&request, &definition);
+        let deferred = gate.then(|| DeferredTrees::Task {
+            checkout: checkout.clone(),
+            primary_repo: bongos_graph_model::repos::task_repositories(file)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            repos: context.repos.clone(),
+        });
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
             RunTree::Lane {
@@ -1881,7 +1916,11 @@ impl<R: Runner> Lifecycle<R> {
             }
             _ => {
                 check_repo_sources(&context.repos)?;
-                (self.create_worktree(&checkout, &id, 1)?, None)
+                if gate {
+                    (RunWorktree::pending(), None)
+                } else {
+                    (self.create_worktree(&checkout, &id, 1)?, None)
+                }
             }
         };
         let primary_repo = bongos_graph_model::repos::task_repositories(file)
@@ -1890,6 +1929,7 @@ impl<R: Runner> Lifecycle<R> {
             .unwrap_or_default();
         let trees = match &request.tree {
             RunTree::Lane { .. } => lane_repo_trees(&request.trees, &worktree)?,
+            _ if gate => Vec::new(),
             _ => {
                 self.fresh_repo_trees(&checkout, &id, 1, &primary_repo, &worktree, &context.repos)?
             }
@@ -1948,12 +1988,134 @@ impl<R: Runner> Lifecycle<R> {
             .clone()
             .filter(|_| resolved.layer == Layer::Project);
         self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)?;
-        if held_back {
-            self.runtime.hold_back(&id);
-        }
+        self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
+    }
+
+    /// Whether the start of `request` of `definition` waits for its start preflight: gating is on
+    /// and the run is none of another source's (a lane's, a trigger's, a landing check's, the
+    /// dispatcher's), which that source checks itself.
+    fn gates(&self, request: &StartRequest, definition: &Definition) -> bool {
+        self.gating
+            && !definition.dispatcher
+            && !matches!(request.tree, RunTree::Lane { .. })
+            && !matches!(
+                request.started_by,
+                StartedBy::Lane | StartedBy::Trigger | StartedBy::Landing
+            )
+    }
+
+    /// Holds a new run `id` back: for its instance slot when `held_back`, and for its start
+    /// preflight when `gate`.
+    fn hold_for_start(
+        &mut self,
+        id: &str,
+        held_back: bool,
+        gate: bool,
+        trees: Option<DeferredTrees>,
+    ) {
+        if held_back || gate {
+            self.runtime.hold_back(id);
+        }
+        if gate {
+            self.gated
+                .insert(id.to_string(), Gated { held_back, trees });
+        }
+    }
+
+    /// Makes start preflights hold the starts that are checked from now on.
+    pub fn set_gating(&mut self, gating: bool) {
+        self.gating = gating;
+    }
+
+    /// The project slug and the record of run `id` while it waits for its start preflight.
+    pub fn gate_subject(&self, run: &str) -> Option<(String, RunToml)> {
+        if !self.gated.contains_key(run) {
+            return None;
+        }
+        let entry = self.entry(run).ok()?;
+        Some((entry.project.clone()?, entry.record.clone()))
+    }
+
+    /// Whether run `id` waits for its start preflight.
+    pub fn is_gated(&self, run: &str) -> bool {
+        self.gated.contains_key(run)
+    }
+
+    /// The start preflight of `run` passed: makes the trees the start left, then lets the run
+    /// start. A tree that cannot be made refuses the start instead.
+    pub fn release_gate(&mut self, run: &str) {
+        let Some(gated) = self.gated.remove(run) else {
+            return;
+        };
+        if let Some(trees) = gated.trees
+            && let Err(refusal) = self.make_deferred(run, trees)
+        {
+            self.refuse_gate(
+                run,
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                refusal.message,
+            );
+            return;
+        }
+        if !gated.held_back {
+            self.runtime.let_start(run);
+        }
+        self.note(run);
+    }
+
+    /// The start preflight of `run` refused it with `detail`: the run ends failed with `reason`
+    /// and is cancelled, so it never counts as active and no tree, branch or process is made.
+    pub fn refuse_gate(
+        &mut self,
+        run: &str,
+        reason: bongos_workflow_model::FailureReason,
+        detail: String,
+    ) {
+        self.gated.remove(run);
+        let failure = bongos_workflow_model::Failure::new(reason, None, detail);
+        if let Err(error) = self.runtime.refuse_start(run, failure) {
+            log::warn!("workflows: could not refuse the start of run {run}: {error}");
+        }
+        self.note(run);
+    }
+
+    fn make_deferred(&mut self, run: &str, trees: DeferredTrees) -> Result<(), Refusal> {
+        let (worktree, repo_trees) = match trees {
+            DeferredTrees::Task {
+                checkout,
+                primary_repo,
+                repos,
+            } => {
+                let worktree = self.create_worktree(&checkout, run, 1)?;
+                let trees =
+                    self.fresh_repo_trees(&checkout, run, 1, &primary_repo, &worktree, &repos)?;
+                (worktree, trees)
+            }
+            DeferredTrees::Project { checkout } => {
+                (self.create_project_worktree(&checkout, run)?, Vec::new())
+            }
+        };
+        let entry = self
+            .runs
+            .iter_mut()
+            .find(|entry| entry.id == run)
+            .ok_or_else(|| Refusal::io(format!("No run {run}.")))?;
+        entry.worktree = worktree.clone();
+        entry.setup.trees = repo_trees.clone();
+        if let Some(attempt) = entry.record.attempts.last_mut() {
+            attempt.worktree = worktree.path.to_string_lossy().into_owned();
+            attempt.branch = worktree.branch.clone();
+            attempt.git_dir = Some(worktree.git_dir.to_string_lossy().into_owned())
+                .filter(|git_dir| !git_dir.is_empty());
+            attempt.trees = repo_trees;
+        }
+        write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;
+        let binding = entry.binding();
+        self.runtime.bind(run, binding);
+        Ok(())
     }
 
     /// The active runs of workflow `name` in `project`, in start order. Active is what holds a
@@ -2023,7 +2185,10 @@ impl<R: Runner> Lifecycle<R> {
             .runs
             .iter()
             .filter(|entry| {
-                self.runtime.is_held_back(&entry.id) && self.runtime.is_queued(&entry.id)
+                // A run waiting for its start preflight is let start by the gate alone.
+                !self.gated.contains_key(&entry.id)
+                    && self.runtime.is_held_back(&entry.id)
+                    && self.runtime.is_queued(&entry.id)
             })
             .map(|entry| entry.id.clone())
             .collect();
@@ -2239,6 +2404,8 @@ impl<R: Runner> Lifecycle<R> {
         let held_back = self.check_instances(&name, &definition, Some(&slug), &request)?;
 
         let project_dir = project.task.dir.clone();
+        let gate = self.gates(&request, &definition);
+        let mut deferred = None;
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (checkout, worktree, record_tree) = match &request.tree {
             RunTree::Snapshot { path } => {
@@ -2302,7 +2469,14 @@ impl<R: Runner> Lifecycle<R> {
                     worktree: Some(repo.clone()),
                     branch: Some(base.clone()),
                 };
-                let worktree = self.create_project_worktree(&checkout, &id)?;
+                let worktree = if gate {
+                    deferred = Some(DeferredTrees::Project {
+                        checkout: checkout.clone(),
+                    });
+                    RunWorktree::pending()
+                } else {
+                    self.create_project_worktree(&checkout, &id)?
+                };
                 let record = RunTreeRecord::Repository {
                     repo: repo.clone(),
                     base,
@@ -2433,9 +2607,7 @@ impl<R: Runner> Lifecycle<R> {
             }
             return Err(refusal);
         }
-        if held_back {
-            self.runtime.hold_back(&id);
-        }
+        self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
