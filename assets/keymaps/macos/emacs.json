@@ -306,6 +306,7 @@
       "ctrl-c w f": "task::Focus",
       "ctrl-c w e": "task::AddEdge",
       "ctrl-c w E": "task::RemoveEdge",
+      "ctrl-c w W": "task::ShowBlockers",
       "ctrl-c w d a": "todo::Add",
       "ctrl-c w d k": "todo::Remove",
       "ctrl-c w d s": "todo::Skip",

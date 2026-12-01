@@ -206,6 +206,7 @@ impl Dispatcher {
                 if ended {
                     // No pass runs any more, so nothing would withdraw the published asks.
                     publish_asks(&self.0.config.project, Vec::new(), cx);
+                    self.forget_pick_reasons(cx);
                 }
                 ended
             }

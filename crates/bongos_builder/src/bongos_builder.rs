@@ -32,7 +32,7 @@ use ::settings::Settings as _;
 use fs::Fs;
 use gpui::App;
 
-pub use actions::{BuilderToast, action_types, init_palette, proposal, register, task};
+pub use actions::{BuilderToast, action_types, builder, init_palette, proposal, register, task};
 pub use auto_apply::{auto_apply_allowed, effective_auto_apply};
 pub use bongos_builder_model as model;
 pub use context::{MAX_PRINTED_LINES, PLAN_TYPE, plan_section, pointer_section};

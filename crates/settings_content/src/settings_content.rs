@@ -1582,6 +1582,10 @@ pub struct WorkSettingsContent {
     ///
     /// Default: null, the central directory
     pub default_worktree_root: Option<String>,
+    /// Whether dependency edges between tasks that are not siblings are read and written.
+    ///
+    /// Default: true
+    pub cross_task_edges: Option<bool>,
 }
 
 /// Where each part of a project folder goes. `{folder}` is the project folder.

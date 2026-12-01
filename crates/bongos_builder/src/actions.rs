@@ -18,7 +18,7 @@ use workspace::notifications::NotificationId;
 
 #[cfg(debug_assertions)]
 use crate::dump;
-use crate::{TaskBuilderSettings, apply, auto_apply, choose, plan, propose, view};
+use crate::{TaskBuilderSettings, apply, auto_apply, choose, plan, preview_view, propose, view};
 
 /// New actions in the `task` namespace, shared with the work tree's and Zed's task runner; no
 /// name collides.
@@ -76,6 +76,19 @@ pub mod proposal {
     );
 }
 
+/// Actions in the `builder` namespace. None has a key binding.
+pub mod builder {
+    use gpui::actions;
+
+    actions!(
+        builder,
+        [
+            /// Adds the edge offered on the cursor's line of the preview to the proposal.
+            AcceptEdgeOffer,
+        ]
+    );
+}
+
 /// Every action of the builder, for hiding them from the command palette.
 pub fn action_types() -> Vec<TypeId> {
     #[allow(unused_mut)]
@@ -90,6 +103,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<task::ToggleAutoApply>(),
         TypeId::of::<proposal::Descend>(),
         TypeId::of::<proposal::Up>(),
+        TypeId::of::<builder::AcceptEdgeOffer>(),
     ];
     #[cfg(debug_assertions)]
     {
@@ -167,6 +181,7 @@ pub fn register(workspace: &mut Workspace) {
     register_with::<task::ToggleAutoApply>(workspace, auto_apply::toggle_auto_apply);
     register_with::<proposal::Descend>(workspace, view::descend_active);
     register_with::<proposal::Up>(workspace, view::up_active);
+    register_with::<builder::AcceptEdgeOffer>(workspace, preview_view::accept_edge_offer);
     #[cfg(debug_assertions)]
     {
         register_with::<proposal::DumpView>(workspace, dump::dump_view);

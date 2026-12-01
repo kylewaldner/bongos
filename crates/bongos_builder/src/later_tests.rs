@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bongos_builder_model::{Choices, LiveSet, diff, parse};
+use bongos_builder_model::{Choices, LiveSet, Op, diff, parse};
 use bongos_work::model::store::{Project, Task, WorkTree};
-use bongos_work::model::{AuthorKind, Kind, ProjectFile, TaskFile};
+use bongos_work::model::{AuthorKind, Kind, ProjectFile, TaskFile, UnblockPoint};
 use bongos_work::{LiveModes, LiveModesRegistry, LiveModesSource, WorkStore};
 use gpui::{App, TestAppContext, UpdateGlobal as _, VisualTestContext};
 use settings::SettingsStore;
@@ -542,6 +542,38 @@ fn a_proposal_in_the_chats_subtree_applies_and_one_outside_waits_with_flat_folde
     // On a sibling: `billing` is outside its subtree.
     let reason = flat_wait("other").expect("waits");
     assert!(reason.contains("outside the subtree"), "{reason}");
+}
+
+#[test]
+fn a_proposal_that_removes_an_edge_to_another_level_waits() {
+    let tree = flat_tree();
+    let parsed = parse(&helper(1, "by chat c", "more"));
+    let mut diff = diff(&parsed, &tree, &LiveSet::default(), &Choices::default());
+    let chats: Chats = [(
+        "c".to_string(),
+        ChatOwner {
+            task_id: "top".to_string(),
+            name: "helper chat".to_string(),
+        },
+    )]
+    .into();
+    let switch = Switch {
+        enabled: true,
+        global: true,
+        todo_warning: 0,
+    };
+    assert_eq!(decide(&parsed, &diff, 1, &tree, &chats, switch), None);
+    diff.ops.push(Op::RemoveDependency {
+        line: 6,
+        id: "b".to_string(),
+        target: "other".to_string(),
+        path: "other".to_string(),
+        unblock: UnblockPoint::Merged,
+    });
+    assert_eq!(
+        decide(&parsed, &diff, 1, &tree, &chats, switch).as_deref(),
+        Some("it removes an edge to another level")
+    );
 }
 
 #[test]

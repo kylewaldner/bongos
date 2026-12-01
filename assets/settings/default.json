@@ -2785,6 +2785,10 @@
     // null means the central directory, worktrees/{repo}/{slug} under the bongos
     // data directory.
     "default_worktree_root": null,
+    // Whether dependency edges between tasks that are not siblings are read and
+    // written (the "depends_on" key of a task file). On by default; set to false
+    // to allow edges between siblings only.
+    "cross_task_edges": true,
   },
   // Settings for the inbox: items that agents and tools deliver as files under
   // ~/.bongos/inbox.

@@ -36,18 +36,30 @@
 //!   other.
 //!
 //! A live job is a holding owner record whose lane record is `running`, or a leaf with an active
-//! run. Halted and stopped units stay in flight until adopted, resumed or finished.
+//! run; a lane job or run on a parked leaf ([`PickTask::parked`]) is not live. Halted and stopped
+//! units stay in flight until adopted, resumed or finished.
+//!
+//! # Area-order exemption
+//!
+//! A conflicting unit U's in-flight hold (never its live job) is waived for candidate leaf `l` of
+//! unit C when a task X under U, not finished, has an unreached `depends_on` edge to a task T
+//! under C and `l` is one of [`PickGraph::prerequisites`] of T in C. U waits on C there, so
+//! holding C would hold both forever. The waiver holds while the edge is unreached, whatever X's
+//! state and whether U is active, halted or stopped; it is recomputed every pick and recorded on
+//! [`Assignment::exemptions`]. Nothing else of C is let in, and nothing is waived against any other
+//! unit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bongos_work_model::deps::DepGraph;
 use serde::Serialize;
 
 use crate::graph::{PickGraph, PickTask};
 use crate::rank::{Chains, RankKey, RankLevel, critical_path, rank_key};
 use crate::stamp::{self, StampDiff, StampFile};
 use crate::state::{
-    Author, LaneId, LaneState, LanesState, OwnerRecord, OwnerState, PinTarget, TaskId, WaitReason,
-    short_run,
+    Author, LaneId, LaneState, LanesState, OwnerRecord, OwnerState, PinTarget, RunSubject, TaskId,
+    WaitReason, short_run,
 };
 use crate::table::{DispatchRule, LaneKind, LaneTable, OwnerMode};
 use bongos_workflow_model::UnattendedChoice;
@@ -178,6 +190,42 @@ pub struct Assignment {
     /// the lane kind and the project. The picker never sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unattended: Option<UnattendedChoice>,
+    /// The area holds the area-order exemption waived for this leaf (see the module
+    /// documentation). Empty for every other assignment.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exemptions: Vec<AreaExemption>,
+}
+
+/// A conflicting unit's in-flight hold waived because a task under it waits for the candidate:
+/// `dependent` (under `in_flight`) has an unreached `depends_on` edge to `target` (under the
+/// candidate's unit), and the candidate leaf is one of `target`'s prerequisites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AreaExemption {
+    pub tag: String,
+    pub in_flight: TaskId,
+    pub dependent: TaskId,
+    pub target: TaskId,
+}
+
+impl AreaExemption {
+    /// "allowed in area `editor`: Modal minibuffer's step 5 waits for it", naming tasks by their
+    /// goal; a dependent that is the in-flight unit itself is named alone.
+    pub fn text(&self, graph: &PickGraph) -> String {
+        let name = |id: &TaskId| {
+            graph
+                .task(id)
+                .map(|task| task.name.as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id.0.as_str())
+                .to_string()
+        };
+        let who = if self.dependent == self.in_flight {
+            name(&self.dependent)
+        } else {
+            format!("{}'s {}", name(&self.in_flight), name(&self.dependent))
+        };
+        format!("allowed in area `{}`: {who} waits for it", self.tag)
+    }
 }
 
 /// What a stale prepared task runs first (rule 8): the rule's staleness script decides, and on
@@ -234,6 +282,7 @@ struct Choice {
     inputs: Vec<(String, String)>,
     owner_change: Option<OwnerChange>,
     refresh: Option<Refresh>,
+    exemptions: Vec<AreaExemption>,
 }
 
 /// The workflow a dispatch rule (or the open todo) gives a leaf.
@@ -295,6 +344,9 @@ struct Picker<'a> {
     chains: Chains,
     /// How the graph differs from the recorded stamp, when it does (rule 1).
     stale: Option<StampDiff>,
+    /// The dependency graph, built only when some `depends_on` edge is unreached (the area-order
+    /// exemption).
+    deps: Option<DepGraph>,
 }
 
 /// Picks the work of `lane` (rules 1 to 8).
@@ -449,9 +501,11 @@ fn plainly_ready(graph: &PickGraph, leaf: &PickTask) -> bool {
     !leaf.is_finished()
         && leaf.active_run.is_none()
         && graph.path(&leaf.id).iter().all(|step| {
-            graph
-                .task(step)
-                .is_some_and(|task| task.held.is_none() && task.edges.iter().all(|e| e.reached))
+            graph.task(step).is_some_and(|task| {
+                task.held.is_none()
+                    && task.edges.iter().all(|e| e.reached)
+                    && task.depends_on.iter().all(|e| e.reached)
+            })
         })
 }
 
@@ -589,6 +643,7 @@ impl<'a> Picker<'a> {
             opts,
             chains: Chains::compute(graph),
             stale,
+            deps: graph.has_unreached_depends_on().then(|| graph.dep_graph()),
         }
     }
 
@@ -621,6 +676,7 @@ impl<'a> Picker<'a> {
                     refresh: best.value.refresh,
                     run_id: None,
                     unattended: None,
+                    exemptions: best.value.exemptions,
                 })
             }
             None => PickOutcome::Nothing {
@@ -876,16 +932,19 @@ impl<'a> Picker<'a> {
     }
 
     fn live(&self, state: &LanesState, unit: &TaskId) -> Option<(Option<LaneId>, String)> {
+        let parked = |task: &TaskId| self.graph.task(task).is_some_and(|task| task.parked);
         let on_running_lane = state
             .owners
             .get(unit)
             .filter(|owner| holds(owner.state))
             .and_then(|owner| owner.lane.as_ref())
             .filter(|lane| {
-                state
-                    .lanes
-                    .get(*lane)
-                    .is_some_and(|record| record.state == LaneState::Running)
+                state.lanes.get(*lane).is_some_and(|record| {
+                    record.state == LaneState::Running
+                        && !record.job.as_ref().is_some_and(
+                            |job| matches!(&job.subject, RunSubject::Task(task) if parked(task)),
+                        )
+                })
             });
         if let Some(lane) = on_running_lane {
             return Some((Some(lane.clone()), format!("live job on {lane}")));
@@ -893,6 +952,7 @@ impl<'a> Picker<'a> {
         self.graph
             .leaves_under(unit)
             .iter()
+            .filter(|leaf| !leaf.parked)
             .find_map(|leaf| leaf.active_run.as_ref())
             .map(|run| (None, format!("run {} is active", short_run(run))))
     }
@@ -921,7 +981,12 @@ impl<'a> Picker<'a> {
             let Some(task) = self.graph.task(step) else {
                 continue;
             };
-            if let Some(edge) = task.edges.iter().find(|edge| !edge.reached) {
+            if let Some(edge) = task
+                .edges
+                .iter()
+                .chain(&task.depends_on)
+                .find(|edge| !edge.reached)
+            {
                 return Err(WaitReason::Dependency {
                     on: edge.target.clone(),
                     progress: edge.progress.clone(),
@@ -943,9 +1008,11 @@ impl<'a> Picker<'a> {
             return Err(self.no_workflow(lane, leaf));
         };
         self.check_pins(state, lane, &path)?;
-        if ctx.areas {
-            self.check_areas(ctx, lane, leaf, owned)?;
-        }
+        let exemptions = if ctx.areas {
+            self.check_areas(ctx, lane, leaf, owned)?
+        } else {
+            Vec::new()
+        };
         self.check_instances(&matched.workflow)?;
         if ahead && let Some(cap) = ctx.ahead_cap {
             let resumes = owner_change
@@ -971,6 +1038,7 @@ impl<'a> Picker<'a> {
             inputs: matched.inputs,
             owner_change,
             refresh: matched.staleness.filter(|_| refresh_first),
+            exemptions,
         })
     }
 
@@ -1003,18 +1071,19 @@ impl<'a> Picker<'a> {
         }
     }
 
-    /// Rule 6 (see the module documentation).
+    /// Rule 6 (see the module documentation), with the area-order exemptions it applied.
     fn check_areas(
         &self,
         ctx: &LaneContext<'_>,
         lane: &LaneId,
         leaf: &PickTask,
         owned: bool,
-    ) -> Result<(), WaitReason> {
+    ) -> Result<Vec<AreaExemption>, WaitReason> {
         let key = owner_key(self.graph, self.table, &leaf.id);
         let Some(candidate) = ctx.units.get(&key) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
+        let mut exemptions = Vec::new();
         let continuing = owned || candidate.flight.is_some();
         let mut others: Vec<(&TaskId, &Unit)> = ctx
             .units
@@ -1034,11 +1103,31 @@ impl<'a> Picker<'a> {
                 .as_ref()
                 .filter(|(on, _)| on.as_ref() != Some(lane))
                 .map(|(_, where_)| where_.clone());
-            let Some(where_) = in_flight.or(live) else {
+            if in_flight.is_none() && live.is_none() {
+                continue;
+            }
+            let Some(tag) = area_conflict(self.table, &key, &candidate.areas, other, &unit.areas)
+            else {
                 continue;
             };
-            if let Some(tag) = area_conflict(self.table, &key, &candidate.areas, other, &unit.areas)
-            {
+            let waived = in_flight
+                .as_ref()
+                .and_then(|_| self.order_exemption(other, &key, &leaf.id));
+            let where_ = match (in_flight, waived) {
+                (Some(_), Some((dependent, target))) => {
+                    if live.is_none() {
+                        exemptions.push(AreaExemption {
+                            tag: tag.clone(),
+                            in_flight: other.clone(),
+                            dependent,
+                            target,
+                        });
+                    }
+                    live
+                }
+                (in_flight, _) => in_flight.or(live),
+            };
+            if let Some(where_) = where_ {
                 return Err(WaitReason::Area {
                     tag,
                     with: other.clone(),
@@ -1046,7 +1135,34 @@ impl<'a> Picker<'a> {
                 });
             }
         }
-        Ok(())
+        Ok(exemptions)
+    }
+
+    /// The area-order exemption of `leaf` (under unit `candidate`) against unit `in_flight`: the
+    /// first task X under `in_flight`, in walk order, not finished, with an unreached
+    /// `depends_on` edge to a task T under `candidate` whose prerequisites include `leaf`, as
+    /// `(X, T)`.
+    fn order_exemption(
+        &self,
+        in_flight: &TaskId,
+        candidate: &TaskId,
+        leaf: &TaskId,
+    ) -> Option<(TaskId, TaskId)> {
+        let deps = self.deps.as_ref()?;
+        self.graph
+            .walk()
+            .filter(|task| !task.is_finished() && self.graph.is_under(&task.id, in_flight))
+            .find_map(|task| {
+                task.depends_on
+                    .iter()
+                    .filter(|edge| !edge.reached && self.graph.is_under(&edge.target, candidate))
+                    .find(|edge| {
+                        self.graph
+                            .prerequisites(deps, &edge.target, candidate)
+                            .contains(leaf)
+                    })
+                    .map(|edge| (task.id.clone(), edge.target.clone()))
+            })
     }
 
     /// Rule 5's claim: an unowned owner, or one this lane (or a lane that no longer exists) was

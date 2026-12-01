@@ -290,7 +290,7 @@ async fn cursor_toggle_style_dispatches_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `task` and `todo` actions that name a task or todo, with the palette text of each.
-const WORK_ACTIONS: [(&str, &str); 17] = [
+const WORK_ACTIONS: [(&str, &str); 18] = [
     ("task::New", "task: new"),
     ("task::NewChild", "task: new child"),
     ("task::Advance", "task: advance"),
@@ -307,6 +307,7 @@ const WORK_ACTIONS: [(&str, &str); 17] = [
     ("todo::Move", "todo: move"),
     ("todo::SetWorkflow", "todo: set workflow"),
     ("todo::SetRole", "todo: set role"),
+    ("todo::MarkNotADependency", "todo: mark not A dependency"),
     ("todo::Start", "todo: start"),
 ];
 
