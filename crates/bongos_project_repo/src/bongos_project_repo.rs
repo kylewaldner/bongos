@@ -2,6 +2,7 @@
 //! record of where each one lives, the creation of a new one, and its live state store.
 
 mod add_existing;
+mod adoption;
 mod amending;
 mod approval;
 mod approval_audit;
@@ -46,6 +47,7 @@ mod state_ops;
 mod working_copies;
 
 pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
+pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
@@ -154,6 +156,8 @@ pub fn init(cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod add_existing_tests;
+#[cfg(test)]
+mod adoption_tests;
 #[cfg(test)]
 mod amending_tests;
 #[cfg(test)]
