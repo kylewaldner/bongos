@@ -43,11 +43,19 @@ async fn edges_are_added_changed_and_removed(cx: &mut TestAppContext) {
         message.contains("beta") && message.contains("alpha"),
         "{message}"
     );
-    harness.clear_toasts(cx);
     harness
         .run(cx, "task::ShowBlockers", &[Input::Pick("beta")])
         .await;
-    assert!(harness.has_toast(cx));
+    // The blockers open in a read-only buffer, which names the blocker.
+    let workspace = harness.workspace.clone();
+    wait_until(cx, "the blockers buffer", |cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<editor::Editor>(cx)
+                .is_some_and(|editor| editor.read(cx).text(cx).contains("Phase / Alpha"))
+        })
+    })
+    .await;
 
     harness
         .run_and_wait(
