@@ -114,6 +114,12 @@ fn changes(diff: &Diff, tree: &WorkTree) -> Vec<String> {
                 Op::RemoveEdge {
                     id, target, kind, ..
                 } => format!("remove {} {kind:?} {target}", slug_of(tree, id)),
+                Op::AddDependency { from, path, .. } => {
+                    format!("add {} depends on {path}", from.name())
+                }
+                Op::RemoveDependency { id, path, .. } => {
+                    format!("remove {} depends on {path}", slug_of(tree, id))
+                }
                 Op::Cancel { id, with, .. } => format!(
                     "cancel {} with {:?}",
                     slug_of(tree, id),

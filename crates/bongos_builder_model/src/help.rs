@@ -12,6 +12,7 @@ format 1
 #   for ID                   the id of the task whose directory holds the file (optional)
 #   by kyle | chat ID | workflow NAME   who wrote it (optional)
 #   why TEXT                 one line on the reason (optional)
+#   edges across             printed by bongos; keep it, or edges to other levels are never removed
 # Then:
 #   task LABEL: GOAL | id ID | kind KIND | keeps work | drop | state WORD
 #       LABEL is lowercase letters, digits and '-' and unique among its siblings.
