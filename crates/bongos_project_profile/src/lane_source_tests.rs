@@ -12,7 +12,7 @@ use bongos_project_repo::RepoEvent;
 use chrono::{TimeZone as _, Utc};
 use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
-use gpui::{App, Subscription, TestAppContext};
+use gpui::{App, BorrowAppContext as _, Subscription, TestAppContext};
 
 use crate::commits::{CommitProfiles, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::definition_files::DefinitionFiles;
@@ -801,5 +801,242 @@ async fn a_stale_kind_is_ignored_by_the_source(cx: &mut TestAppContext) {
     assert_eq!(
         harness.source.counts(PROJECT),
         BTreeMap::from([("build".to_string(), 2)])
+    );
+}
+
+/// `desk` with worktree roots, a pool, a timer and settings, as master's commit gives them.
+fn rooted(root: &str, size: u32, floor: u32, at: &str) -> String {
+    let mut text = desk(2, "on", 25);
+    text.push_str(
+        r#"
+[locations]
+worktrees = { path = "@ROOT@" }
+"worktrees.web" = { path = "{home}/web/{slug}" }
+
+[pools.compile]
+size = @SIZE@
+guard = { free_memory_gb = @FLOOR@ }
+
+[timers.nightly]
+at = ["@AT@"]
+catch_up = false
+
+[settings]
+"repository.snapshot_interval_minutes" = @SIZE@
+"approval.required" = false
+"#,
+    );
+    text.replace("@ROOT@", root)
+        .replace("@SIZE@", &size.to_string())
+        .replace("@FLOOR@", &floor.to_string())
+        .replace("@AT@", at)
+}
+
+#[gpui::test]
+async fn the_worktree_root_expands_every_token_but_repo_and_slug_and_follows_master(
+    cx: &mut TestAppContext,
+) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    let source = &harness.source;
+    repos.commit(
+        "c1",
+        files(&rooted("{drive.fast}/trees/{repo}/{slug}", 2, 3, "04:30")),
+    );
+    repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    assert_eq!(
+        source.worktree_root(PROJECT, "app").as_deref(),
+        Some("/home/u/fast/trees/{repo}/{slug}")
+    );
+    // A repository's own root wins over the default one.
+    assert_eq!(
+        source.worktree_root(PROJECT, "web").as_deref(),
+        Some("/home/u/web/{slug}")
+    );
+
+    // A landed root answers at once, with no stop: a lane's old commit does not matter.
+    repos.job(lane("build", 1), Some("c1"));
+    repos.commit("c2", files(&rooted("{home}/other/{repo}", 2, 3, "04:30")));
+    repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(
+        source.worktree_root(PROJECT, "app").as_deref(),
+        Some("/home/u/other/{repo}")
+    );
+
+    // A root with an unknown token is ignored.
+    repos.commit("c3", files(&rooted("{nope}/{repo}", 2, 3, "04:30")));
+    repos.land("c3");
+    cx.run_until_parked();
+    assert_eq!(source.worktree_root(PROJECT, "app"), None);
+}
+
+#[gpui::test]
+async fn pool_sizes_guards_and_schedules_follow_masters_commit(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    repos.commit("c1", files(&rooted("/r/{repo}", 2, 3, "04:30")));
+    repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    let pools = cx
+        .update(|cx| bongos_pools::PoolsProfiles::get(cx))
+        .expect("the pool source is registered");
+    assert_eq!(pools.name(PROJECT).as_deref(), Some("Desk"));
+    assert_eq!(pools.pool_size(PROJECT, "compile"), Some(2));
+    assert_eq!(pools.pool_size(PROJECT, "other"), None);
+    let guard = pools.guard(PROJECT, "compile").unwrap();
+    assert_eq!((guard.figure, guard.path), (3.0, None));
+    let schedule = pools.schedule(PROJECT, "nightly").unwrap();
+    assert_eq!(schedule.catch_up, Some(false));
+    assert!(pools.schedule(PROJECT, "missing").is_none());
+    assert!(
+        pools
+            .hook_script(PROJECT, &lane("build", 1), "before_job")
+            .is_none()
+    );
+    assert!(pools.trigger_env(PROJECT, "nightly").is_empty());
+
+    repos.commit("c2", files(&rooted("/r/{repo}", 5, 8, "05:00")));
+    repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(pools.pool_size(PROJECT, "compile"), Some(5));
+    assert_eq!(pools.guard(PROJECT, "compile").unwrap().figure, 8.0);
+    assert_ne!(pools.schedule(PROJECT, "nightly"), Some(schedule));
+}
+
+#[gpui::test]
+async fn setting_overrides_answer_only_overridable_keys(cx: &mut TestAppContext) {
+    use bongos_project_repo::ProjectValueOverride as _;
+
+    let harness = Harness::new(cx);
+    harness
+        .repos
+        .commit("c1", files(&rooted("/r/{repo}", 7, 3, "04:30")));
+    harness.repos.verify("c1");
+    let settings = crate::pool_source::ProfileSettings::new(harness.source.clone());
+    let snapshot = "repository.snapshot_interval_minutes";
+
+    // No pointer: nothing is answered.
+    assert_eq!(settings.value(PROJECT, snapshot), None);
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    assert_eq!(
+        settings.value(PROJECT, snapshot),
+        Some(toml::Value::Integer(7))
+    );
+    // The profile file names `[approval]`-like keys, which are never answered.
+    assert_eq!(settings.value(PROJECT, "approval.required"), None);
+    assert_eq!(settings.value(PROJECT, "approval"), None);
+    assert_eq!(settings.value(PROJECT, "repository.unknown"), None);
+
+    harness
+        .repos
+        .commit("c2", files(&rooted("/r/{repo}", 9, 3, "04:30")));
+    harness.repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(
+        settings.value(PROJECT, snapshot),
+        Some(toml::Value::Integer(9))
+    );
+}
+
+#[gpui::test]
+async fn a_project_with_no_profile_answers_nothing_from_the_pool_and_value_seams(
+    cx: &mut TestAppContext,
+) {
+    let harness = Harness::new(cx);
+    harness
+        .repos
+        .commit("c1", files(&rooted("/r/{repo}", 2, 3, "04:30")));
+    harness.repos.verify("c1");
+    let pools = cx
+        .update(|cx| bongos_pools::PoolsProfiles::get(cx))
+        .unwrap();
+    assert_eq!(pools.name(PROJECT), None);
+    assert_eq!(pools.pool_size(PROJECT, "compile"), None);
+    assert!(pools.guard(PROJECT, "compile").is_none());
+    assert!(pools.schedule(PROJECT, "nightly").is_none());
+    assert_eq!(harness.source.worktree_root(PROJECT, "app"), None);
+    assert_eq!(harness.repos.reads_of("c1"), 0);
+}
+
+/// The profile's worktree root wins over 38's settings for a lane tree (reported as the
+/// profile's layer) and for a hand-started tree through 48's registered resolver.
+#[gpui::test]
+async fn a_profile_worktree_root_wins_over_the_settings_and_reports_the_profile(
+    cx: &mut TestAppContext,
+) {
+    use bongos_lanes::{LocationInputs, RepositoryPlace, binding_of, resolve_lane};
+    use bongos_work::WorktreeRootResolvers;
+    use bongos_work_model::worktree_path::{Source, TemplateLayer};
+    use settings::SettingsStore;
+
+    let harness = Harness::new(cx);
+    cx.update(|cx| {
+        let store = SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        release_channel::init(semver::Version::new(0, 0, 0), cx);
+        bongos_lanes::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.lanes.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    let hand_start =
+        |cx: &mut TestAppContext| cx.update(|cx| WorktreeRootResolvers::root(PROJECT, "app", cx));
+
+    // No profile: nothing from the profile layer.
+    assert_eq!(hand_start(cx), None);
+
+    harness
+        .repos
+        .commit("c1", files(&rooted("/fast/{repo}/{slug}", 2, 3, "04:30")));
+    harness.repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    assert_eq!(
+        hand_start(cx),
+        Some((
+            "/fast/{repo}/{slug}".to_string(),
+            Source::Profile {
+                name: "Desk".to_string()
+            }
+        ))
+    );
+
+    // A lane tree: the profile's root beats the user's settings template.
+    let table = bongos_lanes_model::parse(LANES).unwrap();
+    let inputs = LocationInputs {
+        project_id: PROJECT.to_string(),
+        project_folder: PathBuf::from("/w/project"),
+        project_repository: Some(PathBuf::from("/w/project/repository")),
+        home: PathBuf::from("/w/home"),
+        central: PathBuf::from("/w/data/worktrees"),
+        repositories: vec![RepositoryPlace {
+            name: "app".to_string(),
+            path: PathBuf::from("/w/src/app"),
+            template: Some(("/settings/{repo}/{slug}".to_string(), TemplateLayer::Own)),
+        }],
+    };
+    let build = lane("build", 1);
+    let locations = resolve_lane(
+        &inputs,
+        &table.locations,
+        binding_of(&table, &build),
+        &build,
+        Some(&harness.source),
+    )
+    .unwrap();
+    let tree = locations.get("tree:app").unwrap();
+    assert!(tree.path.starts_with("/fast/app"), "{:?}", tree.path);
+    assert_eq!(
+        tree.layer.source(),
+        Some(Source::Profile {
+            name: "Desk".to_string()
+        })
     );
 }
