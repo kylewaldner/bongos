@@ -1,7 +1,7 @@
 //! What `task: show blockers` says about a blocker's lane: who owns it, its run and the node in
 //! flight, and, when nothing runs it, why. The reason is read from the lanes state, not from a
-//! fresh pick, so it is the wait the owner's lane recorded or the owner's own state; the picker's
-//! per-leaf reasons are not kept between picks.
+//! fresh pick: the picker's per-leaf reason from the dispatcher's last pick ([`LaneRuns`]) when it
+//! has one, else the wait the owner's lane recorded or the owner's own state.
 
 use bongos_lanes_model::{LaneState, LanesState, OwnerState, RunSubject, TaskId};
 use bongos_work::{BlockerSource, Standing};
@@ -24,8 +24,22 @@ impl LaneBlockers {
 
 impl BlockerSource for LaneBlockers {
     fn standing(&self, _project: &str, task: &str, top: &str, cx: &App) -> Option<Standing> {
-        let state = self.runs.state_owning(&TaskId::new(top))?;
-        let mut standing = standing_in(&state, &WaitTextFormatters::global(cx), task, top);
+        let picked = self.runs.pick_reason(&TaskId::new(task));
+        let Some(state) = self.runs.state_owning(&TaskId::new(top)) else {
+            let reason = picked?;
+            return Some(Standing {
+                picker_reason: Some(WaitTextFormatters::global(cx).text(&reason)),
+                ..Standing::default()
+            });
+        };
+        let wait_text = WaitTextFormatters::global(cx);
+        let mut standing = standing_in(&state, &wait_text, task, top);
+        // A leaf nothing runs shows the picker's own reason over the lane's recorded wait.
+        if standing.run.is_none()
+            && let Some(reason) = picked
+        {
+            standing.picker_reason = Some(wait_text.text(&reason));
+        }
         if let Some(run) = &standing.run
             && let Some(engine) = cx.try_global::<WorkflowEngine>()
         {

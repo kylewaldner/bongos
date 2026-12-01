@@ -7,10 +7,60 @@ use bongos_work_model::layout;
 use bongos_work_model::slug::oneoff_dir_name;
 use bongos_work_model::store::WorkTree;
 use bongos_work_model::{ResultKind, ResultState, Status, UnblockPoint};
-use gpui::TestAppContext;
+use std::rc::Rc;
 
+use gpui::{App, TestAppContext};
+
+use crate::blockers::{BlockerSource, BlockerSources, Standing};
 use crate::command_tests::{Input, dispatch, harness, wait_until};
 use crate::links::blockers_message;
+
+/// A source that knows only the picker's reason for the blocker `l2`.
+struct PickerReasonSource;
+
+impl BlockerSource for PickerReasonSource {
+    fn standing(&self, _project: &str, task: &str, _top: &str, _cx: &App) -> Option<Standing> {
+        (task == "l2").then(|| Standing {
+            picker_reason: Some("waits for dependency `l9`".to_string()),
+            ..Standing::default()
+        })
+    }
+}
+
+#[gpui::test]
+async fn show_blockers_names_the_pickers_reason_for_a_waiting_blocker(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    cx.update(|_, cx| BlockerSources::register(Rc::new(PickerReasonSource), cx));
+    harness
+        .run_and_wait(
+            cx,
+            "task::AddEdge",
+            &[
+                Input::Pick("beta"),
+                Input::Pick("alpha"),
+                Input::Pick("after"),
+                Input::Pick("merged"),
+            ],
+        )
+        .await;
+    harness
+        .run(cx, "task::ShowBlockers", &[Input::Pick("beta")])
+        .await;
+    let workspace = harness.workspace.clone();
+    wait_until(cx, "the standing line", |cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<editor::Editor>(cx)
+                .is_some_and(|editor| {
+                    editor
+                        .read(cx)
+                        .text(cx)
+                        .contains("standing: not running: waits for dependency `l9`")
+                })
+        })
+    })
+    .await;
+}
 
 #[gpui::test]
 async fn edges_are_added_changed_and_removed(cx: &mut TestAppContext) {
