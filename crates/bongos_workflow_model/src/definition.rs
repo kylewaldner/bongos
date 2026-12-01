@@ -7,9 +7,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use toml::Spanned;
+
+use crate::schema::OutputSchema;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -24,12 +27,14 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "defaults",
     "nodes",
     "ends",
+    "graph_edits",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
     "purpose",
     "prompt",
     "output",
+    "output_schema",
     "routes",
     "join",
     "script",
@@ -47,6 +52,7 @@ const NODE_KEYS: &[&str] = &[
     "max_cost_usd",
     "max_minutes",
     "retries",
+    "needs",
 ];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
@@ -113,6 +119,87 @@ pub struct Definition {
     pub nodes: Vec<Node>,
     pub ends: Vec<End>,
     pub unknown_keys: Vec<UnknownKey>,
+    /// The `[graph_edits]` table; `None` when absent, which means [`Scope::None`].
+    pub graph_edits: Option<GraphEditsDecl>,
+}
+
+/// Which tasks a workflow's graph edits may touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// No graph edits (the default).
+    None,
+    /// The run's task and its descendants.
+    OwnSubtree,
+    /// Every task of the run's project.
+    OwnProject,
+    /// Exactly the projects listed in `projects`.
+    Projects,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::None => "none",
+            Scope::OwnSubtree => "own-subtree",
+            Scope::OwnProject => "own-project",
+            Scope::Projects => "projects",
+        }
+    }
+}
+
+/// When a node's graph edits land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandAt {
+    /// At the end of each node (the default).
+    Step,
+    /// Once, when the run reaches a success end.
+    RunEnd,
+}
+
+impl LandAt {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LandAt::Step => "step",
+            LandAt::RunEnd => "run-end",
+        }
+    }
+}
+
+/// The parsed `[graph_edits]` table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphEditsDecl {
+    /// The line of the `[graph_edits]` header.
+    pub line: usize,
+    pub scope: Located<Scope>,
+    pub projects: Vec<Located<String>>,
+    pub land_at: LandAt,
+}
+
+impl GraphEditsDecl {
+    /// The sha256 (lowercase hex) of the table's canonical text, which does not depend on
+    /// spacing, comments or key order in the file.
+    pub fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        let mut text = format!("[graph_edits]\nscope = {:?}\n", self.scope.value.as_str());
+        if !self.projects.is_empty() {
+            let projects = self
+                .projects
+                .iter()
+                .map(|project| format!("{:?}", project.value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(text, "projects = [{projects}]");
+        }
+        let _ = writeln!(text, "land_at = {:?}", self.land_at.as_str());
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
 }
 
 impl Definition {
@@ -239,10 +326,19 @@ pub struct Node {
     pub with: toml::Table,
     pub permissions: Option<Permissions>,
     pub output: Vec<OutputField>,
+    /// `output_schema`: a schema file in the definition directory, instead of `output`.
+    pub output_schema: Option<Located<String>>,
+    /// The node's one result schema document, compiled at load. A node with `output_schema` holds
+    /// an empty placeholder until the loader reads the file ([`crate::schema::document`]).
+    pub schema: Arc<OutputSchema>,
     pub routes: Vec<Route>,
     pub join: Option<Join>,
     pub gate: Option<Gate>,
     pub polls: Option<Polls>,
+    /// `needs`: the pools the node's try waits for before it starts, as written (a pool name, a
+    /// `{ pool, mode, count }` table, or an array of them). The pools feature reads it; without
+    /// it, validation refuses a node that has it, so it is never silently ignored.
+    pub needs: Option<Located<toml::Value>>,
     pub settings: Settings,
 }
 
@@ -322,6 +418,12 @@ pub enum FieldType {
     Path,
     Number,
     List(ItemType),
+    /// Any other value of a file schema, kept as JSON in `result.json`: never routable, never an
+    /// outcome and not editable. It cannot be declared in `output`.
+    Data,
+    /// A batch of graph operations (`{ "project"?, "ops": [...] }`), kept as JSON. It is never
+    /// routable, an outcome or editable.
+    GraphEdits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -407,6 +509,18 @@ struct RawDefinition {
     nodes: HashMap<String, Spanned<RawNode>>,
     #[serde(default)]
     ends: HashMap<String, Spanned<RawEnd>>,
+    #[serde(default)]
+    graph_edits: Option<Spanned<RawGraphEdits>>,
+}
+
+#[derive(Deserialize)]
+struct RawGraphEdits {
+    #[serde(default)]
+    scope: Option<Spanned<String>>,
+    #[serde(default)]
+    projects: Option<Vec<Spanned<String>>>,
+    #[serde(default)]
+    land_at: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -498,11 +612,13 @@ struct RawNode {
     permissions: Option<Spanned<Permissions>>,
     #[serde(default)]
     output: HashMap<String, Spanned<RawField>>,
+    output_schema: Option<Spanned<String>>,
     #[serde(default)]
     routes: Vec<Spanned<RawRoute>>,
     join: Option<Spanned<Join>>,
     gate: Option<Spanned<RawGate>>,
     polls: Option<Polls>,
+    needs: Option<Spanned<toml::Value>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -533,6 +649,8 @@ struct RawField {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawFieldType {
+    #[serde(rename = "graph_edits")]
+    GraphEdits,
     Choice,
     Text,
     Path,
@@ -668,6 +786,11 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         instances = Some(1);
     }
 
+    let graph_edits = raw
+        .graph_edits
+        .map(|decl| convert_graph_edits(decl, &lines))
+        .transpose()?;
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -681,6 +804,90 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         nodes: nodes.into_iter().map(|(_, node)| node).collect(),
         ends: ends.into_iter().map(|(_, end)| end).collect(),
         unknown_keys,
+        graph_edits,
+    })
+}
+
+fn convert_graph_edits(
+    decl: Spanned<RawGraphEdits>,
+    lines: &LineIndex,
+) -> Result<GraphEditsDecl, ParseError> {
+    let line = lines.line_of(&decl);
+    let raw = decl.into_inner();
+    let scope = match raw.scope {
+        None => Located {
+            value: Scope::None,
+            line,
+        },
+        Some(scope) => {
+            let scope = located(scope, lines);
+            let value = match scope.value.as_str() {
+                "none" => Scope::None,
+                "own-subtree" => Scope::OwnSubtree,
+                "own-project" => Scope::OwnProject,
+                "projects" => Scope::Projects,
+                other => {
+                    return Err(ParseError {
+                        line: scope.line,
+                        message: format!(
+                            "unknown graph_edits scope '{other}'; use none, own-subtree, \
+                             own-project or projects"
+                        ),
+                    });
+                }
+            };
+            Located {
+                value,
+                line: scope.line,
+            }
+        }
+    };
+    let land_at = match raw.land_at {
+        None => LandAt::Step,
+        Some(land_at) => {
+            let land_at = located(land_at, lines);
+            match land_at.value.as_str() {
+                "step" => LandAt::Step,
+                "run-end" => LandAt::RunEnd,
+                other => {
+                    return Err(ParseError {
+                        line: land_at.line,
+                        message: format!(
+                            "unknown graph_edits land_at '{other}'; use step or run-end"
+                        ),
+                    });
+                }
+            }
+        }
+    };
+    let projects_written = raw.projects.is_some();
+    let projects = raw
+        .projects
+        .unwrap_or_default()
+        .into_iter()
+        .map(|project| located(project, lines))
+        .collect::<Vec<_>>();
+    if projects_written && scope.value != Scope::Projects {
+        return Err(ParseError {
+            line: projects.first().map_or(line, |project| project.line),
+            message: format!(
+                "graph_edits `projects` needs scope = \"projects\", not \"{}\"",
+                scope.value.as_str()
+            ),
+        });
+    }
+    if scope.value == Scope::Projects && projects.is_empty() {
+        return Err(ParseError {
+            line: scope.line,
+            message: "graph_edits scope = \"projects\" needs a non-empty `projects` list"
+                .to_string(),
+        });
+    }
+    Ok(GraphEditsDecl {
+        line,
+        scope,
+        projects,
+        land_at,
     })
 }
 
@@ -741,6 +948,11 @@ fn convert_node(
         output = checks_output(line);
     }
 
+    let schema = OutputSchema::from_fields(&output).map_err(|message| ParseError {
+        line,
+        message: format!("node '{name}': {message}"),
+    })?;
+
     Ok(Node {
         name,
         line,
@@ -759,6 +971,8 @@ fn convert_node(
             }
         }),
         output,
+        output_schema: raw.output_schema.map(|file| located(file, lines)),
+        schema: Arc::new(schema),
         routes,
         join: raw.join.map(|join| {
             let line = lines.line_of(&join);
@@ -777,6 +991,7 @@ fn convert_node(
             }
         }),
         polls: raw.polls,
+        needs: raw.needs.map(|needs| located(needs, lines)),
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,
@@ -811,6 +1026,7 @@ fn convert_field(
         RawFieldType::Text => FieldType::Text,
         RawFieldType::Path => FieldType::Path,
         RawFieldType::Number => FieldType::Number,
+        RawFieldType::GraphEdits => FieldType::GraphEdits,
         RawFieldType::List => match spec.of {
             Some(item) => FieldType::List(item),
             None => {

@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::Result;
 use bongos_lanes_model::{
-    LaneId, LaneState, LanesState, OwnerState, RunSubject, TaskId, short_run,
+    LaneId, LaneState, LanesState, OwnerState, RunSubject, TaskId, WaitReason, short_run,
 };
 use bongos_project_repo::{ActivitySource, LiveSource, StateRead};
 
@@ -23,6 +23,8 @@ struct Known {
     projects: BTreeMap<String, LanesState>,
     /// The projects a restore holds new lane work back in, with the number of holds.
     holds: BTreeMap<String, usize>,
+    /// The picker's reason each waiting leaf of a project was last passed over, by project id.
+    pick_reasons: BTreeMap<String, BTreeMap<TaskId, WaitReason>>,
 }
 
 /// The run state of the lanes of each project, shared by the live source, the activity source
@@ -77,7 +79,29 @@ impl LaneRuns {
 
     /// Forgets `project_id`, as when it closes.
     pub fn forget(&self, project_id: &str) {
-        self.write().projects.remove(project_id);
+        let mut known = self.write();
+        known.projects.remove(project_id);
+        known.pick_reasons.remove(project_id);
+    }
+
+    /// Sets the picker's per-leaf wait reasons of `project_id`, as its last picks gave them.
+    pub fn set_pick_reasons(&self, project_id: &str, reasons: BTreeMap<TaskId, WaitReason>) {
+        self.write()
+            .pick_reasons
+            .insert(project_id.to_string(), reasons);
+    }
+
+    /// Drops the picker's wait reasons of `project_id`, as when its dispatcher ends.
+    pub fn clear_pick_reasons(&self, project_id: &str) {
+        self.write().pick_reasons.remove(project_id);
+    }
+
+    /// The picker's last reason for passing over the leaf `task` in `project_id`.
+    pub fn pick_reason(&self, project_id: &str, task: &TaskId) -> Option<WaitReason> {
+        self.read()
+            .pick_reasons
+            .get(project_id)
+            .and_then(|reasons| reasons.get(task).cloned())
     }
 
     /// The lanes state of `project_id`; empty when it is not known.
@@ -144,6 +168,16 @@ impl LaneRuns {
             let exists = state.lanes.contains_key(&lane);
             Some((lane, owner.state, exists))
         })
+    }
+
+    /// The lanes state of the project whose owner records name the top-level task `top`.
+    /// `None` when no project's do.
+    pub fn state_owning(&self, top: &TaskId) -> Option<LanesState> {
+        self.read()
+            .projects
+            .values()
+            .find(|state| state.owners.contains_key(top))
+            .cloned()
     }
 
     /// Whether a restore holds new lane work back in `project_id`.

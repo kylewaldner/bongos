@@ -1,0 +1,79 @@
+# Triage heartbeat of the GitHub-hosted pipeline: a self-restarting chain that starts ticket-triage about every 10 minutes,
+# because GitHub fires the triage schedule only rarely and a job that dies before its final step would leave its ticket
+# stalled until the next triage run.
+#
+# Each run's job waits on the `triage-heartbeat` environment, whose 10-minute wait timer is the pause between beats
+# (`deployment: false`: no deployment record is made; wait timers still apply). After the wait the job starts the next
+# heartbeat and then ticket-triage; one failing never stops the other. ticket-triage revives the chain when no heartbeat
+# is queued, waiting or running, and the hourly schedule is one more reviver (a duplicate collapses: the concurrency
+# group keeps one running and one pending run, and a newer pending run replaces an older one).
+#
+# Loop guard: a run younger than 540 s (queueing included) starts nothing and fails, so a missing environment or wait
+# timer can never become a tight dispatch loop.
+#
+# To stop it: disable this workflow (gh workflow disable triage-heartbeat.yml), then cancel the run that waits on the timer.
+# Production only: it runs from main. Needs no checkout and no secret: GITHUB_TOKEN with `actions: write` dispatches.
+name: triage-heartbeat
+run-name: triage-heartbeat
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: triage-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  beat:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: triage-heartbeat
+      deployment: false
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next heartbeat and ticket-triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          if [ "$RUN_ATTEMPT" != 1 ]; then
+            echo "::error::run attempt $RUN_ATTEMPT: re-runs are refused (a re-run never waited); start a new run instead"
+            exit 1
+          fi
+          if [ -n "${ANTHROPIC_API_KEY+set}" ]; then
+            echo "::error::ANTHROPIC_API_KEY is set; pipeline jobs never use it"
+            exit 1
+          fi
+          # the loop guard: the wait timer is 600 s; nothing is started by a run younger than 540 s
+          created=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .created_at) || created=''
+          created_s=$(date -u -d "$created" +%s 2>/dev/null) || created_s=''
+          if [ -z "$created_s" ]; then
+            echo "::error::this run's creation time could not be read: nothing is started"
+            exit 1
+          fi
+          waited=$(( $(date -u +%s) - created_s ))
+          if [ "$waited" -lt 540 ]; then
+            echo "::error::this run is only ${waited} s old (wait timer missing or skipped); nothing is started"
+            exit 1
+          fi
+          echo "waited ${waited} s"
+          failed=0
+          # retried: if the next heartbeat does not start here, only a later triage run or the schedule restarts the chain
+          started=0
+          for try in 1 2 3; do
+            if gh workflow run triage-heartbeat.yml --repo "$REPO" --ref main; then started=1; break; fi
+            [ "$try" = 3 ] || sleep 10
+          done
+          [ "$started" = 1 ] || { echo "::error::the next heartbeat did not start"; failed=1; }
+          gh workflow run ticket-triage.yml --repo "$REPO" --ref main || { echo "::error::ticket-triage did not start"; failed=1; }
+          exit "$failed"

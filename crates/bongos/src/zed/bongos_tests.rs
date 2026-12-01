@@ -290,7 +290,7 @@ async fn cursor_toggle_style_dispatches_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `task` and `todo` actions that name a task or todo, with the palette text of each.
-const WORK_ACTIONS: [(&str, &str); 17] = [
+const WORK_ACTIONS: [(&str, &str); 18] = [
     ("task::New", "task: new"),
     ("task::NewChild", "task: new child"),
     ("task::Advance", "task: advance"),
@@ -307,6 +307,7 @@ const WORK_ACTIONS: [(&str, &str); 17] = [
     ("todo::Move", "todo: move"),
     ("todo::SetWorkflow", "todo: set workflow"),
     ("todo::SetRole", "todo: set role"),
+    ("todo::MarkNotADependency", "todo: mark not A dependency"),
     ("todo::Start", "todo: start"),
 ];
 
@@ -577,8 +578,78 @@ async fn query_replace_commands_dispatch_by_name(cx: &mut TestAppContext) {
     });
 }
 
+/// The `navigation` commands, with the palette text of each.
+const NAVIGATION_ACTIONS: [(&str, &str); 17] = [
+    ("navigation::SwitchBuffer", "navigation: switch buffer"),
+    ("navigation::KillBuffer", "navigation: kill buffer"),
+    ("navigation::OpenInPane", "navigation: open in pane"),
+    ("navigation::GoToFile", "navigation: go to file"),
+    (
+        "navigation::GoToFileOtherPane",
+        "navigation: go to file other pane",
+    ),
+    (
+        "navigation::GoToFileSplitRight",
+        "navigation: go to file split right",
+    ),
+    (
+        "navigation::GoToFileSplitDown",
+        "navigation: go to file split down",
+    ),
+    ("navigation::FindInFiles", "navigation: find in files"),
+    ("navigation::ToggleRegex", "navigation: toggle regex"),
+    (
+        "navigation::ToggleCaseSensitive",
+        "navigation: toggle case sensitive",
+    ),
+    (
+        "navigation::ToggleWholeWord",
+        "navigation: toggle whole word",
+    ),
+    (
+        "navigation::ScopeOpenBuffers",
+        "navigation: scope open buffers",
+    ),
+    ("navigation::ScopeDirectory", "navigation: scope directory"),
+    ("navigation::ToggleReplace", "navigation: toggle replace"),
+    ("navigation::ReplaceAll", "navigation: replace all"),
+    (
+        "navigation::ExportToMultibuffer",
+        "navigation: export to multibuffer",
+    ),
+    (
+        "navigation::SearchBufferLines",
+        "navigation: search buffer lines",
+    ),
+];
+
+#[gpui::test]
+async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        for (name, humanized) in NAVIGATION_ACTIONS {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), name);
+            assert_eq!(command_palette::humanize_action_name(name), humanized);
+        }
+        let names = cx
+            .all_action_names()
+            .iter()
+            .filter(|name| name.starts_with("navigation::"))
+            .count();
+        assert_eq!(names, NAVIGATION_ACTIONS.len());
+        assert!(
+            cx.build_action("navigation::FindInFiles", None)
+                .unwrap()
+                .partial_eq(&bongos_navigation::actions::FindInFiles)
+        );
+    });
+}
+
 /// The `emacs` commands, with the palette text of each.
-const EMACS_ACTIONS: [(&str, &str); 70] = [
+const EMACS_ACTIONS: [(&str, &str); 71] = [
     ("emacs::KeyboardQuit", "emacs: keyboard quit"),
     ("emacs::ForwardWord", "emacs: forward word"),
     ("emacs::BackwardWord", "emacs: backward word"),
@@ -673,6 +744,7 @@ const EMACS_ACTIONS: [(&str, &str); 70] = [
     ("emacs::StringRectangle", "emacs: string rectangle"),
     ("emacs::YankRectangle", "emacs: yank rectangle"),
     ("emacs::KeepRectangle", "emacs: keep rectangle"),
+    ("emacs::ToggleMetaKey", "emacs: toggle meta key"),
 ];
 
 #[gpui::test]
@@ -1312,6 +1384,46 @@ async fn chat_commands_dispatch_by_name(cx: &mut TestAppContext) {
             cx.build_action("chat::OpenAny", None)
                 .unwrap()
                 .partial_eq(&bongos_chat::chat::OpenAny)
+        );
+    });
+}
+
+#[gpui::test]
+async fn inbox_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        #[allow(unused_mut)]
+        let mut names = vec![
+            ("inbox::Open", "inbox: open"),
+            ("inbox::Next", "inbox: next"),
+            ("inbox::Previous", "inbox: previous"),
+            ("inbox::Refresh", "inbox: refresh"),
+            ("inbox::OpenItem", "inbox: open item"),
+            ("inbox::MarkUnread", "inbox: mark unread"),
+            ("inbox::FocusItem", "inbox: focus item"),
+            ("inbox::FocusList", "inbox: focus list"),
+            ("inbox::OpenFile", "inbox: open file"),
+            ("inbox::Dismiss", "inbox: dismiss"),
+            ("inbox::Accept", "inbox: accept"),
+            ("inbox::OpenTarget", "inbox: open target"),
+            ("inbox::Filter", "inbox: filter"),
+        ];
+        #[cfg(debug_assertions)]
+        {
+            names.push(("inbox::DumpView", "inbox: dump view"));
+            names.push(("inbox::OpenAsSidebar", "inbox: open as sidebar"));
+        }
+        for (name, humanized) in names {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), name);
+            assert_eq!(command_palette::humanize_action_name(name), humanized);
+        }
+        assert!(
+            cx.build_action("inbox::OpenItem", None)
+                .unwrap()
+                .partial_eq(&bongos_inbox::OpenItem)
         );
     });
 }

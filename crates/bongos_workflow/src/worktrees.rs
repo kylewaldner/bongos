@@ -634,6 +634,39 @@ pub async fn create_run(
     })
 }
 
+/// Undoes a [`create_run`] whose start was then refused, before anything ran in it: removes the
+/// run worktree `made` and its branch with git from the task's own worktree, then the run
+/// directory ([`remove_run_dir`]). Each step is tried; the first failure is returned.
+pub async fn discard_run(
+    git: &Git,
+    task: &TaskCheckout,
+    made: &RunWorktree,
+) -> Result<(), WorktreeError> {
+    let Some(task_worktree) = &task.worktree else {
+        return Err(WorktreeError::NotStarted);
+    };
+    let path = made.path.to_string_lossy();
+    let removed = git
+        .run(
+            task_worktree,
+            &["worktree", "remove", "--force", "--end-of-options", &path],
+        )
+        .await;
+    let deleted = git
+        .run(
+            task_worktree,
+            &["branch", "-D", "--end-of-options", &made.branch],
+        )
+        .await;
+    let cleared = remove_run_dir(&made.run_dir).map_err(|error| WorktreeError::Io {
+        path: made.run_dir.clone(),
+        message: error.to_string(),
+    });
+    removed?;
+    deleted?;
+    cleared
+}
+
 /// The run worktree of attempt `attempt` of run `run_id` in a lane's tree at `path`, which the
 /// lane already reset onto the run branch ([`run_branch_name`] of the task branch): the tree is
 /// used as it is, and the run's own directory (its fan-out worktrees and scratch) is made where a

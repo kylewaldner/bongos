@@ -1,12 +1,13 @@
 //! The printer: a task subtree as a proposal file, in the grammar of [`crate::parse`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use bongos_work_model::commands::default_unblock;
+use bongos_work_model::deps::DepGraph;
 use bongos_work_model::derive::{self, State};
 use bongos_work_model::graph::child_order;
 use bongos_work_model::layout::PROPOSALS_DIR;
-use bongos_work_model::rules::{EdgeKind, role_name};
+use bongos_work_model::rules::{EdgeKind, Place, role_name};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{ResultKind, ResultState, TaskId, TodoState, UnblockPoint};
 
@@ -123,6 +124,20 @@ impl LiveSet {
 ///
 /// Returns `None` when `root_id` names no task of `tree` or that task never parsed.
 pub fn print(tree: &WorkTree, root_id: &str, live: &LiveSet) -> Option<String> {
+    print_with(tree, root_id, live, false)
+}
+
+/// [`print`], told `work.cross_task_edges`. While it is true, the header has `edges across` and
+/// each `depends_on` edge of a task in the root's project prints as `after <slug path>`, the path
+/// from the project's top group; an edge whose target is in no such task (a broken edge), or is
+/// the task's sibling, ancestor or descendant, is left out (see [`prints_dep`]), and the apply
+/// keeps it.
+pub fn print_with(
+    tree: &WorkTree,
+    root_id: &str,
+    live: &LiveSet,
+    cross_task_edges: bool,
+) -> Option<String> {
     let root = tree.task_by_id(root_id)?;
     root.file.as_ref()?;
     let mut lines = vec![
@@ -133,7 +148,14 @@ pub fn print(tree: &WorkTree, root_id: &str, live: &LiveSet) -> Option<String> {
         "why".to_string(),
         String::new(),
     ];
-    write_task(&mut lines, tree, live, root, 0);
+    let paths = if cross_task_edges {
+        lines.insert(lines.len() - 1, "edges across".to_string());
+        project_paths(tree, root_id)
+    } else {
+        HashMap::new()
+    };
+    let printer = Printer { tree, live, paths };
+    printer.write_task(&mut lines, root, 0);
     let mut text = lines.join("\n");
     text.push('\n');
     Some(text)
@@ -175,61 +197,113 @@ pub(crate) fn state_word(state: State) -> &'static str {
     }
 }
 
-fn write_task(lines: &mut Vec<String>, tree: &WorkTree, live: &LiveSet, task: &Task, depth: usize) {
-    let Some(file) = &task.file else {
-        return;
+/// The slug path of every task of the project `root_id` is in, but its top group, by id.
+pub(crate) fn project_paths(tree: &WorkTree, root_id: &str) -> HashMap<TaskId, String> {
+    let Some(project) = Place::locate(tree, root_id)
+        .ok()
+        .and_then(|place| place.project)
+    else {
+        return HashMap::new();
     };
-    let indent = "  ".repeat(depth);
-    let inner = "  ".repeat(depth + 1);
-    let state = derive::state(task, tree);
-    lines.push(format!(
-        "{indent}task {}: {} | id {} | kind {} | state {}",
-        task.slug,
-        one_line(&file.goal),
-        file.id,
-        kind_name(file.kind),
-        state_word(state),
-    ));
-    let collapsed =
-        depth > 0 && matches!(state, State::Done | State::Cancelled) && !live.touches(task);
-    if collapsed {
-        return;
+    let graph = DepGraph::from_project(&project.task);
+    let top = project.task.id();
+    graph
+        .ids()
+        .filter(|id| Some(*id) != top)
+        .map(|id| (id.to_string(), graph.slug_path(id)))
+        .collect()
+}
+
+/// Whether the `depends_on` edge of the task `from` to `to` prints as `after <slug path>`, given
+/// the slug paths of the project: both are tasks below its top group, and `to` is neither `from`,
+/// a sibling of it, nor its ancestor or descendant, which a path cannot name. The diff reads and
+/// removes only these edges, so the others are kept as they are.
+pub(crate) fn prints_dep(paths: &HashMap<TaskId, String>, from: &str, to: &str) -> bool {
+    let (Some(from), Some(to)) = (paths.get(from), paths.get(to)) else {
+        return false;
+    };
+    fn parent(path: &str) -> &str {
+        path.rsplit_once('/').map_or("", |(parent, _)| parent)
     }
-    for edge in &file.after {
-        lines.push(edge_line(&inner, EdgeKind::After, &edge.task, edge.unblock));
+    fn below(path: &str, above: &str) -> bool {
+        path.strip_prefix(above)
+            .is_some_and(|rest| rest.starts_with('/'))
     }
-    if let Some(edge) = &file.stacked_on {
-        lines.push(edge_line(
-            &inner,
-            EdgeKind::StackedOn,
-            &edge.task,
-            edge.unblock,
+    from != to && parent(from) != parent(to) && !below(from, to) && !below(to, from)
+}
+
+struct Printer<'a> {
+    tree: &'a WorkTree,
+    live: &'a LiveSet,
+    /// The slug paths `depends_on` edges print as; empty while cross-level edges are off.
+    paths: HashMap<TaskId, String>,
+}
+
+impl Printer<'_> {
+    fn write_task(&self, lines: &mut Vec<String>, task: &Task, depth: usize) {
+        let (tree, live) = (self.tree, self.live);
+        let Some(file) = &task.file else {
+            return;
+        };
+        let indent = "  ".repeat(depth);
+        let inner = "  ".repeat(depth + 1);
+        let state = derive::state(task, tree);
+        lines.push(format!(
+            "{indent}task {}: {} | id {} | kind {} | state {}",
+            task.slug,
+            one_line(&file.goal),
+            file.id,
+            kind_name(file.kind),
+            state_word(state),
         ));
-    }
-    if let Some(result) = &file.planned_result {
-        lines.push(format!("{inner}result {}", one_line(result)));
-    }
-    for todo in &file.todos {
-        let mut line = format!("{inner}todo {}", one_line(&todo.name));
-        if let Some(role) = todo.role {
-            line.push_str(&format!(" | role {}", role_name(role)));
+        let collapsed =
+            depth > 0 && matches!(state, State::Done | State::Cancelled) && !live.touches(task);
+        if collapsed {
+            return;
         }
-        if let Some(workflow) = &todo.workflow {
-            line.push_str(&format!(" | workflow {}", one_line(workflow)));
+        for edge in &file.after {
+            lines.push(edge_line(&inner, EdgeKind::After, &edge.task, edge.unblock));
         }
-        match todo.state {
-            TodoState::Open => {}
-            TodoState::Done => line.push_str(" | done"),
-            TodoState::Skipped => line.push_str(" | skipped"),
-            TodoState::Cancelled => line.push_str(" | cancelled"),
+        for edge in file.depends_on() {
+            if prints_dep(&self.paths, &file.id, &edge.id)
+                && let Some(path) = self.paths.get(&edge.id)
+            {
+                lines.push(edge_line(&inner, EdgeKind::After, path, edge.unblock));
+            }
         }
-        if todo.started.is_some() {
-            line.push_str(" | started");
+        if let Some(edge) = &file.stacked_on {
+            lines.push(edge_line(
+                &inner,
+                EdgeKind::StackedOn,
+                &edge.task,
+                edge.unblock,
+            ));
         }
-        lines.push(line);
-    }
-    for child in child_order(task) {
-        write_task(lines, tree, live, child, depth + 1);
+        if let Some(result) = &file.planned_result {
+            lines.push(format!("{inner}result {}", one_line(result)));
+        }
+        for todo in &file.todos {
+            let mut line = format!("{inner}todo {}", one_line(&todo.name));
+            if let Some(role) = todo.role {
+                line.push_str(&format!(" | role {}", role_name(role)));
+            }
+            if let Some(workflow) = &todo.workflow {
+                line.push_str(&format!(" | workflow {}", one_line(workflow)));
+            }
+            match todo.state {
+                TodoState::Open => {}
+                TodoState::Done => line.push_str(" | done"),
+                TodoState::Skipped => line.push_str(" | skipped"),
+                TodoState::Cancelled => line.push_str(" | cancelled"),
+            }
+            if todo.started.is_some() {
+                line.push_str(" | started");
+            }
+            lines.push(line);
+        }
+        for child in child_order(task) {
+            self.write_task(lines, child, depth + 1);
+        }
     }
 }
 

@@ -92,9 +92,21 @@ fn task_text(graph: &PickGraph, task: &PickTask) -> String {
             let kind = match edge.kind {
                 EdgeKind::After => "after",
                 EdgeKind::StackedOn => "stacked_on",
+                EdgeKind::DependsOn => "depends_on",
             };
             format!(
                 "edge {kind} {} {}",
+                quote(&edge.target.0),
+                quote(&edge.unblock)
+            )
+        })
+        .collect();
+    let depends_on: BTreeSet<String> = task
+        .depends_on
+        .iter()
+        .map(|edge| {
+            format!(
+                "edge depends_on {} {}",
                 quote(&edge.target.0),
                 quote(&edge.unblock)
             )
@@ -111,7 +123,7 @@ fn task_text(graph: &PickGraph, task: &PickTask) -> String {
     let _ = writeln!(out, "work_kind {}", quote_opt(task.work_kind.as_deref()));
     let _ = writeln!(out, "areas {}", join(&areas));
     let _ = writeln!(out, "size {}", task.size.unwrap_or(1));
-    for edge in edges {
+    for edge in edges.iter().chain(&depends_on) {
         let _ = writeln!(out, "{edge}");
     }
     out

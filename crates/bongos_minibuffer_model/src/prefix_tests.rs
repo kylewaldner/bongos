@@ -1,4 +1,4 @@
-use crate::{Keystroke, emacs_notation};
+use crate::{Keystroke, emacs_notation, hint_keys};
 
 fn key(name: &str) -> Keystroke {
     Keystroke::new(name)
@@ -40,4 +40,17 @@ fn shift_on_a_bare_letter_is_the_capital() {
     assert_eq!(emacs_notation(&[key("a").shift()]), "A");
     assert_eq!(emacs_notation(&[key("tab").shift()]), "S-TAB");
     assert_eq!(emacs_notation(&[]), "");
+}
+
+#[test]
+fn hint_keys_read_a_whole_ret_as_enter() {
+    assert_eq!(hint_keys(&[key("enter")]), "Enter");
+    assert_eq!(
+        hint_keys(&[key("x").control(), key("4"), key("f").control()]),
+        "C-x 4 C-f"
+    );
+    assert_eq!(hint_keys(&[key("o").alt()]), "M-o");
+    // Only a whole token is renamed.
+    assert_eq!(hint_keys(&[key("enter").control()]), "C-RET");
+    assert_eq!(hint_keys(&[]), "");
 }

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use bongos_builder_model::{Choices, LiveSet, diff, next_number, parse, print};
+use bongos_builder_model::{Choices, LiveSet, diff, next_number, parse, print_with};
 use bongos_chat::{ChatPanel, ChatStore, SendOptions};
 use bongos_work::WorkStore;
 use bongos_work::model::layout::{PROPOSALS_DIR, proposal_file};
@@ -166,7 +166,8 @@ pub(crate) fn propose_on(
         return;
     };
     let live = live::collect(&tree, cx);
-    let Some(printed) = print(&tree, &task_id, &live) else {
+    let cross_task_edges = live::cross_task_edges(cx);
+    let Some(printed) = print_with(&tree, &task_id, &live, cross_task_edges) else {
         show_toast(
             workspace,
             format!(

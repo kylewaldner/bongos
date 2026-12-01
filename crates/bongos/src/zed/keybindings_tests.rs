@@ -45,7 +45,9 @@ async fn workspace_with_settings(
         };
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for = Some(vec![routes]);
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for = Some(vec![routes]);
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
             });
         });
     });
@@ -254,8 +256,15 @@ async fn the_retired_keymap_notice_button_dispatches_set_keybindings(cx: &mut Te
 #[gpui::test]
 async fn the_vscode_keys_of_outline_and_project_symbols_resolve(cx: &mut TestAppContext) {
     init_keymap_test(cx);
-    let bindings =
-        cx.update(|cx| super::profile_key_bindings(BaseKeymap::VSCode, false, false, cx));
+    let bindings = cx.update(|cx| {
+        super::profile_key_bindings(
+            BaseKeymap::VSCode,
+            false,
+            false,
+            settings::MetaModifier::Alt,
+            cx,
+        )
+    });
     let keymap = Keymap::new(bindings);
     let contexts: Vec<_> = ["Workspace", "Pane", "Editor mode=full"]
         .iter()

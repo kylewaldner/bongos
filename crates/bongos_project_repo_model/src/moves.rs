@@ -61,10 +61,7 @@ pub struct DroppedEdge {
 
 impl fmt::Display for DroppedEdge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let word = match self.kind {
-            EdgeKind::After => "after",
-            EdgeKind::StackedOn => "stacked on",
-        };
+        let word = self.kind.display();
         write!(f, "{} {word} {}", self.slug, self.target)
     }
 }
@@ -370,6 +367,28 @@ pub fn move_plan(
                     target: to.to_string(),
                     holder_moves: false,
                 });
+            }
+        }
+    }
+    // A `depends_on` edge names a task by id anywhere in the project, so one that crosses the
+    // subtree's boundary would dangle in either project: the move is refused.
+    let moving: BTreeSet<&str> = subtree
+        .iter()
+        .map(|node| node.definition.id.as_str())
+        .collect();
+    for node in source.nodes() {
+        let inside = moving.contains(node.definition.id.as_str());
+        for edge in node.definition.depends_on() {
+            if inside != moving.contains(edge.id.as_str()) && source.node(&edge.id).is_some() {
+                let name = if node.slug.is_empty() {
+                    node.definition.id.as_str()
+                } else {
+                    node.slug.as_str()
+                };
+                reasons.push(format!(
+                    "task {name} depends on {}; a move cannot split a depends_on edge, remove it first",
+                    edge.id
+                ));
             }
         }
     }

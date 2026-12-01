@@ -24,6 +24,22 @@
 //! - Checks: a key of a `use = "checks"` program node holds no session slot (pools govern checks)
 //!   and gets no time or output cap.
 //!
+//! Graph edits: a try whose typed result holds `graph_edits` fields is held at its end before it
+//! is routed (it stays running with no process, so it holds no session or run slot) while the
+//! engine lands each field through the graph edit sink ([`crate::graph_edits`]); its finish is
+//! appended once every field landed, or it fails `GraphEditRefused`. A run that lands at its end
+//! only stages each field (`GraphEditsStaged`); at its succeeded end the engine appends `Ending`
+//! ([`Runtime::begin_ending`]) and lands them before it settles. Such a run stays held, never
+//! queued: a quit does not interrupt it, and a load offers it to the engine again
+//! ([`Runtime::take_settling`]) instead of queueing it.
+//! Admission ([`NodeAdmission`], set with [`Runtime::set_admission`]): every start of a key asks
+//! it first. `Go` starts it; `Wait` appends nothing, keeps the key in the run's `pool_waiting` (no
+//! session slot, and a run with nothing else to do now is parked) and asks again at its next start
+//! command, so a waiting key never has a `NodeStarted` and its try's time cap begins with its
+//! process; `Refused` fails the try `pool request refused` like a runner's start failure. Every
+//! end or stop of a try it let go, every wait the scheduler stops offering, and every hold of the
+//! run for a person or its end is told to it. With none set every start goes.
+//!
 //! Built-ins: a key of a program node whose `use` is registered in [`BuiltinNodes`] is started,
 //! polled and stopped through that built-in instead of the [`Runner`]; it is recorded with pid 0.
 //!
@@ -49,6 +65,7 @@ use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::record::{RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
+use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     Command, Definition, EnvEdit, Event, Failure, FailureReason, LaneRef, Limits, NodeKey,
     RunState, record, replay, scheduler,
@@ -57,7 +74,13 @@ use futures::channel::oneshot;
 use serde_json::Value;
 
 use crate::WorkflowsSettings;
+use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
+use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
+use crate::graph_edits::{
+    GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
+    run_end_batches,
+};
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 
@@ -170,6 +193,30 @@ pub struct RunSetup {
     /// For a project subject: the project, its files folder and the definitions its agents are
     /// pointed at.
     pub project: Option<ProjectSource>,
+    /// Who started the run and whether it runs unattended, which decide whether a program may
+    /// ever run without the OS sandbox.
+    pub facts: RunFacts,
+    /// The tree of each repository of the current attempt, the primary (the run worktree) first,
+    /// for a run in more than one repository; empty for a run in one.
+    pub trees: Vec<record::RepoTree>,
+    /// The task's repositories in its order (`task_repositories`), the primary first: the order
+    /// the `merge` node merges in unless its `with.repos` names one. Empty when the task names
+    /// none or was not read.
+    pub repositories: Vec<String>,
+    /// The task's own tree of each repository after the primary, with its branch there, as the
+    /// run's record keeps it (`RunToml::repos`): where the `merge` node merges each of them. Empty
+    /// for a lane run, whose further repositories were started branch-only.
+    pub repos: Vec<record::RepoTree>,
+}
+
+/// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
+/// who started it. The default knows neither, so a program of it never runs unsandboxed (fail
+/// closed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunFacts {
+    pub unattended: bool,
+    /// `None` when the run's record was not read.
+    pub started_by: Option<StartedBy>,
 }
 
 /// Where the agents of a project-subject run take their context from.
@@ -253,6 +300,9 @@ pub struct NodeStart<'a> {
     pub budget_left_usd: Option<f64>,
     /// The run's binding, when the lifecycle bound it.
     pub binding: Option<&'a RunBinding>,
+    /// A person's grant to run this run's programs without the OS sandbox, from the runtime's
+    /// consent store; `None` when there is none.
+    pub grant: Option<Grant>,
 }
 
 /// What runs node tries: the agent runners, the program runner and the built-ins, or a fake in
@@ -272,6 +322,12 @@ pub trait Runner {
 
     /// Forgets the context of `run`, when the runtime drops it.
     fn unbind(&mut self, _run: &str) {}
+
+    /// The effective `workflows.programs.unsandboxed` mode of `run`, which its built-ins start
+    /// under; the default reads no setting.
+    fn unsandboxed_mode(&self, _run: &str) -> Mode {
+        Mode::default()
+    }
 
     /// [`Runner::start`] with the run's state and binding; the runtime calls this one.
     fn start_node(&mut self, node: NodeStart<'_>) -> Result<ProcessRecord, Failure> {
@@ -307,6 +363,10 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
 
     fn unbind(&mut self, run: &str) {
         (**self).unbind(run)
+    }
+
+    fn unsandboxed_mode(&self, run: &str) -> Mode {
+        (**self).unsandboxed_mode(run)
     }
 
     fn start_node(&mut self, node: NodeStart<'_>) -> Result<ProcessRecord, Failure> {
@@ -355,6 +415,51 @@ struct LiveRun {
     loop_bound: u32,
     /// Who started the run ([`Runtime::set_started_by`]); a person until told otherwise.
     started_by: StartedBy,
+    /// The keys whose try finished with graph edits still landing: the try stays running, holds
+    /// no session slot, and its finish is appended once every field's landing ended.
+    landing: BTreeMap<NodeKey, Landing>,
+    /// Keys whose start the admission answered `Wait`: nothing was appended for them and they hold
+    /// no session slot.
+    pool_waiting: BTreeMap<NodeKey, PoolWait>,
+}
+
+/// A try held while its graph edits land, one field at a time.
+struct Landing {
+    /// The try's finish, appended once every field landed.
+    finish: Finish,
+    /// The fields still to submit, in order, after the one landing now.
+    rest: VecDeque<(String, Value)>,
+    /// The changes of earlier fields whose landing ended: a late word of one is not recorded.
+    ended: BTreeSet<String>,
+    /// A run that lands at its end: the earlier fields of the try already staged, with the ids
+    /// their creates got.
+    staged: Vec<Value>,
+    staged_created: BTreeMap<String, String>,
+    /// The batch of the field landing or staging now.
+    current: Option<Value>,
+}
+
+/// One `graph_edits` field of a held try, for the engine to hand to the graph edit sink.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphEditSubmission {
+    pub run: String,
+    pub key: NodeKey,
+    pub field: String,
+    pub batch: Value,
+    /// The refs the run's other nodes created: what `@<ref>` names in the batch.
+    pub refs: BTreeMap<String, String>,
+    /// For a run that lands at its end: the batches staged before this one, in order.
+    pub earlier: Vec<Value>,
+    /// The node of each of `earlier`, in the same order.
+    pub earlier_nodes: Vec<String>,
+}
+
+/// A key waiting for its admission.
+struct PoolWait {
+    wait: NodeWait,
+    /// Started by a resume or a retry step, which the scheduler does not offer again: the runtime
+    /// asks it again each round itself.
+    forced: bool,
 }
 
 impl LiveRun {
@@ -373,6 +478,14 @@ impl LiveRun {
             );
         }
         self.events.push(event);
+    }
+
+    /// Appends `event` only when the write succeeds: on a failed write the event is neither in
+    /// memory nor taken as done, so the caller can refuse what it records.
+    fn try_append(&mut self, event: Event) -> std::io::Result<()> {
+        record::append(&mut self.log, &event)?;
+        self.events.push(event);
+        Ok(())
     }
 
     /// The number of the next try of `key`: one more than its `NodeStarted` events.
@@ -404,6 +517,38 @@ impl LiveRun {
         })
     }
 
+    /// Whether `key` waits for its admission after a resume or a retry step.
+    fn forced(&self, key: &NodeKey) -> bool {
+        self.pool_waiting.get(key).is_some_and(|wait| wait.forced)
+    }
+
+    /// [`LiveRun::is_held`], less a run whose resume or retry step only waits for its keys'
+    /// admission: what holds it (interrupted keys, a failed end) goes once those keys start.
+    fn held(&self, state: &RunState) -> bool {
+        if !Self::is_held(state) {
+            return false;
+        }
+        if !self.pool_waiting.values().any(|wait| wait.forced)
+            || state.cancelled
+            || state.halted
+            || !state.held.is_empty()
+            || state.is_over()
+        {
+            return true;
+        }
+        !state.interrupted.keys().all(|key| self.forced(key))
+    }
+
+    /// Whether nothing of the run runs: no try in flight, and no key recorded running but the
+    /// ones a resume is still waiting to start.
+    fn idle(&self, state: &RunState) -> bool {
+        self.in_flight.is_empty()
+            && state
+                .running
+                .keys()
+                .all(|key| self.forced(key) || self.landing.contains_key(key))
+    }
+
     /// Whether the run waits for Kyle or is done, so it gets no command and holds no run slot.
     fn is_held(state: &RunState) -> bool {
         state.cancelled
@@ -411,6 +556,21 @@ impl LiveRun {
             || state.halted
             || !state.interrupted.is_empty()
             || !state.held.is_empty()
+    }
+
+    /// Whether the run is held only on its ask to run without the OS sandbox: every held key is
+    /// held on the ask, and nothing else holds the run. The other starts of the same step still
+    /// go ahead then, so keys that need the same answer join the one ask.
+    fn held_on_ask_only(state: &RunState) -> bool {
+        !state.cancelled
+            && state.ended.is_none()
+            && !state.halted
+            && state.interrupted.is_empty()
+            && state.consent_pending.is_some()
+            && state
+                .held
+                .values()
+                .all(|failure| failure.reason == FailureReason::SandboxRequired)
     }
 }
 
@@ -431,6 +591,8 @@ pub enum RuntimeError {
         "run {run} is over its cost cap: raise workflows.run_max_cost_usd above ${cost:.2} first"
     )]
     OverCap { run: String, cost: f64 },
+    #[error("run {0} is not waiting for an answer about running without a sandbox")]
+    NothingAsked(String),
 }
 
 impl RuntimeError {
@@ -473,6 +635,16 @@ pub struct Runtime<R: Runner> {
     draining: bool,
     /// The drains waiting for no node process to run.
     drain_waiters: Vec<oneshot::Sender<()>>,
+    /// The grants of the live runs, per run and scope, in memory only.
+    consents: Arc<dyn RunConsentStore>,
+    /// Whether a graph edit sink is set ([`Runtime::set_graph_edits`]); without one a try
+    /// returning a `graph_edits` field fails.
+    graph_edits: bool,
+    /// The graph edit fields of held tries, not yet taken by the engine, in order.
+    graph_submissions: Vec<GraphEditSubmission>,
+    /// What decides whether a key may start now ([`Runtime::set_admission`]); every start goes
+    /// with none.
+    admission: Option<Box<dyn NodeAdmission>>,
 }
 
 /// The most rounds one [`Runtime::tick`] runs; a round that changes nothing ends it sooner.
@@ -492,7 +664,134 @@ impl<R: Runner> Runtime<R> {
             held_back: BTreeSet::new(),
             draining: false,
             drain_waiters: Vec::new(),
+            consents: RunConsents::store(),
+            graph_edits: false,
+            graph_submissions: Vec::new(),
+            admission: None,
         }
+    }
+
+    /// Asks `admission` before every start of a key from now on ([`NodeAdmission`]).
+    pub fn set_admission(&mut self, admission: Box<dyn NodeAdmission>) {
+        self.admission = Some(admission);
+    }
+
+    /// Whether an admission is set.
+    pub fn has_admission(&self) -> bool {
+        self.admission.is_some()
+    }
+
+    /// The keys of run `id` waiting for their admission, with why.
+    pub fn pool_waiting(&self, id: &str) -> Vec<(NodeKey, NodeWait)> {
+        self.find(id)
+            .map(|index| {
+                self.runs[index]
+                    .pool_waiting
+                    .iter()
+                    .map(|(key, wait)| (key.clone(), wait.wait.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The admission's answer for `key` of run `index`: `Go` with none set.
+    fn admit(&mut self, index: usize, key: &NodeKey) -> Admission {
+        let run = &self.runs[index];
+        match self.admission.as_mut() {
+            Some(admission) => admission.admit(&run.id, &run.definition, key),
+            None => Admission::Go,
+        }
+    }
+
+    /// Tells the admission that `key` of run `id` ended or no longer waits.
+    fn admission_finished(&mut self, id: &str, key: &NodeKey) {
+        if let Some(admission) = self.admission.as_mut() {
+            admission.finished(id, key);
+        }
+    }
+
+    /// Drops the waiting keys of run `index` and tells the admission: the run is over (`ended`)
+    /// or waits for a person.
+    fn release_run(&mut self, index: usize, ended: bool) {
+        let run = &mut self.runs[index];
+        run.pool_waiting.clear();
+        if let Some(admission) = self.admission.as_mut() {
+            if ended {
+                admission.run_ended(&run.id);
+            } else {
+                admission.run_waiting(&run.id);
+            }
+        }
+    }
+
+    /// The store of the grants to run without the OS sandbox.
+    pub fn consents(&self) -> &Arc<dyn RunConsentStore> {
+        &self.consents
+    }
+
+    /// Keeps the grants in `store` from now on; the grants of the old store are not carried over.
+    pub fn set_consents(&mut self, store: Arc<dyn RunConsentStore>) {
+        self.consents = store;
+    }
+
+    /// Run `id`'s grant to run without the OS sandbox. A heal run never has one, whatever the
+    /// store holds.
+    pub fn sandbox_grant(&self, id: &str) -> Option<Grant> {
+        if self.find(id).is_some_and(|index| self.is_heal(index)) {
+            return None;
+        }
+        self.consents.granted(id, &ConsentScope::Sandbox)
+    }
+
+    /// Whether the run at `index` was started by the healer, by the runtime's word or its facts.
+    fn is_heal(&self, index: usize) -> bool {
+        let run = &self.runs[index];
+        run.started_by == StartedBy::Healer
+            || run
+                .binding
+                .as_ref()
+                .is_some_and(|binding| binding.setup.facts.started_by == Some(StartedBy::Healer))
+    }
+
+    /// Answers the pending ask of run `id` to run without the OS sandbox: appends
+    /// `ConsentAnswered`, and only once it is written grants the run in the store when allowed.
+    /// Replay of the answer releases the held keys (allowed: ready to start, here with the grant;
+    /// stopped: failed `SandboxRefused`), so the run is queued again. Refused with nothing
+    /// pending; a failed write refuses the answer and leaves the ask pending, with no grant.
+    pub fn answer_consent(
+        &mut self,
+        id: &str,
+        allowed: bool,
+        by: &str,
+        at: String,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if self.runs[index].state().consent_pending.is_none() {
+            return Err(RuntimeError::NothingAsked(id.to_string()));
+        }
+        let event = Event::ConsentAnswered {
+            allowed,
+            by: by.to_string(),
+            at: at.clone(),
+        };
+        if let Err(error) = self.runs[index].try_append(event) {
+            return Err(RuntimeError::Io(format!(
+                "could not record the answer for run {id}: {error}"
+            )));
+        }
+        // A heal run's answer is recorded but never granted.
+        if allowed && !self.is_heal(index) {
+            self.consents.grant(
+                id,
+                ConsentScope::Sandbox,
+                Grant {
+                    at,
+                    by: by.to_string(),
+                },
+            );
+        }
+        self.requeue(index);
+        Ok(())
     }
 
     /// Records who started run `id`: a lane's or a landing check's run does not count toward
@@ -617,8 +916,17 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// What [`scheduler::step`] gives run `index` now, less every start while draining.
+    /// The keys waiting for their admission hold no session slot, so the scheduler gets room for
+    /// them on top of the free slots; the step starts no more than the free slots
+    /// ([`Runtime::step_runs`]).
     fn commands(&self, index: usize, state: &RunState) -> Vec<Command> {
-        let free = self.limits.free_sessions(self.sessions_in_flight());
+        let run = &self.runs[index];
+        let waiting = run
+            .pool_waiting
+            .keys()
+            .filter(|key| holds_session(&run.definition, key))
+            .count();
+        let free = self.limits.free_sessions(self.sessions_in_flight()) + waiting;
         let mut commands = scheduler::step(
             &self.runs[index].definition,
             state,
@@ -657,6 +965,16 @@ impl<R: Runner> Runtime<R> {
     /// Ends or holds a run taken with [`Runtime::take_settling`]. Refused when the run is over
     /// (cancelled meanwhile, say) or the scheduler would no longer end it succeeded.
     pub fn settle(&mut self, id: &str, settlement: Settlement) -> Result<(), RuntimeError> {
+        self.settle_noted(id, settlement, None)
+    }
+
+    /// [`Self::settle`], with `note` on the `Ended` it appends (a gate it opens has none).
+    pub fn settle_noted(
+        &mut self,
+        id: &str,
+        settlement: Settlement,
+        note: Option<String>,
+    ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         let free = self.limits.free_sessions(self.sessions_in_flight());
@@ -687,10 +1005,12 @@ impl<R: Runner> Runtime<R> {
             Settlement::Succeed => run.append(Event::Ended {
                 state: record::EndState::Succeeded,
                 failure: None,
+                note,
             }),
             Settlement::Fail(failure) => run.append(Event::Ended {
                 state: record::EndState::Failed,
                 failure: Some(failure),
+                note,
             }),
             Settlement::Wait { key, question } => run.append(Event::GateOpened { key, question }),
         }
@@ -859,9 +1179,19 @@ impl<R: Runner> Runtime<R> {
                 run.append(Event::Interrupted { keys });
             }
             let state = run.state();
+            // Replay never grants: a run loaded from disk starts with no grant, so a key its
+            // log released from an ask asks again.
+            self.consents.forget(&run.id);
             self.recover_builtins(&run, &state);
             if LiveRun::is_held(&state) {
                 run.status = Status::Held;
+            } else if self.hold_success && state.ending.is_some() && state.open_gates.is_empty() {
+                // Waiting at its success end while its graph edits land: never queued, so it never
+                // executes again; the engine re-enters the landing as it settles the run.
+                run.status = Status::Held;
+                if !self.settling.contains(&run.id) {
+                    self.settling.push(run.id.clone());
+                }
             } else {
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
@@ -931,6 +1261,7 @@ impl<R: Runner> Runtime<R> {
     pub fn cancel(&mut self, id: &str) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         self.stop_in_flight(&[index]);
+        self.drop_landings(index);
         self.runs[index].append(Event::Cancelled);
         self.hold(index);
         self.notify_drained();
@@ -971,10 +1302,13 @@ impl<R: Runner> Runtime<R> {
         }
         let keys: Vec<NodeKey> = scheduler::resume_set(&state)
             .into_iter()
-            .filter(|key| !self.runs[index].in_flight.contains(key))
+            .filter(|key| {
+                !self.runs[index].in_flight.contains(key)
+                    && !self.runs[index].landing.contains_key(key)
+            })
             .collect();
         for key in &keys {
-            self.start(index, key.clone());
+            self.start(index, key.clone(), true);
         }
         self.requeue(index);
         Ok(keys)
@@ -996,7 +1330,7 @@ impl<R: Runner> Runtime<R> {
                 cost,
             });
         }
-        self.start(index, key);
+        self.start(index, key, true);
         self.requeue(index);
         Ok(())
     }
@@ -1062,11 +1396,15 @@ impl<R: Runner> Runtime<R> {
 
     /// Drops run `index` from every list, and its binding from the runner.
     fn forget(&mut self, index: usize) {
+        // What the run asked for or holds in this process goes with it.
+        self.release_run(index, true);
         let run = self.runs.remove(index);
         self.queue.retain(|queued| *queued != run.id);
         self.settling.retain(|settling| *settling != run.id);
         self.held_back.remove(&run.id);
         self.runner.unbind(&run.id);
+        // A run dropped here (a restart, a handover) takes its grant with it.
+        self.consents.forget(&run.id);
     }
 
     /// The definition run `id` runs now.
@@ -1084,6 +1422,20 @@ impl<R: Runner> Runtime<R> {
     /// Queues a held or parked run for a run slot again, after Kyle acted on it.
     fn requeue(&mut self, index: usize) {
         let run = &mut self.runs[index];
+        let state = run.state();
+        if self.hold_success
+            && state.ending.is_some()
+            && state.open_gates.is_empty()
+            && !LiveRun::is_held(&state)
+        {
+            // A run waiting at its end while its graph edits land never executes again: what it
+            // waits for is the engine's settlement, offered again here.
+            run.status = Status::Held;
+            if !self.settling.contains(&run.id) {
+                self.settling.push(run.id.clone());
+            }
+            return;
+        }
         if matches!(run.status, Status::Held | Status::Parked) {
             run.status = Status::Queued;
             let id = run.id.clone();
@@ -1119,8 +1471,17 @@ impl<R: Runner> Runtime<R> {
         let run = &mut self.runs[index];
         run.status = Status::Held;
         let id = run.id.clone();
+        // An ended or cancelled run's grant ends with it: a retry step asks again.
+        let state = run.state();
+        let ended = state.cancelled || state.ended.is_some();
+        if ended {
+            self.consents.forget(&id);
+        }
         self.queue.retain(|queued| *queued != id);
         self.held_back.remove(&id);
+        // A run held for a person holds no step pools and waits for none; one that ended holds
+        // nothing at all.
+        self.release_run(index, ended);
     }
 
     /// Stops the tries in flight of the runs at `indices` with one [`Runner::stop`], so they share
@@ -1139,6 +1500,9 @@ impl<R: Runner> Runtime<R> {
     /// Stops `tries` (already taken out of their runs' `in_flight`): each built-in's through it,
     /// the rest with one [`Runner::stop`].
     fn stop_tries(&mut self, tries: Vec<(String, NodeKey)>) {
+        for (id, key) in &tries {
+            self.admission_finished(id, key);
+        }
         let mut by_runner = Vec::new();
         let mut by_builtin: Vec<(Arc<dyn BuiltinNode>, Vec<(String, NodeKey)>)> = Vec::new();
         for (id, key) in tries {
@@ -1189,10 +1553,23 @@ impl<R: Runner> Runtime<R> {
     fn take_finishes(&mut self) -> bool {
         let mut changed = false;
         let mut finishes = self.runner.poll();
-        for builtin in self.builtins.all() {
+        let builtins = self.builtins.all();
+        for builtin in &builtins {
             finishes.extend(builtin.poll());
         }
-        for finish in finishes {
+        // Taken after the finishes: a built-in records its events before its try's finish, so
+        // every event of a finish taken here is taken too, and is appended before it.
+        for builtin in &builtins {
+            for (run, event) in builtin.take_events() {
+                let Some(index) = self.find(&run) else {
+                    log::warn!("workflows: an event of unknown run {run} was dropped: {event:?}");
+                    continue;
+                };
+                self.runs[index].append(event);
+                changed = true;
+            }
+        }
+        for mut finish in finishes {
             let Some(index) = self.find(&finish.run) else {
                 log::warn!("workflows: a try of unknown run {} finished", finish.run);
                 continue;
@@ -1203,6 +1580,27 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             run.builtins.remove(&finish.key);
+            if let Some(admission) = self.admission.as_mut() {
+                admission.finished(&run.id, &finish.key);
+            }
+            let fields = match &finish.outcome {
+                Ok(value) => graph_edit_fields(&run.definition, &finish.key, value),
+                Err(_) => Vec::new(),
+            };
+            if !fields.is_empty() {
+                changed = true;
+                if self.graph_edits {
+                    // Held before routing: the finish waits until every field landed.
+                    self.hold_for_graph_edits(index, finish, fields);
+                    continue;
+                }
+                finish.outcome = Err(Failure::new(
+                    FailureReason::GraphEditRefused,
+                    Some(finish.key.clone()),
+                    GRAPH_EDITS_OFF,
+                ));
+            }
+            let run = &mut self.runs[index];
             let (result, failure) = match finish.outcome {
                 Ok(value) => (Some(value), None),
                 Err(failure) => (None, Some(failure)),
@@ -1274,10 +1672,16 @@ impl<R: Runner> Runtime<R> {
         let mut changed = false;
         for index in indices {
             let state = self.runs[index].state();
-            if state.running.is_empty() || state.halted || state.is_over() {
+            if state.running.is_empty() || state.halted || state.is_over() || state.ending.is_some()
+            {
+                // Its waiting keys drop their requests; the scheduler offers them again.
+                if !self.runs[index].pool_waiting.is_empty() {
+                    self.release_run(index, false);
+                }
                 continue;
             }
             let keys: Vec<NodeKey> = state.running.keys().cloned().collect();
+            self.drop_landings(index);
             self.runs[index].append(Event::Interrupted { keys });
             self.hold(index);
             changed = true;
@@ -1344,12 +1748,12 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             let state = self.runs[index].state();
-            if LiveRun::is_held(&state) {
+            if self.runs[index].held(&state) {
                 self.hold(index);
                 changed = true;
                 continue;
             }
-            if !self.commands(index, &state).is_empty() {
+            if self.has_work(index, &state) {
                 let run = &mut self.runs[index];
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
@@ -1359,8 +1763,93 @@ impl<R: Runner> Runtime<R> {
         changed
     }
 
+    /// Whether parked run `index` can do something now: a command other than a start of a key
+    /// still waiting for its admission, or a start that has a session slot. A key waiting for its
+    /// admission is asked again here, so a grant wakes the run.
+    fn has_work(&mut self, index: usize, state: &RunState) -> bool {
+        if !self.draining {
+            let forced: Vec<NodeKey> = self.runs[index]
+                .pool_waiting
+                .iter()
+                .filter(|(_, wait)| wait.forced)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in forced {
+                if !matches!(self.admit(index, &key), Admission::Wait(_)) {
+                    return true;
+                }
+            }
+        }
+        let free = self.limits.free_sessions(self.sessions_in_flight());
+        for command in self.commands(index, state) {
+            let Command::Start(key) = command else {
+                return true;
+            };
+            if holds_session(&self.runs[index].definition, &key) && free == 0 {
+                continue;
+            }
+            if !self.runs[index].pool_waiting.contains_key(&key)
+                || !matches!(self.admit(index, &key), Admission::Wait(_))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drops the waits of run `index` the scheduler no longer offers (another branch failed, a
+    /// join `any` took another branch, the run paused, a drain), telling the admission. A wait
+    /// started by a resume or a retry step stays: the runtime asks it itself.
+    fn drop_stale_waits(&mut self, index: usize, state: &RunState) {
+        if self.runs[index].pool_waiting.is_empty() {
+            return;
+        }
+        let ready: BTreeSet<NodeKey> = if self.draining || state.paused {
+            BTreeSet::new()
+        } else {
+            let plan =
+                scheduler::plan(&self.runs[index].definition, state, &self.limits_for(index));
+            if plan.failure().is_some() {
+                BTreeSet::new()
+            } else {
+                plan.ready.into_iter().collect()
+            }
+        };
+        let stale: Vec<NodeKey> = self.runs[index]
+            .pool_waiting
+            .iter()
+            .filter(|(key, wait)| !wait.forced && !ready.contains(*key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            self.runs[index].pool_waiting.remove(&key);
+            let id = self.runs[index].id.clone();
+            self.admission_finished(&id, &key);
+        }
+    }
+
+    /// Asks again the keys a resume or a retry step started that wait for their admission;
+    /// whether any of them started (or failed).
+    fn start_forced(&mut self, index: usize) -> bool {
+        if self.draining {
+            return false;
+        }
+        let forced: Vec<NodeKey> = self.runs[index]
+            .pool_waiting
+            .iter()
+            .filter(|(_, wait)| wait.forced)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut started = false;
+        for key in forced {
+            started |= self.start(index, key, true);
+        }
+        started
+    }
+
     /// Carries out one [`scheduler::step`] for each executing run, in start order. A run with
-    /// nothing running and nothing to do is parked and frees its slot.
+    /// nothing running and nothing to do now (its only work waits for an admission) is parked and
+    /// frees its slot.
     fn step_runs(&mut self) -> bool {
         let mut changed = false;
         for index in 0..self.runs.len() {
@@ -1368,41 +1857,76 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             let state = self.runs[index].state();
-            if LiveRun::is_held(&state) {
+            if self.runs[index].held(&state) {
                 self.hold(index);
                 changed = true;
                 continue;
             }
-            let commands = self.commands(index, &state);
-            if commands.is_empty() {
-                if state.running.is_empty() && self.runs[index].in_flight.is_empty() {
-                    self.runs[index].status = Status::Parked;
-                    changed = true;
-                }
-                continue;
-            }
+            self.drop_stale_waits(index, &state);
+            let mut stepped = self.start_forced(index);
+            let state = if stepped {
+                self.runs[index].state()
+            } else {
+                state
+            };
+            let commands = if self.runs[index].held(&state) {
+                Vec::new()
+            } else {
+                self.commands(index, &state)
+            };
+            // The scheduler had room for the waiting keys too; no more than the free slots start.
+            let mut free = self.limits.free_sessions(self.sessions_in_flight());
+            let mut held = false;
             for command in commands {
-                changed = true;
-                if !self.apply(index, command) {
+                if held {
+                    // Held only on the sandbox ask, the step's other starts still go ahead, so
+                    // keys that need the same answer join the one ask; anything else waits.
+                    let state = self.runs[index].state();
+                    if !(LiveRun::held_on_ask_only(&state) && matches!(command, Command::Start(_)))
+                    {
+                        break;
+                    }
+                }
+                let session = match &command {
+                    Command::Start(key) => {
+                        holds_session(&self.runs[index].definition, key).then(|| key.clone())
+                    }
+                    _ => None,
+                };
+                if session.is_some() && free == 0 {
+                    continue;
+                }
+                let (go_on, did) = self.apply(index, command);
+                stepped |= did;
+                if let Some(key) = session
+                    && self.runs[index].in_flight.contains(&key)
+                {
+                    free = free.saturating_sub(1);
+                }
+                if !go_on {
                     // A merge failed: the rest of this step (more merges, starts) was planned
                     // before it, so it is dropped; the next round asks the scheduler again.
                     break;
                 }
-                if LiveRun::is_held(&self.runs[index].state()) {
-                    break;
-                }
+                held = self.runs[index].held(&self.runs[index].state());
             }
-            if LiveRun::is_held(&self.runs[index].state()) {
+            if self.runs[index].held(&self.runs[index].state()) {
                 self.hold(index);
+                stepped = true;
+            } else if !stepped && self.runs[index].idle(&self.runs[index].state()) {
+                self.runs[index].status = Status::Parked;
+                stepped = true;
             }
+            changed |= stepped;
         }
         changed
     }
 
-    /// Carries out one command; whether the rest of the step may still be carried out.
-    fn apply(&mut self, index: usize, command: Command) -> bool {
+    /// Carries out one command; whether the rest of the step may still be carried out, and
+    /// whether it changed anything (a start that waits for its admission changes nothing).
+    fn apply(&mut self, index: usize, command: Command) -> (bool, bool) {
         match command {
-            Command::Start(key) => self.start(index, key),
+            Command::Start(key) => return (true, self.start(index, key, false)),
             Command::OpenGate(key) => {
                 // The gate surfaces (toast, card, needs-you count) come with the gates step; the
                 // event alone sets the branch waiting on Kyle.
@@ -1447,7 +1971,7 @@ impl<R: Runner> Runtime<R> {
                             session_id: None,
                             confinement_refusals: Vec::new(),
                         });
-                        return false;
+                        return (false, true);
                     }
                 }
             }
@@ -1464,13 +1988,17 @@ impl<R: Runner> Runtime<R> {
                     self.settling.push(id);
                 }
                 self.hold(index);
-                return false;
+                return (false, true);
             }
             Command::End { state, failure } => {
-                self.runs[index].append(Event::Ended { state, failure });
+                self.runs[index].append(Event::Ended {
+                    state,
+                    failure,
+                    note: None,
+                });
             }
         }
-        true
+        (true, true)
     }
 
     /// Starts a try of `key`. The process is spawned before its `NodeStarted` is appended, since
@@ -1481,13 +2009,65 @@ impl<R: Runner> Runtime<R> {
     ///
     /// A key of a registered built-in is started through it, with no process of its own: it is
     /// recorded with pid 0.
-    fn start(&mut self, index: usize, key: NodeKey) {
+    ///
+    /// The admission is asked first: a key it makes wait appends nothing and is kept in
+    /// `pool_waiting` (`forced` for a resume or a retry step, which the scheduler does not offer
+    /// again); a refused one fails like a start failure, `pool request refused`. Whether anything
+    /// was appended.
+    fn start(&mut self, index: usize, key: NodeKey, forced: bool) -> bool {
+        match self.admit(index, &key) {
+            Admission::Go => {
+                self.runs[index].pool_waiting.remove(&key);
+            }
+            Admission::Wait(wait) => {
+                let run = &mut self.runs[index];
+                let forced = forced || run.forced(&key);
+                run.pool_waiting.insert(key, PoolWait { wait, forced });
+                return false;
+            }
+            Admission::Refused(text) => {
+                let run = &mut self.runs[index];
+                run.pool_waiting.remove(&key);
+                let try_number = run.next_try(&key);
+                let failure = Failure::new(FailureReason::PoolRefused, Some(key.clone()), text);
+                run.append(Event::NodeStarted {
+                    key: key.clone(),
+                    try_number,
+                    pid: 0,
+                    pid_start_time: 0,
+                });
+                run.append(Event::NodeFinished {
+                    key: key.clone(),
+                    try_number,
+                    result: None,
+                    failure: Some(failure),
+                    cost_usd: 0.0,
+                    turns: None,
+                    elapsed_ms: 0,
+                    session_id: None,
+                    confinement_refusals: Vec::new(),
+                });
+                let id = run.id.clone();
+                self.admission_finished(&id, &key);
+                return true;
+            }
+        }
+        let grant = self.sandbox_grant(&self.runs[index].id);
         let run = &mut self.runs[index];
         let try_number = run.next_try(&key);
         let builtin = self.builtins.for_key(&run.definition, &key);
         let started = match &builtin {
             Some(builtin) => {
                 let state = run.state();
+                // The runner knows the setting and the run's project, which can only tighten it.
+                let mode = self.runner.unsandboxed_mode(&run.id);
+                let permit = run.binding.as_ref().map_or(Permit::Refuse, |binding| {
+                    crate::dispatch_program::program_permit(
+                        &binding.setup.facts,
+                        mode,
+                        grant.as_ref(),
+                    )
+                });
                 builtin
                     .start(BuiltinStart {
                         run: &run.id,
@@ -1496,6 +2076,8 @@ impl<R: Runner> Runtime<R> {
                         key: &key,
                         try_number,
                         binding: run.binding.as_ref(),
+                        permit,
+                        mode,
                     })
                     .map(|()| ProcessRecord {
                         pid: 0,
@@ -1516,10 +2098,44 @@ impl<R: Runner> Runtime<R> {
                     state: &state,
                     budget_left_usd,
                     binding: run.binding.as_ref(),
+                    grant,
                 })
             }
         };
+        // Fail closed: a run nobody can answer for (unattended, a heal run, or one never bound)
+        // never asks, whoever returned the ask.
+        let askable = run.binding.as_ref().is_some_and(|binding| {
+            crate::dispatch_program::program_permit(&binding.setup.facts, Mode::Ask, None)
+                == Permit::Ask
+        });
+        let started = started.map_err(|failure| {
+            if failure.reason == FailureReason::SandboxRequired && !askable {
+                let reason = consent::probe_reason(&failure.detail).to_string();
+                Failure::new(
+                    FailureReason::SandboxRefused,
+                    failure.node,
+                    format!("{} ({reason})", unsandboxed::REFUSED_TEXT),
+                )
+            } else {
+                failure
+            }
+        });
         match started {
+            Err(failure) if failure.reason == FailureReason::SandboxRequired => {
+                // Not a try: the key is held on the run's one ask (a later key joins the pending
+                // one) until a person answers. The question names the node with
+                // `unsandboxed::ask_text` over the probe's reason recorded here.
+                let reason = consent::probe_reason(&failure.detail).to_string();
+                log::info!(
+                    "workflows: run {} asks to run {key} without the OS sandbox: {reason}",
+                    run.id
+                );
+                // What the admission let go is given back; the key is asked again once answered.
+                if let Some(admission) = self.admission.as_mut() {
+                    admission.finished(&run.id, &key);
+                }
+                run.append(Event::ConsentAsked { key, reason });
+            }
             Ok(process) => {
                 if let Some(builtin) = builtin {
                     run.builtins.insert(key.clone(), builtin);
@@ -1530,9 +2146,16 @@ impl<R: Runner> Runtime<R> {
                     pid: process.pid,
                     pid_start_time: process.start_time,
                 });
+                if let Some(admission) = self.admission.as_mut() {
+                    admission.started(&run.id, &key, process);
+                }
                 run.in_flight.insert(key);
             }
             Err(failure) => {
+                // The start failed after the admission let it go: what it holds goes now.
+                if let Some(admission) = self.admission.as_mut() {
+                    admission.finished(&run.id, &key);
+                }
                 run.append(Event::NodeStarted {
                     key: key.clone(),
                     try_number,
@@ -1552,6 +2175,7 @@ impl<R: Runner> Runtime<R> {
                 });
             }
         }
+        true
     }
 
     /// A join `any` took another branch: stops the branch's tries and records each as
@@ -1571,6 +2195,18 @@ impl<R: Runner> Runtime<R> {
             .map(|(key, _)| (run.id.clone(), key.clone()))
             .collect();
         self.stop_tries(tries);
+        // Its keys still waiting for their admission drop their requests.
+        let waiting: Vec<NodeKey> = self.runs[index]
+            .pool_waiting
+            .keys()
+            .filter(|key| key.branch.starts_with(branch))
+            .cloned()
+            .collect();
+        for key in waiting {
+            self.runs[index].pool_waiting.remove(&key);
+            let id = self.runs[index].id.clone();
+            self.admission_finished(&id, &key);
+        }
         for (key, try_number) in stopped {
             let failure = Failure::new(
                 FailureReason::InterruptedNotResumed,
@@ -1589,6 +2225,316 @@ impl<R: Runner> Runtime<R> {
                 confinement_refusals: Vec::new(),
             });
         }
+    }
+}
+
+/// Graph edits (feature 52, D4): a try that returns `graph_edits` fields is held at its end while
+/// the engine lands each field through the sink, then finished or failed by the receipt.
+impl<R: Runner> Runtime<R> {
+    /// Whether a graph edit sink is set: without one a try returning a `graph_edits` field fails
+    /// [`GRAPH_EDITS_OFF`]. The engine sets it before every tick.
+    pub fn set_graph_edits(&mut self, on: bool) {
+        self.graph_edits = on;
+    }
+
+    /// The graph edit fields of held tries since the last call, in order: one per held key at a
+    /// time, the next once the one before it landed.
+    pub fn take_graph_edit_submissions(&mut self) -> Vec<GraphEditSubmission> {
+        std::mem::take(&mut self.graph_submissions)
+    }
+
+    /// The keys of run `id` whose graph edits are landing.
+    pub fn landing_graph_edits(&self, id: &str) -> Vec<NodeKey> {
+        self.find(id)
+            .map(|index| self.runs[index].landing.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Records that the change of a field of held key `key` is made, before its landing is asked
+    /// for (`GraphEditsSubmitted`). `Ok(true)` when recorded now, `Ok(false)` when the record had
+    /// it already; `Err` with the cause for a key no longer held (or a change whose landing ended)
+    /// and for a write that failed, so the sink does not land a change the record does not name.
+    pub fn graph_edits_submitted(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        project: &str,
+        change_id: &str,
+    ) -> Result<bool, String> {
+        let not_held = || format!("{key} no longer lands graph edits");
+        let index = self.find(id).ok_or_else(not_held)?;
+        let held = self.runs[index]
+            .landing
+            .get(key)
+            .is_some_and(|landing| !landing.ended.contains(change_id));
+        if !held {
+            return Err(not_held());
+        }
+        let change = (project.to_string(), change_id.to_string());
+        if self.submitted_since_finish(index, key, &change) {
+            return Ok(false);
+        }
+        self.runs[index]
+            .try_append(Event::GraphEditsSubmitted {
+                key: key.clone(),
+                project: change.0,
+                change_id: change.1,
+            })
+            .map_err(|error| format!("recording the submission of change {change_id}: {error}"))?;
+        Ok(true)
+    }
+
+    /// Whether the record of run `index` names `change` as submitted for `key` since its last
+    /// finish.
+    fn submitted_since_finish(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        change: &(String, String),
+    ) -> bool {
+        self.runs[index]
+            .state()
+            .graph_edits_since_finish
+            .get(key)
+            .is_some_and(|submitted| submitted.contains(change))
+    }
+
+    /// Ends the landing of the current field of held key `key` with `receipt`. Landed: appends
+    /// `GraphEditsLanded`, then submits the next field, or appends the try's finish once none is
+    /// left. Refused: the try fails `GraphEditRefused` with the cause, and the fields after it are
+    /// not submitted. Either way the run is queued to go on. Whether the key was held.
+    pub fn graph_edits_ended(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        receipt: GraphEditReceipt,
+    ) -> bool {
+        let Some(index) = self.find(id) else {
+            return false;
+        };
+        let Some(mut landing) = self.runs[index].landing.remove(key) else {
+            return false;
+        };
+        match receipt {
+            GraphEditReceipt::Landed {
+                project,
+                change_id,
+                commit,
+                created,
+            } => {
+                self.graph_edits_submitted_for(index, key, &project, &change_id);
+                landing.ended.insert(change_id.clone());
+                self.runs[index].append(Event::GraphEditsLanded {
+                    key: key.clone(),
+                    project,
+                    change_id,
+                    commit,
+                    created,
+                });
+                if let Some((field, batch)) = landing.rest.pop_front() {
+                    let submission = self.submission(index, key, field, batch, &landing);
+                    landing.current = Some(submission.batch.clone());
+                    self.graph_submissions.push(submission);
+                    self.runs[index].landing.insert(key.clone(), landing);
+                    return true;
+                }
+                self.append_finish(index, landing.finish);
+            }
+            GraphEditReceipt::Staged {
+                project: _,
+                created,
+            } => {
+                self.runs[index].append(Event::GraphEditsStaged {
+                    key: key.clone(),
+                    try_number: landing.finish.try_number,
+                    created: created.clone(),
+                });
+                if let Some((field, batch)) = landing.rest.pop_front() {
+                    // The field just staged comes before the next one.
+                    if let Some(done) = landing.current.take() {
+                        landing.staged.push(done);
+                    }
+                    landing.staged_created.extend(created);
+                    let submission = self.submission(index, key, field, batch, &landing);
+                    landing.current = Some(submission.batch.clone());
+                    self.graph_submissions.push(submission);
+                    self.runs[index].landing.insert(key.clone(), landing);
+                    return true;
+                }
+                self.append_finish(index, landing.finish);
+            }
+            GraphEditReceipt::Refused { change, cause } => {
+                if let Some(change) = change {
+                    self.graph_edits_submitted_for(index, key, &change.project, &change.change_id);
+                }
+                let failure = Failure::new(
+                    FailureReason::GraphEditRefused,
+                    Some(key.clone()),
+                    refused_detail(&cause),
+                );
+                let finish = Finish {
+                    outcome: Err(failure),
+                    ..landing.finish
+                };
+                self.append_finish(index, finish);
+            }
+        }
+        if !self.runs[index].state().is_over() {
+            self.requeue(index);
+        }
+        true
+    }
+
+    /// `GraphEditsSubmitted` for a change the receipt names, when it was not recorded yet.
+    fn graph_edits_submitted_for(
+        &mut self,
+        index: usize,
+        key: &NodeKey,
+        project: &str,
+        change_id: &str,
+    ) {
+        let change = (project.to_string(), change_id.to_string());
+        if !self.submitted_since_finish(index, key, &change) {
+            self.runs[index].append(Event::GraphEditsSubmitted {
+                key: key.clone(),
+                project: change.0,
+                change_id: change.1,
+            });
+        }
+    }
+
+    /// Holds the try `finish` of run `index` while `fields` land, and submits the first.
+    fn hold_for_graph_edits(&mut self, index: usize, finish: Finish, fields: Vec<(String, Value)>) {
+        let mut rest: VecDeque<(String, Value)> = fields.into();
+        let Some((field, batch)) = rest.pop_front() else {
+            return;
+        };
+        let key = finish.key.clone();
+        let mut landing = Landing {
+            finish,
+            rest,
+            ended: BTreeSet::new(),
+            staged: Vec::new(),
+            staged_created: BTreeMap::new(),
+            current: None,
+        };
+        let submission = self.submission(index, &key, field, batch, &landing);
+        landing.current = Some(submission.batch.clone());
+        self.graph_submissions.push(submission);
+        self.runs[index].landing.insert(key, landing);
+    }
+
+    /// The submission of `field` of held key `key`: the refs of the run's other nodes, and the
+    /// batches staged before it for the run's end (the other keys' latest tries, then the earlier
+    /// fields of this try) with the ids those fields' creates got. Whether a run stages is the
+    /// engine's word (`lands_at_end` of its definition and record), told by the receipts: a run
+    /// that lands per step stages nothing, so it gets no earlier batch.
+    fn submission(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        field: String,
+        batch: Value,
+        landing: &Landing,
+    ) -> GraphEditSubmission {
+        let run = &self.runs[index];
+        let state = run.state();
+        let mut refs = refs_of_others(&state, &key.node);
+        let (mut earlier, mut earlier_nodes): (Vec<Value>, Vec<String>) =
+            run_end_batches(&run.definition, &state)
+                .into_iter()
+                .filter(|staged| staged.key != *key)
+                .map(|staged| (staged.batch, staged.key.node))
+                .unzip();
+        earlier.extend(landing.staged.iter().cloned());
+        earlier_nodes.extend(landing.staged.iter().map(|_| key.node.clone()));
+        refs.extend(landing.staged_created.clone());
+        GraphEditSubmission {
+            run: run.id.clone(),
+            key: key.clone(),
+            field,
+            batch,
+            refs,
+            earlier,
+            earlier_nodes,
+        }
+    }
+
+    /// Appends `NodeFinished` for `finish` of run `index`.
+    fn append_finish(&mut self, index: usize, finish: Finish) {
+        let (result, failure) = match finish.outcome {
+            Ok(value) => (Some(value), None),
+            Err(failure) => (None, Some(failure)),
+        };
+        self.runs[index].append(Event::NodeFinished {
+            key: finish.key,
+            try_number: finish.try_number,
+            result,
+            failure,
+            cost_usd: finish.cost_usd,
+            turns: finish.turns,
+            elapsed_ms: finish.elapsed_ms,
+            session_id: finish.session_id,
+            confinement_refusals: finish.confinement_refusals,
+        });
+    }
+
+    /// Forgets the held keys of run `index` (a cancel, an interruption): a receipt that comes
+    /// later is ignored, and their submissions not yet taken are dropped.
+    fn drop_landings(&mut self, index: usize) {
+        let run = &mut self.runs[index];
+        if run.landing.is_empty() {
+            return;
+        }
+        log::warn!(
+            "workflows: run {} stopped while the graph edits of {} landed",
+            run.id,
+            run.landing
+                .keys()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        run.landing.clear();
+        let id = run.id.clone();
+        self.graph_submissions
+            .retain(|submission| submission.run != id);
+    }
+
+    /// Run `id`, held at its succeeded end ([`Runtime::take_settling`]), lands its staged graph
+    /// edits before it ends: appends `Ending { change_id: None }` unless it is ending already, and
+    /// keeps it held (no run slot, no command) until [`Runtime::settle`]. Refused when the run is
+    /// over or the event cannot be written.
+    pub fn begin_ending(&mut self, id: &str) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if self.runs[index].state().ending.is_none() {
+            self.runs[index]
+                .try_append(Event::Ending { change_id: None })
+                .map_err(|error| {
+                    RuntimeError::Io(format!("could not record the end of run {id}: {error}"))
+                })?;
+        }
+        self.hold(index);
+        Ok(())
+    }
+
+    /// Records the change the staged graph edits of ending run `id` were made into (`Ending {
+    /// change_id: Some(..) }`), before its landing is asked for. Refused when the run is not
+    /// ending or the event cannot be written.
+    pub fn record_ending(&mut self, id: &str, change_id: &str) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if self.runs[index].state().ending.is_none() {
+            return Err(RuntimeError::Io(format!("run {id} is not at its end")));
+        }
+        self.runs[index]
+            .try_append(Event::Ending {
+                change_id: Some(change_id.to_string()),
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!(
+                    "could not record change {change_id} of run {id}: {error}"
+                ))
+            })
     }
 }
 
@@ -1623,9 +2569,8 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
     let path = spec.attempt_dir.join(EVENTS_FILE);
     let mut log = OpenOptions::new()
         .read(true)
-        .write(true)
+        .append(true)
         .create(true)
-        .truncate(false)
         .open(&path)
         .map_err(|error| RuntimeError::io(&path, error))?;
     let parsed = record::repair(&mut log).map_err(|error| RuntimeError::io(&path, error))?;
@@ -1646,6 +2591,8 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         binding: None,
         loop_bound: spec.loop_bound,
         started_by: StartedBy::Person,
+        landing: BTreeMap::new(),
+        pool_waiting: BTreeMap::new(),
     })
 }
 
@@ -1657,7 +2604,7 @@ pub fn holds_session(definition: &Definition, key: &NodeKey) -> bool {
         .is_some_and(bongos_workflow_model::definition::Node::is_checks)
 }
 
-/// The scripted runner of the tests.
-#[cfg(test)]
+/// The scripted runner of the tests, for other crates' tests too with the `test-support` feature.
+#[cfg(any(test, feature = "test-support"))]
 #[path = "runtime_fake.rs"]
-pub(crate) mod fake;
+pub mod fake;

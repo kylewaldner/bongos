@@ -3055,6 +3055,7 @@ impl EditorElement {
                 diagnostics: true,
             };
             let chunks = snapshot.highlighted_chunks(rows.clone(), language_aware, style);
+            let row_text_scales = snapshot.row_text_scales(rows.clone());
             LineWithInvisibles::from_chunks(
                 chunks,
                 style,
@@ -3064,6 +3065,7 @@ impl EditorElement {
                 editor_width,
                 is_row_soft_wrapped,
                 bg_segments_per_row,
+                &row_text_scales,
                 window,
                 cx,
             )
@@ -6993,7 +6995,7 @@ impl fmt::Debug for LineFragment {
 }
 
 impl LineWithInvisibles {
-    fn from_chunks<'a>(
+    pub(crate) fn from_chunks<'a>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
         editor_style: &EditorStyle,
         max_line_len: usize,
@@ -7002,6 +7004,7 @@ impl LineWithInvisibles {
         text_width: Pixels,
         is_row_soft_wrapped: impl Copy + Fn(usize) -> bool,
         bg_segments_per_row: &[Vec<(Range<DisplayPoint>, Hsla)>],
+        row_text_scales: &[f32],
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Self> {
@@ -7020,7 +7023,12 @@ impl LineWithInvisibles {
         let mut non_whitespace_added = false;
         let mut row = 0;
         let mut line_exceeded_max_len = false;
-        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        // Each row is shaped at the font size times its scale in `row_text_scales` (1 for a row
+        // past its end, so an empty list shapes every row at the font size).
+        let base_font_size = text_style.font_size.to_pixels(window.rem_size());
+        let row_font_size =
+            |row: usize| base_font_size * row_text_scales.get(row).copied().unwrap_or(1.);
+        let mut font_size = row_font_size(0);
         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
 
         let ellipsis = SharedString::from("⋯");
@@ -7112,7 +7120,8 @@ impl LineWithInvisibles {
 
                         let run = TextRun {
                             len: x.len(),
-                            font: text_style.font(),
+                            font: editor_style
+                                .run_font(&text_style, highlighted_chunk.style.as_ref()),
                             color: text_style.color,
                             background_color: text_style.background_color,
                             underline: text_style.underline,
@@ -7164,6 +7173,7 @@ impl LineWithInvisibles {
                         if row == max_line_count {
                             return layouts;
                         }
+                        font_size = row_font_size(row);
                     }
 
                     if !line_chunk.is_empty() && !line_exceeded_max_len {
@@ -7189,7 +7199,8 @@ impl LineWithInvisibles {
 
                         styles.push(TextRun {
                             len: line_chunk.len(),
-                            font: text_style.font(),
+                            font: editor_style
+                                .run_font(&text_style, highlighted_chunk.style.as_ref()),
                             color: text_style.color,
                             background_color: text_style.background_color,
                             underline: text_style.underline,
@@ -10263,6 +10274,7 @@ pub fn layout_line(
         text_width,
         is_row_soft_wrapped,
         &[],
+        &snapshot.row_text_scales(row..row + DisplayRow(1)),
         window,
         cx,
     )
@@ -10692,7 +10704,7 @@ mod tests {
         display_map::{BlockPlacement, BlockProperties},
         editor_tests::{init_test, update_test_language_settings},
     };
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{HighlightStyle, TestAppContext, VisualTestContext};
     use language::{Buffer, language_settings, tree_sitter_python};
     use log::info;
     use rand::{RngCore, rngs::StdRng};
@@ -11754,6 +11766,423 @@ mod tests {
         );
     }
 
+    fn style_with_code_font() -> EditorStyle {
+        let mut style = EditorStyle::default();
+        style.text.font_family = "Text Family".into();
+        style.text.font_weight = FontWeight::NORMAL;
+        style.code_font = Some(Font {
+            family: "Code Family".into(),
+            ..Font::default()
+        });
+        style
+    }
+
+    fn monospace() -> HighlightStyle {
+        HighlightStyle {
+            monospace: Some(true),
+            ..Default::default()
+        }
+    }
+
+    fn highlight_monospace(
+        editor: &Entity<Editor>,
+        range: Range<usize>,
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            let range = buffer.anchor_after(MultiBufferOffset(range.start))
+                ..buffer.anchor_before(MultiBufferOffset(range.end));
+            editor.highlight_text(HighlightKey::MarkdownLive(0), vec![range], monospace(), cx);
+        });
+    }
+
+    #[test]
+    fn test_a_monospace_highlight_shapes_its_run_in_the_code_font() {
+        let style = style_with_code_font();
+        let highlight = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..monospace()
+        };
+        let styled = style.text.clone().highlight(highlight);
+        let font = style.run_font(&styled, Some(&highlight));
+        assert_eq!(font.family, "Code Family");
+        assert_eq!(font.weight, FontWeight::BOLD);
+    }
+
+    #[test]
+    fn test_other_runs_keep_the_editor_font() {
+        let style = style_with_code_font();
+        let color = HighlightStyle::color(Hsla::black());
+        let not_monospace = HighlightStyle {
+            monospace: Some(false),
+            ..Default::default()
+        };
+        for highlight in [None, Some(&color), Some(&not_monospace)] {
+            let font = style.run_font(&style.text, highlight);
+            assert_eq!(font, style.text.font());
+            assert_eq!(font.family, "Text Family");
+        }
+
+        let without_code_font = EditorStyle {
+            code_font: None,
+            ..style.clone()
+        };
+        assert_eq!(
+            without_code_font.run_font(&style.text, Some(&monospace())),
+            style.text.font()
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_code_span_highlight_reaches_its_chunks_in_the_code_font(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple("ab `code` cd", cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let mut style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        style.text.font_family = "Text Family".into();
+        style.code_font = Some(Font {
+            family: "Code Family".into(),
+            ..Font::default()
+        });
+        highlight_monospace(&editor, 4..8, cx);
+
+        let snapshot = editor.update_in(cx, |editor, window, cx| editor.snapshot(window, cx));
+        let families: Vec<_> = snapshot
+            .highlighted_chunks(
+                DisplayRow(0)..DisplayRow(1),
+                LanguageAwareStyling {
+                    tree_sitter: false,
+                    diagnostics: false,
+                },
+                &style,
+            )
+            .map(|chunk| {
+                let styled = match chunk.style {
+                    Some(highlight) => style.text.clone().highlight(highlight),
+                    None => style.text.clone(),
+                };
+                (
+                    chunk.text.to_string(),
+                    style.run_font(&styled, chunk.style.as_ref()).family,
+                )
+            })
+            .collect();
+        let code: Vec<_> = families
+            .iter()
+            .filter(|(_, family)| family == "Code Family")
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert_eq!(code, ["code"]);
+        assert!(
+            families
+                .iter()
+                .any(|(text, family)| text.contains("ab") && family == "Text Family")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_long_code_span_wraps_within_the_text_width(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let text = format!("some words `{}` after", "code".repeat(40));
+        let span = 11..11 + 160;
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple(&text, cx);
+            let mut editor = Editor::new(EditorMode::full(), buffer, None, window, cx);
+            editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
+            editor
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        assert!(style.code_font.is_some());
+        highlight_monospace(&editor, span, cx);
+
+        let (_, state) = cx.draw(Default::default(), size(px(300.), px(500.)), |_, _| {
+            EditorElement::new(&editor, style.clone())
+        });
+        let position_map = &state.position_map;
+        assert!(
+            position_map.line_layouts.len() > 2,
+            "the code span wraps onto several rows"
+        );
+        let text_width = position_map.text_hitbox.size.width;
+        for layout in &position_map.line_layouts {
+            assert!(
+                layout.width <= text_width,
+                "a row of {:?} is wider than the text width {text_width:?}",
+                layout.width
+            );
+        }
+        assert!(
+            position_map.scroll_max.x == 0.,
+            "a wrapped line has no horizontal scrolling"
+        );
+    }
+
+    #[gpui::test]
+    fn test_the_wrap_map_measures_monospace_text_in_a_differing_code_font(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple("ab `code` cd", cx);
+            let mut editor = Editor::new(EditorMode::full(), buffer, None, window, cx);
+            editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
+            editor
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let wrap_code_font = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor.display_map.update(cx, |map, cx| {
+                    map.snapshot(cx);
+                    map.wrap_code_font(cx)
+                })
+            })
+        };
+        let default_style =
+            cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        let mut style = default_style.clone();
+        style.text.font_family = "Text Family".into();
+        style.text.font_weight = FontWeight::BOLD;
+        style.code_font = Some(Font {
+            family: "Code Family".into(),
+            ..Font::default()
+        });
+
+        // The code font is the text font by default, so the wrap map measures nothing apart.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_style(default_style.clone(), window, cx)
+        });
+        highlight_monospace(&editor, 4..8, cx);
+        let (code_font, keys) = wrap_code_font(&editor, cx);
+        assert_eq!(code_font, None);
+        assert_eq!(keys, [HighlightKey::MarkdownLive(0)]);
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_style(style.clone(), window, cx)
+        });
+        let (code_font, _) = wrap_code_font(&editor, cx);
+        let code_font = code_font.expect("the code font differs from the text font");
+        assert_eq!(code_font.family, "Code Family");
+        assert_eq!(code_font.weight, FontWeight::BOLD);
+        assert_eq!(code_font, style.run_font(&style.text, Some(&monospace())));
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_highlights(HighlightKey::MarkdownLive(0), cx)
+        });
+        let (_, keys) = wrap_code_font(&editor, cx);
+        assert!(keys.is_empty());
+    }
+
+    fn row_text_scales_editor(
+        text: &str,
+        soft_wrap: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, EditorStyle, VisualTestContext) {
+        init_test(cx, |_| {});
+        let text = text.to_string();
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple(&text, cx);
+            let mut editor = Editor::new(EditorMode::full(), buffer, None, window, cx);
+            if soft_wrap {
+                editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
+            }
+            editor
+        });
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let editor = window.root(&mut cx).unwrap();
+        let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        (editor, style, cx)
+    }
+
+    fn set_row_text_scales(
+        editor: &Entity<Editor>,
+        scales: &[(Range<usize>, f32)],
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            let scales = scales
+                .iter()
+                .map(|(range, scale)| {
+                    (
+                        buffer.anchor_after(MultiBufferOffset(range.start))
+                            ..buffer.anchor_before(MultiBufferOffset(range.end)),
+                        *scale,
+                    )
+                })
+                .collect();
+            editor.set_row_text_scales(HighlightKey::MarkdownLive(0), scales, cx);
+        });
+    }
+
+    fn draw_row_text_scales_editor(
+        editor: &Entity<Editor>,
+        style: &EditorStyle,
+        cx: &mut VisualTestContext,
+    ) -> EditorLayout {
+        cx.draw(Default::default(), size(px(500.), px(500.)), |_, _| {
+            EditorElement::new(editor, style.clone())
+        })
+        .1
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_shape_a_scaled_row_at_the_scaled_size(cx: &mut TestAppContext) {
+        let (editor, style, mut cx) = row_text_scales_editor("# Title\nbody\n# Title", false, cx);
+        let cx = &mut cx;
+        draw_row_text_scales_editor(&editor, &style, cx);
+        set_row_text_scales(&editor, &[(0..7, 2.)], cx);
+
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let layouts = &state.position_map.line_layouts;
+        let base = layouts[1].font_size;
+        assert_eq!(layouts[0].font_size, base * 2.);
+        assert_eq!(layouts[2].font_size, base);
+        assert_eq!(layouts[0].width, layouts[2].width * 2.);
+        let Some(LineFragment::Text(shaped)) = layouts[0].fragments.first() else {
+            panic!("the scaled row is shaped text");
+        };
+        assert_eq!(shaped.font_size, base * 2.);
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_row_text_scales(HighlightKey::MarkdownLive(0), cx)
+        });
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let layouts = &state.position_map.line_layouts;
+        assert_eq!(layouts[0].font_size, base);
+        assert_eq!(layouts[0].width, layouts[2].width);
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_keep_the_goal_column_by_x_across_a_scaled_row(cx: &mut TestAppContext) {
+        let (editor, style, mut cx) =
+            row_text_scales_editor("abcdefgh\nabcdefgh\nabcdefgh", false, cx);
+        let cx = &mut cx;
+        set_row_text_scales(&editor, &[(9..17, 2.)], cx);
+        draw_row_text_scales_editor(&editor, &style, cx);
+
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let details = editor.text_layout_details(window, cx);
+            let body_x =
+                snapshot.x_for_display_point(DisplayPoint::new(DisplayRow(0), 4), &details);
+            let scaled_x =
+                snapshot.x_for_display_point(DisplayPoint::new(DisplayRow(1), 2), &details);
+            assert_eq!(
+                scaled_x, body_x,
+                "two scaled characters are as wide as four"
+            );
+            assert_eq!(
+                snapshot.display_column_for_x(DisplayRow(1), body_x, &details),
+                2
+            );
+
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_display_ranges([
+                    DisplayPoint::new(DisplayRow(0), 4)..DisplayPoint::new(DisplayRow(0), 4)
+                ])
+            });
+            editor.move_down(&zed_actions::editor::MoveDown, window, cx);
+            assert_eq!(
+                editor
+                    .selections
+                    .display_ranges(&editor.display_snapshot(cx)),
+                [DisplayPoint::new(DisplayRow(1), 2)..DisplayPoint::new(DisplayRow(1), 2)]
+            );
+            editor.move_down(&zed_actions::editor::MoveDown, window, cx);
+            assert_eq!(
+                editor
+                    .selections
+                    .display_ranges(&editor.display_snapshot(cx)),
+                [DisplayPoint::new(DisplayRow(2), 4)..DisplayPoint::new(DisplayRow(2), 4)]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_click_lands_on_the_clicked_scaled_character(cx: &mut TestAppContext) {
+        let (editor, style, mut cx) =
+            row_text_scales_editor("abcdefgh\nabcdefgh\nabcdefgh", false, cx);
+        let cx = &mut cx;
+        set_row_text_scales(&editor, &[(9..17, 2.)], cx);
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let position_map = &state.position_map;
+        let layouts = &position_map.line_layouts;
+        let char_width = layouts[1].width / 8.;
+        assert_eq!(char_width, layouts[0].width / 8. * 2.);
+
+        let origin = position_map.text_hitbox.bounds.origin;
+        for column in [0u32, 3, 6] {
+            let position = origin
+                + gpui::point(
+                    char_width * (column as f32 + 0.25),
+                    position_map.line_height * 1.5,
+                );
+            let point = position_map.point_for_position(position);
+            assert_eq!(
+                point.nearest_valid,
+                DisplayPoint::new(DisplayRow(1), column),
+                "a click on scaled character {column}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_row_text_scales_wrap_a_long_scaled_row_within_the_text_width(cx: &mut TestAppContext) {
+        let line = "word ".repeat(60);
+        let text = format!("{line}\n{line}");
+        let (editor, style, mut cx) = row_text_scales_editor(&text, true, cx);
+        let cx = &mut cx;
+        // The rows of each buffer line in the drawn snapshot (the snapshot wrapped at the drawn
+        // width).
+        let wrapped_rows = |state: &EditorLayout| {
+            let snapshot = &state.position_map.snapshot;
+            let second = snapshot
+                .point_to_display_point(Point::new(1, 0), Bias::Left)
+                .row()
+                .0;
+            (second, snapshot.max_point().row().0 + 1 - second)
+        };
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let (first_rows, second_rows) = wrapped_rows(&state);
+        assert_eq!(first_rows, second_rows);
+        assert!(second_rows > 1, "the line soft-wraps");
+
+        set_row_text_scales(&editor, &[(0..line.len(), 2.)], cx);
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        let (scaled_rows, unscaled_rows) = wrapped_rows(&state);
+        assert_eq!(unscaled_rows, second_rows);
+        assert!(
+            scaled_rows >= 2 * unscaled_rows - 1,
+            "the scaled line wraps into about twice the rows: {scaled_rows} against {unscaled_rows}"
+        );
+        let position_map = &state.position_map;
+        assert_eq!(position_map.visible_row_range.start, DisplayRow(0));
+        let text_width = position_map.text_hitbox.size.width;
+        for (row, layout) in position_map.line_layouts.iter().enumerate() {
+            assert!(
+                layout.width <= text_width,
+                "row {row} of {:?} is wider than the text width {text_width:?}",
+                layout.width
+            );
+        }
+        let base = position_map.line_layouts[scaled_rows as usize].font_size;
+        for row in 0..scaled_rows as usize {
+            assert_eq!(position_map.line_layouts[row].font_size, base * 2.);
+        }
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_row_text_scales(HighlightKey::MarkdownLive(0), cx)
+        });
+        let state = draw_row_text_scales_editor(&editor, &style, cx);
+        assert_eq!(wrapped_rows(&state), (second_rows, second_rows));
+    }
+
     #[gpui::test]
     fn test_replacement_chunks_are_clipped_to_max_line_len(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
@@ -11803,6 +12232,7 @@ mod tests {
                     &editor_mode,
                     px(500.),
                     |_| false,
+                    &[],
                     &[],
                     window,
                     cx,

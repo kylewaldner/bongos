@@ -21,6 +21,8 @@ actions!(
         DeleteBlankLines,
         /// Moves the cursor to the middle, top or bottom visible line, cycling.
         Reposition,
+        /// Switches the Meta key on macOS between Option and Command. Only macOS lists it.
+        ToggleMetaKey,
     ]
 );
 

@@ -170,3 +170,37 @@ fn graph_of_a_stack_tree() {
     );
     assert_eq!(graph.iter().filter(|line| line.node.is_none()).count(), 2);
 }
+
+#[test]
+fn a_depends_on_edge_draws_a_needs_line_with_the_target_path() {
+    let mut t = tree(vec![
+        group("a", vec![pr_ship("a1")]),
+        group("b", vec![pr_ship("b1")]),
+    ]);
+    let target = id_of(&t, "b1");
+    for project in &mut t.projects {
+        project.task.walk_mut(&mut |task| {
+            if task.slug == "a1" {
+                let mut edges = task.file.as_ref().unwrap().depends_on();
+                edges.push(CrossEdge {
+                    id: target.clone(),
+                    unblock: UnblockPoint::Merged,
+                    extra: Extra::new(),
+                });
+                task.file.as_mut().unwrap().set_depends_on(&edges);
+            }
+        });
+    }
+    let a = find(&t, "a");
+    let texts: Vec<String> = level_graph(a, &t)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    assert_eq!(texts[0], "  v  needs (merged) b / b1");
+    let a1 = find(&t, "a1");
+    let links = crate::derive::cross_links(a1, &t);
+    assert_eq!(
+        crate::derive::needs_text(&links).as_deref(),
+        Some("needs b / b1")
+    );
+}

@@ -258,3 +258,35 @@ fn an_empty_graph_has_a_stamp() {
     assert_eq!(compute(&empty, &table), stamp);
     assert!(stamp.matches(&StampFile::from_stamp(&stamp)));
 }
+
+fn depends(mut task: PickTask, target: &str) -> PickTask {
+    task.depends_on.push(PickEdge {
+        kind: EdgeKind::DependsOn,
+        target: id(target),
+        unblock: "merged".to_string(),
+        reached: false,
+        progress: "in-progress; needs merged".to_string(),
+    });
+    task
+}
+
+#[test]
+fn a_graph_without_depends_on_stamps_as_before() {
+    assert_eq!(
+        compute(&graph_of(tasks()), &table()).digest_hex(),
+        "d4abf28bae0b4d47def22d48e0075b695a4c1139ac92755d64e12b60a93ae219"
+    );
+}
+
+#[test]
+fn a_depends_on_edge_changes_the_stamp_and_names_the_task() {
+    let before = compute(&graph_of(tasks()), &table());
+    let mut linked = tasks();
+    linked[0] = depends(linked[0].clone(), "f1");
+    let after = compute(&graph_of(linked.clone()), &table());
+    assert_ne!(after.digest, before.digest);
+    assert_ne!(after.per_task[&id("a")], before.per_task[&id("a")]);
+    // The edge's progress is status, not structure.
+    linked[0].depends_on[0].reached = true;
+    assert_eq!(compute(&graph_of(linked), &table()).digest, after.digest);
+}

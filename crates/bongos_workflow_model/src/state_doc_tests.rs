@@ -116,7 +116,8 @@ fn the_state_document_has_every_field() {
                 "cost_usd": 2.0
             },
             "settings": { "command": "cargo test", "retries": 2 },
-            "paths": { "worktree": "/worktrees/run-1", "scratch": "/scratch/node", "trees": {} }
+            "paths": { "worktree": "/worktrees/run-1", "scratch": "/scratch/node", "trees": {} },
+            "graph_edits": {}
         })
     );
 }
@@ -218,4 +219,24 @@ fn write_readonly_leaves_a_read_only_file() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(permissions.mode() & 0o777, 0o444);
     }
+}
+
+#[test]
+fn landed_graph_edits_are_in_the_state_document_by_node() {
+    let plan = NodeKey::new("plan", 1);
+    let value = doc_of(&[
+        Event::Created,
+        Event::GraphEditsLanded {
+            key: plan.clone(),
+            project: "p-1".to_string(),
+            change_id: "c-1".to_string(),
+            commit: "commit-1".to_string(),
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        },
+        finished(plan, 1, Some(json!({ "summary": "ok" }))),
+    ]);
+    assert_eq!(
+        value["graph_edits"],
+        json!({ "plan": { "project": "p-1", "commit": "commit-1", "created": { "api": "t-1" } } })
+    );
 }

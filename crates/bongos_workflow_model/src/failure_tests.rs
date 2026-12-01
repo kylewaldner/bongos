@@ -7,7 +7,7 @@ use FailureClass::{Definition, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 23] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 28] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -43,6 +43,11 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 23] = [
     (InterruptedNotResumed, "interrupted and not resumed", Task),
     (FailureEndReached, "failure end reached", Task),
     (CheckNoVerdict, "check had no verdict", Task),
+    (SandboxRequired, "needs an answer: no OS sandbox", Task),
+    (SandboxRefused, "refused: no OS sandbox", Task),
+    (GraphEditRefused, "graph edit refused", Task),
+    (PartlyMerged, "partly merged", Task),
+    (PoolRefused, "pool request refused", Definition),
 ];
 
 #[test]
@@ -73,7 +78,7 @@ fn a_cap_is_a_definition_failure_only_when_every_retry_hit_it() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 23);
+    assert_eq!(FailureReason::ALL.len(), 28);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -93,6 +98,11 @@ fn serde_names_are_stable_and_distinct() {
         ),
         (InterruptedNotResumed, "interrupted_not_resumed"),
         (CheckNoVerdict, "check_no_verdict"),
+        (SandboxRequired, "sandbox_required"),
+        (SandboxRefused, "sandbox_refused"),
+        (GraphEditRefused, "graph_edit_refused"),
+        (PartlyMerged, "partly_merged"),
+        (PoolRefused, "pool_refused"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
@@ -107,4 +117,20 @@ fn failure_records_round_trip() {
     let json = serde_json::to_string(&failure).unwrap();
     assert_eq!(serde_json::from_str::<Failure>(&json).unwrap(), failure);
     assert_eq!(Failure::new(TurnCapHit, None, "").class, Task);
+}
+
+#[test]
+fn sandbox_failures_are_task_failures_and_never_retried() {
+    for reason in [SandboxRequired, SandboxRefused] {
+        assert_eq!(reason.class(), Task);
+        assert!(!crate::scheduler::is_retried(reason), "{reason}");
+    }
+    assert_eq!(SandboxRefused.label(), crate::unsandboxed::REFUSED_TEXT);
+    assert!(crate::scheduler::is_retried(ProgramExitedNonzero));
+}
+
+#[test]
+fn a_partly_merged_merge_is_a_task_failure_and_never_retried() {
+    assert_eq!(PartlyMerged.class(), Task);
+    assert!(!crate::scheduler::is_retried(PartlyMerged));
 }

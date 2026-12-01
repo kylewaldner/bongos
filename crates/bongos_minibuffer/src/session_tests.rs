@@ -70,8 +70,10 @@ fn init(cx: &mut TestAppContext, enabled_for: &[&str]) -> Arc<AppState> {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.minibuffer.get_or_insert_default().enabled_for =
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for =
                     Some(enabled_for.iter().map(|name| name.to_string()).collect());
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
             });
         });
     });
@@ -328,6 +330,25 @@ async fn minibuffer_stream_drops_a_late_batch_for_an_old_query(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn minibuffer_closing_the_session_cancels_the_running_pass(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Shared::default();
+    let calls = Calls::default();
+    let cx = &mut cx;
+    open_session(&workspace, cx, session(&log, streaming(&calls)));
+    cx.simulate_input("a");
+    assert!(!calls.borrow().last().unwrap().1.is_cancelled());
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert!(view(&workspace, cx).is_none(), "the session closed");
+    assert!(
+        calls.borrow().last().unwrap().1.is_cancelled(),
+        "closing stops the search of the last query"
+    );
+}
+
+#[gpui::test]
 async fn minibuffer_preview_gets_highlight_then_cancelled(cx: &mut TestAppContext) {
     let (workspace, mut cx) = window(cx, &[HOST]).await;
     let log = Shared::default();
@@ -339,6 +360,7 @@ async fn minibuffer_preview_gets_highlight_then_cancelled(cx: &mut TestAppContex
         session(&log, fixed(&["a", "b", "c"])).on_preview(move |event, _, _| {
             previews.borrow_mut().previews.push(match event {
                 Preview::Highlight(value) => format!("highlight:{}", text_of(&value)),
+                Preview::NoCandidate => "none".to_string(),
                 Preview::Confirmed => "confirmed".to_string(),
                 Preview::Cancelled => "cancelled".to_string(),
             })
@@ -353,6 +375,32 @@ async fn minibuffer_preview_gets_highlight_then_cancelled(cx: &mut TestAppContex
         ["highlight:a", "highlight:b", "cancelled"]
     );
     assert_eq!(log.borrow().cancelled, 1);
+}
+
+#[gpui::test]
+async fn minibuffer_preview_is_told_when_the_list_empties(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Shared::default();
+    let cx = &mut cx;
+    let previews = log.clone();
+    open_session(
+        &workspace,
+        cx,
+        session(&log, fixed(&["alpha", "beta"])).on_preview(move |event, _, _| {
+            previews.borrow_mut().previews.push(match event {
+                Preview::Highlight(value) => format!("highlight:{}", text_of(&value)),
+                Preview::NoCandidate => "none".to_string(),
+                Preview::Confirmed => "confirmed".to_string(),
+                Preview::Cancelled => "cancelled".to_string(),
+            })
+        }),
+    );
+    cx.simulate_input("zzz");
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), Vec::<String>::new());
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(log.borrow().previews, ["highlight:alpha", "none"]);
 }
 
 #[gpui::test]

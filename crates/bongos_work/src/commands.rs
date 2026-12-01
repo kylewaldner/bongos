@@ -64,6 +64,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<todo::Move>(),
         TypeId::of::<todo::SetWorkflow>(),
         TypeId::of::<todo::SetRole>(),
+        TypeId::of::<todo::MarkNotADependency>(),
         TypeId::of::<todo::Start>(),
         TypeId::of::<task::NewOneOff>(),
         TypeId::of::<task::AddEdge>(),
@@ -206,6 +207,9 @@ pub fn register(workspace: &mut Workspace) {
         .register_action(|w, _: &todo::Move, window, cx| todo_move(w, window, cx))
         .register_action(|w, _: &todo::SetWorkflow, window, cx| todo_set_workflow(w, window, cx))
         .register_action(|w, _: &todo::SetRole, window, cx| todo_set_role(w, window, cx))
+        .register_action(|w, _: &todo::MarkNotADependency, window, cx| {
+            todo_mark_not_a_dependency(w, window, cx)
+        })
         .register_action(|w, _: &todo::Start, window, cx| todo_start(w, window, cx));
     links::register(workspace);
     structure::register(workspace);
@@ -1312,6 +1316,51 @@ fn todo_set_role(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                     let role = ROLES[choice];
                     submit(workspace, window, cx, move |tree, ctx| {
                         model::todo_set_role(tree, ctx, &id, index, role)
+                    })
+                }),
+                window,
+                cx,
+            )
+        },
+    );
+}
+
+fn todo_mark_not_a_dependency(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    with_task_and_todo(
+        workspace,
+        window,
+        cx,
+        (
+            "Mark a todo of which task?",
+            "Mark which todo as not a dependency?",
+            "There is no leaf task with a todo",
+        ),
+        |task, tree| is_leaf_with(task, tree, |_| true),
+        |_, _| true,
+        |id, index, workspace, window, cx| {
+            let targets = ready(workspace, cx)
+                .map(|tree| model::todo_mentions(&tree, &id, index))
+                .unwrap_or_default();
+            if targets.is_empty() {
+                submit(workspace, window, cx, move |_, _| {
+                    Err("that todo mentions no other task".to_string())
+                });
+                return;
+            }
+            let labels = targets.iter().map(|(_, path)| path.clone()).collect();
+            modals::pick(
+                workspace,
+                "Not a dependency on",
+                labels,
+                0,
+                Box::new(move |choice, workspace, window, cx| {
+                    let target = targets[choice].0.clone();
+                    submit(workspace, window, cx, move |tree, ctx| {
+                        model::todo_mark_not_a_dependency(tree, ctx, &id, index, &target)
                     })
                 }),
                 window,

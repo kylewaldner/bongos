@@ -26,8 +26,9 @@ use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{Extra, Kind, Status, TaskId, Todo, TodoRole, TodoState, UnblockPoint};
 use sha2::{Digest, Sha256};
 
+use crate::cross::{self, Hop};
 use crate::grammar::{self, Node, Parsed, kind_name};
-use crate::print::LiveSet;
+use crate::print::{LiveSet, prints_dep, project_paths};
 
 /// The choices the user makes between the preview and the apply.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,6 +36,11 @@ pub struct Choices {
     /// For a split whose keeper the proposal does not mark: the label of the new child that keeps
     /// the work, by the id of the leaf being split. A label that names no new child is ignored.
     pub keepers: BTreeMap<TaskId, String>,
+    /// `work.cross_task_edges`, which the app passes in: an `after` whose target is a path of more
+    /// than one label becomes a `depends_on` edge, and `depends_on` edges on disk are compared
+    /// with those lines. While false, such a line is kept as cross-level and `depends_on` edges are
+    /// neither read nor written.
+    pub cross_task_edges: bool,
 }
 
 /// A task an operation names: one on disk, or one this proposal creates (by its task line).
@@ -190,6 +196,23 @@ pub enum Op {
         kind: EdgeKind,
         unblock: UnblockPoint,
     },
+    /// A cross-level `after`: a `depends_on` entry stored on `from`, naming `target` (anywhere in
+    /// the project) by id. `path` is the target's slug path as the proposal writes it.
+    AddDependency {
+        line: usize,
+        from: TaskRef,
+        target: TaskRef,
+        path: String,
+        unblock: UnblockPoint,
+    },
+    /// The `depends_on` entry of the task `id` naming the task `target` goes.
+    RemoveDependency {
+        line: usize,
+        id: TaskId,
+        target: TaskId,
+        path: String,
+        unblock: UnblockPoint,
+    },
     /// A `drop` line: the task is cancelled, and with it its open descendants `with`.
     Cancel {
         line: usize,
@@ -247,6 +270,8 @@ impl Op {
             | Op::Todos { line, .. }
             | Op::AddEdge { line, .. }
             | Op::RemoveEdge { line, .. }
+            | Op::AddDependency { line, .. }
+            | Op::RemoveDependency { line, .. }
             | Op::Cancel { line, .. }
             | Op::Move { line, .. }
             | Op::Split { line, .. }
@@ -269,9 +294,10 @@ impl Op {
             | Op::SetPlannedResult { id, .. }
             | Op::Todos { id, .. }
             | Op::RemoveEdge { id, .. }
+            | Op::RemoveDependency { id, .. }
             | Op::Split { id, .. }
             | Op::PlanDone { id, .. } => vec![id.as_str()],
-            Op::AddEdge { from, .. } => match from {
+            Op::AddEdge { from, .. } | Op::AddDependency { from, .. } => match from {
                 TaskRef::Existing { id, .. } => vec![id.as_str()],
                 TaskRef::New { .. } => Vec::new(),
             },
@@ -392,7 +418,14 @@ pub fn diff(parsed: &Parsed, tree: &WorkTree, live: &LiveSet, choices: &Choices)
         final_todos: HashMap::new(),
         removed_edges: HashSet::new(),
         plan_todo: None,
+        paths: None,
+        dep_paths: HashMap::new(),
+        deps_listed: parsed.header.edges_across.is_some(),
     };
+    if choices.cross_task_edges {
+        differ.paths = cross::Paths::new(tree, root_node);
+        differ.dep_paths = project_paths(tree, root_id);
+    }
     differ.flatten(root_node, None);
     differ.find_moves();
     differ.find_drops();
@@ -588,6 +621,14 @@ struct Differ<'a> {
     removed_edges: HashSet<(Key, EdgeKind, Key)>,
     /// The root's open `plans` todo, by index, when this proposal completes it.
     plan_todo: Option<usize>,
+    /// The proposal over the project, for cross-level targets; `None` while they are off.
+    paths: Option<cross::Paths<'a>>,
+    /// The slug path of every task of the root's project, by id; empty while cross-level edges
+    /// are off. A `depends_on` edge naming a task outside it is never changed.
+    dep_paths: HashMap<TaskId, String>,
+    /// The proposal's header has `edges across`: it lists every `depends_on` edge it can, so an
+    /// edge on disk it leaves out is removed. Without it such an edge is kept.
+    deps_listed: bool,
 }
 
 impl<'a> Differ<'a> {
@@ -1185,9 +1226,13 @@ impl<'a> Differ<'a> {
             return true;
         };
         let node = self.entries[index].node;
+        if !self.deps_as_on_disk(node, task) {
+            return false;
+        }
         let mut proposed: Vec<(bool, String, UnblockPoint)> = node
             .edges
             .iter()
+            .filter(|edge| !self.reads_cross(edge))
             .map(|edge| {
                 let label = edge.target.join("/");
                 let slug = edge
@@ -1775,6 +1820,7 @@ impl<'a> Differ<'a> {
         let mut proposed: Vec<(bool, String, String)> = node
             .edges
             .iter()
+            .filter(|edge| !self.reads_cross(edge))
             .map(|edge| {
                 (
                     edge.kind == EdgeKind::StackedOn,
@@ -1794,7 +1840,7 @@ impl<'a> Differ<'a> {
             .collect();
         proposed.sort();
         disk.sort();
-        if proposed != disk {
+        if proposed != disk || !self.deps_as_on_disk(node, task) {
             let line = node.edges.first().map_or(node.line, |edge| edge.line);
             let id = task.id().unwrap_or_default().to_string();
             self.edge_ops.push(Op::Kept {
@@ -1814,12 +1860,20 @@ impl<'a> Differ<'a> {
         let Some(file) = &task.file else { return };
         let id = task.id().unwrap_or_default().to_string();
         let disk = disk_edges(file);
+        let deps = self.disk_deps(task);
         for edge in &entry.node.edges {
             let label = edge.target.join("/");
             let unblock = edge.unblock.unwrap_or_else(|| default_unblock(edge.kind));
-            let on_disk = disk.iter().any(|(kind, slug, point)| {
-                *kind == edge.kind && *slug == label && *point == unblock
-            });
+            let on_disk = if self.reads_cross(edge) {
+                matches!(
+                    self.cross_target(edge),
+                    Ok((Key::Existing(id), _)) if deps.contains(&(id.clone(), unblock))
+                )
+            } else {
+                disk.iter().any(|(kind, slug, point)| {
+                    *kind == edge.kind && *slug == label && *point == unblock
+                })
+            };
             if !on_disk {
                 self.edge_ops.push(Op::Kept {
                     id: id.clone(),
@@ -1863,9 +1917,29 @@ impl<'a> Differ<'a> {
             matched: bool,
         }
         let mut proposed = Vec::new();
+        let mut deps = Vec::new();
         for edge in &node.edges {
             let label = edge.target.join("/");
             let text = edge_text(&node.label, edge.kind, &label);
+            if self.reads_cross(edge) {
+                match self.cross_target(edge) {
+                    Ok((key, target)) => deps.push(ProposedDep {
+                        line: edge.line,
+                        key,
+                        target,
+                        path: label,
+                        unblock: edge.unblock.unwrap_or(cross::DEFAULT_UNBLOCK),
+                        matched: false,
+                    }),
+                    Err(reason) => self.edge_ops.push(Op::Kept {
+                        id: anchor.clone(),
+                        line: edge.line,
+                        what: format!("edge '{text}' not added"),
+                        reason,
+                    }),
+                }
+                continue;
+            }
             let resolved = match edge.target.as_slice() {
                 [single] => self.resolve(index, single),
                 _ => Err(format!("cross-level: '{text}' joins siblings only")),
@@ -1972,6 +2046,8 @@ impl<'a> Differ<'a> {
             }
         }
 
+        self.reconcile_deps(index, &from_ref, &anchor, deps);
+
         for edge in proposed.into_iter().filter(|edge| !edge.matched) {
             if edge.kind == EdgeKind::StackedOn
                 && let Some(reason) = &live
@@ -1993,6 +2069,188 @@ impl<'a> Differ<'a> {
                 unblock: edge.unblock,
                 text: edge.text,
                 anchor: anchor.clone(),
+            });
+        }
+    }
+}
+
+/// A cross-level `after` of a task line, resolved.
+struct ProposedDep {
+    line: usize,
+    key: Key,
+    target: TaskRef,
+    path: String,
+    unblock: UnblockPoint,
+    matched: bool,
+}
+
+impl<'a> Differ<'a> {
+    /// Whether `edge` is read as a cross-level `after` (or a refused cross-level `stacked on`):
+    /// its target has more than one label and cross-level edges are on.
+    fn reads_cross(&self, edge: &grammar::Edge) -> bool {
+        self.paths.is_some() && cross::is_cross(edge)
+    }
+
+    /// The task a cross-level edge names after the apply, or why it names none.
+    fn cross_target(&self, edge: &grammar::Edge) -> Result<(Key, TaskRef), String> {
+        let paths = self
+            .paths
+            .as_ref()
+            .ok_or_else(|| "cross-level edges are off".to_string())?;
+        if edge.kind == EdgeKind::StackedOn {
+            return Err("stacked on joins siblings only".to_string());
+        }
+        match paths.resolve(&edge.target)?.last() {
+            Some(Hop::Line(node)) => {
+                let index = self
+                    .entries
+                    .iter()
+                    .position(|entry| std::ptr::eq(entry.node, *node))
+                    .ok_or_else(|| format!("unknown task '{}'", edge.target.join("/")))?;
+                if self.entries[index].task.is_none() && self.fates[index].spot != Spot::Here {
+                    return Err(format!("'{}' is not created", node.label));
+                }
+                Ok((self.key(index), self.task_ref(index)))
+            }
+            Some(Hop::Disk(task)) => {
+                let id = task.id().unwrap_or_default().to_string();
+                Ok((
+                    Key::Existing(id.clone()),
+                    TaskRef::Existing {
+                        id,
+                        slug: task.slug.clone(),
+                    },
+                ))
+            }
+            None => Err(format!("unknown task '{}'", edge.target.join("/"))),
+        }
+    }
+
+    /// The `depends_on` edges of `task` this proposal reads, as (target id, unblock): those the
+    /// printer writes as paths (see [`prints_dep`]). Empty while cross-level edges are off.
+    fn disk_deps(&self, task: &Task) -> Vec<(TaskId, UnblockPoint)> {
+        let Some(file) = &task.file else {
+            return Vec::new();
+        };
+        file.depends_on()
+            .into_iter()
+            .filter(|edge| prints_dep(&self.dep_paths, &file.id, &edge.id))
+            .map(|edge| (edge.id, edge.unblock))
+            .collect()
+    }
+
+    /// Whether the cross-level edge lines of `node` name exactly the `depends_on` edges of
+    /// `task` (by id and unblock point), or only some of them when the proposal does not list
+    /// them all (no `edges across`). True while cross-level edges are off.
+    fn deps_as_on_disk(&self, node: &Node, task: &Task) -> bool {
+        if self.paths.is_none() {
+            return true;
+        }
+        let mut proposed = Vec::new();
+        for edge in node.edges.iter().filter(|edge| cross::is_cross(edge)) {
+            match self.cross_target(edge) {
+                Ok((Key::Existing(id), _)) => {
+                    proposed.push((id, edge.unblock.unwrap_or(cross::DEFAULT_UNBLOCK)))
+                }
+                _ => return false,
+            }
+        }
+        let mut disk = self.disk_deps(task);
+        if !self.deps_listed {
+            return proposed.iter().all(|edge| disk.contains(edge));
+        }
+        let order = |edge: &(TaskId, UnblockPoint)| (edge.0.clone(), format!("{:?}", edge.1));
+        proposed.sort_by_key(order);
+        disk.sort_by_key(order);
+        proposed == disk
+    }
+
+    /// The `depends_on` edges of a task line at its proposal place: an edge on disk the line does
+    /// not list goes, unless the task is live or the proposal does not list them all (no `edges
+    /// across`); a listed edge not on disk is added. A task keeps its
+    /// `depends_on` edges when it moves, so they are compared for a moved task too.
+    fn reconcile_deps(
+        &mut self,
+        index: usize,
+        from: &TaskRef,
+        anchor: &TaskId,
+        mut proposed: Vec<ProposedDep>,
+    ) {
+        if self.paths.is_none() {
+            return;
+        }
+        let node = self.entries[index].node;
+        if let Some(task) = self.entries[index].task
+            && let Some(id) = task.id()
+        {
+            let live = self.live_reason(task);
+            for (target, unblock) in self.disk_deps(task) {
+                let path = self.dep_paths.get(&target).cloned().unwrap_or_default();
+                let text = edge_text(&node.label, EdgeKind::After, &path);
+                let key = Key::Existing(target.clone());
+                let found = proposed
+                    .iter_mut()
+                    .find(|edge| !edge.matched && edge.key == key);
+                let line = match found {
+                    Some(edge) if edge.unblock == unblock => {
+                        edge.matched = true;
+                        continue;
+                    }
+                    Some(edge) => {
+                        if let Some(reason) = &live {
+                            edge.matched = true;
+                            self.edge_ops.push(Op::Kept {
+                                id: id.to_string(),
+                                line: edge.line,
+                                what: format!("edge '{text}' not changed"),
+                                reason: reason.clone(),
+                            });
+                            continue;
+                        }
+                        edge.line
+                    }
+                    None if !self.deps_listed => continue,
+                    None => {
+                        if let Some(reason) = &live {
+                            self.edge_ops.push(Op::Kept {
+                                id: id.to_string(),
+                                line: node.line,
+                                what: format!("edge '{text}' not removed"),
+                                reason: reason.clone(),
+                            });
+                            continue;
+                        }
+                        node.line
+                    }
+                };
+                self.edge_ops.push(Op::RemoveDependency {
+                    line,
+                    id: id.to_string(),
+                    target,
+                    path,
+                    unblock,
+                });
+            }
+        }
+        for edge in proposed.into_iter().filter(|edge| !edge.matched) {
+            if edge.key == self.key(index) {
+                self.edge_ops.push(Op::Kept {
+                    id: anchor.clone(),
+                    line: edge.line,
+                    what: format!(
+                        "edge '{}' not added",
+                        edge_text(&node.label, EdgeKind::After, &edge.path)
+                    ),
+                    reason: "a task cannot have an edge to itself".to_string(),
+                });
+                continue;
+            }
+            self.edge_ops.push(Op::AddDependency {
+                line: edge.line,
+                from: from.clone(),
+                target: edge.target,
+                path: edge.path,
+                unblock: edge.unblock,
             });
         }
     }
