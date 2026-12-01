@@ -32,7 +32,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -43,7 +43,7 @@ use bongos_lanes::{
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::requirements::{
-    Applied, live_secret_names, scope_covers, secret_sources,
+    Applied, SecretSource, live_secret_names, scope_covers, secret_sources,
 };
 use bongos_project_profile_model::tokens::{TokenScope, expand};
 use bongos_project_repo::{RepoEvent, StateEvent};
@@ -58,7 +58,8 @@ use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
 use crate::preflight::PreflightScope;
 use crate::profiles::{ActiveProfile, ProjectProfiles};
-use crate::secrets::{Resolved, SecretCache, SecretReader};
+use crate::secrets::{Resolved, SecretCache, SecretReader, SecretValue};
+use crate::timers::{RealRunner, SchedulerRunner};
 use crate::verify::CHECK_DEADLINE;
 
 /// The lane source of the app, kept from `init` on; registered with 48 once the feature is on.
@@ -151,6 +152,8 @@ struct Shared {
     facts: RwLock<Arc<dyn MachineFacts>>,
     /// The keychain; `None` is the app's.
     credentials: RwLock<Option<Arc<dyn CredentialsProvider>>>,
+    /// What verify asks of the scheduler that holds the installed timers.
+    scheduler: RwLock<Arc<dyn SchedulerRunner>>,
 }
 
 /// What a verify of one project runs over: the active profile at master and the lane
@@ -177,6 +180,7 @@ impl ProfileLaneSource {
             secrets: SecretCache::default(),
             facts: RwLock::new(Arc::new(RealFacts)),
             credentials: RwLock::new(None),
+            scheduler: RwLock::new(Arc::new(RealRunner)),
         }));
         // The profiles answer the environment facts from this source; a weak reference, as
         // this source holds the profiles.
@@ -200,6 +204,80 @@ impl ProfileLaneSource {
             .credentials
             .write()
             .unwrap_or_else(|e| e.into_inner()) = credentials;
+    }
+
+    /// Makes verify ask `runner` about installed timers in place of the real scheduler.
+    pub fn set_scheduler(&self, runner: Arc<dyn SchedulerRunner>) {
+        *self.0.scheduler.write().unwrap_or_else(|e| e.into_inner()) = runner;
+    }
+
+    pub(crate) fn scheduler(&self) -> Arc<dyn SchedulerRunner> {
+        self.0
+            .scheduler
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The edits to the environment of every run trigger `trigger` of `project` starts: what the
+    /// install wrote to the environment file of scope `timer:<trigger>`, with each `secret`
+    /// comment resolved now from the sources the active profile names (the environment, a file,
+    /// or what the writer already holds of the keychain). Nothing is read from master's live
+    /// variables, so a timer's variables never reach a lane job and an edit of the profile that
+    /// was not installed changes nothing.
+    pub(crate) fn timer_env(&self, project: &str, trigger: &str) -> Vec<EnvEdit> {
+        let Some(active) = self.active(project) else {
+            return Vec::new();
+        };
+        let store = self.0.profiles.store();
+        let Ok(folder) = crate::install::env_dir(store, project, &active.slug) else {
+            return Vec::new();
+        };
+        let stem = bongos_project_profile_model::plan::env_file_stem(&format!("timer:{trigger}"));
+        let file = folder.join(format!(
+            "{stem}.{}",
+            bongos_project_profile_model::plan::ENV_EXTENSION
+        ));
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return Vec::new();
+        };
+        let master = self.master_values(project);
+        let profile = master
+            .as_ref()
+            .and_then(|(active, at)| Some((at.profiles.get(&active.slug)?, at)));
+        let facts = self
+            .0
+            .facts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let resolve = |name: &str| -> Option<String> {
+            let sources = match profile {
+                Some((profile, at)) => {
+                    let scope = ProfileAt {
+                        profile,
+                        slug: &active.slug,
+                        kinds: at.kinds.as_ref(),
+                    }
+                    .scope(project, &self.0.machine, None);
+                    secret_sources(profile, name, &scope)
+                }
+                None => vec![SecretSource::Env, SecretSource::Keychain],
+            };
+            sources.iter().find_map(|source| match source {
+                SecretSource::Env => facts
+                    .env_var(name)
+                    .and_then(SecretValue::new)
+                    .map(|value| value.to_env_value()),
+                SecretSource::File(path) => crate::secrets::read_secret_file(Path::new(path))
+                    .ok()
+                    .and_then(SecretValue::new)
+                    .map(|value| value.to_env_value()),
+                SecretSource::Keychain => self.0.secrets.env_value(project, name),
+                SecretSource::Unknown(_) => None,
+            })
+        };
+        crate::timers::env_edits(&text, &resolve)
     }
 
     pub(crate) fn profiles(&self) -> &ProjectProfiles {
