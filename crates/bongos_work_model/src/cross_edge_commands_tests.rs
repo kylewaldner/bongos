@@ -430,3 +430,45 @@ fn todo_mark_not_a_dependency_lists_mentions_and_writes_the_mark() {
             .contains("already marked")
     );
 }
+
+/// An entry that names `id` but does not read as an edge (its `unblock` is not a known point).
+fn unreadable_entry(id: &str) -> toml::Value {
+    entry(id, Some("someday"))
+}
+
+#[test]
+fn an_unreadable_entry_for_the_target_is_a_duplicate() {
+    let mut t = world();
+    let b1 = id_of(&t, "b1");
+    set_raw_in(&mut t, "a3", vec![unreadable_entry(&b1)]);
+    assert!(find(&t, "a3").file.as_ref().unwrap().depends_on().is_empty());
+    assert_eq!(
+        refusal(add_project(&t, "a3", "b1", EdgeKind::After, None)),
+        "a / a3 already has an edge to b / b1"
+    );
+}
+
+#[test]
+fn move_to_project_sees_an_unreadable_crossing_entry() {
+    let mut t = world();
+    t.projects.push(project("q", vec![]));
+    let b1 = id_of(&t, "b1");
+    set_raw_in(&mut t, "a3", vec![unreadable_entry(&b1)]);
+    assert_eq!(
+        refusal(move_to_project(&t, &ctx(), &id_of(&t, "a3"), "q")),
+        "remove the edge first: a / a3 depends on b / b1"
+    );
+}
+
+#[test]
+fn a_target_in_another_project_or_a_one_off_is_refused() {
+    let mut t = world();
+    t.projects.push(project("q", vec![pr_ship("q1")]));
+    t.activities.push(activity("act", vec![pr_ship("o1")]));
+    let text = refusal(add_project(&t, "a3", "q1", EdgeKind::After, None));
+    assert!(text.contains("different projects"), "{text}");
+    let text = refusal(add_project(&t, "a3", "o1", EdgeKind::After, None));
+    assert!(text.contains("not both in a project"), "{text}");
+    let text = refusal(add_project(&t, "o1", "a3", EdgeKind::After, None));
+    assert!(text.contains("not both in a project"), "{text}");
+}
