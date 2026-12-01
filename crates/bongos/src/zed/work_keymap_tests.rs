@@ -355,7 +355,13 @@ async fn vscode_binds_the_work_keys_only_under_its_leader(cx: &mut TestAppContex
     init_keymap_test(cx);
     for (macos, leader) in [(false, "ctrl-k b"), (true, "cmd-k b")] {
         let bindings = cx.update(|cx| {
-            super::profile_key_bindings(settings::BaseKeymap::VSCode, false, macos, cx)
+            super::profile_key_bindings(
+                settings::BaseKeymap::VSCode,
+                false,
+                macos,
+                settings::MetaModifier::Alt,
+                cx,
+            )
         });
         let keymap = Keymap::new(bindings.clone());
         let unparse = |keystrokes: Vec<String>| keystrokes.join(" ");

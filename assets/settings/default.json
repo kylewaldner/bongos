@@ -38,7 +38,9 @@
     // or a program's clipboard write leaves the ring alone.
     "terminal_uses_kill_ring": false,
     // Time in milliseconds Avy jump waits after the last typed character before it shows the labels.
-    "avy_timeout": 500
+    "avy_timeout": 500,
+    // Which key acts as Meta on macOS while `base_keymap` is "Emacs": "command" (the default) or "option".
+    "macos_meta_key": "command"
   },
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to Lilex
@@ -1933,13 +1935,13 @@
     //         "alternate_scroll": "off",
     "alternate_scroll": "on",
     // Set whether the option key behaves as the meta key.
+    // When unset, the terminal follows the Meta key setting.
     // May take 2 values:
     //  1. Rely on default platform handling of option key, on macOS
     //     this means generating certain unicode characters
     //         "option_as_meta": false,
     //  2. Make the option keys behave as a 'meta' key, e.g. for emacs
     //         "option_as_meta": true,
-    "option_as_meta": false,
     // Whether or not selecting text in the terminal will automatically
     // copy to the system clipboard.
     "copy_on_select": false,

@@ -67,7 +67,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     vec![
         general_page(cx),
         appearance_page(),
-        keymap_page(),
+        keymap_page(cfg!(target_os = "macos")),
         editor_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
@@ -3550,7 +3550,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
-fn keymap_page() -> SettingsPage {
+fn keymap_page(macos: bool) -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Keybindings"),
@@ -3634,9 +3634,39 @@ fn keymap_page() -> SettingsPage {
         ]
     }
 
+    // Only macOS has a choice of Meta key, so the section is left out elsewhere.
+    fn meta_key_section(macos: bool) -> Vec<SettingsPageItem> {
+        if !macos {
+            return Vec::new();
+        }
+        vec![
+            SettingsPageItem::SectionHeader("Meta Key"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Meta key on macOS",
+                description: "Which key acts as Meta on macOS: Option keeps its special characters, Command frees Option to type them. Applies to the Emacs keymap.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("emacs.macos_meta_key"),
+                    pick: |settings_content| {
+                        settings_content.emacs.as_ref()?.macos_meta_key.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .emacs
+                            .get_or_insert_default()
+                            .macos_meta_key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items: Box<[SettingsPageItem]> = concat_sections!(
         keybindings_section(),
         base_keymap_section(),
+        meta_key_section(macos),
         minibuffer_section(),
     );
 
@@ -9155,7 +9185,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
-                description: "Whether the option key behaves as the meta key.",
+                description: "Whether the option key behaves as the meta key. When unset, it follows the Meta key setting on macOS.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.option_as_meta"),
@@ -12393,7 +12423,7 @@ mod tests {
     /// Vim and Helix are chosen through the Base Keymap, never through their own toggles.
     #[test]
     fn test_keymap_page_has_no_vim_or_helix_mode_item() {
-        let page = keymap_page();
+        let page = keymap_page(false);
         for item in page.items.iter() {
             match item {
                 SettingsPageItem::SettingItem(item) => {
@@ -12406,6 +12436,23 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// The Meta key choice exists on the Keymap page only when built for macOS.
+    #[test]
+    fn test_keymap_page_meta_key_item_is_macos_only() {
+        let has_item = |macos: bool| {
+            keymap_page(macos).items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("emacs.macos_meta_key")
+                        && item.title == "Meta key on macOS"
+                        && item.description.contains("Applies to the Emacs keymap")
+                }
+                _ => false,
+            })
+        };
+        assert!(has_item(true));
+        assert!(!has_item(false));
     }
 
     /// Every key of the `work` block of `default.json` has an item on the Work page.

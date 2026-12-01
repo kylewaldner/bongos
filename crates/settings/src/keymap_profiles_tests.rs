@@ -157,6 +157,23 @@ fn skipped_rows_derive_nothing() {
 }
 
 #[test]
+fn just_one_space_is_the_only_emacs_action_derived() {
+    let source = r#"[{ "context": "Workspace", "bindings": {
+        "ctrl-c space": "emacs::JustOneSpace",
+        "ctrl-c ;": "emacs::CommentDwim",
+    } }]"#;
+    let derived: Value =
+        serde_json::from_str(&leader_bindings(source, Leader::VsCode, false).unwrap()).unwrap();
+    assert_eq!(
+        derived,
+        json!([{
+            "context": "Workspace",
+            "bindings": { "ctrl-k b space": "emacs::JustOneSpace" },
+        }])
+    );
+}
+
+#[test]
 fn output_is_deterministic_and_empty_input_derives_nothing() {
     for leader in [Leader::VsCode, Leader::VimSpace] {
         assert_eq!(

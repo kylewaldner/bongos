@@ -26,7 +26,9 @@ pub(super) fn load_profile(
     macos: bool,
     cx: &TestAppContext,
 ) -> Vec<KeyBinding> {
-    cx.update(|cx| super::profile_key_bindings(base, vim_enabled, macos, cx))
+    cx.update(|cx| {
+        super::profile_key_bindings(base, vim_enabled, macos, settings::MetaModifier::Alt, cx)
+    })
 }
 
 pub(super) fn stack(contexts: &[&str]) -> Vec<KeyContext> {
@@ -403,21 +405,41 @@ pub(super) fn command_rows(bindings: Vec<KeyBinding>) -> Vec<KeyBinding> {
         .collect()
 }
 
-/// The bongos command rows of a platform's Emacs keymap.
+/// The one `emacs::` action the leaders derive: `ctrl-c space`, the stand-in for `alt-space`.
+const JUST_ONE_SPACE: &str = "emacs::JustOneSpace";
+
+/// The rows of a platform's Emacs keymap that the leaders derive: its bongos command rows and
+/// its `emacs::JustOneSpace` stand-in row.
 fn emacs_command_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
     let path = if macos {
         "keymaps/macos/emacs.json"
     } else {
         "keymaps/linux/emacs.json"
     };
-    command_rows(
-        cx.update(|cx| KeymapFile::load_asset(path, Some(KeybindSource::Base), cx).unwrap()),
-    )
+    let bindings =
+        cx.update(|cx| KeymapFile::load_asset(path, Some(KeybindSource::Base), cx).unwrap());
+    let stand_ins: Vec<KeyBinding> = bindings
+        .iter()
+        .filter(|binding| {
+            let keys = keys_of(binding);
+            keys.len() >= 2 && keys[0] == "ctrl-c" && binding.action().name() == JUST_ONE_SPACE
+        })
+        .cloned()
+        .collect();
+    assert_eq!(stand_ins.len(), 1, "macos={macos}");
+    let mut rows = command_rows(bindings);
+    rows.extend(stand_ins);
+    rows
 }
 
 /// The derived leader part of the VS Code profile, loaded the way the loader loads it.
 fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
-    let parts = settings::profile_keymap_for_platform(BaseKeymap::VSCode, false, macos);
+    let parts = settings::profile_keymap_for_platform(
+        BaseKeymap::VSCode,
+        false,
+        macos,
+        settings::MetaModifier::Alt,
+    );
     let leaders: Vec<_> = parts
         .iter()
         .filter(|part| matches!(part, KeymapPart::Leader { .. }))
@@ -430,6 +452,7 @@ fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
 fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
     match context {
         "Workspace" => vec![&WORKSPACE[..], &EDITOR[..]],
+        "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
     }
@@ -470,7 +493,8 @@ async fn every_emacs_command_row_has_exactly_one_vscode_leader_row(cx: &mut Test
             );
             let name = binding.action().name();
             assert!(
-                !name.starts_with("emacs::") && !name.starts_with("terminal::"),
+                (name == JUST_ONE_SPACE || !name.starts_with("emacs::"))
+                    && !name.starts_with("terminal::"),
                 "macos={macos}: {name}"
             );
             assert!(
@@ -831,11 +855,29 @@ async fn switching_through_vim_binds_and_unbinds_vim_and_the_space_rows(cx: &mut
         );
         let bindings = loaded_keymap(cx);
         assert_eq!(has_action_prefix(&bindings, "vim::"), vim, "{base}: vim::");
+        // Off Emacs, the only `emacs::` bindings left are the derived leader rows of
+        // just-one-space (`ctrl-k b space`, and `space space` under Vim).
         assert_eq!(
-            has_action_prefix(&bindings, "emacs::"),
+            bindings.iter().any(|binding| {
+                let name = binding.action().name();
+                name.starts_with("emacs::") && name != JUST_ONE_SPACE
+            }),
             emacs,
             "{base}: emacs::"
         );
+        if !emacs {
+            let mut leader = leader_keys(cfg!(target_os = "macos"));
+            leader.push("space".to_string());
+            for binding in &bindings {
+                if binding.action().name() == JUST_ONE_SPACE {
+                    let keys = keys_of(binding);
+                    assert!(
+                        keys == leader[..] || (vim && keys == ["space", "space"]),
+                        "{base}: just-one-space on {keys:?}"
+                    );
+                }
+            }
+        }
         assert_eq!(space_ww(&bindings), vim, "{base}: space w w");
         assert_eq!(colon(&bindings), vim, "{base}: colon");
         if vim {
