@@ -1584,7 +1584,7 @@ pub struct WorkSettingsContent {
     pub default_worktree_root: Option<String>,
     /// Whether dependency edges between tasks that are not siblings are read and written.
     ///
-    /// Default: false
+    /// Default: true
     pub cross_task_edges: Option<bool>,
 }
 

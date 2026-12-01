@@ -136,7 +136,7 @@ async fn the_defaults_list_no_repository_and_dock_the_panel_left(cx: &mut TestAp
         assert_eq!(settings.fade_after_days, 1.5);
         assert_eq!(settings.stale_after_days, 3.0);
         assert!(settings.repositories.is_empty());
-        assert!(!settings.cross_task_edges);
+        assert!(settings.cross_task_edges);
     });
 }
 
@@ -150,8 +150,8 @@ fn work_settings_from(extra: &str) -> WorkSettings {
 }
 
 #[test]
-fn cross_task_edges_is_false_from_empty_content_and_true_when_set() {
-    assert!(!work_settings_from("").cross_task_edges);
+fn cross_task_edges_is_true_from_empty_content_and_follows_the_setting() {
+    assert!(work_settings_from("").cross_task_edges);
     assert!(!work_settings_from(r#", "cross_task_edges": false"#).cross_task_edges);
     assert!(work_settings_from(r#", "cross_task_edges": true"#).cross_task_edges);
 }

@@ -83,7 +83,7 @@ impl Settings for WorkSettings {
                 .map(Repository::from)
                 .collect(),
             default_worktree_root: template(work.default_worktree_root.as_deref()),
-            cross_task_edges: work.cross_task_edges.unwrap_or(false),
+            cross_task_edges: work.cross_task_edges.unwrap_or(true),
         }
     }
 }

@@ -59,6 +59,7 @@ use crate::pick_extension::{
     with_pick_context,
 };
 use crate::profile::LaneProfiles;
+use crate::runs::LaneRuns;
 use crate::staleness::{PinnedTree, Staleness, StalenessCheck};
 use crate::store::{LANES_NAMESPACE, delete_lane, put_lane, put_owner, read_state, read_state_in};
 use crate::task_trees::LaneTreeSetup;
@@ -1052,6 +1053,8 @@ pub(crate) struct Inner {
     pub(crate) owed_closes: RefCell<BTreeMap<String, String>>,
     /// The questions to the lane wait handlers and the rechecks they asked for.
     pub(crate) waits: RefCell<WaitTracking>,
+    /// The picker's reasons at each idle lane's last pick, for `task: show blockers`.
+    pick_reasons: RefCell<BTreeMap<LaneId, Vec<bongos_lanes_model::Waiting>>>,
 }
 
 /// What one lane's transaction decided.
@@ -1107,6 +1110,7 @@ impl Dispatcher {
             ahead_landings: RefCell::new(BTreeMap::new()),
             owed_closes: RefCell::new(BTreeMap::new()),
             waits: RefCell::new(WaitTracking::default()),
+            pick_reasons: RefCell::new(BTreeMap::new()),
         }))
     }
 
@@ -1365,6 +1369,15 @@ impl Dispatcher {
             inner.ended.set(true);
         } else if self.run_ended() {
             inner.ended.set(true);
+            self.forget_pick_reasons(cx);
+        }
+    }
+
+    /// Drops this project's picker reasons, as its dispatcher's run ended.
+    pub(crate) fn forget_pick_reasons(&self, cx: &App) {
+        self.0.pick_reasons.borrow_mut().clear();
+        if let Some(runs) = cx.try_global::<LaneRuns>() {
+            runs.clear_pick_reasons(&self.0.config.project);
         }
     }
 
@@ -1419,6 +1432,8 @@ impl Dispatcher {
 
     fn pass(&self, full: bool, cx: &mut App) {
         self.0.passes.set(self.0.passes.get() + 1);
+        // The reasons are rebuilt from the lanes this pass evaluates.
+        self.0.pick_reasons.borrow_mut().clear();
         let writer = &self.parts().writer;
         if let Err(error) = writer.transact(|tx| self.forget_stopped_above_count(tx)) {
             log::error!("lanes: removing the stopped lanes above their count: {error:#}");
@@ -1442,6 +1457,15 @@ impl Dispatcher {
             }
         }
         self.settle_waits(cx);
+        if let Some(runs) = cx.try_global::<LaneRuns>() {
+            let mut reasons = BTreeMap::new();
+            for waiting in self.0.pick_reasons.borrow().values().flatten() {
+                reasons
+                    .entry(waiting.task.clone())
+                    .or_insert_with(|| waiting.reason.clone());
+            }
+            runs.set_pick_reasons(&self.0.config.project, reasons);
+        }
     }
 
     fn evaluate_lane(&self, lane: &LaneId, full: bool, cx: &mut App) -> Result<()> {
@@ -1594,7 +1618,19 @@ impl Dispatcher {
         };
         let table = self.0.table.borrow();
         let options = self.pick_options(state, graph, &table);
-        match pick(graph, state, &table, lane, &options) {
+        let outcome = pick(graph, state, &table, lane, &options);
+        match &outcome {
+            PickOutcome::Nothing { reasons, .. } => {
+                self.0
+                    .pick_reasons
+                    .borrow_mut()
+                    .insert(lane.clone(), reasons.clone());
+            }
+            _ => {
+                self.0.pick_reasons.borrow_mut().remove(lane);
+            }
+        }
+        match outcome {
             PickOutcome::Assign(assignment) => {
                 assign_job(tx, state, lane, updated, assignment, commit, now)
             }

@@ -164,6 +164,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::RemoveEdge` (`w shift-e`) | `ctrl-c w shift-e` / `ctrl-c w shift-e` | `ctrl-k b w shift-e`, `space w shift-e` / `cmd-k b w shift-e`, `space w shift-e` | `ctrl-k b w shift-e` / `cmd-k b w shift-e` |
 | `task::RunCheck` (`w x r`) | `ctrl-c w x r` / `ctrl-c w x r` | `ctrl-k b w x r`, `space w x r` / `cmd-k b w x r`, `space w x r` | `ctrl-k b w x r` / `cmd-k b w x r` |
 | `task::RunChecks` (`w x x`) | `ctrl-c w x x` / `ctrl-c w x x` | `ctrl-k b w x x`, `space w x x` / `cmd-k b w x x`, `space w x x` | `ctrl-k b w x x` / `cmd-k b w x x` |
+| `task::ShowBlockers` (`w shift-w`) | `ctrl-c w shift-w` / `ctrl-c w shift-w` | `ctrl-k b w shift-w`, `space w shift-w` / `cmd-k b w shift-w`, `space w shift-w` | `ctrl-k b w shift-w` / `cmd-k b w shift-w` |
 | `task::ShowCheckOutput` (`w x o`) | `ctrl-c w x o` / `ctrl-c w x o` | `ctrl-k b w x o`, `space w x o` / `cmd-k b w x o`, `space w x o` | `ctrl-k b w x o` / `cmd-k b w x o` |
 | `task::ShowChecks` (`w x s`) | `ctrl-c w x s` / `ctrl-c w x s` | `ctrl-k b w x s`, `space w x s` / `cmd-k b w x s`, `space w x s` | `ctrl-k b w x s` / `cmd-k b w x s` |
 | `task::ShowDetails` (`w i`) | `ctrl-c w i` / `ctrl-c w i` | `ctrl-k b w i`, `space w i` / `cmd-k b w i`, `space w i` | `ctrl-k b w i` / `cmd-k b w i` |
