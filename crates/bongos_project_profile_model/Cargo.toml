@@ -17,5 +17,6 @@ bongos_lanes_model.workspace = true
 bongos_pools_model.workspace = true
 bongos_project_repo_model.workspace = true
 serde.workspace = true
+sha2.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
