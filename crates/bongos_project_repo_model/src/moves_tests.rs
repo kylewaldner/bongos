@@ -6,7 +6,7 @@ use bongos_work_model::TodoState;
 use crate::checks::{HoldReason, LiveFacts, LiveSource, MoveHold};
 use crate::moves::{MoveRequest, child_folder, is_plain_name, move_plan};
 use crate::summary::EdgeKind;
-use crate::test_trees::{after, tree_with_project};
+use crate::test_trees::{after, depends, tree_with_project};
 use crate::{DefinitionTree, TaskStateRecord, TodoStateRecord};
 
 const SOURCE: &str = "schema = 1\nid = \"src\"\ntitle = \"Invoicing\"\n";
@@ -169,6 +169,62 @@ fn a_started_sibling_holding_an_edge_to_the_moved_task_refuses() {
         refusal.reasons,
         ["task e is started and has an edge to a; a started task's edges cannot be dropped"]
     );
+}
+
+/// The source with `extra` lines added to the task at `folder`.
+fn source_with_depends(folder: &str, extra: &str) -> DefinitionTree {
+    let mut tasks: Vec<(&str, String)> = vec![
+        ("tasks/a", String::new()),
+        ("tasks/a/tasks/c", String::new()),
+        ("tasks/a/tasks/c/tasks/d", String::new()),
+        ("tasks/b", String::new()),
+    ];
+    for (path, text) in &mut tasks {
+        if *path == folder {
+            *text = extra.to_string();
+        }
+    }
+    let tasks: Vec<(&str, &str)> = tasks.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    tree_with_project(SOURCE, &tasks)
+}
+
+fn depends_reasons(source: &DefinitionTree) -> Result<Vec<String>, Vec<String>> {
+    let target = rename_first_id(target(), "x");
+    move_plan(source, &target, &request("a", "top"), &LiveFacts::default())
+        .map(|plan| plan.task_ids().iter().map(|id| id.to_string()).collect())
+        .map_err(|refusal| refusal.reasons)
+}
+
+#[test]
+fn a_depends_on_edge_leaving_the_moved_subtree_refuses() {
+    let source = source_with_depends("tasks/a/tasks/c", &depends(&["b"]));
+    assert_eq!(
+        depends_reasons(&source).unwrap_err(),
+        ["task c depends on b; a move cannot split a depends_on edge, remove it first"]
+    );
+}
+
+#[test]
+fn a_depends_on_edge_entering_the_moved_subtree_refuses() {
+    let source = source_with_depends("tasks/b", &depends(&["d"]));
+    assert_eq!(
+        depends_reasons(&source).unwrap_err(),
+        ["task b depends on d; a move cannot split a depends_on edge, remove it first"]
+    );
+}
+
+#[test]
+fn a_depends_on_edge_inside_the_moved_subtree_is_allowed() {
+    let source = source_with_depends("tasks/a/tasks/c/tasks/d", &depends(&["a", "c"]));
+    assert_eq!(depends_reasons(&source).unwrap(), ["a", "c", "d"]);
+}
+
+#[test]
+fn a_dangling_depends_on_id_does_not_block_a_move() {
+    let source = source_with_depends("tasks/a/tasks/c", &depends(&["ghost"]));
+    assert_eq!(depends_reasons(&source).unwrap(), ["a", "c", "d"]);
+    let source = source_with_depends("tasks/b", &depends(&["ghost"]));
+    assert_eq!(depends_reasons(&source).unwrap(), ["a", "c", "d"]);
 }
 
 #[test]
