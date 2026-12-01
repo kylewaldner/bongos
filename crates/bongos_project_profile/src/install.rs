@@ -35,11 +35,14 @@ use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::confirmation::{Files, normalize, sha256_hex};
 use bongos_project_profile_model::manifest::{
     CommandRecord, Entry, EntryState, EnvRecord, FileRecord, LinkRecord, MANIFEST_SCHEMA, Manifest,
-    PathState, env_file_names, settle,
+    PathState, TimerFileRecord, TimerRecord, env_file_names, settle,
 };
 use bongos_project_profile_model::plan::{
     DriveRef, InstallPlan, LineState, PlanLine, PlanMachine, Planned, PlannedDir, build,
     paths_needed, render,
+};
+use bongos_project_profile_model::scheduler::{
+    Adapter, Context, RenderError, Rendered, trigger_exec,
 };
 use bongos_project_profile_model::validate::is_action_id;
 use bongos_project_repo::StateWriter;
@@ -51,6 +54,7 @@ use crate::confirmation::{ConfirmedCopy, Ran, RunOptions, run_confirmed_with, un
 use crate::exporter::{ACTIONS_KEY, ACTIVE_KEY, INSTALLED_KEY, KV_NAMESPACE};
 use crate::machine_facts::MachineFacts;
 use crate::store::{ENV_DIR, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir};
+use crate::timers::{self, TimerSetup};
 
 pub fn init(_cx: &mut App) {}
 
@@ -61,6 +65,8 @@ pub struct Choices {
     pub replace: BTreeSet<String>,
     /// Lines whose existing items are recorded as made by bongos ("bongos created this").
     pub created: BTreeSet<String>,
+    /// Timer lines whose "let timers run while you are logged out" right is left out.
+    pub skip_logged_out: BTreeSet<String>,
 }
 
 /// What an install runs with.
@@ -83,6 +89,8 @@ pub struct InstallContext {
     /// The project's state writer, for the `project-profile` keys the snapshot exporter reads.
     pub writer: Option<Arc<StateWriter>>,
     pub now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    /// What a timer line needs of the scheduler and the bongos command.
+    pub timers: TimerSetup,
 }
 
 impl InstallContext {
@@ -306,6 +314,14 @@ pub async fn run(plan: &InstallPlan, choices: &Choices, cx: &InstallContext) -> 
         bail!("install id `{}` is not [a-z0-9-]+", line.action_id);
     }
     let _lock = cx.store.lock_install(&cx.project)?;
+    // A timer line that cannot be installed here refuses the install before anything runs.
+    if let Some(failed) = refuse_timers(plan, cx) {
+        return Ok(Outcome {
+            total: plan.lines.len(),
+            done: 0,
+            failed: vec![failed],
+        });
+    }
     let manifest = cx
         .store
         .read_manifest(&cx.project, &cx.slug)?
@@ -478,8 +494,11 @@ async fn run_line(
         Planned::RunCommand { .. } => {
             return run_command(plan, line, previous, entry, recorder).await;
         }
-        Planned::InstallTimer { .. } => {
-            Err("installing timers is not available in this version".to_string())
+        Planned::InstallTimer { timer } => {
+            let replace = choices.replace.contains(&line.action_id);
+            install_timer(
+                line, timer, choices, replace, previous, &mut entry, recorder,
+            )
         }
     };
     match ended {
@@ -1098,4 +1117,204 @@ fn keep_undo(
             .map_err(|error| format!("could not set the mode of {}: {error}", copy.display()))?;
     }
     Ok(copy)
+}
+
+/// The folder of the copies of the adapter and the files of an installed timer.
+const SCHEDULER_DIR: &str = "scheduler";
+
+/// What a timer line installs: the adapter chosen, its rendering and the bongos command.
+struct TimerPlan {
+    adapter: Adapter,
+    rendered: Rendered,
+    cli: PathBuf,
+}
+
+/// Chooses the adapter, finds the bongos command and renders the files, without touching
+/// anything. A timer that cannot be installed here says why.
+fn prepare_timer(cx: &InstallContext, timer: &str) -> std::result::Result<TimerPlan, String> {
+    let profile = cx
+        .copy
+        .profile()
+        .ok_or_else(|| "the confirmed profile cannot be read".to_string())?;
+    let spec = profile
+        .timers
+        .get(timer)
+        .ok_or_else(|| format!("timer '{timer}' is not in [timers]"))?;
+    let setup = &cx.timers;
+    let run = |argv: &[String]| setup.runner.run(argv).success;
+    let adapter = crate::scheduler::select(
+        profile.expects.scheduler.as_deref(),
+        &cx.facts.os(),
+        &setup.shipped,
+        &|name| crate::scheduler::own_adapter(&cx.copy, name),
+        &run,
+    )?;
+    let cli = (setup.cli)()?;
+    let context = Context {
+        project: cx.project.chars().take(12).collect(),
+        project_name: cx.project_name.clone(),
+        profile: cx.slug.clone(),
+        trigger: timer.to_string(),
+        exec: trigger_exec(&cli.to_string_lossy(), timer, &cx.project),
+        slots: timers::slots(spec).map_err(|error| format!("timer '{timer}': {error}"))?,
+        catch_up: spec.catch_up.unwrap_or(false),
+        home: setup.home.clone(),
+        xdg_config_home: setup.xdg_config_home.clone(),
+        user: setup.user.clone(),
+        uid: setup.uid,
+    };
+    let rendered = adapter.render(&context).map_err(|error| match error {
+        RenderError::SlotNotSupported(kind) => format!(
+            "cannot install: scheduler adapter `{}` cannot run a timer that fires every \
+             interval ({kind}); use `at` times instead",
+            adapter.name
+        ),
+        other => format!("cannot install: {other}"),
+    })?;
+    Ok(TimerPlan {
+        adapter,
+        rendered,
+        cli,
+    })
+}
+
+/// The first timer line that cannot be installed here, found before any line runs.
+fn refuse_timers(plan: &InstallPlan, cx: &InstallContext) -> Option<FailedStep> {
+    plan.lines.iter().enumerate().find_map(|(index, line)| {
+        let Planned::InstallTimer { timer } = &line.action else {
+            return None;
+        };
+        if line.problem.is_some() || line.state == LineState::AlreadySatisfied {
+            return None;
+        }
+        prepare_timer(cx, timer).err().map(|message| FailedStep {
+            step: index + 1,
+            action_id: line.action_id.clone(),
+            message,
+        })
+    })
+}
+
+fn run_timer_command(argv: &[String], setup: &TimerSetup) -> std::result::Result<String, String> {
+    let ran = setup.runner.run(argv);
+    if ran.success {
+        Ok(ran.output)
+    } else {
+        Err(format!(
+            "{} failed: {}",
+            argv.join(" "),
+            timers::first_line(&ran.output)
+        ))
+    }
+}
+
+fn install_timer(
+    line: &PlanLine,
+    timer: &str,
+    choices: &Choices,
+    replace: bool,
+    previous: Option<&Entry>,
+    entry: &mut Entry,
+    recorder: &mut Recorder<'_>,
+) -> std::result::Result<(), String> {
+    let cx = recorder.cx;
+    let plan = prepare_timer(cx, timer)?;
+    let before = previous.and_then(|previous| previous.timer.as_ref());
+    let spec = cx
+        .copy
+        .profile()
+        .and_then(|profile| profile.timers.get(timer))
+        .ok_or_else(|| format!("timer '{timer}' is not in [timers]"))?;
+    // Every file is checked before any is written: a different file already there is never
+    // overwritten without the person's replace choice.
+    let mut files = Vec::new();
+    let mut to_write = Vec::new();
+    for file in &plan.rendered.files {
+        let sha256 = sha256_hex(file.contents.as_bytes());
+        let kept = before
+            .and_then(|record| record.files.iter().find(|old| old.path == file.path))
+            .and_then(|old| old.original.clone());
+        let mut original = kept;
+        match path_state(Path::new(&file.path)) {
+            PathState::Missing => to_write.push(file),
+            PathState::File { sha256: found } if found == sha256 => {}
+            _ => {
+                let copy = prepare_replace(cx, line, &file.path, replace)?;
+                original.get_or_insert(copy);
+                to_write.push(file);
+            }
+        }
+        files.push(TimerFileRecord {
+            path: file.path.clone(),
+            sha256,
+            copy: None,
+            original,
+        });
+    }
+    let folder = cx.profile_dir()?.join(SCHEDULER_DIR);
+    let adapter_copy = folder.join(format!("adapter-{}.toml", plan.adapter.name));
+    let mut record = TimerRecord {
+        timer: timer.to_string(),
+        adapter: plan.adapter.name.clone(),
+        adapter_copy: Some(adapter_copy.to_string_lossy().into_owned()),
+        unit: plan.rendered.unit.clone(),
+        schedule: plan.rendered.slots.clone(),
+        logged_out: spec.logged_out == Some(true),
+        logged_out_enabled_by_us: before.is_some_and(|record| record.logged_out_enabled_by_us),
+        bongos_cli: plan.cli.to_string_lossy().into_owned(),
+        files,
+        status: plan.rendered.status.clone(),
+        enabled_pattern: plan.adapter.commands.enabled_pattern.clone(),
+        next_pattern: plan.adapter.commands.next_pattern.clone(),
+    };
+    for file in &mut record.files {
+        let name = Path::new(&file.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        file.copy = Some(folder.join(name).to_string_lossy().into_owned());
+    }
+    recorder.manifest.bongos_cli = Some(record.bongos_cli.clone());
+    entry.timer = Some(record.clone());
+    save(recorder, entry)?;
+
+    create_private_dir(&folder).map_err(|error| format!("{error:#}"))?;
+    let text = toml::to_string(&plan.adapter)
+        .map_err(|error| format!("could not write the adapter copy: {error}"))?;
+    write_atomic(&adapter_copy, text.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", adapter_copy.display()))?;
+    for file in to_write {
+        if let Some(parent) = Path::new(&file.path).parent() {
+            create_missing(parent, entry, recorder)?;
+        }
+        write_atomic(Path::new(&file.path), file.contents.as_bytes())
+            .map_err(|error| format!("could not write {}: {error}", file.path))?;
+    }
+    for recorded in &record.files {
+        if let (Some(copy), Some(file)) = (
+            &recorded.copy,
+            plan.rendered
+                .files
+                .iter()
+                .find(|file| file.path == recorded.path),
+        ) {
+            write_atomic(Path::new(copy), file.contents.as_bytes())
+                .map_err(|error| format!("could not write {copy}: {error}"))?;
+        }
+    }
+    for argv in &plan.rendered.activate {
+        run_timer_command(argv, &cx.timers)?;
+    }
+    if record.logged_out
+        && !choices.skip_logged_out.contains(&line.action_id)
+        && let (Some(rendered), Some(spec)) = (&plan.rendered.logged_out, &plan.adapter.logged_out)
+    {
+        let on = cx.timers.runner.run(&rendered.query);
+        if !(on.success && timers::matches(&spec.on_pattern, &on.output)) {
+            run_timer_command(&rendered.enable, &cx.timers)?;
+            record.logged_out_enabled_by_us = true;
+        }
+    }
+    entry.timer = Some(record);
+    Ok(())
 }

@@ -114,6 +114,51 @@ pub struct CommandRecord {
     pub undo: Option<String>,
 }
 
+/// A file of an installed timer: where it was written, its hash, and the copy kept in the
+/// profile's `scheduler/` folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerFileRecord {
+    pub path: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+    /// The copy of the file it replaced, in the profile's `originals/<id>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+}
+
+/// A timer an action installed in the machine's scheduler. Everything verify and uninstall need
+/// is here, so they work with the repository gone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRecord {
+    /// The profile's name of the timer (`[timers.<name>]`).
+    pub timer: String,
+    pub adapter: String,
+    /// The copy of the adapter file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_copy: Option<String>,
+    pub unit: String,
+    /// The slots as rendered, for display.
+    pub schedule: String,
+    /// The timer asked to run while the user is logged out.
+    #[serde(default)]
+    pub logged_out: bool,
+    /// Bongos turned logged-out running on; an uninstall may turn it off again.
+    #[serde(default)]
+    pub logged_out_enabled_by_us: bool,
+    /// The bongos command the entry runs.
+    pub bongos_cli: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<TimerFileRecord>,
+    /// The adapter's status command as rendered, and how to read its output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+    #[serde(default)]
+    pub enabled_pattern: String,
+    #[serde(default)]
+    pub next_pattern: String,
+}
+
 /// One install action's record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -140,6 +185,8 @@ pub struct Entry {
     pub env: Option<EnvRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<TimerRecord>,
 }
 
 impl Entry {
@@ -157,6 +204,7 @@ impl Entry {
             file: None,
             env: None,
             command: None,
+            timer: None,
         }
     }
 }

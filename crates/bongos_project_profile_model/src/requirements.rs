@@ -177,6 +177,11 @@ pub enum Kind {
         name: String,
         file: String,
     },
+    /// The timer an install put in the machine's scheduler is still there, enabled, unchanged.
+    Timer {
+        timer: String,
+        record: crate::manifest::TimerRecord,
+    },
     /// A path of the profile whose tokens do not expand.
     Unexpandable {
         what: String,
@@ -483,6 +488,17 @@ pub fn installed(manifest: &Manifest) -> Vec<Requirement> {
                 Kind::Manifest {
                     action_id: entry.id.clone(),
                     recorded,
+                },
+            ));
+        }
+        if let Some(record) = &entry.timer
+            && entry.state == EntryState::Done
+        {
+            out.push(plain(
+                format!("timer:{}", record.timer),
+                Kind::Timer {
+                    timer: record.timer.clone(),
+                    record: record.clone(),
                 },
             ));
         }

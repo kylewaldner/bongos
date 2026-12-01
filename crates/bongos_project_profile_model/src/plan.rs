@@ -391,11 +391,17 @@ fn line(
             };
             (shown, state, undo)
         }
-        Planned::InstallTimer { timer } => (
-            format!("install timer {timer}"),
-            LineState::Will,
-            Undo::Exact,
-        ),
+        Planned::InstallTimer { timer } => {
+            let mut shown = format!("install timer {timer}");
+            let logged_out = profile
+                .timers
+                .get(timer)
+                .is_some_and(|timer| timer.logged_out == Some(true));
+            if logged_out && machine.os.eq_ignore_ascii_case("macos") {
+                shown.push_str(" (on macOS timers run only while you are logged in)");
+            }
+            (shown, LineState::Will, Undo::Exact)
+        }
     };
     secret_names.sort();
     secret_names.dedup();
@@ -521,7 +527,7 @@ fn resolve(
             Some(Planned::InstallTimer {
                 timer: timer.clone(),
             }),
-            Some("installing timers is not available in this version".to_string()),
+            None,
         );
     }
     if let Some(command) = &action.run_command {
