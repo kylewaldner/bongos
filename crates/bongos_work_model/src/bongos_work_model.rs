@@ -17,6 +17,7 @@ pub mod graph;
 pub mod io;
 pub mod journal;
 pub mod layout;
+pub mod mentions;
 pub mod rollup;
 pub mod rules;
 pub mod slug;
@@ -63,6 +64,9 @@ mod done_hold_tests;
 
 #[cfg(test)]
 mod graph_tests;
+
+#[cfg(test)]
+mod mentions_tests;
 
 #[cfg(test)]
 mod rollup_tests;
