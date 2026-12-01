@@ -240,6 +240,8 @@ fn check(
         return;
     };
     let live = live::collect(&tree, cx);
+    let names = live::known_names(cx);
+    let choices = names.choices();
     let analysis = view::analyze(
         text,
         number,
@@ -247,7 +249,7 @@ fn check(
         &tree,
         &live,
         TaskBuilderSettings::get_global(cx).todo_warning,
-        live::known_names(cx),
+        names,
     );
     if analysis
         .problems
@@ -271,7 +273,7 @@ fn check(
             tree,
             live,
             hash,
-            choices: Choices::default(),
+            choices,
             asked: BTreeSet::new(),
         },
         window,

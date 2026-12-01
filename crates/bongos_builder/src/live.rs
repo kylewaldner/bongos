@@ -5,10 +5,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use bongos_builder_model::LiveSet;
-use bongos_work::LiveModesRegistry;
+use bongos_builder_model::{Choices, LiveSet};
 use bongos_work::model::store::WorkTree;
+use bongos_work::{LiveModesRegistry, WorkSettings};
 use gpui::{App, Global};
+use settings::Settings;
 
 /// Where the workflow names come from, once a registry exists.
 struct WorkflowNames(Box<dyn Fn(&App) -> Option<BTreeSet<String>>>);
@@ -52,6 +53,23 @@ pub fn set_check_set_names(
 pub(crate) struct KnownNames {
     pub workflows: Option<Arc<BTreeSet<String>>>,
     pub check_sets: Option<Arc<BTreeSet<String>>>,
+    /// `work.cross_task_edges`: whether an `after` path names a task across levels.
+    pub cross_task_edges: bool,
+}
+
+impl KnownNames {
+    /// The diff choices before the user makes any, with the setting the proposal is read under.
+    pub fn choices(&self) -> Choices {
+        Choices {
+            cross_task_edges: self.cross_task_edges,
+            ..Choices::default()
+        }
+    }
+}
+
+/// `work.cross_task_edges` now; false while the work settings are not registered.
+pub(crate) fn cross_task_edges(cx: &App) -> bool {
+    WorkSettings::try_get(cx).is_some_and(|settings| settings.cross_task_edges)
 }
 
 /// The known workflow and check set names now.
@@ -62,6 +80,7 @@ pub(crate) fn known_names(cx: &App) -> KnownNames {
             .try_global::<CheckSetNames>()
             .and_then(|names| (names.0)(cx))
             .map(Arc::new),
+        cross_task_edges: cross_task_edges(cx),
     }
 }
 

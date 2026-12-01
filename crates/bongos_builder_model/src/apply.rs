@@ -21,18 +21,21 @@ use bongos_work_model::layout;
 use bongos_work_model::rules::{EdgeKind, Place, Refusal, goal_locked, role_name};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{
-    Edge, Extra, HistoryEntry, ProposalRecord, ProposalState, StackedOn, Status, TaskFile, TaskId,
-    TodoRole, TodoState, UnblockPoint,
+    CrossEdge, Edge, Extra, HistoryEntry, ProposalRecord, ProposalState, StackedOn, Status,
+    TaskFile, TaskId, TodoRole, TodoState, UnblockPoint,
 };
 use sha2::{Digest, Sha256};
 
 use crate::diff::{Choices, Diff, NewTask, Op, TaskRef, TodoOp, diff, fingerprint};
-use crate::grammar::{Parsed, kind_name, unblock_name};
+use crate::grammar::{Parsed, Severity, kind_name, unblock_name};
 use crate::preview::applied_summary;
 use crate::print::LiveSet;
 
 /// The refusal when the diff on the writer's tree is not the one previewed.
 pub const STALE: &str = "The tree changed since the preview; run task: apply proposal again";
+
+/// The key of the cross-task edge list in a task file.
+const DEPENDS_ON: &str = "depends_on";
 
 /// The history event of every task an apply writes.
 pub const APPLIED_EVENT: &str = "proposal applied";
@@ -97,6 +100,15 @@ pub fn checked(
     previewed: &str,
     file_hash: &str,
 ) -> Outcome {
+    if choices.cross_task_edges
+        && let Some(problem) = crate::cross::problems(parsed, tree)
+            .into_iter()
+            .find(|problem| problem.severity == Severity::Error)
+    {
+        // The tree the writer holds is not the one validated: a target may be gone, or a
+        // cycle closed meanwhile.
+        return Err(format!("line {}: {}", problem.line, problem.message));
+    }
     let diff = diff(parsed, tree, live, choices);
     if fingerprint(&diff, choices, file_hash) != previewed {
         return Err(STALE.to_string());
@@ -572,6 +584,18 @@ impl<'a> Builder<'a> {
             }
         }
         for op in &diff.ops {
+            if let Op::RemoveDependency {
+                id,
+                target,
+                path,
+                unblock,
+                ..
+            } = op
+            {
+                self.remove_dependency(id, target, path, *unblock)?;
+            }
+        }
+        for op in &diff.ops {
             if let Op::AddEdge {
                 from,
                 target,
@@ -582,6 +606,18 @@ impl<'a> Builder<'a> {
             } = op
             {
                 self.add_edge(from, target, *kind, *unblock, *default)?;
+            }
+        }
+        for op in &diff.ops {
+            if let Op::AddDependency {
+                from,
+                target,
+                path,
+                unblock,
+                ..
+            } = op
+            {
+                self.add_dependency(from, target, path, *unblock)?;
             }
         }
         for op in &diff.ops {
@@ -846,6 +882,96 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    /// Removes the `depends_on` entry of `id` naming `target` with `unblock`; every other entry of
+    /// the raw list stays as it is.
+    fn remove_dependency(
+        &mut self,
+        id: &str,
+        target: &str,
+        path: &str,
+        unblock: UnblockPoint,
+    ) -> Result<(), Refusal> {
+        let edited = self.edit(id)?;
+        let phrase = edge_phrase(EdgeKind::After, path, unblock);
+        let removed = match edited.file.extra.get_mut(DEPENDS_ON) {
+            Some(toml::Value::Array(items)) => {
+                let at = items.iter().position(|item| {
+                    item.clone()
+                        .try_into::<CrossEdge>()
+                        .is_ok_and(|edge| edge.id == target && edge.unblock == unblock)
+                });
+                at.map(|at| items.remove(at)).is_some()
+            }
+            _ => false,
+        };
+        if !removed {
+            return Err(format!(
+                "{} has no edge '{phrase}'; the tree changed",
+                edited.task.slug
+            ));
+        }
+        if matches!(edited.file.extra.get(DEPENDS_ON), Some(toml::Value::Array(items)) if items.is_empty())
+        {
+            edited.file.extra.remove(DEPENDS_ON);
+        }
+        edited.parts.push(format!("removed edge '{phrase}'"));
+        Ok(())
+    }
+
+    /// Adds a `depends_on` entry naming `target` by id to `from`. The id is the one the target has
+    /// in the tree the apply is built on, or the one this apply gives the task it creates, so no
+    /// entry names a task that is not written.
+    fn add_dependency(
+        &mut self,
+        from: &TaskRef,
+        target: &TaskRef,
+        path: &str,
+        unblock: UnblockPoint,
+    ) -> Result<(), Refusal> {
+        let target_id = match target {
+            TaskRef::Existing { id, .. } => self.task(id)?.id().unwrap_or_default().to_string(),
+            TaskRef::New { line, .. } => self.created(*line)?.file.id.clone(),
+        };
+        if target_id.is_empty() {
+            return Err(format!("'after {path}' names a task without an id"));
+        }
+        let (file, parts) = match from {
+            TaskRef::Existing { id, .. } => {
+                let edited = self.edit(id)?;
+                (&mut edited.file, &mut edited.parts)
+            }
+            TaskRef::New { line, .. } => {
+                let created = self.created(*line)?;
+                (&mut created.file, &mut created.parts)
+            }
+        };
+        if file.id == target_id {
+            return Err(format!("'after {path}' names the task itself"));
+        }
+        if file.depends_on().iter().any(|edge| edge.id == target_id) {
+            return Err(format!("the task already has an edge to {path}"));
+        }
+        let edge = CrossEdge {
+            id: target_id,
+            unblock,
+            extra: Extra::new(),
+        };
+        let item = toml::Value::try_from(&edge).map_err(|error| error.to_string())?;
+        match file.extra.get_mut(DEPENDS_ON) {
+            Some(toml::Value::Array(items)) => items.push(item),
+            Some(_) => return Err("depends_on is not a list; fix the file first".to_string()),
+            None => {
+                file.extra
+                    .insert(DEPENDS_ON.to_string(), toml::Value::Array(vec![item]));
+            }
+        }
+        parts.push(format!(
+            "added edge '{}'",
+            edge_phrase(EdgeKind::After, path, unblock)
+        ));
+        Ok(())
+    }
+
     fn plan_done(&mut self, id: &str, todo: &str, keeper: Option<&TaskRef>) -> Result<(), Refusal> {
         let is_plan = |candidate: &bongos_work_model::Todo| {
             candidate.role == Some(TodoRole::Plans)
@@ -1032,11 +1158,16 @@ pub fn rewritten(diff: &Diff) -> HashSet<TaskId> {
             | Op::SetPlannedResult { id, .. }
             | Op::Todos { id, .. }
             | Op::RemoveEdge { id, .. }
+            | Op::RemoveDependency { id, .. }
             | Op::Split { id, .. }
             | Op::PlanDone { id, .. } => {
                 ids.insert(id.clone());
             }
             Op::AddEdge {
+                from: TaskRef::Existing { id, .. },
+                ..
+            }
+            | Op::AddDependency {
                 from: TaskRef::Existing { id, .. },
                 ..
             } => {
@@ -1050,7 +1181,11 @@ pub fn rewritten(diff: &Diff) -> HashSet<TaskId> {
                 ids.insert(id.clone());
                 ids.extend(unlinked.iter().cloned());
             }
-            Op::Create { .. } | Op::AddEdge { .. } | Op::Kept { .. } | Op::Untouched { .. } => {}
+            Op::Create { .. }
+            | Op::AddEdge { .. }
+            | Op::AddDependency { .. }
+            | Op::Kept { .. }
+            | Op::Untouched { .. } => {}
         }
     }
     ids
