@@ -261,11 +261,27 @@ fn remove_text(disk: &Mutex<Disk>, id: &NoteId, version: u64) -> io::Result<bool
         Err(error) if error.kind() == io::ErrorKind::NotFound => store.fingerprint(id).is_some(),
         Err(error) => return Err(error),
     };
-    store.delete(id)?;
-    let note = disk.notes.entry(id.clone()).or_default();
-    note.print = None;
-    note.written = note.written.max(version);
-    Ok(existed)
+    let deleted = store.delete(id);
+    let file_gone = matches!(
+        store.read_note(id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    );
+    let entry_gone = store.fingerprint(id).is_none();
+    if file_gone {
+        // Whatever failed, the file is gone: the next write must not expect it.
+        let note = disk.notes.entry(id.clone()).or_default();
+        note.print = None;
+        note.written = note.written.max(version);
+    }
+    match deleted {
+        Ok(()) => Ok(existed),
+        // Only the index save failed: the note is removed, and the save is retried by the next.
+        Err(error) if file_gone && entry_gone => {
+            log::warn!("scratch notes: saving the index after removing note {id} failed: {error}");
+            Ok(existed)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Sets the opened date of a note that has an entry. Returns false when it has none. Runs on a

@@ -587,6 +587,42 @@ async fn closing_an_emptied_note_removes_its_file_and_entry(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn closing_a_whitespace_only_note_removes_its_file_and_entry(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let view = env.new_note();
+    let id = env.id(&view);
+    env.type_text(&view, "soon blank");
+    env.advance(DELAY);
+    assert!(env.entry(&id).is_some());
+
+    let buffer = env.buffer(&view);
+    buffer.update(&mut env.cx, |buffer, cx| {
+        let end = buffer.len();
+        buffer.edit([(0..end, "  \n\t\n")], None, cx);
+    });
+    env.cx.run_until_parked();
+    drop(buffer);
+    assert_eq!(env.text(&view), "  \n\t\n", "the note is not empty");
+    env.close(view).await;
+    assert!(!env.dirs.note_path(&id).exists(), "the file is removed");
+    assert_eq!(env.entry(&id), None, "the entry is removed");
+    assert!(!env.is_open(&id));
+}
+
+#[gpui::test]
+async fn closing_an_untouched_new_note_leaves_nothing(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let view = env.new_note();
+    let id = env.id(&view);
+    env.close(view).await;
+    env.advance(DELAY * 3);
+    assert!(!env.dirs.note_path(&id).exists(), "no file");
+    assert_eq!(env.entry(&id), None, "no entry");
+    assert!(!env.is_open(&id));
+    assert!(env.echoed().is_empty(), "nothing is echoed");
+}
+
+#[gpui::test]
 async fn save_flushes_the_note_with_no_prompt(cx: &mut TestAppContext) {
     let mut env = setup(cx).await;
     let view = env.new_note();
