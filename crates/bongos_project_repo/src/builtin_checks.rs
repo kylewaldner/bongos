@@ -11,7 +11,7 @@ use bongos_project_repo_model::checks::{
     CheckOutcome, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
     SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, SizeLimits,
     StagedTodoMove, Stamp, StartedInput, approval_policy_problems, compile_secret_patterns,
-    landing_declaration_problems, no_cycle, no_state, references, schema_problems, secrets,
+    landing_declaration_problems, no_cycle, no_state, references_in, schema_problems, secrets,
     size_and_kind, started_unchanged,
 };
 use bongos_project_repo_model::layout::{
@@ -363,7 +363,13 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                             .as_ref()
                             .is_none_or(|resolver| resolver(workflow))
                 };
-                references(tree, &resolves)
+                let change = facts
+                    .master
+                    .definitions
+                    .as_ref()
+                    .ok()
+                    .map(|master| (master, &facts.summary));
+                references_in(tree, change, &resolves)
             }
             Err(_) => CheckOutcome::no_verdict(UNPARSED),
         },

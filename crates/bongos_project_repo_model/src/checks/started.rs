@@ -1,5 +1,5 @@
 //! Check 6, `started-unchanged`: a change leaves the shape of a started task alone. Its
-//! `areas`, `work_kind`, `size`, edges, folder and presence stay; a todo with state is neither
+//! `areas`, `work_kind`, `size`, sibling edges (`after`, `stacked_on`), folder and presence stay (`depends_on` may change); a todo with state is neither
 //! removed nor reordered (added todos are fine). Two exemptions: a split moves todos into a new
 //! child with matching staged `MoveTodo` ops, and a move's own coordinator changes may touch the
 //! tasks its move holds. Nothing else touches a held task: not its definition, its folder, or any
@@ -12,7 +12,7 @@ use super::live::{HoldReason, LiveFacts};
 use super::outcome::CheckOutcome;
 use crate::change_record::ChangeMeta;
 use crate::definitions::{DefinitionNode, DefinitionTree};
-use crate::summary::{ChangeSummary, edges_of, nodes_by_id, parent_folder};
+use crate::summary::{ChangeSummary, EdgeKind, edges_of, nodes_by_id, parent_folder};
 
 /// The marker of a move's trailers; text carrying it is stripped from a change's message.
 pub const MOVE_MARKER: &str = "Bongos-Move";
@@ -114,7 +114,13 @@ fn shape_refusals(name: &str, before: &DefinitionNode, after: &DefinitionNode) -
     if a.size != b.size {
         changed.push("size");
     }
-    if edges_of(before) != edges_of(after) {
+    // A `depends_on` change alone is allowed: it adds no sibling constraint to the started task.
+    let sibling_edges = |node: &DefinitionNode| {
+        let mut edges = edges_of(node);
+        edges.retain(|edge| edge.kind != EdgeKind::DependsOn);
+        edges
+    };
+    if sibling_edges(before) != sibling_edges(after) {
         changed.push("edges");
     }
     if parent_folder(&before.folder) != parent_folder(&after.folder) || before.slug != after.slug {

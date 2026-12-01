@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::checks::{AmendOutcome, AmendmentInput, amendment_bounds, bound_amendment, split_goal};
-use crate::test_trees::{PROJECT, after, todo, tree_of_files, tree_of_files_with_project};
+use crate::test_trees::{PROJECT, after, depends, todo, tree_of_files, tree_of_files_with_project};
 use crate::{DefinitionTree, RelPath, summarize};
 
 /// A full `task.toml`: id, goal, then `extra` lines.
@@ -320,4 +320,51 @@ fn anything_outside_the_bounds_gives_no_verdict() {
         .extra_paths
         .push("definitions/project.toml".to_string());
     refused(project, "project.toml");
+}
+
+#[test]
+fn an_amendment_adding_depends_on_is_in_bounds() {
+    let writable = with(
+        author_files(),
+        "tasks/sib",
+        Some(text(
+            "sib",
+            "sib",
+            &format!("{}{}", after(&["added"]), depends(&["outside"])),
+        )),
+    );
+    assert_eq!(Case::new(writable).bounds(), Ok(()));
+}
+
+#[test]
+fn a_split_may_retarget_depends_on() {
+    let source = text(
+        "added",
+        "added",
+        &format!("{ADDED_KEYS}{}{}", depends(&["outside"]), x_todos()),
+    );
+    let author = with(author_files(), "tasks/added", Some(source));
+    let rest = text(
+        "added-rest",
+        &split_goal(["two"]),
+        &format!(
+            "work_kind = \"code\"\nrepositories = [\"app\"]\nmerge_is_ship = true\nsize = 3\nchecks = [\"lint\"]\n{}{}{}",
+            after(&["added"]),
+            depends(&["redef"]),
+            todo("x2", "two")
+        ),
+    );
+    let first = text(
+        "added",
+        "added",
+        &format!("{ADDED_KEYS}{}{}", depends(&["outside"]), todo("x1", "one")),
+    );
+    let writable = with(
+        with(author.clone(), "tasks/added", Some(first)),
+        "tasks/added-rest",
+        Some(rest),
+    );
+    let mut case = Case::new(writable);
+    case.author = tree_of_files(&author);
+    assert_eq!(case.bounds(), Ok(()));
 }

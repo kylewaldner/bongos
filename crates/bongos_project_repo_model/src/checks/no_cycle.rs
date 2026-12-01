@@ -1,9 +1,11 @@
 //! Check 3, `no-cycle`: no sibling group's `after` and `stacked_on` edges close a cycle. Runs
-//! the work model's own [`cycle`] over every sibling group.
+//! the work model's own [`cycle`] over every sibling group, then the work model's [`DepGraph`]
+//! over the whole tree for the cycles that cross levels through a `depends_on` edge.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use bongos_work_model::deps::{Chain, DepGraph, DepNode, Link};
 use bongos_work_model::rules::{Place, cycle};
 use bongos_work_model::store::Task;
 
@@ -32,7 +34,12 @@ pub fn no_cycle(tree: &DefinitionTree, summary: &ChangeSummary) -> CheckOutcome 
             .children
             .iter()
             .enumerate()
-            .flat_map(|(index, child)| edges_of(child).into_iter().map(move |e| (index, e)))
+            .flat_map(|(index, child)| {
+                edges_of(child)
+                    .into_iter()
+                    .filter(|edge| edge.kind != EdgeKind::DependsOn)
+                    .map(move |e| (index, e))
+            })
             .collect();
         // Added edges first, so a cycle is named by the edge the change brings.
         edges.sort_by_key(|(_, edge)| !added.contains(edge));
@@ -61,10 +68,7 @@ pub fn no_cycle(tree: &DefinitionTree, summary: &ChangeSummary) -> CheckOutcome 
             let from = by_id
                 .get(edge.task.as_str())
                 .map_or(edge.task.as_str(), |node| node.slug.as_str());
-            let relation = match edge.kind {
-                EdgeKind::After => "after",
-                EdgeKind::StackedOn => "stacked on",
-            };
+            let relation = edge.kind.display();
             refusals.push(format!(
                 "cycle: {from} {relation} {} closes {}",
                 edge.target,
@@ -72,7 +76,88 @@ pub fn no_cycle(tree: &DefinitionTree, summary: &ChangeSummary) -> CheckOutcome 
             ));
         }
     }
+    refusals.extend(cross_level_cycles(tree, &added));
     CheckOutcome::from_refusals(refusals)
+}
+
+/// The dependency graph of a definition tree, as the work model builds it from a project.
+pub(super) fn dep_graph(tree: &DefinitionTree) -> DepGraph {
+    let mut nodes = Vec::new();
+    for node in tree.nodes() {
+        let parent = tree.nodes().into_iter().find(|candidate| {
+            candidate
+                .children
+                .iter()
+                .any(|child| child.folder == node.folder)
+        });
+        let siblings_after = parent
+            .iter()
+            .flat_map(|parent| parent.children.iter())
+            .filter(|sibling| {
+                let definition = &node.definition;
+                definition.after.iter().any(|edge| edge.task == sibling.slug)
+                    || definition
+                        .stacked_on
+                        .iter()
+                        .any(|edge| edge.task == sibling.slug)
+            })
+            .map(|sibling| sibling.definition.id.clone())
+            .collect();
+        nodes.push(DepNode {
+            id: node.definition.id.clone(),
+            parent: parent.map(|parent| parent.definition.id.clone()),
+            slug: node.slug.clone(),
+            goal: node.definition.goal.clone(),
+            children: node
+                .children
+                .iter()
+                .map(|child| child.definition.id.clone())
+                .collect(),
+            siblings_after,
+            depends_on: node
+                .definition
+                .depends_on()
+                .into_iter()
+                .map(|edge| edge.id)
+                .collect(),
+        });
+    }
+    DepGraph::from_nodes(nodes)
+}
+
+/// The cycles of the whole tree that hold a `depends_on` link (a cycle of sibling edges alone is
+/// the group check's), each as the chain text of the dependency graph, starting at an added edge
+/// when the change adds one to the cycle.
+fn cross_level_cycles(tree: &DefinitionTree, added: &BTreeSet<&EdgeChange>) -> Vec<String> {
+    let graph = dep_graph(tree);
+    graph
+        .cycles()
+        .into_iter()
+        .filter(|chain| chain.steps.iter().any(|(_, link)| *link == Link::DependsOn))
+        .map(|chain| start_at_added(chain, added).text(&graph))
+        .collect()
+}
+
+/// `chain` turned to start at a `depends_on` step the change adds, if it has one.
+fn start_at_added(chain: Chain, added: &BTreeSet<&EdgeChange>) -> Chain {
+    let count = chain.steps.len();
+    let first = (0..count).find(|&index| {
+        let (task, link) = &chain.steps[index];
+        *link == Link::DependsOn
+            && added.iter().any(|edge| {
+                edge.kind == EdgeKind::DependsOn
+                    && edge.task == *task
+                    && edge.target == chain.steps[(index + 1) % count].0
+            })
+    });
+    match first {
+        Some(index) if index > 0 => {
+            let mut steps = chain.steps;
+            steps.rotate_left(index);
+            Chain { steps }
+        }
+        _ => chain,
+    }
 }
 
 /// The work-model task of a definition node, with no state, for the edge walk.

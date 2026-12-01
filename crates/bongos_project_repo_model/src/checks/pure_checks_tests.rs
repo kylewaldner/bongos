@@ -1,9 +1,9 @@
 use crate::checks::{
     CheckOutcome, FileFacts, SizeLimits, compile_secret_patterns, no_cycle, no_state, references,
-    secrets, size_and_kind,
+    references_in, secrets, size_and_kind,
 };
 use crate::summary::summarize;
-use crate::test_trees::{after, tree};
+use crate::test_trees::{after, depends, tree};
 
 #[test]
 fn no_state_refuses_state_keys_state_paths_and_state_stores() {
@@ -162,4 +162,67 @@ fn a_secret_pattern_hit_or_a_secret_field_refuses() {
     );
     assert!(!message.contains(&key));
     assert!(compile_secret_patterns(&["(".to_string()]).is_err());
+}
+
+fn cross_master() -> crate::DefinitionTree {
+    tree(&[
+        ("tasks/a", ""),
+        ("tasks/a/tasks/a1", &depends(&["b"])),
+        ("tasks/b", ""),
+        ("tasks/b/tasks/b1", ""),
+    ])
+}
+
+#[test]
+fn no_cycle_names_a_cycle_that_crosses_levels_by_the_added_edge() {
+    let master = cross_master();
+    let new = tree(&[
+        ("tasks/a", &depends(&["b1"])),
+        ("tasks/a/tasks/a1", &depends(&["b"])),
+        ("tasks/b", ""),
+        ("tasks/b/tasks/b1", &depends(&["a1"])),
+    ]);
+    let summary = summarize(&master, &new);
+    assert_eq!(
+        no_cycle(&new, &summary).message(),
+        Some("cycle: a needs b / b1, which needs a / a1, which is under a")
+    );
+    assert_eq!(no_cycle(&master, &summarize(&master, &master)), CheckOutcome::Pass);
+}
+
+#[test]
+fn references_refuse_a_depends_on_to_a_missing_or_removed_task() {
+    let master = cross_master();
+    let missing = tree(&[("tasks/a", &depends(&["ghost", "a1", "a"])), ("tasks/a/tasks/a1", "")]);
+    let summary = summarize(&master, &missing);
+    assert_eq!(
+        references(&missing, &|_| true).message(),
+        Some(
+            "a: depends_on names ghost, which is not a task of this project\n\
+             a: depends_on names a1, which is not a task of this project\n\
+             a: depends_on names a, which is not a task of this project"
+        )
+    );
+
+    let master = tree(&[
+        ("tasks/a", ""),
+        ("tasks/a/tasks/a3", &depends(&["b1"])),
+        ("tasks/b", ""),
+        ("tasks/b/tasks/b1", ""),
+    ]);
+    let new = tree(&[
+        ("tasks/a", ""),
+        ("tasks/a/tasks/a3", &depends(&["b1"])),
+        ("tasks/b", ""),
+    ]);
+    let summary_removed = summarize(&master, &new);
+    assert_eq!(
+        references_in(&new, Some((&master, &summary_removed)), &|_| true).message(),
+        Some("b / b1 is removed while a / a3 depends on it")
+    );
+    let _ = summary;
+    assert_eq!(
+        references_in(&master, Some((&master, &summarize(&master, &master))), &|_| true),
+        CheckOutcome::Pass
+    );
 }
