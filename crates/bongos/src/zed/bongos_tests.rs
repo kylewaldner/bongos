@@ -307,7 +307,7 @@ const WORK_ACTIONS: [(&str, &str); 18] = [
     ("todo::Move", "todo: move"),
     ("todo::SetWorkflow", "todo: set workflow"),
     ("todo::SetRole", "todo: set role"),
-    ("todo::MarkNotADependency", "todo: mark not a dependency"),
+    ("todo::MarkNotADependency", "todo: mark not A dependency"),
     ("todo::Start", "todo: start"),
 ];
 
