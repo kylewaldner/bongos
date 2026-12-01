@@ -81,5 +81,35 @@ fn the_pickers_reason_for_a_waiting_leaf_shows_over_the_lane_wait(cx: &mut gpui:
         );
         let after = blockers.standing("project", "leaf", "feature", cx).unwrap();
         assert_eq!(after.picker_reason, Some(reason.to_string()));
+        let elsewhere = blockers.standing("other", "leaf", "feature", cx).unwrap();
+        assert_eq!(
+            elsewhere.picker_reason.as_deref(),
+            Some("its lane is between jobs")
+        );
+    });
+}
+
+#[gpui::test]
+fn the_pickers_reason_does_not_hide_a_halted_owner(cx: &mut gpui::TestAppContext) {
+    let mut state = lanes_state();
+    let owner = state.owners.get_mut(&TaskId::new("feature")).unwrap();
+    owner.state = OwnerState::Halted;
+    owner.reason = Some("tests failed".to_string());
+    state.lanes.get_mut(&LaneId::new("build", 1)).unwrap().job = None;
+    let runs = LaneRuns::default();
+    runs.set("project", state);
+    runs.set_pick_reasons(
+        "project",
+        [(TaskId::new("leaf"), WaitReason::Finished)]
+            .into_iter()
+            .collect(),
+    );
+    let blockers = LaneBlockers::new(runs);
+    cx.update(|cx| {
+        let standing = blockers.standing("project", "leaf", "feature", cx).unwrap();
+        assert_eq!(
+            standing.picker_reason.as_deref(),
+            Some("owner halted: tests failed")
+        );
     });
 }

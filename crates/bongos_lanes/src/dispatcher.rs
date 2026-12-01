@@ -1369,6 +1369,15 @@ impl Dispatcher {
             inner.ended.set(true);
         } else if self.run_ended() {
             inner.ended.set(true);
+            self.forget_pick_reasons(cx);
+        }
+    }
+
+    /// Drops this project's picker reasons, as its dispatcher's run ended.
+    pub(crate) fn forget_pick_reasons(&self, cx: &App) {
+        self.0.pick_reasons.borrow_mut().clear();
+        if let Some(runs) = cx.try_global::<LaneRuns>() {
+            runs.clear_pick_reasons(&self.0.config.project);
         }
     }
 
@@ -1423,6 +1432,8 @@ impl Dispatcher {
 
     fn pass(&self, full: bool, cx: &mut App) {
         self.0.passes.set(self.0.passes.get() + 1);
+        // The reasons are rebuilt from the lanes this pass evaluates.
+        self.0.pick_reasons.borrow_mut().clear();
         let writer = &self.parts().writer;
         if let Err(error) = writer.transact(|tx| self.forget_stopped_above_count(tx)) {
             log::error!("lanes: removing the stopped lanes above their count: {error:#}");

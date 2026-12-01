@@ -25,7 +25,7 @@ use crate::dispatcher::{
 };
 use crate::lane_control::RunEnd;
 use crate::staleness::{Staleness, StalenessCheck};
-use crate::store::{put_lane, put_owner, read_state};
+use crate::store::{put_lane, put_owner, read_state, read_state_in};
 use crate::task_trees::LaneTreeSetup;
 use crate::test_support::{SINCE, tree, writer};
 
@@ -1061,6 +1061,34 @@ async fn a_task_waiting_on_an_unfinished_task_is_picked_once_it_finishes(cx: &mu
     harness.set_run("a", RunStatus::Succeeded, cx);
 
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
+}
+
+// The picker's reason of a pass is gone after a pass in which its lane returns before picking.
+#[gpui::test]
+async fn a_pick_reason_does_not_outlive_a_pass_that_skips_its_lane(cx: &mut TestAppContext) {
+    let runs = crate::LaneRuns::default();
+    cx.update(|cx| cx.set_global(runs.clone()));
+    let harness = harness(
+        &builds(2),
+        graph(vec![leaf("a"), after(leaf("b"), "a")]),
+        &[],
+    );
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+    assert!(runs.pick_reason("project-1", &TaskId::new("b")).is_some());
+    assert_eq!(runs.pick_reason("other", &TaskId::new("b")), None);
+
+    harness
+        .writer
+        .transact(|tx| {
+            let mut lane = read_state_in(tx)?.lanes[&LaneId::new("build", 2)].clone();
+            lane.state = LaneState::Paused;
+            put_lane(tx, &lane)
+        })
+        .unwrap();
+    cx.update(|cx| dispatcher.evaluate(true, cx));
+    cx.run_until_parked();
+    assert_eq!(runs.pick_reason("project-1", &TaskId::new("b")), None);
 }
 
 // A pass evaluates a lane again when the store moved between its snapshot and its transaction.

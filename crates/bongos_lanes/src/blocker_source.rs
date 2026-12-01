@@ -23,8 +23,8 @@ impl LaneBlockers {
 }
 
 impl BlockerSource for LaneBlockers {
-    fn standing(&self, _project: &str, task: &str, top: &str, cx: &App) -> Option<Standing> {
-        let picked = self.runs.pick_reason(&TaskId::new(task));
+    fn standing(&self, project: &str, task: &str, top: &str, cx: &App) -> Option<Standing> {
+        let picked = self.runs.pick_reason(project, &TaskId::new(task));
         let Some(state) = self.runs.state_owning(&TaskId::new(top)) else {
             let reason = picked?;
             return Some(Standing {
@@ -34,8 +34,14 @@ impl BlockerSource for LaneBlockers {
         };
         let wait_text = WaitTextFormatters::global(cx);
         let mut standing = standing_in(&state, &wait_text, task, top);
-        // A leaf nothing runs shows the picker's own reason over the lane's recorded wait.
+        // A leaf nothing runs shows the picker's own reason over the lane's recorded wait or idle
+        // text, but never over a halted owner's recorded reason.
+        let halted = state
+            .owners
+            .get(&TaskId::new(top))
+            .is_some_and(|owner| owner.state == OwnerState::Halted);
         if standing.run.is_none()
+            && !halted
             && let Some(reason) = picked
         {
             standing.picker_reason = Some(wait_text.text(&reason));

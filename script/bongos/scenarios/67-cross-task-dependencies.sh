@@ -631,8 +631,10 @@ focus_center
 wkeys e
 choose "Strip picker / step 1"
 choose "Modal minibuffer / step 3"
+LAST_SCREEN=$(screen_hash)
 act keys Return
-sleep 2
+# The refusal is a toast and the picker closes: wait for the screen to change, then to settle.
+poll 30 "the cycle refusal to show" screen_changed || fail "the screen did not change after the cycle edge was chosen"
 wait_for_settled
 shot dependencies-cycle-refused
 frame_has_ui dependencies-cycle-refused

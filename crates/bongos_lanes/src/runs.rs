@@ -91,12 +91,17 @@ impl LaneRuns {
             .insert(project_id.to_string(), reasons);
     }
 
-    /// The picker's last reason for passing over the leaf `task`, in any project.
-    pub fn pick_reason(&self, task: &TaskId) -> Option<WaitReason> {
+    /// Drops the picker's wait reasons of `project_id`, as when its dispatcher ends.
+    pub fn clear_pick_reasons(&self, project_id: &str) {
+        self.write().pick_reasons.remove(project_id);
+    }
+
+    /// The picker's last reason for passing over the leaf `task` in `project_id`.
+    pub fn pick_reason(&self, project_id: &str, task: &TaskId) -> Option<WaitReason> {
         self.read()
             .pick_reasons
-            .values()
-            .find_map(|reasons| reasons.get(task).cloned())
+            .get(project_id)
+            .and_then(|reasons| reasons.get(task).cloned())
     }
 
     /// The lanes state of `project_id`; empty when it is not known.
