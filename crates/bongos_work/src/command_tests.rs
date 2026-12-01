@@ -640,9 +640,38 @@ async fn a_refused_todo_command_reaches_a_toast(cx: &mut TestAppContext) {
     wait_until(cx, "the refusal toast", |cx| harness.has_toast(cx)).await;
 }
 
+#[gpui::test]
+async fn todo_mark_not_a_dependency_writes_the_mark_for_a_mentioned_task(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    harness
+        .run_and_wait(
+            cx,
+            "todo::Add",
+            &[Input::Pick("backfill"), Input::Text("wait for l2 to land")],
+        )
+        .await;
+    harness
+        .run_and_wait(
+            cx,
+            "todo::MarkNotADependency",
+            &[
+                Input::Pick("backfill"),
+                Input::Pick("wait for l2"),
+                Input::Pick("alpha"),
+            ],
+        )
+        .await;
+    let file = harness.file(cx, &["backfill"]);
+    assert_eq!(
+        file.todos.last().unwrap().not_a_dependency(),
+        vec!["l2".to_string()]
+    );
+    assert!(file.not_a_dependency().is_empty());
+}
+
 /// Every action these commands register, but the debug-only `work::DumpSessionContext` and
 /// `work::DumpView` and `work::DumpRepositories`.
-const NAMES: [&str; 78] = [
+const NAMES: [&str; 79] = [
     "task::New",
     "task::NewChild",
     "task::Advance",
@@ -659,6 +688,7 @@ const NAMES: [&str; 78] = [
     "todo::Move",
     "todo::SetWorkflow",
     "todo::SetRole",
+    "todo::MarkNotADependency",
     "todo::Start",
     "task::NewOneOff",
     "task::AddEdge",

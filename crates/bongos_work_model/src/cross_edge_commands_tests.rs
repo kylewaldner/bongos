@@ -375,3 +375,58 @@ fn removing_the_last_entry_removes_the_key() {
         Some(format!("depends on {}", id_of(&t, "b1")).as_str())
     );
 }
+
+fn edit_task_file(tree: &mut WorkTree, slug: &str, edit: impl Fn(&mut TaskFile)) {
+    for project in &mut tree.projects {
+        project.task.walk_mut(&mut |task| {
+            if task.slug == slug {
+                edit(file_mut(task));
+            }
+        });
+    }
+}
+
+#[test]
+fn todo_mark_not_a_dependency_lists_mentions_and_writes_the_mark() {
+    let mut t = world();
+    let b1 = id_of(&t, "b1");
+    let a1 = id_of(&t, "a1");
+    let a2 = id_of(&t, "a2");
+    edit_task_file(&mut t, "a1", |file| {
+        file.todos[0].name = "wait for b / b1 and a / a2".to_string();
+    });
+    let mentioned = todo_mentions(&t, &a1, 0);
+    assert_eq!(
+        mentioned
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        [b1.as_str(), a2.as_str()]
+    );
+    let change = todo_mark_not_a_dependency(&t, &ctx(), &a1, 0, &b1).unwrap();
+    assert_eq!(
+        written(&change).todos[0].not_a_dependency(),
+        vec![b1.clone()]
+    );
+    assert!(written(&change).todos[1].not_a_dependency().is_empty());
+    assert!(refusal(todo_mark_not_a_dependency(&t, &ctx(), &a1, 9, &b1)).contains("no todo"));
+
+    let marked = {
+        let mut marked = t.clone();
+        edit_task_file(&mut marked, "a1", |file| {
+            file.todos[0].set_not_a_dependency(std::slice::from_ref(&b1));
+        });
+        marked
+    };
+    assert_eq!(
+        todo_mentions(&marked, &a1, 0)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        [a2]
+    );
+    assert!(
+        refusal(todo_mark_not_a_dependency(&marked, &ctx(), &a1, 0, &b1))
+            .contains("already marked")
+    );
+}

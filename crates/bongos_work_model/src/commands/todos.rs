@@ -2,8 +2,10 @@
 //! means the current todo, the first one still open.
 
 use super::{Context, Outcome, edit_task, require_leaf, require_open};
+use crate::deps::DepGraph;
 use crate::derive::{self, Shape};
 use crate::graph::state_label;
+use crate::mentions::{self, MentionTarget};
 use crate::rules::{self, Place, Refusal};
 use crate::store::WorkTree;
 use crate::types::{Extra, ShipOverridden, TaskFile, Todo, TodoRole, TodoState};
@@ -247,6 +249,112 @@ pub fn todo_set_role(
         let detail = format!("{}: {}", todo.name, role.map_or("none", rules::role_name));
         rules::check_stays_stackable(place, &before, file)?;
         Ok(("todo role set", Some(detail)))
+    })
+}
+
+/// The tasks the name of todo `index` of task `id` mentions, as `(target id, display path)`, in
+/// order of first mention, leaving out the task itself, its ancestors and descendants, and the
+/// targets the todo or the task is already marked as not depending on.
+pub fn todo_mentions(tree: &WorkTree, id: &str, index: usize) -> Vec<(String, String)> {
+    let Some(project) = tree
+        .projects
+        .iter()
+        .find(|project| project.task.walk().iter().any(|task| task.id() == Some(id)))
+    else {
+        return Vec::new();
+    };
+    let Some(file) = project
+        .task
+        .walk()
+        .into_iter()
+        .find(|task| task.id() == Some(id))
+        .and_then(|task| task.file.as_ref())
+    else {
+        return Vec::new();
+    };
+    let Some(todo) = file.todos.get(index) else {
+        return Vec::new();
+    };
+    let mut excluded: Vec<String> = Vec::new();
+    ancestors_of(&project.task, id, &mut excluded);
+    let graph = DepGraph::from_project(&project.task);
+    let marked: Vec<String> = file
+        .not_a_dependency()
+        .into_iter()
+        .chain(todo.not_a_dependency())
+        .collect();
+    let targets: Vec<MentionTarget> = project
+        .task
+        .walk()
+        .into_iter()
+        .filter_map(|task| Some((task.id()?, task.file.as_ref()?)))
+        .filter(|(other, _)| {
+            !excluded.iter().any(|skip| skip == other) && !marked.iter().any(|mark| mark == other)
+        })
+        .map(|(other, file)| {
+            MentionTarget::new(
+                other,
+                Some(&graph.display_path(other)),
+                Some(&graph.slug_path(other)),
+                Some(&file.goal),
+            )
+        })
+        .collect();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for mention in mentions::find(&todo.name, &targets) {
+        if !found.iter().any(|(target, _)| *target == mention.target) {
+            let path = graph.display_path(&mention.target);
+            found.push((mention.target, path));
+        }
+    }
+    found
+}
+
+/// Fills `out` with the ids of the task `id`, its ancestors and its descendants, found below
+/// `top`.
+fn ancestors_of(top: &crate::store::Task, id: &str, out: &mut Vec<String>) -> bool {
+    if top.id() == Some(id) {
+        out.extend(
+            top.walk()
+                .into_iter()
+                .filter_map(|t| t.id().map(str::to_string)),
+        );
+        return true;
+    }
+    if top
+        .children
+        .iter()
+        .any(|child| ancestors_of(child, id, out))
+    {
+        out.extend(top.id().map(str::to_string));
+        return true;
+    }
+    false
+}
+
+/// `todo: mark not a dependency`: records on todo `index` that its text names the task `target`
+/// without depending on it, so landing stops warning about that mention.
+pub fn todo_mark_not_a_dependency(
+    tree: &WorkTree,
+    ctx: &Context,
+    id: &str,
+    index: usize,
+    target: &str,
+) -> Outcome {
+    edit_task(tree, ctx, id, |place, file| {
+        require_leaf(place, tree, "todos")?;
+        let index = todo_index(place, file, Some(index))?;
+        let todo = &mut file.todos[index];
+        let mut marked = todo.not_a_dependency();
+        if marked.iter().any(|mark| mark == target) {
+            return Err(format!(
+                "todo {} is already marked for that task",
+                todo.name
+            ));
+        }
+        marked.push(target.to_string());
+        todo.set_not_a_dependency(&marked);
+        Ok(("todo marked not a dependency", Some(todo.name.clone())))
     })
 }
 
