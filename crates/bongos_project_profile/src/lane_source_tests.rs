@@ -1,0 +1,687 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Result, anyhow};
+use bongos_lanes::{LaneProfileSource as _, LaneProfiles};
+use bongos_lanes_model::{EnvEdit, LaneId};
+use bongos_project_profile_model::parse_profile;
+use bongos_project_repo::RepoEvent;
+use chrono::{TimeZone as _, Utc};
+use futures::channel::{mpsc, oneshot};
+use futures::future::BoxFuture;
+use gpui::{App, Subscription, TestAppContext};
+
+use crate::commits::{CommitProfiles, ProfileCommits, ProfileRepos, RepoMaster};
+use crate::definition_files::DefinitionFiles;
+use crate::lane_source::ProfileLaneSource;
+use crate::lane_values::{GB, MachineTokens, ProfileAt};
+use crate::profiles::ProjectProfiles;
+use crate::store::{STORE_DIR, Store};
+
+const PROJECT: &str = "p1";
+
+const LANES: &str = "[[kind]]\nname = \"build\"\ncount = 4\n[kind.binding]\ndirs = [\"target\"]\n\
+trees = [{ repo = \"app\", mode = \"persistent\" }]\n\n[[kind]]\nname = \"review\"\ncount = 1\n";
+
+/// The profile `desk` with a build count, a flag every lane gets and a floor for the build
+/// lanes' `target`.
+fn desk(count: u32, flag: &str, floor_gb: u64) -> String {
+    r#"schema = 1
+name = "Desk"
+
+[drives.fast]
+mount = "{home}/fast"
+floor_gb = 10
+
+[values]
+jobs = 4
+
+[lanes.build]
+count = @COUNT@
+[[lanes.build.lane]]
+match = "build-{lane_index}"
+drive = "fast"
+dirs = { target = { path = "{drive.fast}/lanes/{lane}/target" } }
+trees = { app = { path = "{drive.fast}/lanes/{lane}/app" } }
+floors_gb = { target = @FLOOR@ }
+[lanes.build.lane.env]
+BUILD_PARALLELISM = "{value.jobs}"
+
+[[variable]]
+scope = "all"
+name = "FLAG"
+value = "@FLAG@"
+"#
+    .replace("@COUNT@", &count.to_string())
+    .replace("@FLAG@", flag)
+    .replace("@FLOOR@", &floor_gb.to_string())
+}
+
+fn files(profile: &str) -> DefinitionFiles {
+    DefinitionFiles::new([
+        ("lanes/lanes.toml".to_string(), LANES.to_string()),
+        ("profiles/desk/profile.toml".to_string(), profile.to_string()),
+    ])
+}
+
+fn lane(kind: &str, index: u32) -> LaneId {
+    LaneId::new(kind, index)
+}
+
+fn set(name: &str, value: &str) -> EnvEdit {
+    EnvEdit::Set {
+        name: name.to_string(),
+        value: value.to_string(),
+    }
+}
+
+fn machine() -> MachineTokens {
+    MachineTokens {
+        home: "/home/u".to_string(),
+        host: "desk-1".to_string(),
+    }
+}
+
+/// The repository side of one project: its commits' files, the verified commit, the lanes' jobs
+/// and the dispatcher's lane-table commit, as a test sets them.
+#[derive(Default)]
+struct FakeRepos {
+    verified: Mutex<Option<String>>,
+    table: Mutex<Option<String>>,
+    jobs: Mutex<HashMap<LaneId, Option<String>>>,
+    jobs_unreadable: Mutex<bool>,
+    files: Arc<Mutex<HashMap<String, DefinitionFiles>>>,
+    gates: Mutex<HashMap<String, oneshot::Receiver<()>>>,
+    reads: Arc<Mutex<Vec<String>>>,
+    events: Mutex<Vec<mpsc::UnboundedSender<RepoEvent>>>,
+}
+
+impl FakeRepos {
+    fn commit(&self, commit: &str, files: DefinitionFiles) {
+        self.files.lock().unwrap().insert(commit.to_string(), files);
+    }
+
+    fn verify(&self, commit: &str) {
+        *self.verified.lock().unwrap() = Some(commit.to_string());
+    }
+
+    fn adopt(&self, commit: Option<&str>) {
+        *self.table.lock().unwrap() = commit.map(str::to_string);
+    }
+
+    fn job(&self, lane: LaneId, commit: Option<&str>) {
+        self.jobs
+            .lock()
+            .unwrap()
+            .insert(lane, commit.map(str::to_string));
+    }
+
+    /// Holds the next read of `commit` until the sender is used or dropped.
+    fn gate(&self, commit: &str) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.gates
+            .lock()
+            .unwrap()
+            .insert(commit.to_string(), receiver);
+        sender
+    }
+
+    fn reads_of(&self, commit: &str) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|read| *read == commit)
+            .count()
+    }
+
+    fn land(&self, commit: &str) {
+        self.verify(commit);
+        for sender in self.events.lock().unwrap().iter() {
+            sender
+                .unbounded_send(RepoEvent::VerifiedCommitChanged {
+                    commit: commit.to_string(),
+                })
+                .ok();
+        }
+    }
+}
+
+impl ProfileRepos for FakeRepos {
+    fn verified_commit(&self, project: &str) -> Option<String> {
+        (project == PROJECT)
+            .then(|| self.verified.lock().unwrap().clone())
+            .flatten()
+    }
+
+    fn job_commit(&self, project: &str, lane: &LaneId) -> Result<Option<String>> {
+        if *self.jobs_unreadable.lock().unwrap() {
+            return Err(anyhow!("the lanes' state cannot be read"));
+        }
+        if project != PROJECT {
+            return Ok(None);
+        }
+        Ok(self.jobs.lock().unwrap().get(lane).cloned().flatten())
+    }
+
+    fn table_commit(&self, project: &str) -> Option<String> {
+        (project == PROJECT)
+            .then(|| self.table.lock().unwrap().clone())
+            .flatten()
+    }
+
+    fn read(&self, _project: &str, commit: &str) -> BoxFuture<'static, Result<DefinitionFiles>> {
+        self.reads.lock().unwrap().push(commit.to_string());
+        let gate = self.gates.lock().unwrap().remove(commit);
+        let files = self.files.clone();
+        let commit = commit.to_string();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.await.ok();
+            }
+            files
+                .lock()
+                .unwrap()
+                .get(&commit)
+                .cloned()
+                .ok_or_else(|| anyhow!("commit {commit} cannot be read"))
+        })
+    }
+
+    fn repo_events(&self, _project: &str) -> Option<mpsc::UnboundedReceiver<RepoEvent>> {
+        let (sender, receiver) = mpsc::unbounded();
+        self.events.lock().unwrap().push(sender);
+        Some(receiver)
+    }
+}
+
+struct Harness {
+    repos: Arc<FakeRepos>,
+    profiles: ProjectProfiles,
+    source: ProfileLaneSource,
+    _home: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let profiles = ProjectProfiles::new(Store::new(home.path().join(STORE_DIR)), true);
+        let repos = Arc::new(FakeRepos::default());
+        let commits = ProfileCommits::new(repos.clone());
+        profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
+        let source = ProfileLaneSource::new(profiles.clone(), commits, machine());
+        cx.update(|cx| source.register(cx));
+        Self {
+            repos,
+            profiles,
+            source,
+            _home: home,
+        }
+    }
+
+    fn point_at(&self, slug: &str) {
+        let at = Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap();
+        self.profiles
+            .store()
+            .write_pointer(PROJECT, slug, at)
+            .unwrap();
+    }
+
+    fn start_dispatcher(&self, cx: &mut TestAppContext) -> bool {
+        let verify = cx.update(|cx| self.source.verify_dispatcher(PROJECT, cx));
+        cx.run_until_parked();
+        futures::executor::block_on(verify).is_ok()
+    }
+
+    fn start_job(&self, lane: &LaneId, cx: &mut TestAppContext) -> bool {
+        let verify = cx.update(|cx| self.source.verify_lane(PROJECT, lane, cx));
+        cx.run_until_parked();
+        futures::executor::block_on(verify).is_ok()
+    }
+
+    /// The job values of `lane` as 48 asks for them once its `verify_lane` resolved.
+    fn job(&self, lane: &LaneId, cx: &mut TestAppContext) -> (Vec<EnvEdit>, Option<u64>) {
+        assert!(self.start_job(lane, cx));
+        (
+            self.source.env(PROJECT, lane),
+            self.source.floor(PROJECT, lane, "target"),
+        )
+    }
+}
+
+/// A dispatcher as 48's keeps its counts: the profile's count of each kind of its table, else
+/// the table's; told of a change, it applies the new counts at its next job boundary.
+struct FakeDispatcher {
+    table: BTreeMap<String, u32>,
+    applied: RefCell<BTreeMap<String, u32>>,
+    told: Rc<Cell<u32>>,
+    _changed: Subscription,
+}
+
+impl FakeDispatcher {
+    fn start(cx: &mut TestAppContext) -> Self {
+        let told = Rc::new(Cell::new(0));
+        let changed = cx.update(|cx| {
+            let told = told.clone();
+            cx.observe_global::<LaneProfiles>(move |_| told.set(told.get() + 1))
+        });
+        let table = BTreeMap::from([("build".to_string(), 4), ("review".to_string(), 1)]);
+        let dispatcher = Self {
+            table,
+            applied: RefCell::default(),
+            told,
+            _changed: changed,
+        };
+        *dispatcher.applied.borrow_mut() = cx.update(|cx| dispatcher.effective(cx));
+        dispatcher
+    }
+
+    fn effective(&self, cx: &App) -> BTreeMap<String, u32> {
+        let source = LaneProfiles::source(cx);
+        self.table
+            .iter()
+            .map(|(kind, count)| {
+                let profile = source
+                    .as_ref()
+                    .and_then(|source| source.count(PROJECT, kind));
+                (kind.clone(), profile.unwrap_or(*count))
+            })
+            .collect()
+    }
+
+    /// A lane finished its job: counts told of since are applied now.
+    fn job_boundary(&self, cx: &mut TestAppContext) {
+        if self.told.replace(0) > 0 {
+            *self.applied.borrow_mut() = cx.update(|cx| self.effective(cx));
+        }
+    }
+
+    fn build(&self) -> u32 {
+        self.applied.borrow()["build"]
+    }
+}
+
+#[gpui::test]
+async fn with_no_pointer_every_method_answers_as_no_profile(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    harness.repos.commit("c1", files(&desk(2, "on", 25)));
+    harness.repos.verify("c1");
+    harness.repos.job(lane("build", 1), Some("c1"));
+
+    let check = |harness: &Harness, cx: &mut TestAppContext| {
+        let source = &harness.source;
+        let build = lane("build", 1);
+        assert!(harness.start_dispatcher(cx));
+        assert!(harness.start_job(&build, cx));
+        assert_eq!(source.name(PROJECT), None);
+        assert_eq!(source.count(PROJECT, "build"), None);
+        assert_eq!(source.location(PROJECT, &build, "target"), None);
+        assert_eq!(source.worktree_root(PROJECT, "app"), None);
+        assert_eq!(source.env(PROJECT, &build), []);
+        assert_eq!(source.floor(PROJECT, &build, "target"), None);
+        // A dispatcher in a fresh home runs on the lane table's own counts and jobs.
+        let dispatcher = FakeDispatcher::start(cx);
+        dispatcher.job_boundary(cx);
+        assert_eq!(dispatcher.build(), 4);
+    };
+
+    // A fresh home: no pointer. Nothing is read from the repository.
+    check(&harness, cx);
+    assert_eq!(harness.repos.reads.lock().unwrap().len(), 0);
+
+    // A pointer naming a slug master lacks answers the same.
+    harness.point_at("laptop");
+    check(&harness, cx);
+    assert_eq!(harness.profiles.active(PROJECT), None);
+}
+
+#[gpui::test]
+async fn a_landed_count_reaches_count_at_once_and_the_dispatcher_at_its_next_job(
+    cx: &mut TestAppContext,
+) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    let source = &harness.source;
+    repos.commit("c1", files(&desk(2, "one", 25)));
+    repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    repos.adopt(Some("c1"));
+    let dispatcher = FakeDispatcher::start(cx);
+    assert_eq!(dispatcher.build(), 2);
+    assert_eq!(source.name(PROJECT).as_deref(), Some("Desk"));
+
+    // A change of the count lands and the dispatcher adopts its lane table.
+    repos.commit("c2", files(&desk(3, "two", 25)));
+    repos.adopt(Some("c2"));
+    repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(source.count(PROJECT, "build"), Some(3));
+    assert_eq!(source.count(PROJECT, "review"), None);
+    // The running dispatcher was told; it applies the count at its next job boundary, with no
+    // restart.
+    assert_eq!(dispatcher.build(), 2);
+    dispatcher.job_boundary(cx);
+    assert_eq!(dispatcher.build(), 3);
+    // A lane with no job reads the new master.
+    assert_eq!(source.env(PROJECT, &lane("build", 9))[0], set("FLAG", "two"));
+
+    // A count lands but the dispatcher keeps its lane table: the count does not move, and the
+    // dispatcher is not told.
+    repos.commit("c3", files(&desk(5, "three", 25)));
+    repos.land("c3");
+    cx.run_until_parked();
+    assert_eq!(source.count(PROJECT, "build"), Some(3));
+    dispatcher.job_boundary(cx);
+    assert_eq!(dispatcher.build(), 3);
+    // It adopts it: the count moves with it.
+    repos.adopt(Some("c3"));
+    assert_eq!(source.count(PROJECT, "build"), Some(5));
+    assert_eq!(repos.reads_of("c3"), 1);
+
+    // While a newly adopted commit is still being read, counts keep the commit they were read
+    // at, and move once it is read.
+    repos.commit("c4", files(&desk(6, "four", 25)));
+    let gate = repos.gate("c4");
+    repos.adopt(Some("c4"));
+    repos.land("c4");
+    cx.run_until_parked();
+    assert_eq!(source.count(PROJECT, "build"), Some(5));
+    gate.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(source.count(PROJECT, "build"), Some(6));
+    dispatcher.job_boundary(cx);
+    assert_eq!(dispatcher.build(), 6);
+
+    // An adopted commit that cannot be read gives no count rather than another commit's.
+    repos.adopt(Some("c5"));
+    repos.land("c5");
+    cx.run_until_parked();
+    assert_eq!(source.count(PROJECT, "build"), None);
+}
+
+#[gpui::test]
+async fn a_lane_pinned_to_an_older_commit_keeps_that_commits_values(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    let repos = &harness.repos;
+    repos.commit("c1", files(&desk(2, "old", 20)));
+    repos.commit("c2", files(&desk(2, "new", 30)));
+    repos.verify("c2");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+
+    let held = lane("build", 1);
+    let canary = lane("build", 2);
+    let idle = lane("build", 3);
+    repos.job(held.clone(), Some("c1"));
+    repos.job(canary.clone(), Some("c2"));
+    for _ in 0..3 {
+        let (env, floor) = harness.job(&held, cx);
+        assert_eq!(env[0], set("FLAG", "old"));
+        assert_eq!(floor, Some(20 * GB));
+        let (env, floor) = harness.job(&canary, cx);
+        assert_eq!(env[0], set("FLAG", "new"));
+        assert_eq!(floor, Some(30 * GB));
+        let (env, floor) = harness.job(&idle, cx);
+        assert_eq!(env[0], set("FLAG", "new"));
+        assert_eq!(floor, Some(30 * GB));
+    }
+    // Each commit was read and parsed once.
+    assert_eq!(repos.reads_of("c1"), 1);
+    assert_eq!(repos.reads_of("c2"), 1);
+
+    // A job pinned to a commit that cannot be read gets no values, not master's, and the
+    // failure is not kept: once it can be read, the next job gets its values.
+    let broken = lane("build", 4);
+    repos.job(broken.clone(), Some("c9"));
+    assert_eq!(harness.job(&broken, cx), (vec![], None));
+    repos.commit("c9", files(&desk(2, "nine", 40)));
+    let (env, floor) = harness.job(&broken, cx);
+    assert_eq!(env[0], set("FLAG", "nine"));
+    assert_eq!(floor, Some(40 * GB));
+    assert_eq!(repos.reads_of("c9"), 2);
+
+    // When the lanes' state cannot be read no lane gets values.
+    *repos.jobs_unreadable.lock().unwrap() = true;
+    assert_eq!(harness.source.env(PROJECT, &canary), []);
+    assert_eq!(harness.source.floor(PROJECT, &canary, "target"), None);
+}
+
+fn parsed(text: &str) -> bongos_project_profile_model::Profile {
+    parse_profile("profiles/desk/profile.toml", text).unwrap()
+}
+
+const MERGED: &str = r#"schema = 1
+name = "Desk"
+
+[values]
+jobs = 4
+
+[lanes.build]
+[[lanes.build.lane]]
+match = "build-{lane_index}"
+[lanes.build.lane.env]
+BUILD_PARALLELISM = "{value.jobs}"
+C = "binding"
+
+[[variable]]
+scope = "all"
+name = "A"
+value = "all"
+
+[[variable]]
+scope = "all"
+name = "B"
+value = "all"
+
+[[variable]]
+scope = "all"
+name = "PATH"
+path_add = ["{home}/bin", "/opt/{profile}/bin"]
+
+[[variable]]
+scope = "all"
+name = "GONE"
+value = "x"
+
+[[variable]]
+scope = "kind:build"
+name = "B"
+value = "kind"
+
+[[variable]]
+scope = "kind:build"
+name = "C"
+value = "kind"
+
+[[variable]]
+scope = "kind:build"
+name = "GONE"
+unset = true
+
+[[variable]]
+scope = "kind:review"
+name = "R"
+value = "review"
+
+[[variable]]
+scope = "lane:build-1"
+name = "D"
+value = "exact"
+
+[[variable]]
+scope = "lane:build-{lane_index}"
+name = "C"
+value = "pattern"
+
+[[variable]]
+scope = "lane:build-{lane_index}"
+name = "D"
+value = "{lane} {lane_index} {project} {host}"
+
+[[variable]]
+scope = "lane:build-2"
+name = "E"
+value = "two"
+
+[[variable]]
+scope = "timer:nightly"
+name = "T"
+value = "timer"
+"#;
+
+#[test]
+fn env_merges_all_kind_and_lane_scopes_by_name() {
+    let profile = parsed(MERGED);
+    let values = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: None,
+    };
+    let project = "0123456789abcdef-rest";
+    assert_eq!(
+        values.env(project, &lane("build", 1), &machine()),
+        [
+            set("A", "all"),
+            set("B", "kind"),
+            EnvEdit::PrependPath {
+                dirs: vec![
+                    PathBuf::from("/home/u/bin"),
+                    PathBuf::from("/opt/desk/bin")
+                ],
+            },
+            EnvEdit::Unset {
+                name: "GONE".to_string()
+            },
+            set("C", "pattern"),
+            set("BUILD_PARALLELISM", "4"),
+            set("D", "exact"),
+        ]
+    );
+    assert_eq!(
+        values.env(project, &lane("build", 2), &machine())[6..],
+        [set("D", "build-2 2 0123456789ab desk-1"), set("E", "two")]
+    );
+    // Another kind gets the all scope and its own kind's variables only.
+    assert_eq!(
+        values.env(project, &lane("review", 1), &machine()),
+        [
+            set("A", "all"),
+            set("B", "all"),
+            EnvEdit::PrependPath {
+                dirs: vec![
+                    PathBuf::from("/home/u/bin"),
+                    PathBuf::from("/opt/desk/bin")
+                ],
+            },
+            set("GONE", "x"),
+            set("R", "review"),
+        ]
+    );
+}
+
+#[test]
+fn floors_are_bytes_from_the_lane_and_its_drive() {
+    let profile = parsed(&desk(2, "on", 25));
+    let values = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: None,
+    };
+    let build = lane("build", 1);
+    assert_eq!(values.floor(&build, "target"), Some(25_000_000_000));
+    assert_eq!(values.floor(&build, "target-base"), Some(10 * GB));
+    // A tree on the lane's drive keeps the drive's floor.
+    assert_eq!(values.floor(&build, "tree:app"), Some(10 * GB));
+    assert_eq!(values.floor(&build, "scratch"), None);
+    assert_eq!(values.floor(&lane("review", 1), "target"), None);
+    let low = parsed(&desk(2, "on", 5));
+    let values = ProfileAt {
+        profile: &low,
+        slug: "desk",
+        kinds: None,
+    };
+    assert_eq!(values.floor(&build, "target"), Some(10 * GB));
+}
+
+#[test]
+fn a_stale_kind_is_ignored_and_a_secret_stays_unresolved() {
+    let text = desk(2, "on", 25)
+        + r#"
+[lanes.old]
+count = 3
+[[lanes.old.lane]]
+match = "old-{lane_index}"
+floors_gb = { target = 50 }
+
+[[variable]]
+scope = "kind:old"
+name = "OLD"
+value = "1"
+
+[[variable]]
+scope = "all"
+name = "API_TOKEN"
+secret = "API_TOKEN"
+
+[[variable]]
+scope = "all"
+name = "SHARED"
+value = "plain"
+
+[[variable]]
+scope = "lane:build-1"
+name = "SHARED"
+secret = "API_TOKEN"
+
+[secrets.API_TOKEN]
+from = ["env"]
+"#;
+    let at = CommitProfiles::from_files(&files(&text));
+    let profile = at.profiles["desk"].clone();
+    let values = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: at.kinds.as_ref(),
+    };
+    // `old` is not in the lane table of the same commit: its entries are ignored.
+    assert_eq!(values.count("old"), None);
+    assert_eq!(values.count("build"), Some(2));
+    let old = lane("old", 1);
+    assert_eq!(values.floor(&old, "target"), None);
+    assert_eq!(
+        values.env("p", &old, &machine()),
+        [set("FLAG", "on"), set("SHARED", "plain")]
+    );
+    // A secret-backed variable sets nothing, and hides what an earlier scope set.
+    let env = values.env("p", &lane("build", 1), &machine());
+    assert_eq!(env, [set("FLAG", "on"), set("BUILD_PARALLELISM", "4")]);
+    let env = values.env("p", &lane("build", 2), &machine());
+    assert_eq!(
+        env,
+        [
+            set("FLAG", "on"),
+            set("SHARED", "plain"),
+            set("BUILD_PARALLELISM", "4")
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_stale_kind_is_ignored_by_the_source(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    let text = desk(2, "on", 25) + "\n[lanes.old]\ncount = 3\n";
+    harness.repos.commit("c1", files(&text));
+    harness.repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    assert_eq!(harness.source.count(PROJECT, "build"), Some(2));
+    assert_eq!(harness.source.count(PROJECT, "old"), None);
+    assert_eq!(
+        harness.source.counts(PROJECT),
+        BTreeMap::from([("build".to_string(), 2)])
+    );
+}

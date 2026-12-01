@@ -51,8 +51,12 @@ pub fn missing_on_master(slug: &str) -> String {
 }
 
 /// The project profiles of this app: the pointers of the local store and the source of master.
-/// While the feature is off every question is answered as with no profile.
-pub struct ProjectProfiles {
+/// While the feature is off every question is answered as with no profile. Cloning shares it, so
+/// the seams that answer without an app (the lane source) hold a clone of the app's global.
+#[derive(Clone)]
+pub struct ProjectProfiles(Arc<Shared>);
+
+struct Shared {
     store: Store,
     enabled: AtomicBool,
     master: RwLock<Option<Arc<dyn MasterProfiles>>>,
@@ -63,12 +67,18 @@ impl Global for ProjectProfiles {}
 
 impl ProjectProfiles {
     pub fn new(store: Store, enabled: bool) -> Self {
-        Self {
+        Self(Arc::new(Shared {
             store,
             enabled: AtomicBool::new(enabled),
             master: RwLock::new(None),
             warned: Mutex::new(BTreeSet::new()),
-        }
+        }))
+    }
+
+    /// Whether the feature is on and `project` has a readable pointer: the only case in which
+    /// any seam reads master or a commit.
+    pub fn has_pointer(&self, project: &str) -> bool {
+        self.is_enabled() && matches!(self.0.store.read_pointer(project), Ok(Some(_)))
     }
 
     /// The instance of the app, when [`crate::init`] ran.
@@ -77,20 +87,20 @@ impl ProjectProfiles {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::SeqCst);
+        self.0.enabled.store(enabled, Ordering::SeqCst);
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::SeqCst)
+        self.0.enabled.load(Ordering::SeqCst)
     }
 
     pub fn store(&self) -> &Store {
-        &self.store
+        &self.0.store
     }
 
     /// Where master's profiles come from, in place of any earlier source.
     pub fn set_master(&self, master: Arc<dyn MasterProfiles>) {
-        *self.master.write().unwrap_or_else(|e| e.into_inner()) = Some(master);
+        *self.0.master.write().unwrap_or_else(|e| e.into_inner()) = Some(master);
     }
 
     /// The active profile of `project`; `None` with the feature off, with no pointer, with a
@@ -105,7 +115,7 @@ impl ProjectProfiles {
         if !self.is_enabled() {
             return Lookup::default();
         }
-        let pointer = match self.store.read_pointer(project) {
+        let pointer = match self.0.store.read_pointer(project) {
             Ok(Some(pointer)) => pointer,
             Ok(None) => return Lookup::default(),
             Err(error) => {
@@ -120,7 +130,7 @@ impl ProjectProfiles {
             }
         };
         let master = self
-            .master
+            .0.master
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
@@ -149,7 +159,7 @@ impl ProjectProfiles {
 
     fn warn_once(&self, project: &str, slug: &str, warning: &str) {
         let first = self
-            .warned
+            .0.warned
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((project.to_string(), slug.to_string()));
