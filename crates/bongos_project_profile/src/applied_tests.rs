@@ -448,11 +448,7 @@ async fn the_rows_outlive_a_restart_and_stay_out_of_a_snapshot(cx: &mut TestAppC
 
     // A new process becomes the writer after master moved, while the lane still runs.
     repos.verify("c2");
-    let profiles = ProjectProfiles::new(Store::new(w.harness._home.path().join(STORE_DIR)), true);
-    let commits = ProfileCommits::new(repos.clone());
-    profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
-    let restarted = ProfileLaneSource::new(profiles, commits, machine());
-    let participant = restarted.participant();
+    let (restarted, participant) = restarted(&w);
     cx.update(|cx| participant.started(PROJECT, cx));
     cx.run_until_parked();
     assert_eq!(
@@ -473,4 +469,120 @@ async fn the_rows_outlive_a_restart_and_stay_out_of_a_snapshot(cx: &mut TestAppC
             .all(|(_, text)| !text.contains("applied") && !text.contains("/new")),
         "{exported:?}"
     );
+}
+
+/// A new process over the same repositories and pointer store, with its own commit reads.
+fn restarted(w: &Writer) -> (ProfileLaneSource, Rc<dyn WriterParticipant>) {
+    let repos = &w.harness.repos;
+    let profiles = ProjectProfiles::new(Store::new(w.harness._home.path().join(STORE_DIR)), true);
+    let commits = ProfileCommits::new(repos.clone());
+    profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
+    let source = ProfileLaneSource::new(profiles, commits, machine());
+    let participant = source.participant();
+    (source, participant)
+}
+
+#[gpui::test]
+async fn a_restart_before_master_is_read_answers_a_running_lanes_stored_locations(
+    cx: &mut TestAppContext,
+) {
+    let w = Writer::new(cx);
+    let repos = &w.harness.repos;
+    repos.commit("c1", files(&placed("{home}/fast", "/old/{lane}", 2, "")));
+    repos.verify("c1");
+    w.harness.point_at("desk");
+    let build = lane("build", 1);
+    w.start(cx);
+    w.set_lane(&build, LaneState::Running, cx);
+    cx.update(|cx| w.participant.drain(PROJECT, cx)).await;
+    let before = w.stored();
+    assert_eq!(before.lanes[&build].commit, "c1");
+
+    // The new writer's master cannot be read, so no profile is active yet.
+    repos.verify("unreadable");
+    let (source, participant) = restarted(&w);
+    cx.update(|cx| participant.started(PROJECT, cx));
+    cx.run_until_parked();
+    assert_eq!(source.name(PROJECT), None);
+    assert_eq!(source.location(PROJECT, &build, "target"), path("/old/build-1"));
+    assert_eq!(
+        source.location(PROJECT, &build, "tree:app"),
+        path("/home/u/fast/lanes/build-1/app")
+    );
+    // Without master nothing is rewritten, even once the lane stops.
+    w.set_lane(&build, LaneState::Stopped, cx);
+    assert_eq!(w.stored(), before);
+    assert_eq!(source.location(PROJECT, &build, "target"), path("/old/build-1"));
+
+    // Master reads again: the stopped lane moves.
+    repos.commit("c2", files(&placed("{home}/fast", "/new/{lane}", 2, "")));
+    repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(source.location(PROJECT, &build, "target"), path("/new/build-1"));
+    assert_eq!(w.stored().lanes[&build].commit, "c2");
+}
+
+#[gpui::test]
+async fn a_writer_drained_before_it_began_follows_nothing(cx: &mut TestAppContext) {
+    let w = Writer::new(cx);
+    let repos = &w.harness.repos;
+    repos.commit("c1", files(&placed("{home}/fast", "/t/{lane}", 2, "")));
+    repos.verify("c1");
+    w.harness.point_at("desk");
+    let build = lane("build", 1);
+    w.transact(cx, |tx| {
+        tx.kv(KV_NAMESPACE).put(
+            "applied/build-1",
+            toml::from_str("commit = \"c0\"\nlocations = { target = \"/kept\" }").unwrap(),
+        )
+    });
+    w.set_lane(&build, LaneState::Running, cx);
+
+    // Started and drained in one update: the deferred start finds the drain and does nothing.
+    cx.update(|cx| {
+        w.participant.started(PROJECT, cx);
+        w.participant.drain(PROJECT, cx).detach();
+    });
+    cx.run_until_parked();
+    // Master was never read: nothing watches the repository.
+    assert_eq!(repos.reads.lock().unwrap().len(), 0);
+    assert_eq!(w.source().applied_lane(PROJECT, &build), None);
+    assert_eq!(w.location(&build, "target"), None);
+
+    // No subscription rewrites the row once the lane stops.
+    w.set_lane(&build, LaneState::Stopped, cx);
+    assert_eq!(w.stored().lanes[&build].commit, "c0");
+    assert_eq!(w.location(&build, "target"), None);
+}
+
+#[gpui::test]
+async fn a_writer_missing_at_start_is_followed_from_the_next_verified_commit(
+    cx: &mut TestAppContext,
+) {
+    let w = Writer::new(cx);
+    let repos = &w.harness.repos;
+    repos.commit("c1", files(&placed("{home}/fast", "/old/{lane}", 2, "")));
+    repos.verify("c1");
+    w.harness.point_at("desk");
+    let build = lane("build", 1);
+    let writer = repos.writer.lock().unwrap().take();
+    w.start(cx);
+    assert_eq!(w.location(&build, "target"), None);
+    assert_eq!(w.stored(), AppliedRows::default());
+
+    // The writer is there by the next verified commit: the rows are written from it.
+    *repos.writer.lock().unwrap() = writer;
+    repos.commit("c2", files(&placed("{home}/fast", "/new/{lane}", 2, "")));
+    repos.land("c2");
+    cx.run_until_parked();
+    assert_eq!(w.location(&build, "target"), path("/new/build-1"));
+
+    // From then on every lane-state change rewrites them.
+    w.set_lane(&build, LaneState::Running, cx);
+    repos.commit("c3", files(&placed("{home}/fast", "/third/{lane}", 2, "")));
+    repos.land("c3");
+    cx.run_until_parked();
+    assert_eq!(w.location(&build, "target"), path("/new/build-1"));
+    w.set_lane(&build, LaneState::Stopped, cx);
+    assert_eq!(w.location(&build, "target"), path("/third/build-1"));
 }
