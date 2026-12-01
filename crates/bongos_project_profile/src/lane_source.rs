@@ -102,6 +102,15 @@ pub fn register(cx: &mut App) {
     source.register(cx);
 }
 
+/// Makes `source` the app's lane source, as [`init`] does, for the tests of what asks for it.
+#[cfg(test)]
+pub(crate) fn set_global_source(source: ProfileLaneSource, cx: &mut App) {
+    cx.set_global(LaneSourceGlobal {
+        source,
+        registered: true,
+    });
+}
+
 /// The lane source of the app, when [`init`] ran.
 pub fn global_source(cx: &App) -> Option<ProfileLaneSource> {
     cx.try_global::<LaneSourceGlobal>()

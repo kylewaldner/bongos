@@ -483,3 +483,87 @@ async fn a_refusal_is_stored_by_the_writer_and_announced(cx: &mut TestAppContext
     assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
     assert_eq!(read_back(&writer), Some(stored));
 }
+
+/// A run of the project is refused with the problems one per line, and announced as a refusal
+/// of the `Run` scope; a healthy machine, a project with no profile and a disabled feature all
+/// let it start.
+#[gpui::test]
+async fn a_run_check_refuses_with_the_problem_lines_and_otherwise_passes(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    cx.update(|cx| crate::lane_source::set_global_source(m.harness.source.clone(), cx));
+    let mut events = m.harness.profiles.events();
+    let run = |m: &Machine, project: &str, cx: &mut TestAppContext| {
+        let task = cx.update(|cx| crate::run_preflight::run_check(&m.harness.profiles, project, cx));
+        cx.run_until_parked();
+        futures::executor::block_on(task)
+    };
+
+    // No profile: nothing to check.
+    assert_eq!(run(&m, PROJECT, cx), Ok(()));
+    assert!(events.try_recv().is_err());
+
+    m.activate(DESK);
+    let refused = run(&m, PROJECT, cx).unwrap_err();
+    assert_eq!(
+        refused,
+        format!("drive 'fast' is not mounted at {}", m.text("fast"))
+    );
+    let Ok(ProfileEvent::Refused {
+        scope: PreflightScope::Run,
+        problems,
+        ..
+    }) = events.try_recv()
+    else {
+        panic!("a refusal of the run scope");
+    };
+    assert_eq!(crate::run_preflight::problem_lines(&problems), refused);
+
+    healthy(&m);
+    assert_eq!(run(&m, PROJECT, cx), Ok(()));
+
+    m.harness.profiles.set_enabled(false);
+    m.mkdir("fast/gone");
+    assert_eq!(run(&m, PROJECT, cx), Ok(()));
+}
+
+/// The window's notification: a refusal of the run scope shows the problems and a button that
+/// runs `project profile: verify`; other scopes show nothing.
+#[gpui::test]
+async fn the_window_is_told_of_a_refused_run_and_only_of_that(cx: &mut TestAppContext) {
+    let problems = vec![
+        Problem {
+            requirement: "drive:fast".to_string(),
+            message: "drive 'fast' is not mounted".to_string(),
+            hint: None,
+        },
+        Problem {
+            requirement: "tool:cargo".to_string(),
+            message: "tool cargo is missing".to_string(),
+            hint: None,
+        },
+    ];
+    let m = Machine::new(cx);
+    let profiles = m.harness.profiles.clone();
+    let events = profiles.events();
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = shown.clone();
+    for scope in [PreflightScope::Dispatcher, PreflightScope::Run] {
+        profiles.emit(ProfileEvent::Refused {
+            project: PROJECT.to_string(),
+            scope,
+            problems: problems.clone(),
+        });
+    }
+    // The pump stops once a notification is shown (the window is gone in a real one).
+    crate::run_preflight::pump_refusals(events, move |text| {
+        sink.borrow_mut().push(text);
+        false
+    })
+    .await;
+    assert_eq!(
+        *shown.borrow(),
+        ["A run was not started: project profile verify failed\n\
+          drive 'fast' is not mounted\ntool cargo is missing"]
+    );
+    assert_eq!(crate::run_preflight::VERIFY_BUTTON, "verify");
+}
