@@ -488,6 +488,7 @@ fn every_command_refuses_a_task_with_an_invalid_file() {
         todo_move(&t, &c, &a, 0, 1),
         todo_set_workflow(&t, &c, &a, 0, Some("w".to_string())),
         todo_set_role(&t, &c, &a, 1, None),
+        todo_mark_not_a_dependency(&t, &c, &a, 0, "x"),
         todo_start(&t, &c, &a, None),
         close(&t, &c, &a),
         drop_task(&t, &c, &a, true),

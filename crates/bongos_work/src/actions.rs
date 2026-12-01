@@ -143,6 +143,9 @@ pub mod todo {
             SetRole,
             /// Picks a task and an open todo and marks it as begun.
             Start,
+            /// Picks a task, a todo and a task the todo's text mentions, and records that the
+            /// todo does not depend on it.
+            MarkNotADependency,
         ]
     );
 }

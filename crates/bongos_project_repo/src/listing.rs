@@ -30,6 +30,8 @@ pub struct ListedChange {
     pub subject: Option<String>,
     /// What the change does to tasks, in the words of the change summary ("adds 1 task").
     pub summary: String,
+    /// The change summary's warnings, one line each; they never block the change.
+    pub findings: Vec<String>,
     /// "not landed" when the last attempt to land it was refused, conflicted or gave no verdict,
     /// with the reason when one was kept ("not landed: check tests failed: ...").
     pub not_landed: Option<String>,
@@ -66,13 +68,16 @@ impl ProjectRepo {
         let rows = self.read_state(|read| read.changes())?;
         let mut changes = Vec::with_capacity(rows.len());
         for row in rows {
-            let summary = if row.state == ChangeState::Abandoned {
-                String::new()
+            let (summary, findings) = if row.state == ChangeState::Abandoned {
+                (String::new(), Vec::new())
             } else {
-                self.task_diff_of(&row)
-                    .await
-                    .map(|diff| diff.summary.row_text())
-                    .unwrap_or_else(|_| "diff unavailable".to_string())
+                match self.task_diff_of(&row).await {
+                    Ok(diff) => (
+                        diff.summary.row_text(),
+                        diff.summary.findings.iter().map(|f| f.text()).collect(),
+                    ),
+                    Err(_) => ("diff unavailable".to_string(), Vec::new()),
+                }
             };
             let not_landed = self.not_landed_mark(&row);
             let amended = self.amended_by(&row).await;
@@ -92,6 +97,7 @@ impl ProjectRepo {
                 subject: subjects.get(&row.change_id).cloned(),
                 row,
                 summary,
+                findings,
                 not_landed,
                 amended,
             });
