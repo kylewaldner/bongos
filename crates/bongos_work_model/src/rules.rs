@@ -452,7 +452,7 @@ pub fn check_cross_edge(
         ));
     }
     let target_id = target.task.id().unwrap_or_default();
-    if file.depends_on().iter().any(|edge| edge.id == target_id) {
+    if file.depends_on_ids().iter().any(|id| id == target_id) {
         return Err(format!("{from_name} already has an edge to {to_name}"));
     }
     let from_id = place.task.id().unwrap_or_default();
