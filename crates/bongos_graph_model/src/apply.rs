@@ -24,10 +24,10 @@ use bongos_project_repo_model::{
     TodoDefinition, join,
 };
 use bongos_work_model::commands::{default_todos, default_unblock, free_slug};
+use bongos_work_model::deps::DepGraph;
 use bongos_work_model::rules::{self, Place};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
-use bongos_work_model::deps::DepGraph;
 use bongos_work_model::{
     CrossEdge, Edge, EdgeScope, Extra, Kind, SCHEMA, StackedOn, TaskId, Timestamp, UnblockPoint,
 };
@@ -752,7 +752,11 @@ impl<'c, 'a> Work<'c, 'a> {
         let slug_b = self.node(&b)?.slug.clone();
         let duplicate = match parent {
             Some(_) => holds_edge_to(&holder.definition, &slug_b),
-            None => holder.definition.depends_on().iter().any(|edge| edge.id == b),
+            None => holder
+                .definition
+                .depends_on()
+                .iter()
+                .any(|edge| edge.id == b),
         };
         if duplicate {
             return Err(EditRefusal::DuplicateEdge {

@@ -5,9 +5,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bongos_work_model::EdgeScope;
 use gpui::App;
 use settings::Settings as _;
-use bongos_work_model::EdgeScope;
 
 static CROSS_TASK_EDGES: AtomicBool = AtomicBool::new(false);
 

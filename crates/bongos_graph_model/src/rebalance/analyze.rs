@@ -10,9 +10,9 @@ use bongos_lanes_model::{
     from_work_tree, parallel,
 };
 use bongos_project_repo_model::ChangeSummary;
+use bongos_work_model::deps::DepGraph;
 use bongos_work_model::mentions::{self, MentionTarget};
 use bongos_work_model::store::{Task, WorkTree};
-use bongos_work_model::deps::DepGraph;
 use bongos_work_model::{TaskId, TodoState};
 use serde::Serialize;
 
@@ -227,9 +227,8 @@ pub fn analyze(
         .unwrap_or_default();
     let deps = graph.dep_graph();
     let top_order: Vec<String> = graph.top().iter().map(|id| id.0.clone()).collect();
-    let areas_of = |id: &str| -> Vec<String> {
-        graph.areas(&PickId::new(id)).into_iter().collect()
-    };
+    let areas_of =
+        |id: &str| -> Vec<String> { graph.areas(&PickId::new(id)).into_iter().collect() };
     let mut conflicts = BTreeSet::new();
     for id in &part {
         let Some(task) = graph.task(&PickId::new(*id)) else {
@@ -280,14 +279,21 @@ pub fn analyze(
         let Some(task) = tasks.get(id) else {
             continue;
         };
-        mention_conflicts(id, task, &graph, &deps, &top_order, &areas_of, &mut conflicts);
+        mention_conflicts(
+            id,
+            task,
+            &graph,
+            &deps,
+            &top_order,
+            &areas_of,
+            &mut conflicts,
+        );
     }
 
     let numbers = numbers(&graph, table, settings);
     let conflicts: Vec<Conflict> = conflicts.into_iter().collect();
-    let fast = needs.is_empty()
-        && !conflicts.iter().any(Conflict::blocks_fast)
-        && oversized.is_empty();
+    let fast =
+        needs.is_empty() && !conflicts.iter().any(Conflict::blocks_fast) && oversized.is_empty();
     Analysis {
         needs,
         conflicts,

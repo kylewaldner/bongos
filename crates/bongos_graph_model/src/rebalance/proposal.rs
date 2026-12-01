@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
-use bongos_project_repo_model::checks::split_goal;
 use bongos_project_repo_model::checks::dep_graph;
+use bongos_project_repo_model::checks::split_goal;
 use bongos_project_repo_model::layout::{DOCUMENTS_DIR, TASK_FILE, TASKS_DIR};
 use bongos_project_repo_model::moves::child_folder;
 use bongos_project_repo_model::{
@@ -622,7 +622,10 @@ impl<'c, 'a> Work<'c, 'a> {
             let before = edges.len();
             edges.retain(|edge| edge.id != to);
             if edges.len() == before {
-                return Err(format!("{from} has no {} edge to {to}", entry.kind.as_str()));
+                return Err(format!(
+                    "{from} has no {} edge to {to}",
+                    entry.kind.as_str()
+                ));
             }
         }
         self.node_mut(from)?.definition.set_depends_on(&edges);

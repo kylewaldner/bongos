@@ -6,7 +6,9 @@ use bongos_workflow_model::definition::Scope;
 use serde_json::{Value, json};
 
 use crate::apply::{Applied, todo_id};
-use crate::test_support::{Facts, fixture, fixture_files, nth_id, parse, refusal, run, run_scoped, run_with};
+use crate::test_support::{
+    Facts, fixture, fixture_files, nth_id, parse, refusal, run, run_scoped, run_with,
+};
 
 /// One line per op: `move <from> -> <to>`, `delete <path>`, `write <path>`.
 fn summary(applied: &Applied) -> Vec<String> {
