@@ -2,8 +2,8 @@ use bongos_approvals_model::{Method, RowState, Tone, UnverifiedReason, WeakerRea
 use bongos_project_repo::ChangeState;
 
 use crate::approval_rows::{
-    ApprovalRead, ApprovalsByChange, ApproverState, UNAVAILABLE, approver_lines, approvers_suffix,
-    history_label_with_approvals,
+    ApprovalRead, ApprovalsByChange, ApproverState, UNAVAILABLE, approver_lines,
+    approver_lines_with_caveat, approvers_suffix, history_label_with_approvals,
 };
 use crate::landing_view::{Block, LandingView, Row, RowTarget, Section};
 
@@ -125,4 +125,20 @@ fn history_uses_the_landing_view_words() {
     for line in approver_lines(&read) {
         assert!(history.contains(&line.text));
     }
+}
+
+#[test]
+fn a_verified_row_reads_weaker_without_a_check_mark_while_the_caveat_holds() {
+    let caveat = bongos_approvals_model::caveat(false, false);
+    let read = ApprovalRead::Approvers(vec![verified("ana")]);
+    let line = approver_lines_with_caveat(&read, caveat).remove(0);
+    assert_eq!(
+        line.text,
+        "approved by ana, weaker (unconfined agents can reach the key)"
+    );
+    assert_eq!(line.tone, Tone::Warning);
+    assert!(!line.check_mark);
+    let plain = approver_lines_with_caveat(&read, None).remove(0);
+    assert_eq!(plain, approver_lines(&read).remove(0));
+    assert!(plain.check_mark && plain.tone == Tone::Normal);
 }

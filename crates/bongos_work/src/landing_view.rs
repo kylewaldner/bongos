@@ -12,7 +12,7 @@ use bongos_project_repo::{
 };
 use chrono::{DateTime, Utc};
 
-use crate::approval_rows::{ApprovalsByChange, ApproverLine, approver_lines};
+use crate::approval_rows::{ApprovalsByChange, ApproverLine, approver_lines_with_caveat};
 use crate::working_copy_commands::working_copy_label;
 
 /// The parts of the view, in the order they are shown.
@@ -287,13 +287,23 @@ impl LandingView {
 
     /// The view with each change's approvers on its row; a change without an entry in
     /// `approvals` has none.
-    pub fn with_approvals(mut self, approvals: &ApprovalsByChange) -> Self {
+    #[cfg(test)]
+    pub fn with_approvals(self, approvals: &ApprovalsByChange) -> Self {
+        self.with_approvals_and_caveat(approvals, None)
+    }
+
+    /// [`Self::with_approvals`] with the caveat of `approval_rows::approval_caveat`.
+    pub fn with_approvals_and_caveat(
+        mut self,
+        approvals: &ApprovalsByChange,
+        caveat: Option<&str>,
+    ) -> Self {
         for block in &mut self.sections {
             for row in &mut block.rows {
                 if let RowTarget::Change { change_id, .. } = &row.target
                     && let Some(read) = approvals.get(change_id)
                 {
-                    row.approvers = approver_lines(read);
+                    row.approvers = approver_lines_with_caveat(read, caveat);
                 }
             }
         }
