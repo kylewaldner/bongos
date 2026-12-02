@@ -447,7 +447,7 @@ description = "the machine this scenario runs on"
 mount = "$DRIVE"
 label = "BUILD53"
 role = "lane directories"
-floor_bytes = 1073741824
+floor_gb = 1
 hint = "unlock and mount the build drive"
 
 [lanes.mount]
@@ -752,8 +752,20 @@ step "Unattended 2: a lane whose drive is missing waits on environment and clear
 land_files definitions/profiles/desk/profile.toml "$RUN/fixtures-53/profile.toml" \
   definitions/lanes/lanes.toml "$RUN/fixtures-53/lanes.toml" \
   definitions/lanes/hooks/cleanup.py "$RUN/fixtures-53/cleanup.py"
+# A project profile is first installed in a window, where it is reviewed (`C-c w p i`, then y; see
+# scenario 49); the window reads the fake mount table, with the drive still in it.
+BONGOS_TEST_MOUNTINFO="$RUN/mountinfo-53" BONGOS_TEST_FREE_BYTES="$RUN/free-53" launch_drawn
+focus_center
+wkeys p i
+act keys Return
+wait_for_settled
+act keys y
+LAST_INSTALL="$HOME/.local/state/bongos/project-profiles/$PROJECT_ID/desk/last-install.txt"
+poll 60 "the install of desk to write its result" test -f "$LAST_INSTALL" ||
+  fail "the install of desk wrote no result"
+say "smoke: $(head -n1 "$LAST_INSTALL")"
+quit_app
 : >"$RUN/mountinfo-53"
-cli_ok profile install desk
 poll 60 "lanes start to be taken again" lanes_started || fail "lanes start: $(show)"
 HOST_PID=$(host_json pid)
 mount_waits() { st_true 'L["mount-1"]["state"] == "waiting" and "not mounted" in (L["mount-1"]["reason"] or "")'; }
