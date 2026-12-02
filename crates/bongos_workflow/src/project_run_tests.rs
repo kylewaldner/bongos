@@ -693,6 +693,59 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
     assert_eq!(refusal.kind, RefusalKind::BadRequest, "{refusal}");
 }
 
+/// A secret-backed edit reaches the run's environment but never a file: its record keeps the
+/// name only, and a relaunched run, whose setup is read back from the record, lacks the value.
+#[test]
+fn a_secret_edit_reaches_the_environment_but_no_file_of_the_run() {
+    const SECRET: &str = "s3cr3t-never-on-disk-7f2a";
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let request = StartRequest {
+        lane: Some(LaneRef {
+            id: "lane-1".to_string(),
+            kind: "build".to_string(),
+        }),
+        env: vec![EnvEdit::secret("API_TOKEN".to_string(), SECRET.to_string())],
+        started_by: StartedBy::Lane,
+        ..with_workflow("single")
+    };
+    let run = world.start(&mut lifecycle, request).unwrap();
+    let mut env = std::collections::BTreeMap::new();
+    crate::runner_claude::apply_env_edits(
+        &mut env,
+        &lifecycle.binding(&run).unwrap().setup.env_edits(),
+    );
+    assert_eq!(env.get("API_TOKEN").map(String::as_str), Some(SECRET));
+
+    let text = fs::read_to_string(lifecycle.run_dir(&run).unwrap().join("run.toml")).unwrap();
+    assert!(text.contains("API_TOKEN"), "{text}");
+    let mut pending = vec![world.root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(bytes) = fs::read(&path) {
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(SECRET),
+                    "the secret is in {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    let mut relaunched = world.lifecycle();
+    relaunched.load_runs(&world.tree).unwrap();
+    let mut env = std::collections::BTreeMap::new();
+    crate::runner_claude::apply_env_edits(
+        &mut env,
+        &relaunched.binding(&run).unwrap().setup.env_edits(),
+    );
+    assert_eq!(env.get("API_TOKEN"), None);
+    lifecycle.cancel(&run).unwrap();
+}
+
 /// Run worktrees that count every call and make none: a run with no repository must make no
 /// worktree, read no repository and run no git.
 #[derive(Clone, Default)]

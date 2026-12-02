@@ -287,7 +287,7 @@ pub fn env_edits(text: &str, secret: &dyn Fn(&str) -> Option<String>) -> Vec<Env
             Line::Secret {
                 name,
                 secret: wanted,
-            } => secret(&wanted).map(|value| EnvEdit::Set { name, value }),
+            } => secret(&wanted).map(|value| EnvEdit::secret(name, value)),
             Line::Prepend { dirs } => Some(EnvEdit::PrependPath { dirs }),
             Line::Unset { name } => Some(EnvEdit::Unset { name }),
         })

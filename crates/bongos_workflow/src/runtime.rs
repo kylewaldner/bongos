@@ -260,7 +260,9 @@ impl RunSetup {
             .env
             .iter()
             .filter(|edit| match edit {
-                EnvEdit::Set { name, .. } | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
+                EnvEdit::Set { name, .. }
+                | EnvEdit::SetSecret { name, .. }
+                | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
                 EnvEdit::PrependPath { .. } => true,
             })
             .cloned()
