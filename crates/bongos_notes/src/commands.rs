@@ -180,8 +180,10 @@ fn with_scope(
     match chosen.len() {
         0 => bongos_minibuffer::message(window, cx, NO_SCOPE_MESSAGE),
         1 => {
+            // Deferred, because the continuation opens a session on the workspace, which this
+            // action is still updating.
             if let Some(scope) = chosen.pop() {
-                then(scope, window, cx);
+                window.defer(cx, move |window, cx| then(scope, window, cx));
             }
         }
         _ => {

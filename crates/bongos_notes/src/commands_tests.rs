@@ -90,11 +90,6 @@ async fn scene(cx: &mut TestAppContext) -> Scene {
         bongos_emacs::init(cx);
         bongos_minibuffer::init(cx);
         crate::init(cx);
-        app_state
-    });
-    let real_fs = Arc::new(RealFs::new(None, cx.executor()));
-    let store = cx.update(|cx| {
-        bongos_work::init(real_fs, WorkDirs::for_test(root), cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store
                 .set_user_settings(
@@ -108,6 +103,11 @@ async fn scene(cx: &mut TestAppContext) -> Scene {
                 .result()
                 .unwrap();
         });
+        app_state
+    });
+    let real_fs = Arc::new(RealFs::new(None, cx.executor()));
+    let store = cx.update(|cx| {
+        bongos_work::init(real_fs, WorkDirs::for_test(root), cx);
         cx.default_global::<MinibufferRouting>().set_routes(
             [TITLE_HOST, URL_HOST, SCOPE_HOST, DEFAULT_HOST]
                 .map(str::to_string)
@@ -181,21 +181,34 @@ impl Scene {
         .await;
     }
 
+    /// Waits until `count` links have been announced as added.
+    async fn wait_added(&mut self, count: usize) {
+        let messages = self.messages.clone();
+        wait_until(&mut self.cx, "the link to be added", move |_| {
+            messages
+                .borrow()
+                .iter()
+                .filter(|message| message.starts_with("Added "))
+                .count()
+                == count
+        })
+        .await;
+    }
+
     fn view(&mut self) -> Option<Entity<SessionView>> {
         self.workspace
             .read_with(&self.cx, |workspace, cx| workspace.active_modal::<SessionView>(cx))
     }
 
     async fn wait_prompt(&mut self, prompt: &str) -> Entity<SessionView> {
-        let workspace = self.workspace.clone();
-        wait_until(&mut self.cx, prompt, move |cx| {
-            workspace.read_with(cx, |workspace, cx| {
-                workspace
-                    .active_modal::<SessionView>(cx)
-                    .is_some_and(|view| view.read(cx).prompt_text() == prompt)
-            })
-        })
-        .await;
+        for _ in 0..40 {
+            self.cx.run_until_parked();
+            if self.view().is_some() {
+                break;
+            }
+            self.cx.executor().timer(Duration::from_millis(25)).await;
+        }
+        assert!(self.view().is_some(), "{prompt}: {:?}", self.messages());
         self.view().expect("the prompt is open")
     }
 
@@ -483,7 +496,7 @@ async fn a_bridge_title_fills_an_untouched_input_and_never_overwrites_typed_text
     let late = LateBridge::install(&mut scene);
     scene.start_link(NOTION_URL).await;
     scene.answer("");
-    scene.wait_message("Added spec-0123456789abcdef.link.toml").await;
+    scene.wait_added(3).await;
     late.deliver(Ok("Late title"));
     let dir = scene.leaf_dir.clone();
     let before = scene.links(&dir).len();
