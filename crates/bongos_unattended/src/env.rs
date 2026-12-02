@@ -357,7 +357,7 @@ impl EnvironmentHandler {
     /// Runs `lane`'s cleanup hook, tracked by the participant so that a handover stops it
     /// (`on_cancel` then records it). Resolves to `None` when it was stopped. Callers check
     /// [`Self::may_clean`] first.
-    fn cleanup(
+    pub(crate) fn cleanup(
         &self,
         project: &str,
         lane: &LaneId,
@@ -371,8 +371,21 @@ impl EnvironmentHandler {
         });
         match crate::participant(cx) {
             Some(participant) => {
-                if let Err(error) = participant.run_cleanup(project, tracked, on_cancel, cx) {
-                    log::error!("unattended: the cleanup of {lane} was stopped: {error:#}");
+                // The participant takes `on_cancel` and drops it with the task when it refuses
+                // (its timers are not started here): the cleanup then never ran, so the try is
+                // taken back through `on_cancel`, kept in a shared slot to get it back.
+                let slot = Rc::new(RefCell::new(Some(on_cancel)));
+                let handed = slot.clone();
+                let tracked_cancel: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| {
+                    if let Some(on_cancel) = handed.borrow_mut().take() {
+                        on_cancel(cx);
+                    }
+                });
+                if let Err(error) = participant.run_cleanup(project, tracked, tracked_cancel, cx) {
+                    log::error!("unattended: the cleanup of {lane} did not run: {error:#}");
+                    if let Some(on_cancel) = slot.borrow_mut().take() {
+                        on_cancel(cx);
+                    }
                 }
             }
             None => tracked.detach(),
@@ -530,7 +543,7 @@ impl EnvironmentHandler {
         let (run, key) = (run.to_string(), key.clone());
         cx.spawn(async move |cx| {
             let Some(outcome) = cleaning.await else {
-                return Recheck::Still("the cleanup was stopped by a handover".to_string());
+                return Recheck::Still("the cleanup did not run to its end: a handover stopped it, or this process does not run the timers".to_string());
             };
             cx.update(|cx| this.after_run_cleanup(&run, &key, view, facts, outcome, cx))
         })

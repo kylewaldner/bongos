@@ -656,6 +656,33 @@ async fn a_cleanup_stopped_by_a_drain_is_not_counted(cx: &mut TestAppContext) {
     assert!(refused.await.is_err());
 }
 
+// A cleanup the participant refuses (its timers are not started here) never runs: it resolves to
+// `None` and takes its try back through `on_cancel`, once.
+#[gpui::test]
+async fn a_cleanup_the_participant_refuses_is_not_counted_and_resolves_to_none(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    let bench = Bench::new();
+    let sources = FakeSources::new();
+    let handler = handler(&sources, bench.log(), cx);
+    let participant = UnattendedParticipant::new(Rc::new(EngineWaits), StdDuration::from_secs(30));
+    cx.update(|cx| crate::register_participant(participant.clone(), cx));
+    let cancelled = Rc::new(Cell::new(0));
+    let seen = cancelled.clone();
+    let lane = LaneId::new("disk", 1);
+    let cleaning = cx.update(|cx| {
+        handler.cleanup(
+            PROJECT,
+            &lane,
+            Box::new(move |_| seen.set(seen.get() + 1)),
+            cx,
+        )
+    });
+    assert_eq!(cleaning.await, None);
+    assert_eq!(cancelled.get(), 1);
+}
+
 // An unmounted drive whose mount point is an empty directory is missing: the mount table
 // decides, never the directory. A listed mount whose path is on another device is missing too;
 // the device first seen mounted with the drive's label is recorded, and a later different
