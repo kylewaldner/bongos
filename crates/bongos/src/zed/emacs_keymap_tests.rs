@@ -195,7 +195,8 @@ const EDITOR_KEYS: &[(&str, &str)] = &[
     ("alt-w", "emacs::CopyRegionOrLine"),
     ("ctrl-l", "emacs::Recenter"),
     ("alt-r", "emacs::Reposition"),
-    ("alt-g", "emacs::GotoLine"),
+    ("alt-g g", "emacs::GotoLine"),
+    ("alt-g alt-g", "emacs::GotoLine"),
     ("ctrl-=", "emacs::ExpandRegion"),
     ("ctrl--", "emacs::ContractRegion"),
     ("ctrl-y", "emacs::Yank"),
@@ -428,8 +429,20 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
         // The goto stack's arrows (center pane editors only) and `xref-history-list` (a workspace
         // key) are tested in `symbol_keymap_tests`.
         // `emacs::ToggleMetaKey` is a palette-only settings toggle, hidden off macOS.
-        const UNBOUND: [&str; 8] = [
+        // The sentence commands are palette-only until a later step binds them.
+        // The expression, mark, dabbrev and ignore commands are palette-only too.
+        const UNBOUND: [&str; 18] = [
             "emacs::ToggleMetaKey",
+            "emacs::ForwardSexp",
+            "emacs::BackwardSexp",
+            "emacs::MarkParagraph",
+            "emacs::MarkWord",
+            "emacs::MarkSexp",
+            "emacs::DabbrevExpand",
+            "emacs::Ignore",
+            "emacs::ForwardSentence",
+            "emacs::BackwardSentence",
+            "emacs::KillSentence",
             "emacs::GotoStackBack",
             "emacs::GotoStackForward",
             "emacs::GotoStackPush",
@@ -565,26 +578,32 @@ async fn macos_git_panel_keeps_its_ctrl_g_chords(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
-async fn alt_g_is_goto_line_and_cancels_the_git_chords_in_editors(cx: &mut gpui::TestAppContext) {
+async fn alt_g_is_a_prefix_for_goto_line_and_the_git_chords(cx: &mut gpui::TestAppContext) {
     super::tests::init_keymap_test(cx);
     let keymap = Keymap::new(load_all(&LINUX, true, cx));
     let (names, pending) = resolve(&keymap, "alt-g", &EDITOR);
-    assert_eq!(names.first(), Some(&"emacs::GotoLine"));
-    // The exact match fires at once, so `alt-g b/m/r` can no longer be typed in an editor.
-    assert!(!pending);
-    let zed = Keymap::new(load_all(&LINUX, false, cx));
-    assert!(
-        resolve(&zed, "alt-g", &EDITOR).1,
-        "Zed waits for alt-g b/m/r"
-    );
-    // The old goto-line chords are gone.
+    assert!(pending, "alt-g waits for the next key");
+    assert!(!names.contains(&"emacs::GotoLine"), "{names:?}");
     for input in ["alt-g g", "alt-g alt-g"] {
+        assert_eq!(
+            first(&keymap, input, &EDITOR),
+            Some("emacs::GotoLine"),
+            "{input}"
+        );
         assert!(
             !resolve(&keymap, input, &EDITOR)
                 .0
                 .contains(&"go_to_line::Toggle"),
             "{input}"
         );
+    }
+    // The default git rows complete the prefix.
+    for (input, action) in [
+        ("alt-g b", "git::Blame"),
+        ("alt-g m", "git::OpenModifiedFiles"),
+        ("alt-g r", "git::ReviewDiff"),
+    ] {
+        assert_eq!(first(&keymap, input, &EDITOR), Some(action), "{input}");
     }
 }
 

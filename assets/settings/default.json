@@ -2699,7 +2699,8 @@
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
     // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
-    // "markdown_block", "set_style", "scratch_sort", "scratch_delete".
+    // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name",
+    // "scratch_write_file", "scratch_overwrite".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2728,7 +2729,10 @@
       "markdown_block",
       "set_style",
       "scratch_sort",
-      "scratch_delete"
+      "scratch_delete",
+      "scratch_buffer_name",
+      "scratch_write_file",
+      "scratch_overwrite"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2757,6 +2761,15 @@
     "node_limit": 10000,
     // How edits are grouped into undo states: "emacs" or "zed".
     "grouping": "emacs",
+  },
+  // Settings for scratch buffers: buffers that belong to no file.
+  "scratch_buffers": {
+    // Whether scratch buffers are on. While it is off their commands are hidden.
+    "enabled": true,
+    // The size an appended buffer may reach, in megabytes, before it is trimmed from the top. Kept between 1 and 1024.
+    "append_limit_mb": 64,
+    // A scratch buffer with more characters than this is named in the quit notice.
+    "quit_notice_chars": 200,
   },
   // Settings for the Work view: projects and tasks kept as files under ~/.bongos.
   "work": {

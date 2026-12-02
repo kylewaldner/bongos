@@ -1316,12 +1316,7 @@ impl SerializableItem for Editor {
                     });
 
                     cx.update(|window, cx| {
-                        cx.new(|cx| {
-                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
-
-                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                            editor
-                        })
+                        deserialized_editor(buffer, project, item_id, workspace_id, window, cx)
                     })
                 }
             }),
@@ -1353,13 +1348,7 @@ impl SerializableItem for Editor {
                         }
 
                         cx.update(|window, cx| {
-                            cx.new(|cx| {
-                                let mut editor =
-                                    Editor::for_buffer(buffer, Some(project), window, cx);
-
-                                editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                editor
-                            })
+                            deserialized_editor(buffer, project, item_id, workspace_id, window, cx)
                         })
                     }),
                     None => {
@@ -1383,12 +1372,14 @@ impl SerializableItem for Editor {
                             }
 
                             cx.update(|window, cx| {
-                                cx.new(|cx| {
-                                    let mut editor =
-                                        Editor::for_buffer(buffer, Some(project), window, cx);
-                                    editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                    editor
-                                })
+                                deserialized_editor(
+                                    buffer,
+                                    project,
+                                    item_id,
+                                    workspace_id,
+                                    window,
+                                    cx,
+                                )
                             })
                         })
                     }
@@ -1405,12 +1396,7 @@ impl SerializableItem for Editor {
                     .context("Failed to create buffer")?;
 
                 cx.update(|window, cx| {
-                    cx.new(|cx| {
-                        let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
-
-                        editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                        editor
-                    })
+                    deserialized_editor(buffer, project, item_id, workspace_id, window, cx)
                 })
             }),
         }
@@ -1442,6 +1428,27 @@ impl SerializableItem for Editor {
 
         let buffer = self.buffer().read(cx).as_singleton()?;
 
+        let db = EditorDb::global(cx);
+
+        if buffer.read(cx).is_discardable() {
+            // Keep the tab across restarts, but never its text: it restores as
+            // an empty untitled buffer.
+            return Some(cx.background_spawn(async move {
+                let editor = SerializedEditor {
+                    abs_path: None,
+                    contents: Some(String::new()),
+                    language: None,
+                    mtime: None,
+                };
+                log::debug!(
+                    "Serializing discardable editor {item_id:?} in workspace {workspace_id:?}"
+                );
+                db.save_serialized_editor(item_id, workspace_id, editor)
+                    .await
+                    .context("failed to save serialized editor")
+            }));
+        }
+
         let abs_path = buffer.read(cx).file().and_then(|file| {
             let worktree_id = file.worktree_id(cx);
             project
@@ -1460,7 +1467,6 @@ impl SerializableItem for Editor {
 
         let snapshot = buffer.read(cx).snapshot();
 
-        let db = EditorDb::global(cx);
         Some(cx.spawn_in(window, async move |_this, cx| {
             cx.background_spawn(async move {
                 let (contents, language) = if serialize_dirty_buffers && is_dirty {
@@ -1499,6 +1505,28 @@ impl SerializableItem for Editor {
                     | EditorEvent::FileHandleChanged
             )
     }
+}
+
+/// Builds the editor for a restored buffer and reads its saved metadata. When
+/// the buffer has no file, the untitled hook sees the editor as restored.
+fn deserialized_editor(
+    buffer: Entity<Buffer>,
+    project: Entity<Project>,
+    item_id: ItemId,
+    workspace_id: WorkspaceId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Editor> {
+    let is_untitled = buffer.read(cx).file().is_none();
+    let editor = cx.new(|cx| {
+        let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+        editor.read_metadata_from_db(item_id, workspace_id, window, cx);
+        editor
+    });
+    if is_untitled {
+        crate::run_untitled_hook(&editor, crate::UntitledOrigin::Restored, window, cx);
+    }
+    editor
 }
 
 #[derive(Debug, Default)]

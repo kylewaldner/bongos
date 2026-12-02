@@ -38,6 +38,8 @@ the Meta command instead of its usual macOS action. The macOS action is still re
 | Command-S | `M-s` prefix | `C-x C-s` save |
 | Command-; | `M-;` avy jump | not a macOS shortcut |
 | Command-. ? ^ < > { } % | xref, find in files, join lines, buffer start and end, paragraphs, query replace | `C-Home`, `C-End` |
+| Command-A, E, K, J, @, \, /, , | sentence moves and kill, comment newline, mark word, delete horizontal space, dabbrev, go back | `C-x h` select all; `C-x C-;` comments; the Settings menu item; `M-x` |
+| Control-Command-F, B, J, @, \, V, Shift-V | expression moves, newline, mark expression, indent region, scroll the other window | full screen stays on Fn-F and `M-x`; a terminal keeps Control-Command-V |
 | Command-0 to 9, Command-- | digit and negative argument | font size and tabs through `M-x` |
 | Command-Left, Right, Up, Down, Backspace, Delete | word moves, line moves, backward kill word | `C-a`, `C-e`, `C-Home`, `C-End` |
 
@@ -47,8 +49,10 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 
 <!-- chords:begin -->
 - `cmd-%`
+- `cmd-,`
 - `cmd--`
 - `cmd-.`
+- `cmd-/`
 - `cmd-0`
 - `cmd-1`
 - `cmd-2`
@@ -63,19 +67,29 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 - `cmd-<`
 - `cmd->`
 - `cmd-?`
+- `cmd-@`
+- `cmd-\`
 - `cmd-^`
 - `cmd-_`
+- `cmd-a`
 - `cmd-b`
 - `cmd-backspace`
 - `cmd-c`
 - `cmd-ctrl-%`
 - `cmd-ctrl-;`
+- `cmd-ctrl-@`
+- `cmd-ctrl-\`
+- `cmd-ctrl-b`
+- `cmd-ctrl-f`
+- `cmd-ctrl-j`
 - `cmd-ctrl-k`
 - `cmd-ctrl-left`
 - `cmd-ctrl-r`
 - `cmd-ctrl-right`
 - `cmd-ctrl-s`
+- `cmd-ctrl-shift-v`
 - `cmd-ctrl-shift-z`
+- `cmd-ctrl-v`
 - `cmd-ctrl-w`
 - `cmd-ctrl-y`
 - `cmd-ctrl-z`
@@ -86,6 +100,8 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 - `cmd-f`
 - `cmd-g`
 - `cmd-i`
+- `cmd-j`
+- `cmd-k`
 - `cmd-l`
 - `cmd-left`
 - `cmd-m`
@@ -117,11 +133,26 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 - `ctrl-x`
 <!-- chords:end -->
 
-## Chords that stay free
+## Command chords that do nothing
 
-These keep their macOS action: Command-A, Command-H (Hide), Command-K, Command-,
-(Settings), Command-/, Command-` and Command-Tab. Command-E and Command-O are not free: they
-are Meta chords (inside incremental search and the minibuffer) and are dropped everywhere.
+A Command or Command-Shift chord on a printable key (a letter, a digit, punctuation, or Space)
+that no Meta chord above takes does nothing, so a Command chord never runs a macOS shortcut where
+you expect Meta. Command-Shift-A and Command-Shift-P are unbound this way, and Command-A,
+Command-, (Settings), Command-K and Command-/ are Meta chords (`M-a`, `M-,`, `M-k` and `M-/`);
+`C-x h` selects all, and the Settings and Open menu items stay clickable without a Command key.
+Chords with Control or Option, and Command with any other key (Return, Tab, the arrows, Escape,
+Backspace, Delete, Home, End, the page keys and the function keys), keep their bindings, so
+Command-Return still commits and confirms.
+
+Two chords are kept and keep their macOS action: Command-H (Hide, and split left in the file
+finder) and Command-` (cycle windows). No Meta binding moves onto them, so with Command as Meta
+`M-h` (mark-paragraph) is `C-c h` instead, and an `` M-` `` command is reached through `M-x`.
+
+Where a surface lost its only key this way, it has an Emacs key: `C-c a` opens a picker's actions
+menu (and the recent projects actions), `C-c p` selects the previous file finder entry, `C-c j`
+and `C-c k` split down and up from the file and text finders, `C-c n` adds a toolchain in the
+toolchain selector, and `C-c ,` opens the settings file from the settings window. Everything else
+is in a menu or in `M-x`.
 
 macOS keeps Command-Space, Command-Tab, Command-Shift-Tab, Command-Shift-3, Command-Shift-4,
 Command-Control-Q and Command-Option-Escape for itself, so a Meta binding on them cannot fire. The

@@ -1,0 +1,153 @@
+// Emacs keys for the actions whose Command chords the swallow rule unbinds when Command is Meta.
+// Loaded only on macOS with the Emacs base keymap and Command as Meta, after the overrides, so
+// these rows never exist under Option as Meta, VS Code, Vim or Linux.
+//
+// None of them sits in a `menu` context: `ctrl-c` in a menu or a picker list cancels it at once
+// and must not wait for a second key (the one `menu` row below only restores that cancel).
+[
+  {
+    // Shadows `emacs::CopyFromAbove` (`ctrl-c a` in `Editor`) in picker query editors only.
+    "context": "Picker > Editor",
+    "bindings": {
+      "ctrl-c a": "picker::ToggleActionsMenu",
+    },
+  },
+  {
+    "context": "RecentProjects > Picker > Editor",
+    "bindings": {
+      "ctrl-c a": "recent_projects::ToggleActionsMenu",
+    },
+  },
+  {
+    "context": "ToolchainSelector > Picker > Editor",
+    "bindings": {
+      "ctrl-c n": "toolchain::AddToolchain",
+    },
+  },
+  {
+    "context": "SettingsWindow",
+    "bindings": {
+      "ctrl-c ,": "settings_editor::OpenCurrentFile",
+    },
+  },
+  {
+    // `SettingsWindow` above makes `ctrl-c` wait for a second key; a menu or dropdown opened in
+    // the settings window still cancels at once.
+    "context": "SettingsWindow > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "FileFinder > Picker > Editor",
+    "bindings": {
+      "ctrl-c p": "file_finder::SelectPrevious",
+      "ctrl-c j": "pane::SplitDown",
+      "ctrl-c k": "pane::SplitUp",
+    },
+  },
+  {
+    "context": "TextFinder > Picker > Editor",
+    "bindings": {
+      "ctrl-c j": "pane::SplitDown",
+      "ctrl-c k": "pane::SplitUp",
+    },
+  },
+  {
+    // `M-C-v` (scroll the other window) takes `ctrl-cmd-v` from the default keymap in every
+    // context; terminals have no other window to scroll and keep pasting text on it.
+    "context": "Terminal",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-cmd-v": "terminal::PasteText",
+    },
+  },
+  {
+    "context": "AcpThread",
+    "bindings": {
+      "ctrl-c g": "agent::SelectPreviousThreadMatch",
+      "ctrl-c v": "agent::PasteRaw",
+    },
+  },
+  {
+    "context": "ProjectSearchBar",
+    "bindings": {
+      "ctrl-c l": "project_search::ToggleFilters",
+      "ctrl-c d": "search::FocusSearch",
+      "ctrl-c r": "search::ToggleReplace",
+    },
+  },
+  {
+    "context": "ProjectSearchView",
+    "bindings": {
+      "ctrl-c l": "project_search::ToggleFilters",
+      "ctrl-c r": "search::ToggleReplace",
+    },
+  },
+  {
+    "context": "ImageViewer",
+    "bindings": {
+      "ctrl-c =": "image_viewer::ZoomIn",
+      "ctrl-c 0": "image_viewer::FitToView",
+      "ctrl-c r": "editor::RevealInFileManager",
+    },
+  },
+  {
+    "context": "NotebookEditor",
+    "bindings": {
+      "ctrl-c m": "notebook::AddMarkdownBlock",
+      "ctrl-c r": "notebook::RestartKernel",
+    },
+  },
+  {
+    // `ctrl-c` is the interrupt key in a terminal, so this chord has no `ctrl-c` prefix.
+    "context": "Terminal",
+    "bindings": {
+      "ctrl-shift-k": "terminal::Clear",
+    },
+  },
+  {
+    "context": "KeymapEditor",
+    "bindings": {
+      "ctrl-c k": "keymap_editor::OpenCreateKeybindingModal",
+    },
+  },
+  {
+    // The `ctrl-c <key>` rows above make a lone `ctrl-c` wait for a second key; a menu or picker
+    // opened inside these surfaces still cancels at once.
+    "context": "AcpThread > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ProjectSearchBar > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ProjectSearchView > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ImageViewer > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "NotebookEditor > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "KeymapEditor > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+]

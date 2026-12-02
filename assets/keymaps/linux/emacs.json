@@ -14,7 +14,13 @@
     "context": "Editor",
     "bindings": {
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
-      "alt-g": "emacs::GotoLine", // goto-line
+      // M-g is a prefix: the default `alt-g b`, `alt-g m` and `alt-g r` git rows complete it too.
+      "alt-g g": "emacs::GotoLine", // goto-line
+      "alt-g alt-g": "emacs::GotoLine", // goto-line
+      "alt-g n": "editor::GoToDiagnostic", // next-error
+      "alt-g alt-n": "editor::GoToDiagnostic", // next-error
+      "alt-g p": "editor::GoToPreviousDiagnostic", // previous-error
+      "alt-g alt-p": "editor::GoToPreviousDiagnostic", // previous-error
       "ctrl-space": "emacs::SetMarkCommand", // set-mark-command
       "ctrl-@": "emacs::SetMarkCommand", // set-mark-command
       "ctrl-.": "emacs::SetMarkCommand", // set-mark-command
@@ -115,6 +121,21 @@
       "ctrl-alt-%": "query_replace::QueryReplaceRegexp", // query-replace-regexp
       "alt-^": "editor::JoinLines", // join-line
       "alt-q": "editor::Rewrap", // fill-paragraph
+      "alt-a": "emacs::BackwardSentence", // backward-sentence
+      "alt-e": "emacs::ForwardSentence", // forward-sentence
+      "alt-k": "emacs::KillSentence", // kill-sentence
+      "alt-h": "emacs::MarkParagraph", // mark-paragraph
+      "ctrl-c h": "emacs::MarkParagraph", // mark-paragraph, the stand-in for M-h on macOS
+      "alt-@": "emacs::MarkWord", // mark-word
+      "alt-\\": "emacs::DeleteHorizontalSpace", // delete-horizontal-space
+      "alt-/": "emacs::DabbrevExpand", // dabbrev-expand
+      "alt-,": "emacs::GotoStackBack", // xref-go-back
+      "ctrl-alt-f": "emacs::ForwardSexp", // forward-sexp
+      "ctrl-alt-b": "emacs::BackwardSexp", // backward-sexp
+      "ctrl-alt-@": "emacs::MarkSexp", // mark-sexp
+      "ctrl-alt-\\": "editor::AutoIndent", // indent-region
+      "ctrl-alt-v": "window::ScrollOtherWindow", // scroll-other-window
+      "ctrl-alt-shift-v": "window::ScrollOtherWindowDown", // scroll-other-window-down
     },
   },
   {
@@ -137,6 +158,8 @@
       "alt-9": ["emacs::DigitArgument", { "digit": 9 }], // digit-argument
       "alt--": "emacs::NegativeArgument", // negative-argument
       "ctrl-o": "emacs::OpenLine", // open-line
+      "alt-j": "editor::Newline", // default-indent-new-line (continues a comment)
+      "ctrl-alt-j": "editor::Newline", // default-indent-new-line (continues a comment)
       "alt-n": "emacs::SymbolJumpNext", // symbol-overlay-jump-next
       "alt-p": "emacs::SymbolJumpPrev", // symbol-overlay-jump-prev
       "alt-i": "emacs::SymbolOverlayPut", // symbol-overlay-put
@@ -174,6 +197,14 @@
     },
   },
   {
+    // Scratch buffers (feature 71). In a scratch editor `C-x k` kills the buffer without asking;
+    // in a file editor it stays `pane::CloseActiveItem` (the `Workspace` row below).
+    "context": "Editor && scratch_buffer",
+    "bindings": {
+      "ctrl-x k": "buffer::KillScratch", // kill-buffer
+    },
+  },
+  {
     "context": "Editor && selection_mode", // region selection
     "bindings": {
       "right": "editor::SelectRight",
@@ -197,6 +228,10 @@
       "alt-m": ["editor::SelectToBeginningOfLine", { "stop_at_soft_wraps": false, "stop_at_indent": true }],
       "alt-f": ["emacs::ForwardWord", { "select": true }],
       "alt-b": ["emacs::BackwardWord", { "select": true }],
+      "alt-a": ["emacs::BackwardSentence", { "select": true }],
+      "alt-e": ["emacs::ForwardSentence", { "select": true }],
+      "ctrl-alt-f": ["emacs::ForwardSexp", { "select": true }],
+      "ctrl-alt-b": ["emacs::BackwardSexp", { "select": true }],
       "alt-{": "editor::SelectToStartOfParagraph",
       "alt-}": "editor::SelectToEndOfParagraph",
       "ctrl-up": "editor::SelectToStartOfParagraph",
@@ -208,6 +243,22 @@
       "ctrl-home": "editor::SelectToBeginning",
       "ctrl-end": "editor::SelectToEnd",
       "ctrl-g": "emacs::KeyboardQuit",
+    },
+  },
+  {
+    // A picker's one-line query has no sentences: M-a and M-e do nothing there instead of moving
+    // the cursor. Keep this block after the `Editor` and `selection_mode` blocks above.
+    "context": "Picker > Editor",
+    "bindings": {
+      "alt-a": "emacs::Ignore",
+      "alt-e": "emacs::Ignore",
+    },
+  },
+  {
+    // An isearch prompt: M-e edits the search string (the overrides' row), M-a does nothing.
+    "context": "Isearch > Editor",
+    "bindings": {
+      "alt-a": "emacs::Ignore",
     },
   },
   {
