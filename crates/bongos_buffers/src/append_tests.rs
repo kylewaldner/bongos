@@ -249,6 +249,49 @@ async fn a_large_call_goes_in_over_turns_and_undoes_in_one_step(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn typing_between_chunks_stays_its_own_undo_step(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (workspace, _window, mut cx) = open_window(&app_state, cx).await;
+    open(&workspace, "*out*", false, &mut cx);
+    let editor = reveal(&workspace, "*out*", &mut cx);
+
+    let task = append(&workspace, "*out*", "x".repeat(3 * CHUNK_BYTES), &mut cx);
+    // Typing queued after the call starts runs between its first and second chunks.
+    cx.update(|window, cx| {
+        let handle = window.window_handle();
+        let editor = editor.clone();
+        cx.spawn(async move |cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert("U", window, cx))
+                })
+                .ok();
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    assert_eq!(task.await, Ok(()));
+    let one = "x".repeat(CHUNK_BYTES);
+    assert!(
+        text("*out*", &mut cx) == format!("{one}U{}", "x".repeat(2 * CHUNK_BYTES)),
+        "the typing landed after the first chunk"
+    );
+
+    undo(&editor, &mut cx);
+    assert!(
+        text("*out*", &mut cx) == format!("{one}U"),
+        "the first undo removes only the chunks after the typing"
+    );
+    undo(&editor, &mut cx);
+    assert!(
+        text("*out*", &mut cx) == one,
+        "the typing is its own step"
+    );
+    undo(&editor, &mut cx);
+    assert_eq!(len("*out*", &mut cx), 0, "the first chunk is the last step");
+}
+
+#[gpui::test]
 async fn typing_after_an_append_is_its_own_undo_step(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (workspace, _window, mut cx) = open_window(&app_state, cx).await;

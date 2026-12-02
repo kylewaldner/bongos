@@ -3,7 +3,10 @@
 //! Each name has one first-in, first-out queue of calls and, while the queue holds calls, one
 //! task that drains it. The task inserts at most [`CHUNK_BYTES`] per turn of the main thread and
 //! then yields, so input and drawing run between chunks of a large call. The chunks of one call
-//! are never interleaved with those of another, and one call is one undo step.
+//! are never interleaved with those of another, and one call is one undo step, except that an
+//! edit made between two of its chunks stays a step of its own and the chunks after it make
+//! another step. A call only ever goes on in the buffer it started in, or the one a trim made of
+//! it: when that buffer is killed, closed or saved to a file, the call stops with [`AppendError::Killed`].
 //!
 //! A buffer made by the interface is trimmed from the top when an append would take it past
 //! `scratch_buffers.append_limit_mb`. A text buffer keeps the text it deletes (so that undo and
@@ -20,7 +23,7 @@ use bongos_buffers_model::{chunks::chunks, trim::trim_plan};
 use editor::{Editor, MultiBufferOffset, scroll::Autoscroll};
 use futures::channel::oneshot;
 use gpui::{
-    App, AppContext as _, AsyncApp, Entity, Focusable as _, Global, Task, WeakEntity, Window,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Focusable as _, Global, Task, WeakEntity, Window,
 };
 use language::{Buffer, SelectionGoal, TransactionId};
 use project::Project;
@@ -173,6 +176,17 @@ async fn yield_now() {
     .await
 }
 
+/// Where a call's chunks went so far.
+#[derive(Default)]
+struct CallState {
+    /// The buffer the last chunk went into, which the next chunk must go into too.
+    buffer: Option<Entity<Buffer>>,
+    /// The project of that buffer.
+    project: Option<WeakEntity<Project>>,
+    /// The undo step the call's chunks join while nothing else is undoable after it.
+    group: Option<TransactionId>,
+}
+
 async fn run_call(
     name: &str,
     id: u64,
@@ -180,12 +194,11 @@ async fn run_call(
     workspace: &WeakEntity<Workspace>,
     cx: &mut AsyncApp,
 ) -> Result<(), AppendError> {
-    // The transaction of the call's first chunk, which the later chunks join.
-    let mut first = None;
+    let mut state = CallState::default();
     let mut parts = chunks(text, CHUNK_BYTES).peekable();
     if parts.peek().is_none() {
         // Empty text still makes the buffer.
-        return cx.update(|cx| target(name, workspace, true, cx).map(|_| ()));
+        return cx.update(|cx| target(name, workspace, &state, cx).map(|_| ()));
     }
     let mut is_first = true;
     for part in parts {
@@ -196,34 +209,43 @@ async fn run_call(
             if !is_live(name, id, cx) {
                 return Err(AppendError::Killed);
             }
-            insert(name, part, workspace, is_first, &mut first, cx)
+            insert(name, part, workspace, &mut state, cx)
         })?;
         is_first = false;
     }
-    cx.update(|cx| {
-        if let Some((buffer, _)) = first {
-            buffer.update(cx, |buffer, _| {
-                buffer.finalize_last_transaction();
-            });
-        }
-    });
     Ok(())
 }
 
 /// The buffer `name`, made in `workspace`'s project when missing and the call has not started.
+/// Once the call has started, the buffer must be the one its last chunk went into.
 fn target(
     name: &str,
     workspace: &WeakEntity<Workspace>,
-    is_first: bool,
+    state: &CallState,
     cx: &mut App,
 ) -> Result<(Entity<Buffer>, Origin, Entity<Project>), AppendError> {
     let registry = ScratchBuffers::global(cx).ok_or(AppendError::NoProject)?;
-    if registry.read(cx).get(name).is_none() {
-        if !is_first {
-            // The buffer went away with its project in the middle of the call.
-            return Err(AppendError::NoProject);
+    let entry = registry.read(cx).get(name).map(|entry| entry.buffer.clone());
+    match (&state.buffer, entry) {
+        (None, None) => create(name, workspace, cx)?,
+        (None, Some(_)) => {}
+        (Some(started), Some(current)) if *started == current => {}
+        (Some(_), _) => {
+            // The buffer went away in the middle of the call: with its project, or killed,
+            // closed or saved to a file. The rest of the text never goes into another buffer.
+            let project_alive = state.project.as_ref().is_some_and(|project| {
+                project.upgrade().is_some()
+                    && !registry
+                        .read(cx)
+                        .project_windows(project.entity_id(), cx)
+                        .is_empty()
+            });
+            return Err(if project_alive {
+                AppendError::Killed
+            } else {
+                AppendError::NoProject
+            });
         }
-        create(name, workspace, cx)?;
     }
     let entry = registry.read(cx).get(name).ok_or(AppendError::NoProject)?;
     let project = entry.project.upgrade().ok_or(AppendError::NoProject)?;
@@ -247,17 +269,21 @@ fn create(name: &str, workspace: &WeakEntity<Workspace>, cx: &mut App) -> Result
         .ok_or(AppendError::NoProject)
 }
 
+/// The most bytes an appended buffer may hold, from `scratch_buffers.append_limit_mb`.
+fn limit_bytes(cx: &App) -> usize {
+    ScratchBuffersSettings::get_global(cx).append_limit_mb as usize * BYTES_PER_MB
+}
+
 fn insert(
     name: &str,
     text: &str,
     workspace: &WeakEntity<Workspace>,
-    is_first: bool,
-    first: &mut Option<(Entity<Buffer>, TransactionId)>,
+    state: &mut CallState,
     cx: &mut App,
 ) -> Result<(), AppendError> {
-    let (mut buffer, origin, project) = target(name, workspace, is_first, cx)?;
+    let (mut buffer, origin, project) = target(name, workspace, state, cx)?;
     if origin == Origin::Interface {
-        let limit = ScratchBuffersSettings::get_global(cx).append_limit_mb as usize * BYTES_PER_MB;
+        let limit = limit_bytes(cx);
         let len = buffer.read(cx).len();
         if len + text.len() > limit {
             let old_text = buffer.read(cx).text();
@@ -266,30 +292,39 @@ fn insert(
             }
         }
     }
+    if state.buffer.as_ref() != Some(&buffer) {
+        // A new buffer (the first chunk, or a trim) has none of the call's undo steps.
+        state.group = None;
+    }
     let followers = followers(name, cx);
-    let joins = first
-        .as_ref()
-        .filter(|(first_buffer, _)| *first_buffer == buffer)
-        .map(|(_, transaction)| *transaction);
-    let started = buffer.update(cx, |buffer, cx| {
-        if joins.is_none() {
-            // Earlier typing never joins the call's undo step.
-            buffer.finalize_last_transaction();
-        }
+    let group = state.group;
+    let group = buffer.update(cx, |buffer, cx| {
+        // The chunk joins the call's undo step only when that step is the last one, so an edit
+        // made between two chunks stays its own step. Earlier typing never joins the call's
+        // step, and later typing never joins the chunk.
+        let joins = group.filter(|group| {
+            buffer
+                .peek_undo_stack()
+                .is_some_and(|entry| entry.transaction_id() == *group)
+        });
+        buffer.finalize_last_transaction();
         let end = buffer.len();
         buffer.start_transaction();
         buffer.edit([(end..end, text)], None, cx);
         let transaction = buffer.end_transaction(cx);
-        if let Some(joins) = joins {
-            buffer.group_until_transaction(joins);
-        }
-        transaction
+        let group = match joins {
+            Some(joins) => {
+                buffer.group_until_transaction(joins);
+                Some(joins)
+            }
+            None => transaction,
+        };
+        buffer.finalize_last_transaction();
+        group
     });
-    if joins.is_none()
-        && let Some(transaction) = started
-    {
-        *first = Some((buffer, transaction));
-    }
+    state.group = group;
+    state.project = Some(project.downgrade());
+    state.buffer = Some(buffer);
     follow(followers, cx);
     Ok(())
 }
@@ -348,8 +383,16 @@ fn follow(followers: Vec<(Entity<Editor>, HashSet<usize>)>, cx: &mut App) {
     }
 }
 
+fn is_open(window: AnyWindowHandle, cx: &mut App) -> bool {
+    window.update(cx, |_, _, _| ()).is_ok()
+}
+
 /// Replaces the buffer of `name` by a new one holding [`TRIM_MARKER`] and the text of `old` from
 /// `drop_bytes` on, with a new editor in place of each editor of `old`. Returns the new buffer.
+///
+/// The swap is all or nothing: when no open window can hold the new held editor, nothing changes
+/// and `old` is returned, so the append goes on untrimmed. A pane of a window that is already
+/// closed cannot be changed and keeps its editor of `old` until the window's workspace goes.
 fn rebuild(
     name: &str,
     old: &Entity<Buffer>,
@@ -363,7 +406,23 @@ fn rebuild(
         let entry = registry.read(cx).get(name).ok_or(AppendError::NoProject)?;
         (entry.editor.clone(), entry.window)
     };
-    let slots = registry.read(cx).pane_editors(old.entity_id(), cx);
+    let mut slots = registry.read(cx).pane_editors(old.entity_id(), cx);
+    slots.retain(|(_, window, _)| is_open(*window, cx));
+    // The window the new held editor is built in when the old one is in no open pane: the old
+    // held editor's, else one that shows the buffer, else any open window of the project.
+    let held_in_slot = slots.iter().any(|(_, _, editor)| *editor == held);
+    let home = if held_in_slot {
+        None
+    } else {
+        let candidates = std::iter::once(held_window)
+            .chain(slots.iter().map(|(_, window, _)| *window))
+            .chain(registry.read(cx).project_windows(project.entity_id(), cx))
+            .collect::<Vec<_>>();
+        match candidates.into_iter().find(|window| is_open(*window, cx)) {
+            Some(window) => Some(window),
+            None => return Ok(old.clone()),
+        }
+    };
 
     let mut text = String::with_capacity(TRIM_MARKER.len() + old_text.len() - drop_bytes);
     text.push_str(TRIM_MARKER);
@@ -384,40 +443,48 @@ fn rebuild(
             .map_or(0, |kept| kept + TRIM_MARKER.len())
     };
 
-    let mut new_held = None;
-    let mut first_new = None;
+    // The new held editor first, so that no pane shows the new buffer unless it is registered.
+    let mut new_held = match home {
+        Some(window) => {
+            let ranges = mapped_selections(&held, map, cx);
+            let made = window.update(cx, |_, window, cx| {
+                new_editor(name, &buffer, project, &ranges, window, cx)
+            });
+            match made {
+                Ok(editor) => Some((editor, window)),
+                // Checked open above, in this same turn of the main thread.
+                Err(_) => return Ok(old.clone()),
+            }
+        }
+        None => None,
+    };
+    let mut swaps = Vec::with_capacity(slots.len());
     for (pane, window, old_editor) in slots {
         let ranges = mapped_selections(&old_editor, map, cx);
         let made = window.update(cx, |_, window, cx| {
-            let editor = new_editor(name, &buffer, project, &ranges, window, cx);
-            swap_in_pane(&pane, &old_editor, &editor, window, cx);
-            editor
+            new_editor(name, &buffer, project, &ranges, window, cx)
         });
-        let Ok(editor) = made else {
-            continue;
-        };
-        if old_editor == held {
-            new_held = Some((editor.clone(), window));
+        if let Ok(editor) = made {
+            if old_editor == held {
+                new_held = Some((editor.clone(), window));
+            }
+            swaps.push((pane, window, old_editor, editor));
         }
-        first_new.get_or_insert((editor, window));
     }
-    let new_held = match new_held {
-        Some(held) => Some(held),
-        None => {
-            let ranges = mapped_selections(&held, map, cx);
-            held_window
-                .update(cx, |_, window, cx| {
-                    new_editor(name, &buffer, project, &ranges, window, cx)
-                })
-                .ok()
-                .map(|editor| (editor, held_window))
-                .or(first_new)
-        }
+    let Some((editor, window)) = new_held else {
+        // The old held editor's window closed in this same turn: nothing is swapped yet.
+        return Ok(old.clone());
     };
-    let (editor, window) = new_held.ok_or(AppendError::NoProject)?;
     registry.update(cx, |this, cx| {
         this.replace_buffer(name, buffer.clone(), editor, window, cx)
     });
+    for (pane, window, old_editor, editor) in swaps {
+        window
+            .update(cx, |_, window, cx| {
+                swap_in_pane(&pane, &old_editor, &editor, window, cx)
+            })
+            .ok();
+    }
     Ok(buffer)
 }
 
