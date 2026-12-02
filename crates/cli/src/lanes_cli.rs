@@ -123,7 +123,7 @@ enum Word {
         #[command(subcommand)]
         verb: PoolWord,
     },
-    /// Lane profiles, read from the project without a running host.
+    /// Project profiles: install, uninstall and verify, read from the project without a running host.
     Profile {
         /// What the profile reads are told, as they are written.
         #[arg(num_args = 0.., allow_hyphen_values = true)]

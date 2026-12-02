@@ -689,7 +689,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   Each command goes to whichever process holds the writer. With no writer, `lanes start` and `run`
   start a host; `status`, `dry-run` and `pick` read the project's state without one; the others say
   nothing is running. `bongos run` starts a hand-started run, never a lane run, in a window or a
-  host. `profile` is a reserved word for a later feature; `trigger`, `queue` and `pool` are described under "Pools, queues and triggers".
+  host. `trigger`, `queue` and `pool` are described under "Pools, queues and triggers"; `profile` is described under "Project profiles".
 - **`status --json`.** A document with `schema` (`"lanes-status 1"`), `project`, `header` and
   `lanes`. `header` has `dispatcher` (`not started`, `running`, `pausing` or `ended`), `lanes`,
   `running`, `idle`, `waiting`, `paused`, `stopped`, `halted`, `table_commit` and `table_wait`. Each
@@ -866,6 +866,77 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
+
+## Project profiles
+
+A project profile says what one machine needs for a project: where its drives are mounted, where its
+lane directories and worktrees live, how many lanes of each kind it runs, its pools and timers, the
+variables, tools and checks a run needs, and the steps that set the machine up. The project's
+repository holds the profiles; nothing about a machine is in the app. A project can have several
+(one per machine), and this machine runs one of them, the active profile. Turn the feature off with
+`project_profile.enabled` (true by default).
+
+- **Format.** `definitions/profiles/<name>/profile.toml` on master, with its scripts, templates and
+  optional scheduler adapters beside it. Sections: `[expects]` (host pattern, `os`, drive labels,
+  `scheduler`), `[drives.<name>]` (`mount`, `label`, `role`, `floor_gb`, `hint`), `[links.<name>]`,
+  `[locations]` (named paths, `drive`, `max_bytes`, `separate` groups), `[lanes.<kind>]` (`count` and
+  `[[lanes.<kind>.lane]]` rows with `match`, `drive`, `dirs`, `trees`, `floors_gb` and `env`),
+  `[pools.<name>]` (`size`, `guard`), `[timers.<name>]` (`at`, `days`, `every`, `catch_up`,
+  `logged_out`), `[[variable]]` (`scope`, then one of `value`, `path_add`, `unset` or `secret`),
+  `[secrets.<name>]` (`from` the environment, the keychain or a `file:` path), `[tools.<name>]`
+  (`version` command, `pattern`, `hint`), `[values]`, `[hooks]`, `[settings]` (only the project
+  settings that may be overridden), `[[requirement]]` (a `probe` script, `advisory`, `deep`,
+  `timeout_seconds`) and `[[install]]`. The file names its own schema (`schema = 1`); an unknown key
+  is an error that names the file and line.
+- **Tokens.** Paths, commands and values may hold `{home}`, `{project}`, `{profile}`, `{host}`,
+  `{lane}`, `{lane_index}`, `{drive.<name>}`, `{loc.<name>}` and `{value.<name>}`. A token that
+  does not exist in its place is an error with its line. Scheduler adapters also see `{unit}`,
+  `{trigger}`, `{project_name}`, `{xdg_config_home}` and the slots of a timer.
+- **Install actions.** Six kinds: `make_directory`, `make_link`, `set_variable` (writes an
+  environment file for a scope, never a secret value), `install_timer`, `run_command` (a script from
+  the profile's folder, with `skip_if` and `undo` scripts) and `write_file` (from a template). An
+  install shows every line, command, path and variable name first, runs only after you confirm, and
+  records what it made. Uninstall reverses only what the record says bongos made, lists what it
+  keeps and what it cannot reverse, and refuses while the project's lanes run. What you confirmed is
+  copied: probes, tool checks and scripts run from that copy, never from a later edit on master, and
+  the settings view says how many scripts changed since.
+- **Commands.** All are in the palette as `project profile: ...`: `install` (with a prefix argument:
+  show only), `uninstall`, `verify`, `deep verify`, `show`, `new` (a working copy, from the active
+  profile or an empty skeleton), `switch`, `validate`, `show changes`, `show installed`, `status`
+  and `dump`. With the Emacs keymap they are `C-c w p i`, `u`, `v`, `V`, `s`, `c`, `w`, `d`, `r`, `l`
+  and `t`; `dump` has no key. In the install view `y` confirms, `A` installs although the machine
+  check failed, `q` closes, and `r`, `b` and `l` choose, on the line at point, to replace a different
+  file, to record items that exist as made by bongos and to leave a timer's logged-out running off.
+  In the status view `v` verifies again. A start of lanes, a hand-started run or a trigger firing is
+  refused, with the problem and its hint, when the active profile's drives or locations are not
+  there.
+- **Adapters.** A timer is installed through a scheduler adapter, a small TOML file with the files
+  to write, the slot syntax and the commands to activate, deactivate, query and (for running while
+  logged out) enable it. `systemd-user` (Linux) and `launchd-agent` (macOS) ship with the app; a
+  profile may carry its own in `schedulers/<name>.toml` and name it in `[expects]`. The timer runs
+  `bongos trigger fire <name> --scheduled`.
+- **`bongos profile`.** `install [--profile <name>]`, `uninstall [--confirm <code>]` and `verify
+  [--deep] [--json]`, each with `--project <name|id|path>`, read the project's state with no host
+  and no window. `install` installs only a profile identical to the copy you confirmed in a window,
+  with nothing to review, and otherwise says to run `project profile: install` in a window; it
+  never offers to replace or adopt anything. `uninstall` prints the lines it would run and "run
+  again with --confirm 3f9a2c to remove these" (the code is the first six hex digits of the sha256 of
+  the printed list); it removes only when given the matching code. `verify` prints the report.
+  Exit codes: 0 done (for `verify`, every required requirement is ok; a failed advisory one still
+  exits 0), 1 refused or failed (for `verify`, a required requirement failed), 2 usage error.
+- **`verify --json`.** `schema` is `"project-profile-verify 1"`, with `project`, `profile` (the
+  active profile's folder name, null with none), `scope` (`fast` or `deep`), `at` (RFC 3339, null when no
+  check ran), `note` (a line about the whole run, such as that no profile is active), `passed`
+  (true when no required requirement failed), `counts` (`ok`, `failed`, `skipped`) and `results`.
+  A result has `id` (`drive:fast`, `secret:API_TOKEN` and so on), `status` (`ok`, `failed` or
+  `skipped`), `advisory`, `message` (the note of an ok, the failure, or why it was skipped) and
+  `hint`. A report never holds a secret value. New fields may be added without a new schema name.
+- **Settings.** User level `project_profile`: `enabled` true, `confirm_unchanged` true (a profile
+  identical to the confirmed copy installs without asking again), `preflight_budget_ms` 2000,
+  `probe_timeout_seconds` 5, `deep_probe_timeout_seconds` 300, `command_timeout_seconds` 3600,
+  `output_tail_kb` 16 and `secret_name_patterns` (`token`, `secret`, `password`, `key`). The
+  local record of what is active, confirmed and installed lives in the app's state folder, never in
+  a repository.
 
 ## Emacs keys
 

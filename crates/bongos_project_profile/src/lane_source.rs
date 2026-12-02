@@ -89,6 +89,19 @@ pub fn init(cx: &mut App) {
     }
 }
 
+/// A lane source that reads `repo`, a repository opened for reading only, in place of the
+/// repositories open in the process: what the command line runs against. It is not the app's
+/// source and registers nothing.
+pub(crate) fn read_source(
+    repo: bongos_project_repo::ProjectRepo,
+    cx: &App,
+) -> Option<ProfileLaneSource> {
+    let profiles = ProjectProfiles::try_global(cx)?.clone();
+    let commits = ProfileCommits::new(Arc::new(OpenRepos::fixed(repo)));
+    profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
+    Some(ProfileLaneSource::new(profiles, commits, machine_tokens()))
+}
+
 /// Registers the lane source with 48 and the writer participant that keeps master read. Called
 /// once the feature is on; a second call does nothing.
 pub fn register(cx: &mut App) {

@@ -156,8 +156,16 @@ pub(crate) struct Options {
 }
 
 impl Options {
+    /// The settings' values; the defaults of `default.json` while the settings are not
+    /// registered (the command line's tests).
     pub(crate) fn from_settings(cx: &App) -> Self {
-        let settings = ProjectProfileSettings::get_global(cx);
+        let Some(settings) = ProjectProfileSettings::try_get(cx) else {
+            return Self {
+                confirm_unchanged: true,
+                command_timeout: Duration::from_secs(3600),
+                output_tail_bytes: 16 * 1024,
+            };
+        };
         Self {
             confirm_unchanged: settings.confirm_unchanged,
             command_timeout: settings.command_timeout,

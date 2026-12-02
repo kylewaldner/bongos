@@ -3068,6 +3068,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_emacs",
+ "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
  "bongos_pools",

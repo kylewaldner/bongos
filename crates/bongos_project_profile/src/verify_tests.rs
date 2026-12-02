@@ -29,6 +29,10 @@ use crate::verify::{CHECK_DEADLINE, NO_PROFILE, NOT_REVIEWED, Status, VerifyRepo
 #[path = "facts_tests.rs"]
 mod facts_tests;
 
+/// The command line, over the same machine.
+#[path = "command_line_tests.rs"]
+mod command_line_tests;
+
 /// The preflight, over the same machine.
 #[path = "preflight_tests.rs"]
 mod preflight_tests;

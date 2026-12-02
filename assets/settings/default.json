@@ -3087,7 +3087,7 @@
   },
   "project_profile": {
     // Whether project profiles are on. While false nothing reads or applies a profile.
-    "enabled": false,
+    "enabled": true,
     // Whether a profile identical to the one you confirmed installs without asking again.
     "confirm_unchanged": true,
     // Milliseconds the checks before a hand start may take.

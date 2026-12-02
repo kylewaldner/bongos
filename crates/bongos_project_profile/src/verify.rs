@@ -1206,7 +1206,12 @@ pub(crate) fn is_mounted(facts: &dyn MachineFacts, mount: &Path) -> bool {
 
 fn check_label(facts: &dyn MachineFacts, mount: &str, label: &str) -> Status {
     let os = facts.os();
-    if os == "macos" && !mount.starts_with("/Volumes/") {
+    // Removable volumes of macOS are mounted under a folder named `Volumes` at the root.
+    let on_volumes = Path::new(mount)
+        .components()
+        .nth(1)
+        .is_some_and(|folder| folder.as_os_str() == "Volumes");
+    if os == "macos" && !on_volumes {
         return Status::Skipped {
             because: "label check needs a /Volumes mount on macOS".to_string(),
         };

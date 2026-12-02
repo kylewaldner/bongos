@@ -139,7 +139,8 @@ impl Check<'_> {
     fn base_scope(&self) -> TokenScope {
         let profile = self.profile;
         TokenScope {
-            home: "/home/user".to_string(),
+            // A stand-in that only has to be absolute: validation never reads it.
+            home: "/validation-home".to_string(),
             project: "000000000000".to_string(),
             profile: "profile".to_string(),
             host: "host".to_string(),

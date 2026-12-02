@@ -1951,7 +1951,7 @@ pub struct ProjectProfileSettingsContent {
     /// Whether project profiles are on. While it is off, nothing reads or applies a profile and
     /// the app behaves as if the project had none.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// Whether a profile that is the same as the one you confirmed is installed without asking
     /// again.

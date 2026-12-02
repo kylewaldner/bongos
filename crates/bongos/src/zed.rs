@@ -53,6 +53,8 @@ mod navigation_keymap_tests;
 mod open_listener;
 mod open_url_modal;
 #[cfg(test)]
+mod project_profile_keymap_tests;
+#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;

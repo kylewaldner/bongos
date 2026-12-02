@@ -385,16 +385,33 @@ impl MasterProfiles for RepoMaster {
 
 /// The repository side from the project repositories open in this process.
 pub struct OpenRepos {
-    repos: OpenProjectRepos,
+    repos: Option<OpenProjectRepos>,
+    /// The one repository a read answers for, opened for reading only.
+    fixed: Option<ProjectRepo>,
 }
 
 impl OpenRepos {
     pub fn new(repos: OpenProjectRepos) -> Self {
-        Self { repos }
+        Self {
+            repos: Some(repos),
+            fixed: None,
+        }
+    }
+
+    /// Answers for `repo` alone, a repository opened for reading only (the command line).
+    pub fn fixed(repo: ProjectRepo) -> Self {
+        Self {
+            repos: None,
+            fixed: Some(repo),
+        }
     }
 
     fn repo(&self, project: &str) -> Option<ProjectRepo> {
+        if let Some(fixed) = &self.fixed {
+            return (fixed.location().id == project).then(|| fixed.clone());
+        }
         self.repos
+            .as_ref()?
             .list()
             .into_iter()
             .map(|loaded| loaded.repo().clone())

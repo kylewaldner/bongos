@@ -174,6 +174,8 @@ mod landing_tests;
 #[cfg(test)]
 mod lane_source_tests;
 #[cfg(test)]
+mod literal_scan_tests;
+#[cfg(test)]
 mod profiles_tests;
 #[cfg(test)]
 mod verify_tests;
