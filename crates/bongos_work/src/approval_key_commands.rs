@@ -239,12 +239,28 @@ fn re_enroll_approval_root(_: &mut Workspace, window: &mut Window, cx: &mut Cont
         return;
     };
     let re_enrolling = approval_keys::re_enroll_approval_root(marker, approver, cx);
+    // Each open project pins the root too, in its own state.
+    let repos: Vec<_> = open_repos(cx)
+        .iter()
+        .map(|loaded| loaded.repo().clone())
+        .collect();
     let message = cx.background_spawn(async move {
         match re_enrolling.await {
-            Ok(re_enrolled) => format!(
-                "The approval root {} is now the pinned root",
-                re_enrolled.root_key_id
-            ),
+            Ok(re_enrolled) => {
+                let mut message = format!(
+                    "The approval root {} is now the pinned root",
+                    re_enrolled.root_key_id
+                );
+                for repo in &repos {
+                    if let Err(error) = repo.repin_approval_root(&re_enrolled.root_key_id) {
+                        message.push_str(&format!(
+                            "; the project {} keeps its pinned root: {error:#}",
+                            repo.location().id
+                        ));
+                    }
+                }
+                message
+            }
             Err(error) => format!("{error}"),
         }
     });

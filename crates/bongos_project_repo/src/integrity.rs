@@ -512,6 +512,21 @@ impl ProjectRepo {
         }
     }
 
+    /// Pins `root_key_id` as the project's approvers root, after the person re-enrolled the root
+    /// of the trusted approvers: only a project that pinned one already (its first landing with
+    /// evidence did) is changed, in one state transaction. Returns whether the pin changed. Fails
+    /// when this process does not hold the project's writer.
+    pub fn repin_approval_root(&self, root_key_id: &str) -> anyhow::Result<bool> {
+        let writer = self.writer_or_error()?;
+        writer.transact(|tx| match tx.meta(APPROVAL_ROOT_KEY_ID_KEY)? {
+            Some(pinned) if pinned != root_key_id => {
+                tx.set_meta(APPROVAL_ROOT_KEY_ID_KEY, root_key_id)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        })
+    }
+
     /// Reads the `approval_integrity.enforce` setting, when the app has it.
     pub(crate) fn read_integrity_setting(&self, cx: &gpui::App) {
         use ::settings::Settings as _;
