@@ -888,6 +888,8 @@ Emacs is the default base keymap, so a fresh install has these keys with no sett
 editors; terminals keep their own keys except C-c, C-g and the C-x chords C-x C-c, C-x C-f,
 C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS, Command is Meta by default; see [Command or Option as Meta on macOS](docs/macos-meta-key.md).
 
+Chords that macOS or the app swallow are different under Command as Meta: a Command chord runs the Meta command instead of its macOS action, and the macOS action moves to an Emacs key or `M-x` (the doc above lists each). Full screen (`ctrl-cmd-f`) is reachable as `fn-f` or `M-x`, and recent branches (`cmd-ctrl-b`) is reachable through `M-x` only.
+
 | Key | Command |
 |---|---|
 | C-f, C-b, C-n, C-p | forward-char, backward-char, next-line, previous-line |
@@ -896,7 +898,12 @@ C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere 
 | M-<, M->, C-x [, C-x ] | beginning and end of the buffer (M-< and M-> push the mark first) |
 | C-v, M-v | scroll down, scroll up |
 | M-{, M-} | backward and forward paragraph |
-| M-g | goto-line (a prompt in the minibuffer, with a preview) |
+| M-g g, M-g M-g | goto-line (a prompt in the minibuffer, with a preview); M-g is a prefix |
+| M-g n, M-g p | next-error, previous-error (the next and previous diagnostic) |
+| M-a, M-e | backward-sentence, forward-sentence (with the region active they extend it) |
+| C-M-f, C-M-b | forward-sexp, backward-sexp |
+| M-,  | xref-go-back |
+| C-M-v, C-M-S-v | scroll-other-window, scroll-other-window-down |
 | C-l, M-r | recenter, reposition |
 | C-s, C-r | isearch |
 | M-%, C-M-% | query-replace, query-replace-regexp |
@@ -910,6 +917,12 @@ C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere 
 | C-k, C-w, M-w, C-y | kill line, kill region or line, copy, yank |
 | M-y | yank-pop: right after a yank, replace the yanked text with the previous entry of the kill ring |
 | M-Y | browse-kill-ring: pick an entry from the kill ring in the minibuffer strip |
+| M-k | kill-sentence |
+| M-/ | dabbrev-expand: complete the word before the cursor from words in the buffer |
+| M-h, M-@, C-M-@ | mark-paragraph (`C-c h` is the stand-in), mark-word, mark-sexp |
+| M-\ | delete-horizontal-space |
+| M-j, C-M-j | default-indent-new-line (continues a comment) |
+| C-M-\ | indent-region |
 | C-M-k | kill-whole-line |
 | C-M-w | append-next-kill: the next kill is added to the last entry |
 | C-o | open line: insert a newline after the cursor and stay before it |
