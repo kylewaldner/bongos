@@ -99,7 +99,8 @@ fn target_of(scope: &Scope, cx: &App) -> Result<Target, String> {
     if !dir.is_dir() {
         return Err(NO_FOLDER_MESSAGE.to_string());
     }
-    task.check_writable().map_err(|refused| refused.to_string())?;
+    task.check_writable()
+        .map_err(|refused| refused.to_string())?;
     let task_id = task
         .id()
         .ok_or_else(|| "This task has no id.".to_string())?
@@ -190,7 +191,11 @@ fn with_scope(
             let candidates = chosen
                 .into_iter()
                 .map(|scope| {
-                    let secondary = if scope.archived { "archived" } else { "project" };
+                    let secondary = if scope.archived {
+                        "archived"
+                    } else {
+                        "project"
+                    };
                     Candidate::new(scope_label(&scope).to_string(), scope).secondary(secondary)
                 })
                 .collect();
@@ -413,10 +418,7 @@ pub(crate) fn add_link_with_prefix(
 }
 
 fn is_notion(url: &str) -> bool {
-    matches!(
-        infer_kind(url),
-        Some(LinkKind::Page | LinkKind::Database)
-    )
+    matches!(infer_kind(url), Some(LinkKind::Page | LinkKind::Database))
 }
 
 fn ask_link_url(scope: Scope, window: &mut Window, cx: &mut App) {
@@ -634,13 +636,7 @@ fn settle(state: &SharedLink, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn save_link(
-    state: &SharedLink,
-    title: String,
-    kind: LinkKind,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn save_link(state: &SharedLink, title: String, kind: LinkKind, window: &mut Window, cx: &mut App) {
     let (target, url) = {
         let mut state = state.borrow_mut();
         state.confirmed = true;

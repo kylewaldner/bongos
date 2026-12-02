@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ::fs::RealFs;
 use bongos_emacs_model::prefix_arg::PrefixArg;
 use bongos_minibuffer::SessionView;
 use bongos_notes_model::{LinkKind, NoteLink};
@@ -16,7 +17,6 @@ use bongos_work::model::PersonAtKeyboard;
 use bongos_work::model::commands::{self, Context as WorkContext};
 use bongos_work::{Focus, WorkDirs, WorkStore};
 use editor::Editor;
-use ::fs::RealFs;
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, ClipboardItem, Entity, Focusable as _, Task,
@@ -29,11 +29,11 @@ use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
 use crate::commands::{
-    FETCHING_STATUS, FETCH_FAILED_STATUS, SCOPE_HOST, TITLE_HOST, URL_HOST, DEFAULT_HOST,
+    DEFAULT_HOST, FETCH_FAILED_STATUS, FETCHING_STATUS, SCOPE_HOST, TITLE_HOST, URL_HOST,
     new_with_prefix, no_default_message,
 };
-use crate::notion::{FakeNotionBridge, NotionBridge, set_notion_bridge};
 use crate::notes;
+use crate::notion::{FakeNotionBridge, NotionBridge, set_notion_bridge};
 use crate::scope::Scope;
 
 const NOTION_URL: &str = "https://www.notion.so/acme/Spec-0123456789abcdef";
@@ -196,8 +196,9 @@ impl Scene {
     }
 
     fn view(&mut self) -> Option<Entity<SessionView>> {
-        self.workspace
-            .read_with(&self.cx, |workspace, cx| workspace.active_modal::<SessionView>(cx))
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace.active_modal::<SessionView>(cx)
+        })
     }
 
     async fn wait_prompt(&mut self, prompt: &str) -> Entity<SessionView> {
@@ -268,7 +269,10 @@ impl Scene {
                     && item
                         .project_path(cx)
                         .and_then(|project_path| {
-                            workspace.project().read(cx).absolute_path(&project_path, cx)
+                            workspace
+                                .project()
+                                .read(cx)
+                                .absolute_path(&project_path, cx)
                         })
                         .is_some_and(|opened| opened == path)
             })
@@ -342,10 +346,15 @@ async fn c_u_creates_the_project_note(cx: &mut TestAppContext) {
         });
     scene.wait_prompt("Note title: ").await;
     scene.answer("Invoicing overview");
-    scene.wait_message("Created project.md (default note)").await;
+    scene
+        .wait_message("Created project.md (default note)")
+        .await;
     let path = scene.project_dir.join("notes/project.md");
     scene.wait_open(&path).await;
-    assert_eq!(fs::read_to_string(&path).unwrap(), "# Invoicing overview\n\n");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Invoicing overview\n\n"
+    );
     assert!(!scene.leaf_dir.join("notes").exists());
 }
 
