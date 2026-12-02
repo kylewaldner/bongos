@@ -13,7 +13,7 @@ use bongos_minibuffer::{Outcome, Session, strict_yes_or_no};
 use editor::Editor;
 use futures::channel::oneshot;
 use gpui::{App, Context, Window};
-use workspace::{MinibufferMessageKind, MinibufferRouting, Workspace};
+use workspace::{ItemHandle, MinibufferMessageKind, MinibufferRouting, Workspace};
 
 use crate::registry::ScratchBuffers;
 
@@ -61,15 +61,16 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// Asks for the file to save the active item to when it is a discardable buffer's editor;
-/// returns `None` for anything else, so the usual prompt asks.
+/// Asks for the file to save `item` to when it is a discardable buffer's editor; returns `None`
+/// for anything else (or no item), so the usual prompt asks.
 pub fn prompt_for_path(
     workspace: &mut Workspace,
+    item: Option<&dyn ItemHandle>,
     suggested_name: Option<String>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<oneshot::Receiver<Answer>> {
-    let editor = workspace.active_item(cx)?.downcast::<Editor>()?;
+    let editor = item?.downcast::<Editor>()?;
     let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
     if !buffer.read(cx).is_discardable() {
         return None;

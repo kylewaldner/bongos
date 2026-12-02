@@ -1324,11 +1324,13 @@ type PromptForNewPath = Box<
     ) -> oneshot::Receiver<Option<Vec<PathBuf>>>,
 >;
 
-/// Asks for the path to save the active item to in place of the usual prompt, given the
-/// suggested name. `None` lets the usual prompt ask.
+/// Asks for the path to save the given item to in place of the usual prompt, given the
+/// suggested name. The item is `None` when the caller saves no particular item. `None` lets the
+/// usual prompt ask.
 pub type NewPathPromptOverride = Box<
     dyn Fn(
         &mut Workspace,
+        Option<&dyn ItemHandle>,
         Option<String>,
         &mut Window,
         &mut Context<Workspace>,
@@ -3182,10 +3184,12 @@ impl Workspace {
         }
     }
 
+    /// Asks for the path to save `item` to (`None` when no particular item is saved).
     pub fn prompt_for_new_path(
         &mut self,
         lister: DirectoryLister,
         suggested_name: Option<String>,
+        item: Option<Box<dyn ItemHandle>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Option<Vec<PathBuf>>> {
@@ -3199,7 +3203,13 @@ impl Workspace {
                 .new_path_prompt_override
                 .take()
                 .and_then(|prompt| {
-                    let answer = prompt(workspace, suggested_name.clone(), window, cx);
+                    let answer = prompt(
+                        workspace,
+                        item.as_deref(),
+                        suggested_name.clone(),
+                        window,
+                        cx,
+                    );
                     workspace.new_path_prompt_override = Some(prompt);
                     answer
                 });

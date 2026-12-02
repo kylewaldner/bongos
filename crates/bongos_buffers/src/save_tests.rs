@@ -5,19 +5,25 @@ use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 use bongos_minibuffer::SessionView;
 use editor::Editor;
 use gpui::{
-    Action, BorrowAppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext,
-    VisualTestContext, WindowHandle,
+    Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding,
+    TestAppContext, VisualTestContext, WindowHandle,
 };
 use language::{Buffer, Language, LanguageConfig, LanguageMatcher};
 use project::{Fs, Project};
 use serde_json::json;
 use settings::SettingsStore;
-use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
+use workspace::{
+    AppState, ItemHandle, MinibufferRouting, MultiWorkspace, Pane, SaveIntent, SplitDirection,
+    Workspace,
+};
 use zed_actions::minibuffer;
 
 use crate::actions::Scratch;
 use crate::registry::{ScratchAddon, ScratchBuffers};
-use crate::save::{OVERWRITE_HOST, WRITE_FILE_HOST, missing_directory_message, prompt_for_path};
+use crate::save::{
+    OTHER_PROJECT_MESSAGE, OVERWRITE_HOST, WRITE_FILE_HOST, missing_directory_message,
+    prompt_for_path,
+};
 
 struct World {
     workspace: Entity<Workspace>,
@@ -357,7 +363,15 @@ async fn save_as_on_a_file_buffer_keeps_the_file_dialog(cx: &mut TestAppContext)
     let answered = world
         .workspace
         .update_in(&mut world.cx, |workspace, window, cx| {
-            prompt_for_path(workspace, Some("notes.txt".to_string()), window, cx).is_some()
+            let item = workspace.active_item(cx).expect("notes.txt is active");
+            prompt_for_path(
+                workspace,
+                Some(item.as_ref()),
+                Some("notes.txt".to_string()),
+                window,
+                cx,
+            )
+            .is_some()
         });
     assert!(!answered, "the scratch prompt does not answer for a file");
     assert!(!world.prompt_open());
@@ -368,6 +382,86 @@ async fn save_as_on_a_file_buffer_keeps_the_file_dialog(cx: &mut TestAppContext)
     assert!(!world.prompt_open(), "the minibuffer does not");
     world.cx.simulate_new_path_selection(|_| None);
     world.cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn saving_an_untitled_file_in_another_pane_keeps_the_file_dialog(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let scratch = world.scratch_with("draft");
+    let project = world
+        .cx
+        .read(|cx| world.workspace.read(cx).project().clone());
+    let (scratch_pane, other_pane, untitled) =
+        world
+            .workspace
+            .update_in(&mut world.cx, |workspace, window, cx| {
+                let scratch_pane = workspace.active_pane().clone();
+                let other_pane =
+                    workspace.split_pane(scratch_pane.clone(), SplitDirection::Right, window, cx);
+                let buffer = project.update(cx, |project, cx| {
+                    project.create_local_buffer("", None, false, cx)
+                });
+                let untitled = cx.new(|cx| {
+                    let mut editor = Editor::for_buffer(buffer, Some(project.clone()), window, cx);
+                    editor.insert("unsaved", window, cx);
+                    editor
+                });
+                other_pane.update(cx, |pane, cx| {
+                    pane.add_item(Box::new(untitled.clone()), false, false, None, window, cx)
+                });
+                (scratch_pane, other_pane, untitled)
+            });
+    world
+        .cx
+        .update(|window, cx| window.focus(&scratch.focus_handle(cx), cx));
+    world.cx.run_until_parked();
+    world.cx.read(|cx| {
+        assert_eq!(world.workspace.read(cx).active_pane(), &scratch_pane);
+        assert!(untitled.read(cx).buffer().read(cx).is_dirty(cx));
+    });
+
+    // The way Save All saves an item of a pane that is not the active one.
+    let item: Box<dyn ItemHandle> = Box::new(untitled.clone());
+    let pane = other_pane.downgrade();
+    let save = world.cx.update(|window, cx| {
+        window.spawn(cx, async move |cx| {
+            Pane::save_item(project, &pane, item.as_ref(), SaveIntent::Save, cx).await
+        })
+    });
+    world.cx.run_until_parked();
+
+    assert!(!world.prompt_open(), "the minibuffer does not ask");
+    assert!(world.cx.did_prompt_for_new_path(), "the file dialog asks");
+    world.cx.simulate_new_path_selection(|_| None);
+    world.cx.run_until_parked();
+    assert!(!save.await.expect("the save ends"), "nothing is saved");
+    world.assert_still_scratch(&scratch, "draft");
+}
+
+#[gpui::test]
+async fn saving_a_scratch_of_another_project_saves_nothing_and_says_so(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let foreign = world.cx.update(|window, cx| {
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local("draft", cx);
+            buffer.set_discardable(true, cx);
+            buffer
+        });
+        cx.new(|cx| Editor::for_buffer(buffer, None, window, cx))
+    });
+
+    let answer = world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            let item: Box<dyn ItemHandle> = Box::new(foreign.clone());
+            prompt_for_path(workspace, Some(item.as_ref()), None, window, cx)
+        })
+        .expect("the scratch prompt answers for a discardable buffer");
+    world.cx.run_until_parked();
+
+    assert_eq!(answer.await.ok().flatten(), None, "no path");
+    assert_eq!(world.messages(), [OTHER_PROJECT_MESSAGE]);
+    assert!(!world.prompt_open());
 }
 
 #[gpui::test]
