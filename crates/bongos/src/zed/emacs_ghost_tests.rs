@@ -1,0 +1,675 @@
+//! Ghost keybindings under the Emacs profile: inherited rows (from `default-*.json`) that an
+//! Emacs claim shadows. The profile drops the rows that are ghosts in every shipped focus path;
+//! the guard here checks the result with gpui's real matcher, independently of the filter.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+
+use gpui::{
+    App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, KeyContext, Keymap,
+    Keystroke, TestAppContext,
+};
+use serde_json::Value;
+use settings::emacs_ghosts::{
+    EMACS_GLOBAL_KEYS, EMACS_INHERITED_ALLOW, SHIPPED_CONTEXT_STACKS, UNSHIPPED_CONTEXTS,
+    find_ghosts,
+};
+use settings::{
+    BaseKeymap, GhostFilter, KeybindSource, KeymapFile, KeymapFileLoadResult, KeymapPart,
+    MetaModifier, profile_keymap_for_platform,
+};
+
+use super::tests::init_keymap_test;
+
+/// Set this variable to rewrite the checked-in drops snapshots.
+const UPDATE_VARIABLE: &str = "BONGOS_UPDATE_GHOST_DROPS";
+
+/// The marker line before the partial ghosts in a drops snapshot.
+const PARTIAL_HEADER: &str = "# partial";
+
+/// The shipped keymap assets whose rows the ghost model reads.
+const MODELED_ASSETS: &[&str] = &[
+    "keymaps/default-linux.json",
+    "keymaps/default-macos.json",
+    "keymaps/linux/emacs.json",
+    "keymaps/macos/emacs.json",
+    "keymaps/specific-overrides.json",
+    "keymaps/specific-overrides-macos.json",
+];
+
+/// What a part of the Emacs profile is to the ghost model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartKind {
+    /// The default keymap, which the Emacs profile inherits.
+    Inherited,
+    /// The Emacs keymap or the overrides, which bongos owns.
+    Claim,
+    /// Any other part (vim).
+    Other,
+}
+
+fn part_kind(part: &KeymapPart) -> PartKind {
+    match part {
+        KeymapPart::Asset { path, .. } if path.starts_with("keymaps/default-") => {
+            PartKind::Inherited
+        }
+        KeymapPart::Asset { path, .. }
+            if path.ends_with("/emacs.json") || path.contains("specific-overrides") =>
+        {
+            PartKind::Claim
+        }
+        _ => PartKind::Other,
+    }
+}
+
+fn without_ghost_filter(part: KeymapPart) -> KeymapPart {
+    match part {
+        KeymapPart::Asset {
+            path,
+            source,
+            transform,
+            ..
+        } => KeymapPart::Asset {
+            path,
+            source,
+            transform,
+            ghosts: GhostFilter::None,
+        },
+        leader => leader,
+    }
+}
+
+/// The first keystrokes the translated rows take under Command as Meta, as the app computes them.
+fn taken_of(parts: &[KeymapPart], meta: MetaModifier) -> HashSet<String> {
+    let mut taken = HashSet::new();
+    if meta == MetaModifier::Command {
+        for part in parts {
+            taken.extend(part.translated_first_keystrokes().unwrap());
+        }
+    }
+    taken
+}
+
+/// Each part of a profile loaded on its own, in load order, as the app loads it; with
+/// `filtered` false the default part keeps its ghosts.
+fn load_parts(
+    base: BaseKeymap,
+    vim_enabled: bool,
+    macos: bool,
+    meta: MetaModifier,
+    filtered: bool,
+    cx: &App,
+) -> Vec<(PartKind, Vec<KeyBinding>)> {
+    let parts = profile_keymap_for_platform(base, vim_enabled, macos, meta);
+    let taken = taken_of(&parts, meta);
+    parts
+        .into_iter()
+        .map(|part| {
+            let part = if filtered {
+                part
+            } else {
+                without_ghost_filter(part)
+            };
+            (
+                part_kind(&part),
+                part.load_with_taken(&taken, cx).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn normalize_keys(keys: &str) -> String {
+    keys.split_whitespace()
+        .map(|key| match Keystroke::parse(key) {
+            Ok(keystroke) => keystroke.unparse(),
+            Err(_) => key.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn keys_of(binding: &KeyBinding) -> String {
+    binding
+        .keystrokes()
+        .iter()
+        .map(|keystroke| keystroke.inner().unparse())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A binding as text, for comparing binding lists.
+fn describe(binding: &KeyBinding) -> String {
+    format!(
+        "{} | {} | {} {} | {:?}",
+        binding
+            .predicate()
+            .map(|predicate| predicate.to_string())
+            .unwrap_or_default(),
+        keys_of(binding),
+        binding.action().name(),
+        binding.action_input().unwrap_or_default(),
+        binding.meta(),
+    )
+}
+
+fn describe_all(bindings: &[KeyBinding]) -> Vec<String> {
+    bindings.iter().map(describe).collect()
+}
+
+fn predicate_of(context: &str) -> Option<KeyBindingContextPredicate> {
+    (!context.trim().is_empty()).then(|| KeyBindingContextPredicate::parse(context).unwrap())
+}
+
+fn action_name_of(action: &str) -> String {
+    match serde_json::from_str::<Value>(action) {
+        Ok(Value::String(name)) => name,
+        Ok(Value::Array(items)) => items
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        _ => action.to_string(),
+    }
+}
+
+/// An inherited row the guard lets through: allow-listed everywhere, or a listed partial ghost
+/// in the stacks the snapshot names.
+struct Exemption {
+    predicate: Option<KeyBindingContextPredicate>,
+    keys: String,
+    action: String,
+    /// `None` for every stack.
+    stacks: Option<BTreeSet<String>>,
+}
+
+impl Exemption {
+    fn covers(&self, binding: &KeyBinding, stack: &str) -> bool {
+        binding.predicate().as_deref() == self.predicate.as_ref()
+            && keys_of(binding) == self.keys
+            && binding.action().name() == self.action
+            && self
+                .stacks
+                .as_ref()
+                .is_none_or(|stacks| stacks.contains(stack))
+    }
+}
+
+fn exemptions(partial_section: &str) -> Vec<Exemption> {
+    let mut exemptions: Vec<Exemption> = EMACS_INHERITED_ALLOW
+        .iter()
+        .map(|allowed| Exemption {
+            predicate: predicate_of(allowed.context),
+            keys: normalize_keys(allowed.keystrokes),
+            action: allowed.action.to_string(),
+            stacks: None,
+        })
+        .collect();
+    for line in partial_section.lines() {
+        let fields: Vec<&str> = line.splitn(4, " | ").collect();
+        let [context, keys, action, stacks] = fields[..] else {
+            panic!("a partial line has four fields: {line}");
+        };
+        exemptions.push(Exemption {
+            predicate: predicate_of(context),
+            keys: normalize_keys(keys),
+            action: action_name_of(action),
+            stacks: Some(stacks.split("; ").map(str::to_string).collect()),
+        });
+    }
+    exemptions
+}
+
+/// The inherited bindings an Emacs claim leaves reachable, one message per key, stack and
+/// action: an inherited binding that resolves after a claim on the same keys, that resolves on
+/// the single key of a claimed prefix (so it runs only on the prefix timeout), or that resolves
+/// on an `EMACS_GLOBAL_KEYS` key. Allow-listed rows and the snapshot's partial ghosts, in the
+/// stacks it lists for them, are exempt. Uses gpui's `Keymap` matcher only.
+fn emacs_ghost_violations(
+    parts: &[(PartKind, Vec<KeyBinding>)],
+    stacks: &[&[&str]],
+    partial_section: &str,
+) -> Vec<String> {
+    // The part kind rides on the binding's meta, so it survives the matcher; any value but the
+    // user's keeps gpui's built-in binding rules.
+    const KIND_META: u32 = 1000;
+    let kind_meta = |kind: PartKind| KeyBindingMetaIndex(KIND_META + kind as u32);
+    let mut tagged = Vec::new();
+    for (kind, bindings) in parts {
+        for binding in bindings {
+            let mut binding = binding.clone();
+            binding.set_meta(kind_meta(*kind));
+            tagged.push(binding);
+        }
+    }
+    let claims: Vec<&KeyBinding> = tagged
+        .iter()
+        .filter(|binding| binding.meta() == Some(kind_meta(PartKind::Claim)))
+        .filter(|binding| !gpui::is_no_action(binding.action()))
+        .filter(|binding| !gpui::is_unbind(binding.action()))
+        .collect();
+
+    // One keymap per first keystroke: a binding can only match input that starts with its own
+    // first keystroke, so each smaller keymap resolves exactly like the whole one.
+    let mut by_first: HashMap<String, Vec<KeyBinding>> = HashMap::new();
+    for binding in &tagged {
+        let first = binding.keystrokes()[0].inner().unparse();
+        by_first.entry(first).or_default().push(binding.clone());
+    }
+    let keymaps: HashMap<String, Keymap> = by_first
+        .into_iter()
+        .map(|(first, bindings)| (first, Keymap::new(bindings)))
+        .collect();
+    let global_keys: Vec<String> = EMACS_GLOBAL_KEYS
+        .iter()
+        .map(|keys| normalize_keys(keys))
+        .collect();
+    let exemptions = exemptions(partial_section);
+
+    let mut messages = BTreeSet::new();
+    for stack in stacks {
+        let description = stack.join(" > ");
+        let contexts: Vec<KeyContext> = stack
+            .iter()
+            .map(|context| KeyContext::parse(context).unwrap())
+            .collect();
+        let enabled = |binding: &KeyBinding| match binding.predicate() {
+            Some(predicate) => predicate.depth_of(&contexts).is_some(),
+            None => true,
+        };
+        // Each claimed sequence, and the single first key of each claimed prefix.
+        let mut exact_inputs = BTreeSet::new();
+        let mut prefix_keys = BTreeSet::new();
+        for claim in claims.iter().filter(|claim| enabled(claim)) {
+            let keys: Vec<Keystroke> = claim
+                .keystrokes()
+                .iter()
+                .map(|keystroke| keystroke.inner().clone())
+                .collect();
+            if keys.len() >= 2 {
+                prefix_keys.insert(keys[0].unparse());
+            }
+            exact_inputs.insert(keys.iter().map(Keystroke::unparse).collect::<Vec<_>>());
+        }
+        for key in &global_keys {
+            exact_inputs.insert(vec![key.clone()]);
+        }
+        for key in &prefix_keys {
+            exact_inputs.insert(vec![key.clone()]);
+        }
+
+        for input in exact_inputs {
+            let Some(keymap) = keymaps.get(&input[0]) else {
+                continue;
+            };
+            let keystrokes: Vec<Keystroke> = input
+                .iter()
+                .map(|key| Keystroke::parse(key).unwrap())
+                .collect();
+            let (bindings, _) = keymap.bindings_for_input(&keystrokes, &contexts);
+            let input = input.join(" ");
+            let whole_key_is_claimed =
+                global_keys.contains(&input) || prefix_keys.contains(&input);
+            let mut after_claim = false;
+            for binding in &bindings {
+                if binding.meta() == Some(kind_meta(PartKind::Claim)) {
+                    after_claim = true;
+                    continue;
+                }
+                if binding.meta() != Some(kind_meta(PartKind::Inherited)) {
+                    continue;
+                }
+                if !(after_claim || whole_key_is_claimed) {
+                    continue;
+                }
+                if exemptions
+                    .iter()
+                    .any(|exemption| exemption.covers(binding, &description))
+                {
+                    continue;
+                }
+                messages.insert(format!(
+                    "{input} in {description} resolves to inherited {}; drop it, bind the key \
+                     in emacs.json, or allow-list it with a reason",
+                    binding.action().name()
+                ));
+            }
+        }
+    }
+    messages.into_iter().collect()
+}
+
+fn snapshot_path(macos: bool) -> PathBuf {
+    let platform = if macos { "macos" } else { "linux" };
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("test_data/emacs_dropped_inherited_{platform}.txt"))
+}
+
+/// The drops snapshot for a platform (Option as Meta on macOS), rendered from the filter's report.
+fn render_snapshot(macos: bool) -> String {
+    let parts = profile_keymap_for_platform(BaseKeymap::Emacs, false, macos, MetaModifier::Alt);
+    let taken = taken_of(&parts, MetaModifier::Alt);
+    let (inherited, claims) = parts[0].ghost_filter_input(&taken).unwrap().unwrap();
+    let report = find_ghosts(
+        &inherited,
+        &claims,
+        SHIPPED_CONTEXT_STACKS,
+        EMACS_INHERITED_ALLOW,
+    );
+    let platform = if macos { "macOS" } else { "Linux" };
+    let mut text = format!(
+        "# Inherited rows the Emacs keymap drops on {platform}, one per line: \
+         context | keys | action.\n\
+         # Regenerate with {UPDATE_VARIABLE}=1.\n"
+    );
+    for row in &report.dropped {
+        text.push_str(&format!(
+            "{} | {} | {}\n",
+            row.context, row.keystrokes, row.action
+        ));
+    }
+    text.push_str(&format!(
+        "{PARTIAL_HEADER}: kept, ghosts only in the listed stacks: \
+         context | keys | action | stacks\n"
+    ));
+    for row in &report.partial {
+        text.push_str(&format!(
+            "{} | {} | {} | {}\n",
+            row.context,
+            row.keystrokes,
+            row.action,
+            row.ghost_in.join("; ")
+        ));
+    }
+    text
+}
+
+/// The partial ghost lines of a snapshot.
+fn partial_section(snapshot: &str) -> String {
+    let (_, partial) = snapshot
+        .split_once(PARTIAL_HEADER)
+        .expect("the snapshot has a partial section");
+    partial.lines().skip(1).collect::<Vec<_>>().join("\n")
+}
+
+fn checked_in_partial(macos: bool) -> String {
+    partial_section(&std::fs::read_to_string(snapshot_path(macos)).unwrap())
+}
+
+fn assert_no_ghosts(macos: bool, meta: MetaModifier, cx: &TestAppContext) {
+    let (parts, app) = cx.update(|cx| {
+        (
+            load_parts(BaseKeymap::Emacs, false, macos, meta, true, cx),
+            super::profile_key_bindings(BaseKeymap::Emacs, false, macos, meta, cx),
+        )
+    });
+    // The parts, loaded one by one, are exactly what the app binds.
+    let concatenated: Vec<KeyBinding> = parts
+        .iter()
+        .flat_map(|(_, bindings)| bindings.clone())
+        .collect();
+    assert_eq!(describe_all(&concatenated), describe_all(&app));
+    let violations =
+        emacs_ghost_violations(&parts, SHIPPED_CONTEXT_STACKS, &checked_in_partial(macos));
+    assert!(
+        violations.is_empty(),
+        "macos={macos} meta={meta:?}:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[gpui::test]
+async fn no_inherited_ghost_on_linux(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    assert_no_ghosts(false, MetaModifier::Alt, cx);
+}
+
+#[gpui::test]
+async fn no_inherited_ghost_on_macos_with_option_as_meta(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    assert_no_ghosts(true, MetaModifier::Alt, cx);
+}
+
+#[gpui::test]
+async fn no_inherited_ghost_on_macos_with_command_as_meta(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    assert_no_ghosts(true, MetaModifier::Command, cx);
+}
+
+#[gpui::test]
+async fn the_guard_reports_ghosts_it_is_given(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let partial = checked_in_partial(false);
+    let unfiltered = cx.update(|cx| {
+        load_parts(
+            BaseKeymap::Emacs,
+            false,
+            false,
+            MetaModifier::Alt,
+            false,
+            cx,
+        )
+    });
+    let violations = emacs_ghost_violations(&unfiltered, SHIPPED_CONTEXT_STACKS, &partial);
+    let new_file = "ctrl-n in Workspace > Dock > Terminal resolves to inherited \
+                    workspace::NewFile; drop it, bind the key in emacs.json, or allow-list it \
+                    with a reason";
+    assert!(
+        violations.iter().any(|message| message == new_file),
+        "{}",
+        violations.join("\n")
+    );
+
+    let mut injected = cx.update(|cx| {
+        load_parts(BaseKeymap::Emacs, false, false, MetaModifier::Alt, true, cx)
+    });
+    let cut = cx.update(|cx| {
+        match KeymapFile::load(
+            r#"[{"context": "Workspace", "bindings": {"ctrl-x": "editor::Cut"}}]"#,
+            cx,
+        ) {
+            KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            _ => panic!("the injected row does not load"),
+        }
+    });
+    let (kind, inherited) = &mut injected[0];
+    assert_eq!(*kind, PartKind::Inherited);
+    inherited.extend(cut);
+    let violations = emacs_ghost_violations(&injected, SHIPPED_CONTEXT_STACKS, &partial);
+    let cut = "ctrl-x in Workspace > Pane > Editor mode=full extension=kt resolves to \
+               inherited editor::Cut; drop it, bind the key in emacs.json, or allow-list it \
+               with a reason";
+    assert!(
+        violations.iter().any(|message| message == cut),
+        "{}",
+        violations.join("\n")
+    );
+    assert!(
+        violations
+            .iter()
+            .all(|message| message.contains("editor::Cut")),
+        "{}",
+        violations.join("\n")
+    );
+}
+
+fn identifiers(predicate: &KeyBindingContextPredicate, out: &mut BTreeSet<String>) {
+    match predicate {
+        KeyBindingContextPredicate::Identifier(name) => {
+            out.insert(name.to_string());
+        }
+        KeyBindingContextPredicate::Equal(..) | KeyBindingContextPredicate::NotEqual(..) => {}
+        KeyBindingContextPredicate::Not(inner) => identifiers(inner, out),
+        KeyBindingContextPredicate::Descendant(a, b)
+        | KeyBindingContextPredicate::And(a, b)
+        | KeyBindingContextPredicate::Or(a, b) => {
+            identifiers(a, out);
+            identifiers(b, out);
+        }
+    }
+}
+
+#[test]
+fn every_context_in_the_keymaps_is_modeled() {
+    let stacks: Vec<KeyContext> = SHIPPED_CONTEXT_STACKS
+        .iter()
+        .flat_map(|stack| stack.iter())
+        .map(|context| KeyContext::parse(context).unwrap())
+        .collect();
+    let mut missing = Vec::new();
+    for asset in MODELED_ASSETS {
+        let mut names = BTreeSet::new();
+        for section in KeymapFile::asset_sections(asset).unwrap() {
+            let Some(context) = section.get("context").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(predicate) = predicate_of(context) {
+                identifiers(&predicate, &mut names);
+            }
+        }
+        for name in names {
+            let modeled = stacks.iter().any(|context| context.contains(&name))
+                || UNSHIPPED_CONTEXTS
+                    .iter()
+                    .any(|(unshipped, _)| *unshipped == name);
+            if !modeled {
+                missing.push(format!("{name} (in {asset})"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "add a stack to SHIPPED_CONTEXT_STACKS, or the context to UNSHIPPED_CONTEXTS with a \
+         reason:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn the_drops_snapshots_match_the_keymaps() {
+    for macos in [false, true] {
+        let rendered = render_snapshot(macos);
+        let path = snapshot_path(macos);
+        if std::env::var_os(UPDATE_VARIABLE).is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &rendered).unwrap();
+            continue;
+        }
+        let checked_in = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            checked_in == rendered,
+            "{} is out of date with the keymaps: rerun this test with {UPDATE_VARIABLE}=1 to \
+             rewrite it, review the dropped rows, then commit the file",
+            path.display()
+        );
+    }
+}
+
+#[gpui::test]
+async fn user_rows_bind_dropped_keys(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let user_json = r#"[
+        {"context": "Workspace", "bindings": {"ctrl-n": "workspace::NewFile"}},
+        {"context": "Editor", "bindings": {"ctrl-x": "editor::Cut"}}
+    ]"#;
+    for macos in [false, true] {
+        let (parts, user) = cx.update(|cx| {
+            let parts = load_parts(BaseKeymap::Emacs, false, macos, MetaModifier::Alt, true, cx);
+            let user = match KeymapFile::load(user_json, cx) {
+                KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+                _ => panic!("the user keymap does not load"),
+            };
+            (parts, user)
+        });
+        // Both keys are dropped from the inherited part.
+        let inherited = &parts[0].1;
+        for (keys, action) in [("ctrl-n", "workspace::NewFile"), ("ctrl-x", "editor::Cut")] {
+            assert!(
+                !inherited
+                    .iter()
+                    .any(|binding| keys_of(binding) == keys && binding.action().name() == action),
+                "macos={macos}: inherited {keys} {action} is still loaded"
+            );
+        }
+        let mut bindings: Vec<KeyBinding> = parts
+            .into_iter()
+            .flat_map(|(_, bindings)| bindings)
+            .collect();
+        let empty_user = Keymap::new(bindings.clone());
+        bindings.extend(user.into_iter().map(|mut binding| {
+            binding.set_meta(KeybindSource::User.meta());
+            binding
+        }));
+        let keymap = Keymap::new(bindings);
+        for (keys, stack, action) in [
+            ("ctrl-n", &["Workspace"][..], "workspace::NewFile"),
+            (
+                "ctrl-x",
+                &["Workspace", "Pane", "Editor mode=full"][..],
+                "editor::Cut",
+            ),
+        ] {
+            let contexts: Vec<KeyContext> = stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            let input = [Keystroke::parse(keys).unwrap()];
+            let (resolved, _) = keymap.bindings_for_input(&input, &contexts);
+            assert_eq!(
+                resolved.first().map(|binding| binding.action().name()),
+                Some(action),
+                "macos={macos}: {keys}"
+            );
+            let (without_user, _) = empty_user.bindings_for_input(&input, &contexts);
+            assert!(
+                without_user
+                    .iter()
+                    .all(|binding| binding.action().name() != action),
+                "macos={macos}: {keys} resolves to {action} without the user row"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn vscode_and_vim_load_their_parts_unfiltered(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        for vim_enabled in [false, true] {
+            for base in [BaseKeymap::VSCode, BaseKeymap::Vim, BaseKeymap::None] {
+                let parts =
+                    profile_keymap_for_platform(base, vim_enabled, macos, MetaModifier::Alt);
+                let (loaded, unfiltered) = cx.update(|cx| {
+                    let loaded = super::profile_key_bindings(
+                        base,
+                        vim_enabled,
+                        macos,
+                        MetaModifier::Alt,
+                        cx,
+                    );
+                    let mut unfiltered = Vec::new();
+                    for part in &parts {
+                        unfiltered.extend(match *part {
+                            KeymapPart::Asset {
+                                path,
+                                source,
+                                transform,
+                                ghosts,
+                            } => {
+                                assert_eq!(ghosts, GhostFilter::None, "{base:?} {path}");
+                                assert_eq!(transform, settings::PartTransform::None);
+                                KeymapFile::load_asset(path, Some(source), cx).unwrap()
+                            }
+                            leader => leader.load(cx).unwrap(),
+                        });
+                    }
+                    (loaded, unfiltered)
+                });
+                assert_eq!(
+                    describe_all(&loaded),
+                    describe_all(&unfiltered),
+                    "{base:?} vim={vim_enabled} macos={macos}"
+                );
+            }
+        }
+    }
+}
