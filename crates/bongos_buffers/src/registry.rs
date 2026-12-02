@@ -430,7 +430,7 @@ impl ScratchBuffers {
         if let Some(project) = entry.project.upgrade() {
             project.update(cx, |project, cx| project.set_fundamental(buffer, false, cx));
         }
-        let mut editors = vec![entry.editor.clone()];
+        let mut editors = vec![entry.editor];
         for pane in self.all_panes(None, cx) {
             for item in pane.read(cx).items() {
                 if let Some(editor) = editor_of(item.as_ref(), buffer_id, cx)

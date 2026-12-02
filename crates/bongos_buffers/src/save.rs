@@ -12,7 +12,7 @@ use std::{
 use bongos_minibuffer::{Outcome, Session, strict_yes_or_no};
 use editor::Editor;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Context, Window};
+use gpui::{App, Context, Window};
 use workspace::{MinibufferMessageKind, MinibufferRouting, Workspace};
 
 use crate::registry::ScratchBuffers;
