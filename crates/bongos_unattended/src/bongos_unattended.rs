@@ -3,16 +3,82 @@
 
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod wait_command_tests;
+#[cfg(test)]
+mod wait_participant_tests;
 
-use gpui::App;
-use settings::Settings as _;
+use std::rc::Rc;
 
+use bongos_engine_host::{WriterParticipant as _, WriterParticipants};
+use bongos_work::OpenProjectRepos;
+use gpui::{App, Global};
+use settings::{Settings as _, SettingsStore};
+
+pub mod engine_waits;
+pub mod participant;
 pub mod unattended_settings;
+pub mod wait_command;
 
+pub use engine_waits::EngineWaits;
+pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use unattended_settings::UnattendedRunsSettings;
+pub use wait_command::{
+    ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
+};
 
-/// Registers the unattended runs settings. Nothing else starts while `unattended_runs.enabled` is
-/// false.
+/// What this process set up.
+#[derive(Default)]
+struct Registration {
+    /// The writer participant, once `unattended_runs.enabled` turned on.
+    participant: Option<UnattendedParticipant>,
+}
+
+impl Global for Registration {}
+
+/// Whether `unattended_runs.enabled` is on.
+pub fn is_enabled(cx: &App) -> bool {
+    UnattendedRunsSettings::try_get(cx).is_some_and(|settings| settings.enabled)
+}
+
+/// The writer participant of this process, once `unattended_runs.enabled` turned on.
+pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.participant.clone())
+}
+
+/// Registers the unattended runs settings and the `wait` host command (which refuses while the
+/// setting is off), and the writer participant once `unattended_runs.enabled` is on.
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
+    wait_command::register_host_command(cx);
+    sync_registration(cx);
+    cx.observe_global::<SettingsStore>(sync_registration)
+        .detach();
+}
+
+fn sync_registration(cx: &mut App) {
+    if !is_enabled(cx) || participant(cx).is_some() {
+        return;
+    }
+    register_participant(
+        UnattendedParticipant::new(Rc::new(EngineWaits), RECHECK_INTERVAL),
+        cx,
+    );
+}
+
+/// Registers `participant` as this process's writer participant of unattended runs, and starts
+/// it for every project this process already holds the writer of.
+pub fn register_participant(participant: UnattendedParticipant, cx: &mut App) {
+    cx.default_global::<Registration>().participant = Some(participant.clone());
+    WriterParticipants::register(Rc::new(participant.clone()), cx);
+    let writers: Vec<String> = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .filter(|repo| repo.state().and_then(|state| state.writer()).is_some())
+        .map(|repo| repo.location().id.clone())
+        .collect();
+    for project in writers {
+        participant.started(&project, cx);
+    }
 }
