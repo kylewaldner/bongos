@@ -829,6 +829,15 @@ impl WorkflowEngine {
         self
     }
 
+    /// Records `repo` as the open project repository of `run`, as a start from it would.
+    #[cfg(test)]
+    pub(crate) fn place_run(&self, run: &str, repo: ProjectRepo) {
+        self.projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.to_string(), repo);
+    }
+
     /// The same engine merging with `merger`.
     pub fn with_merger(mut self, merger: Merger) -> Self {
         self.merger = merger;

@@ -324,7 +324,7 @@ fn the_runs_on_disk_load_once_at_the_first_work_tree(cx: &mut TestAppContext) {
 }
 
 /// A project repository value over `folder`; nothing is read from it.
-fn project_repo(folder: &std::path::Path) -> bongos_project_repo::ProjectRepo {
+pub(super) fn project_repo(folder: &std::path::Path) -> bongos_project_repo::ProjectRepo {
     let location = bongos_project_repo::Location {
         id: "project-1".to_string(),
         folder: folder.to_path_buf(),
