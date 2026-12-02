@@ -351,6 +351,8 @@ impl RunStatus {
         } else if !state.interrupted.is_empty()
             || !state.open_gates.is_empty()
             || !state.held.is_empty()
+            || !state.questions.is_empty()
+            || !state.blocked.is_empty()
             || state.ending.is_some()
             || state
                 .env_waits
@@ -406,6 +408,16 @@ pub enum WorkflowEvent {
         task_id: String,
         state: RunStatus,
     },
+}
+
+/// A decision a run recorded (`DecisionRecorded`) that the lifecycle had not handed on yet. A
+/// reload hands every decision of a loaded run on again, so whoever keeps them must take a
+/// decision it already has as a no-op.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDecision {
+    pub run: RunId,
+    pub task_id: String,
+    pub decision: bongos_workflow_model::RecordedDecision,
 }
 
 /// The checks of a start that read the machine: agent CLIs, the interpreter and MCP servers.
@@ -1219,6 +1231,9 @@ pub struct Lifecycle<R: Runner> {
     /// run that already waits is an update too.
     statuses: BTreeMap<RunId, (RunStatus, BTreeSet<NodeKey>)>,
     events: Vec<WorkflowEvent>,
+    /// How many decisions of each run were handed on, and those not taken yet.
+    decisions_seen: BTreeMap<RunId, usize>,
+    new_decisions: Vec<NewDecision>,
     /// The files of the projects whose writer moves to another process now: no run starts under
     /// them ([`Self::refuse_starts_under`]).
     moving: Vec<PathBuf>,
@@ -1347,6 +1362,7 @@ impl<R: Runner> Lifecycle<R> {
     pub fn new(runner: R, worktrees: Box<dyn RunWorktrees>, settings: WorkflowsSettings) -> Self {
         let mut runtime = Runtime::new(settings.limits, runner);
         runtime.set_env_waits(settings.env_waits);
+        runtime.set_unattended_rules(settings.unattended_rules.clone());
         Self {
             runtime,
             worktrees,
@@ -1354,6 +1370,8 @@ impl<R: Runner> Lifecycle<R> {
             runs: Vec::new(),
             statuses: BTreeMap::new(),
             events: Vec::new(),
+            decisions_seen: BTreeMap::new(),
+            new_decisions: Vec::new(),
             moving: Vec::new(),
             observed: Vec::new(),
             clock: consent::system_clock(),
@@ -1500,6 +1518,54 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Answers the question held at `key` of `run` ([`Runtime::answer`]): the key resumes its
+    /// session with the answer.
+    pub fn answer(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        answer: &str,
+        by: &str,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .answer(run, key, answer, by)
+            .map_err(|error| match error {
+                RuntimeError::NoQuestion(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("Run {run} has no question waiting at {key}."),
+                    "",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Lets the blocked step `key` of `run` go on ([`Runtime::unblock`]), with an answer that
+    /// resumes it as an answered question does.
+    pub fn unblock(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        by: &str,
+        answer: Option<&str>,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .unblock(run, key, by, answer)
+            .map_err(|error| match error {
+                RuntimeError::NotBlocked(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("Run {run} has no step blocked at {key}."),
+                    "",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        self.note(run);
+        Ok(())
+    }
+
     /// What `run` waits on a person or the environment for ([`RunState::attention`]).
     pub fn attention(&self, run: &str) -> Option<Attention> {
         self.state(run)?.attention()
@@ -1549,12 +1615,19 @@ impl<R: Runner> Lifecycle<R> {
     pub fn set_settings(&mut self, settings: WorkflowsSettings) {
         self.runtime.set_limits(settings.limits);
         self.runtime.set_env_waits(settings.env_waits);
+        self.runtime
+            .set_unattended_rules(settings.unattended_rules.clone());
         self.settings = settings;
     }
 
     /// The events since the last call, oldest first.
     pub fn take_events(&mut self) -> Vec<WorkflowEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The decisions recorded since the last call, in log order.
+    pub fn take_new_decisions(&mut self) -> Vec<NewDecision> {
+        std::mem::take(&mut self.new_decisions)
     }
 
     /// One pass of the run loop ([`Runtime::tick`]); whether anything changed.
@@ -3698,6 +3771,33 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
         let status = RunStatus::of(&state);
+        // A blocked step is retried from its start, in a new session.
+        if !state.blocked.is_empty() && !state.is_over() {
+            let blocked: Vec<NodeKey> = state.blocked.keys().cloned().collect();
+            let key = match node {
+                Some(key) if blocked.contains(&key) => key,
+                Some(key) => {
+                    return Err(Refusal::new(
+                        RefusalKind::WrongState,
+                        format!("The step {key} is not blocked."),
+                        format!("Retry one of: {}.", key_list(&blocked)),
+                    ));
+                }
+                None => match blocked.as_slice() {
+                    [only] => only.clone(),
+                    several => {
+                        return Err(Refusal::new(
+                            RefusalKind::SeveralFailed,
+                            format!("Several steps are blocked: {}.", key_list(several)),
+                            "Pick the one to retry.",
+                        ));
+                    }
+                },
+            };
+            self.runtime.rerun(run, key).map_err(Refusal::runtime)?;
+            self.note(run);
+            return Ok(());
+        }
         if status != RunStatus::Failed {
             return Err(wrong_state(status, "retry a step of"));
         }
@@ -4291,6 +4391,19 @@ impl<R: Runner> Lifecycle<R> {
         let status = RunStatus::of(&state);
         let gates: BTreeSet<NodeKey> = state.open_gates.keys().cloned().collect();
         let task_id = entry.task_id.clone();
+        let seen = self.decisions_seen.entry(run.to_string()).or_default();
+        // A retry's new attempt starts its replayed state afresh: its decisions are new too.
+        if state.decisions.len() < *seen {
+            *seen = 0;
+        }
+        for decision in &state.decisions[*seen..] {
+            self.new_decisions.push(NewDecision {
+                run: run.to_string(),
+                task_id: task_id.clone(),
+                decision: decision.clone(),
+            });
+        }
+        *seen = state.decisions.len();
         if self.statuses.get(run) != Some(&(status, gates.clone())) {
             self.statuses.insert(run.to_string(), (status, gates));
             self.events.push(WorkflowEvent::Changed {

@@ -5823,6 +5823,7 @@ mod tests {
                 "cursor",
                 "debug_panel",
                 "debugger",
+                "decision",
                 "dev",
                 "diagnostics",
                 "edit_prediction",

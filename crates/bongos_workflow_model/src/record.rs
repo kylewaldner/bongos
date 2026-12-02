@@ -398,6 +398,48 @@ pub enum Event {
         #[serde(default)]
         why: String,
     },
+    /// The try of `key` asked `question` (its `bongos_question`) in a run where a person answers:
+    /// the key holds with no process and no session until [`Event::QuestionAnswered`]. Appended
+    /// right after the try's finish.
+    QuestionHeld {
+        key: NodeKey,
+        question: Question,
+    },
+    /// `by` answered the question held at `key` with `answer`: the key resumes its session with
+    /// the answer, or reruns with the question and answer appended when it cannot.
+    QuestionAnswered {
+        key: NodeKey,
+        answer: String,
+        by: String,
+    },
+    /// An unattended try of `key` made a choice a person may review later, recorded as
+    /// `decision_id`. `resumes` when the decision answered the try's own question: the key then
+    /// resumes its session told to take the default.
+    DecisionRecorded {
+        key: NodeKey,
+        decision_id: String,
+        decision: DecisionEntry,
+        #[serde(default, skip_serializing_if = "is_false")]
+        resumes: bool,
+    },
+    /// The step `key` stopped on the stop-list item `stop`: it ends blocked, not failed, holds no
+    /// session and is never healed. Nothing of the run starts until [`Event::Unblocked`] or a
+    /// cancel.
+    Blocked {
+        key: NodeKey,
+        stop: StopItem,
+    },
+    /// `by` let the blocked step `key` go on: with an `answer` it resumes as an answered
+    /// question does; with `rerun` (a retry step) it reruns from its start in a new session;
+    /// with neither it goes on from where it stopped.
+    Unblocked {
+        key: NodeKey,
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        rerun: bool,
+    },
     /// The start preflight refused the start and the run waits on the environment instead of
     /// ending: `trees` is what the start left to make, made once the wait clears. Written just
     /// before the run's own `EnvWaitStarted`, so a reload keeps the wait.
@@ -511,6 +553,119 @@ pub struct UsageLimitStop {
     pub runner: String,
     pub resets_at: Option<String>,
     pub session_id: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A question an agent asked in its result (`bongos_question`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+impl Question {
+    /// The question of a result's `bongos_question` value; `None` when it is absent, null or has
+    /// no question text.
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let question = serde_json::from_value::<Question>(value.clone()).ok()?;
+        (!question.question.trim().is_empty()).then_some(question)
+    }
+
+    /// What an unattended run takes: the recommended option, else the first option; `None` when
+    /// the question has neither.
+    pub fn default_option(&self) -> Option<&str> {
+        self.recommended
+            .as_deref()
+            .filter(|recommended| !recommended.trim().is_empty())
+            .or_else(|| {
+                self.options
+                    .iter()
+                    .map(String::as_str)
+                    .find(|option| !option.trim().is_empty())
+            })
+    }
+}
+
+/// One choice an agent made without a person (a `bongos_decisions` entry, or a question an
+/// unattended run took the default of).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionEntry {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    pub default: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+impl DecisionEntry {
+    /// The entries of a result's `bongos_decisions` value; entries that are not objects with a
+    /// question are left out.
+    pub fn list_from_value(value: &serde_json::Value) -> Vec<Self> {
+        value
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| serde_json::from_value::<DecisionEntry>(entry.clone()).ok())
+                    .filter(|entry| !entry.question.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// A stop-list item a step stopped on: the item's id (`secret`, `fix-rounds`, `deletions`,
+/// `merge-unresolved`, `permission-no-route` or a project's own), its text on the list, and what
+/// happened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+impl StopItem {
+    /// The item as a person reads it: its id, then what happened.
+    pub fn label(&self) -> String {
+        if self.detail.is_empty() {
+            self.id.clone()
+        } else {
+            format!("{}: {}", self.id, self.detail)
+        }
+    }
+}
+
+/// A decision of the run as `DecisionRecorded` recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedDecision {
+    pub key: NodeKey,
+    pub id: String,
+    pub decision: DecisionEntry,
+}
+
+/// What the next try of a key is told after a person or the unattended policy answered it: `text`
+/// when it resumes its session, `answered` (under "Answered:") when it starts a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub why: ResumeWhy,
+    pub text: String,
+    pub answered: String,
+}
+
+/// The text an unattended try is resumed with after its question became a decision.
+pub fn decision_resume_text(default: &str) -> String {
+    format!("This run is unattended. Take `{default}` and continue.")
 }
 
 /// An environment wait: why, what is done about it and what it waits for. Times are RFC 3339.
@@ -1267,6 +1422,19 @@ pub struct RunState {
     pub usage_wait_seconds: u64,
     /// The last usage limit each key's try stopped at (`UsageLimited`).
     pub usage_limits: BTreeMap<NodeKey, UsageLimitStop>,
+    /// The questions held for a person, by key (`QuestionHeld`, removed by `QuestionAnswered`).
+    pub questions: BTreeMap<NodeKey, Question>,
+    /// The blocked steps, with the stop-list item each stopped on (`Blocked`, removed by
+    /// `Unblocked`).
+    pub blocked: BTreeMap<NodeKey, StopItem>,
+    /// Keys a person let go past their stop: the same stop is not made of them again.
+    pub unblocked: BTreeSet<NodeKey>,
+    /// Every decision of the run, in log order (`DecisionRecorded`).
+    pub decisions: Vec<RecordedDecision>,
+    /// How many questions of each node an unattended run took the default of.
+    pub question_decisions: BTreeMap<String, u32>,
+    /// What the next try of each answered key is told, until it starts.
+    pub replies: BTreeMap<NodeKey, Reply>,
     /// The phase of the success end's checks running now: set by `Verifying`, cleared by the
     /// phase's `Verified`, by `Ended` and by a new start of a node.
     pub verifying: Option<VerifyPhase>,
@@ -1355,6 +1523,18 @@ impl RunState {
             }
             return Some(Attention::WaitingOnYou(text));
         }
+        if let Some(question) = self.questions.values().next() {
+            return Some(Attention::WaitingOnYou(format!(
+                "Waiting on you: question: {}",
+                question.question
+            )));
+        }
+        if let Some(stop) = self.blocked.values().next() {
+            return Some(Attention::WaitingOnYou(format!(
+                "Waiting on you: stop list, {}",
+                stop.label()
+            )));
+        }
         if let Some((key, failure)) = self.held.iter().find(|(key, failure)| {
             failure.reason == FailureReason::CheckNoVerdict
                 && !self.env_waits.contains_key(&Some((*key).clone()))
@@ -1420,15 +1600,20 @@ impl RunState {
         due
     }
 
-    /// The agent session the next try of `key` resumes, with why: the key's usage wait cleared
-    /// and has not started since, and its last try stopped at the usage limit in a session it
-    /// named. `None` otherwise, so a key a start gate held (it never ran) or whose resumed
-    /// session was lost starts a new session.
+    /// The agent session the next try of `key` resumes, with why: the key was answered (a
+    /// question, a decision or a stop; [`RunState::replies`]) and its last try named its session,
+    /// or its usage wait cleared and has not started since, and its last try stopped at the usage
+    /// limit in a session it named. `None` otherwise, so a key a start gate held (it never ran)
+    /// or whose resumed session was lost starts a new session.
     pub fn resume_due(&self, key: &NodeKey) -> Option<(String, ResumeWhy)> {
         if !self.env_cleared.contains(key) {
             return None;
         }
         let last = self.last_finish(key)?;
+        // An answered question, a decision or an answered stop resumes the session it was in.
+        if let Some(reply) = self.replies.get(key) {
+            return Some((last.session_id.clone()?, reply.why));
+        }
         if last.failure.as_ref()?.reason != FailureReason::UsageLimit {
             return None;
         }
@@ -1532,6 +1717,24 @@ fn prune_consent(state: &mut RunState) {
     }
 }
 
+/// `key` starts again once its question, decision or stop is answered: offered to start whatever
+/// its last try says, and a failure that try ended with is not counted against `retries`.
+fn rerun_from_answer(state: &mut RunState, key: &NodeKey) {
+    if state.running.contains_key(key) {
+        return;
+    }
+    if let Some(index) = state
+        .finished
+        .iter()
+        .rposition(|finished| &finished.key == key)
+        && !state.finished[index].succeeded()
+    {
+        state.env_waited_finishes.insert(index);
+    }
+    state.interrupted.remove(key);
+    state.env_cleared.insert(key.clone());
+}
+
 fn apply(state: &mut RunState, event: &Event) {
     match event {
         Event::Created => state.created = true,
@@ -1577,6 +1780,9 @@ fn apply(state: &mut RunState, event: &Event) {
             state.interrupted.remove(key);
             state.held.remove(key);
             state.env_cleared.remove(key);
+            state.replies.remove(key);
+            state.questions.remove(key);
+            state.blocked.remove(key);
             bump_pass(state, &key.node, key.pass);
             state.running.insert(
                 key.clone(),
@@ -1917,6 +2123,83 @@ fn apply(state: &mut RunState, event: &Event) {
                 state.env_waited_finishes.insert(index);
                 state.interrupted.remove(key);
                 state.env_cleared.insert(key.clone());
+            }
+        }
+        Event::QuestionHeld { key, question } => {
+            state.questions.insert(key.clone(), question.clone());
+        }
+        Event::QuestionAnswered { key, answer, by: _ } => {
+            // A second answer finds nothing held and changes nothing.
+            if let Some(question) = state.questions.remove(key) {
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Answer,
+                        text: format!("Answer: {answer}"),
+                        answered: format!("{}\n{answer}", question.question),
+                    },
+                );
+                rerun_from_answer(state, key);
+            }
+        }
+        Event::DecisionRecorded {
+            key,
+            decision_id,
+            decision,
+            resumes,
+        } => {
+            state.decisions.push(RecordedDecision {
+                key: key.clone(),
+                id: decision_id.clone(),
+                decision: decision.clone(),
+            });
+            if *resumes {
+                *state
+                    .question_decisions
+                    .entry(key.node.clone())
+                    .or_insert(0) += 1;
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Decision,
+                        text: decision_resume_text(&decision.default),
+                        answered: format!("{}\n{}", decision.question, decision.default),
+                    },
+                );
+                rerun_from_answer(state, key);
+            }
+        }
+        Event::Blocked { key, stop } => {
+            state.blocked.insert(key.clone(), stop.clone());
+        }
+        Event::Unblocked {
+            key,
+            by: _,
+            answer,
+            rerun,
+        } => {
+            let Some(stop) = state.blocked.remove(key) else {
+                return;
+            };
+            state.unblocked.insert(key.clone());
+            let failed = state
+                .last_finish(key)
+                .is_some_and(|finished| !finished.succeeded());
+            if *rerun {
+                state.replies.remove(key);
+                rerun_from_answer(state, key);
+            } else if let Some(answer) = answer {
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Answer,
+                        text: format!("Answer: {answer}"),
+                        answered: format!("stop list, {}\n{answer}", stop.label()),
+                    },
+                );
+                rerun_from_answer(state, key);
+            } else if failed {
+                rerun_from_answer(state, key);
             }
         }
         Event::ConsentAnswered { allowed, by, at } => {

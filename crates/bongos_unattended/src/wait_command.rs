@@ -17,6 +17,8 @@ use anyhow::{Result, anyhow, bail};
 use bongos_engine_host::{EngineAccess, EngineAccesses, HostCommands, HostHandler, MOVING_REFUSAL};
 use bongos_project_repo::PeerIdentity;
 use bongos_work::OpenProjectRepos;
+use bongos_workflow::WorkflowEngine;
+use bongos_workflow_model::NodeKey;
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, AppContext as _, Context, Task, Window, actions};
 use serde::{Deserialize, Serialize};
@@ -51,6 +53,41 @@ pub const NO_RUN_MESSAGE: &str =
 pub enum WaitCommand {
     /// Recheck the wait of `target` now.
     ProbeNow { target: ProbeTarget },
+    /// Answer the question `run` holds at `key` (with no key, its only held question).
+    Answer {
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        text: String,
+        /// Who answers, as a window claims it; trusted only from a peer that may attest a
+        /// person. The command line never sets it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+    /// Let the blocked step `key` of `run` go on (with no key, its only blocked step), with an
+    /// answer that resumes it as an answered question does.
+    Unblock {
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+}
+
+/// Who a command is recorded as coming from when no person is attested (the command line, or a
+/// peer that cannot attest one).
+pub const BY_COMMAND_LINE: &str = "command line";
+
+/// The name a command records as who acted: the claimed person when `peer` may attest one,
+/// else [`BY_COMMAND_LINE`].
+pub fn attested_name(person: Option<&str>, peer: &PeerIdentity) -> String {
+    match person {
+        Some(name) if peer.may_attest_person() && !name.trim().is_empty() => name.to_string(),
+        _ => BY_COMMAND_LINE.to_string(),
+    }
 }
 
 impl WaitCommand {
@@ -62,7 +99,9 @@ impl WaitCommand {
 
 /// Every action of unattended runs, for hiding them from the command palette.
 pub fn action_types() -> Vec<TypeId> {
-    vec![TypeId::of::<ProbeNow>()]
+    let mut types = vec![TypeId::of::<ProbeNow>()];
+    types.extend(crate::decision_command::action_types());
+    types
 }
 
 /// Hides the actions from the command palette while `unattended_runs.enabled` is false and shows
@@ -92,7 +131,7 @@ pub fn register_host_command(cx: &mut App) {
 
 /// The project the command being served is for: the one the host dispatches it for, else the
 /// only project this process holds a writer of.
-fn serving_project(cx: &App) -> Result<String> {
+pub(crate) fn serving_project(cx: &App) -> Result<String> {
     if let Some(project) = HostCommands::dispatching_project(cx) {
         return Ok(project);
     }
@@ -106,29 +145,123 @@ fn serving_project(cx: &App) -> Result<String> {
     }
 }
 
-fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
-    let started = (|| {
+fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
+    let command = (|| {
         if !crate::is_enabled(cx) {
             bail!(OFF_MESSAGE);
         }
-        let command: WaitCommand = serde_json::from_value(payload)
-            .map_err(|error| anyhow!("reading the wait command: {error}"))?;
-        let project = serving_project(cx)?;
-        // The participant is set up as the setting turns on: a command that comes first is
-        // asked again.
-        let participant = crate::participant(cx).ok_or_else(|| anyhow!(MOVING_REFUSAL))?;
-        Ok((command, project, participant))
+        serde_json::from_value::<WaitCommand>(payload)
+            .map_err(|error| anyhow!("reading the wait command: {error}"))
     })();
-    let (command, project, participant) = match started {
-        Ok(started) => started,
+    let command = match command {
+        Ok(command) => command,
         Err(error) => return Task::ready(Err(error)),
     };
     match command {
         WaitCommand::ProbeNow { target } => {
+            let started = (|| {
+                let project = serving_project(cx)?;
+                // The participant is set up as the setting turns on: a command that comes first
+                // is asked again.
+                let participant = crate::participant(cx).ok_or_else(|| anyhow!(MOVING_REFUSAL))?;
+                Ok((project, participant))
+            })();
+            let (project, participant) = match started {
+                Ok(started) => started,
+                Err(error) => return Task::ready(Err(error)),
+            };
             let probing = participant.probe_now(&project, target, cx);
             cx.background_spawn(async move { Ok(json!({ "message": probing.await? })) })
         }
+        WaitCommand::Answer {
+            run,
+            key,
+            text,
+            person,
+        } => Task::ready(
+            answer(
+                &run,
+                key.as_deref(),
+                &text,
+                &attested_name(person.as_deref(), peer),
+                cx,
+            )
+            .map(|message| json!({ "message": message })),
+        ),
+        WaitCommand::Unblock {
+            run,
+            key,
+            text,
+            person,
+        } => Task::ready(
+            unblock(
+                &run,
+                key.as_deref(),
+                text.as_deref(),
+                &attested_name(person.as_deref(), peer),
+                cx,
+            )
+            .map(|message| json!({ "message": message })),
+        ),
     }
+}
+
+/// The key `named` of `run`, else the only one of `keys`; `what` names the keys in a refusal.
+fn pick_key(run: &str, named: Option<&str>, keys: &[NodeKey], what: &str) -> Result<NodeKey> {
+    if let Some(named) = named {
+        return named
+            .parse::<NodeKey>()
+            .map_err(|_| anyhow!("{named} is not a step of a run (like build#1)"));
+    }
+    match keys {
+        [only] => Ok(only.clone()),
+        [] => bail!("run {run} has no {what}"),
+        several => bail!(
+            "run {run} has several {what}s: {}; name one",
+            several
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn engine(cx: &App) -> Result<WorkflowEngine> {
+    cx.try_global::<WorkflowEngine>()
+        .cloned()
+        .ok_or_else(|| anyhow!("this process runs no workflow engine"))
+}
+
+/// Answers the question `run` holds, as `by`, in this process's engine (the writer's).
+pub fn answer(run: &str, key: Option<&str>, text: &str, by: &str, cx: &mut App) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("say what the answer is");
+    }
+    let engine = engine(cx)?;
+    let key = pick_key(run, key, &engine.held_questions(run), "held question")?;
+    engine
+        .answer(&run.to_string(), &key, text, by, cx)
+        .map_err(|refusal| anyhow!("{refusal}"))?;
+    Ok(format!("Answered the question of run {run} at {key}"))
+}
+
+/// Lets the blocked step of `run` go on, as `by`, in this process's engine (the writer's).
+pub fn unblock(
+    run: &str,
+    key: Option<&str>,
+    text: Option<&str>,
+    by: &str,
+    cx: &mut App,
+) -> Result<String> {
+    let engine = engine(cx)?;
+    let key = pick_key(run, key, &engine.blocked_steps(run), "blocked step")?;
+    let text = text.map(str::trim).filter(|text| !text.is_empty());
+    engine
+        .unblock(&run.to_string(), &key, by, text, cx)
+        .map_err(|refusal| anyhow!("{refusal}"))?;
+    Ok(format!("Let the step {key} of run {run} go on"))
 }
 
 /// Sends `command` to the writer of `access`'s project (or runs it here, in the writer) and says
@@ -145,9 +278,11 @@ pub fn send(access: &EngineAccess, command: &WaitCommand, cx: &mut App) -> Task<
     })
 }
 
-/// Registers the actions on a workspace.
+/// Registers the actions of unattended runs on a workspace: `wait: probe now`, and
+/// `decision: accept` and `decision: overturn`.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(probe_now_action);
+    crate::decision_command::register(workspace);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
