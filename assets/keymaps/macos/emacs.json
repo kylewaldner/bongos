@@ -12,22 +12,13 @@
     },
   },
   {
-    // Workaround to avoid falling back to default bindings.
-    // Unbind so bongos ignores these keys and lets emacs handle them.
-    // NOTE: must be declared before the `Editor` override.
-    "context": "Editor",
-    // The default keymap binds ctrl-g to `go_to_line::Toggle` in full editors; emacs::KeyboardQuit propagates
-    // when there is nothing to cancel, so that binding is removed here.
-    "unbind": { "ctrl-g": "go_to_line::Toggle" },
-  },
-  {
     "context": "Editor",
     "bindings": {
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
       "alt-g": "emacs::GotoLine", // goto-line
       "ctrl-space": "emacs::SetMarkCommand", // set-mark-command
       "ctrl-@": "emacs::SetMarkCommand", // set-mark-command
-      "ctrl-.": "emacs::SetMarkCommand", // set-mark-command (beats editor::ToggleCodeActions in editors)
+      "ctrl-.": "emacs::SetMarkCommand", // set-mark-command
       "ctrl-x ctrl-space": "emacs::PopMark", // pop-mark
       "ctrl-x ctrl-x": "emacs::ExchangePointAndMark", // exchange-point-and-mark
       "ctrl-x space": "emacs::RectangleMarkMode", // rectangle-mark-mode
@@ -97,7 +88,7 @@
       "alt-shift-y": "emacs::BrowseKillRing", // browse-kill-ring
       "ctrl-_": "editor::Undo", // undo
       "ctrl-/": "editor::Undo", // undo
-      // ctrl-? shadows the base keymap's agent::ToggleFocus: in an editor it is redo.
+      // ctrl-? is redo in an editor.
       "ctrl-?": "editor::Redo", // undo-redo
       "alt-_": "editor::Redo", // undo-redo
       "ctrl-x u": "undo_tree::Vundo", // vundo
@@ -455,25 +446,16 @@
     },
   },
   {
-    // Workaround to enable using native emacs from the bongos terminal.
-    // Unbind so bongos ignores these keys and lets emacs handle them.
-    // NOTE:
-    //  "terminal::SendKeystroke" only works for a single key stroke (e.g. ctrl-x),
-    //  so override with null for compound sequences (e.g. ctrl-x ctrl-c).
+    // The compound emacs chords are sent to the pty as control bytes (ctrl-x is 0x18, ctrl-c 0x03,
+    // ctrl-f 0x06, ctrl-s 0x13, ctrl-w 0x17), so a program running in the terminal receives them.
     "context": "Terminal",
     "bindings": {
-      // If you want to perfect your emacs-in-zed setup, also consider the following.
-      // With the Command key as Meta (the default), "alt-x" is bound for Option users only.
-      // "alt-x": ["terminal::SendKeystroke", "alt-x"],
-      // "ctrl-x": ["terminal::SendKeystroke", "ctrl-x"],
-      // "ctrl-n": ["terminal::SendKeystroke", "ctrl-n"],
-      // ...
-      "ctrl-x ctrl-c": null, // save-buffers-kill-terminal
-      "ctrl-x ctrl-f": null, // find-file
-      "ctrl-x 4 ctrl-f": null, // find-file-other-window
-      "ctrl-x ctrl-s": null, // save-buffer
-      "ctrl-x ctrl-w": null, // write-file
-      "ctrl-x s": null, // save-some-buffers
+      "ctrl-x ctrl-c": ["terminal::SendText", "\u0018\u0003"], // save-buffers-kill-terminal
+      "ctrl-x ctrl-f": ["terminal::SendText", "\u0018\u0006"], // find-file
+      "ctrl-x 4 ctrl-f": ["terminal::SendText", "\u00184\u0006"], // find-file-other-window
+      "ctrl-x ctrl-s": ["terminal::SendText", "\u0018\u0013"], // save-buffer
+      "ctrl-x ctrl-w": ["terminal::SendText", "\u0018\u0017"], // write-file
+      "ctrl-x s": ["terminal::SendText", "\u0018s"], // save-some-buffers
       // The Workspace block above makes ctrl-c a prefix (C-c w), so it is declared again here,
       // after it, to keep sending ctrl-c to the terminal.
       "ctrl-c": ["terminal::SendKeystroke", "ctrl-c"],
