@@ -259,6 +259,8 @@ members = [
     "crates/bongos_project_profile",
     "crates/bongos_project_profile_model",
     "crates/bongos_workflow_model",
+    "crates/bongos_unattended",
+    "crates/bongos_unattended_model",
     "crates/zed_actions",
     "crates/windows_resources",
     "crates/zed_credentials_provider",
@@ -555,6 +557,8 @@ bongos_pools_model = { path = "crates/bongos_pools_model" }
 bongos_project_profile = { path = "crates/bongos_project_profile" }
 bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
 bongos_workflow_model = { path = "crates/bongos_workflow_model" }
+bongos_unattended = { path = "crates/bongos_unattended" }
+bongos_unattended_model = { path = "crates/bongos_unattended_model" }
 zed_actions = { path = "crates/zed_actions" }
 zed_credentials_provider = { path = "crates/zed_credentials_provider" }
 zed_env_vars = { path = "crates/zed_env_vars" }

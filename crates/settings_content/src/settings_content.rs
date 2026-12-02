@@ -314,6 +314,10 @@ pub struct SettingsContent {
     /// lane sizes, timers, variables) kept in a profile of the project.
     pub project_profile: Option<ProjectProfileSettingsContent>,
 
+    /// Settings for unattended runs: runs that wait out usage limits and environment problems
+    /// and carry on without a person.
+    pub unattended_runs: Option<UnattendedRunsSettingsContent>,
+
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
@@ -2006,6 +2010,169 @@ pub struct ProjectProfileSettingsContent {
     ///
     /// Default: ["token", "secret", "password", "key"]
     pub secret_name_patterns: Option<Vec<String>>,
+}
+
+/// Settings for unattended runs.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedRunsSettingsContent {
+    /// Whether unattended runs are on. While it is off, runs behave as they did without this
+    /// feature and its commands are hidden.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Whether a project's runs are unattended unless the project says otherwise.
+    ///
+    /// Default: true
+    pub runs_unattended: Option<bool>,
+    /// How a run waits for usage limits and environment problems.
+    pub wait: Option<UnattendedWaitSettingsContent>,
+    /// Which model tier a step runs on.
+    pub routing: Option<UnattendedRoutingSettingsContent>,
+    /// How strictly the run policy is applied.
+    pub policy: Option<UnattendedPolicySettingsContent>,
+    /// Limits on what a run may do without a person.
+    pub unattended: Option<UnattendedLimitsSettingsContent>,
+    /// Wording in an agent's output that marks a usage limit.
+    ///
+    /// Default: ["usage limit", "rate limit", "limit reached", "resets at"]
+    pub usage_limit_patterns: Option<Vec<String>>,
+    /// Whether a judge reads the end of a run to decide whether it succeeded.
+    ///
+    /// Default: false
+    pub judge: Option<bool>,
+    /// Lines of text events from the end of a run that the judge reads.
+    ///
+    /// Default: 200
+    pub judge_tail_lines: Option<u32>,
+    /// The ledger of runs, its samples and its throughput reports.
+    pub ledger: Option<UnattendedLedgerSettingsContent>,
+}
+
+/// Settings for how an unattended run waits.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedWaitSettingsContent {
+    /// Seconds added after a stated reset time before trying again.
+    ///
+    /// Default: 60
+    pub usage_margin_seconds: Option<u64>,
+    /// Minutes between tries when no reset time is stated.
+    ///
+    /// Default: 15
+    pub usage_retry_minutes: Option<u64>,
+    /// Minutes a long usage wait is cut into.
+    ///
+    /// Default: 5
+    pub usage_chunk_minutes: Option<u64>,
+    /// Most times a run resumes after waits.
+    ///
+    /// Default: 12
+    pub max_resumes: Option<u32>,
+    /// Hours a usage wait may last before it asks for a person.
+    ///
+    /// Default: 24
+    pub usage_ceiling_hours: Option<u64>,
+    /// Minutes a held run waits before it gives up its hold.
+    ///
+    /// Default: 30
+    pub hold_limit_minutes: Option<u64>,
+    /// Tries made to clean up after a failed run.
+    ///
+    /// Default: 3
+    pub cleanup_tries: Option<u32>,
+    /// Hours after which a wait counts as long.
+    ///
+    /// Default: 6
+    pub long_hours: Option<u64>,
+    /// Seconds between checks of whether a wait has cleared.
+    ///
+    /// Default: 60
+    pub recheck_seconds: Option<u64>,
+}
+
+/// Settings for routing steps to model tiers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedRoutingSettingsContent {
+    /// The routing table, relative to the project.
+    ///
+    /// Default: "routing/routing.toml"
+    pub table: Option<String>,
+    /// The heaviest tier a step may use. Null means the heaviest declared tier.
+    ///
+    /// Default: null
+    pub ceiling: Option<String>,
+    /// Whether a failed step may be retried on a heavier tier.
+    ///
+    /// Default: true
+    pub escalate: Option<bool>,
+}
+
+/// How strictly the run policy is applied.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedPolicySettingsContent {
+    /// `enforce` refuses what the policy forbids; other modes are named by the policy.
+    ///
+    /// Default: "enforce"
+    pub mode: Option<String>,
+}
+
+/// Limits on what a run may do without a person.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedLimitsSettingsContent {
+    /// The name of the unattended policy.
+    ///
+    /// Default: "default"
+    pub policy: Option<String>,
+    /// Most files a run may delete.
+    ///
+    /// Default: 20
+    pub max_deletions: Option<u32>,
+    /// Most rounds of fixing a failed check.
+    ///
+    /// Default: 2
+    pub max_fix_rounds: Option<u32>,
+    /// Most questions a node may ask before the run waits for a person.
+    ///
+    /// Default: 5
+    pub max_questions_per_node: Option<u32>,
+    /// Most reports of a missing prerequisite per run.
+    ///
+    /// Default: 3
+    pub max_prereq_reports: Option<u32>,
+    /// Patterns that mark text as a secret, added to the project's own.
+    ///
+    /// Default: []
+    pub secret_patterns: Option<Vec<String>>,
+}
+
+/// Settings for the ledger of unattended runs.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedLedgerSettingsContent {
+    /// Seconds between samples of the machine while a lane is live.
+    ///
+    /// Default: 60
+    pub sample_seconds: Option<u64>,
+    /// Days a sample is kept.
+    ///
+    /// Default: 30
+    pub sample_retention_days: Option<u64>,
+    /// Days a refusal is kept.
+    ///
+    /// Default: 90
+    pub refusal_retention_days: Option<u64>,
+    /// Minutes after a start before a throughput report is offered.
+    ///
+    /// Default: 30
+    pub throughput_offer_minutes: Option<u64>,
+    /// Work kinds a throughput report counts. Empty means all.
+    ///
+    /// Default: []
+    pub throughput_kinds: Option<Vec<String>>,
 }
 
 /// Settings for workflows.
