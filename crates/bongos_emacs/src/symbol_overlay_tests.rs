@@ -19,6 +19,7 @@ const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
 const TRUE_DARK_THEMES: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 const INNER_LIGHT_THEMES: &str =
     include_str!("../../../assets/themes/inner-light/inner-light.json");
+const WORKER_BEE_THEMES: &str = include_str!("../../../assets/themes/worker-bee/worker-bee.json");
 
 async fn context(cx: &mut TestAppContext, marked: &str) -> EditorTestContext {
     init_test(cx);
@@ -264,13 +265,24 @@ async fn every_palette_color_is_readable_in_one_light_and_one_dark(cx: &mut Test
     let mut cx = context(cx, "ˇfoo bar").await;
     cx.update(|_, cx| {
         let registry = ThemeRegistry::global(cx);
-        for themes in [ONE_THEMES, TRUE_DARK_THEMES, INNER_LIGHT_THEMES] {
+        for themes in [
+            ONE_THEMES,
+            TRUE_DARK_THEMES,
+            INNER_LIGHT_THEMES,
+            WORKER_BEE_THEMES,
+        ] {
             theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
         }
     });
     cx.dispatch_action(SymbolOverlayPut);
 
-    for name in ["One Light", "One Dark", "True Dark", "The Inner Light"] {
+    for name in [
+        "One Light",
+        "One Dark",
+        "True Dark",
+        "The Inner Light",
+        "Worker Bee Dark",
+    ] {
         use_theme(name, &mut cx);
         let shown = overlays(&mut cx);
         assert_eq!(shown.len(), 1, "{name}");
