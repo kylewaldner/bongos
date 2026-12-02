@@ -2,7 +2,7 @@ use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Window};
+use gpui::{Action, App};
 use settings::{Settings as _, SettingsStore};
 use workspace::Workspace;
 
