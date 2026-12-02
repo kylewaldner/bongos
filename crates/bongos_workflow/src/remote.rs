@@ -114,6 +114,48 @@ fn refused(refusal: Refusal) -> String {
     refusal.to_string()
 }
 
+fn start_run(
+    engine: &WorkflowEngine,
+    payload: WorkflowPayload,
+    cx: &mut App,
+) -> Result<crate::RunId, String> {
+    let task = payload
+        .task_id
+        .clone()
+        .ok_or_else(|| crate::commands::NO_TASK.to_string())?;
+    let request = StartRequest {
+        workflow: payload.workflow,
+        ..StartRequest::new(task)
+    };
+    engine.start(request, cx).map_err(refused)
+}
+
+/// [`execute`] for a command that waits for the engine's answer: a start resolves only once the
+/// run's start preflight answered, with the refusal when it refused (the problems, one per
+/// line); every other verb resolves at once.
+pub fn execute_awaited(
+    verb: WorkflowVerb,
+    payload: WorkflowPayload,
+    person: bool,
+    cx: &mut App,
+) -> gpui::Task<Result<String, String>> {
+    if verb != WorkflowVerb::Start || !WorkflowsSettings::get_global(cx).enabled {
+        return gpui::Task::ready(execute(verb, payload, person, cx));
+    }
+    let Some(engine) = WorkflowEngine::ensure(cx) else {
+        return gpui::Task::ready(Err(OFF_MESSAGE.to_string()));
+    };
+    let run = match start_run(&engine, payload, cx) {
+        Ok(run) => run,
+        Err(message) => return gpui::Task::ready(Err(message)),
+    };
+    let started = engine.started(&run);
+    cx.spawn(async move |_| {
+        started.await?;
+        Ok(format!("Started the run {run}"))
+    })
+}
+
 /// Runs `verb` in this process's engine, as the writer. Resolves with the text to show: what
 /// was done, or the engine's refusal. `person` is whether the sender may attest a person at a
 /// bongos window (the host passes `may_attest_person` of its peer): an allow to run without the
@@ -133,18 +175,7 @@ pub fn execute(
     }
     let engine = WorkflowEngine::ensure(cx).ok_or_else(|| OFF_MESSAGE.to_string())?;
     if verb == WorkflowVerb::Start {
-        let task = payload
-            .task_id
-            .clone()
-            .ok_or_else(|| crate::commands::NO_TASK.to_string())?;
-        let request = StartRequest {
-            workflow: payload.workflow,
-            ..StartRequest::new(task)
-        };
-        return engine
-            .start(request, cx)
-            .map(|run| format!("Started the run {run}"))
-            .map_err(refused);
+        return start_run(&engine, payload, cx).map(|run| format!("Started the run {run}"));
     }
     if verb == WorkflowVerb::ClearFinished {
         let outcome = engine.clear_finished(cx);

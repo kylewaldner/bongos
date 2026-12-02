@@ -243,6 +243,7 @@ impl VsCodeSettings {
             queues: None,
             triggers: None,
             hooks: None,
+            project_profile: None,
             task_checks: None,
             confinement: None,
             modeline_lines: None,

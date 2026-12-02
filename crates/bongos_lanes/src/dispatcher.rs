@@ -569,9 +569,15 @@ pub enum StartRefusal {
     Store(String),
 }
 
+/// The problems of a refusal, each with its hint, one after another.
 fn problems(list: &[Problem]) -> String {
     list.iter()
-        .map(|problem| problem.message.clone())
+        .map(
+            |problem| match problem.hint.as_deref().filter(|hint| !hint.is_empty()) {
+                Some(hint) => format!("{}; {hint}", problem.message),
+                None => problem.message.clone(),
+            },
+        )
         .collect::<Vec<_>>()
         .join("; ")
 }

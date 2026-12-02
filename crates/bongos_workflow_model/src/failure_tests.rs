@@ -7,7 +7,7 @@ use FailureClass::{Definition, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 28] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 29] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -48,6 +48,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 28] = [
     (GraphEditRefused, "graph edit refused", Task),
     (PartlyMerged, "partly merged", Task),
     (PoolRefused, "pool request refused", Definition),
+    (ProfileVerifyFailed, "project profile verify failed", Task),
 ];
 
 #[test]
@@ -78,7 +79,7 @@ fn a_cap_is_a_definition_failure_only_when_every_retry_hit_it() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 28);
+    assert_eq!(FailureReason::ALL.len(), 29);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -103,6 +104,7 @@ fn serde_names_are_stable_and_distinct() {
         (GraphEditRefused, "graph_edit_refused"),
         (PartlyMerged, "partly_merged"),
         (PoolRefused, "pool_refused"),
+        (ProfileVerifyFailed, "profile_verify_failed"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }

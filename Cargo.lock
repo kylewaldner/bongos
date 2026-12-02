@@ -2071,6 +2071,7 @@ dependencies = [
  "bongos_navigation",
  "bongos_net",
  "bongos_pools",
+ "bongos_project_profile",
  "bongos_project_repo",
  "bongos_prompts",
  "bongos_query_replace",
@@ -3090,6 +3091,65 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "bongos_project_profile"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_emacs",
+ "bongos_engine_host",
+ "bongos_lanes",
+ "bongos_lanes_model",
+ "bongos_pools",
+ "bongos_pools_model",
+ "bongos_project_profile_model",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work",
+ "bongos_work_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
+ "chrono",
+ "command_palette_hooks",
+ "credentials_provider",
+ "editor",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "libc",
+ "log",
+ "paths",
+ "project",
+ "regex",
+ "release_channel",
+ "semver",
+ "serde",
+ "serde_json",
+ "settings",
+ "sysinfo 0.37.2",
+ "tempfile",
+ "toml 0.8.23",
+ "util",
+ "which 6.0.3",
+ "workspace",
+ "zed_credentials_provider",
+ "zeroize",
+]
+
+[[package]]
+name = "bongos_project_profile_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_lanes_model",
+ "bongos_pools_model",
+ "bongos_project_repo_model",
+ "regex",
+ "serde",
+ "sha2",
  "toml 0.8.23",
  "toml_edit 0.22.27",
 ]

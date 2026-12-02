@@ -258,6 +258,8 @@ members = [
     "crates/bongos_scratch",
     "crates/bongos_pools",
     "crates/bongos_pools_model",
+    "crates/bongos_project_profile",
+    "crates/bongos_project_profile_model",
     "crates/bongos_workflow_model",
     "crates/zed_actions",
     "crates/windows_resources",
@@ -554,6 +556,8 @@ bongos_lanes_model = { path = "crates/bongos_lanes_model" }
 bongos_scratch = { path = "crates/bongos_scratch" }
 bongos_pools = { path = "crates/bongos_pools" }
 bongos_pools_model = { path = "crates/bongos_pools_model" }
+bongos_project_profile = { path = "crates/bongos_project_profile" }
+bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
 bongos_workflow_model = { path = "crates/bongos_workflow_model" }
 zed_actions = { path = "crates/zed_actions" }
 zed_credentials_provider = { path = "crates/zed_credentials_provider" }

@@ -76,6 +76,14 @@ pub fn apply_env(
                 Some(index) => env[index].1 = value.clone(),
                 None => env.push((name.clone(), value.clone())),
             },
+            EnvEdit::SetSecret { name, value } => {
+                if let Some(value) = value.get() {
+                    match position(&env, name) {
+                        Some(index) => env[index].1 = value.to_string(),
+                        None => env.push((name.clone(), value.to_string())),
+                    }
+                }
+            }
             EnvEdit::Unset { name } => env.retain(|(existing, _)| existing != name),
             EnvEdit::PrependPath { dirs } => {
                 let mut parts: Vec<String> = dirs

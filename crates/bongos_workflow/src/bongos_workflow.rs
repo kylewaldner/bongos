@@ -43,6 +43,7 @@ mod sandbox_switch;
 mod settings;
 pub mod shipped;
 pub mod sources;
+mod start_preflight;
 pub mod status_item;
 pub mod summary;
 pub mod task_link;
@@ -69,9 +70,16 @@ pub use lifecycle::{
     Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
-pub use remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute};
+pub use remote::{
+    InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
+    execute_awaited,
+};
 pub use runs_panel::{RunsPanel, init_panel};
 pub use settings::WorkflowsSettings;
+pub use start_preflight::{
+    ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
+    refused_problems, summary as refusal_summary,
+};
 pub use status_item::WorkflowStatus;
 pub use summary::{SummaryFacts, SummaryLine, SummaryLines};
 

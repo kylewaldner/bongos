@@ -108,6 +108,22 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::ShowChanges` (`w g v`) | `ctrl-c w g v` / `ctrl-c w g v` | `ctrl-k b w g v`, `space w g v` / `cmd-k b w g v`, `space w g v` | `ctrl-k b w g v` / `cmd-k b w g v` |
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
 
+## project_profile
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `project_profile::DeepVerify` (`w p shift-v`) | `ctrl-c w p shift-v` / `ctrl-c w p shift-v` | `ctrl-k b w p shift-v`, `space w p shift-v` / `cmd-k b w p shift-v`, `space w p shift-v` | `ctrl-k b w p shift-v` / `cmd-k b w p shift-v` |
+| `project_profile::Install` (`w p i`) | `ctrl-c w p i` / `ctrl-c w p i` | `ctrl-k b w p i`, `space w p i` / `cmd-k b w p i`, `space w p i` | `ctrl-k b w p i` / `cmd-k b w p i` |
+| `project_profile::New` (`w p c`) | `ctrl-c w p c` / `ctrl-c w p c` | `ctrl-k b w p c`, `space w p c` / `cmd-k b w p c`, `space w p c` | `ctrl-k b w p c` / `cmd-k b w p c` |
+| `project_profile::Show` (`w p s`) | `ctrl-c w p s` / `ctrl-c w p s` | `ctrl-k b w p s`, `space w p s` / `cmd-k b w p s`, `space w p s` | `ctrl-k b w p s` / `cmd-k b w p s` |
+| `project_profile::ShowChanges` (`w p r`) | `ctrl-c w p r` / `ctrl-c w p r` | `ctrl-k b w p r`, `space w p r` / `cmd-k b w p r`, `space w p r` | `ctrl-k b w p r` / `cmd-k b w p r` |
+| `project_profile::ShowInstalled` (`w p l`) | `ctrl-c w p l` / `ctrl-c w p l` | `ctrl-k b w p l`, `space w p l` / `cmd-k b w p l`, `space w p l` | `ctrl-k b w p l` / `cmd-k b w p l` |
+| `project_profile::Status` (`w p t`) | `ctrl-c w p t` / `ctrl-c w p t` | `ctrl-k b w p t`, `space w p t` / `cmd-k b w p t`, `space w p t` | `ctrl-k b w p t` / `cmd-k b w p t` |
+| `project_profile::Switch` (`w p w`) | `ctrl-c w p w` / `ctrl-c w p w` | `ctrl-k b w p w`, `space w p w` / `cmd-k b w p w`, `space w p w` | `ctrl-k b w p w` / `cmd-k b w p w` |
+| `project_profile::Uninstall` (`w p u`) | `ctrl-c w p u` / `ctrl-c w p u` | `ctrl-k b w p u`, `space w p u` / `cmd-k b w p u`, `space w p u` | `ctrl-k b w p u` / `cmd-k b w p u` |
+| `project_profile::Validate` (`w p d`) | `ctrl-c w p d` / `ctrl-c w p d` | `ctrl-k b w p d`, `space w p d` / `cmd-k b w p d`, `space w p d` | `ctrl-k b w p d` / `cmd-k b w p d` |
+| `project_profile::Verify` (`w p v`) | `ctrl-c w p v` / `ctrl-c w p v` | `ctrl-k b w p v`, `space w p v` / `cmd-k b w p v`, `space w p v` | `ctrl-k b w p v` / `cmd-k b w p v` |
+
 ## prompts
 
 | Command | Emacs | Vim | VS Code |
@@ -275,6 +291,16 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `LanesView` | `o` | `lanes::Adopt` |
 | `LanesView` | `p` | `lanes_view::PauseLane` |
 | `LanesView` | `t` | `lanes_view::OpenTask` |
+| `ProjectProfileInstall` | `A` | `project_profile_install::InstallAnyway` |
+| `ProjectProfileInstall` | `b` | `project_profile_install::ToggleCreated` |
+| `ProjectProfileInstall` | `enter` | `project_profile_install::OpenFile` |
+| `ProjectProfileInstall` | `l` | `project_profile_install::ToggleLoggedOut` |
+| `ProjectProfileInstall` | `q` | `project_profile_install::Cancel` |
+| `ProjectProfileInstall` | `r` | `project_profile_install::ToggleReplace` |
+| `ProjectProfileInstall` | `u` | `project_profile_install::UninstallRow` |
+| `ProjectProfileInstall` | `y` | `project_profile_install::Confirm` |
+| `ProjectProfileProblems` | `enter` | `project_profile_problems::OpenProblem` |
+| `ProjectProfileStatus` | `v` | `project_profile_status::VerifyNow` |
 | `ProposalView` | `^` | `proposal::Up` |
 | `ProposalView` | `enter` | `proposal::Descend` |
 | `QueueView` | `Q` | `queue::Requeue` |

@@ -446,3 +446,110 @@ fn a_hand_start_on_a_leaf_with_a_lane_run_gets_the_active_run_message() {
         vec![Offer::Resume(lane.clone()), Offer::Cancel(lane)]
     );
 }
+
+fn runs_made(world: &World) -> usize {
+    fs::read_dir(world.root.join("runs")).map_or(0, |entries| entries.count())
+}
+
+#[test]
+fn a_cancelled_start_gets_no_tree_when_a_late_check_passes() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    lifecycle.set_gating(true);
+    let run = world.start(&mut lifecycle, request(1, "limited")).unwrap();
+    assert!(lifecycle.is_gated(&run));
+    lifecycle.cancel(&run).unwrap();
+    assert!(!lifecycle.is_gated(&run));
+
+    lifecycle.release_gate(&run);
+    lifecycle.tick();
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Cancelled));
+    assert_eq!(runs_made(&world), 0);
+    assert!(started_runs(&lifecycle).is_empty());
+    assert!(lifecycle.worktree(&run).unwrap().branch.is_empty());
+}
+
+#[test]
+fn a_restarted_gated_run_makes_no_second_tree_when_the_check_answers() {
+    for refuse in [false, true] {
+        let world = World::new();
+        let mut lifecycle = world.lifecycle();
+        lifecycle.set_gating(true);
+        let run = world.start(&mut lifecycle, request(1, "limited")).unwrap();
+        assert!(lifecycle.is_gated(&run));
+        lifecycle.restart(&run, &world.dirs, None).unwrap();
+        assert!(!lifecycle.is_gated(&run));
+        let made = runs_made(&world);
+        let record = lifecycle.record(&run).cloned();
+
+        if refuse {
+            lifecycle.refuse_gate(
+                &run,
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                "no".to_string(),
+            );
+        } else {
+            lifecycle.release_gate(&run);
+        }
+        lifecycle.tick();
+        assert_eq!(runs_made(&world), made);
+        assert_eq!(lifecycle.record(&run).cloned(), record);
+        assert_ne!(lifecycle.status(&run), Some(RunStatus::Cancelled));
+    }
+}
+
+#[test]
+fn a_queued_start_whose_check_answers_first_waits_for_a_checked_run_holding_the_slot() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    lifecycle.set_gating(true);
+    let first = world.start(&mut lifecycle, request(1, "limited")).unwrap();
+    let second = world.start(&mut lifecycle, queued(2, "limited")).unwrap();
+    assert!(lifecycle.is_gated(&first) && lifecycle.is_gated(&second));
+
+    lifecycle.release_gate(&second);
+    lifecycle.tick();
+    assert!(started_runs(&lifecycle).is_empty());
+    assert_eq!(lifecycle.status(&second), Some(RunStatus::Queued));
+    assert!(lifecycle.runtime().is_held_back(&second));
+
+    lifecycle.release_gate(&first);
+    lifecycle.tick();
+    assert_eq!(started_runs(&lifecycle), vec![first.clone()]);
+    assert_eq!(lifecycle.status(&second), Some(RunStatus::Queued));
+
+    lifecycle.runtime_mut().runner_mut().release(&first);
+    lifecycle.tick();
+    assert_eq!(started_runs(&lifecycle), vec![first, second.clone()]);
+    assert_eq!(lifecycle.status(&second), Some(RunStatus::Running));
+}
+
+#[test]
+fn a_relaunch_closes_out_a_run_quit_during_its_start_check() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    lifecycle.set_gating(true);
+    let run = world.start(&mut lifecycle, request(1, "limited")).unwrap();
+    assert!(lifecycle.is_gated(&run));
+    drop(lifecycle);
+
+    let mut fresh = world.lifecycle();
+    let report = fresh.load_runs(&world.tree).unwrap();
+    assert!(report.skipped.is_empty(), "{report:?}");
+    fresh.tick();
+    assert_eq!(fresh.status(&run), Some(RunStatus::Cancelled));
+    let state = fresh.state(&run).unwrap();
+    let (end, failure) = state.ended.unwrap();
+    assert_eq!(end, bongos_workflow_model::record::EndState::Failed);
+    assert_eq!(
+        failure.unwrap().reason,
+        bongos_workflow_model::FailureReason::WorktreeUnavailable
+    );
+    assert!(started_runs(&fresh).is_empty());
+    assert_eq!(runs_made(&world), 0);
+
+    // It holds no instance: the next start runs at once.
+    let next = world.start(&mut fresh, request(2, "limited")).unwrap();
+    fresh.tick();
+    assert_eq!(started_runs(&fresh), vec![next]);
+}

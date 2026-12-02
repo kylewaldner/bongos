@@ -63,6 +63,8 @@ mod navigation_keymap_tests;
 mod open_listener;
 mod open_url_modal;
 #[cfg(test)]
+mod project_profile_keymap_tests;
+#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
@@ -810,6 +812,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_scratch::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
+        bongos_project_profile::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5876,6 +5879,10 @@ mod tests {
                 "pool",
                 "project",
                 "project_panel",
+                "project_profile",
+                "project_profile_install",
+                "project_profile_problems",
+                "project_profile_status",
                 "project_search",
                 "project_symbols",
                 "projects",

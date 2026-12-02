@@ -1206,6 +1206,30 @@ pub struct Lifecycle<R: Runner> {
     observed: Vec<ObservedRun>,
     /// The wall clock an answer to a sandbox ask is timed by; tests set a fixed one.
     clock: WallClock,
+    /// Whether a start of a checked run is held until its start preflight passed.
+    gating: bool,
+    /// The runs held for their start preflight, with what the start left to make.
+    gated: BTreeMap<RunId, Gated>,
+}
+
+/// A run held for its start preflight ([`Lifecycle::set_gating`]).
+struct Gated {
+    /// The run waits Queued for an instance slot too: the gate leaves that hold.
+    held_back: bool,
+    /// The trees the start left unmade.
+    trees: Option<DeferredTrees>,
+}
+
+/// What a gated start leaves to make once its preflight passed.
+enum DeferredTrees {
+    Task {
+        checkout: TaskCheckout,
+        primary_repo: String,
+        repos: Vec<RepoTree>,
+    },
+    Project {
+        checkout: TaskCheckout,
+    },
 }
 
 /// A run another process drives, as its records on disk say.
@@ -1248,6 +1272,8 @@ impl<R: Runner> Lifecycle<R> {
             moving: Vec::new(),
             observed: Vec::new(),
             clock: consent::system_clock(),
+            gating: false,
+            gated: BTreeMap::new(),
         }
     }
 
@@ -1867,6 +1893,15 @@ impl<R: Runner> Lifecycle<R> {
             )
         })?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
+        let gate = self.gates(&request, &definition);
+        let deferred = gate.then(|| DeferredTrees::Task {
+            checkout: checkout.clone(),
+            primary_repo: bongos_graph_model::repos::task_repositories(file)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            repos: context.repos.clone(),
+        });
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
             RunTree::Lane {
@@ -1881,7 +1916,11 @@ impl<R: Runner> Lifecycle<R> {
             }
             _ => {
                 check_repo_sources(&context.repos)?;
-                (self.create_worktree(&checkout, &id, 1)?, None)
+                if gate {
+                    (RunWorktree::pending(), None)
+                } else {
+                    (self.create_worktree(&checkout, &id, 1)?, None)
+                }
             }
         };
         let primary_repo = bongos_graph_model::repos::task_repositories(file)
@@ -1890,6 +1929,7 @@ impl<R: Runner> Lifecycle<R> {
             .unwrap_or_default();
         let trees = match &request.tree {
             RunTree::Lane { .. } => lane_repo_trees(&request.trees, &worktree)?,
+            _ if gate => Vec::new(),
             _ => {
                 self.fresh_repo_trees(&checkout, &id, 1, &primary_repo, &worktree, &context.repos)?
             }
@@ -1948,12 +1988,201 @@ impl<R: Runner> Lifecycle<R> {
             .clone()
             .filter(|_| resolved.layer == Layer::Project);
         self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)?;
-        if held_back {
-            self.runtime.hold_back(&id);
-        }
+        self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
+    }
+
+    /// Whether the start of `request` of `definition` waits for its start preflight: gating is on
+    /// and the run is none of another source's (a lane's, a trigger's, a landing check's, the
+    /// dispatcher's), which that source checks itself.
+    fn gates(&self, request: &StartRequest, definition: &Definition) -> bool {
+        self.gating
+            && !definition.dispatcher
+            && !matches!(request.tree, RunTree::Lane { .. })
+            && !matches!(
+                request.started_by,
+                StartedBy::Lane | StartedBy::Trigger | StartedBy::Landing
+            )
+    }
+
+    /// Holds a new run `id` back: for its instance slot when `held_back`, and for its start
+    /// preflight when `gate`.
+    fn hold_for_start(
+        &mut self,
+        id: &str,
+        held_back: bool,
+        gate: bool,
+        trees: Option<DeferredTrees>,
+    ) {
+        if held_back || gate {
+            self.runtime.hold_back(id);
+        }
+        if gate {
+            self.gated
+                .insert(id.to_string(), Gated { held_back, trees });
+        }
+    }
+
+    /// Makes start preflights hold the starts that are checked from now on.
+    pub fn set_gating(&mut self, gating: bool) {
+        self.gating = gating;
+    }
+
+    /// The project slug and the record of run `id` while it waits for its start preflight.
+    pub fn gate_subject(&self, run: &str) -> Option<(String, RunToml)> {
+        if !self.gated.contains_key(run) {
+            return None;
+        }
+        let entry = self.entry(run).ok()?;
+        Some((entry.project.clone()?, entry.record.clone()))
+    }
+
+    /// Whether run `id` waits for its start preflight.
+    pub fn is_gated(&self, run: &str) -> bool {
+        self.gated.contains_key(run)
+    }
+
+    /// The start preflight of `run` passed: makes the trees the start left, then lets the run
+    /// start. A tree that cannot be made refuses the start instead.
+    pub fn release_gate(&mut self, run: &str) {
+        let Some(gated) = self.gated.remove(run) else {
+            return;
+        };
+        // A run cancelled while its preflight ran gets no tree and never starts.
+        if !self.status(run).is_some_and(RunStatus::is_active) {
+            return;
+        }
+        if let Some(trees) = gated.trees
+            && let Err(refusal) = self.make_deferred(run, trees)
+        {
+            self.refuse_start_of(
+                run,
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                refusal.message,
+            );
+            return;
+        }
+        if !gated.held_back {
+            self.runtime.let_start(run);
+        }
+        self.note(run);
+    }
+
+    /// The start preflight of `run` refused it with `detail`: the run ends failed with `reason`
+    /// and is cancelled, so it never counts as active and no tree, branch or process is made.
+    pub fn refuse_gate(
+        &mut self,
+        run: &str,
+        reason: bongos_workflow_model::FailureReason,
+        detail: String,
+    ) {
+        // A run no longer gated (cancelled or restarted meanwhile) is left alone.
+        if self.gated.remove(run).is_none() {
+            return;
+        }
+        self.refuse_start_of(run, reason, detail);
+    }
+
+    fn refuse_start_of(
+        &mut self,
+        run: &str,
+        reason: bongos_workflow_model::FailureReason,
+        detail: String,
+    ) {
+        // A run cancelled while its preflight ran has ended already.
+        if !self.status(run).is_some_and(RunStatus::is_active) {
+            return;
+        }
+        let failure = bongos_workflow_model::Failure::new(reason, None, detail);
+        if let Err(error) = self.runtime.refuse_start(run, failure) {
+            log::warn!("workflows: could not refuse the start of run {run}: {error}");
+        }
+        self.note(run);
+    }
+
+    /// Makes the trees a gated start of `run` left and records them on its first attempt. A
+    /// refusal removes every tree made for it, so nothing is left behind.
+    fn make_deferred(&mut self, run: &str, trees: DeferredTrees) -> Result<(), Refusal> {
+        let mut made = Vec::new();
+        let result = self
+            .deferred_trees(run, trees, &mut made)
+            .and_then(|(worktree, repo_trees)| self.record_deferred(run, worktree, repo_trees));
+        if result.is_err() {
+            for (task, tree) in made.iter().rev() {
+                if let Err(error) = self.worktrees.discard(task, tree) {
+                    log::warn!(
+                        "removing the run worktree {} of a refused start: {error}",
+                        tree.path.display()
+                    );
+                }
+            }
+        }
+        result
+    }
+
+    /// The trees of [`Self::make_deferred`]; each one made is pushed to `made` with the checkout
+    /// it was made from.
+    fn deferred_trees(
+        &mut self,
+        run: &str,
+        trees: DeferredTrees,
+        made: &mut Vec<(TaskCheckout, RunWorktree)>,
+    ) -> Result<(RunWorktree, Vec<RepoTree>), Refusal> {
+        match trees {
+            DeferredTrees::Task {
+                checkout,
+                primary_repo,
+                repos,
+            } => {
+                let worktree = self.create_worktree(&checkout, run, 1)?;
+                made.push((checkout.clone(), worktree.clone()));
+                if repos.is_empty() {
+                    return Ok((worktree, Vec::new()));
+                }
+                let further = self.further_repo_trees(&checkout, run, 1, &repos, made)?;
+                let mut trees = vec![RepoTree {
+                    repo: primary_repo,
+                    path: worktree.path.clone(),
+                    branch: worktree.branch.clone(),
+                }];
+                trees.extend(further);
+                Ok((worktree, trees))
+            }
+            DeferredTrees::Project { checkout } => {
+                let worktree = self.create_project_worktree(&checkout, run)?;
+                made.push((checkout, worktree.clone()));
+                Ok((worktree, Vec::new()))
+            }
+        }
+    }
+
+    /// Records the trees [`Self::deferred_trees`] made on the first attempt of `run`.
+    fn record_deferred(
+        &mut self,
+        run: &str,
+        worktree: RunWorktree,
+        repo_trees: Vec<RepoTree>,
+    ) -> Result<(), Refusal> {
+        let entry = self
+            .runs
+            .iter_mut()
+            .find(|entry| entry.id == run)
+            .ok_or_else(|| Refusal::io(format!("No run {run}.")))?;
+        if let Some(attempt) = entry.record.attempts.last_mut() {
+            attempt.worktree = worktree.path.to_string_lossy().into_owned();
+            attempt.branch = worktree.branch.clone();
+            attempt.git_dir = Some(worktree.git_dir.to_string_lossy().into_owned())
+                .filter(|git_dir| !git_dir.is_empty());
+            attempt.trees = repo_trees.clone();
+        }
+        write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;
+        entry.worktree = worktree;
+        entry.setup.trees = repo_trees;
+        let binding = entry.binding();
+        self.runtime.bind(run, binding);
+        Ok(())
     }
 
     /// The active runs of workflow `name` in `project`, in start order. Active is what holds a
@@ -2023,7 +2252,10 @@ impl<R: Runner> Lifecycle<R> {
             .runs
             .iter()
             .filter(|entry| {
-                self.runtime.is_held_back(&entry.id) && self.runtime.is_queued(&entry.id)
+                // A run waiting for its start preflight is let start by the gate alone.
+                !self.gated.contains_key(&entry.id)
+                    && self.runtime.is_held_back(&entry.id)
+                    && self.runtime.is_queued(&entry.id)
             })
             .map(|entry| entry.id.clone())
             .collect();
@@ -2039,7 +2271,14 @@ impl<R: Runner> Lifecycle<R> {
             let running = self
                 .active_instances(&entry.record.workflow, entry.project.as_deref())
                 .iter()
-                .filter(|other| !self.runtime.is_held_back(&other.id))
+                .filter(|other| {
+                    // A run waiting for its preflight that was not held back for a slot has one.
+                    !self.runtime.is_held_back(&other.id)
+                        || self
+                            .gated
+                            .get(&other.id)
+                            .is_some_and(|gated| !gated.held_back)
+                })
                 .count();
             if limit.is_none_or(|limit| running < limit as usize) {
                 self.runtime.let_start(&id);
@@ -2239,6 +2478,8 @@ impl<R: Runner> Lifecycle<R> {
         let held_back = self.check_instances(&name, &definition, Some(&slug), &request)?;
 
         let project_dir = project.task.dir.clone();
+        let gate = self.gates(&request, &definition);
+        let mut deferred = None;
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (checkout, worktree, record_tree) = match &request.tree {
             RunTree::Snapshot { path } => {
@@ -2302,7 +2543,14 @@ impl<R: Runner> Lifecycle<R> {
                     worktree: Some(repo.clone()),
                     branch: Some(base.clone()),
                 };
-                let worktree = self.create_project_worktree(&checkout, &id)?;
+                let worktree = if gate {
+                    deferred = Some(DeferredTrees::Project {
+                        checkout: checkout.clone(),
+                    });
+                    RunWorktree::pending()
+                } else {
+                    self.create_project_worktree(&checkout, &id)?
+                };
                 let record = RunTreeRecord::Repository {
                     repo: repo.clone(),
                     base,
@@ -2433,9 +2681,7 @@ impl<R: Runner> Lifecycle<R> {
             }
             return Err(refusal);
         }
-        if held_back {
-            self.runtime.hold_back(&id);
-        }
+        self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
@@ -2588,6 +2834,38 @@ impl<R: Runner> Lifecycle<R> {
         // A run this process drives now is no longer shown from its records.
         self.observed
             .retain(|observed| !report.loaded.contains(&observed.entry.id));
+        // A run the app quit with while its start preflight ran has no tree: it never starts in
+        // an empty one, but ends failed and cancelled so it holds nothing.
+        let unmade: Vec<RunId> = self
+            .runs
+            .iter()
+            .filter(|entry| {
+                report.loaded.contains(&entry.id)
+                    && entry.worktree.path.as_os_str().is_empty()
+                    && !self.runtime.has_begun(&entry.id)
+                    && self.status(&entry.id).is_some_and(RunStatus::is_active)
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        for id in unmade {
+            // A crash between the two appends of a refusal left the run ended: only cancel it.
+            if self.state(&id).is_some_and(|state| state.ended.is_some()) {
+                if let Err(error) = self.runtime.cancel(&id) {
+                    log::warn!("workflows: could not close out the unstarted run {id}: {error}");
+                }
+                continue;
+            }
+            let failure = bongos_workflow_model::Failure::new(
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                None,
+                "The app quit before the start check of this run answered, so its worktree was \
+                 never made. Start it again."
+                    .to_string(),
+            );
+            if let Err(error) = self.runtime.refuse_start(&id, failure) {
+                log::warn!("workflows: could not close out the unstarted run {id}: {error}");
+            }
+        }
         // A run queued at its workflow's instance limit waits again: every active loaded run that
         // has not begun (queued, or halted before it began) is held back, then the queued ones
         // are let start while their workflow has room, oldest first.
@@ -3056,6 +3334,8 @@ impl<R: Runner> Lifecycle<R> {
             return Err(wrong_state(status, "cancel"));
         }
         self.runtime.cancel(run).map_err(Refusal::runtime)?;
+        // Its start preflight, if it still runs, no longer makes trees or lets it start.
+        self.gated.remove(run);
         self.note(run);
         Ok(())
     }
@@ -3179,6 +3459,8 @@ impl<R: Runner> Lifecycle<R> {
         if status.is_active() {
             self.runtime.cancel(run).map_err(Refusal::runtime)?;
         }
+        // A restarted run is no longer waiting for its start check.
+        self.gated.remove(run);
         self.runtime.remove(run);
         let mut entry = self.runs.remove(index);
         let (old_record, old_worktree, old_rev, old_trees) = (
