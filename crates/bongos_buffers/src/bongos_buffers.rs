@@ -1,10 +1,11 @@
 //! Scratch buffers: buffers that belong to no file. This crate holds the `buffer` scratch
 //! actions and their commands, their settings, their palette visibility, the registry of live
-//! scratch buffers and their rows in the buffer switcher.
+//! scratch buffers, their rows in the buffer switcher and saving one to a file.
 
 pub mod actions;
 pub mod commands;
 pub mod registry;
+pub mod save;
 pub mod settings;
 pub mod switcher;
 
@@ -20,5 +21,6 @@ use gpui::App;
 pub fn init(cx: &mut App) {
     actions::init(cx);
     registry::init(cx);
+    save::init(cx);
     switcher::init(cx);
 }
