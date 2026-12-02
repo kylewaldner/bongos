@@ -2270,6 +2270,8 @@ version = "0.1.0"
 dependencies = [
  "bongos_buffers_model",
  "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_navigation",
  "command_palette_hooks",
  "editor",
  "gpui",
@@ -2280,6 +2282,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
