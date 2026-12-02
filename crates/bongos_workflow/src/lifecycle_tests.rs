@@ -1712,6 +1712,8 @@ mod completion_tests;
 mod enable_tests;
 #[path = "engine_tests.rs"]
 mod engine_tests;
+#[path = "env_waits_engine_tests.rs"]
+mod env_waits_engine_tests;
 #[path = "gates_tests.rs"]
 mod gates_tests;
 #[path = "outcomes_tests.rs"]

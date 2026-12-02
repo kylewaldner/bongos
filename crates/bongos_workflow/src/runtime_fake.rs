@@ -57,8 +57,10 @@ pub struct FakeRunner {
     results: BTreeMap<String, Value>,
     /// The cost each node's tries report.
     costs: BTreeMap<String, f64>,
-    /// Tries of each node still to fail, `agent exited nonzero`.
+    /// Tries of each node still to fail, `agent exited nonzero` unless `failure_reasons` says.
     failures: BTreeMap<String, u32>,
+    /// The reason each node's scripted failures fail with.
+    failure_reasons: BTreeMap<String, FailureReason>,
     /// The session id each node's tries report.
     sessions: BTreeMap<String, String>,
     running: Vec<Try>,
@@ -91,6 +93,12 @@ impl FakeRunner {
     pub fn fail(&mut self, node: &str, times: u32) -> &mut Self {
         self.failures.insert(node.to_string(), times);
         self
+    }
+
+    /// The next `times` tries of `node` fail with `reason`.
+    pub fn fail_as(&mut self, node: &str, times: u32, reason: FailureReason) -> &mut Self {
+        self.failure_reasons.insert(node.to_string(), reason);
+        self.fail(node, times)
     }
 
     /// The tries in flight, as `(run, key)`.
@@ -208,11 +216,12 @@ impl Runner for FakeRunner {
                     && *left > 0
                 {
                     *left -= 1;
-                    let failure = Failure::new(
-                        FailureReason::AgentExitedNonzero,
-                        Some(done.key.clone()),
-                        "scripted failure",
-                    );
+                    let reason = self
+                        .failure_reasons
+                        .get(&done.key.node)
+                        .copied()
+                        .unwrap_or(FailureReason::AgentExitedNonzero);
+                    let failure = Failure::new(reason, Some(done.key.clone()), "scripted failure");
                     return Finish {
                         outcome: Err(failure),
                         cost_usd,

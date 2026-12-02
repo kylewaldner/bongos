@@ -38,6 +38,9 @@ pub struct WorkflowsSettings {
     pub definitions_dir: Option<PathBuf>,
     /// Whether agent steps run confined, and the state paths of each CLI (`confinement.*`).
     pub agent_confinement: AgentConfinementSettings,
+    /// `unattended_runs.enabled`, read here for the engine's environment waits: while on, a
+    /// node's environment failure waits instead of failing or being retried. Off by default.
+    pub env_waits: bool,
 }
 
 impl WorkflowsSettings {
@@ -74,6 +77,7 @@ impl Default for WorkflowsSettings {
                 claude_state_paths: vec!["~/.claude".to_string()],
                 codex_state_paths: vec!["~/.codex".to_string()],
             },
+            env_waits: false,
         }
     }
 }
@@ -94,6 +98,11 @@ impl Settings for WorkflowsSettings {
         let confinement = content.confinement.clone().unwrap_or_default();
         let state_paths = confinement.agent_state_paths.unwrap_or_default();
         Self {
+            env_waits: content
+                .unattended_runs
+                .as_ref()
+                .and_then(|unattended| unattended.enabled)
+                .unwrap_or(false),
             agent_confinement: AgentConfinementSettings {
                 agent_steps: confinement.agent_steps.unwrap_or(false),
                 claude_state_paths: state_paths.claude.unwrap_or_default(),

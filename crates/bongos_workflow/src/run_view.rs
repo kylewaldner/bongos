@@ -213,6 +213,9 @@ pub struct Snapshot {
     pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The problems, one per line, that the start preflight refused the run with.
     pub refusal: Option<String>,
+    /// What the run waits on the environment for, while it does: no session, no tokens, the
+    /// reason and what it waits for.
+    pub env_wait: Option<String>,
     /// Why the run is halted by the cost cap, naming the node that crossed it.
     pub cap_reason: Option<String>,
     pub detail: Option<Detail>,
@@ -299,6 +302,7 @@ impl Snapshot {
             failure,
             failure_class,
             refusal,
+            env_wait: crate::runs_panel::env_wait_text(state),
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             detail,
             selected,
@@ -352,6 +356,9 @@ impl Snapshot {
         }
         if let Some(reason) = &self.cap_reason {
             let _ = writeln!(out, "halted: {reason}");
+        }
+        if let Some(wait) = &self.env_wait {
+            let _ = writeln!(out, "{wait}");
         }
         if let Some(failure) = &self.failure {
             let class = self.failure_class.map_or("", |class| class.label());
@@ -915,6 +922,12 @@ impl RunView {
                     .cap_reason
                     .as_ref()
                     .map(|reason| Label::new(reason.clone()).color(Color::Warning)),
+            )
+            .children(
+                snapshot
+                    .env_wait
+                    .as_ref()
+                    .map(|wait| Label::new(wait.clone()).color(Color::Warning)),
             )
             .children(snapshot.failure.as_ref().map(|failure| {
                 let class = snapshot.failure_class.map_or("", |class| class.label());

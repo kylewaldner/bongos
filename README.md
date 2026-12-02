@@ -466,7 +466,12 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   worktrees of those older than `workflows.keep_finished_days`). `C-c f n`, `C-c f e` and `C-c f V`
   are `workflow: new`, `edit definition` and `validate`. A run waiting at a gate or failed marks its
   task as needing you. A run survives a restart of bongos; a run that was running comes back
-  interrupted and waits for `resume`. Runs execute: `workflow: run` starts the agent, program and
+  interrupted and waits for `resume`. With `unattended_runs.enabled` (off by default), a step that
+  fails because of the machine (an agent CLI logged out, a missing interpreter, a full disk) is not
+  retried and does not fail the run; the run shows Waiting on environment: no session, no tokens,
+  the reason and what it waits for, and its other steps finish and start nothing new. A step only you
+  can fix waits on you; `C-c f c` clears the wait and the step reruns, every finished step kept.
+  Runs execute: `workflow: run` starts the agent, program and
   built-in nodes of the definition you pick, in the run's own worktree.
 - **Settings.** All under `workflows`, the main ones also on the Work page of the settings window:
   `enabled` (true), `worktrees_dir` (null), `min_free_disk_mb` (2048), `keep_finished_days` (14),

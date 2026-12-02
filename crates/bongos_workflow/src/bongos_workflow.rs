@@ -20,6 +20,7 @@ pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
 mod engine;
+pub mod env_waits;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
@@ -64,6 +65,9 @@ pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
     EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, WorkflowEngine,
     live_run_index,
+};
+pub use env_waits::{
+    EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck,
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
@@ -137,6 +141,8 @@ mod dispatch_flow_tests;
 mod dispatch_tests;
 #[cfg(test)]
 mod drain_tests;
+#[cfg(test)]
+mod env_waits_tests;
 #[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
