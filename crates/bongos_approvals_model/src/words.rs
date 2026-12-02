@@ -44,6 +44,29 @@ pub enum ApproverState {
 /// The one set of words for an approval's state, used by every surface. Unverified words never
 /// say "approved by" and never carry a check mark.
 pub fn words(view: &ApprovalView) -> (String, Tone) {
+    words_with_caveat(view, None)
+}
+
+/// The caveat shown beside approvals while an agent that can reach the approval key may run:
+/// `None` only when agent steps and chat agents are both confined.
+pub fn caveat(agent_steps_confined: bool, chat_agents_confined: bool) -> Option<&'static str> {
+    (!(agent_steps_confined && chat_agents_confined))
+        .then_some("weaker (unconfined agents can reach the key)")
+}
+
+/// [`words`] with the platform's `caveat`: a verified approval then reads as approved with the
+/// caveat, in the warning tone, and without a check mark. Every other state reads as in [`words`].
+pub fn words_with_caveat(view: &ApprovalView, caveat: Option<&str>) -> (String, Tone) {
+    let verified = match view {
+        ApprovalView::Row {
+            state: RowState::Verified { approver, .. },
+        } => Some(approver.as_str()),
+        ApprovalView::Grant { approver } => Some(*approver),
+        _ => None,
+    };
+    if let (Some(approver), Some(caveat)) = (verified, caveat) {
+        return (format!("approved by {approver}, {caveat}"), Tone::Warning);
+    }
     match view {
         ApprovalView::Row { state } => match state {
             RowState::Verified { approver, .. } => (

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 pub use bongos_approvals_model::ApproverState;
-use bongos_approvals_model::{ApprovalView, RowState, Tone, words};
+use bongos_approvals_model::{ApprovalView, RowState, Tone, caveat, words_with_caveat};
 use bongos_project_repo::ProjectRepo;
 use chrono::{DateTime, Utc};
 
@@ -28,22 +28,48 @@ pub struct ApproverLine {
 
 pub const UNAVAILABLE: &str = "approval state unavailable";
 
-fn line_of(state: &ApproverState) -> ApproverLine {
+/// Chat agents are never confined.
+pub const CHAT_AGENTS_CONFINED: bool = false;
+
+/// The caveat the views show beside verified approvals: only while `repo` enforces signed
+/// approvals, and then while an agent that can reach the key may run. `None` leaves every row
+/// as it reads without the caveat.
+pub fn approval_caveat(repo: &ProjectRepo, agent_steps_confined: bool) -> Option<&'static str> {
+    if repo.approval_integrity_enforced() {
+        caveat(agent_steps_confined, CHAT_AGENTS_CONFINED)
+    } else {
+        None
+    }
+}
+
+/// Whether `confinement.agent_steps` is on, as the settings now stand (off by default).
+pub fn agent_steps_confined(cx: &gpui::App) -> bool {
+    cx.global::<settings::SettingsStore>()
+        .merged_settings()
+        .confinement
+        .as_ref()
+        .and_then(|confinement| confinement.agent_steps)
+        .unwrap_or(false)
+}
+
+fn line_of(state: &ApproverState, caveat: Option<&str>) -> ApproverLine {
     let (text, tone, check_mark) = match state {
         ApproverState::Row(row) => {
-            let (text, tone) = words(&ApprovalView::Row { state: row });
-            (text, tone, matches!(row, RowState::Verified { .. }))
+            let (text, tone) = words_with_caveat(&ApprovalView::Row { state: row }, caveat);
+            let verified = matches!(row, RowState::Verified { .. });
+            (text, tone, verified && caveat.is_none())
         }
         ApproverState::Grant { approver } => {
-            let (text, tone) = words(&ApprovalView::Grant { approver });
-            (text, tone, true)
+            let (text, tone) = words_with_caveat(&ApprovalView::Grant { approver }, caveat);
+            (text, tone, caveat.is_none())
         }
         ApproverState::PreFeature => {
-            let (text, tone) = words(&ApprovalView::PreFeature);
+            let (text, tone) = words_with_caveat(&ApprovalView::PreFeature, caveat);
             (text, tone, false)
         }
         ApproverState::Unverified { claimed, reason } => {
-            let (text, tone) = words(&ApprovalView::Unverified { claimed, reason });
+            let (text, tone) =
+                words_with_caveat(&ApprovalView::Unverified { claimed, reason }, caveat);
             (text, tone, false)
         }
     };
@@ -55,9 +81,17 @@ fn line_of(state: &ApproverState) -> ApproverLine {
 }
 
 /// One line per approver, in order. A failed read is one muted-error line, never an approval.
+#[cfg(test)]
 pub fn approver_lines(read: &ApprovalRead) -> Vec<ApproverLine> {
+    approver_lines_with_caveat(read, None)
+}
+
+/// [`approver_lines`] with the `caveat` of [`approval_caveat`].
+pub fn approver_lines_with_caveat(read: &ApprovalRead, caveat: Option<&str>) -> Vec<ApproverLine> {
     match read {
-        ApprovalRead::Approvers(states) => states.iter().map(line_of).collect(),
+        ApprovalRead::Approvers(states) => {
+            states.iter().map(|state| line_of(state, caveat)).collect()
+        }
         ApprovalRead::Unavailable => vec![ApproverLine {
             text: UNAVAILABLE.to_string(),
             tone: Tone::Error,
@@ -68,6 +102,7 @@ pub fn approver_lines(read: &ApprovalRead) -> Vec<ApproverLine> {
 
 /// The approvers as one piece of row text, " [a; b]" (check mark first on verified ones), or
 /// nothing when there is no approval to show.
+#[cfg(test)]
 pub fn approvers_suffix(read: Option<&ApprovalRead>) -> String {
     match read {
         Some(read) => suffix_of(&approver_lines(read)),
@@ -96,8 +131,21 @@ impl ApproverLine {
 }
 
 /// A history entry's label with its approvers, the same words as the landing view.
+#[cfg(test)]
 pub fn history_label_with_approvals(label: &str, read: Option<&ApprovalRead>) -> String {
-    format!("{label}{}", approvers_suffix(read))
+    history_label_with_caveat(label, read, None)
+}
+
+/// [`history_label_with_approvals`] with the `caveat` of [`approval_caveat`].
+pub fn history_label_with_caveat(
+    label: &str,
+    read: Option<&ApprovalRead>,
+    caveat: Option<&str>,
+) -> String {
+    let suffix = read.map_or_else(String::new, |read| {
+        suffix_of(&approver_lines_with_caveat(read, caveat))
+    });
+    format!("{label}{suffix}")
 }
 
 /// Approvals by change id, as read when the listing was built.
