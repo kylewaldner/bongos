@@ -291,6 +291,32 @@ async fn prompts_treat_m_a_and_m_e_by_their_kind(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn m_j_is_a_newline_in_full_editors_only(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for profile in profiles(cx) {
+        for keys in ["alt-j", "ctrl-alt-j"] {
+            let keys = profile.keys(keys);
+            for contexts in [&EDITOR[..], &FREE_TEXT_PROMPT[..]] {
+                assert_eq!(
+                    first(&profile.keymap, &keys, contexts),
+                    Some("editor::Newline"),
+                    "{}: {keys} in {contexts:?}",
+                    profile.name
+                );
+            }
+            for contexts in [&PICKER[..], &FILE_FINDER_FIELD[..]] {
+                let (names, _) = resolve(&profile.keymap, &keys, contexts);
+                assert!(
+                    !names.contains(&"editor::Newline"),
+                    "{}: {keys} in {contexts:?}: {names:?}",
+                    profile.name
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 async fn terminal_meta_keys_never_reach_an_emacs_command(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for profile in profiles(cx) {

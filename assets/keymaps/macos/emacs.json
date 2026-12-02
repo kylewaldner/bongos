@@ -138,8 +138,6 @@
       "ctrl-c h": "emacs::MarkParagraph", // mark-paragraph, where Command is Meta and cmd-h hides the app
       "alt-@": "emacs::MarkWord", // mark-word
       "alt-\\": "emacs::DeleteHorizontalSpace", // delete-horizontal-space
-      "alt-j": "editor::Newline", // default-indent-new-line (continues a comment)
-      "ctrl-alt-j": "editor::Newline", // default-indent-new-line (continues a comment)
       "alt-/": "emacs::DabbrevExpand", // dabbrev-expand
       "alt-,": "emacs::GotoStackBack", // xref-go-back
       "ctrl-alt-f": "emacs::ForwardSexp", // forward-sexp
@@ -170,6 +168,8 @@
       "alt-9": ["emacs::DigitArgument", { "digit": 9 }], // digit-argument
       "alt--": "emacs::NegativeArgument", // negative-argument
       "ctrl-o": "emacs::OpenLine", // open-line
+      "alt-j": "editor::Newline", // default-indent-new-line (continues a comment)
+      "ctrl-alt-j": "editor::Newline", // default-indent-new-line (continues a comment)
       "alt-n": "emacs::SymbolJumpNext", // symbol-overlay-jump-next
       "alt-p": "emacs::SymbolJumpPrev", // symbol-overlay-jump-prev
       "alt-i": "emacs::SymbolOverlayPut", // symbol-overlay-put
