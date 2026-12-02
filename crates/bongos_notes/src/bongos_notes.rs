@@ -35,10 +35,10 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod list_tests;
-#[cfg(test)]
 #[path = "commands_tests.rs"]
 mod commands_tests;
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]
