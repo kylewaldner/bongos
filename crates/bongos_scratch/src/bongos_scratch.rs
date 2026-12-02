@@ -3,6 +3,7 @@
 //! commands are hidden from the palette and only echo that scratch notes are off.
 
 mod actions;
+mod delete;
 mod list_view;
 mod note_view;
 mod notes;
@@ -14,13 +15,14 @@ pub use actions::{
     NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, register, scratch, scratch_list,
 };
 pub use bongos_scratch_model::{NoteId, ScratchClock, ScratchDirs, SystemClock};
+pub use delete::{DELETE_HOST, NO_NOTE_MESSAGE, delete_prompt};
 pub use list_view::{
     LOADING_TEXT, SORT_CHOICES, SORT_HOST, ScratchListEvent, ScratchListView, list_tab,
 };
 pub use note_view::{NoteView, UNTITLED_NOTE, note_tab, open_note};
 pub use notes::{
-    CONFLICT_COPY_MESSAGE, NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, NoteList, RELOADED_MESSAGE,
-    ScratchNotes, ScratchNotesEvent, init_notes,
+    BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, NOT_DELETED_PREFIX, NOT_REMOVED_PREFIX,
+    NOT_SAVED_PREFIX, NoteList, RELOADED_MESSAGE, ScratchNotes, ScratchNotesEvent, init_notes,
 };
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 
@@ -33,6 +35,8 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod conflict_tests;
+#[cfg(test)]
+mod delete_tests;
 #[cfg(test)]
 mod list_view_tests;
 #[cfg(test)]

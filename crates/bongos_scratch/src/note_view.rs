@@ -13,15 +13,15 @@ use anyhow::Result;
 use bongos_scratch_model::{NoteId, title_of};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyEntity, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
+    AnyEntity, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
     Subscription, Task, Window, div,
 };
 use language::{Buffer, BufferEvent};
 use project::Project;
 use workspace::item::{Item, ItemBufferKind, ItemEvent, SaveOptions};
 use workspace::searchable::SearchableItemHandle;
-use workspace::{ItemNavHistory, Pane, Workspace};
+use workspace::{ItemNavHistory, MultiWorkspace, Pane, SaveIntent, Workspace};
 
 use crate::{ScratchNotes, ScratchNotesEvent};
 
@@ -260,6 +260,40 @@ pub fn note_tab(pane: &Entity<Pane>, id: &NoteId, cx: &App) -> Option<Entity<Not
     pane.read(cx)
         .items_of_type::<NoteView>()
         .find(|view| view.read(cx).id == *id)
+}
+
+/// Closes every tab of note `id`, in every pane of every workspace window, without saving. The
+/// tasks finish when the tabs are closed.
+pub(crate) fn close_note_tabs(id: &NoteId, cx: &mut App) -> Vec<Task<Result<()>>> {
+    let mut closing = Vec::new();
+    for window in cx.windows() {
+        let Some(window) = window.downcast::<MultiWorkspace>() else {
+            continue;
+        };
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspaces: Vec<Entity<Workspace>> =
+                    multi_workspace.workspaces().cloned().collect();
+                for workspace in workspaces {
+                    let panes = workspace.read(cx).panes().to_vec();
+                    for pane in panes {
+                        let tabs: Vec<EntityId> = pane
+                            .read(cx)
+                            .items_of_type::<NoteView>()
+                            .filter(|view| view.read(cx).id == *id)
+                            .map(|view| view.entity_id())
+                            .collect();
+                        for tab in tabs {
+                            closing.push(pane.update(cx, |pane, cx| {
+                                pane.close_item_by_id(tab, SaveIntent::Skip, window, cx)
+                            }));
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+    closing
 }
 
 /// Opens note `id` in `pane`, focused: activates the note's tab there, or adds one and records
