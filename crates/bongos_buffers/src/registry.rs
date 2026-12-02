@@ -65,6 +65,7 @@ struct TrackedWorkspace {
     workspace: WeakEntity<Workspace>,
     window: AnyWindowHandle,
     _events: Subscription,
+    _release: Subscription,
 }
 
 /// The process-wide registry of scratch buffers.
@@ -146,6 +147,9 @@ fn adopt_untitled(
     let (Some(buffer), Some(project)) = (buffer, project) else {
         return;
     };
+    if project.read(cx).is_remote() {
+        return;
+    }
     let name = {
         let this = registry.read(cx);
         match origin {
@@ -281,11 +285,40 @@ impl ScratchBuffers {
             workspace::Event::ItemRemoved { .. } => this.drop_closed_empty(cx),
             _ => {}
         });
+        let released_id = workspace.entity_id();
+        let release = cx.observe_release(&workspace, move |this, released, cx| {
+            this.workspace_released(released_id, released.project().entity_id(), cx)
+        });
         self.workspaces.push(TrackedWorkspace {
             workspace: workspace.downgrade(),
             window,
             _events: events,
+            _release: release,
         });
+    }
+
+    /// Drops the entries of a closed workspace's project. Scratch text is session-local and the
+    /// held editor is bound to its window, so the entry cannot outlive the window; the held editor
+    /// also holds the project strongly and would keep it alive. An entry stays while another
+    /// tracked workspace uses the same project.
+    fn workspace_released(
+        &mut self,
+        workspace_id: EntityId,
+        project_id: EntityId,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspaces
+            .retain(|tracked| tracked.workspace.entity_id() != workspace_id);
+        let in_use = self.workspaces.iter().any(|tracked| {
+            tracked
+                .workspace
+                .upgrade()
+                .is_some_and(|workspace| workspace.read(cx).project().entity_id() == project_id)
+        });
+        if !in_use {
+            self.entries
+                .retain(|_, entry| entry.project.entity_id() != project_id);
+        }
     }
 
     fn mark_shown(&mut self, item: &dyn ItemHandle, cx: &App) {

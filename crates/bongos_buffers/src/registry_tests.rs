@@ -520,3 +520,44 @@ async fn a_buffer_that_gains_a_file_is_released(cx: &mut TestAppContext) {
     assert!(names(&mut cx).is_empty(), "the entry is released");
     assert!(!buffer.read_with(&cx, |buffer, _| buffer.is_discardable()));
 }
+
+#[gpui::test]
+async fn closing_a_window_drops_its_non_empty_scratch_and_frees_the_project(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let weak_project = project.downgrade();
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    let mut window_cx = VisualTestContext::from_window(window.into(), cx);
+    let held = create(&workspace, "*notes*", &mut window_cx);
+    insert(&held, "unsaved", &mut window_cx);
+    assert_eq!(names(&mut window_cx), ["*notes*"]);
+
+    // The entry's held editor holds the project, so the entry has to go with the window.
+    drop(held);
+    drop(workspace);
+    drop(project);
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+    drop(window_cx);
+
+    assert!(cx.update(|cx| {
+        ScratchBuffers::global(cx)
+            .expect("the registry is installed")
+            .read(cx)
+            .names()
+            .next()
+            .is_none()
+    }));
+    assert!(
+        weak_project.upgrade().is_none(),
+        "no entry keeps the project alive"
+    );
+}
