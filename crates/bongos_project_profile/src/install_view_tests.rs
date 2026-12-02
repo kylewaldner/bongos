@@ -15,7 +15,9 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::confirmation::CONFIRMED_FILE;
 use crate::definition_files::{DefinitionFiles, LEFT_OUT_LARGE, LEFT_OUT_LINK};
+use crate::exporter::{ACTIVE_KEY, INSTALLED_KEY, KV_NAMESPACE};
 use crate::install::Outcome;
+use crate::install_tests::timers_tests::{FakeScheduler, fake_adapter};
 use crate::lane_source_tests::{Harness, PROJECT};
 use crate::machine_facts::Job as FactsJob;
 use crate::store::INSTALL_LOCK_FILE;
@@ -969,4 +971,442 @@ fn the_uninstall_view_always_asks_then_removes_and_reports(cx: &mut TestAppConte
     // A second y does nothing more; the view says the uninstall ran.
     press_y(&uninstall, cx);
     assert!(text(&uninstall, cx).contains("This uninstall has run"));
+}
+
+/// The profile a replacement replaces: a directory the desk profile makes too, and a timer.
+const LAB: &str = r#"schema = 1
+name = "Lab"
+
+[timers.nightly]
+at = ["02:30"]
+
+[[install]]
+id = "ws"
+make_directory = ["@/ws"]
+
+[[install]]
+id = "nightly"
+install_timer = "nightly"
+"#;
+
+/// [`PROFILE`] with a timer that runs while logged out.
+const LOGGED_OUT: &str = r#"
+[timers.nightly]
+at = ["02:30"]
+logged_out = true
+
+[[install]]
+id = "nightly"
+install_timer = "nightly"
+"#;
+
+impl Setup {
+    /// Timers through the fake adapter and `scheduler`, which uninstalls and verify use too.
+    fn fake_timers(&self, scheduler: &Arc<FakeScheduler>) -> TimerSetup {
+        let cli = self.path("bongos-cli");
+        std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+        self.harness.source.set_scheduler(scheduler.clone());
+        let home = self.root.to_string_lossy().into_owned();
+        TimerSetup {
+            runner: scheduler.clone(),
+            shipped: vec![fake_adapter()],
+            cli: Arc::new(move || Ok(cli.clone())),
+            xdg_config_home: format!("{home}/.config"),
+            home,
+            user: "tester".to_string(),
+            uid: 1000,
+        }
+    }
+
+    /// Master's files with profile `desk` ([`Setup::files`]) and profile `lab`.
+    fn with_lab(&self, desk: &str) -> DefinitionFiles {
+        DefinitionFiles::new([
+            (format!("profiles/{SLUG}/profile.toml"), self.here(desk)),
+            (
+                format!("profiles/{SLUG}/templates/tool.conf"),
+                self.here(TEMPLATE),
+            ),
+            ("profiles/lab/profile.toml".to_string(), self.here(LAB)),
+        ])
+    }
+
+    /// The review of profile `slug` at `commit` with `timers`; `None` when it installs without
+    /// the view.
+    fn review_of(
+        &self,
+        slug: &str,
+        commit: &str,
+        timers: TimerSetup,
+        options: Options,
+        cx: &mut TestAppContext,
+    ) -> Option<(Target, Review)> {
+        let mut target = self.target(commit, false, cx);
+        target.slug = slug.to_string();
+        target.timers = timers;
+        match self.start(target, options, cx) {
+            Started::View(prepared) => Some(*prepared),
+            Started::Installed(_) => None,
+            Started::Failed(message) => panic!("failed: {message}"),
+        }
+    }
+
+    fn active(&self) -> Option<String> {
+        self.store()
+            .read_pointer(PROJECT)
+            .unwrap()
+            .map(|pointer| pointer.active)
+    }
+}
+
+/// The first row of the view whose text starts with `start`.
+fn row_of(view: &Entity<ProfileInstallView>, start: &str, cx: &mut VisualTestContext) -> u32 {
+    let shown = text(view, cx);
+    shown
+        .lines()
+        .position(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("no line starts with {start:?} in:\n{shown}")) as u32
+}
+
+fn press(
+    view: &Entity<ProfileInstallView>,
+    choice: LineChoice,
+    row: u32,
+    cx: &mut VisualTestContext,
+) {
+    view.update(cx, |view, cx| view.choose(choice, row, cx));
+    cx.run_until_parked();
+}
+
+fn choices(view: &Entity<ProfileInstallView>, cx: &mut VisualTestContext) -> Choices {
+    view.update(cx, |view, _| match &view.kind {
+        Kind::Install(installing) => installing.review.choices.clone(),
+        Kind::Uninstall(_) => Choices::default(),
+    })
+}
+
+/// Installs profile `lab` through its view, with `scheduler`.
+fn install_lab(setup: &Setup, scheduler: &Arc<FakeScheduler>, cx: &mut TestAppContext) {
+    let prepared = setup
+        .review_of("lab", "c1", setup.fake_timers(scheduler), options(true), cx)
+        .unwrap();
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    press_y(&view, cx);
+    assert!(
+        text(&view, cx).contains("Installed 2 of 2."),
+        "{}",
+        text(&view, cx)
+    );
+}
+
+#[gpui::test]
+fn r_on_a_replaces_line_replaces_the_file_and_keeps_its_original(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    std::fs::write(setup.path("tool.conf"), "mine\n").unwrap();
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+
+    // `r` on a line that replaces nothing changes nothing.
+    let before = text(&view, cx);
+    press(&view, LineChoice::Replace, row_of(&view, "  1. make directory", cx), cx);
+    assert!(text(&view, cx).contains("No replace choice on this line"));
+    assert_eq!(choices(&view, cx), Choices::default());
+
+    let row = row_of(&view, "  2. write file", cx);
+    press(&view, LineChoice::Replace, row, cx);
+    let shown = text(&view, cx);
+    assert!(
+        shown.contains("replace chosen: the original is kept in originals/conf/ first"),
+        "{shown}"
+    );
+    assert_ne!(shown, before);
+    // The line stays where it was.
+    assert_eq!(row_of(&view, "  2. write file", cx), row);
+
+    press_y(&view, cx);
+    assert!(
+        text(&view, cx).contains("Installed 3 of 3."),
+        "{}",
+        text(&view, cx)
+    );
+    let root = setup.root.to_string_lossy().into_owned();
+    assert_eq!(
+        std::fs::read_to_string(setup.path("tool.conf")).unwrap(),
+        format!("home = {root}\n")
+    );
+    let manifest = setup.store().read_manifest(PROJECT, SLUG).unwrap().unwrap();
+    let original = manifest
+        .entry("conf")
+        .and_then(|entry| entry.file.clone())
+        .and_then(|file| file.original)
+        .expect("the original is recorded");
+    let originals = setup
+        .store()
+        .profile_dir(PROJECT, SLUG)
+        .unwrap()
+        .join("originals/conf");
+    assert!(Path::new(&original).starts_with(&originals), "{original}");
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "mine\n");
+}
+
+#[gpui::test]
+fn b_on_an_exists_line_records_it_as_created(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    std::fs::create_dir_all(setup.path("ws")).unwrap();
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    assert!(text(&view, cx).contains("[exists, not created by bongos]"));
+
+    press(&view, LineChoice::Created, row_of(&view, "  2. write file", cx), cx);
+    assert!(text(&view, cx).contains("No \"bongos created this\" choice"));
+    assert_eq!(choices(&view, cx), Choices::default());
+
+    press(&view, LineChoice::Created, row_of(&view, "  1. make directory", cx), cx);
+    assert!(
+        text(&view, cx).contains("[exists, marked: bongos created this]"),
+        "{}",
+        text(&view, cx)
+    );
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains("Installed 3 of 3."));
+    let manifest = setup.store().read_manifest(PROJECT, SLUG).unwrap().unwrap();
+    let entry = manifest.entry("dirs").unwrap();
+    assert_eq!(entry.state, EntryState::Done);
+    assert_eq!(
+        entry.created,
+        [setup.path("ws").to_string_lossy().into_owned()]
+    );
+}
+
+#[gpui::test]
+fn l_unticks_the_logged_out_line_so_no_enable_command_runs(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let scheduler = Arc::new(FakeScheduler::default());
+    scheduler.answer("query", true, "Linger=no\n");
+    setup.master("c1", setup.files(&format!("{PROFILE}{LOGGED_OUT}")));
+    let prepared = setup
+        .review_of(SLUG, "c1", setup.fake_timers(&scheduler), options(true), cx)
+        .unwrap();
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    assert!(text(&view, cx).contains("l: untick (or tick) the logged-out line"));
+
+    press(&view, LineChoice::LoggedOut, row_of(&view, "  1. make directory", cx), cx);
+    assert!(text(&view, cx).contains("No logged-out line here"));
+    assert_eq!(choices(&view, cx), Choices::default());
+
+    press(&view, LineChoice::LoggedOut, row_of(&view, "     logged out:", cx), cx);
+    assert!(
+        text(&view, cx).contains("     logged out: unticked;"),
+        "{}",
+        text(&view, cx)
+    );
+    press_y(&view, cx);
+    assert!(
+        text(&view, cx).contains("Installed 4 of 4."),
+        "{}",
+        text(&view, cx)
+    );
+    let calls = scheduler.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !call.starts_with("enable") && !call.starts_with("query")),
+        "{calls:?}"
+    );
+    assert!(calls.iter().any(|call| call.starts_with("activate")), "{calls:?}");
+    let manifest = setup.store().read_manifest(PROJECT, SLUG).unwrap().unwrap();
+    let timer = manifest.entry("nightly").unwrap().timer.clone().unwrap();
+    assert!(!timer.logged_out_enabled_by_us);
+}
+
+#[gpui::test]
+fn with_no_replaces_exists_or_timer_line_the_keys_change_nothing(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    let body = text(&view, cx);
+    assert!(!body.contains("r: replace") && !body.contains("b: bongos") && !body.contains("l: untick"));
+    let rows = body.lines().count() as u32;
+    for row in 0..rows {
+        for choice in [LineChoice::Replace, LineChoice::Created, LineChoice::LoggedOut] {
+            press(&view, choice, row, cx);
+        }
+    }
+    assert_eq!(choices(&view, cx), Choices::default());
+    assert!(text(&view, cx).starts_with(&body));
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains("Installed 3 of 3."));
+    // Once the install ran, nothing can be chosen.
+    press(&view, LineChoice::Replace, 0, cx);
+    assert!(text(&view, cx).contains(NO_CHOICES));
+}
+
+#[gpui::test]
+fn installing_b_while_a_is_installed_shows_both_lists_asks_once_and_points_at_b(
+    cx: &mut TestAppContext,
+) {
+    let setup = Setup::new(cx);
+    let state = crate::install_tests::writer(&setup.root);
+    *setup.harness.repos.writer.lock().unwrap() = Some(state.clone());
+    let scheduler = Arc::new(FakeScheduler::default());
+    let files = setup.with_lab(PROFILE);
+    setup.master("c1", files.clone());
+    install_lab(&setup, &scheduler, cx);
+    assert_eq!(setup.active().as_deref(), Some("lab"));
+    let unit = setup.path("units/fake-nightly.timer");
+    assert!(unit.is_file() && setup.path("ws").is_dir());
+    let mut events = setup.harness.profiles.events();
+
+    // Even an unchanged confirmed profile with confirm_unchanged off shows the view.
+    setup.confirm_before("c1", &files);
+    let prepared = setup
+        .review_of(SLUG, "c1", setup.fake_timers(&scheduler), options(false), cx)
+        .expect("a replacement always shows the view");
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    let shown = text(&view, cx);
+    let root = setup.root.to_string_lossy().into_owned();
+    let first = shown
+        .find("First, uninstall project profile lab:")
+        .expect(&shown);
+    let removal = shown.find(&format!("remove directory {root}/ws")).expect(&shown);
+    let then = shown.find("Then install project profile desk:").expect(&shown);
+    let plan = shown
+        .find(&format!("  1. make directory {root}/ws"))
+        .expect(&shown);
+    assert!(first < removal && removal < then && then < plan, "{shown}");
+    // The directory lab made is planned as gone by then: desk makes it, not adopts it.
+    assert!(!shown.contains("exists, not created by bongos"), "{shown}");
+
+    press_y(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("Installed 3 of 3."), "{shown}");
+    assert!(shown.contains("  replaced lab: Removed "), "{shown}");
+    assert_eq!(setup.active().as_deref(), Some(SLUG));
+    assert!(!unit.exists());
+    assert!(setup.store().read_manifest(PROJECT, "lab").unwrap().is_none());
+    let manifest = setup.store().read_manifest(PROJECT, SLUG).unwrap().unwrap();
+    let dirs = manifest.entry("dirs").unwrap();
+    assert_eq!(dirs.state, EntryState::Done);
+    assert_eq!(dirs.created, [format!("{root}/ws")]);
+    assert!(setup.path("ws").is_dir());
+    assert!(
+        scheduler
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("deactivate fake-nightly"))
+    );
+    let mut uninstalled = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let crate::profiles::ProfileEvent::Uninstalled { slug, removed, .. } = event {
+            uninstalled.push((slug, removed));
+        }
+    }
+    assert_eq!(uninstalled, [("lab".to_string(), true)]);
+    let (active, installed) = state
+        .read(|read| {
+            let kv = read.kv(KV_NAMESPACE);
+            Ok((kv.get(ACTIVE_KEY)?, kv.get(INSTALLED_KEY)?))
+        })
+        .unwrap();
+    assert_eq!(active.and_then(|v| v.as_str().map(str::to_string)).as_deref(), Some(SLUG));
+    assert_eq!(installed.and_then(|v| v.as_str().map(str::to_string)).as_deref(), Some(SLUG));
+}
+
+#[gpui::test]
+fn a_failing_line_of_a_replacement_stops_it_and_a_second_install_replans(
+    cx: &mut TestAppContext,
+) {
+    let setup = Setup::new(cx);
+    let scheduler = Arc::new(FakeScheduler::default());
+    setup.master("c1", setup.with_lab(PROFILE));
+    install_lab(&setup, &scheduler, cx);
+    scheduler.answer("deactivate", false, "unit is busy");
+
+    let prepared = setup
+        .review_of(SLUG, "c1", setup.fake_timers(&scheduler), options(true), cx)
+        .unwrap();
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    press_y(&view, cx);
+    let shown = text(&view, cx);
+    assert!(
+        shown.contains(
+            "Not replaced: the uninstall of lab stopped: step 1 failed: deactivate fake-nightly \
+             failed: unit is busy. Nothing was rolled back and nothing of desk was installed"
+        ),
+        "{shown}"
+    );
+    assert!(!shown.contains("Installed"), "{shown}");
+    assert_eq!(setup.active().as_deref(), Some("lab"));
+    assert!(setup.store().read_manifest(PROJECT, "lab").unwrap().is_some());
+    assert!(setup.store().read_manifest(PROJECT, SLUG).unwrap().is_none());
+    assert!(!setup.path("tool.conf").exists());
+    let stored = setup
+        .store()
+        .read_last_install(PROJECT, SLUG)
+        .unwrap()
+        .expect("the result is stored");
+    assert!(stored.starts_with("Not replaced: "), "{stored}");
+
+    // The scheduler lets the timer go: a second install plans again and replaces lab.
+    scheduler.answer("deactivate", true, "");
+    let prepared = setup
+        .review_of(SLUG, "c1", setup.fake_timers(&scheduler), options(true), cx)
+        .unwrap();
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    assert!(text(&view, cx).contains("First, uninstall project profile lab:"));
+    press_y(&view, cx);
+    assert!(
+        text(&view, cx).contains("Installed 3 of 3."),
+        "{}",
+        text(&view, cx)
+    );
+    assert_eq!(setup.active().as_deref(), Some(SLUG));
+    assert!(setup.store().read_manifest(PROJECT, "lab").unwrap().is_none());
+    assert!(!setup.path("units/fake-nightly.timer").exists());
+}
+
+#[gpui::test]
+fn a_replacement_is_refused_while_a_lane_of_the_project_runs(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let state = crate::install_tests::writer(&setup.root);
+    *setup.harness.repos.writer.lock().unwrap() = Some(state.clone());
+    let scheduler = Arc::new(FakeScheduler::default());
+    setup.master("c1", setup.with_lab(PROFILE));
+    install_lab(&setup, &scheduler, cx);
+    let lane = bongos_lanes_model::LaneId::parse("build-1").unwrap();
+    state
+        .transact(|tx| {
+            bongos_lanes::put_lane(
+                tx,
+                &bongos_lanes_model::LaneRecord::new(
+                    &lane,
+                    bongos_lanes_model::LaneState::Running,
+                ),
+            )
+        })
+        .unwrap();
+    let prepared = setup
+        .review_of(SLUG, "c1", setup.fake_timers(&scheduler), options(true), cx)
+        .unwrap();
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    press_y(&view, cx);
+    let shown = text(&view, cx);
+    assert!(
+        shown.contains("Not installed: 1 lane of Project is running; stop it first."),
+        "{shown}"
+    );
+    assert!(!setup.record().exists(), "nothing is confirmed");
+    assert_eq!(setup.active().as_deref(), Some("lab"));
+    assert!(setup.path("units/fake-nightly.timer").is_file());
 }

@@ -24,7 +24,7 @@ const SLUG: &str = "desk";
 /// Five actions: step 4 makes a directory under `{home}/cache`, which a test blocks with a file.
 /// Installing and verifying timers, over the machine of these tests and a fake scheduler.
 #[path = "timers_tests.rs"]
-mod timers_tests;
+pub(crate) mod timers_tests;
 
 /// Uninstalling what these tests install, on the same machine.
 #[path = "uninstall_tests.rs"]
@@ -993,7 +993,7 @@ fn the_install_lock_of_a_killed_holder_never_blocks_the_next_install() {
     assert!(outcome.succeeded(), "{}", outcome.report());
 }
 
-fn writer(root: &Path) -> Arc<StateWriter> {
+pub(crate) fn writer(root: &Path) -> Arc<StateWriter> {
     let folder = root.join("project");
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
