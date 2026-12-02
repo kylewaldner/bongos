@@ -4,6 +4,8 @@ mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
+mod buffers_keymap_tests;
+#[cfg(test)]
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
@@ -76,6 +78,8 @@ mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
 mod scratch_keymap_tests;
+#[cfg(test)]
+mod scratch_quit_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -1976,6 +1980,9 @@ fn quit(_: &Quit, cx: &mut App) {
                 }
             }
         }
+
+        // Scratch text is discarded without asking; say so before any save prompt.
+        cx.update(bongos_buffers::announce_quit);
 
         // If the user cancels any save prompt, then keep the app open.
         for window in &workspace_windows {
@@ -5814,6 +5821,7 @@ mod tests {
                 "bedrock",
                 "bongos",
                 "branches",
+                "buffer",
                 "buffer_search",
                 "builder",
                 "chat",

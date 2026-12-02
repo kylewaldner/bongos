@@ -5,6 +5,7 @@ mod bookmark_store;
 mod color_extractor;
 mod context_server_store;
 mod debugger;
+mod fundamental_tests;
 mod git_store;
 mod image_store;
 mod language_server_policy;

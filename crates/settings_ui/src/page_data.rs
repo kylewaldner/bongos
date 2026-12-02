@@ -5265,6 +5265,77 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn scratch_buffers_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Buffers"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Buffers",
+                description: "Whether scratch buffers are on. While they are off, their commands are hidden and a new file stays an ordinary untitled file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.enabled"),
+                    pick: |settings_content| {
+                        settings_content.scratch_buffers.as_ref()?.enabled.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Append Limit",
+                description: "The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept between 1 and 1024.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.append_limit_mb"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .append_limit_mb
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .append_limit_mb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Quit Notice Characters",
+                description: "A scratch buffer with more characters than this is named in the quit notice.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.quit_notice_chars"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .quit_notice_chars
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .quit_notice_chars = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn scratch_notes_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Scratch Notes"),
@@ -5319,6 +5390,7 @@ fn editor_page() -> SettingsPage {
         toolbar_section(),
         vim_settings_section(),
         markdown_section(),
+        scratch_buffers_section(),
         language_settings_data(),
     );
 
@@ -12539,6 +12611,33 @@ mod tests {
         for key in &keys {
             let path = format!("work.{key}");
             assert!(paths.contains(&path.as_str()), "no Work item for {path}");
+        }
+        assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
+    }
+
+    /// Every key of the `scratch_buffers` block of `default.json` has an item on the Editor page.
+    #[test]
+    fn test_editor_page_covers_the_scratch_buffers_settings() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        let keys: Vec<&String> = default["scratch_buffers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        let page = editor_page();
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("scratch_buffers."))
+            .collect();
+        for key in &keys {
+            let path = format!("scratch_buffers.{key}");
+            assert!(paths.contains(&path.as_str()), "no item for {path}");
         }
         assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
     }

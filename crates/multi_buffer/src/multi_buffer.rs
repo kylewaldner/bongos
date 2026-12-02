@@ -2179,6 +2179,13 @@ impl MultiBuffer {
         cx.notify();
     }
 
+    /// Removes a title set with [`MultiBuffer::set_title`], so the title is
+    /// derived from the buffer again.
+    pub fn clear_title(&mut self, cx: &mut Context<Self>) {
+        self.title = None;
+        cx.notify();
+    }
+
     /// Preserve preview tabs containing this multibuffer until additional edits occur.
     pub fn refresh_preview(&self, cx: &mut Context<Self>) {
         for buffer_state in self.buffers.values() {

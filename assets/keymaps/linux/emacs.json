@@ -212,6 +212,14 @@
     },
   },
   {
+    // Scratch buffers (feature 71). In a scratch editor `C-x k` kills the buffer without asking;
+    // in a file editor it stays `pane::CloseActiveItem` (the `Workspace` row below).
+    "context": "Editor && scratch_buffer",
+    "bindings": {
+      "ctrl-x k": "buffer::KillScratch", // kill-buffer
+    },
+  },
+  {
     "context": "Editor && selection_mode", // region selection
     "bindings": {
       "right": "editor::SelectRight",
