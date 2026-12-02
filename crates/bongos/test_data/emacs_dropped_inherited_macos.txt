@@ -44,14 +44,6 @@ Editor | ctrl-alt-f | "editor::MoveToNextSubwordEnd"
 Editor && (showing_code_actions || showing_completions) | ctrl-p | "editor::ContextMenuPrevious"
 Editor && (showing_code_actions || showing_completions) | ctrl-n | "editor::ContextMenuNext"
 CommitEditor > Editor | alt-up | "git_panel::FocusChanges"
-GitPanel | ctrl-g ctrl-g | "git::Fetch"
-GitPanel | ctrl-g up | "git::Push"
-GitPanel | ctrl-g down | "git::Pull"
-GitPanel | ctrl-g shift-down | "git::PullRebase"
-GitPanel | ctrl-g shift-up | "git::ForcePush"
-GitPanel | ctrl-g d | "git::Diff"
-GitPanel | ctrl-g backspace | "git::RestoreTrackedFiles"
-GitPanel | ctrl-g shift-backspace | "git::TrashUntrackedFiles"
 RecentProjects || (RecentProjects > Picker > Editor) | cmd-shift-a | "workspace::AddFolderToProject"
 Terminal | ctrl-c | ["terminal::SendKeystroke","ctrl-c"]
 StashDiff > Editor | ctrl-space | "git::ApplyCurrentStash"
@@ -138,6 +130,14 @@ Workspace | cmd-k shift-down | "workspace::SwapPaneDown" | Workspace > TextFinde
 Editor | ctrl-j | "editor::JoinLines" | Workspace > Isearch > Editor mode=full; Workspace > Minibuffer > Isearch > Editor mode=full; Workspace > Minibuffer > KillRing > Editor; Workspace > Modal > Minibuffer > Picker > Editor mode=single_line; Workspace > Minibuffer > Editor mode=single_line; Workspace > Minibuffer > Picker > Editor mode=single_line
 !AcpThread > Editor && mode == full | ctrl-enter | "assistant::InlineAssist" | Workspace > Isearch > Editor mode=full; Workspace > Minibuffer > Isearch > Editor mode=full
 ProjectPanel | alt-d | "project_panel::CompareMarkedFiles" | Workspace > Dock > ProjectPanel > Editor mode=single_line
+GitPanel | ctrl-g ctrl-g | "git::Fetch" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g up | "git::Push" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g down | "git::Pull" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g shift-down | "git::PullRebase" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g shift-up | "git::ForcePush" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g d | "git::Diff" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g backspace | "git::RestoreTrackedFiles" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
+GitPanel | ctrl-g shift-backspace | "git::TrashUntrackedFiles" | Workspace > Dock > GitPanel CommitEditor > Editor mode=auto_height
 Picker > Editor | escape | "menu::Cancel" | Workspace > Modal > Minibuffer > Picker > Editor mode=single_line; Workspace > Minibuffer > Picker > Editor mode=single_line
 Picker > Editor | up | "menu::SelectPrevious" | Workspace > Modal > Minibuffer > Picker > Editor mode=single_line; Workspace > Minibuffer > Picker > Editor mode=single_line
 Picker > Editor | down | "menu::SelectNext" | Workspace > Modal > Minibuffer > Picker > Editor mode=single_line; Workspace > Minibuffer > Picker > Editor mode=single_line

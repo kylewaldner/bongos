@@ -306,8 +306,10 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
 pub const EMACS_GLOBAL_KEYS: &[&str] = &["ctrl-n", "ctrl-p"];
 
 /// Keys that are a single Emacs command (`C-k` kill-line, `C-g` keyboard-quit). An inherited
-/// chord that starts with one is a ghost in every focus path: it would make the key wait for the
-/// pending-key timeout before the command runs, in the views where the chord applies.
+/// chord that starts with one is a ghost in each focus path where the Emacs keymap binds that
+/// single key (C-g in Workspace, so everywhere; C-k in Editor only): it would make the key wait
+/// for the pending-key timeout before the command runs. In stacks where the key is not an Emacs
+/// key the chord is kept.
 pub const EMACS_OWNED_FIRST_KEYS: &[&str] = &["ctrl-k", "ctrl-g"];
 
 /// An inherited row deliberately kept even though it would otherwise be a ghost.
@@ -352,22 +354,22 @@ pub const EMACS_INHERITED_ALLOW: &[AllowedInherited] = &[
         context: "Editor",
         keystrokes: "alt-g b",
         action: "git::Blame",
-        reason: "kept as a continuation of a future M-g prefix; while M-g is a single key the \
-                 row is unreachable and harmless",
+        reason: "completes the M-g prefix (alt-g g, alt-g n and alt-g p are the Emacs rows), so \
+                 the row is reachable and runs; it is not a ghost",
     },
     AllowedInherited {
         context: "Editor",
         keystrokes: "alt-g m",
         action: "git::OpenModifiedFiles",
-        reason: "kept as a continuation of a future M-g prefix; while M-g is a single key the \
-                 row is unreachable and harmless",
+        reason: "completes the M-g prefix (alt-g g, alt-g n and alt-g p are the Emacs rows), so \
+                 the row is reachable and runs; it is not a ghost",
     },
     AllowedInherited {
         context: "Editor",
         keystrokes: "alt-g r",
         action: "git::ReviewDiff",
-        reason: "kept as a continuation of a future M-g prefix; while M-g is a single key the \
-                 row is unreachable and harmless",
+        reason: "completes the M-g prefix (alt-g g, alt-g n and alt-g p are the Emacs rows), so \
+                 the row is reachable and runs; it is not a ghost",
     },
 ];
 
@@ -400,6 +402,8 @@ struct Claim {
     keys: Vec<String>,
     /// Depth per stack index.
     depths: Vec<Option<usize>>,
+    /// Context predicate of the section the row is in.
+    context: String,
 }
 
 struct Analyzed {
@@ -407,6 +411,9 @@ struct Analyzed {
     key: String,
     row: GhostRow,
     dropped: bool,
+    /// Contexts of the claims that make an owned-first-key chord a ghost in some stacks. A kept
+    /// row is narrowed to run only where none of them applies.
+    narrow: Vec<String>,
 }
 
 fn normalize_keystrokes(keystrokes: &str) -> Vec<String> {
@@ -508,6 +515,7 @@ fn analyze(
                     ix,
                     keys,
                     depths: depths.clone(),
+                    context: context.to_string(),
                 });
             }
         }
@@ -528,6 +536,7 @@ fn analyze(
                 ix,
                 keys: normalize_keystrokes(keys),
                 depths: depths.clone(),
+                context: context.to_string(),
             });
         }
     }
@@ -546,6 +555,7 @@ fn analyze(
                 continue;
             }
             let mut ghost_in = Vec::new();
+            let mut narrow: Vec<String> = Vec::new();
             let mut enabled = 0;
             for (stack_ix, stack) in stacks.iter().enumerate() {
                 let Some(depth) = depths[stack_ix] else {
@@ -590,7 +600,20 @@ fn analyze(
                 let owned = keys.len() >= 2
                     && EMACS_OWNED_FIRST_KEYS
                         .iter()
-                        .any(|owned| normalize_keystrokes(owned) == keys[..1]);
+                        .any(|owned| normalize_keystrokes(owned) == keys[..1])
+                    && claim_rows
+                        .iter()
+                        .any(|claim| claim.keys == keys[..1] && claim.depths[stack_ix].is_some());
+                if owned {
+                    for claim in &claim_rows {
+                        if claim.keys == keys[..1]
+                            && claim.depths[stack_ix].is_some()
+                            && !narrow.contains(&claim.context)
+                        {
+                            narrow.push(claim.context.clone());
+                        }
+                    }
+                }
                 if shadowed || replayed || dead || owned {
                     ghost_in.push(stack.description.clone());
                 }
@@ -602,6 +625,7 @@ fn analyze(
                 section: section_ix,
                 key: key.clone(),
                 dropped: ghost_in.len() == enabled,
+                narrow,
                 row: GhostRow {
                     context: context.to_string(),
                     keystrokes: key.clone(),
@@ -641,10 +665,17 @@ pub fn drop_ghosts(
     stacks: &[&[&str]],
     allow: &[AllowedInherited],
 ) -> Vec<Value> {
-    let dropped: Vec<(usize, String)> = analyze(inherited, claims, stacks, allow)
-        .into_iter()
+    let analyzed = analyze(inherited, claims, stacks, allow);
+    let dropped: Vec<(usize, &str)> = analyzed
+        .iter()
         .filter(|analyzed| analyzed.dropped)
-        .map(|analyzed| (analyzed.section, analyzed.key))
+        .map(|analyzed| (analyzed.section, analyzed.key.as_str()))
+        .collect();
+    // Kept chords on an owned first key (C-k) are ghosts in the stacks where the Emacs keymap
+    // binds that key: they move to a section that does not apply there.
+    let narrowed: Vec<&Analyzed> = analyzed
+        .iter()
+        .filter(|analyzed| !analyzed.dropped && !analyzed.narrow.is_empty())
         .collect();
 
     let mut result = Vec::new();
@@ -652,20 +683,61 @@ pub fn drop_ghosts(
         let mut section = section.clone();
         let mut removed_any = false;
         let mut now_empty = false;
+        let mut moved = Map::new();
         if let Some(bindings) = section.get_mut("bindings").and_then(Value::as_object_mut) {
             let before = bindings.len();
             let kept: Map<String, Value> = std::mem::take(bindings)
                 .into_iter()
-                .filter(|(key, _)| !dropped.iter().any(|(s, k)| *s == section_ix && k == key))
+                .filter(|(key, action)| {
+                    if dropped.iter().any(|(s, k)| *s == section_ix && k == key) {
+                        return false;
+                    }
+                    if narrowed
+                        .iter()
+                        .any(|a| a.section == section_ix && &a.key == key)
+                    {
+                        moved.insert(key.clone(), action.clone());
+                        return false;
+                    }
+                    true
+                })
                 .collect();
             removed_any = kept.len() != before;
             now_empty = kept.is_empty();
             *bindings = kept;
         }
-        if removed_any && now_empty {
-            continue;
+        if !(removed_any && now_empty) {
+            result.push(section.clone());
         }
-        result.push(section);
+        if !moved.is_empty() {
+            let (context, _) = section_parts(&section);
+            let mut narrow: Vec<String> = Vec::new();
+            for analyzed in &narrowed {
+                if analyzed.section == section_ix && moved.contains_key(&analyzed.key) {
+                    for claim_context in &analyzed.narrow {
+                        if !narrow.contains(claim_context) {
+                            narrow.push(claim_context.clone());
+                        }
+                    }
+                }
+            }
+            let negated = narrow
+                .iter()
+                .map(|context| format!("!({context})"))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            let context = if context.trim().is_empty() {
+                negated
+            } else {
+                format!("({context}) && {negated}")
+            };
+            let mut moved_section = section.clone();
+            if let Some(object) = moved_section.as_object_mut() {
+                object.insert("context".to_string(), Value::String(context));
+                object.insert("bindings".to_string(), Value::Object(moved));
+            }
+            result.push(moved_section);
+        }
     }
     result
 }
