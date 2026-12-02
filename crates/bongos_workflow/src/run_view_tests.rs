@@ -358,6 +358,8 @@ fn asked_run(cx: &mut TestAppContext) -> (WorkflowEngine, String, Entity<RunView
         let store = SettingsStore::test(cx);
         cx.set_global(store);
         WorkflowsSettings::register(cx);
+        // An unattended run is refused rather than asked, so the project default is off here.
+        crate::ProjectUnattended::set(|_, _| false, cx);
     });
     let mut runner = FakeRunner::new();
     runner.no_sandbox.insert("lint".to_string());

@@ -7,7 +7,8 @@
 //! checked yet, or lacks a flag the runner needs ("Claude Code 2.1.0 lacks --json-schema; update
 //! it"). The result is the `structured_output` of the final `result` event, else the last fenced
 //! json block of its text ([`extract`]), checked against the node's schema with [`schema::validate`]
-//! and [`schema::check`]; prose is never read for a result. Each try ends with the typed result or one failure:
+//! and [`schema::check`]; prose is never read for a result. Each try ends with the typed result or
+//! one failure:
 //!
 //! - `time cap hit`: the engine's own timer on `max_minutes` stopped the process;
 //! - `mcp server unavailable: <server>`: a server the node allows reported `failed` at init;

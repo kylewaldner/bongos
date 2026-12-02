@@ -682,7 +682,7 @@ pub fn classify(
         }
         ResultFile::Text(text) => text,
     };
-    let value = match serde_json::from_str::<Value>(text.trim()) {
+    let mut value = match serde_json::from_str::<Value>(text.trim()) {
         Ok(value) => value,
         Err(error) => {
             return fail(
@@ -692,6 +692,12 @@ pub fn classify(
         }
     };
     // A program that reports one of the workflow's declared failures fails the node with it.
+    // A null `bongos_failure` is the same as none: the program reported no failure.
+    if let Some(object) = value.as_object_mut()
+        && object.get("bongos_failure").is_some_and(Value::is_null)
+    {
+        object.remove("bongos_failure");
+    }
     if let Some(declared) = value.get("bongos_failure") {
         let Some(name) = declared.as_str() else {
             return fail(

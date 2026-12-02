@@ -180,7 +180,13 @@ impl NodeKind for ProgramNodes {
             needs_sandbox: binding.setup.branchless(),
             script,
             output: definition_node.output.clone(),
-            schema: definition_node.schema.clone(),
+            // The program node's schema also offers the engine-owned `bongos_failure`.
+            schema: Arc::new(
+                definition_node
+                    .schema
+                    .with_engine_fields(true)
+                    .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?,
+            ),
             failure_reasons: node
                 .definition
                 .failure_reasons

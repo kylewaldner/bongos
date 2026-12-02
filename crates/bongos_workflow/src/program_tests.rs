@@ -2535,6 +2535,9 @@ fn a_declared_bongos_failure_result_fails_the_node_with_its_class() {
     assert_eq!(failure.node, Some(key()));
     let unknown = classify(&node, "{\"bongos_failure\": \"other\"}").unwrap_err();
     assert_eq!(unknown.reason, FailureReason::ProgramResultInvalid);
+    // A null `bongos_failure` is absent: the result is checked as the schema says.
+    let nulled = classify(&node, "{\"status\": \"done\", \"bongos_failure\": null}");
+    assert!(nulled.is_ok(), "{nulled:?}");
 }
 
 /// Starts `node` and returns the refusal, checking that nothing of the try was written.
