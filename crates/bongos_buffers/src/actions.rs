@@ -1,15 +1,15 @@
 //! The scratch `buffer` actions. They are hidden from the command palette while
-//! `scratch_buffers.enabled` is false; until the commands exist each handler only echoes.
+//! `scratch_buffers.enabled` is false, and each handler (see [`crate::commands`]) then only echoes.
 
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{Meaning, declare};
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Context, Window, actions};
+use gpui::{App, actions};
 use settings::{Settings as _, SettingsStore};
-use workspace::{MinibufferMessageKind, MinibufferRouting, Workspace};
+use workspace::Workspace;
 
-use crate::ScratchBuffersSettings;
+use crate::{ScratchBuffersSettings, commands};
 
 actions!(
     buffer,
@@ -29,9 +29,6 @@ actions!(
 
 /// What the echo area says while `scratch_buffers.enabled` is false.
 pub const OFF_MESSAGE: &str = "Scratch buffers are off (scratch_buffers.enabled)";
-
-/// What the echo area says while the commands are on but not built yet.
-pub const NOT_AVAILABLE_MESSAGE: &str = "Scratch buffers are not available yet.";
 
 /// The actions that read a prefix argument.
 pub const READS: [&str; 1] = ["buffer::Scratch"];
@@ -83,24 +80,7 @@ fn sync_palette(cx: &mut App) {
 }
 
 fn register(workspace: &mut Workspace) {
-    register_stub::<Scratch>(workspace);
-    register_stub::<NewScratch>(workspace);
-    register_stub::<FundamentalMode>(workspace);
-    register_stub::<KillScratch>(workspace);
-    register_stub::<ToggleReadOnly>(workspace);
-}
-
-fn register_stub<A: Action>(workspace: &mut Workspace) {
-    workspace.register_action(
-        |_, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            let message = if ScratchBuffersSettings::get_global(cx).enabled {
-                NOT_AVAILABLE_MESSAGE
-            } else {
-                OFF_MESSAGE
-            };
-            MinibufferRouting::message(window, cx, message, MinibufferMessageKind::Message);
-        },
-    );
+    commands::register(workspace);
 }
 
 #[cfg(test)]
