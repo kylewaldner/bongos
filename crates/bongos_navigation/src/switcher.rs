@@ -14,7 +14,7 @@ use bongos_navigation_model::{
     mru,
     rows::{PanePosition, pane_name},
 };
-use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, Window};
+use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, SharedString, Window};
 use project::ProjectPath;
 use settings::Settings as _;
 use std::collections::HashSet;
@@ -34,6 +34,15 @@ pub const HOST: &str = "switch_buffer";
 
 /// The key context of the switcher's session.
 pub const KEY_CONTEXT: &str = "NavSwitcher";
+
+pub mod extensions;
+
+/// What a hidden row of an extension stands for. The row's action is found again by label and
+/// kind when it is confirmed, since the action itself is not `Send`.
+pub(crate) struct HiddenTarget {
+    label: SharedString,
+    kind: SharedString,
+}
 
 /// What a row stands for: an item and the pane that holds it.
 pub(crate) struct SwitchTarget {
@@ -176,6 +185,14 @@ fn open_row(
             PaneChoice::Letter(pane) => activate(workspace, pane, target.item, window, cx),
             _ => activate(workspace, &target.pane, target.item, window, cx),
         }
+    } else if let Some(target) = value.downcast_ref::<HiddenTarget>() {
+        let open = extensions::hidden_rows(workspace, cx)
+            .into_iter()
+            .find(|row| row.label == target.label && row.kind == target.kind)
+            .map(|row| row.open);
+        if let Some(open) = open {
+            open(workspace, window, cx);
+        }
     } else if let Some(target) = value.downcast_ref::<FileTarget>() {
         goto_file_open::open(workspace, target, choice, window, cx);
     }
@@ -240,6 +257,20 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
             Some(rows.swap_remove(position).1)
         })
         .collect();
+    rows.extend(
+        extensions::hidden_rows(workspace, cx)
+            .into_iter()
+            .map(|hidden| {
+                Candidate::new(
+                    hidden.label.clone(),
+                    HiddenTarget {
+                        label: hidden.label,
+                        kind: hidden.kind.clone(),
+                    },
+                )
+                .kind(hidden.kind)
+            }),
+    );
     if NavigationSettings::get_global(cx).include_recent_closed {
         rows.extend(recently_closed(workspace, cx));
     }
@@ -291,6 +322,9 @@ fn row(
     cx: &App,
 ) -> Candidate {
     let dirty = if item.is_dirty(cx) { "● " } else { "" };
+    let annotation = extensions::all(cx)
+        .iter()
+        .find_map(|extension| extension.annotate(item, cx));
     let directory = item
         .project_path(cx)
         .and_then(|path| {
@@ -311,7 +345,10 @@ fn row(
         },
     )
     .secondary(secondary)
-    .kind(format!("{dirty}{pane_name}"))
+    .kind(match annotation {
+        Some(annotation) => format!("{dirty}{annotation} {pane_name}"),
+        None => format!("{dirty}{pane_name}"),
+    })
 }
 
 /// The name of `pane`: by its place in the center tree, or `dock: terminal` for a dock pane.
@@ -357,3 +394,7 @@ fn place(member: &Member, pane: &Entity<Pane>, axis: Axis) -> (usize, usize) {
 #[cfg(test)]
 #[path = "switcher_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "switcher_extensions_tests.rs"]
+mod extension_tests;
