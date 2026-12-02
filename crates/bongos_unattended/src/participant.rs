@@ -27,7 +27,7 @@ use futures::future::{Either, select};
 use gpui::{App, AppContext as _, Task};
 use serde::{Deserialize, Serialize};
 
-/// How often a writer rechecks the open waits of a project.
+/// How often a writer rechecks the open waits of a project until `wait.recheck_seconds` is read.
 pub const RECHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What a wait is the wait of: a run, a lane with no run yet, or a trigger that did not fire.
@@ -97,7 +97,7 @@ struct ProjectTimers {
 
 struct Inner {
     probes: Rc<dyn WaitProbes>,
-    interval: Duration,
+    interval: Cell<Duration>,
     projects: RefCell<BTreeMap<String, ProjectTimers>>,
     next_cleanup: Cell<u64>,
 }
@@ -110,10 +110,20 @@ impl UnattendedParticipant {
     pub fn new(probes: Rc<dyn WaitProbes>, interval: Duration) -> Self {
         Self(Rc::new(Inner {
             probes,
-            interval,
+            interval: Cell::new(interval),
             projects: RefCell::default(),
             next_cleanup: Cell::new(0),
         }))
+    }
+
+    /// Rechecks every `interval` from the next tick on (`wait.recheck_seconds`).
+    pub fn set_interval(&self, interval: Duration) {
+        self.0.interval.set(interval);
+    }
+
+    /// How long between two rechecks.
+    pub fn interval(&self) -> Duration {
+        self.0.interval.get()
     }
 
     /// Whether the timers of `project` run in this process.
@@ -283,10 +293,10 @@ impl UnattendedParticipant {
         }
         let this = self.clone();
         let project = project.to_string();
-        let interval = self.0.interval;
         let executor = cx.background_executor().clone();
         timers.ticker = Some(cx.spawn(async move |cx| {
             loop {
+                let interval = this.0.interval.get();
                 executor.timer(interval).await;
                 let recorded = cx.update(|cx| this.tick(&project, cx));
                 // The next tick waits for this one's rechecks, so they never overlap.

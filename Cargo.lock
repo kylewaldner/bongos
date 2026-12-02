@@ -3321,6 +3321,8 @@ dependencies = [
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_pools",
+ "bongos_project_profile",
  "bongos_project_repo",
  "bongos_unattended_model",
  "bongos_work",
@@ -3346,6 +3348,7 @@ dependencies = [
 name = "bongos_unattended_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_workflow_model",
  "chrono",
  "serde",
  "serde_json",

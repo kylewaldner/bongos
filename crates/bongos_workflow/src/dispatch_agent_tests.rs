@@ -335,6 +335,39 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
     }
 }
 
+// A task of a new-format project has no `task.toml` in its files folder: its agents take their
+// context from the task the work tree joined (`RunSetup.task_source`), with the definition's
+// `task.toml` as the task file and the group's goal.
+#[test]
+fn an_agent_of_a_new_format_task_takes_its_context_from_the_joined_task() {
+    let root = TempDir::new().unwrap();
+    let mut binding = binding(root.path(), "single");
+    fs::create_dir_all(&binding.task_dir).unwrap();
+    let definition = root.path().join("definitions/tasks/cart-totals/task.toml");
+    let file =
+        bongos_work_model::TaskFile::new("Cart totals add up", bongos_work_model::Kind::Other);
+    binding.setup.task_source = Some(crate::runtime::TaskSource {
+        task_toml: definition.clone(),
+        file,
+        parent_goal: Some("Storefront".to_string()),
+    });
+    let text = crate::dispatch_agent::system_for(&binding).unwrap();
+    assert!(text.contains("Goal: Cart totals add up\n"), "{text}");
+    assert!(
+        text.contains(&format!("Task file: {}\n", definition.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Task directory: {}\n", binding.task_dir.display())),
+        "{text}"
+    );
+    assert!(text.contains("Group goal: Storefront\n"), "{text}");
+
+    // Without the joined task the files folder, which holds no `task.toml`, cannot be read.
+    binding.setup.task_source = None;
+    assert!(crate::dispatch_agent::system_for(&binding).is_err());
+}
+
 #[test]
 fn every_agent_result_schema_offers_the_engine_fields() {
     let world = world();

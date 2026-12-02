@@ -1,9 +1,10 @@
 //! The open waits of a project as the writer's engine and state store hold them, and their
 //! rechecks: a run's waits are rechecked through `WorkflowEngine::recheck_waits` with the
-//! environment probe the app set (none until the probes exist, so a run's recheck is refused and
-//! only a person clears its wait); a lane's or a trigger's wait, from the `unattended` rows, has no
-//! probe yet and is refused the same way.
+//! environment probe the app set; a lane's wait, from its `unattended` row, by the environment
+//! handler's lane probe, which makes the lanes evaluate the lane again when it passes. A trigger's
+//! wait has no probe yet and is refused.
 
+use bongos_lanes_model::LaneId;
 use bongos_project_repo::ProjectRepo;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
@@ -91,7 +92,7 @@ impl WaitProbes for EngineWaits {
 
     fn recheck(
         &self,
-        _project: &str,
+        project: &str,
         target: &ProbeTarget,
         asked: Asked,
         cx: &mut App,
@@ -110,13 +111,25 @@ impl WaitProbes for EngineWaits {
                     .recheck_waits(run, by, cx)
                     .map_err(|refusal| refusal.to_string())
             }
-            ProbeTarget::Lane(_) | ProbeTarget::Trigger(_) => Err(format!(
+            ProbeTarget::Lane(lane) => {
+                let lane = LaneId::parse(lane).ok_or_else(|| format!("{lane} is not a lane"))?;
+                let handler = crate::env::handler(cx).ok_or_else(|| {
+                    format!("Nothing can check the environment of {target} here.")
+                })?;
+                Ok(handler.probe_lane(project, &lane, cx))
+            }
+            ProbeTarget::Trigger(_) => Err(format!(
                 "Nothing can check the environment of {target} here."
             )),
         }
     }
 
-    fn status(&self, _project: &str, target: &ProbeTarget, cx: &mut App) -> String {
+    fn status(&self, project: &str, target: &ProbeTarget, cx: &mut App) -> String {
+        if let ProbeTarget::Lane(lane) = target
+            && let Some(handler) = crate::env::handler(cx)
+        {
+            return handler.lane_status(project, lane);
+        }
         let ProbeTarget::Run(run) = target else {
             return format!("Rechecked {target}.");
         };
