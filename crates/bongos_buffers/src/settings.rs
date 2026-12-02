@@ -10,9 +10,9 @@ pub const MAX_APPEND_LIMIT_MB: u64 = 1024;
 pub struct ScratchBuffersSettings {
     /// Whether scratch buffers are on.
     pub enabled: bool,
-    /// The most megabytes a command appends to a scratch buffer. Between 1 and 1024.
+    /// The size an appended buffer may reach, in megabytes, before it is trimmed. Between 1 and 1024.
     pub append_limit_mb: u64,
-    /// The most characters of a scratch buffer the quit notice shows.
+    /// A scratch buffer with more characters than this is named in the quit notice.
     pub quit_notice_chars: usize,
 }
 

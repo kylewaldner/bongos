@@ -7,6 +7,7 @@
 use std::{ops::Range, sync::Arc};
 
 use bongos_avy_model::{ScreenPoint, char_matches, rank, word_starts};
+pub(crate) use bongos_emacs::item_editor::item_editor;
 use bongos_window::targets::targets;
 use editor::{
     Anchor, Bias, DisplayPoint, Editor, MultiBufferOffset, ToOffset, ToPoint,
@@ -102,7 +103,8 @@ impl PaneText {
 }
 
 /// The visible text of every window a jump can reach: the active item of each target pane when
-/// it is itself a full editor (project search and diagnostics results, terminals and panels
+/// it is a full editor or wraps one as [`item_editor`] says (a scratch note, or a diff view
+/// while its editor has the focus; project search and diagnostics results, terminals and panels
 /// without an editor are left out), only the zoomed pane while one is zoomed, and nothing for an
 /// editor that has not been painted yet.
 pub fn panes(workspace: &Workspace, window: &mut Window, cx: &mut App) -> Vec<PaneText> {
@@ -113,7 +115,7 @@ pub fn panes(workspace: &Workspace, window: &mut Window, cx: &mut App) -> Vec<Pa
     }
     let editors: Vec<Entity<Editor>> = panes
         .iter()
-        .filter_map(|pane| pane.read(cx).active_item()?.downcast::<Editor>())
+        .filter_map(|pane| item_editor(pane.read(cx).active_item()?.as_ref(), cx))
         .collect();
     editors
         .iter()

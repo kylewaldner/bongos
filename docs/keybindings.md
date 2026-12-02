@@ -142,6 +142,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
 
+## scratch
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `scratch::List` (`s l`) | `ctrl-c s l` / `ctrl-c s l` | `ctrl-k b s l`, `space s l` / `cmd-k b s l`, `space s l` | `ctrl-k b s l` / `cmd-k b s l` |
+| `scratch::New` (`s n`) | `ctrl-c s n` / `ctrl-c s n` | `ctrl-k b s n`, `space s n` / `cmd-k b s n`, `space s n` | `ctrl-k b s n` / `cmd-k b s n` |
+| `scratch::Sort` (`s s`) | `ctrl-c s s` / `ctrl-c s s` | `ctrl-k b s s`, `space s s` / `cmd-k b s s`, `space s s` | `ctrl-k b s s` / `cmd-k b s s` |
+
 ## task
 
 | Command | Emacs | Vim | VS Code |
@@ -288,6 +296,19 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `RunsPanel` | `enter` | `workflow::OpenLogs` |
 | `RunsPanel` | `l` | `workflow::OpenLogs` |
 | `RunsPanel` | `v` | `workflow::Revise` |
+| `ScratchList` | `d` | `scratch::Delete` |
+| `ScratchList` | `down` | `menu::SelectNext` |
+| `ScratchList` | `end` | `menu::SelectLast` |
+| `ScratchList` | `enter` | `scratch_list::Open` |
+| `ScratchList` | `g` | `scratch_list::Refresh` |
+| `ScratchList` | `home` | `menu::SelectFirst` |
+| `ScratchList` | `j` | `menu::SelectNext` |
+| `ScratchList` | `k` | `menu::SelectPrevious` |
+| `ScratchList` | `n` | `menu::SelectNext` |
+| `ScratchList` | `p` | `menu::SelectPrevious` |
+| `ScratchList` | `q` | `scratch_list::Close` |
+| `ScratchList` | `s` | `scratch::Sort` |
+| `ScratchList` | `up` | `menu::SelectPrevious` |
 | `TaskDetailView` | `c` | `task::Complete` |
 | `TaskDetailView` | `g` | `task_detail::Refresh` |
 | `TaskDetailView` | `k` | `task::CancelChecks` |

@@ -645,6 +645,13 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
+        bongos_scratch::init(cx);
+        bongos_scratch::init_notes(
+            bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
+            Arc::new(bongos_scratch::SystemClock),
+            languages.clone(),
+            cx,
+        );
         bongos_graph::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
@@ -751,6 +758,7 @@ fn main() {
         bongos_workflow::init_palette(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes::init_palette(cx);
+        bongos_scratch::init_palette(cx);
         bongos_graph::init_palette(cx);
         bongos_pools::init_palette(cx);
         bongos_emacs::init_palette(cx);

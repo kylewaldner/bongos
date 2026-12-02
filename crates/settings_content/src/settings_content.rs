@@ -294,6 +294,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for scratch notes: quick notes kept outside any project.
+    pub scratch: Option<ScratchSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -1545,12 +1548,12 @@ pub struct ScratchBuffersSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// The most megabytes a command appends to a scratch buffer. Values are kept between 1 and
-    /// 1024.
+    /// The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept
+    /// between 1 and 1024.
     ///
     /// Default: 64
     pub append_limit_mb: Option<u64>,
-    /// The most characters of a scratch buffer the quit notice shows.
+    /// A scratch buffer with more characters than this is named in the quit notice.
     ///
     /// Default: 200
     pub quit_notice_chars: Option<usize>,
@@ -1756,6 +1759,22 @@ pub struct LinearSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+}
+
+/// Settings for scratch notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchSettingsContent {
+    /// Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    /// say "Scratch notes are off (scratch.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Milliseconds after the last edit before a scratch note is saved. Values outside 200 to
+    /// 10000 are clamped.
+    ///
+    /// Default: 1000
+    pub autosave_delay: Option<u64>,
 }
 
 /// Settings for lanes.
