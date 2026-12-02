@@ -739,16 +739,8 @@ pub(crate) fn history_label(entry: &HistoryEntry) -> String {
     )
 }
 
-/// The labels of `entries`, each with its approvers as the landing view shows them.
-#[cfg(test)]
-pub(crate) fn history_labels(
-    entries: &[HistoryEntry],
-    approvals: &ApprovalsByChange,
-) -> Vec<String> {
-    history_labels_with_caveat(entries, approvals, None)
-}
-
-/// [`history_labels`] with the caveat of `approval_rows::approval_caveat`.
+/// The labels of `entries`, each with its approvers as the landing view shows them, with the
+/// caveat of `approval_rows::approval_caveat`.
 pub(crate) fn history_labels_with_caveat(
     entries: &[HistoryEntry],
     approvals: &ApprovalsByChange,

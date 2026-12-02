@@ -16,9 +16,9 @@ use bongos_work_model::commands::Context;
 use futures::future::BoxFuture;
 use gpui::TestAppContext;
 
-use crate::approval_rows::{ApprovalRead, read_approvals};
+use crate::approval_rows::{ApprovalRead, approval_caveat, read_approvals};
 use crate::command_tests::{dispatch, wait_until};
-use crate::landing_commands::{LandingModal, history_labels, tone_color};
+use crate::landing_commands::{LandingModal, history_labels_with_caveat, tone_color};
 use crate::landing_view::LandingView;
 use crate::working_copy_tests::{fixture, start};
 
@@ -80,11 +80,6 @@ async fn landed_copy(repo: &ProjectRepo, name: &str, text: &str) -> WorkingCopy 
     copy
 }
 
-fn verified_words() -> String {
-    let name = person_name();
-    format!("approved by {name}, verified (signed with {name}'s approval key)")
-}
-
 /// The text of the landing view's row of `change_id`, built as `project: show changes` builds it.
 async fn row_text(repo: &ProjectRepo, change_id: &str, with_approvals: bool) -> String {
     let listing = repo.change_listing().await.unwrap();
@@ -108,7 +103,7 @@ async fn row_text(repo: &ProjectRepo, change_id: &str, with_approvals: bool) -> 
 }
 
 #[gpui::test]
-async fn show_changes_and_history_show_verified_approvers_in_the_same_words(
+async fn show_changes_and_history_show_weaker_approvers_in_the_same_words_while_unconfined(
     cx: &mut TestAppContext,
 ) {
     let (fixture, cx) = fixture(cx).await;
@@ -120,7 +115,9 @@ async fn show_changes_and_history_show_verified_approvers_in_the_same_words(
         .approve(&waiting.change_id, person(), start())
         .await
         .unwrap();
-    let suffix = format!(" [\u{2713} {}]", verified_words());
+    let name = person_name();
+    let suffix = format!(" [approved by {name}, weaker (unconfined agents can reach the key)]");
+    assert!(!suffix.contains('\u{2713}'));
 
     dispatch(cx, "project::ShowChanges");
     wait_until(cx, "the landing view", |cx| {
@@ -153,7 +150,9 @@ async fn show_changes_and_history_show_verified_approvers_in_the_same_words(
         .map(|entry| entry.change_id.clone())
         .collect();
     let approvals = read_approvals(&fixture.repo, ids, start()).await;
-    let labels = history_labels(&entries, &approvals);
+    let caveat = approval_caveat(&fixture.repo, false);
+    assert!(caveat.is_some());
+    let labels = history_labels_with_caveat(&entries, &approvals, caveat);
     assert_eq!(labels.len(), 1, "{labels:?}");
     assert_eq!(entries[0].change_id, landed.change_id);
     assert!(labels[0].ends_with(&suffix), "{labels:?}");
