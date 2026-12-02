@@ -65,10 +65,16 @@ pub enum RepoCommand {
         signed: Option<String>,
     },
     /// A quick edit, landed at once; a person's claim stands for the `PersonEdit` approval.
+    /// While signed approvals are enforced, a person's edit from a verified window is answered
+    /// with [`RepoReply::NeedsApproval`] and written only by [`RepoCommand::QuickEditFinish`].
     QuickEdit {
         edit: QuickEdit,
         person: Option<PersonClaim>,
     },
+    /// The person's signed approval (`signed`, a line) of the statement the host gave with
+    /// `token` for a quick edit; the host then writes the edit with it, or discards the edit
+    /// when the line is refused.
+    QuickEditFinish { token: String, signed: String },
     /// `project: revert` of a landed change: makes a change that undoes it and lands it. The
     /// claim stands for the person's own landing only when `author` is a person. A window sends
     /// no claim and approves the revert's landing with [`RepoCommand::Approve`] once it started.
@@ -138,6 +144,13 @@ pub enum RepoReply {
     /// The quick edit's change, whose landing runs on.
     Started {
         change_id: String,
+    },
+    /// A quick edit waits for the person's signed approval of `statement` (in its signed form,
+    /// naming the person), to be sent back with `token` in [`RepoCommand::QuickEditFinish`].
+    /// Nothing of the edit is written until then.
+    NeedsApproval {
+        token: String,
+        statement: String,
     },
     /// The entries of a history, newest first.
     History {

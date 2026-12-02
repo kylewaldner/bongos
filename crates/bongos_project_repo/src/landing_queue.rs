@@ -154,6 +154,9 @@ pub(crate) struct Engine {
     /// The quick edits of this process made and not yet through their landing: from before
     /// their row is written until `land_quick_edit` returns.
     pub(crate) quick_edits_to_land: Mutex<std::collections::HashSet<String>>,
+    /// The quick edits of windows of other processes waiting for the person's signed approval,
+    /// by token. Kept in memory only: a restart forgets them.
+    pub(crate) quick_edit_approvals: Mutex<crate::quick_edit::AwaitingApprovals>,
     /// The timer of the deadlines; the real one unless a test set its own.
     pub(crate) timer: Mutex<Option<Timer>>,
     /// The clock of the approval judgments after a wait; the real one unless a test set its own.

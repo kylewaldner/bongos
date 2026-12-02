@@ -837,7 +837,7 @@ impl ProjectRepo {
     /// `now`: dated more than [`SIGNED_LINE_SKEW`] after or [`SIGNED_LINE_MAX_AGE`] before `now`,
     /// not of the change as it is now, or, when `verify`, not verifying against the trusted
     /// approvers as `name`'s. `None` when it is taken.
-    async fn signed_line_refusal(
+    pub(crate) async fn signed_line_refusal(
         &self,
         row: &ChangeRow,
         basis: ApprovalBasis,

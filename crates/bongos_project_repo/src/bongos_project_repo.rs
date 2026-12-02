@@ -122,7 +122,8 @@ pub use project_values::{
     SNAPSHOT_INTERVAL_KEY, ValueSource,
 };
 pub use quick_edit::{
-    LANDING_MARK, NOT_LANDED_MARK, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
+    LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
+    QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
     STALE_SNAPSHOT, check_fresh, written_tasks,
 };
 pub use registries::{ActivitySource, ActivitySources, StateExporter, StateExporters};
@@ -204,6 +205,8 @@ mod moves_tests;
 mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
+#[cfg(test)]
+mod quick_edit_approval_tests;
 #[cfg(test)]
 mod quick_edit_tests;
 #[cfg(test)]
