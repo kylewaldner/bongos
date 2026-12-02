@@ -33,8 +33,8 @@
 #      on work", and the run resumes the same session when that task's fake run merges.
 #   8. `bongos ledger jobs` and `bongos ledger throughput` print the night's rows.
 #   9. `supervision: progress report` runs on the fake runner and prints at most ten lines.
-# Known missing today, so the run fails at stage 1: usage-limit detection and resume (stage 1);
-# environment probes, lane rechecks and cleanup (stages 2 and 3); the tool-call policy hook (stage 4);
+# Known missing today, so the run fails at stage 2: environment probes, lane rechecks and cleanup
+# (stages 2 and 3); the tool-call policy hook (stage 4);
 # decisions, verification and prerequisite waits (stages 5 to 7); the ledger and the progress report
 # (stages 8 and 9).
 # Fakes of the machine: the mount table and the free space the probes read come from the files
@@ -577,6 +577,8 @@ text = prompt + " " + " ".join(args)
 resume = value("--resume") or value("-r")
 session = resume or value("--session-id") or "00000000-0000-4000-8000-000530000099"
 mode = next((word for word in ["LIMIT", "POLICY", "QUESTION", "CLAIM", "PREREQ"] if word in text), "PLAIN")
+# A resumed session is told only to go on, so its mode is the session's.
+mode = {limit_session: "LIMIT", prereq_session: "PREREQ"}.get(resume, mode)
 call = {"mode": mode, "resume": resume, "session": session, "at": time.time()}
 
 
