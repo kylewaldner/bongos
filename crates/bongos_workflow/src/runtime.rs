@@ -67,8 +67,8 @@ use bongos_workflow_model::record::{RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
-    Command, Definition, EnvEdit, Event, Failure, FailureReason, LaneRef, Limits, NodeKey,
-    RunState, record, replay, scheduler,
+    ClearedBy, Command, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason, LaneRef,
+    Limits, NodeKey, RunState, WaitAction, WaitKey, record, replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -77,6 +77,7 @@ use crate::WorkflowsSettings;
 use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
+use crate::env_waits::{NodeGo, StartGateQueue};
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
     run_end_batches,
@@ -423,6 +424,10 @@ struct LiveRun {
     /// Keys whose start the admission answered `Wait`: nothing was appended for them and they hold
     /// no session slot.
     pool_waiting: BTreeMap<NodeKey, PoolWait>,
+    /// Keys a start gate answered `Wait` for, with why, until their environment wait is
+    /// appended ([`Runtime::record_env_waits`]). In memory only: after a crash the key is simply
+    /// asked again.
+    gate_waits: BTreeMap<NodeKey, Failure>,
 }
 
 /// A try held while its graph edits land, one field at a time.
@@ -534,6 +539,7 @@ impl LiveRun {
             || state.cancelled
             || state.halted
             || !state.held.is_empty()
+            || !state.env_waits.is_empty()
             || state.is_over()
         {
             return true;
@@ -551,13 +557,15 @@ impl LiveRun {
                 .all(|key| self.forced(key) || self.landing.contains_key(key))
     }
 
-    /// Whether the run waits for Kyle or is done, so it gets no command and holds no run slot.
+    /// Whether the run waits for Kyle or the environment, or is done, so it gets no command and
+    /// holds no run slot or session slot.
     fn is_held(state: &RunState) -> bool {
         state.cancelled
             || state.ended.is_some()
             || state.halted
             || !state.interrupted.is_empty()
             || !state.held.is_empty()
+            || !state.env_waits.is_empty()
     }
 
     /// Whether the run is held only on its ask to run without the OS sandbox: every held key is
@@ -595,6 +603,8 @@ pub enum RuntimeError {
     OverCap { run: String, cost: f64 },
     #[error("run {0} is not waiting for an answer about running without a sandbox")]
     NothingAsked(String),
+    #[error("run {0} has no environment wait {1}")]
+    NotWaiting(String, String),
 }
 
 impl RuntimeError {
@@ -647,10 +657,21 @@ pub struct Runtime<R: Runner> {
     /// What decides whether a key may start now ([`Runtime::set_admission`]); every start goes
     /// with none.
     admission: Option<Box<dyn NodeAdmission>>,
+    /// Whether environment failures wait instead of failing or being retried
+    /// (`unattended_runs.enabled`, [`Runtime::set_env_waits`]).
+    env_waits: bool,
+    /// Whether a start asks the start gates first ([`Runtime::set_start_gates`]); only while
+    /// environment waits are on.
+    gated: bool,
+    /// The start gates' questions and answers ([`StartGateQueue`]).
+    start_gates: StartGateQueue,
 }
 
 /// The most rounds one [`Runtime::tick`] runs; a round that changes nothing ends it sooner.
 const MAX_ROUNDS: usize = 10_000;
+
+/// Why a key whose start gates have not answered yet does not start.
+const GATE_PENDING_TEXT: &str = "checking the environment before it starts";
 
 impl<R: Runner> Runtime<R> {
     pub fn new(limits: Limits, runner: R) -> Self {
@@ -670,6 +691,9 @@ impl<R: Runner> Runtime<R> {
             graph_edits: false,
             graph_submissions: Vec::new(),
             admission: None,
+            env_waits: false,
+            gated: false,
+            start_gates: StartGateQueue::default(),
         }
     }
 
@@ -1314,6 +1338,13 @@ impl<R: Runner> Runtime<R> {
                 cost,
             });
         }
+        // A person's resume clears every environment wait of the run: each waiting key reruns.
+        for key in state.env_waits.keys() {
+            self.runs[index].append(Event::EnvWaitCleared {
+                key: key.clone(),
+                by: ClearedBy::Person,
+            });
+        }
         if state.paused || state.halted || !state.held.is_empty() {
             self.runs[index].append(Event::Resumed);
         }
@@ -1419,6 +1450,7 @@ impl<R: Runner> Runtime<R> {
         self.queue.retain(|queued| *queued != run.id);
         self.settling.retain(|settling| *settling != run.id);
         self.held_back.remove(&run.id);
+        self.start_gates.forget_run(&run.id);
         self.runner.unbind(&run.id);
         // A run dropped here (a restart, a handover) takes its grant with it.
         self.consents.forget(&run.id);
@@ -1765,7 +1797,7 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             let state = self.runs[index].state();
-            if self.runs[index].held(&state) {
+            if self.run_held(index, &state) {
                 self.hold(index);
                 changed = true;
                 continue;
@@ -1792,6 +1824,9 @@ impl<R: Runner> Runtime<R> {
                 .map(|(key, _)| key.clone())
                 .collect();
             for key in forced {
+                if self.gate_pending(index, &key) {
+                    continue;
+                }
                 if !matches!(self.admit(index, &key), Admission::Wait(_)) {
                     return true;
                 }
@@ -1803,6 +1838,10 @@ impl<R: Runner> Runtime<R> {
                 return true;
             };
             if holds_session(&self.runs[index].definition, &key) && free == 0 {
+                continue;
+            }
+            // A key whose start gates have not answered yet has nothing to do until they do.
+            if self.gate_pending(index, &key) {
                 continue;
             }
             if !self.runs[index].pool_waiting.contains_key(&key)
@@ -1874,7 +1913,7 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             let state = self.runs[index].state();
-            if self.runs[index].held(&state) {
+            if self.run_held(index, &state) {
                 self.hold(index);
                 changed = true;
                 continue;
@@ -1886,7 +1925,7 @@ impl<R: Runner> Runtime<R> {
             } else {
                 state
             };
-            let commands = if self.runs[index].held(&state) {
+            let commands = if self.run_held(index, &state) {
                 Vec::new()
             } else {
                 self.commands(index, &state)
@@ -1925,9 +1964,9 @@ impl<R: Runner> Runtime<R> {
                     // before it, so it is dropped; the next round asks the scheduler again.
                     break;
                 }
-                held = self.runs[index].held(&self.runs[index].state());
+                held = self.run_held(index, &self.runs[index].state());
             }
-            if self.runs[index].held(&self.runs[index].state()) {
+            if self.run_held(index, &self.runs[index].state()) {
                 self.hold(index);
                 stepped = true;
             } else if !stepped && self.runs[index].idle(&self.runs[index].state()) {
@@ -2032,6 +2071,37 @@ impl<R: Runner> Runtime<R> {
     /// again); a refused one fails like a start failure, `pool request refused`. Whether anything
     /// was appended.
     fn start(&mut self, index: usize, key: NodeKey, forced: bool) -> bool {
+        if self.env_waits && self.gated {
+            let id = self.runs[index].id.clone();
+            match self.start_gates.ask(&id, &key) {
+                None => {
+                    // Asked; nothing is appended until every gate answers. A resume's or a
+                    // retry step's key is kept, since the scheduler does not offer it again.
+                    if forced || self.runs[index].forced(&key) {
+                        self.runs[index].pool_waiting.insert(
+                            key,
+                            PoolWait {
+                                wait: NodeWait {
+                                    text: GATE_PENDING_TEXT.to_string(),
+                                },
+                                forced: true,
+                            },
+                        );
+                    }
+                    return false;
+                }
+                Some(NodeGo::Go) => {}
+                Some(NodeGo::Wait(failure)) => {
+                    // No session: the key waits on the environment from here, once its wait is
+                    // appended ([`Runtime::record_env_waits`]); until then the run is held.
+                    let run = &mut self.runs[index];
+                    run.pool_waiting.remove(&key);
+                    run.gate_waits.insert(key, failure);
+                    self.hold(index);
+                    return true;
+                }
+            }
+        }
         match self.admit(index, &key) {
             Admission::Go => {
                 self.runs[index].pool_waiting.remove(&key);
@@ -2557,6 +2627,194 @@ impl<R: Runner> Runtime<R> {
 
 /// The key whose finish took the run's cost to `cap` or past it, with the cost then; `None` with
 /// no cap, no finished try, or a cost under the cap.
+/// Environment waits (feature 53, D3): while on, a node whose try fails with an environment
+/// failure is not retried, not counted against `retries` and does not fail its branch. The run is
+/// held from that finish (no command, no run slot, no session slot); its other branches finish
+/// their running keys and start nothing new. [`Runtime::record_env_waits`] appends the wait,
+/// and [`Runtime::clear_wait`] ends it, after which the waiting key reruns from its start.
+impl<R: Runner> Runtime<R> {
+    /// Turns environment waits on or off (`unattended_runs.enabled`). Off, an environment
+    /// failure is handled as any failure: retried, then the run fails.
+    pub fn set_env_waits(&mut self, on: bool) {
+        self.env_waits = on;
+    }
+
+    pub fn env_waits_on(&self) -> bool {
+        self.env_waits
+    }
+
+    /// Whether a start asks the start gates first (some gate is registered). Only while
+    /// environment waits are on.
+    pub fn set_start_gates(&mut self, on: bool) {
+        self.gated = on;
+    }
+
+    /// The start gates' questions and answers, for the engine to ask the gates and answer.
+    pub fn start_gates_mut(&mut self) -> &mut StartGateQueue {
+        &mut self.start_gates
+    }
+
+    /// Whether the start gates were asked about `key` of run `index` and have not answered.
+    fn gate_pending(&self, index: usize, key: &NodeKey) -> bool {
+        self.env_waits && self.gated && self.start_gates.is_pending(&self.runs[index].id, key)
+    }
+
+    /// [`LiveRun::held`], and while environment waits are on, a run whose log calls for a wait
+    /// not appended yet (a finish, a held check or a start gate's answer since the last
+    /// [`Runtime::record_env_waits`], or a crash between the two).
+    fn run_held(&self, index: usize, state: &RunState) -> bool {
+        let run = &self.runs[index];
+        run.held(state)
+            || (self.env_waits && (!run.gate_waits.is_empty() || !state.env_waits_due().is_empty()))
+    }
+
+    /// The environment waits run `id` calls for and does not have yet ([`RunState::env_waits_due`],
+    /// and the keys a start gate made wait); empty while environment waits are off.
+    pub fn env_waits_due(&self, id: &str) -> Vec<(NodeKey, Failure)> {
+        let Some(index) = self.find(id) else {
+            return Vec::new();
+        };
+        if !self.env_waits {
+            return Vec::new();
+        }
+        let run = &self.runs[index];
+        let mut due = run.state().env_waits_due();
+        for (key, failure) in &run.gate_waits {
+            if !due.iter().any(|(due, _)| due == key) {
+                due.push((key.clone(), failure.clone()));
+            }
+        }
+        due
+    }
+
+    /// Appends the environment wait each run calls for ([`Runtime::env_waits_due`]): action
+    /// `Ask` for a check held with no verdict, else `action_for(failure)`, since `now`. Each such
+    /// run stays held. The ids of the runs that got a wait. Nothing while environment waits are
+    /// off.
+    pub fn record_env_waits(
+        &mut self,
+        action_for: &dyn Fn(&Failure) -> WaitAction,
+        now: &str,
+    ) -> Vec<String> {
+        let mut changed = Vec::new();
+        if !self.env_waits {
+            return changed;
+        }
+        for index in 0..self.runs.len() {
+            let state = self.runs[index].state();
+            if state.cancelled || state.ended.is_some() {
+                self.runs[index].gate_waits.clear();
+                continue;
+            }
+            let id = self.runs[index].id.clone();
+            let due = self.env_waits_due(&id);
+            self.runs[index].gate_waits.clear();
+            if due.is_empty() {
+                continue;
+            }
+            for (key, failure) in due {
+                let action = if failure.reason == FailureReason::CheckNoVerdict {
+                    WaitAction::Ask
+                } else {
+                    action_for(&failure)
+                };
+                log::info!(
+                    "workflows: run {id} waits on the environment at {key}: {}",
+                    failure
+                );
+                self.runs[index].append(Event::EnvWaitStarted {
+                    key: Some(key),
+                    wait: EnvWait::for_failure(&failure, action, now),
+                });
+            }
+            self.hold(index);
+            changed.push(id);
+        }
+        changed
+    }
+
+    /// The wait of run `id` at `key`, with how many waits that key started (what tells this wait
+    /// from a later one of the same key); `None` when it has none.
+    pub fn env_wait(&self, id: &str, key: &WaitKey) -> Option<(EnvWait, u32)> {
+        let state = self.state(id)?;
+        let wait = state.env_waits.get(key)?.clone();
+        Some((wait, state.env_wait_count.get(key).copied().unwrap_or(0)))
+    }
+
+    /// Ends the environment wait of run `id` at `key`: appends `EnvWaitCleared`, then for a check
+    /// held with no verdict 47's `Resumed`, and queues the run. The waiting key then reruns from
+    /// its start as a new try that does not count against `retries`; completed keys keep their
+    /// results. With `count`, only the wait that was the key's `count`-th (a recheck of an
+    /// earlier wait clears nothing). Refused when there is no such wait, so a second clear of one
+    /// wait never reruns the key twice.
+    pub fn clear_wait(
+        &mut self,
+        id: &str,
+        key: &WaitKey,
+        by: ClearedBy,
+        count: Option<u32>,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let not_waiting = || {
+            RuntimeError::NotWaiting(
+                id.to_string(),
+                key.as_ref()
+                    .map_or("of the run".to_string(), |key| format!("at {key}")),
+            )
+        };
+        let state = self.runs[index].state();
+        let wait = state.env_waits.get(key).ok_or_else(not_waiting)?;
+        if count.is_some_and(|count| state.env_wait_count.get(key).copied() != Some(count)) {
+            return Err(not_waiting());
+        }
+        let check_held = wait.reason == FailureReason::CheckNoVerdict
+            && key.as_ref().is_some_and(|key| state.held.contains_key(key));
+        self.runs[index]
+            .try_append(Event::EnvWaitCleared {
+                key: key.clone(),
+                by,
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!("could not record the clear for run {id}: {error}"))
+            })?;
+        if check_held {
+            // 47's rerun path: the held check reruns from its kept parts, with no fix round.
+            self.runs[index].append(Event::Resumed);
+        }
+        self.requeue(index);
+        Ok(())
+    }
+
+    /// Records a recheck of run `id`'s wait at `key`, the key's `count`-th: `EnvRechecked`, which
+    /// keeps the wait with what it read. Refused when that wait is no longer open.
+    pub fn record_recheck(
+        &mut self,
+        id: &str,
+        key: &WaitKey,
+        count: u32,
+        ok: bool,
+        reading: String,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let state = self.runs[index].state();
+        if !state.env_waits.contains_key(key)
+            || state.env_wait_count.get(key).copied() != Some(count)
+        {
+            return Err(RuntimeError::NotWaiting(
+                id.to_string(),
+                key.as_ref()
+                    .map_or("of the run".to_string(), |key| format!("at {key}")),
+            ));
+        }
+        self.runs[index].append(Event::EnvRechecked {
+            key: key.clone(),
+            ok,
+            reading,
+        });
+        Ok(())
+    }
+}
+
 fn cap_crossing(state: &RunState, cap: Option<f64>) -> Option<(NodeKey, f64)> {
     let cap = cap?;
     if state.cost_usd < cap {
@@ -2610,6 +2868,7 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         started_by: StartedBy::Person,
         landing: BTreeMap::new(),
         pool_waiting: BTreeMap::new(),
+        gate_waits: BTreeMap::new(),
     })
 }
 

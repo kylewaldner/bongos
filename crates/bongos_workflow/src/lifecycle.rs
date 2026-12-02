@@ -30,9 +30,10 @@ use bongos_workflow_model::record::{
     Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
-    Definition, EnvEdit, InputValue, LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState,
-    RunSubject, RunToml, RunTreeRecord, UnattendedChoice, ValidationContext, check_fresh_retry,
-    parse, project_subject_problems, retry_set, schema,
+    Attention, ClearedBy, Definition, EnvEdit, Failure, InputValue, LaneRef, Layer, LayerDirs,
+    NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
+    ValidationContext, WaitAction, WaitKey, check_fresh_retry, parse, project_subject_problems,
+    retry_set, schema,
 };
 use serde_json::Value;
 
@@ -324,7 +325,10 @@ pub enum RunStatus {
     Pausing,
     Paused,
     Halted,
-    /// At an open gate, interrupted by a quit, or held on a check that gave no verdict.
+    /// At an open gate, interrupted by a quit, held on a check that gave no verdict, or at an
+    /// environment wait only a person can clear. A run at any other environment wait shows
+    /// Running: it goes on by itself once the environment is fine ([`RunState::attention`] says
+    /// what it waits for).
     WaitingOnYou,
     Failed,
     Succeeded,
@@ -347,6 +351,10 @@ impl RunStatus {
             || !state.open_gates.is_empty()
             || !state.held.is_empty()
             || state.ending.is_some()
+            || state
+                .env_waits
+                .values()
+                .any(|wait| wait.action == WaitAction::Ask)
         {
             Self::WaitingOnYou
         } else if state.paused {
@@ -1262,8 +1270,10 @@ fn run_stamps(dir: &Path, events: &Path) -> [FileStamp; 3] {
 
 impl<R: Runner> Lifecycle<R> {
     pub fn new(runner: R, worktrees: Box<dyn RunWorktrees>, settings: WorkflowsSettings) -> Self {
+        let mut runtime = Runtime::new(settings.limits, runner);
+        runtime.set_env_waits(settings.env_waits);
         Self {
-            runtime: Runtime::new(settings.limits, runner),
+            runtime,
             worktrees,
             settings,
             runs: Vec::new(),
@@ -1306,6 +1316,66 @@ impl<R: Runner> Lifecycle<R> {
             })?;
         self.note(run);
         Ok(())
+    }
+
+    /// Appends the environment waits the runs call for ([`Runtime::record_env_waits`]), each
+    /// since now by the lifecycle's clock, with `action_for` choosing what is done about each.
+    /// Whether any run got one.
+    pub fn record_env_waits(&mut self, action_for: &dyn Fn(&Failure) -> WaitAction) -> bool {
+        let now = consent::rfc3339((self.clock)());
+        let changed = self.runtime.record_env_waits(action_for, &now);
+        for run in &changed {
+            self.note(run);
+        }
+        !changed.is_empty()
+    }
+
+    /// Ends `run`'s environment wait at `key` ([`Runtime::clear_wait`]); with `count`, only
+    /// the key's `count`-th wait. Refused when there is no such wait (a second clear finds the
+    /// first took it).
+    pub fn clear_wait(
+        &mut self,
+        run: &str,
+        key: &WaitKey,
+        by: ClearedBy,
+        count: Option<u32>,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .clear_wait(run, key, by, count)
+            .map_err(|error| match error {
+                RuntimeError::NotWaiting(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("{error}."),
+                    "It may have been cleared already.",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Records a recheck of `run`'s wait at `key`, its `count`-th ([`Runtime::record_recheck`]).
+    /// Refused when that wait is no longer open.
+    pub fn record_recheck(
+        &mut self,
+        run: &str,
+        key: &WaitKey,
+        count: u32,
+        ok: bool,
+        reading: String,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_recheck(run, key, count, ok, reading)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// What `run` waits on a person or the environment for ([`RunState::attention`]).
+    pub fn attention(&self, run: &str) -> Option<Attention> {
+        self.state(run)?.attention()
     }
 
     /// The question `run`'s pending sandbox ask puts to a person; `None` when nothing is pending.
@@ -1351,6 +1421,7 @@ impl<R: Runner> Lifecycle<R> {
     /// Takes the settings a later start or restart reads (free space, worktree directory).
     pub fn set_settings(&mut self, settings: WorkflowsSettings) {
         self.runtime.set_limits(settings.limits);
+        self.runtime.set_env_waits(settings.env_waits);
         self.settings = settings;
     }
 
@@ -3303,8 +3374,11 @@ impl<R: Runner> Lifecycle<R> {
     pub fn resume(&mut self, run: &str) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
         let status = RunStatus::of(&state);
-        let resumable =
-            state.paused || state.halted || !state.interrupted.is_empty() || !state.held.is_empty();
+        let resumable = state.paused
+            || state.halted
+            || !state.interrupted.is_empty()
+            || !state.held.is_empty()
+            || !state.env_waits.is_empty();
         if !resumable || !status.is_active() {
             return Err(wrong_state(status, "resume"));
         }

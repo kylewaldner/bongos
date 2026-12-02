@@ -44,6 +44,10 @@
 //! - Checks nodes: a `no_verdict` result with no route for it holds the run on that key
 //!   (`check had no verdict`) instead of failing it, and a resume reruns just that key. A routed
 //!   `no_verdict` routes like any result; `fail` is an ordinary result, never a failure.
+//! - Environment waits: a run with an open environment wait gets no command. A key whose wait
+//!   cleared is ready to start again whatever its last try says, and the failure the wait
+//!   answered does not count against `retries`. Whether an environment failure waits is the
+//!   runtime's (a setting); this module only reads the waits the log records.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -360,6 +364,7 @@ pub fn step(
         || state.ended.is_some()
         || state.halted
         || !state.held.is_empty()
+        || !state.env_waits.is_empty()
     {
         return Vec::new();
     }
@@ -627,6 +632,10 @@ fn compatible(old: &FieldType, new: &FieldType) -> bool {
 /// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), and a
 /// pool request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun
 /// meets again).
+///
+/// Environment failures keep the answer they had before the class existed (retried, as any
+/// failure a rerun may change). When environment waits are on, the runtime records a wait for
+/// every environment failure before the scheduler sees it, so none of them is retried then.
 pub fn is_retried(reason: FailureReason) -> bool {
     !matches!(
         reason,
@@ -855,6 +864,10 @@ impl<'a> Walk<'a> {
         if self.state.interrupted.contains_key(key) {
             return Status::Interrupted;
         }
+        // Its environment wait cleared: it reruns from its start, whatever its last try says.
+        if self.state.env_cleared.contains(key) {
+            return Status::Ready;
+        }
         let indices = self.finishes.get(key).map(Vec::as_slice).unwrap_or(&[]);
         let Some(&last) = indices.last() else {
             return self.before_first_try(key, node);
@@ -888,10 +901,16 @@ impl<'a> Walk<'a> {
         failure: &Failure,
     ) -> Status {
         let floor = self.state.retry_floors.get(key).copied().unwrap_or(0);
+        // A failure an environment wait answered is not counted against `retries`.
         let failures: Vec<&Failure> = indices
             .iter()
-            .filter_map(|index| self.state.finished[*index].failure.as_ref())
+            .filter_map(|index| {
+                let failure = self.state.finished[*index].failure.as_ref()?;
+                Some((*index, failure))
+            })
             .skip(floor)
+            .filter(|(index, _)| !self.state.env_waited_finishes.contains(index))
+            .map(|(_, failure)| failure)
             .collect();
         let retries = retries_of(self.definition, node, self.limits);
         if is_retried(failure.reason) && failures.len() <= retries {

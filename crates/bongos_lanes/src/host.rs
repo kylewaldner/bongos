@@ -367,10 +367,9 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
                     .map(|task| task.name.clone())
             },
             run_lifecycle: &|run| {
-                engine
-                    .as_ref()
-                    .and_then(|engine| engine.lifecycle().status(run))
-                    .map(|status| format!("{status:?}").to_lowercase())
+                engine.as_ref().and_then(|engine| {
+                    crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
+                })
             },
             // A running job of a lane waits on the landing while master is split; the
             // landing's own wait event is not tracked per lane here.

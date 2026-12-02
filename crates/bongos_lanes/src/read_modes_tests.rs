@@ -106,6 +106,59 @@ fn the_status_text_names_each_lane_and_a_split_master() {
     assert!(text.contains("build-2  idle  0 jobs done"));
 }
 
+#[test]
+fn the_status_text_says_what_a_waiting_run_waits_on_the_environment_for() {
+    use bongos_workflow::lifecycle::RunStatus;
+    use bongos_workflow_model::record::{EnvWait, WaitAction};
+    use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, replay};
+
+    let key = NodeKey::new("build", 1);
+    let failure = Failure::new(FailureReason::DiskBelowFloor, Some(key.clone()), "2% free");
+    let state = replay(&[
+        Event::Created,
+        Event::NodeStarted {
+            key: key.clone(),
+            try_number: 1,
+            pid: 0,
+            pid_start_time: 0,
+        },
+        Event::NodeFinished {
+            key: key.clone(),
+            try_number: 1,
+            result: None,
+            failure: Some(failure.clone()),
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+        },
+        Event::EnvWaitStarted {
+            key: Some(key),
+            wait: EnvWait::for_failure(&failure, WaitAction::Wait, "2026-01-01T00:00:00Z"),
+        },
+    ]);
+    let line = crate::lanes_rows::run_lifecycle_line(RunStatus::of(&state), Some(&state));
+    assert_eq!(
+        line,
+        "running: Waiting on environment: disk below floor, build: 2% free"
+    );
+    assert_eq!(
+        crate::lanes_rows::run_lifecycle_line(RunStatus::Running, None),
+        "running"
+    );
+    let doc = json!({
+        "header": { "dispatcher": "running", "lanes": 1, "running": 1 },
+        "lanes": [
+            { "id": "build-1", "state": "running", "task": "t1", "run": "r1",
+              "workflow": "build", "run_lifecycle": line, "jobs_done": 0 },
+        ],
+    });
+    assert!(status_text(&doc).contains(
+        "run r1 of build (running: Waiting on environment: disk below floor, build: 2% free)"
+    ));
+}
+
 /// The picker's inputs over `tasks` (all top-level) with one build lane.
 fn loaded(tasks: Vec<bongos_lanes_model::PickTask>) -> Loaded {
     let top = tasks.iter().map(|task| task.id.clone()).collect();

@@ -7,7 +7,7 @@
 //! truncated last line, which [`parse_log`] drops and reports and [`repair`] cuts off before the
 //! next append.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -17,7 +17,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::env::EnvEdit;
-use crate::failure::{Failure, FailureReason};
+use crate::failure::{Failure, FailureClass, FailureReason};
 use crate::inputs::InputValue;
 
 /// The `schema` of `run.toml` this crate writes.
@@ -282,6 +282,134 @@ pub enum Event {
         repo: String,
         head: String,
     },
+    /// The run waits on the environment at `key` (`None` for a wait of the whole run): the key's
+    /// try failed with an environment failure, a start gate made it wait, or a check had no
+    /// verdict. Nothing of the run starts while a wait is open; it holds no session and no slot.
+    EnvWaitStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        wait: EnvWait,
+    },
+    /// A recheck of the wait at `key` read the environment: `ok` when it is fine again, with what
+    /// it read.
+    EnvRechecked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        ok: bool,
+        #[serde(default)]
+        reading: String,
+    },
+    /// A cleanup for the wait at `key` ran, its `try`-th, with what came of it.
+    EnvCleanupRan {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        #[serde(rename = "try")]
+        try_n: u32,
+        #[serde(default)]
+        outcome: String,
+    },
+    /// The wait at `key` is over. A node key then reruns from its start as a new try that does
+    /// not count against `retries`; every completed key keeps its result.
+    EnvWaitCleared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        by: ClearedBy,
+    },
+}
+
+/// What is done about an environment wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitAction {
+    /// Recheck until the environment is fine again.
+    Wait,
+    /// Run a cleanup, at most `tries` times, then recheck.
+    Cleanup { tries: u32 },
+    /// Only a person can fix it: ask, and wait for them.
+    Ask,
+}
+
+/// Who or what ended an environment wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearedBy {
+    /// The environment probe's own recheck found it fine.
+    Probe,
+    /// A person cleared it.
+    Person,
+    /// A recheck a person asked for (`probe now`) found it fine.
+    Recheck,
+}
+
+/// An environment wait: why, what is done about it and what it waits for. Times are RFC 3339.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvWait {
+    pub reason: FailureReason,
+    pub class: FailureClass,
+    pub action: WaitAction,
+    /// What the wait waits for, in a person's words (the failure's detail).
+    #[serde(default)]
+    pub waits_for: String,
+    pub since: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check: Option<String>,
+    /// What the last recheck read, set by replay from `EnvRechecked`; never written with the
+    /// wait itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+}
+
+impl EnvWait {
+    /// The wait for `failure`, with `action`, since `since`.
+    pub fn for_failure(failure: &Failure, action: WaitAction, since: impl Into<String>) -> Self {
+        Self {
+            reason: failure.reason,
+            class: failure.class,
+            action,
+            waits_for: failure.detail.clone(),
+            since: since.into(),
+            next_check: None,
+            reading: None,
+        }
+    }
+
+    /// The text a person sees: "Waiting on environment: <reason>, <node>: <what it waits for>",
+    /// with the last recheck's reading when there is one.
+    pub fn text(&self, key: Option<&NodeKey>) -> String {
+        let mut text = format!("Waiting on environment: {}", self.reason.label());
+        if let Some(key) = key {
+            text.push_str(&format!(", {}", key.node));
+        }
+        if !self.waits_for.is_empty() {
+            text.push_str(&format!(": {}", self.waits_for));
+        }
+        if let Some(reading) = self
+            .reading
+            .as_deref()
+            .filter(|reading| !reading.is_empty())
+        {
+            text.push_str(&format!(" (last check: {reading})"));
+        }
+        text
+    }
+}
+
+/// The key of an environment wait: a node key, or `None` for a wait of the whole run.
+pub type WaitKey = Option<NodeKey>;
+
+/// What a run waits on a person or the environment for, with the text to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attention {
+    WaitingOnYou(String),
+    WaitingOnEnvironment(String),
+}
+
+impl Attention {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::WaitingOnYou(text) | Self::WaitingOnEnvironment(text) => text,
+        }
+    }
 }
 
 impl Event {
@@ -936,6 +1064,18 @@ pub struct RunState {
     /// The repositories each merge key merged in this attempt (`RepoMerged`), in log order with
     /// the new head of each; a repository is listed once, with its last head.
     pub repos_merged: BTreeMap<NodeKey, Vec<RepoMerge>>,
+    /// The open environment waits, by key (`None` for a wait of the whole run). Set by
+    /// `EnvWaitStarted`, updated by `EnvRechecked`, removed by `EnvWaitCleared`.
+    pub env_waits: BTreeMap<WaitKey, EnvWait>,
+    /// How many waits each key has started in the attempt: what tells a late recheck of an
+    /// earlier wait from one of the wait open now.
+    pub env_wait_count: BTreeMap<WaitKey, u32>,
+    /// Node keys whose wait cleared and that have not started since: the scheduler offers each
+    /// to start again, whatever its last finish says.
+    pub env_cleared: BTreeSet<NodeKey>,
+    /// The indices in `finished` of the environment failures a cleared wait answered: they do
+    /// not count against `retries`.
+    pub env_waited_finishes: BTreeSet<usize>,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -995,6 +1135,83 @@ impl RunState {
             .iter()
             .rev()
             .find(|finished| &finished.key == key)
+    }
+
+    /// What the run waits on a person or the environment for, first by precedence: a person
+    /// first (an open gate, a check held with no verdict that is not an environment wait, an
+    /// environment wait only a person can clear), then the environment. `None` when it waits on
+    /// neither.
+    pub fn attention(&self) -> Option<Attention> {
+        if let Some((key, question)) = self.open_gates.iter().next() {
+            let mut text = format!("Waiting on you: gate at {}", key.node);
+            if !question.is_empty() {
+                text.push_str(&format!(": {question}"));
+            }
+            return Some(Attention::WaitingOnYou(text));
+        }
+        if let Some((key, failure)) = self.held.iter().find(|(key, failure)| {
+            failure.reason == FailureReason::CheckNoVerdict
+                && !self.env_waits.contains_key(&Some((*key).clone()))
+        }) {
+            let mut text = format!("Waiting on you: {}, {}", failure.reason.label(), key.node);
+            if !failure.detail.is_empty() {
+                text.push_str(&format!(": {}", failure.detail));
+            }
+            return Some(Attention::WaitingOnYou(text));
+        }
+        if let Some((key, wait)) = self
+            .env_waits
+            .iter()
+            .find(|(_, wait)| wait.action == WaitAction::Ask)
+        {
+            return Some(Attention::WaitingOnYou(wait.text(key.as_ref())));
+        }
+        self.env_waits
+            .iter()
+            .next()
+            .map(|(key, wait)| Attention::WaitingOnEnvironment(wait.text(key.as_ref())))
+    }
+
+    /// The environment waits the log calls for and does not have yet, with the failure of each:
+    /// a node key whose last try failed with an environment failure, and a check held with no
+    /// verdict. Each key whose wait cleared, and every failure a cleared wait answered, is left
+    /// out, as is everything of a run that ended or was cancelled. What the runtime appends once
+    /// environment waits are on, also after a crash between a finish and its wait.
+    pub fn env_waits_due(&self) -> Vec<(NodeKey, Failure)> {
+        if self.cancelled || self.ended.is_some() {
+            return Vec::new();
+        }
+        let mut last: BTreeMap<&NodeKey, usize> = BTreeMap::new();
+        for (index, finished) in self.finished.iter().enumerate() {
+            last.insert(&finished.key, index);
+        }
+        let waits = |key: &NodeKey| {
+            self.env_waits.contains_key(&Some(key.clone())) || self.env_cleared.contains(key)
+        };
+        let mut due: Vec<(NodeKey, Failure)> = Vec::new();
+        for (key, index) in last {
+            let Some(failure) = &self.finished[index].failure else {
+                continue;
+            };
+            if failure.class != FailureClass::Environment
+                || self.env_waited_finishes.contains(&index)
+                || self.running.contains_key(key)
+                || self.interrupted.contains_key(key)
+                || waits(key)
+            {
+                continue;
+            }
+            due.push((key.clone(), failure.clone()));
+        }
+        for (key, failure) in &self.held {
+            if failure.reason == FailureReason::CheckNoVerdict
+                && !waits(key)
+                && !due.iter().any(|(due, _)| due == key)
+            {
+                due.push((key.clone(), failure.clone()));
+            }
+        }
+        due
     }
 }
 
@@ -1083,6 +1300,7 @@ fn apply(state: &mut RunState, event: &Event) {
         } => {
             state.interrupted.remove(key);
             state.held.remove(key);
+            state.env_cleared.remove(key);
             bump_pass(state, &key.node, key.pass);
             state.running.insert(
                 key.clone(),
@@ -1298,6 +1516,40 @@ fn apply(state: &mut RunState, event: &Event) {
             });
             if !pending.keys.contains(key) {
                 pending.keys.push(key.clone());
+            }
+        }
+        Event::EnvWaitStarted { key, wait } => {
+            let mut wait = wait.clone();
+            wait.reading = None;
+            state.env_waits.insert(key.clone(), wait);
+            *state.env_wait_count.entry(key.clone()).or_insert(0) += 1;
+            if let Some(key) = key {
+                state.env_cleared.remove(key);
+            }
+        }
+        Event::EnvRechecked { key, reading, .. } => {
+            if let Some(wait) = state.env_waits.get_mut(key) {
+                wait.reading = Some(reading.clone());
+            }
+        }
+        // Informational: what a cleanup did shows in the log; the wait goes on until cleared.
+        Event::EnvCleanupRan { .. } => {}
+        Event::EnvWaitCleared { key, by: _ } => {
+            // A second clear of the same wait finds nothing and changes nothing.
+            if state.env_waits.remove(key).is_some()
+                && let Some(key) = key
+            {
+                if let Some(index) = state
+                    .finished
+                    .iter()
+                    .rposition(|finished| &finished.key == key)
+                    && state.finished[index].failure.is_some()
+                {
+                    state.env_waited_finishes.insert(index);
+                }
+                if !state.running.contains_key(key) {
+                    state.env_cleared.insert(key.clone());
+                }
             }
         }
         Event::ConsentAnswered { allowed, by, at } => {

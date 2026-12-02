@@ -610,6 +610,9 @@ impl WorkflowEngine {
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
+        lifecycle
+            .runtime_mut()
+            .set_start_gates(crate::env_waits::NodeStartGates::any(cx));
         lifecycle.tick()
     }
 
@@ -1805,7 +1808,7 @@ impl WorkflowEngine {
 
     /// Runs `command` on the lifecycle, then ticks once so what it set going begins at once, then
     /// publishes. The runs on disk are loaded first when they are not yet.
-    fn act<T>(
+    pub(crate) fn act<T>(
         &self,
         cx: &mut App,
         command: impl FnOnce(&mut Lifecycle<EngineRunner>, &LayerDirs) -> Result<T, Refusal>,
@@ -1826,6 +1829,7 @@ impl WorkflowEngine {
     /// A run that failed or was cancelled records it on its task; a run held at a succeeded end
     /// is settled ([`WorkflowEngine::settle_run`]).
     pub fn publish(&self, cx: &mut App) {
+        self.drive_env_waits(cx);
         self.submit_graph_edits(cx);
         let (events, settling) = {
             let mut lifecycle = self.lifecycle();

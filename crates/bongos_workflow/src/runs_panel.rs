@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use bongos_workflow_model::RunState;
 use bongos_workflow_model::record::CapReached;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -53,6 +54,8 @@ pub struct RunRow {
     pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The problems, one per line, that the start preflight refused the run with.
     pub refusal: Option<String>,
+    /// What the run waits on the environment for, while it does ([`RunState::attention`]).
+    pub env_wait: Option<String>,
 }
 
 impl RunRow {
@@ -110,6 +113,7 @@ impl RunRow {
                 _ => None,
             },
             refusal: crate::start_preflight::refused_problems(&state),
+            env_wait: env_wait_text(&state),
         })
     }
 
@@ -118,6 +122,7 @@ impl RunRow {
     pub fn status_text(&self) -> String {
         match &self.refusal {
             Some(problems) => crate::start_preflight::cancelled_text(problems),
+            None if self.env_wait.is_some() => self.env_wait.clone().unwrap_or_default(),
             None => match (self.status, self.failure_class) {
                 (RunStatus::Failed, Some(class)) => format!("failed ({})", class.label()),
                 _ => self.status.label().to_string(),
@@ -148,6 +153,18 @@ impl RunRow {
         }
         line
     }
+}
+
+/// The attention text of a run that waits on the environment ([`RunState::attention`]): no
+/// session, no tokens, the reason and what it waits for. `None` for any other run, whose status
+/// says what it waits for.
+pub fn env_wait_text(state: &RunState) -> Option<String> {
+    if state.env_waits.is_empty() {
+        return None;
+    }
+    state
+        .attention()
+        .map(|attention| attention.text().to_string())
 }
 
 /// The cap reason `render_row` draws in the warning color, if the run halted on the cost cap.
