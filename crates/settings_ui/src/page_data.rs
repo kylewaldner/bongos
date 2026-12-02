@@ -1396,11 +1396,11 @@ fn work_page(
             workflows_section(),
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
+            notes_section(),
             lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
-            triggers_section(effective.as_ref()),
-            notes_section()
+            triggers_section(effective.as_ref())
         ]
         .into_boxed_slice(),
     }
