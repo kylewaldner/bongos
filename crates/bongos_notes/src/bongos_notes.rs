@@ -8,6 +8,7 @@ pub mod commands;
 pub mod counts;
 pub mod edit_commands;
 pub mod list;
+pub mod move_commands;
 pub mod notion;
 pub mod rewriters;
 pub mod scope;
@@ -22,9 +23,7 @@ pub use notion::FakeNotionBridge;
 pub use notion::{NotionBridge, notion_bridge, set_notion_bridge};
 pub use rewriters::{ReferenceRewriter, add_reference_rewriter, rewrite_references};
 
-pub use actions::{
-    NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, notes, register,
-};
+pub use actions::{OFF_MESSAGE, action_types, init_palette, notes, register};
 pub use counts::{Count, NoteCounts, ScopeNotes};
 pub use list::{
     HOST as LIST_HOST, ListAction, add_list_action, list_actions, open_entry, set_docs_home_probe,
@@ -42,6 +41,7 @@ pub fn init(cx: &mut App) {
     list::register_notion_actions(cx);
     small_commands::init(cx);
     edit_commands::init(cx);
+    move_commands::init(cx);
     counts::init(cx);
     chat_hook::init(cx);
     work_sources::init(cx);
@@ -58,6 +58,8 @@ mod counts_tests;
 mod edit_commands_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod move_commands_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]

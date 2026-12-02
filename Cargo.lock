@@ -3055,6 +3055,7 @@ dependencies = [
  "bongos_emacs_model",
  "bongos_minibuffer",
  "bongos_notes_model",
+ "bongos_project_repo",
  "bongos_work",
  "bongos_work_model",
  "chrono",

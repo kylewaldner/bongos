@@ -327,3 +327,23 @@ fn cross_device_copy_keeps_source_until_synced_tests() {
     assert!(!src.join("notes/far.md").exists());
     assert_eq!(fs::read_to_string(&moved).expect("moved"), bytes);
 }
+
+#[test]
+fn cross_device_copy_keeps_both_when_the_source_changes_tests() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let src = temp.path().join("task");
+    let dst = temp.path().join("project");
+    write_note(&src, "far.md", "# Far\n");
+    let written = "# Far\n\nwritten by someone else during the move\n";
+    let rename = |from: &Path, _: &Path| -> io::Result<()> {
+        fs::write(from, written).expect("concurrent write");
+        Err(io::Error::from(io::ErrorKind::CrossesDevices))
+    };
+    let result = move_note_with(&src, "far.md", &dst, &[], &rename);
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(src.join("notes/far.md")).expect("source kept"),
+        written
+    );
+    assert!(dst.join("notes/far.md").exists(), "the copy is kept too");
+}
