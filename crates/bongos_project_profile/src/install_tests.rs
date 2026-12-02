@@ -204,7 +204,15 @@ impl Machine {
             files.insert(path.to_string(), text.as_bytes().to_vec());
         }
         self.store
-            .write_confirmation(PROJECT, SLUG, "c1", at(0), "tester", &files)
+            .write_confirmation(
+                PROJECT,
+                SLUG,
+                "c1",
+                at(0),
+                "tester",
+                &files,
+                bongos_work_model::PersonAtKeyboard::for_test(),
+            )
             .unwrap();
         self.files = files;
     }

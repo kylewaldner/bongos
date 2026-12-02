@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use bongos_pools::PoolsProfiles;
 use bongos_project_profile_model::confirmation::{Comparison, Files, compare, sha256_hex};
+use bongos_work_model::PersonAtKeyboard;
 use chrono::{TimeZone as _, Utc};
 use credentials_provider::CredentialsProvider;
 use gpui::{AsyncApp, TestAppContext};
@@ -167,6 +168,7 @@ impl World {
                 at,
                 "someone",
                 &files.profile_folder("desk"),
+                PersonAtKeyboard::for_test(),
             )
             .unwrap();
     }
@@ -527,6 +529,11 @@ probe = "scripts/fails.sh"
     );
 }
 
+/// The marker a window action makes, for writing a confirmation.
+fn person() -> PersonAtKeyboard {
+    PersonAtKeyboard::for_test()
+}
+
 fn folder(entries: &[(&str, &str)]) -> Files {
     entries
         .iter()
@@ -550,7 +557,7 @@ fn write_confirmation_records_every_file_and_replaces_the_old_copy() {
         ("templates/old.conf", "a = 1\n"),
     ]);
     let record = store
-        .write_confirmation(PROJECT, "desk", "c1", at, "someone", &c1)
+        .write_confirmation(PROJECT, "desk", "c1", at, "someone", &c1, person())
         .unwrap();
     assert_eq!(record.commit, "c1");
     assert_eq!(record.at, "2030-01-02T03:04:05Z");
@@ -588,7 +595,7 @@ fn write_confirmation_records_every_file_and_replaces_the_old_copy() {
         ("scripts/probe.sh", "#!/bin/sh\necho newer\n"),
     ]);
     store
-        .write_confirmation(PROJECT, "desk", "c2", at, "someone", &c2)
+        .write_confirmation(PROJECT, "desk", "c2", at, "someone", &c2, person())
         .unwrap();
     assert!(!copy.join("templates").exists());
     let read = store.read_confirmation(PROJECT, "desk").unwrap().unwrap();
@@ -599,7 +606,7 @@ fn write_confirmation_records_every_file_and_replaces_the_old_copy() {
     let outside = folder(&[("profile.toml", PROFILE), ("../escape.sh", "x")]);
     assert!(
         store
-            .write_confirmation(PROJECT, "desk", "c3", at, "someone", &outside)
+            .write_confirmation(PROJECT, "desk", "c3", at, "someone", &outside, person())
             .is_err()
     );
     assert!(
@@ -634,7 +641,7 @@ fn a_copy_left_by_a_crash_between_writes_compares_as_changed() {
         ("scripts/other.sh", "#!/bin/sh\necho other\n"),
     ]);
     store
-        .write_confirmation(PROJECT, "desk", "c1", at, "someone", &c1)
+        .write_confirmation(PROJECT, "desk", "c1", at, "someone", &c1, person())
         .unwrap();
     let copy = store.confirmed_dir(PROJECT, "desk").unwrap();
 

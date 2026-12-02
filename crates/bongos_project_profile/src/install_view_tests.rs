@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bongos_project_profile_model::manifest::EntryState;
 use bongos_project_profile_model::scheduler::shipped;
 use bongos_work_model::PersonAtKeyboard;
 use gpui::{
@@ -239,7 +240,7 @@ impl Setup {
     fn target(&self, commit: &str, show_only: bool, cx: &mut TestAppContext) -> Target {
         let loading = cx.update(|cx| self.harness.source.load_commit(PROJECT, commit, cx));
         cx.run_until_parked();
-        let at = futures::executor::block_on(loading).unwrap();
+        let at = ready(loading).unwrap();
         Target {
             source: self.harness.source.clone(),
             project: PROJECT.to_string(),
@@ -256,7 +257,7 @@ impl Setup {
     fn start(&self, target: Target, options: Options, cx: &mut TestAppContext) -> Started {
         let task = cx.update(|cx| start(target, options, cx));
         cx.run_until_parked();
-        futures::executor::block_on(task)
+        ready(task)
     }
 
     /// The review of master at `commit`, which must need the view.
@@ -279,9 +280,15 @@ impl Setup {
                 chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 "earlier",
                 &files.profile_folder(SLUG),
+                PersonAtKeyboard::for_test(),
             )
             .unwrap();
     }
+}
+
+/// The output of `task`, which must have finished once the executor parked: never blocks.
+fn ready<R: 'static>(task: Task<R>) -> R {
+    futures::FutureExt::now_or_never(task).expect("the task finished once parked")
 }
 
 /// A window and the view of `prepared` in it, not drawn yet.
@@ -493,6 +500,12 @@ fn an_unchanged_profile_skips_the_view_only_when_confirm_unchanged_is_off(cx: &m
         Started::Failed(message) => panic!("{message}"),
     }
     assert!(setup.path("ws").is_dir());
+    let stored = setup
+        .store()
+        .read_last_install(PROJECT, SLUG)
+        .unwrap()
+        .expect("the result is stored");
+    assert!(stored.starts_with("Installed 3 of 3. Verify: "), "{stored}");
     let copy = setup
         .store()
         .read_confirmation(PROJECT, SLUG)
@@ -742,6 +755,20 @@ make_directory = ["@/blocked/sub"]
     );
     assert!(shown.contains("Verify: "), "{shown}");
     assert!(setup.path("fast/ws").is_dir());
+    let stored = setup
+        .store()
+        .read_last_install(PROJECT, SLUG)
+        .unwrap()
+        .expect("the result is stored");
+    let result = shown
+        .lines()
+        .find(|line| line.starts_with("Installed 1 of 2"))
+        .unwrap();
+    assert!(stored.starts_with(&format!("{result}\n")), "{stored}");
+    assert!(
+        stored.contains("  step 2 (blocked) failed: could not create"),
+        "{stored}"
+    );
     let copy = setup
         .store()
         .read_confirmation(PROJECT, SLUG)
@@ -751,6 +778,79 @@ make_directory = ["@/blocked/sub"]
         copy.files,
         files.profile_folder(SLUG),
         "the bytes shown are confirmed"
+    );
+}
+
+#[gpui::test]
+fn closing_the_view_mid_install_does_not_cancel_the_install(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    // `y`, then the tab closes before the install got to run.
+    view.update(cx, |view, cx| {
+        view.confirm(false, PersonAtKeyboard::for_test(), cx)
+    });
+    let weak = view.downgrade();
+    drop(view);
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none(), "the view is gone");
+    assert!(setup.record().exists() && setup.path("ws").is_dir());
+    let manifest = setup.store().read_manifest(PROJECT, SLUG).unwrap().unwrap();
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .all(|entry| entry.state != EntryState::Started),
+        "{manifest:?}"
+    );
+    assert!(
+        setup.store().lock_install(PROJECT).is_ok(),
+        "the lock is released once the install ends"
+    );
+    let stored = setup
+        .store()
+        .read_last_install(PROJECT, SLUG)
+        .unwrap()
+        .expect("the install and its verify finished");
+    assert!(stored.starts_with("Installed 3 of 3. Verify: "), "{stored}");
+}
+
+#[gpui::test]
+fn a_timer_refused_under_the_lock_writes_no_confirmation(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let profile = r#"schema = 1
+name = "Desk"
+
+[expects]
+scheduler = "launchd-agent"
+
+[timers.nightly]
+at = ["02:30"]
+
+[[install]]
+id = "nightly"
+install_timer = "nightly"
+"#;
+    setup.master("c1", setup.files(profile));
+    let (mut target, review) = setup.review("c1", false, cx);
+    assert!(review.refusals.is_empty(), "{:?}", review.refusals);
+    // The bongos command is gone after the view opened.
+    target.timers.cli = Arc::new(|| Err("is gone".to_string()));
+    let (view, cx) = open_view((target, review), cx);
+    press_y(&view, cx);
+    let shown = text(&view, cx);
+    assert!(
+        shown.contains("Not installed: cannot install: step 1 (nightly): is gone."),
+        "{shown}"
+    );
+    assert!(!setup.record().exists());
+    assert!(
+        setup
+            .store()
+            .read_manifest(PROJECT, SLUG)
+            .unwrap()
+            .is_none()
     );
 }
 

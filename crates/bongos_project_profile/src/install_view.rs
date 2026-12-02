@@ -17,11 +17,15 @@
 //!   off; that path writes no confirmation.
 //! - On `y`, off the main thread: the install lock is taken (a running install is named by
 //!   pid), master must still be at the pinned commit, the plan made again under the lock must
-//!   equal the plan shown, the confirmation is written from the bytes shown, the copy read back
-//!   must hold exactly those bytes, and only then does the plan run; verify follows. The commit
-//!   is pinned when the view opens: once master moves the view says so and refuses `y`.
-//! - Confirming takes a [`PersonAtKeyboard`], which only a window action makes: nothing outside
-//!   this view can write a confirmation.
+//!   equal the plan shown, no timer line may be refused here, the confirmation is written from
+//!   the bytes shown, the copy read back must hold exactly those bytes, and only then does the
+//!   plan run; verify follows, and the result line with its partial report is shown and stored
+//!   beside the profile's manifest. The commit is pinned when the view opens: once master moves
+//!   the view says so and refuses `y`.
+//! - The install and its verify run detached from the view: closing the tab cancels neither, and
+//!   the install lock is held until the install ends.
+//! - Confirming takes a [`PersonAtKeyboard`], which only a window action makes, and writing a
+//!   confirmation takes it by value: nothing outside this view can write a confirmation.
 //! - A prefix argument opens the view in show-only form, with no `y`.
 
 use std::collections::BTreeMap;
@@ -41,7 +45,7 @@ use bongos_work_model::commands::Context as WorkContext;
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Task, WeakEntity, Window, div,
 };
@@ -215,6 +219,16 @@ pub(crate) fn start(target: Target, options: Options, cx: &mut App) -> Task<Star
                 let verifying =
                     cx.update(|cx| target.source.verify(&target.project, VerifyScope::Fast, cx));
                 let report = verifying.await;
+                let store = target.source.profiles().store().clone();
+                let lines = result_lines(&outcome, &report);
+                store_result(
+                    store,
+                    target.project.clone(),
+                    target.slug.clone(),
+                    &lines,
+                    cx,
+                )
+                .await;
                 Started::Installed(result_text(&outcome, &report))
             }
             Err(message) => Started::Failed(message),
@@ -722,10 +736,39 @@ fn detail_lines(outcome: &Outcome, report: &VerifyReport) -> Vec<String> {
     lines
 }
 
+/// The result line and the partial report under it: what the view shows and the store keeps.
+fn result_lines(outcome: &Outcome, report: &VerifyReport) -> Vec<String> {
+    let mut lines = vec![result_text(outcome, report)];
+    lines.extend(detail_lines(outcome, report));
+    lines
+}
+
+/// Stores `lines` as the result of the last install of `slug`, off the main thread.
+async fn store_result(
+    store: Store,
+    project: String,
+    slug: String,
+    lines: &[String],
+    cx: &AsyncApp,
+) {
+    let mut text = lines.join("\n");
+    text.push('\n');
+    let stored = cx
+        .background_spawn(async move { store.write_last_install(&project, &slug, &text) })
+        .await;
+    if let Err(error) = stored {
+        log::warn!("project profile: the install result was not stored: {error:#}");
+    }
+}
+
 /// Whether the install writes a confirmation first.
 enum Confirming {
-    /// A person confirmed in the view: the confirmation is written from the bytes shown.
-    Person { by: String },
+    /// A person confirmed in the view: the confirmation is written from the bytes shown, with
+    /// the marker of the window action that confirmed.
+    Person {
+        by: String,
+        person: PersonAtKeyboard,
+    },
     /// The confirmed copy already holds the bytes shown (an unchanged profile).
     AlreadyConfirmed,
 }
@@ -775,6 +818,26 @@ impl Job {
             overridden,
         }
     }
+
+    /// Why the first timer line of `plan` cannot be installed now, if one cannot.
+    fn timer_refusal(&self, plan: &InstallPlan) -> Option<String> {
+        let own = |name: &str| own_adapter_in(&self.files, name);
+        let inputs = TimerInputs {
+            profile: &self.profile,
+            own: &own,
+            os: &self.machine.os,
+            setup: &self.timers,
+            project: &self.project,
+            project_name: &self.project_name,
+            slug: &self.slug,
+        };
+        timer_refusals(plan, &inputs).first().map(|refusal| {
+            format!(
+                "cannot install: step {} ({}): {}",
+                refusal.step, refusal.action_id, refusal.message
+            )
+        })
+    }
 }
 
 /// Installs what the view showed, in order: the lock, master still at the pinned commit, the
@@ -802,15 +865,21 @@ async fn install(job: Job, confirming: Confirming) -> Result<Outcome, String> {
     if plan != job.shown {
         return Err(MACHINE_CHANGED.to_string());
     }
-    if let Confirming::Person { by } = &confirming {
+    // A timer line that cannot be installed now refuses the install before the confirmation is
+    // written (the scheduler or the bongos command may have gone since the view opened).
+    if let Some(refusal) = job.timer_refusal(&plan) {
+        return Err(refusal);
+    }
+    if let Confirming::Person { by, person } = confirming {
         job.store
             .write_confirmation(
                 &job.project,
                 &job.slug,
                 &job.commit,
                 (job.now)(),
-                by,
+                &by,
                 &job.files,
+                person,
             )
             .map_err(|error| format!("the confirmation could not be written: {error:#}"))?;
     }
@@ -875,12 +944,14 @@ pub struct ProfileInstallView {
     phase: Phase,
     /// Master moved past the pinned commit.
     moved: bool,
-    /// The view was drawn with the review (and so with the diff of changed files).
+    /// The view was drawn with the review. This refuses only a `y` that comes before the first
+    /// draw; that the person sees the diff of changed files first is guaranteed by its place in
+    /// the buffer: right under the title, above the machine check, the plan and the keys, where
+    /// the view opens with the cursor at its start.
     presented: bool,
     /// Whether `q` closed it.
     closed: bool,
     _watch: Task<()>,
-    _installing: Option<Task<()>>,
 }
 
 impl EventEmitter<InstallViewEvent> for ProfileInstallView {}
@@ -919,7 +990,6 @@ impl ProfileInstallView {
             presented: false,
             closed: false,
             _watch: watch,
-            _installing: None,
         }
     }
 
@@ -1022,12 +1092,23 @@ impl ProfileInstallView {
             self.show_status(vec![format!("Not installed: {refusal}.")], cx);
             return;
         }
-        let by = WorkContext::at_keyboard(person).by;
+        let mut person = WorkContext::at_keyboard(person);
+        let by = person.by.clone();
+        let Some(person) = person.take_attestation() else {
+            return;
+        };
         let job = Job::new(&self.target, &self.review, self.options, anyway);
+        let store = job.store.clone();
+        let source = self.target.source.clone();
+        let project = self.target.project.clone();
+        let slug = self.target.slug.clone();
         self.phase = Phase::Installing;
         self.show_status(vec!["Installing...".to_string()], cx);
-        let installing = cx.background_spawn(install(job, Confirming::Person { by }));
-        self._installing = Some(cx.spawn(async move |this, cx| {
+        let installing = cx.background_spawn(install(job, Confirming::Person { by, person }));
+        // Detached, not held by the view: closing the tab must not cancel an install midway
+        // (which would release the install lock while a command still runs and leave its lines
+        // started) nor the verify after it. The view hears the result while it is still open.
+        cx.spawn(async move |this, cx| {
             let installed = installing.await;
             let outcome = match installed {
                 Ok(outcome) => outcome,
@@ -1043,23 +1124,21 @@ impl ProfileInstallView {
                     return;
                 }
             };
-            let Ok(verifying) = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 this.show_status(vec![format!("{} Verifying...", outcome.report())], cx);
-                this.target
-                    .source
-                    .verify(&this.target.project, VerifyScope::Fast, cx)
-            }) else {
-                return;
-            };
+            })
+            .ok();
+            let verifying = cx.update(|cx| source.verify(&project, VerifyScope::Fast, cx));
             let report = verifying.await;
+            let lines = result_lines(&outcome, &report);
+            store_result(store, project, slug, &lines, cx).await;
             this.update(cx, |this, cx| {
                 this.phase = Phase::Finished;
-                let mut lines = vec![result_text(&outcome, &report)];
-                lines.extend(detail_lines(&outcome, &report));
                 this.show_status(lines, cx);
             })
             .ok();
-        }));
+        })
+        .detach();
     }
 
     /// `q`: closes the view; nothing runs. Refused while the install runs.
@@ -1117,6 +1196,7 @@ fn short(commit: &str) -> &str {
 
 impl Render for ProfileInstallView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn: the diff, which `Shown::text` puts at the top of the buffer, is on screen.
         self.presented = true;
         div()
             .key_context(KEY_CONTEXT)

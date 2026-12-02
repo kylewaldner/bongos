@@ -35,6 +35,9 @@ pub const OUTPUT_DIR: &str = "output";
 pub const UNDO_DIR: &str = "undo";
 /// The last verify report of a project's folder: time, scope and results, no secret value.
 pub const LAST_VERIFY_FILE: &str = "last-verify.toml";
+/// The result of the last install of a profile, in the profile's folder beside its manifest:
+/// the result line ("Installed N of M. Verify: ...") and the partial report under it.
+pub const LAST_INSTALL_FILE: &str = "last-install.txt";
 
 /// The active profile of a project on this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +132,26 @@ impl Store {
     /// The text of `project`'s last verify report; `None` when no verify stored one.
     pub fn read_last_verify(&self, project: &str) -> Result<Option<String>> {
         let file = self.last_verify_path(project)?;
+        match std::fs::read_to_string(&file) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("reading {}", file.display())),
+        }
+    }
+
+    /// Replaces the result of the last install of profile `slug` of `project` with `text`,
+    /// whole.
+    pub fn write_last_install(&self, project: &str, slug: &str, text: &str) -> Result<()> {
+        let dir = self.profile_dir(project, slug)?;
+        create_private_dir(&dir)?;
+        write_atomic(&dir.join(LAST_INSTALL_FILE), text.as_bytes())
+            .with_context(|| format!("writing the result of the last install of {slug}"))
+    }
+
+    /// The result of the last install of profile `slug` of `project`; `None` when no install
+    /// stored one.
+    pub fn read_last_install(&self, project: &str, slug: &str) -> Result<Option<String>> {
+        let file = self.profile_dir(project, slug)?.join(LAST_INSTALL_FILE);
         match std::fs::read_to_string(&file) {
             Ok(text) => Ok(Some(text)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

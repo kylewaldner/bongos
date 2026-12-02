@@ -25,6 +25,7 @@ use bongos_project_profile_model::confirmation::{
     Comparison, Confirmed, Files, PROFILE_FILE, Record, compare, hook_for, is_script, normalize,
     scripts,
 };
+use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::files::write_atomic;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::FutureExt as _;
@@ -66,9 +67,10 @@ impl Store {
     /// `commit`, `at`, `by` and the sha256 of every file.
     ///
     /// Only a person's confirmation of an install in a window calls this, under the project's
-    /// install lock. Files of an earlier copy that `files` lacks are removed first; every file
-    /// is written with `write_atomic`, the record last.
-    pub fn write_confirmation(
+    /// install lock: it takes the [`PersonAtKeyboard`] the window action made, by value, so no
+    /// background path can write a confirmation. Files of an earlier copy that `files` lacks are
+    /// removed first; every file is written with `write_atomic`, the record last.
+    pub(crate) fn write_confirmation(
         &self,
         project: &str,
         slug: &str,
@@ -76,6 +78,7 @@ impl Store {
         at: DateTime<Utc>,
         by: &str,
         files: &Files,
+        _person: PersonAtKeyboard,
     ) -> Result<Record> {
         for path in files.keys() {
             if normalize(path).as_deref() != Some(path.as_str()) {
