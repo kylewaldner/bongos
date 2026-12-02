@@ -194,26 +194,41 @@ impl ProfileLaneSource {
         let project = project.to_string();
         cx.spawn(async move |cx| {
             read.await;
-            let prepared = cx.update(|cx| {
+            // What is in memory is taken on the main thread; the store (the confirmed copy and
+            // its hashing, the manifest, the install lock) is read off it, with a deadline.
+            let inputs = cx.update(|cx| {
                 let inputs = this.verify_inputs(&project)?;
-                let store = this.profiles().store();
-                let scripts = Scripts::read(store, &project, &inputs.slug);
-                let mut requirements = trusted_requirements(&inputs, &scripts);
-                requirements.extend(recorded_requirements(store, &project, &inputs.slug));
-                let requirements = select(requirements, &scope);
-                let comparison = this.comparison(&project);
-                Some((
-                    inputs.slug,
-                    requirements,
-                    comparison,
-                    this.checker(&project, scripts, cx),
-                ))
+                let folder = this
+                    .master_values(&project)
+                    .and_then(|(active, at)| at.folders.get(&active.slug).cloned());
+                Some((inputs, folder, cx.background_executor().clone()))
             });
-            let Some((slug, requirements, comparison, checker)) = prepared else {
+            let Some((inputs, folder, executor)) = inputs else {
                 let report = VerifyReport::no_profile(scope);
                 return finish(this.profiles().clone(), project, report, cx).await;
             };
+            let (scripts, recorded, comparison, unanswered) =
+                read_store(&this, &project, &inputs.slug, folder, &executor).await;
+            let mut requirements = trusted_requirements(&inputs, &scripts);
+            requirements.extend(recorded);
+            let requirements = select(requirements, &scope);
+            let slug = inputs.slug;
+            let checker = cx.update(|cx| this.checker(&project, scripts, cx));
             let mut results = run(requirements, &checker, cx).await;
+            if let Some(message) = unanswered {
+                results.push(RequirementResult {
+                    id: STORE_REQUIREMENT.to_string(),
+                    advisory: false,
+                    status: Status::Failed {
+                        message,
+                        hint: Some(
+                            "the drive of the app's state folder may hang; check it and verify \
+                             again"
+                                .to_string(),
+                        ),
+                    },
+                });
+            }
             if !matches!(scope, VerifyScope::Lane(_))
                 && let Some(comparison @ Comparison::Differs { .. }) = comparison
             {
@@ -296,6 +311,59 @@ pub(crate) fn trusted_requirements(inputs: &VerifyInputs, scripts: &Scripts) -> 
             .filter(runs),
     );
     out
+}
+
+/// How long verify waits for the store (the confirmed copy, the manifest and its lock).
+pub const STORE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The id of the result that says the store gave no answer within [`STORE_DEADLINE`].
+pub const STORE_REQUIREMENT: &str = "store";
+
+/// What verify reads of the store, off the main thread and awaited only until
+/// [`STORE_DEADLINE`]: the scripts it may run, the requirements of what the install recorded,
+/// how master's folder compares with the confirmed copy, and the message to report when the
+/// store did not answer (then nothing of the copy runs and no recorded requirement is checked).
+async fn read_store(
+    source: &ProfileLaneSource,
+    project: &str,
+    slug: &str,
+    folder: Option<Arc<bongos_project_profile_model::confirmation::Files>>,
+    executor: &BackgroundExecutor,
+) -> (
+    Scripts,
+    Vec<Requirement>,
+    Option<Comparison>,
+    Option<String>,
+) {
+    let store = source.profiles().store().clone();
+    let facts = source.facts();
+    let (project, slug) = (project.to_string(), slug.to_string());
+    let root = store.root().to_path_buf();
+    let answer = within(&facts, executor, STORE_DEADLINE, &root, move |_| {
+        let scripts = Scripts::read(&store, &project, &slug);
+        let recorded = recorded_requirements(&store, &project, &slug);
+        let comparison = folder.map(|folder| {
+            crate::confirmation::compare_with_store(&store, &project, &slug, &folder)
+        });
+        (scripts, recorded, comparison)
+    })
+    .await;
+    let unanswered = match answer {
+        Answer::Given((scripts, recorded, comparison)) => {
+            return (scripts, recorded, comparison, None);
+        }
+        Answer::NoAnswer => format!(
+            "no answer from the project profile store within {}",
+            seconds(STORE_DEADLINE)
+        ),
+        Answer::Stopped => "the read of the project profile store stopped".to_string(),
+    };
+    (
+        Scripts::Untrusted(format!("{unanswered}: nothing of the confirmed copy runs")),
+        Vec::new(),
+        None,
+        Some(unanswered),
+    )
 }
 
 /// The requirements of what the install of `slug` recorded, after settling any entry an

@@ -7,18 +7,21 @@
 //!   one runs the `deep` requirements.
 //! - `project profile: dump` writes `project-profile.txt` in the logs folder: the active
 //!   profile, the environment facts and the last verify, with no secret value.
+//! - `project profile: install` picks a profile of master and opens its confirmation view
+//!   (see [`crate::install_view`]); a prefix argument opens it to show only.
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
 
 use bongos_lanes::open_text_buffer;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{App, Context, Window};
+use gpui::{Action as _, App, Context, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::ProjectProfileSettings;
+use crate::install_view::project_profile_install;
 use crate::profiles::ProjectProfiles;
 use crate::verify::VerifyScope;
 
@@ -34,6 +37,9 @@ pub mod project_profile {
             DeepVerify,
             /// Writes the project profile's state to a file in the logs folder, for debugging.
             Dump,
+            /// Picks a project profile of master and shows what installing it does, for review
+            /// and confirmation; with a prefix argument it only shows it.
+            Install,
         ]
     );
 }
@@ -48,6 +54,12 @@ pub const ONE_PROJECT_MESSAGE: &str = "Open one project repository to use its pr
 pub const DUMP_FILE: &str = "project-profile.txt";
 
 pub fn init(cx: &mut App) {
+    // A prefix argument opens the install view in its show-only form.
+    bongos_emacs::prefix_arg::declare(
+        cx,
+        project_profile::Install::name_for_type(),
+        bongos_emacs::prefix_arg::Meaning::Reads,
+    );
     cx.observe_new(
         |workspace: &mut Workspace, _, cx: &mut Context<Workspace>| {
             watch_refusals(workspace, cx);
@@ -88,6 +100,11 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project_profile::Verify>(),
         TypeId::of::<project_profile::DeepVerify>(),
         TypeId::of::<project_profile::Dump>(),
+        TypeId::of::<project_profile::Install>(),
+        TypeId::of::<project_profile_install::OpenFile>(),
+        TypeId::of::<project_profile_install::Confirm>(),
+        TypeId::of::<project_profile_install::InstallAnyway>(),
+        TypeId::of::<project_profile_install::Cancel>(),
     ]
 }
 
@@ -113,7 +130,7 @@ fn sync_palette(cx: &mut App) {
 /// A toast of the actions.
 pub struct ProjectProfileToast;
 
-fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
+pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
     workspace.show_toast(
         Toast::new(
             NotificationId::unique::<ProjectProfileToast>(),
@@ -235,9 +252,32 @@ fn dump_action(
     .detach();
 }
 
+fn install_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Install,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let show_only = bongos_emacs::prefix_arg::take(window, cx).is_some();
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(source) = crate::lane_source::global_source(cx) else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    let repository = bongos_work::OpenProjectRepos::listed(cx)
+        .iter()
+        .map(|loaded| loaded.repo().location())
+        .find(|location| location.id == project)
+        .map(|location| location.repository.to_string_lossy().into_owned());
+    crate::install_view::install_command(source, project, repository, show_only, window, cx);
+}
+
 /// Registers the handlers of the actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(verify_action);
     workspace.register_action(deep_verify_action);
     workspace.register_action(dump_action);
+    workspace.register_action(install_action);
 }

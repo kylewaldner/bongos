@@ -53,7 +53,9 @@ use gpui::App;
 use crate::confirmation::{ConfirmedCopy, Ran, RunOptions, run_confirmed_with, untrusted_text};
 use crate::exporter::{ACTIONS_KEY, ACTIVE_KEY, INSTALLED_KEY, KV_NAMESPACE};
 use crate::machine_facts::MachineFacts;
-use crate::store::{ENV_DIR, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir};
+use crate::store::{
+    ENV_DIR, InstallLock, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir,
+};
 use crate::timers::{self, TimerSetup};
 
 pub fn init(_cx: &mut App) {}
@@ -299,6 +301,14 @@ enum Finished {
 /// not choose to install anyway; otherwise every line is run or skipped and the outcome says
 /// what happened. A store write that fails stops the install with an error.
 pub async fn run(plan: &InstallPlan, choices: &Choices, cx: &InstallContext) -> Result<Outcome> {
+    check_runnable(plan, cx)?;
+    let lock = cx.store.lock_install(&cx.project)?;
+    run_held(plan, choices, cx, &lock).await
+}
+
+/// Refuses a plan whose machine check failed without the person's choice, or with an id that
+/// cannot name a file.
+fn check_runnable(plan: &InstallPlan, cx: &InstallContext) -> Result<()> {
     if !plan.machine_check.is_empty() && !cx.machine_check_overridden {
         bail!(
             "the machine check failed ({}); install anyway needs its own choice",
@@ -313,7 +323,18 @@ pub async fn run(plan: &InstallPlan, choices: &Choices, cx: &InstallContext) -> 
     {
         bail!("install id `{}` is not [a-z0-9-]+", line.action_id);
     }
-    let _lock = cx.store.lock_install(&cx.project)?;
+    Ok(())
+}
+
+/// [`run`] for a caller that already holds the project's install lock (`_lock`), taken before
+/// it wrote what the run depends on (the install view writes the confirmation under it).
+pub(crate) async fn run_held(
+    plan: &InstallPlan,
+    choices: &Choices,
+    cx: &InstallContext,
+    _lock: &InstallLock,
+) -> Result<Outcome> {
+    check_runnable(plan, cx)?;
     // A timer line that cannot be installed here refuses the install before anything runs.
     if let Some(failed) = refuse_timers(plan, cx) {
         return Ok(Outcome {
@@ -1136,26 +1157,101 @@ fn prepare_timer(cx: &InstallContext, timer: &str) -> std::result::Result<TimerP
         .copy
         .profile()
         .ok_or_else(|| "the confirmed profile cannot be read".to_string())?;
+    let os = cx.facts.os();
+    prepare_timer_with(
+        &TimerInputs {
+            profile,
+            own: &|name| crate::scheduler::own_adapter(&cx.copy, name),
+            os: &os,
+            setup: &cx.timers,
+            project: &cx.project,
+            project_name: &cx.project_name,
+            slug: &cx.slug,
+        },
+        timer,
+    )
+}
+
+/// What choosing the adapter of a timer and rendering its files read.
+pub(crate) struct TimerInputs<'a> {
+    pub profile: &'a Profile,
+    /// Finds the project's own adapter by name.
+    pub own: &'a dyn Fn(&str) -> std::result::Result<Option<Adapter>, String>,
+    pub os: &'a str,
+    pub setup: &'a TimerSetup,
+    pub project: &'a str,
+    pub project_name: &'a str,
+    pub slug: &'a str,
+}
+
+/// The project's own adapter `name` from `files`, a profile folder held in memory.
+pub(crate) fn own_adapter_in(
+    files: &Files,
+    name: &str,
+) -> std::result::Result<Option<Adapter>, String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("`{name}` is not a valid scheduler adapter name"));
+    }
+    let relative = format!("{}/{name}.toml", crate::scheduler::SCHEDULERS_FOLDER);
+    let Some(bytes) = files.get(&relative) else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(bytes).map_err(|error| format!("{relative}: {error}"))?;
+    bongos_project_profile_model::scheduler::parse_adapter(&relative, text)
+        .map(Some)
+        .map_err(|problem| problem.to_string())
+}
+
+/// Every timer line of `plan` that cannot be installed here, with why, found without touching
+/// anything: what [`run`] refuses before any line runs. Detecting a scheduler runs its detect
+/// commands: call it off the main thread.
+pub(crate) fn timer_refusals(plan: &InstallPlan, inputs: &TimerInputs<'_>) -> Vec<FailedStep> {
+    plan.lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let Planned::InstallTimer { timer } = &line.action else {
+                return None;
+            };
+            if line.problem.is_some() || line.state == LineState::AlreadySatisfied {
+                return None;
+            }
+            prepare_timer_with(inputs, timer)
+                .err()
+                .map(|message| FailedStep {
+                    step: index + 1,
+                    action_id: line.action_id.clone(),
+                    message,
+                })
+        })
+        .collect()
+}
+
+fn prepare_timer_with(
+    inputs: &TimerInputs<'_>,
+    timer: &str,
+) -> std::result::Result<TimerPlan, String> {
+    let profile = inputs.profile;
     let spec = profile
         .timers
         .get(timer)
         .ok_or_else(|| format!("timer '{timer}' is not in [timers]"))?;
-    let setup = &cx.timers;
+    let setup = inputs.setup;
     let run = |argv: &[String]| setup.runner.run(argv).success;
     let adapter = crate::scheduler::select(
         profile.expects.scheduler.as_deref(),
-        &cx.facts.os(),
+        inputs.os,
         &setup.shipped,
-        &|name| crate::scheduler::own_adapter(&cx.copy, name),
+        inputs.own,
         &run,
     )?;
     let cli = (setup.cli)()?;
     let context = Context {
-        project: cx.project.chars().take(12).collect(),
-        project_name: cx.project_name.clone(),
-        profile: cx.slug.clone(),
+        project: inputs.project.chars().take(12).collect(),
+        project_name: inputs.project_name.to_string(),
+        profile: inputs.slug.to_string(),
         trigger: timer.to_string(),
-        exec: trigger_exec(&cli.to_string_lossy(), timer, &cx.project),
+        exec: trigger_exec(&cli.to_string_lossy(), timer, inputs.project),
         slots: timers::slots(spec).map_err(|error| format!("timer '{timer}': {error}"))?,
         catch_up: spec.catch_up.unwrap_or(false),
         home: setup.home.clone(),

@@ -305,25 +305,12 @@ impl ProfileLaneSource {
     pub fn comparison(&self, project: &str) -> Option<Comparison> {
         let (active, at) = self.master_values(project)?;
         let folder = at.folders.get(&active.slug)?;
-        let confirmed = match self
-            .profiles()
-            .store()
-            .read_confirmation(project, &active.slug)
-        {
-            Ok(confirmed) => confirmed,
-            Err(error) => {
-                log::warn!(
-                    "project profile: the confirmation of {} in {project} cannot be read \
-                     ({error:#}); it compares as changed",
-                    active.slug
-                );
-                return Some(Comparison::Differs {
-                    changed: vec![PROFILE_FILE.to_string()],
-                    scripts_changed: vec![PROFILE_FILE.to_string()],
-                });
-            }
-        };
-        Some(compare(folder, confirmed.as_ref()))
+        Some(compare_with_store(
+            self.profiles().store(),
+            project,
+            &active.slug,
+            folder,
+        ))
     }
 
     /// "2 scripts changed since you confirmed them" and the like, for the settings view.
@@ -368,6 +355,31 @@ impl ProjectProfiles {
     pub fn comparison(&self, project: &str, cx: &App) -> Option<Comparison> {
         global_source(cx)?.comparison(project)
     }
+}
+
+/// How `folder` (master's profile folder `slug`) compares with the confirmed copy in `store`;
+/// a confirmation that cannot be read compares as changed. Reads the store: call it off the
+/// main thread.
+pub(crate) fn compare_with_store(
+    store: &Store,
+    project: &str,
+    slug: &str,
+    folder: &Files,
+) -> Comparison {
+    let confirmed = match store.read_confirmation(project, slug) {
+        Ok(confirmed) => confirmed,
+        Err(error) => {
+            log::warn!(
+                "project profile: the confirmation of {slug} in {project} cannot be read \
+                 ({error:#}); it compares as changed"
+            );
+            return Comparison::Differs {
+                changed: vec![PROFILE_FILE.to_string()],
+                scripts_changed: vec![PROFILE_FILE.to_string()],
+            };
+        }
+    };
+    compare(folder, confirmed.as_ref())
 }
 
 /// Why a script is not run, as the end of a sentence naming it.
