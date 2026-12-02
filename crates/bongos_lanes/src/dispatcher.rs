@@ -621,6 +621,15 @@ impl Lanes {
         self.started.borrow().upgrade().map(Dispatcher)
     }
 
+    /// Asks the dispatcher this handle started to evaluate `lane` again, as a full pass would, in
+    /// a pass of its own after the current one ([`Dispatcher::reevaluate`]). With no live
+    /// dispatcher here nothing happens.
+    pub fn reevaluate(&self, lane: &LaneId, cx: &mut App) {
+        if let Some(dispatcher) = self.dispatcher() {
+            dispatcher.reevaluate(lane, cx);
+        }
+    }
+
     /// Starts the lanes, or attaches to the dispatcher a live host runs.
     pub fn start(&self, request: StartLanes, cx: &mut App) -> Task<Result<LanesStarted>> {
         let parts = self.parts.clone();
@@ -1341,6 +1350,23 @@ impl Dispatcher {
     /// A lane command asks the lanes to look for work now.
     pub fn pick_now(&self, cx: &mut App) {
         self.evaluate(true, cx);
+    }
+
+    /// Asks for a pass that evaluates `lane` as a full pass would. It is never evaluated here: the
+    /// request is queued and a pass runs once the current update ends, after the pass running now
+    /// if one runs. A request for a lane already queued merges with it, so the lane is evaluated
+    /// once.
+    pub fn reevaluate(&self, lane: &LaneId, cx: &mut App) {
+        if self.has_ended() || !self.0.waits.borrow_mut().request(lane.clone()) {
+            return;
+        }
+        let this = self.clone();
+        cx.defer(move |cx| {
+            // A pass that ran meanwhile took the request already.
+            if this.0.waits.borrow().has_due() {
+                this.evaluate(false, cx);
+            }
+        });
     }
 
     /// Runs a pass after the current one, or now when none runs.
