@@ -307,12 +307,9 @@ fn transformed_asset_sections(
             ));
             translated
         }
-        PartTransform::DropMetaTaken => {
-            meta_keymap::drop_option_printables(&meta_keymap::drop_swallowed(
-                &meta_keymap::drop_taken(&sections, taken),
-                taken,
-            ))
-        }
+        PartTransform::DropMetaTaken => meta_keymap::drop_option_printables(
+            &meta_keymap::drop_swallowed(&meta_keymap::drop_taken(&sections, taken), taken),
+        ),
     })
 }
 
