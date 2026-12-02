@@ -629,12 +629,18 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         first(&keymap, "ctrl-c a", &EDITOR),
         Some("emacs::CopyFromAbove")
     );
-    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..]] {
+    const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
+    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..], &SETTINGS_MENU[..]] {
         let (actions, pending) =
             super::keybinding_profile_tests::resolve(&keymap, "ctrl-c", contexts);
         assert_eq!(actions.first(), Some(&"menu::Cancel"), "{contexts:?}");
         assert!(!pending, "{contexts:?}");
     }
+    // In the plain settings window `ctrl-c ,` still resolves.
+    assert_eq!(
+        first(&keymap, "ctrl-c ,", &["SettingsWindow"]),
+        Some("settings_editor::OpenCurrentFile")
+    );
 }
 
 /// What the app menu shows for the item running `action`, resolved against the loaded keymap.
