@@ -184,6 +184,8 @@ impl NoteCounts {
     pub fn set_tree(&mut self, tree: Option<Arc<WorkTree>>, cx: &mut Context<Self>) {
         self.tree = tree;
         self.sync_scopes(cx);
+        cx.notify();
+        notify_sources(cx);
     }
 
     fn sync_enabled(&mut self, cx: &mut Context<Self>) {
@@ -378,11 +380,13 @@ impl NoteCounts {
             }
         };
         let mut failed = None;
+        let mut added_folder = false;
         if let Some(watcher) = state.watcher.clone() {
             for gone in state.watched.difference(&scanned.dirs) {
                 watcher.remove(gone).ok();
             }
             for new in scanned.dirs.difference(&state.watched) {
+                added_folder = true;
                 if let Err(error) = watcher.add(new) {
                     failed = Some(error);
                     break;
@@ -401,6 +405,10 @@ impl NoteCounts {
                 dir.display()
             );
             self.fall_back(dir, cx);
+        } else if added_folder {
+            // A file written into a new folder before it was watched raised no event. The folder
+            // set stops growing, so these recounts end.
+            self.request_recount(dir, cx);
         }
         if changed {
             cx.notify();

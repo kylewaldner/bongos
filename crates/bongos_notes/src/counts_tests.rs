@@ -295,6 +295,39 @@ async fn a_new_tasks_notes_folder_is_picked_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_tree_change_that_locks_a_note_notifies_and_changes_the_chips(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    seed_dirs(&fs).await;
+    write(&fs, format!("{LEAF}/notes/one.md"), "# One\n").await;
+    let counts = counts_on(&fs, tree(), cx);
+    assert_eq!(chips(count(&counts, "l1", cx).unwrap()), vec!["1 note"]);
+
+    let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = notified.clone();
+    let _observed = cx.update(|cx| {
+        cx.observe(&counts, move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+    });
+
+    let mut leaf = task("l1", LEAF, Vec::new());
+    lock(&mut leaf, "notes/one.md");
+    counts.update(cx, |counts, cx| {
+        counts.set_tree(Some(tree_with(leaf, Vec::new())), cx)
+    });
+    cx.run_until_parked();
+
+    assert!(
+        notified.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "a new tree notifies the observers of the counts"
+    );
+    assert_eq!(
+        chips(count(&counts, "l1", cx).unwrap()),
+        vec!["1 note", "1 locked"]
+    );
+}
+
+#[gpui::test]
 async fn with_notes_off_nothing_is_watched_or_recounted(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     seed_dirs(&fs).await;
