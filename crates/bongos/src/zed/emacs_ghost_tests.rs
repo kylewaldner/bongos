@@ -1102,18 +1102,10 @@ fn the_emacs_keymaps_bind_no_null() {
 /// the count of an entry changes (a new focus path regressing a listed action and key, or one
 /// fixed), so the table cannot go stale.
 const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
-    ("linux", "emacs::KillLine", "ctrl-k", 55, PREFIX_KEPT),
     (
         "linux",
         "keymap_editor::CopyAction",
         "ctrl-c",
-        2,
-        PREFIX_KEPT,
-    ),
-    (
-        "linux",
-        "keymap_editor::OpenCreateKeybindingModal",
-        "ctrl-k",
         2,
         PREFIX_KEPT,
     ),
@@ -1135,7 +1127,6 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         PREFIX_KEPT,
     ),
     ("linux", "menu::Cancel", "ctrl-c", 3, PREFIX_KEPT),
-    ("linux", "navigation::KillBuffer", "ctrl-k", 1, PREFIX_KEPT),
     (
         "linux",
         "notebook::InterruptKernel",
@@ -1144,9 +1135,7 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         PREFIX_KEPT,
     ),
     ("linux", "pane::SplitLeft", "ctrl-h", 4, PREFIX_KEPT),
-    ("linux", "pane::SplitUp", "ctrl-k", 4, PREFIX_KEPT),
     ("linux", "project_panel::Copy", "ctrl-c", 3, PREFIX_KEPT),
-    ("macos", "emacs::KeyboardQuit", "ctrl-g", 1, PREFIX_KEPT),
     (
         "macos",
         "keymap_editor::OpenCreateKeybindingModal",

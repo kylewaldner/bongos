@@ -305,6 +305,11 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
 /// row on that exact key in every stack.
 pub const EMACS_GLOBAL_KEYS: &[&str] = &["ctrl-n", "ctrl-p"];
 
+/// Keys that are a single Emacs command (`C-k` kill-line, `C-g` keyboard-quit). An inherited
+/// chord that starts with one is a ghost in every focus path: it would make the key wait for the
+/// pending-key timeout before the command runs, in the views where the chord applies.
+pub const EMACS_OWNED_FIRST_KEYS: &[&str] = &["ctrl-k", "ctrl-g"];
+
 /// An inherited row deliberately kept even though it would otherwise be a ghost.
 pub struct AllowedInherited {
     pub context: &'static str,
@@ -582,7 +587,11 @@ fn analyze(
                             .iter()
                             .any(|claim| claim.keys == keys[..prefix_len] && deep_enough(claim))
                     });
-                if shadowed || replayed || dead {
+                let owned = keys.len() >= 2
+                    && EMACS_OWNED_FIRST_KEYS
+                        .iter()
+                        .any(|owned| normalize_keystrokes(owned) == keys[..1]);
+                if shadowed || replayed || dead || owned {
                     ghost_in.push(stack.description.clone());
                 }
             }
