@@ -3,6 +3,9 @@
 //! plugged in fails its nodes. The engine builds one and refreshes its [`RunnerInputs`] before every tick.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_workflow_model::definition::{AgentKind, NodeKind as DefinitionKind};
@@ -13,10 +16,10 @@ use crate::agent_confinement::AgentConfinementSettings;
 use crate::dispatch_agent::AgentNodes;
 use crate::dispatch_program::ProgramNodes;
 use crate::lifecycle::agent_of;
-use crate::process::ProcessRecord;
+use crate::process::{NodeProcess, ProcessRecord, stop_all};
 use crate::runner_claude::{AgentDefaults, ClaudeCli};
 use crate::runner_program::{Interpreter, ProgramSettings};
-use crate::runtime::{Finish, NodeStart, RunBinding, Runner};
+use crate::runtime::{Finish, NodeStart, ProcessOutput, ProcessRequest, RunBinding, Runner};
 use crate::worktrees::{self, Git, GitError, RunWorktree, branch_worktree_path};
 use bongos_workflow_model::scheduler::Branch;
 
@@ -146,7 +149,21 @@ pub struct AppRunner {
     inputs: RunnerInputs,
     /// The git that merges fan-out branches at their joins.
     git: Git,
+    /// The verification processes running ([`Runner::start_process`]).
+    processes: Vec<ProcessTry>,
 }
+
+/// A verification process running, its output going to `output` in the attempt directory.
+struct ProcessTry {
+    run: String,
+    key: NodeKey,
+    try_number: u32,
+    process: NodeProcess,
+    output: PathBuf,
+}
+
+/// The most of a verification process's output its result keeps: the end of it.
+const PROCESS_OUTPUT_CAP: usize = 64 * 1024;
 
 impl Default for AppRunner {
     fn default() -> Self {
@@ -155,8 +172,16 @@ impl Default for AppRunner {
             bindings: BTreeMap::new(),
             inputs: RunnerInputs::default(),
             git: Git::new("git"),
+            processes: Vec::new(),
         }
     }
+}
+
+/// The end of the file at `path`, at most [`PROCESS_OUTPUT_CAP`] bytes, as text.
+fn output_tail(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let start = bytes.len().saturating_sub(PROCESS_OUTPUT_CAP);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
 impl AppRunner {
@@ -284,13 +309,125 @@ impl Runner for AppRunner {
             )
     }
 
+    /// Runs the process in its own session, in `request.dir` or the run's worktree, its
+    /// standard output and error going to `verify-pre-<try>.log` in the attempt directory.
+    fn start_process(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        request: &ProcessRequest,
+    ) -> Result<ProcessRecord, Failure> {
+        let fail = |reason, detail: String| Failure::new(reason, Some(key.clone()), detail);
+        let Some(binding) = self.bindings.get(run) else {
+            return Err(fail(
+                FailureReason::WorktreeUnavailable,
+                format!("run {run} has no worktree bound"),
+            ));
+        };
+        let output = binding
+            .attempt_dir
+            .join(format!("verify-pre-{try_number}.log"));
+        let io = |error: std::io::Error| {
+            fail(
+                FailureReason::WorktreeUnavailable,
+                format!("{}: {error}", output.display()),
+            )
+        };
+        let file = File::create(&output).map_err(io)?;
+        let errors = file.try_clone().map_err(io)?;
+        let mut command = Command::new(&request.program);
+        command
+            .args(&request.args)
+            .current_dir(
+                request
+                    .dir
+                    .clone()
+                    .unwrap_or_else(|| binding.worktree.path.clone()),
+            )
+            .envs(request.env.iter().map(|(name, value)| (name, value)));
+        let process = NodeProcess::spawn(
+            command,
+            Stdio::null(),
+            Stdio::from(file),
+            Stdio::from(errors),
+        )
+        .map_err(|error| {
+            fail(
+                FailureReason::ProgramInterpreterMissing,
+                format!("{}: {error}", request.program),
+            )
+        })?;
+        let record = process.record();
+        self.processes.push(ProcessTry {
+            run: run.to_string(),
+            key: key.clone(),
+            try_number,
+            process,
+            output,
+        });
+        Ok(record)
+    }
+
     fn poll(&mut self) -> Vec<Finish> {
-        self.kinds.wired().flat_map(|kind| kind.poll()).collect()
+        let mut finishes: Vec<Finish> = self.kinds.wired().flat_map(|kind| kind.poll()).collect();
+        let mut running = Vec::new();
+        for mut done in std::mem::take(&mut self.processes) {
+            let status = match done.process.child().try_status() {
+                Ok(None) => {
+                    running.push(done);
+                    continue;
+                }
+                Ok(Some(status)) => Ok(status.code()),
+                Err(error) => Err(error),
+            };
+            let outcome = status
+                .map_err(|error| {
+                    Failure::new(
+                        FailureReason::ProgramExitedNonzero,
+                        Some(done.key.clone()),
+                        error.to_string(),
+                    )
+                })
+                .and_then(|exit_code| {
+                    serde_json::to_value(ProcessOutput {
+                        exit_code,
+                        output: output_tail(&done.output),
+                    })
+                    .map_err(|error| {
+                        Failure::new(
+                            FailureReason::ProgramResultInvalid,
+                            Some(done.key.clone()),
+                            error.to_string(),
+                        )
+                    })
+                });
+            finishes.push(Finish {
+                outcome,
+                ..Finish::ok(done.run, done.key, done.try_number, serde_json::Value::Null)
+            });
+        }
+        self.processes = running;
+        finishes
     }
 
     fn stop(&mut self, tries: &[(String, NodeKey)]) {
         for kind in self.kinds.wired() {
             kind.stop(tries);
+        }
+        let (mut stopped, running): (Vec<ProcessTry>, Vec<ProcessTry>) =
+            std::mem::take(&mut self.processes)
+                .into_iter()
+                .partition(|process| {
+                    tries
+                        .iter()
+                        .any(|(run, key)| *run == process.run && *key == process.key)
+                });
+        self.processes = running;
+        if !stopped.is_empty() {
+            let mut processes: Vec<NodeProcess> =
+                stopped.drain(..).map(|process| process.process).collect();
+            stop_all(&mut processes);
         }
     }
 
