@@ -40,6 +40,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     ],
     &["Workspace", "Pane", "Editor mode=auto_height"],
     &["Workspace", "Pane", "Editor mode=full editor_agent_diff"],
+    &["Workspace", "Pane", "Editor mode=full multibuffer"],
     &["Workspace", "Pane", "AgentDiff"],
     &["Workspace", "Pane", "Markdown"],
     &["Workspace", "Pane", "MarkdownPreview"],
@@ -194,8 +195,16 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "Dock",
         "AgentPanel",
         "AcpThread",
+        "Editor mode=full use_modifier_to_send",
+    ],
+    &[
+        "Workspace",
+        "Dock",
+        "AgentPanel",
+        "AcpThread",
         "ModeSelector",
     ],
+    &["Workspace", "Dock", "AgentPanel", "AgentConfiguration"],
     &[
         "Workspace",
         "Dock",
@@ -213,6 +222,12 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "Workspace",
         "FileFinder",
         "Picker",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "FileFinder",
+        "Picker with_preview",
         "Editor mode=single_line",
     ],
     &[
@@ -257,6 +272,8 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "GitDiff", "Editor mode=full"],
     &["Workspace", "StashDiff", "Editor mode=full"],
     &["Workspace", "EditPredictionContext", "Editor mode=full"],
+    &["Workspace debugger_running"],
+    &["Workspace debugger_stopped"],
     &["Workspace", "menu"],
     &["Workspace", "Pane", "menu"],
     &["Workspace", "Picker"],
@@ -273,6 +290,14 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
         "GitCommit",
         "commit message modal is covered through the CommitEditor stack",
     ),
+    (
+        "agent_diff",
+        "named only negated (`!agent_diff`); every stack models it absent, as in a plain editor",
+    ),
+    (
+        "vim_mode",
+        "named only negated (`!vim_mode`); every stack models vim mode off",
+    ),
 ];
 
 /// Context-less keys that are treated as claims sorting before every inherited
@@ -287,7 +312,58 @@ pub struct AllowedInherited {
     pub reason: &'static str,
 }
 
-pub const EMACS_INHERITED_ALLOW: &[AllowedInherited] = &[];
+/// Inherited rows kept although they are ghosts, each because its Zed meaning is also the Emacs
+/// one. Allowed rows are not claims, so allowing a row never makes another row a ghost.
+pub const EMACS_INHERITED_ALLOW: &[AllowedInherited] = &[
+    AllowedInherited {
+        context: "",
+        keystrokes: "ctrl-n",
+        action: "menu::SelectNext",
+        reason: "C-n moves to the next line; pickers, menus and the project panel follow it as a \
+                 list, which is the Emacs meaning",
+    },
+    AllowedInherited {
+        context: "",
+        keystrokes: "ctrl-p",
+        action: "menu::SelectPrevious",
+        reason: "C-p moves to the previous line; pickers, menus and the project panel follow it \
+                 as a list, which is the Emacs meaning",
+    },
+    AllowedInherited {
+        context: "UndoTree",
+        keystrokes: "ctrl-g",
+        action: "undo_tree::VundoQuit",
+        reason: "C-g quits, and quitting the undo tree is what it does there",
+    },
+    AllowedInherited {
+        context: "Editor && edit_prediction",
+        keystrokes: "alt-l",
+        action: "editor::AcceptEditPrediction",
+        reason: "a shown edit prediction keeps its accept key deeper than the Meta command, so \
+                 the prediction can be accepted while it shows",
+    },
+    AllowedInherited {
+        context: "Editor",
+        keystrokes: "alt-g b",
+        action: "git::Blame",
+        reason: "kept as a continuation of a future M-g prefix; while M-g is a single key the \
+                 row is unreachable and harmless",
+    },
+    AllowedInherited {
+        context: "Editor",
+        keystrokes: "alt-g m",
+        action: "git::OpenModifiedFiles",
+        reason: "kept as a continuation of a future M-g prefix; while M-g is a single key the \
+                 row is unreachable and harmless",
+    },
+    AllowedInherited {
+        context: "Editor",
+        keystrokes: "alt-g r",
+        action: "git::ReviewDiff",
+        reason: "kept as a continuation of a future M-g prefix; while M-g is a single key the \
+                 row is unreachable and harmless",
+    },
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GhostRow {
