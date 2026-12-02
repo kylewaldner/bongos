@@ -129,6 +129,9 @@ pub struct Buffer {
     deferred_ops: OperationQueue<Operation>,
     capability: Capability,
     has_conflict: bool,
+    /// When set, the buffer never reports itself dirty, so closing or quitting
+    /// never prompts to save it and session restore keeps none of its text.
+    discardable: bool,
     /// Memoize calls to has_changes_since(saved_version).
     /// The contents of a cell are (self.version, has_changes) at the time of a last call.
     has_unsaved_edits: Cell<(clock::Global, bool)>,
@@ -1179,6 +1182,7 @@ impl Buffer {
             completion_triggers_timestamp: Lamport::MIN,
             deferred_ops: OperationQueue::new(),
             has_conflict: false,
+            discardable: false,
             change_bits: Default::default(),
             modeline: None,
             _subscriptions: Vec::new(),
@@ -2423,6 +2427,9 @@ impl Buffer {
         if self.capability == Capability::ReadOnly {
             return false;
         }
+        if self.discardable {
+            return false;
+        }
         if self.has_conflict {
             return true;
         }
@@ -2432,6 +2439,24 @@ impl Buffer {
             }
             _ => self.has_unsaved_edits(),
         }
+    }
+
+    /// Marks the buffer as discardable (or not). A discardable buffer is never
+    /// dirty: closing it never prompts to save, and its text is not kept
+    /// across restarts.
+    pub fn set_discardable(&mut self, discardable: bool, cx: &mut Context<Self>) {
+        if self.discardable != discardable {
+            self.discardable = discardable;
+            // Views that cache the dirty state (such as a multibuffer) resync it.
+            self.was_changed();
+            cx.emit(BufferEvent::DirtyChanged);
+            cx.notify();
+        }
+    }
+
+    /// Whether the buffer is discardable; see [`Buffer::set_discardable`].
+    pub fn is_discardable(&self) -> bool {
+        self.discardable
     }
 
     /// Marks the buffer as having a conflict regardless of current buffer state.
