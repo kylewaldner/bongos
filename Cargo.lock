@@ -3201,6 +3201,7 @@ dependencies = [
  "gpui",
  "language",
  "log",
+ "menu",
  "parking_lot",
  "project",
  "rand 0.9.4",
@@ -3209,6 +3210,7 @@ dependencies = [
  "text",
  "theme",
  "theme_settings",
+ "ui",
  "workspace",
  "zed_actions",
 ]

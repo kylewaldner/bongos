@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use bongos_scratch_model::autosave::Autosave;
 use bongos_scratch_model::{
-    Fingerprint, NoteId, NoteStore, ScratchClock, ScratchDirs, WriteOutcome,
+    Fingerprint, NoteId, NoteMeta, NoteStore, ScratchClock, ScratchDirs, SortChoice, WriteOutcome,
 };
 use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
@@ -66,6 +66,15 @@ pub enum ScratchNotesEvent {
     /// A note could not be saved, or an emptied note could not be removed; a failed save is sent
     /// once per streak of failures. Carries the echoed message.
     NotSaved { id: NoteId, message: SharedString },
+}
+
+/// The notes of the store as the list shows them, read under the store mutex.
+#[derive(Clone, Debug)]
+pub struct NoteList {
+    pub notes: Vec<NoteMeta>,
+    pub sort: SortChoice,
+    /// The time by the injected clock when the notes were read.
+    pub now: DateTime<Utc>,
 }
 
 struct GlobalScratchNotes(Entity<ScratchNotes>);
@@ -729,6 +738,56 @@ impl ScratchNotes {
             }
         })
         .detach();
+    }
+
+    /// Reads the notes of the store on a background task. `None` while the store is not open.
+    pub fn notes(&self, cx: &mut Context<Self>) -> Task<Option<NoteList>> {
+        let disk = self.disk.clone();
+        let now = self.clock.now();
+        cx.background_spawn(async move {
+            let guard = disk.lock();
+            let store = guard.store.as_ref()?;
+            Some(NoteList {
+                notes: store.notes(),
+                sort: store.sort(),
+                now,
+            })
+        })
+    }
+
+    /// Sets the sort of the list, saved in the index, then reports the notes as changed.
+    pub fn set_sort(&mut self, sort: SortChoice, cx: &mut Context<Self>) -> Task<io::Result<()>> {
+        let disk = self.disk.clone();
+        let saving = cx.background_spawn(async move {
+            let mut guard = disk.lock();
+            guard.ensure_open()?;
+            let store = guard.store.as_mut().ok_or_else(not_open)?;
+            store.set_sort(sort)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = saving.await;
+            this.update(cx, |_, cx| cx.emit(ScratchNotesEvent::NotesChanged))
+                .ok();
+            result
+        })
+    }
+
+    /// Reads the folder again under the store mutex, in the background, then reports the notes
+    /// as changed.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) -> Task<io::Result<()>> {
+        let disk = self.disk.clone();
+        let reading = cx.background_spawn(async move {
+            let mut guard = disk.lock();
+            guard.ensure_open()?;
+            let store = guard.store.as_mut().ok_or_else(not_open)?;
+            store.reconcile().map(|_| ())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = reading.await;
+            this.update(cx, |_, cx| cx.emit(ScratchNotesEvent::NotesChanged))
+                .ok();
+            result
+        })
     }
 
     /// Writes the note's pending edits now (`save`).

@@ -1,12 +1,13 @@
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
+use bongos_scratch_model::SortKey;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Context, Window};
+use gpui::{Action, App, Context, Entity, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::Workspace;
 
-use crate::{ScratchNotes, ScratchSettings, note_view};
+use crate::{ScratchNotes, ScratchSettings, list_view, note_view};
 
 pub mod scratch {
     use gpui::actions;
@@ -172,10 +173,45 @@ fn new_note(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
 pub fn register(workspace: &mut Workspace) {
     workspace
         .register_action(|workspace, _: &scratch::New, window, cx| new_note(workspace, window, cx));
-    register_action::<scratch::List>(workspace);
-    register_action::<scratch::Sort>(workspace);
-    register_action::<scratch::SortByCreated>(workspace);
-    register_action::<scratch::SortByModified>(workspace);
-    register_action::<scratch::SortByLastOpened>(workspace);
+    workspace.register_action(|workspace, _: &scratch::List, window, cx| {
+        if let Some(notes) = ready_notes(window, cx) {
+            list_view::show_list(workspace, notes, window, cx);
+        }
+    });
+    workspace.register_action(|workspace, _: &scratch::Sort, window, cx| {
+        if let Some(notes) = ready_notes(window, cx) {
+            list_view::sort(workspace, notes, window, cx);
+        }
+    });
+    workspace.register_action(|_, _: &scratch::SortByCreated, window, cx| {
+        if ready_notes(window, cx).is_some() {
+            list_view::sort_by(SortKey::Created, window, cx);
+        }
+    });
+    workspace.register_action(|_, _: &scratch::SortByModified, window, cx| {
+        if ready_notes(window, cx).is_some() {
+            list_view::sort_by(SortKey::Modified, window, cx);
+        }
+    });
+    workspace.register_action(|_, _: &scratch::SortByLastOpened, window, cx| {
+        if ready_notes(window, cx).is_some() {
+            list_view::sort_by(SortKey::Opened, window, cx);
+        }
+    });
     register_action::<scratch::Delete>(workspace);
+}
+
+/// The registry while scratch notes are on and set up; otherwise echoes why not and gives `None`.
+fn ready_notes(window: &mut Window, cx: &mut App) -> Option<Entity<ScratchNotes>> {
+    let enabled = ScratchSettings::get_global(cx).enabled;
+    let notes = ScratchNotes::global(cx).filter(|_| enabled);
+    if notes.is_none() {
+        let message = if enabled {
+            NOT_AVAILABLE_MESSAGE
+        } else {
+            OFF_MESSAGE
+        };
+        bongos_minibuffer::message(window, cx, message);
+    }
+    notes
 }
