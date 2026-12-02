@@ -1362,7 +1362,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1373,6 +1373,60 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Scratch buffers
+
+A scratch buffer is a buffer that belongs to no file, like `*scratch*` in Emacs. It is on by default.
+The commands are in M-x (the command palette):
+
+| Command | What it does |
+|---|---|
+| `buffer: scratch` | show `*scratch*`, making it when it does not exist; with a prefix argument it opens in the other pane, or in a pane split off to the right |
+| `buffer: new scratch` | ask for a name (`Scratch buffer name: `, filled in with the next free `*scratch-2*`, `*scratch-3*` and so on) and show the buffer of that name, making it when needed |
+| `buffer: fundamental mode` | turn fundamental mode on for the buffer, so it has no language; a file keeps its path and saves as usual |
+| `buffer: kill scratch` | kill the scratch buffer (C-x k in a scratch editor); anything else is closed as usual |
+| `buffer: toggle read only` | switch the buffer between read-only and editable |
+
+The new-file actions make scratch buffers too: a new file takes the next free numbered name.
+
+- **Close and kill.** Closing a scratch tab hides the buffer and asks nothing. Its text comes back
+  with `buffer: scratch` (or `buffer: new scratch` with its name), or from the buffer switcher (C-x b),
+  which marks an open scratch buffer `scratch` in its kind column and lists a hidden one after the open
+  items. A hidden scratch buffer with no text is dropped. Killing one (`C-x k`, `buffer: kill scratch`,
+  or C-k on its row in the switcher) discards it and asks nothing either.
+- **Quit.** Quitting shows no dialog and nothing is written to disk. The echo area says
+  `Scratch buffers with text will be discarded: *scratch*, *scratch-2*` and the same line is logged
+  once. It names the scratch buffers with more than `scratch_buffers.quit_notice_chars` characters,
+  oldest first, and there is no line when none has that many.
+- **No persistence.** Scratch text lives for the session only. After a restart `*scratch*` is empty.
+- **Saving.** C-x C-s asks for a path in the minibuffer (`Write file: `); a relative path starts from the
+  directory of the most recent file, or the first worktree, and `~` is your home. A directory that does
+  not exist is refused, and an existing file is overwritten only after you answer `yes`. Once it has a
+  file the buffer is a file buffer: its tab shows the file name, its language follows the file, and its
+  scratch name is free again.
+- **Appending from other features.** A feature that sends output over time to a named scratch buffer
+  (such as `*output*`) appends to it: a call goes in a mebibyte per turn, so typing and drawing go on,
+  calls land in order, one call is one undo step, and a cursor at the end follows the end. A buffer made
+  this way is trimmed from the top when an append would take it past `scratch_buffers.append_limit_mb`:
+  a new buffer replaces it, holding the line `[older text trimmed]` and the newest three quarters of the
+  limit, cut at the start of a line. Undo history from before a trim is lost. A buffer you made with
+  a command is never trimmed.
+- **One long line.** The cut moves forward to a line start. When no newline follows the cut point,
+  because the older text is one huge line, the trim cuts in the middle of that line (at a character
+  boundary) instead.
+
+Three settings, under `scratch_buffers`:
+
+- `scratch_buffers.enabled` (true): when false the commands are hidden from M-x (their keys only say
+  `Scratch buffers are off`), the new-file actions make ordinary untitled buffers and the switcher shows
+  no scratch rows. The append interface keeps working.
+- `scratch_buffers.append_limit_mb` (64): the size an appended buffer may reach before it is trimmed,
+  from 1 to 1024.
+- `scratch_buffers.quit_notice_chars` (200): a scratch buffer needs more than this many characters to
+  be named in the quit notice.
+
+The prompts of this feature are `scratch_buffer_name`, `scratch_write_file` and `scratch_overwrite` in
+`minibuffer.enabled_for`.
 
 ## Rich markdown
 
