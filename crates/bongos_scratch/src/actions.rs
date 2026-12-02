@@ -7,7 +7,7 @@ use gpui::{Action, App, Context, Entity, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::Workspace;
 
-use crate::{ScratchNotes, ScratchSettings, list_view, note_view};
+use crate::{ScratchNotes, ScratchSettings, delete, list_view, note_view};
 
 pub mod scratch {
     use gpui::actions;
@@ -132,19 +132,6 @@ fn sync_palette(cx: &mut App) {
     });
 }
 
-fn register_action<A: Action>(workspace: &mut Workspace) {
-    workspace.register_action(
-        |_: &mut Workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            let message = if ScratchSettings::get_global(cx).enabled {
-                NOT_AVAILABLE_MESSAGE
-            } else {
-                OFF_MESSAGE
-            };
-            bongos_minibuffer::message(window, cx, message);
-        },
-    );
-}
-
 /// `scratch: new`: a new note in the active pane, focused. While the notes are off, or before
 /// they are set up, it echoes as the other commands do.
 fn new_note(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -198,7 +185,11 @@ pub fn register(workspace: &mut Workspace) {
             list_view::sort_by(SortKey::Opened, window, cx);
         }
     });
-    register_action::<scratch::Delete>(workspace);
+    workspace.register_action(|workspace, _: &scratch::Delete, window, cx| {
+        if let Some(notes) = ready_notes(window, cx) {
+            delete::delete(workspace, notes, window, cx);
+        }
+    });
 }
 
 /// The registry while scratch notes are on and set up; otherwise echoes why not and gives `None`.
