@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use bongos_workflow_model::definition::Node;
-use bongos_workflow_model::{ClearedBy, EnvWait, Failure, NodeKey, WaitAction, WaitKey};
+use bongos_workflow_model::{ClearedBy, EnvWait, Failure, NodeKey, RunState, WaitAction, WaitKey};
 use gpui::{App, AppContext as _, Global, Task};
 
 use crate::WorkflowEngine;
@@ -42,11 +42,33 @@ pub enum Recheck {
     Still(String),
 }
 
+/// A wait the runtime is about to append for a node key: the run, its state before the wait,
+/// the key, the failure it waits on and the time it starts (RFC 3339).
+pub struct WaitDue<'a> {
+    pub run: &'a str,
+    pub state: &'a RunState,
+    pub key: &'a NodeKey,
+    pub failure: &'a Failure,
+    pub now: &'a str,
+}
+
 /// Reads the environment for the engine's waits. Called on the main thread, the methods but
 /// `recheck` with the engine locked, so none may lock the engine itself.
 pub trait EnvironmentProbe {
     /// What is done about a wait for `failure`.
     fn action_for(&self, failure: &Failure) -> WaitAction;
+
+    /// The wait appended for `due`: by default the failure's, with [`Self::action_for`], since
+    /// `due.now`. A probe may word what it waits for, set its next check, or hand it to a person
+    /// at once from the run's state.
+    fn wait_for(&self, due: &WaitDue<'_>) -> EnvWait {
+        EnvWait::for_failure(due.failure, self.action_for(due.failure), due.now)
+    }
+
+    /// Whether this probe rechecks `wait` at all; a wait it does not is left to a person.
+    fn checks(&self, _wait: &EnvWait) -> bool {
+        true
+    }
 
     /// Whether the environment the wait of `run` at `key` waits for is fine again.
     fn recheck(&self, run: &str, key: &WaitKey, wait: &EnvWait, cx: &mut App) -> Task<Recheck>;
@@ -160,17 +182,16 @@ impl WorkflowEngine {
     /// asks the start gates the runtime's new questions. Run at every publish.
     pub(crate) fn drive_env_waits(&self, cx: &mut App) {
         let probe = EnvironmentProbes::get(cx);
-        let action_for = |failure: &Failure| {
-            probe
-                .as_ref()
-                .map_or(WaitAction::Ask, |probe| probe.action_for(failure))
+        let wait_for = |due: &WaitDue<'_>| match probe.as_ref() {
+            Some(probe) => probe.wait_for(due),
+            None => EnvWait::for_failure(due.failure, WaitAction::Ask, due.now),
         };
         let requests: Vec<(String, NodeKey, Option<Node>)> = {
             let mut lifecycle = self.lifecycle();
             if !lifecycle.runtime().env_waits_on() {
                 return;
             }
-            lifecycle.record_env_waits(&action_for);
+            lifecycle.record_env_waits(&wait_for);
             let requests = lifecycle.runtime_mut().start_gates_mut().take_requests();
             requests
                 .into_iter()
@@ -259,13 +280,23 @@ impl WorkflowEngine {
                 "",
             ));
         }
-        let Some(probe) = EnvironmentProbes::get(cx) else {
-            return Err(Refusal::new(
+        let nothing_checks = || {
+            Refusal::new(
                 RefusalKind::WrongState,
                 format!("Nothing can check the environment of run {run} here."),
                 "Fix it by hand, then resume the run.",
-            ));
+            )
         };
+        let Some(probe) = EnvironmentProbes::get(cx) else {
+            return Err(nothing_checks());
+        };
+        let waits: Vec<(WaitKey, EnvWait, u32)> = waits
+            .into_iter()
+            .filter(|(_, wait, _)| probe.checks(wait))
+            .collect();
+        if waits.is_empty() {
+            return Err(nothing_checks());
+        }
         let mut recorded = Vec::new();
         for (key, wait, count) in waits {
             let task = probe.recheck(run, &key, &wait, cx);
@@ -316,6 +347,31 @@ impl WorkflowEngine {
         {
             log::debug!("workflows: run {run}: {refusal}");
         }
+    }
+
+    /// Makes `run`'s wait at `key` one only a person clears, saying why (a usage wait past its
+    /// bounds). Refused when there is no such wait.
+    pub fn ask_wait(
+        &self,
+        run: &RunId,
+        key: &WaitKey,
+        waits_for: String,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| lifecycle.ask_wait(run, key, waits_for))
+    }
+
+    /// Records a probe of whether a usage limit reset in `run`'s log.
+    pub fn record_usage_probe(
+        &self,
+        run: &RunId,
+        ok: bool,
+        cost_usd: f64,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| {
+            lifecycle.record_usage_probe(run, ok, cost_usd)
+        })
     }
 
     /// Ends `run`'s environment wait at `key` (`None` for a wait of the whole run), as `by`:

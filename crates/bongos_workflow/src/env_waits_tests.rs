@@ -9,8 +9,8 @@ use std::path::Path;
 
 use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_workflow_model::{
-    Attention, ClearedBy, Event, Failure, FailureClass, FailureReason, Limits, NodeKey, WaitAction,
-    parse,
+    Attention, ClearedBy, EnvWait, Event, Failure, FailureClass, FailureReason, Limits, NodeKey,
+    WaitAction, parse,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -129,7 +129,12 @@ fn ticks(runtime: &mut Runtime<FakeRunner>, n: usize) {
 
 /// Appends the waits due, each with action `Wait` (a check with no verdict is always `Ask`).
 fn record(runtime: &mut Runtime<FakeRunner>) -> Vec<String> {
-    runtime.record_env_waits(&|_: &Failure| WaitAction::Wait, SINCE)
+    runtime.record_env_waits(
+        &|due: &crate::env_waits::WaitDue<'_>| {
+            EnvWait::for_failure(due.failure, WaitAction::Wait, due.now)
+        },
+        SINCE,
+    )
 }
 
 fn started(runtime: &Runtime<FakeRunner>) -> Vec<String> {

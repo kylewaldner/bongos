@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 use crate::io::{read_artifacts, read_task};
 use crate::layout::{self, DOCUMENTS_DIR, OP_FILE, TASKS_DIR, is_temp_file};
 use crate::store::{Project, Task, collect_files};
-use crate::types::{Artifact, ArtifactsFile, Extra, Visibility};
+use crate::types::{Artifact, ArtifactsFile, Extra, TaskFile, Visibility};
 
 /// The line the UI shows above a task's artifacts.
 pub const GUARANTEE: &str = "Locked artifacts are left out of what bongos tells chat sessions. \
@@ -232,14 +232,27 @@ pub fn session_context(task_dir: &Path) -> Result<SessionContext> {
         .and_then(Path::parent)
         .and_then(|parent| read_task(&layout::task_file(parent)).ok())
         .map(|parent| parent.goal);
-    Ok(SessionContext {
-        goal: file.goal,
+    Ok(session_context_of(task_dir, task_toml, &file, parent_goal))
+}
+
+/// [`session_context`] for a task whose file the caller already has: a task of a new-format
+/// project, whose `task.toml` (`task_toml`, in its definition folder) holds only its definition
+/// and whose state is in the project's state store, so only the loaded tree has the two joined.
+/// `task_dir` is its files folder; the [`shared_artifacts`] are read from it now.
+pub fn session_context_of(
+    task_dir: &Path,
+    task_toml: PathBuf,
+    file: &TaskFile,
+    parent_goal: Option<String>,
+) -> SessionContext {
+    SessionContext {
+        goal: file.goal.clone(),
         task_toml,
         task_dir: task_dir.to_path_buf(),
-        worktree: file.worktree.map(PathBuf::from),
+        worktree: file.worktree.as_ref().map(PathBuf::from),
         parent_goal,
         artifacts: shared_artifacts(task_dir),
-    })
+    }
 }
 
 /// The context of an agent working on `project` as a whole: its name and goal (its top group's

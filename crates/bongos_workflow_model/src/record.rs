@@ -156,6 +156,10 @@ pub enum Event {
         /// the rule. Absent in older logs and for an unconfined try.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         confinement_refusals: Vec<String>,
+        /// The tokens the try used, from the agent's `usage`; absent in older logs and for a try
+        /// that reported none (a program, a start that never ran).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<Tokens>,
     },
     GateOpened {
         key: NodeKey,
@@ -314,6 +318,43 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<NodeKey>,
         by: ClearedBy,
+        /// When it cleared (RFC 3339); absent in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+    },
+    /// The agent of `key`'s try stopped at the usage limit of `runner`'s account, which resets at
+    /// `resets_at` (RFC 3339) when the agent said so. `session_id` is the session it stopped in,
+    /// which the key resumes once the limit resets. Appended right after the try's finish.
+    UsageLimited {
+        key: NodeKey,
+        runner: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+    /// A probe of whether a usage limit has reset: the smallest call the runner allows. `ok`
+    /// when it went through; it cost `cost_usd`. Informational: the probe is no try of a node.
+    UsageProbe {
+        ok: bool,
+        #[serde(default)]
+        cost_usd: f64,
+    },
+    /// The try of `key` that follows resumes the agent session `session_id`, the key's `n`-th
+    /// resume, because of `why`. Appended just before that try's `NodeStarted`.
+    SessionResumed {
+        key: NodeKey,
+        session_id: String,
+        n: u32,
+        why: ResumeWhy,
+    },
+    /// The session a try of `key` resumed could not be found or loaded: the key reruns from its
+    /// start in a new session, and the lost try does not count against `retries`. Appended right
+    /// after that try's finish.
+    SessionLost {
+        key: NodeKey,
+        #[serde(default)]
+        why: String,
     },
     /// The start preflight refused the start and the run waits on the environment instead of
     /// ending: `trees` is what the start left to make, made once the wait clears. Written just
@@ -375,6 +416,41 @@ pub enum ClearedBy {
     Person,
     /// A recheck a person asked for (`probe now`) found it fine.
     Recheck,
+}
+
+/// The tokens one agent try used, as its runner's `usage` reported them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+}
+
+/// Why a try resumed its key's agent session instead of starting a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeWhy {
+    /// The usage limit that stopped it reset.
+    UsageLimit,
+    /// A person answered its question.
+    Answer,
+    /// A decision it waited on was recorded.
+    Decision,
+    /// The prerequisite it waited on arrived.
+    Prerequisite,
+}
+
+/// The last usage limit a key's try stopped at (`UsageLimited`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLimitStop {
+    pub runner: String,
+    pub resets_at: Option<String>,
+    pub session_id: Option<String>,
 }
 
 /// An environment wait: why, what is done about it and what it waits for. Times are RFC 3339.
@@ -743,7 +819,8 @@ pub struct RunToml {
     /// run, as records older than the field read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<RunTreeRecord>,
-    /// The definitions an agent of a project-subject run is pointed at.
+    /// The definitions an agent of a project-subject run is pointed at; for a task run on a task
+    /// of a new-format project, the definitions its `task.toml` is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definitions: Option<PathBuf>,
     /// Edits to the environment of the run's nodes, applied in order.
@@ -944,6 +1021,8 @@ pub struct FinishedNode {
     pub turns: Option<u32>,
     pub elapsed_ms: u64,
     pub session_id: Option<String>,
+    /// The tokens the try used, when its runner reported them.
+    pub tokens: Option<Tokens>,
     /// Whether the log had a `NodeStarted` for this try. A finish without one is still recorded:
     /// replay never invents or discards what the log says. The one finish replay makes itself is
     /// a stopped `ConsentAnswered`'s `SandboxRefused`, try 0, for each key held on the ask.
@@ -1115,6 +1194,13 @@ pub struct RunState {
     /// The trees a start held for its start preflight left to make, once its refusal became a
     /// wait of the whole run (`StartDeferred`): what a reload rebuilds the hold from.
     pub deferred_start: Option<DeferredStart>,
+    /// How many times each key resumed its agent session (`SessionResumed`).
+    pub resumes: BTreeMap<NodeKey, u32>,
+    /// The seconds the run waited on usage limits, summed over the usage waits that cleared
+    /// (from each wait's `since` to the `at` of its clear).
+    pub usage_wait_seconds: u64,
+    /// The last usage limit each key's try stopped at (`UsageLimited`).
+    pub usage_limits: BTreeMap<NodeKey, UsageLimitStop>,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -1252,6 +1338,35 @@ impl RunState {
         }
         due
     }
+
+    /// The agent session the next try of `key` resumes, with why: the key's usage wait cleared
+    /// and has not started since, and its last try stopped at the usage limit in a session it
+    /// named. `None` otherwise, so a key a start gate held (it never ran) or whose resumed
+    /// session was lost starts a new session.
+    pub fn resume_due(&self, key: &NodeKey) -> Option<(String, ResumeWhy)> {
+        if !self.env_cleared.contains(key) {
+            return None;
+        }
+        let last = self.last_finish(key)?;
+        if last.failure.as_ref()?.reason != FailureReason::UsageLimit {
+            return None;
+        }
+        let session = self
+            .usage_limits
+            .get(key)
+            .and_then(|stop| stop.session_id.clone())
+            .or_else(|| last.session_id.clone())?;
+        Some((session, ResumeWhy::UsageLimit))
+    }
+}
+
+/// Seconds from `since` to `at`, both RFC 3339; 0 when either cannot be read or `at` is earlier.
+pub fn seconds_between(since: &str, at: &str) -> u64 {
+    let parse = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    match (parse(since), parse(at)) {
+        (Some(since), Some(at)) => u64::try_from((at - since).num_seconds()).unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// A failure with its key, computed when an old record has none.
@@ -1367,6 +1482,7 @@ fn apply(state: &mut RunState, event: &Event) {
             elapsed_ms,
             session_id,
             confinement_refusals: _,
+            tokens,
         } => {
             let had_start = match state.running.get(key) {
                 Some(running) if running.try_number == *try_number => {
@@ -1388,6 +1504,7 @@ fn apply(state: &mut RunState, event: &Event) {
                 turns: *turns,
                 elapsed_ms: *elapsed_ms,
                 session_id: session_id.clone(),
+                tokens: *tokens,
                 had_start,
             });
         }
@@ -1582,9 +1699,15 @@ fn apply(state: &mut RunState, event: &Event) {
         Event::StartDeferred { trees } => {
             state.deferred_start = Some(trees.clone());
         }
-        Event::EnvWaitCleared { key, by: _ } => {
+        Event::EnvWaitCleared { key, by: _, at } => {
             // A second clear of the same wait finds nothing and changes nothing.
-            if state.env_waits.remove(key).is_some()
+            let removed = state.env_waits.remove(key);
+            if let (Some(wait), Some(at)) = (&removed, at)
+                && wait.reason == FailureReason::UsageLimit
+            {
+                state.usage_wait_seconds += seconds_between(&wait.since, at);
+            }
+            if removed.is_some()
                 && let Some(key) = key
             {
                 // Only the environment failure (or check with no verdict) the wait answered goes
@@ -1611,6 +1734,40 @@ fn apply(state: &mut RunState, event: &Event) {
                     state.interrupted.remove(key);
                     state.env_cleared.insert(key.clone());
                 }
+            }
+        }
+        Event::UsageLimited {
+            key,
+            runner,
+            resets_at,
+            session_id,
+        } => {
+            state.usage_limits.insert(
+                key.clone(),
+                UsageLimitStop {
+                    runner: runner.clone(),
+                    resets_at: resets_at.clone(),
+                    session_id: session_id.clone(),
+                },
+            );
+        }
+        // Informational: the probe is no try; its cost is the ledger's to show.
+        Event::UsageProbe { .. } => {}
+        Event::SessionResumed { key, n, .. } => {
+            let resumes = state.resumes.entry(key.clone()).or_insert(0);
+            *resumes = (*resumes).max(*n);
+        }
+        Event::SessionLost { key, why: _ } => {
+            // The lost try is not counted against `retries`, and the key reruns from its start.
+            if !state.running.contains_key(key)
+                && let Some(index) = state
+                    .finished
+                    .iter()
+                    .rposition(|finished| &finished.key == key)
+            {
+                state.env_waited_finishes.insert(index);
+                state.interrupted.remove(key);
+                state.env_cleared.insert(key.clone());
             }
         }
         Event::ConsentAnswered { allowed, by, at } => {
@@ -1648,6 +1805,7 @@ fn apply(state: &mut RunState, event: &Event) {
                         turns: None,
                         elapsed_ms: 0,
                         session_id: None,
+                        tokens: None,
                         had_start: false,
                     });
                 }

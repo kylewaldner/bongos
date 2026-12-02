@@ -284,6 +284,7 @@ fn start(
         budget_left_usd: None,
         binding: None,
         grant: None,
+        resume: None,
     })
 }
 

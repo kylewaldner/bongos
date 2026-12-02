@@ -26,7 +26,7 @@ use crate::agent_confinement::{AgentJob, CONFINEMENT_LOG};
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
     AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
-    RESULT_FILE, classify, confined_env, launch_env,
+    RESULT_FILE, Session, classify, confined_env, launch_env,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};
@@ -160,7 +160,8 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         task_id: "task-1".to_string(),
         task_dir: root.join("task"),
         node_result: try_dir.join("node-result.json"),
-        session_id: SESSION.to_string(),
+        session: Session::New(SESSION.to_string()),
+        usage_limit_patterns: Vec::new(),
         confinement: None,
         env: Vec::new(),
     }
@@ -941,6 +942,7 @@ fn an_unconfined_try_is_unchanged_by_confinement() {
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: finish.confinement_refusals,
+        tokens: None,
     };
     assert!(!event.to_line().contains("confinement_refusals"));
 }

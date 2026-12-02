@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use bongos_unattended_model::usage::UsageSchedule;
 use settings::{RegisterSetting, Settings, SettingsContent};
 
 const DEFINED: &str = "default.json defines every `unattended_runs` setting";
@@ -12,15 +13,34 @@ pub struct UnattendedRunsSettings {
     pub enabled: bool,
     /// How long between checks of whether a wait has cleared (`wait.recheck_seconds`).
     pub recheck: Duration,
+    /// How a run waits on a usage limit (`wait.usage_*` and `wait.max_resumes`).
+    pub usage: UsageSchedule,
+}
+
+/// `seconds` as a duration of the usage schedule.
+fn seconds(seconds: u64) -> chrono::Duration {
+    chrono::Duration::seconds(i64::try_from(seconds).unwrap_or(i64::MAX / 1_000_000))
 }
 
 impl Settings for UnattendedRunsSettings {
     fn from_settings(content: &SettingsContent) -> Self {
         let unattended = content.unattended_runs.clone().expect(DEFINED);
         let wait = unattended.wait.expect(DEFINED);
+        let minutes = |minutes: u64| seconds(minutes.saturating_mul(60));
         Self {
             enabled: unattended.enabled.expect(DEFINED),
             recheck: Duration::from_secs(wait.recheck_seconds.expect(DEFINED)),
+            usage: UsageSchedule {
+                margin: seconds(wait.usage_margin_seconds.expect(DEFINED)),
+                retry: minutes(wait.usage_retry_minutes.expect(DEFINED).max(1)),
+                chunk: minutes(wait.usage_chunk_minutes.expect(DEFINED).max(1)),
+                max_resumes: wait.max_resumes.expect(DEFINED),
+                ceiling: seconds(
+                    wait.usage_ceiling_hours
+                        .expect(DEFINED)
+                        .saturating_mul(3600),
+                ),
+            },
         }
     }
 }

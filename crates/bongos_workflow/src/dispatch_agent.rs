@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use bongos_work_model::artifacts::{project_session_context, session_context};
+use bongos_work_model::artifacts::{project_session_context, session_context, session_context_of};
 use bongos_work_model::new_id;
 use bongos_workflow_model::record::TodoRef;
 use bongos_workflow_model::template::{Scope, render};
@@ -16,10 +16,11 @@ use crate::dispatch_program::{host_git, scratch_dir, tree_access};
 use crate::lifecycle::{definition_copy_dir, prompt_with_revision, schema_text};
 use crate::process::ProcessRecord;
 use crate::run_view::try_dir;
-use crate::runner_claude::{ClaudeCli, ClaudeNode, ClaudeRunner, NodeCaps};
+use crate::runner_claude::{ClaudeCli, ClaudeNode, ClaudeRunner, NodeCaps, Session};
 use crate::runtime::{Finish, NodeStart, RunBinding};
 use crate::task_link::{project_system_text, prompt_scope, system_text};
 use crate::worktrees::{Git, branch_worktree_path, create_branch};
+use bongos_unattended_model::usage::RESUME_PROMPT;
 use bongos_workflow_model::definition::AgentKind;
 
 /// Runs Claude agent nodes through one [`ClaudeRunner`], built from the snapshot's CLI check.
@@ -78,8 +79,14 @@ impl NodeKind for AgentNodes {
         if let Some(left) = node.budget_left_usd {
             caps.max_cost_usd = caps.max_cost_usd.min(left.max(0.0));
         }
-        let prompt = render_node_prompt(node, binding)
-            .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
+        // A try that resumes its session after a usage limit is told only to go on; one whose
+        // CLI cannot resume starts a new session with the whole prompt.
+        let session = session_for(node.resume.as_deref(), &cli);
+        let prompt = match &session {
+            Session::Resume(_) => RESUME_PROMPT.to_string(),
+            Session::New(_) => render_node_prompt(node, binding)
+                .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?,
+        };
         let system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let worktree = node_worktree(key, binding)
@@ -123,7 +130,8 @@ impl NodeKind for AgentNodes {
             try_dir,
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
-            session_id: new_id(),
+            session,
+            usage_limit_patterns: inputs.usage_limit_patterns.clone(),
             confinement,
             env: binding.setup.env_edits(),
         };
@@ -142,6 +150,14 @@ impl NodeKind for AgentNodes {
         if let Some(runner) = &mut self.runner {
             runner.stop(tries);
         }
+    }
+}
+
+/// The session a try runs in: the one it resumes when its CLI offers `--resume`, else a new one.
+pub(crate) fn session_for(resume: Option<&str>, cli: &ClaudeCli) -> Session {
+    match resume {
+        Some(id) if cli.has_flag("--resume") => Session::Resume(id.to_string()),
+        _ => Session::New(new_id()),
     }
 }
 
@@ -223,7 +239,8 @@ fn add_item(scope: &mut Scope, node: &NodeStart<'_>) {
 }
 
 /// The system text: the project context of `project_session_context` for a run with no task,
-/// else the task context of `session_context`.
+/// else the task context of `session_context`, built from the task the work tree joined when the
+/// task is in a new-format project.
 pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
     if let Some(source) = &binding.setup.project {
         let context =
@@ -231,8 +248,16 @@ pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
                 .map_err(|error| format!("{}: {error:#}", source.files_dir.display()))?;
         return Ok(project_system_text(&context, &binding.workflow));
     }
-    let context = session_context(&binding.task_dir)
-        .map_err(|error| format!("{}: {error:#}", binding.task_dir.display()))?;
+    let context = match &binding.setup.task_source {
+        Some(source) => session_context_of(
+            &binding.task_dir,
+            source.task_toml.clone(),
+            &source.file,
+            source.parent_goal.clone(),
+        ),
+        None => session_context(&binding.task_dir)
+            .map_err(|error| format!("{}: {error:#}", binding.task_dir.display()))?,
+    };
     let todo = TodoRef {
         index: 0,
         name: binding

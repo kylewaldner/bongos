@@ -33,8 +33,9 @@ pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DeferredStart, EnvWait, Event, LaneRef,
-    NodeKey, ParsedLog, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
-    UnattendedSource, WaitAction, WaitKey, append, parse_log, repair, replay,
+    NodeKey, ParsedLog, ResumeWhy, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, Tokens,
+    UnattendedChoice, UnattendedSource, UsageLimitStop, WaitAction, WaitKey, append, parse_log,
+    repair, replay, seconds_between,
 };
 pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,
@@ -74,5 +75,7 @@ mod state_doc_tests;
 mod template_tests;
 #[cfg(test)]
 mod unsandboxed_tests;
+#[cfg(test)]
+mod usage_record_tests;
 #[cfg(test)]
 mod validate_tests;

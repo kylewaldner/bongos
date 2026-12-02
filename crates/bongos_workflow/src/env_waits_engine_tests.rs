@@ -183,3 +183,66 @@ fn logged_events(world: &World, run: &str) -> Vec<Event> {
         .unwrap()
         .events
 }
+
+/// A probe that words its waits itself and rechecks none of them.
+struct WordingProbe;
+
+impl EnvironmentProbe for WordingProbe {
+    fn action_for(&self, _failure: &Failure) -> WaitAction {
+        WaitAction::Wait
+    }
+
+    fn wait_for(&self, due: &crate::env_waits::WaitDue<'_>) -> EnvWait {
+        EnvWait {
+            waits_for: format!("worded for run {} at {}", due.run, due.key.node),
+            ..EnvWait::for_failure(due.failure, WaitAction::Wait, due.now)
+        }
+    }
+
+    fn checks(&self, _wait: &EnvWait) -> bool {
+        false
+    }
+
+    fn recheck(
+        &self,
+        _run: &str,
+        _key: &WaitKey,
+        _wait: &EnvWait,
+        _cx: &mut App,
+    ) -> GpuiTask<Recheck> {
+        panic!("a wait the probe does not check is never rechecked");
+    }
+}
+
+#[gpui::test]
+fn the_probe_words_each_wait_and_a_wait_it_does_not_check_is_left_to_a_person(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let linked = waiting_engine(&world, cx);
+    cx.update(|cx| EnvironmentProbes::set(Rc::new(WordingProbe), cx));
+    let run = linked.start(with_workflow("single"), cx);
+    linked.drive(cx);
+    let wait = wait_of(&linked, &run).expect("the run waits");
+    assert_eq!(wait.waits_for, format!("worded for run {run} at work"));
+    let refusal = cx
+        .update(|cx| linked.engine.probe_now(&run, cx))
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("Nothing can check"),
+        "{refusal}"
+    );
+    // A person's clear is timed by the lifecycle's clock.
+    cx.update(|cx| {
+        linked
+            .engine
+            .clear_wait(&run, &Some(NodeKey::new("work", 1)), ClearedBy::Person, cx)
+    })
+    .unwrap();
+    let events = logged_events(&world, &run);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::EnvWaitCleared { at: Some(_), .. }))
+    );
+}

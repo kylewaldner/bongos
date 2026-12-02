@@ -148,6 +148,7 @@ fn run(
             budget_left_usd,
             binding: Some(&world.binding),
             grant: None,
+            resume: None,
         },
         &world.binding,
         &world.snapshot,
@@ -228,6 +229,7 @@ fn an_earlier_result_fills_a_node_name() {
             turns: None,
             elapsed_ms: 0,
             session_id: None,
+            tokens: None,
             had_start: true,
         });
     let (_, stdin) = run(&world, &state, None).unwrap();
@@ -288,6 +290,7 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
                 budget_left_usd: None,
                 binding: Some(&world.binding),
                 grant: None,
+                resume: None,
             },
             &world.binding,
             &world.snapshot,

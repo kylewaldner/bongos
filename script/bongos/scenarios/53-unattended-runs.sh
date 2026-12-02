@@ -33,8 +33,8 @@
 #      on work", and the run resumes the same session when that task's fake run merges.
 #   8. `bongos ledger jobs` and `bongos ledger throughput` print the night's rows.
 #   9. `supervision: progress report` runs on the fake runner and prints at most ten lines.
-# Known missing today, so the run fails at stage 1: usage-limit detection and resume (stage 1);
-# environment probes, lane rechecks and cleanup (stages 2 and 3); the tool-call policy hook (stage 4);
+# Known missing today, so the run fails at stage 2: environment probes, lane rechecks and cleanup
+# (stages 2 and 3); the tool-call policy hook (stage 4);
 # decisions, verification and prerequisite waits (stages 5 to 7); the ledger and the progress report
 # (stages 8 and 9).
 # Fakes of the machine: the mount table and the free space the probes read come from the files
@@ -447,7 +447,7 @@ description = "the machine this scenario runs on"
 mount = "$DRIVE"
 label = "BUILD53"
 role = "lane directories"
-floor_bytes = 1073741824
+floor_gb = 1
 hint = "unlock and mount the build drive"
 
 [lanes.mount]
@@ -577,6 +577,8 @@ text = prompt + " " + " ".join(args)
 resume = value("--resume") or value("-r")
 session = resume or value("--session-id") or "00000000-0000-4000-8000-000530000099"
 mode = next((word for word in ["LIMIT", "POLICY", "QUESTION", "CLAIM", "PREREQ"] if word in text), "PLAIN")
+# A resumed session is told only to go on, so its mode is the session's.
+mode = {limit_session: "LIMIT", prereq_session: "PREREQ"}.get(resume, mode)
 call = {"mode": mode, "resume": resume, "session": session, "at": time.time()}
 
 
@@ -750,8 +752,20 @@ step "Unattended 2: a lane whose drive is missing waits on environment and clear
 land_files definitions/profiles/desk/profile.toml "$RUN/fixtures-53/profile.toml" \
   definitions/lanes/lanes.toml "$RUN/fixtures-53/lanes.toml" \
   definitions/lanes/hooks/cleanup.py "$RUN/fixtures-53/cleanup.py"
+# A project profile is first installed in a window, where it is reviewed (`C-c w p i`, then y; see
+# scenario 49); the window reads the fake mount table, with the drive still in it.
+BONGOS_TEST_MOUNTINFO="$RUN/mountinfo-53" BONGOS_TEST_FREE_BYTES="$RUN/free-53" launch_drawn
+focus_center
+wkeys p i
+act keys Return
+wait_for_settled
+act keys y
+LAST_INSTALL="$HOME/.local/state/bongos/project-profiles/$PROJECT_ID/desk/last-install.txt"
+poll 60 "the install of desk to write its result" test -f "$LAST_INSTALL" ||
+  fail "the install of desk wrote no result"
+say "smoke: $(head -n1 "$LAST_INSTALL")"
+quit_app
 : >"$RUN/mountinfo-53"
-cli_ok profile install desk
 poll 60 "lanes start to be taken again" lanes_started || fail "lanes start: $(show)"
 HOST_PID=$(host_json pid)
 mount_waits() { st_true 'L["mount-1"]["state"] == "waiting" and "not mounted" in (L["mount-1"]["reason"] or "")'; }

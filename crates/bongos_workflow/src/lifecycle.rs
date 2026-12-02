@@ -30,8 +30,8 @@ use bongos_workflow_model::record::{
     Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
-    Attention, ClearedBy, Definition, EnvEdit, Failure, InputValue, LaneRef, Layer, LayerDirs,
-    NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
+    Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, InputValue, LaneRef, Layer,
+    LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
     ValidationContext, WaitAction, WaitKey, check_fresh_retry, parse, project_subject_problems,
     retry_set, schema,
 };
@@ -43,6 +43,7 @@ use crate::builtin_merge::{
 };
 use crate::consent::{self, Grant, WallClock};
 use crate::definitions::{self, DefinitionError};
+use crate::env_waits::WaitDue;
 use crate::mcp;
 use crate::runtime::{
     ProjectSource, RunBinding, RunSetup, RunSpec, Runner, Runtime, RuntimeError, Settlement,
@@ -965,7 +966,20 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             }),
         RunSubject::Task { .. } => None,
     };
+    let task_source = match (&record.subject, &record.definitions) {
+        (RunSubject::Task { id }, Some(definitions)) => tree.task_by_id(id).and_then(|task| {
+            Some(crate::runtime::TaskSource {
+                task_toml: bongos_work_model::layout::task_file(
+                    &definitions.join(task.definition.as_ref()?),
+                ),
+                file: task.file.clone()?,
+                parent_goal: tree.parent_of(id).map(|parent| parent.goal().to_string()),
+            })
+        }),
+        _ => None,
+    };
     RunSetup {
+        task_source,
         lane: record.lane.clone(),
         lane_dirs: record.lane_dirs.clone(),
         env: record.env.clone(),
@@ -1382,9 +1396,9 @@ impl<R: Runner> Lifecycle<R> {
     /// Appends the environment waits the runs call for ([`Runtime::record_env_waits`]), each
     /// since now by the lifecycle's clock, with `action_for` choosing what is done about each.
     /// Whether any run got one.
-    pub fn record_env_waits(&mut self, action_for: &dyn Fn(&Failure) -> WaitAction) -> bool {
+    pub fn record_env_waits(&mut self, wait_for: &dyn Fn(&WaitDue<'_>) -> EnvWait) -> bool {
         let now = consent::rfc3339((self.clock)());
-        let changed = self.runtime.record_env_waits(action_for, &now);
+        let changed = self.runtime.record_env_waits(wait_for, &now);
         for run in &changed {
             self.note(run);
         }
@@ -1402,8 +1416,9 @@ impl<R: Runner> Lifecycle<R> {
         count: Option<u32>,
     ) -> Result<(), Refusal> {
         self.entry(run)?;
+        let at = consent::rfc3339((self.clock)());
         self.runtime
-            .clear_wait(run, key, by, count)
+            .clear_wait_at(run, key, by, count, Some(at))
             .map_err(|error| match error {
                 RuntimeError::NotWaiting(..) => Refusal::new(
                     RefusalKind::WrongState,
@@ -1434,6 +1449,31 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_recheck(run, key, count, ok, reading)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Makes `run`'s wait at `key` one only a person clears ([`Runtime::ask_wait`]).
+    pub fn ask_wait(&mut self, run: &str, key: &WaitKey, waits_for: String) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .ask_wait(run, key, waits_for)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Records a usage probe in `run`'s log ([`Runtime::record_usage_probe`]).
+    pub fn record_usage_probe(
+        &mut self,
+        run: &str,
+        ok: bool,
+        cost_usd: f64,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_usage_probe(run, ok, cost_usd)
             .map_err(Refusal::runtime)?;
         self.note(run);
         Ok(())
@@ -2089,7 +2129,9 @@ impl<R: Runner> Lifecycle<R> {
             unattended: request.unattended,
             origin: request.origin.clone(),
             tree: tree_record,
-            definitions: None,
+            // A task of a new-format project keeps its `task.toml` under the definitions, the
+            // path its agents are told.
+            definitions: task.definition.as_ref().and(context.definitions.clone()),
             env: request.env.clone(),
             lane_dirs: request.lane_dirs,
             todo: Some(TodoRef {

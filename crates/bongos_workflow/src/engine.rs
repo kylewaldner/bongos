@@ -374,6 +374,7 @@ impl SnapshotBuilder {
         next.mcp_exclude = reading.settings.mcp_exclude.clone();
         next.programs = reading.settings.programs.clone();
         next.agent_confinement = reading.settings.agent_confinement.clone();
+        next.usage_limit_patterns = reading.settings.usage_limit_patterns.clone();
         match reading.health {
             Some(found) => {
                 let failed = found.health.state == HealthState::Unchecked;
