@@ -3082,8 +3082,9 @@ impl<R: Runner> Lifecycle<R> {
     /// Holds again each of `loaded` whose start waits on the environment: its log has the trees
     /// its start left (`StartDeferred`) and no node started. One whose wait of the whole run is
     /// open waits again, held with nothing made, for [`Self::clear_wait`]; one whose wait cleared
-    /// before its trees were made (a crash between the two) has them made now. The preflight is
-    /// not asked again either way.
+    /// before its trees were made (a crash between the two) has them made now. One whose wait was
+    /// never written (a crash between the deferral and its wait) is left for the closeout of an
+    /// unmade run. The preflight is not asked again either way.
     fn rebuild_start_waits(&mut self, loaded: &[RunId]) {
         for id in loaded {
             let Some(state) = self.state(id) else {
@@ -3099,7 +3100,10 @@ impl<R: Runner> Lifecycle<R> {
             let unmade = self
                 .entry(id)
                 .is_ok_and(|entry| entry.worktree.path.as_os_str().is_empty());
-            if !waiting && !unmade {
+            // Without a wait of the whole run ever written, the crash came between the two appends
+            // of the deferral: the preflight refused the start, so the run is closed out as unmade.
+            let waited = state.env_wait_count.contains_key(&None);
+            if !waiting && (!unmade || !waited) {
                 continue;
             }
             let trees = DeferredTrees::from_record(deferred);

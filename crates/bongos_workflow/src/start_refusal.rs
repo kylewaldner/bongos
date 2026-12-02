@@ -23,7 +23,8 @@ pub enum OnRefusal {
 }
 
 /// Chooses what becomes of the run `run` whose start preflight refused it with `failure`. Called
-/// on the main thread with the engine locked, so it may read settings but never lock the engine.
+/// on the main thread before the engine is locked, so it may read settings; it should not lock
+/// the engine itself.
 pub type RefusalChoice = fn(&RunToml, &Failure, &App) -> OnRefusal;
 
 /// The policy of the app; with none set a refused start ends.
