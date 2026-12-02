@@ -2268,11 +2268,17 @@ version = "0.1.0"
 name = "bongos_buffers"
 version = "0.1.0"
 dependencies = [
+ "bongos_buffers_model",
  "bongos_emacs",
  "command_palette_hooks",
+ "editor",
  "gpui",
+ "language",
  "project",
+ "serde_json",
  "settings",
+ "theme",
+ "theme_settings",
  "workspace",
 ]
 
