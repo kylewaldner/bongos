@@ -3167,6 +3167,14 @@
       "max_prereq_reports": 3,
       // Patterns that mark text as a secret, added to the project's own.
       "secret_patterns": [],
+      // What a run never decides alone, beyond the baked-in items (a secret or a purchase,
+      // a third fix round, deleting more than the task plans).
+      "stop_list": {
+        // Items added by id and text, such as {"id": "schema-change", "text": "a schema change"}.
+        "items": [],
+        // Shipped items to drop: "merge-unresolved", "permission-no-route".
+        "drop": [],
+      },
     },
     // Wording in an agent's output that marks a usage limit.
     "usage_limit_patterns": ["usage limit", "rate limit", "limit reached", "resets at"],

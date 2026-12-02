@@ -1712,3 +1712,39 @@ fn wait_answer_and_decision_start_a_host_with_no_writer() {
     }
     assert!(fake.sent().is_empty());
 }
+
+// `bongos wait answer --key` and `bongos wait unblock [--key] <run> [text...]` reach the writer as
+// the `wait` extension command with the key and the answer only when given, and never a person.
+#[test]
+fn wait_answer_and_unblock_take_a_key_and_never_name_a_person() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Ok(json!({ "message": "Let the step go on" })));
+    for words in [
+        "wait answer --key build#1 r1 use nom",
+        "wait unblock r1",
+        "wait unblock --key build#2 r1 the plan deletes them",
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
+        assert_eq!(outcome.stdout, "Let the step go on\n");
+    }
+    assert_eq!(
+        fake.sent(),
+        [
+            json!({ "extension": { "namespace": "wait", "payload": { "verb": "answer", "run": "r1", "key": "build#1", "text": "use nom" } } }),
+            json!({ "extension": { "namespace": "wait", "payload": { "verb": "unblock", "run": "r1" } } }),
+            json!({ "extension": { "namespace": "wait", "payload": { "verb": "unblock", "run": "r1", "key": "build#2", "text": "the plan deletes them" } } }),
+        ]
+    );
+    for sent in fake.sent() {
+        assert!(
+            sent["extension"]["payload"].get("person").is_none(),
+            "{sent}"
+        );
+    }
+    // A run is needed.
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("wait unblock").code, EXIT_USAGE);
+    assert!(fake.sent().is_empty());
+}

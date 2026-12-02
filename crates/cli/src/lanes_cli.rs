@@ -4,7 +4,7 @@
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
-//! `run`, `trigger fire`, `queue push`, `wait probe`, `wait answer`, `decision accept` and
+//! `run`, `trigger fire`, `queue push`, `wait probe`, `wait answer`, `wait unblock`, `decision accept` and
 //! `decision overturn` start an engine host; `status`, `dry-run`, `pick`,
 //! `profile`, `trigger list`, `queue list` and `pool status` run the app binary once in its read
 //! mode and start nothing; the other commands say no lanes are running (or, for `queue requeue`
@@ -179,8 +179,22 @@ enum WaitWord {
     Answer {
         /// The run, by id.
         run: String,
+        /// The step whose question to answer, like build#1; with none, the run's only one.
+        #[arg(long)]
+        key: Option<String>,
         /// The answer.
         #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Let a step blocked on the stop list go on, with an answer when one is given.
+    Unblock {
+        /// The run, by id.
+        run: String,
+        /// The blocked step, like build#1; with none, the run's only one.
+        #[arg(long)]
+        key: Option<String>,
+        /// The answer the step resumes with.
+        #[arg(num_args = 0..)]
         text: Vec<String>,
     },
 }
@@ -814,12 +828,26 @@ fn command_of(word: &Word) -> Command {
         // The command line never names a person: the writer records these as from the command
         // line, and an overturn's change waits for `project: approve`.
         Word::Wait {
-            verb: WaitWord::Answer { run, text },
-        } => extension(
-            "wait",
-            "answer",
-            json!({ "run": run, "text": text.join(" ") }),
-        ),
+            verb: WaitWord::Answer { run, key, text },
+        } => {
+            let mut payload = json!({ "run": run, "text": text.join(" ") });
+            if let Some(key) = key {
+                payload["key"] = json!(key);
+            }
+            extension("wait", "answer", payload)
+        }
+        Word::Wait {
+            verb: WaitWord::Unblock { run, key, text },
+        } => {
+            let mut payload = json!({ "run": run });
+            if let Some(key) = key {
+                payload["key"] = json!(key);
+            }
+            if !text.is_empty() {
+                payload["text"] = json!(text.join(" "));
+            }
+            extension("wait", "unblock", payload)
+        }
         Word::Decision { verb } => match verb {
             DecisionWord::Accept { id } => extension("decision", "accept", json!({ "id": id })),
             DecisionWord::Overturn { id, option } => extension(

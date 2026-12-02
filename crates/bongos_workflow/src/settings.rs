@@ -1,8 +1,12 @@
 use std::path::PathBuf;
 
+use bongos_unattended_model::stop_list::StopList;
 use bongos_workflow_model::unsandboxed::Mode;
 use bongos_workflow_model::{Ceilings, Limits, ValidationContext};
-use settings::{RegisterSetting, Settings, SettingsContent, WorkflowUnsandboxed};
+use settings::{
+    RegisterSetting, Settings, SettingsContent, UnattendedStopListSettingsContent,
+    WorkflowUnsandboxed,
+};
 
 use crate::agent_confinement::AgentConfinementSettings;
 use crate::reports::UnattendedRules;
@@ -126,7 +130,10 @@ impl Settings for WorkflowsSettings {
                     .max_fix_rounds
                     .unwrap_or(rule_defaults.max_fix_rounds),
                 max_deletions: limits.max_deletions.unwrap_or(rule_defaults.max_deletions),
-                stop_list: rule_defaults.stop_list,
+                stop_list: limits
+                    .stop_list
+                    .map(project_stop_list)
+                    .unwrap_or(rule_defaults.stop_list),
             },
             env_waits: content
                 .unattended_runs
@@ -238,6 +245,24 @@ impl Settings for WorkflowsSettings {
             },
         }
     }
+}
+
+/// The stop list of `unattended_runs.unattended.stop_list`: the shipped list with the project's
+/// items added and its dropped editable items removed (a baked-in item is never dropped).
+pub fn project_stop_list(setting: UnattendedStopListSettingsContent) -> StopList {
+    let items = setting
+        .items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| (item.id.trim().to_string(), item.text.trim().to_string()))
+        .filter(|(id, _)| !id.is_empty());
+    let dropped: Vec<String> = setting
+        .drop
+        .unwrap_or_default()
+        .iter()
+        .map(|id| id.trim().to_string())
+        .collect();
+    StopList::for_project(items, &dropped)
 }
 
 /// The model's mode for the `workflows.programs.unsandboxed` setting.
