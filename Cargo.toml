@@ -205,6 +205,7 @@ members = [
     "crates/bongos_app",
     "crates/bongos_avy",
     "crates/bongos_avy_model",
+    "crates/bongos_buffers",
     "crates/bongos_buffers_model",
     "crates/bongos_builder",
     "crates/bongos_builder_model",
@@ -498,6 +499,7 @@ bongos = { path = "crates/bongos" }
 bongos_app = { path = "crates/bongos_app" }
 bongos_avy = { path = "crates/bongos_avy" }
 bongos_avy_model = { path = "crates/bongos_avy_model" }
+bongos_buffers = { path = "crates/bongos_buffers" }
 bongos_buffers_model = { path = "crates/bongos_buffers_model" }
 bongos_builder = { path = "crates/bongos_builder" }
 bongos_builder_model = { path = "crates/bongos_builder_model" }
