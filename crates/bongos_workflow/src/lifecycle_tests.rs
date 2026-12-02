@@ -1732,6 +1732,8 @@ mod start_preflight_tests;
 mod start_refusal_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
+#[path = "verify_tests.rs"]
+mod verify_tests;
 
 #[test]
 fn a_lifecycle_binds_each_attempt_to_its_worktree_and_unbinds_at_a_restart() {

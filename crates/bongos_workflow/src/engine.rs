@@ -37,7 +37,8 @@ use bongos_workflow_model::definition::{AgentKind, Outcome};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{Attempt, RunSubject, RunToml, StartedBy, TodoRef};
 use bongos_workflow_model::{
-    Definition, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState, ValidationContext,
+    Definition, Event, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState,
+    ValidationContext,
 };
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Global};
@@ -2537,15 +2538,35 @@ impl WorkflowEngine {
             log::info!("workflows: run {run}, attempt {attempt} is being settled already");
             return;
         }
-        let landing = self.run_end_landing(&run, attempt, cx);
-        if matches!(landing, Ok(Some(_))) {
-            // A cancel from now on waits for the landing's end (`cancel_at_end`).
-            self.landing_ends
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert((run.clone(), attempt));
-        }
+        // The verification of the success end (`crate::run_end_checks`), from its markers: a
+        // run that may have advanced its todo goes straight to the advance's re-entry (its
+        // landing and merge are behind it), one whose checks before the advance passed to what
+        // follows them, and any other runs those checks first.
+        let state = self.lifecycle().state(&run).unwrap_or_default();
+        let verify_first = self.verifies_ends(cx) && state.advancing.is_none() && !state.pre_passed;
         let engine = self.clone();
+        if verify_first {
+            cx.spawn(async move |cx| {
+                if engine.verify_before_advance(&run, attempt, cx).await {
+                    let landing = cx.update(|cx| engine.begin_landing(&run, attempt, cx));
+                    engine
+                        .settle_after_landing(&run, attempt, landing, cx)
+                        .await;
+                }
+                engine
+                    .settling
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&(run, attempt));
+            })
+            .detach();
+            return;
+        }
+        let landing = if state.advancing.is_some() {
+            Ok(None)
+        } else {
+            self.begin_landing(&run, attempt, cx)
+        };
         cx.spawn(async move |cx| {
             engine
                 .settle_after_landing(&run, attempt, landing, cx)
@@ -2559,8 +2580,26 @@ impl WorkflowEngine {
         .detach();
     }
 
+    /// [`Self::run_end_landing`], marking a landing that began in flight, so a cancel from now
+    /// on waits for its end (`cancel_at_end`).
+    fn begin_landing(
+        &self,
+        run: &str,
+        attempt: u32,
+        cx: &mut App,
+    ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
+        let landing = self.run_end_landing(run, attempt, cx);
+        if matches!(landing, Ok(Some(_))) {
+            self.landing_ends
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((run.to_string(), attempt));
+        }
+        landing
+    }
+
     /// The number of the current attempt of `run`.
-    fn attempt_of(&self, run: &str) -> Option<u32> {
+    pub(crate) fn attempt_of(&self, run: &str) -> Option<u32> {
         let lifecycle = self.lifecycle();
         lifecycle
             .record(run)
@@ -2632,13 +2671,21 @@ impl WorkflowEngine {
         let project_end = cx.update(|_| self.lifecycle().project_end(run));
         if let Some(end) = project_end {
             // A run with no task: its merge, if it names one, and nothing of a task's.
-            let settled = cx
+            let mut settled = cx
                 .background_spawn(async move {
                     crate::lifecycle::project_settlement(&Git::new("git"), &end).await
                 })
                 .await;
             if cx.update(|_| self.attempt_of(run)) != Some(attempt) {
                 return;
+            }
+            // It has no todo to advance: the checks after the advance run once its merge and
+            // documents are in, before it ends.
+            if settled.settlement == Settlement::Succeed && cx.update(|cx| self.verifies_ends(cx)) {
+                match self.verify_after_advance(run, attempt, cx).await {
+                    Some(settlement) => settled.settlement = settlement,
+                    None => return,
+                }
             }
             let result = cx.update(|cx| {
                 let result = self.lifecycle().settle_project(run, settled);
@@ -2650,7 +2697,9 @@ impl WorkflowEngine {
             }
             return;
         }
-        let settlement = self.settlement(run, cx).await;
+        let Some(settlement) = self.settlement(run, attempt, cx).await else {
+            return;
+        };
         if cx.update(|_| self.attempt_of(run)) != Some(attempt) {
             return;
         }
@@ -2773,14 +2822,14 @@ impl WorkflowEngine {
         }
     }
 
-    async fn settlement(&self, run: &str, cx: &mut AsyncApp) -> Settlement {
+    async fn settlement(&self, run: &str, attempt: u32, cx: &mut AsyncApp) -> Option<Settlement> {
         loop {
             let Some(context) = cx.update(|cx| self.settle_context(run, cx)) else {
-                return Settlement::Fail(Failure::new(
+                return Some(Settlement::Fail(Failure::new(
                     FailureReason::WorktreeUnavailable,
                     None,
                     "the run's task is not loaded",
-                ));
+                )));
             };
             let finale = Finale::read(
                 &context.definition,
@@ -2795,14 +2844,14 @@ impl WorkflowEngine {
                 .any(|merged| merged.join == task_link::MERGE_GATE);
             let delivered = context.attempt_dir.join(DELIVERED_FILE).exists();
             match task_link::next(&finale, &context.state, merged, delivered) {
-                Next::Wait { key, question } => return Settlement::Wait { key, question },
+                Next::Wait { key, question } => return Some(Settlement::Wait { key, question }),
                 Next::Merge => {
                     let Some(request) = merge_request(&context) else {
-                        return Settlement::Fail(Failure::new(
+                        return Some(Settlement::Fail(Failure::new(
                             FailureReason::WorktreeUnavailable,
                             None,
                             "the task has no worktree and branch to merge the run into",
-                        ));
+                        )));
                     };
                     let merger = self.merger.clone();
                     let merged = cx.background_spawn(async move { merger(&request) }).await;
@@ -2812,11 +2861,11 @@ impl WorkflowEngine {
                                 self.lifecycle()
                                     .record_merge(run, task_link::MERGE_GATE, head)
                             {
-                                return Settlement::Fail(Failure::new(
+                                return Some(Settlement::Fail(Failure::new(
                                     FailureReason::WorktreeUnavailable,
                                     None,
                                     refusal.to_string(),
-                                ));
+                                )));
                             }
                         }
                         Err(refusal) => {
@@ -2824,32 +2873,60 @@ impl WorkflowEngine {
                                 MergeRefusal::Conflict(_) => FailureReason::MergeConflict,
                                 _ => FailureReason::WorktreeUnavailable,
                             };
-                            return Settlement::Fail(Failure::new(
+                            return Some(Settlement::Fail(Failure::new(
                                 reason,
                                 None,
                                 refusal.to_string(),
-                            ));
+                            )));
                         }
                     }
                 }
                 Next::Deliver => {
                     if let Some(failure) = self.deliver_all(&context, cx).await {
-                        return Settlement::Fail(failure);
+                        return Some(Settlement::Fail(failure));
                     }
                 }
                 Next::CompleteTodo => {
+                    let verify = cx.update(|cx| self.verifies_ends(cx));
+                    let advancing = context.state.advancing.clone();
                     let (task_id, todo) = (context.task_id.clone(), context.todo.clone());
+                    let command: WriteCommand = match advancing.clone() {
+                        // The advance may have happened before a crash or a wait: exactly the
+                        // todo `Advancing` named, and only while it is still open.
+                        Some(todo_id) => Box::new(move |tree, ctx| {
+                            task_link::advance_if_open(
+                                tree,
+                                ctx,
+                                &task_id,
+                                todo_id.as_deref(),
+                                &todo,
+                            )
+                        }),
+                        None => Box::new(move |tree, ctx| {
+                            task_link::complete_change(tree, ctx, &task_id, &todo)
+                        }),
+                    };
+                    if verify && advancing.is_none() {
+                        let todo_id = task_link::todo_id(context.task.as_ref(), &context.todo);
+                        if !cx.update(|_| self.mark_end(run, Event::Advancing { todo_id })) {
+                            return None;
+                        }
+                    }
                     let write = cx.update(|cx| {
                         self.writes.write(
                             WorkContext::new(task_link::by(&context.workflow), now()),
-                            Box::new(move |tree, ctx| {
-                                task_link::complete_change(tree, ctx, &task_id, &todo)
-                            }),
+                            command,
                             cx,
                         )
                     });
                     let result = write.await;
-                    if result.is_ok() {
+                    let advanced = match &result {
+                        Err(bongos_work::WriteError::Refused(reason)) => {
+                            reason == task_link::ALREADY_ADVANCED
+                        }
+                        other => other.is_ok(),
+                    };
+                    if advanced {
                         // The hooks look at the run's worktree, so the run ends only after them.
                         let hooks = cx.update(|cx| {
                             CompletionHooks::after_complete(
@@ -2870,9 +2947,20 @@ impl WorkflowEngine {
                             );
                         }
                     }
-                    return match task_link::completed(&context.state, &result) {
-                        Completed::Done => Settlement::Succeed,
-                        Completed::Wait { key, question } => Settlement::Wait { key, question },
+                    let completed = if advanced {
+                        Completed::Done
+                    } else {
+                        task_link::completed(&context.state, &result)
+                    };
+                    return match completed {
+                        // The checks after the advance, before the run ends.
+                        Completed::Done if verify => {
+                            self.verify_after_advance(run, attempt, cx).await
+                        }
+                        Completed::Done => Some(Settlement::Succeed),
+                        Completed::Wait { key, question } => {
+                            Some(Settlement::Wait { key, question })
+                        }
                     };
                 }
             }

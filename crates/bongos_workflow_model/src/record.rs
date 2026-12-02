@@ -23,6 +23,37 @@ use crate::inputs::InputValue;
 /// The `schema` of `run.toml` this crate writes.
 pub const RUN_SCHEMA: u32 = 1;
 
+/// The node of the pseudo key the verification processes of a run's success end run under: no
+/// definition names a node with a `/`.
+pub const VERIFY_PRE_NODE: &str = "verify/pre";
+
+/// The two phases of a success end's verification: before the advance of the run's todo, and
+/// after it and the completion hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyPhase {
+    Pre,
+    Post,
+}
+
+/// How a phase of a success end's verification came out (`Verified`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyOutcome {
+    /// Every check of the phase passed.
+    Passed,
+    /// A person took the run on past the phase.
+    PassedByPerson { by: String },
+    /// A check failed the run.
+    Failed(Failure),
+}
+
+impl VerifyOutcome {
+    pub fn passed(&self) -> bool {
+        matches!(self, Self::Passed | Self::PassedByPerson { .. })
+    }
+}
+
 /// One node instance: the node, the fan-out branch it runs in (outermost fan first, as `(fan node,
 /// item index)` pairs) and its pass (1 for the first, counted up by loops).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -40,6 +71,17 @@ impl NodeKey {
             branch: Vec::new(),
             pass,
         }
+    }
+
+    /// The pseudo key the processes of a run's checks before its advance run under
+    /// ([`VERIFY_PRE_NODE`]): recorded like a node's try, but no node of the run.
+    pub fn verify_pre() -> Self {
+        Self::new(VERIFY_PRE_NODE, 1)
+    }
+
+    /// Whether this is the pseudo key of the run's verification processes.
+    pub fn is_verify(&self) -> bool {
+        self.node == VERIFY_PRE_NODE && self.branch.is_empty()
     }
 
     pub fn in_branch(mut self, fan: impl Into<String>, index: u32) -> Self {
@@ -361,6 +403,24 @@ pub enum Event {
     /// before the run's own `EnvWaitStarted`, so a reload keeps the wait.
     StartDeferred {
         trees: DeferredStart,
+    },
+    /// The run, held at its success end, runs the checks of `phase`. A reload re-runs the phase
+    /// from its start unless it was verified since.
+    Verifying {
+        phase: VerifyPhase,
+    },
+    /// The checks of `phase` came out as `outcome`. A passed `Pre` is never run again for this
+    /// success end; a passed `Post` with no `Ended` after it is ended succeeded at a reload.
+    Verified {
+        phase: VerifyPhase,
+        outcome: VerifyOutcome,
+    },
+    /// Appended immediately before the write that advances the run's todo `todo_id` (its stable
+    /// id; absent for a todo written before todos had ids): from here the advance may have
+    /// happened, so a reload advances that todo only if it is still open.
+    Advancing {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        todo_id: Option<String>,
     },
 }
 
@@ -1207,6 +1267,21 @@ pub struct RunState {
     pub usage_wait_seconds: u64,
     /// The last usage limit each key's try stopped at (`UsageLimited`).
     pub usage_limits: BTreeMap<NodeKey, UsageLimitStop>,
+    /// The phase of the success end's checks running now: set by `Verifying`, cleared by the
+    /// phase's `Verified`, by `Ended` and by a new start of a node.
+    pub verifying: Option<VerifyPhase>,
+    /// Set by a passed `Verified { Pre }`: the checks before the advance never run again for
+    /// this success end. Cleared only by a new start of a node (the run went on working).
+    pub pre_passed: bool,
+    /// Set by a passed `Verified { Post }`, cleared by `Verifying { Post }`, `Ended` and a new
+    /// start: the run passed every check and only its `Ended` is missing.
+    pub post_passed: bool,
+    /// Set by `Advancing`, cleared by `Ended` and a new start: the advance of the run's todo
+    /// (the inner value is its id) may have happened.
+    pub advancing: Option<Option<String>>,
+    /// The verification process running now under [`NodeKey::verify_pre`], never among
+    /// `running`: no node of the run.
+    pub verify_running: Option<RunningNode>,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -1405,7 +1480,9 @@ pub fn replay(events: &[Event]) -> RunState {
             continue;
         }
         // A start gate's wait on a retry step's key reopens a failed end as the start would have.
+        // A verification process is no start of a node.
         if state.ended.is_some()
+            && !matches!(event, Event::NodeStarted { key, .. } if key.is_verify())
             && matches!(
                 event,
                 Event::NodeStarted { .. }
@@ -1419,6 +1496,7 @@ pub fn replay(events: &[Event]) -> RunState {
         if retry_pending
             && let Event::NodeStarted { key, .. } | Event::EnvWaitStarted { key: Some(key), .. } =
                 event
+            && !key.is_verify()
         {
             let failed = state
                 .finished
@@ -1463,7 +1541,39 @@ fn apply(state: &mut RunState, event: &Event) {
             try_number,
             pid,
             pid_start_time,
+        } if key.is_verify() => {
+            state.verify_running = Some(RunningNode {
+                try_number: *try_number,
+                pid: *pid,
+                pid_start_time: *pid_start_time,
+            });
+        }
+        Event::NodeFinished {
+            key,
+            try_number,
+            cost_usd,
+            ..
+        } if key.is_verify() => {
+            if state
+                .verify_running
+                .as_ref()
+                .is_some_and(|running| running.try_number == *try_number)
+            {
+                state.verify_running = None;
+            }
+            state.cost_usd += cost_usd;
+        }
+        Event::NodeStarted {
+            key,
+            try_number,
+            pid,
+            pid_start_time,
         } => {
+            // The run went on working: its success end, when it comes, is verified anew.
+            state.verifying = None;
+            state.pre_passed = false;
+            state.post_passed = false;
+            state.advancing = None;
             state.interrupted.remove(key);
             state.held.remove(key);
             state.env_cleared.remove(key);
@@ -1573,6 +1683,12 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::Interrupted { keys } => {
             for key in keys {
+                if key.is_verify() {
+                    // A stopped verification process leaves nothing to resume: its phase
+                    // re-runs from its start.
+                    state.verify_running = None;
+                    continue;
+                }
                 let running = state.running.remove(key);
                 state.interrupted.insert(key.clone(), running);
             }
@@ -1586,7 +1702,28 @@ fn apply(state: &mut RunState, event: &Event) {
             state.ended = Some((*end, with_key(failure)));
             state.ending = None;
             state.end_note = note.clone();
+            state.verifying = None;
+            state.post_passed = false;
+            state.advancing = None;
         }
+        Event::Verifying { phase } => {
+            state.verifying = Some(*phase);
+            if *phase == VerifyPhase::Post {
+                state.post_passed = false;
+            }
+        }
+        Event::Verified { phase, outcome } => {
+            if state.verifying == Some(*phase) {
+                state.verifying = None;
+            }
+            if outcome.passed() {
+                match phase {
+                    VerifyPhase::Pre => state.pre_passed = true,
+                    VerifyPhase::Post => state.post_passed = true,
+                }
+            }
+        }
+        Event::Advancing { todo_id } => state.advancing = Some(todo_id.clone()),
         Event::GraphEditsStaged {
             key,
             try_number,

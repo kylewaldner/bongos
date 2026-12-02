@@ -157,6 +157,19 @@ impl Runner for SharedRunner {
             .start(run, definition, key, try_number)
     }
 
+    fn start_process(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        request: &crate::runtime::ProcessRequest,
+    ) -> Result<crate::process::ProcessRecord, bongos_workflow_model::Failure> {
+        self.0
+            .lock()
+            .unwrap()
+            .start_process(run, key, try_number, request)
+    }
+
     fn poll(&mut self) -> Vec<crate::runtime::Finish> {
         self.0.lock().unwrap().poll()
     }
