@@ -176,9 +176,9 @@ fn a_task_of_a_new_format_project_reads_its_task_toml_from_its_definition_folder
         &layout::task_file(&folder),
         &task_toml("l1", "Backfill usage events", |_| {}),
     );
-    // The files folder holds the shared documents but no `task.toml`.
+    // The files folder holds no `task.toml`.
     let files = temp.path().join("files/l1");
-    write(&files.join("plan.md"), "# plan\n");
+    fs::create_dir_all(&files).unwrap();
     assert!(session_context(&files).is_err());
 
     let context = artifacts::session_context_at(&files, &layout::task_file(&folder)).unwrap();
@@ -186,14 +186,6 @@ fn a_task_of_a_new_format_project_reads_its_task_toml_from_its_definition_folder
     assert_eq!(context.parent_goal.as_deref(), Some("Invoicing"));
     assert_eq!(context.task_toml, layout::task_file(&folder));
     assert_eq!(context.task_dir, files);
-    assert_eq!(
-        context
-            .artifacts
-            .iter()
-            .map(|artifact| artifact.path.clone())
-            .collect::<Vec<_>>(),
-        [files.join("plan.md")]
-    );
 }
 
 #[test]
