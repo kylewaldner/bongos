@@ -1094,3 +1094,302 @@ fn the_emacs_keymaps_bind_no_null() {
         }
     }
 }
+
+/// Hints the Emacs profile shows whose keys, in some focus path, also start a longer chord, so the
+/// key runs its action only after the pending-key timeout. Each entry is
+/// `(platform, action, keys, stacks, reason)`: `stacks` is the number of shipped focus paths where
+/// the mismatch shows on that platform (`"both"` is not used: the counts differ). The test fails when
+/// the count of an entry changes (a new focus path regressing a listed action and key, or one
+/// fixed), so the table cannot go stale.
+const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
+    ("linux", "emacs::GotoLine", "alt-g", 58, PREFIX_KEPT),
+    ("linux", "emacs::KillLine", "ctrl-k", 54, PREFIX_KEPT),
+    (
+        "linux",
+        "keymap_editor::CopyAction",
+        "ctrl-c",
+        2,
+        PREFIX_KEPT,
+    ),
+    (
+        "linux",
+        "keymap_editor::OpenCreateKeybindingModal",
+        "ctrl-k",
+        2,
+        PREFIX_KEPT,
+    ),
+    ("linux", "query_replace::Help", "ctrl-h", 2, PREFIX_KEPT),
+    ("linux", "terminal::SendKeystroke", "ctrl-c", 3, PREFIX_KEPT),
+    (
+        "linux",
+        "variable_list::CopyVariableValue",
+        "ctrl-c",
+        1,
+        PREFIX_KEPT,
+    ),
+    ("linux", "markdown::Copy", "ctrl-c", 1, PREFIX_KEPT),
+    (
+        "linux",
+        "markdown::CopyAsMarkdown",
+        "ctrl-c",
+        1,
+        PREFIX_KEPT,
+    ),
+    ("linux", "menu::Cancel", "ctrl-c", 3, PREFIX_KEPT),
+    ("linux", "navigation::KillBuffer", "ctrl-k", 1, PREFIX_KEPT),
+    (
+        "linux",
+        "notebook::InterruptKernel",
+        "ctrl-c",
+        2,
+        PREFIX_KEPT,
+    ),
+    ("linux", "pane::SplitLeft", "ctrl-h", 4, PREFIX_KEPT),
+    ("linux", "pane::SplitUp", "ctrl-k", 4, PREFIX_KEPT),
+    ("linux", "project_panel::Copy", "ctrl-c", 3, PREFIX_KEPT),
+    ("macos", "emacs::KeyboardQuit", "ctrl-g", 1, PREFIX_KEPT),
+    (
+        "macos",
+        "keymap_editor::OpenCreateKeybindingModal",
+        "super-k",
+        2,
+        PREFIX_KEPT,
+    ),
+    ("macos", "menu::Cancel", "ctrl-c", 4, PREFIX_KEPT),
+    ("macos", "pane::SplitUp", "super-k", 4, PREFIX_KEPT),
+    ("macos", "query_replace::Help", "ctrl-h", 2, PREFIX_KEPT),
+    (
+        "macos",
+        "recent_projects::ToggleActionsMenu",
+        "super-k",
+        1,
+        PREFIX_KEPT,
+    ),
+    ("macos", "terminal::Clear", "super-k", 4, PREFIX_KEPT),
+    ("macos", "terminal::SendKeystroke", "ctrl-c", 3, PREFIX_KEPT),
+];
+
+/// The reason for the entries above: the key also starts an inherited chord that the drops
+/// snapshot keeps (a partial ghost, a ghost only in some views), so in those views the key runs its
+/// action only after the pending-key timeout. A follow-up should drop or rebind those chords.
+const PREFIX_KEPT: &str = "the key also starts a kept inherited chord";
+
+fn collect_menu_actions(items: &[gpui::MenuItem], out: &mut Vec<Box<dyn gpui::Action>>) {
+    for item in items {
+        match item {
+            gpui::MenuItem::Action { action, .. } => out.push(action.boxed_clone()),
+            gpui::MenuItem::Submenu(menu) => collect_menu_actions(&menu.items, out),
+            gpui::MenuItem::Separator | gpui::MenuItem::SystemMenu(_) => {}
+        }
+    }
+}
+
+fn strokes_of(binding: &KeyBinding) -> Vec<Keystroke> {
+    binding
+        .keystrokes()
+        .iter()
+        .map(|keystroke| keystroke.inner().clone())
+        .collect()
+}
+
+/// What the UI shows as the key of an action in a focus path, as menus and the palette compute it:
+/// the last binding listed for the action that is enabled in the path and is the first binding to
+/// run for its own keys (a shadowed binding is skipped, like gpui's shadow rule).
+fn hint_for(
+    resolver: &Resolver,
+    action: &dyn gpui::Action,
+    contexts: &[KeyContext],
+) -> Option<KeyBinding> {
+    resolver
+        .0
+        .bindings_for_action(action)
+        .filter(|binding| {
+            binding
+                .predicate()
+                .is_none_or(|predicate| predicate.depth_of(contexts).is_some())
+        })
+        .rfind(|binding| {
+            let (bindings, _) = resolver
+                .0
+                .bindings_for_input(&strokes_of(binding), contexts);
+            bindings
+                .first()
+                .is_some_and(|first| first.action().partial_eq(action))
+        })
+        .cloned()
+}
+
+/// Whether the action has any binding enabled in the path.
+fn has_binding_in(resolver: &Resolver, action: &dyn gpui::Action, contexts: &[KeyContext]) -> bool {
+    resolver.0.bindings_for_action(action).any(|binding| {
+        binding
+            .predicate()
+            .is_none_or(|predicate| predicate.depth_of(contexts).is_some())
+    })
+}
+
+/// What a mismatch is: `(action, stack, keys, what is wrong)`.
+type HintMismatch = (String, String, String, String);
+
+/// Checks every action of the menus, and every action the profile binds (so every command-palette
+/// action that shows a key), in every shipped stack where it has a binding. A hint shown by the UI
+/// already resolves to its action first (`hint_for` skips shadowed bindings), so what is left to
+/// find is a hint whose keys also start a longer chord: the key then waits for the pending-key
+/// timeout. A command whose every binding in a stack is shadowed shows no hint there and is not
+/// checked. Returns the mismatches and how many hints were checked.
+fn hint_mismatches(
+    parts: &[(PartKind, Vec<KeyBinding>)],
+    cx: &mut TestAppContext,
+) -> (Vec<HintMismatch>, usize) {
+    let resolver = Resolver::new(parts);
+    let mut actions: Vec<Box<dyn gpui::Action>> = Vec::new();
+    cx.update(|cx| {
+        for menu in crate::zed::app_menus::app_menus(cx) {
+            collect_menu_actions(&menu.items, &mut actions);
+        }
+    });
+    let menu_count = actions.len();
+    for binding in parts.iter().flat_map(|(_, bindings)| bindings) {
+        if !gpui::is_no_action(binding.action()) && !gpui::is_unbind(binding.action()) {
+            actions.push(binding.action().boxed_clone());
+        }
+    }
+    assert!(menu_count > 20, "the menus yielded {menu_count} actions");
+
+    let mut mismatches = BTreeSet::new();
+    let mut checked = 0;
+    let mut seen: Vec<&dyn gpui::Action> = Vec::new();
+    for action in &actions {
+        if seen.iter().any(|other| other.partial_eq(action.as_ref())) {
+            continue;
+        }
+        seen.push(action.as_ref());
+        for stack in SHIPPED_CONTEXT_STACKS {
+            let contexts: Vec<KeyContext> = stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            // The action does not apply in a stack where nothing binds it.
+            if !has_binding_in(&resolver, action.as_ref(), &contexts) {
+                continue;
+            }
+            // With every binding shadowed the UI shows no key, which is no false hint.
+            let Some(hint) = hint_for(&resolver, action.as_ref(), &contexts) else {
+                continue;
+            };
+            checked += 1;
+            // The hinted keys must run the action at once, not wait for a longer chord.
+            let continues = !resolver
+                .0
+                .possible_next_bindings_for_input(&strokes_of(&hint), &contexts)
+                .is_empty();
+            if continues {
+                mismatches.insert((
+                    action.name().to_string(),
+                    stack.join(" > "),
+                    keys_of(&hint),
+                    "nothing until the chord's timeout: the keys are also a prefix".to_string(),
+                ));
+            }
+        }
+    }
+    (mismatches.into_iter().collect(), checked)
+}
+
+fn covers_platform(entry: &str, platform: &str) -> bool {
+    entry == "both" || entry == platform
+}
+
+fn known_mismatch(platform: &str, action: &str, keys: &str) -> bool {
+    KNOWN_HINT_MISMATCHES
+        .iter()
+        .any(|known| covers_platform(known.0, platform) && known.1 == action && known.2 == keys)
+}
+
+fn assert_hints_resolve(macos: bool, meta: MetaModifier, cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let platform = if macos { "macos" } else { "linux" };
+    let parts = cx.update(|cx| load_parts(BaseKeymap::Emacs, false, macos, meta, true, cx));
+    let (mismatches, checked) = hint_mismatches(&parts, cx);
+    assert!(checked > 100, "only {checked} hints were checked");
+    let unknown: Vec<String> = mismatches
+        .iter()
+        .filter(|(action, _, keys, _)| !known_mismatch(platform, action, keys))
+        .map(|(action, stack, keys, runs)| {
+            format!("{platform} {action} shows {keys:?} in {stack}, which runs: {runs}")
+        })
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "a key hint waits for a longer chord; fix the keymap or the filter:\n{}",
+        unknown.join("\n")
+    );
+    let mut stale = Vec::new();
+    for known in KNOWN_HINT_MISMATCHES
+        .iter()
+        .filter(|known| covers_platform(known.0, platform))
+    {
+        let stacks = mismatches
+            .iter()
+            .filter(|(action, _, keys, _)| action == known.1 && keys == known.2)
+            .count();
+        if stacks != known.3 {
+            stale.push(format!(
+                "{platform}: {} shows {} in {stacks} stacks, KNOWN_HINT_MISMATCHES lists {}",
+                known.1, known.2, known.3
+            ));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "update the entries:\n{}",
+        stale.join("\n")
+    );
+}
+
+#[gpui::test]
+async fn hints_run_their_action_on_linux(cx: &mut TestAppContext) {
+    assert_hints_resolve(false, MetaModifier::Alt, cx);
+}
+
+#[gpui::test]
+async fn hints_run_their_action_on_macos_with_option_as_meta(cx: &mut TestAppContext) {
+    assert_hints_resolve(true, MetaModifier::Alt, cx);
+}
+
+#[gpui::test]
+async fn the_hint_check_reports_a_partial_ghost(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let stack = "Workspace > Pane > Editor mode=full extension=kt";
+    let parts =
+        cx.update(|cx| load_parts(BaseKeymap::Emacs, false, false, MetaModifier::Alt, true, cx));
+    let (clean, _) = hint_mismatches(&parts, cx);
+    assert!(
+        !clean
+            .iter()
+            .any(|(action, in_stack, keys, _)| action == "editor::MoveDown"
+                && in_stack == stack
+                && keys == "ctrl-n"),
+        "MoveDown already mismatches without the injected row"
+    );
+    // An inherited chord that starts with C-n: the hint of MoveDown must now wait.
+    let injected = cx.update(|cx| {
+        match KeymapFile::load(
+            r#"[{"context": "Editor", "bindings": {"ctrl-n x": "editor::Cut"}}]"#,
+            cx,
+        ) {
+            KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            _ => panic!("the injected row does not load"),
+        }
+    });
+    let mut parts = parts;
+    parts.push((PartKind::Inherited, injected));
+    let (mismatches, _) = hint_mismatches(&parts, cx);
+    let found = mismatches
+        .iter()
+        .find(|(action, in_stack, keys, _)| {
+            action == "editor::MoveDown" && in_stack == stack && keys == "ctrl-n"
+        })
+        .unwrap_or_else(|| panic!("the injected chord was not reported: {mismatches:?}"));
+    assert!(found.3.contains("also a prefix"), "{found:?}");
+}
