@@ -3,6 +3,7 @@
 //! commands are hidden from the palette and only echo that scratch notes are off.
 
 mod actions;
+mod list_view;
 mod note_view;
 mod notes;
 mod settings;
@@ -13,9 +14,12 @@ pub use actions::{
     NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, register, scratch, scratch_list,
 };
 pub use bongos_scratch_model::{NoteId, ScratchClock, ScratchDirs, SystemClock};
+pub use list_view::{
+    LOADING_TEXT, SORT_CHOICES, SORT_HOST, ScratchListEvent, ScratchListView, list_tab,
+};
 pub use note_view::{NoteView, UNTITLED_NOTE, note_tab, open_note};
 pub use notes::{
-    NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, ScratchNotes, ScratchNotesEvent, init_notes,
+    NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, NoteList, ScratchNotes, ScratchNotesEvent, init_notes,
 };
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 
@@ -26,6 +30,8 @@ pub fn init(cx: &mut App) {
     actions::declare_prefix_meanings(cx);
 }
 
+#[cfg(test)]
+mod list_view_tests;
 #[cfg(test)]
 mod note_view_tests;
 #[cfg(test)]
