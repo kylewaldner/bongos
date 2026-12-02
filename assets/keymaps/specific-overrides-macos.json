@@ -280,6 +280,30 @@
       "n": "menu::SelectNext",
     },
   },
+  // The scratch notes list, on the row at point. `s` and `d` act through the same prompts as
+  // `scratch: sort` and `scratch: delete`.
+  {
+    "context": "ScratchList",
+    "bindings": {
+      "enter": "scratch_list::Open",
+      "s": "scratch::Sort",
+      "d": "scratch::Delete",
+      "g": "scratch_list::Refresh",
+      "q": "scratch_list::Close",
+      "j": "menu::SelectNext",
+      "n": "menu::SelectNext",
+      "ctrl-n": "menu::SelectNext",
+      "down": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+      "p": "menu::SelectPrevious",
+      "ctrl-p": "menu::SelectPrevious",
+      "up": "menu::SelectPrevious",
+      "home": "menu::SelectFirst",
+      "alt-<": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "alt->": "menu::SelectLast",
+    },
+  },
   // Markdown table cells, while point is on a table row (`markdown_table` is set by the markdown
   // addon). A snippet tabstop, an edit prediction, a completion menu and a code action menu keep
   // `tab` and `shift-tab`, as in code.
