@@ -11,6 +11,9 @@ const DEFINED: &str = "default.json defines every `unattended_runs` setting";
 pub struct UnattendedRunsSettings {
     /// Whether unattended runs are on.
     pub enabled: bool,
+    /// The user default of whether a run is unattended (`runs_unattended`), under a project's
+    /// `runs.unattended`.
+    pub runs_unattended: bool,
     /// How long between checks of whether a wait has cleared (`wait.recheck_seconds`).
     pub recheck: Duration,
     /// How many cleanups run before a disk below its floor asks a person (`wait.cleanup_tries`).
@@ -31,6 +34,7 @@ impl Settings for UnattendedRunsSettings {
         let minutes = |minutes: u64| seconds(minutes.saturating_mul(60));
         Self {
             enabled: unattended.enabled.expect(DEFINED),
+            runs_unattended: unattended.runs_unattended.expect(DEFINED),
             recheck: Duration::from_secs(wait.recheck_seconds.expect(DEFINED).max(1)),
             cleanup_tries: wait.cleanup_tries.expect(DEFINED),
             usage: UsageSchedule {

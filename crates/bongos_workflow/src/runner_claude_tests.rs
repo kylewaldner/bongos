@@ -164,6 +164,7 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         usage_limit_patterns: Vec::new(),
         confinement: None,
         env: Vec::new(),
+        fenced: false,
     }
 }
 
@@ -1151,4 +1152,99 @@ fn commit_reaches_the_shared_branch(probe: impl FnOnce(&Path) -> Option<SandboxP
             .any(|line| line == "git imported: refs/heads/run"),
         "{log}"
     );
+}
+
+/// The stream of a clean run whose final event has `text` and, when given, a structured output.
+fn stream_of(text: &str, structured: Option<Value>) -> String {
+    let mut result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": text,
+        "session_id": SESSION,
+        "total_cost_usd": 0.01,
+    });
+    if let Some(structured) = structured {
+        result["structured_output"] = structured;
+    }
+    format!("{result}\n")
+}
+
+fn classify_text(node: &ClaudeNode, stream: &str) -> Result<Value, bongos_workflow_model::Failure> {
+    classify(
+        &key("triage"),
+        node,
+        "claude",
+        true,
+        stream,
+        "",
+        Exit::Code(0),
+    )
+    .outcome
+}
+
+#[test]
+fn a_fenced_block_after_prose_is_the_result() {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let text = "Looks small.\n\n```json\n{\"mode\": \"one-shot\", \"why\": \"tiny\"}\n```\n";
+    let value = classify_text(&node, &stream_of(text, None)).unwrap();
+    assert_eq!(value, json!({ "mode": "one-shot", "why": "tiny" }));
+}
+
+#[test]
+fn a_fenced_result_that_fails_the_schema_names_the_path_and_value() {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let text = "```json\n{\"mode\": \"maybe\", \"why\": \"tiny\"}\n```";
+    let failure = classify_text(&node, &stream_of(text, None)).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::NodeOutputInvalid);
+    assert!(
+        failure.detail.contains("`/mode`") && failure.detail.contains("\"maybe\""),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn engine_fields_pass_the_schema_and_stay_in_the_result() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let plain = classify_text(
+        &node,
+        &stream_of(
+            "",
+            Some(
+                json!({ "mode": "planned", "why": "w", "bongos_stop": { "item": "a", "detail": "b" } }),
+            ),
+        ),
+    );
+    assert!(plain.is_err(), "the plain schema refuses engine fields");
+    node.schema = std::sync::Arc::new(node.schema.with_engine_fields(false).unwrap());
+    let value = classify_text(
+        &node,
+        &stream_of(
+            "",
+            Some(json!({ "mode": "planned", "why": "w", "bongos_stop": { "item": "a", "detail": "b" } })),
+        ),
+    )
+    .unwrap();
+    assert_eq!(value["bongos_stop"], json!({ "item": "a", "detail": "b" }));
+    assert_eq!(value["mode"], "planned");
+}
+
+#[test]
+fn a_fenced_result_node_gets_no_json_schema_flag() {
+    let home = TempDir::new().unwrap();
+    let cli = cli(&[], home.path());
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    assert!(
+        cli.args(&node, Path::new("system.md"))
+            .contains(&"--json-schema".to_string())
+    );
+    node.fenced = true;
+    let args = cli.args(&node, Path::new("system.md"));
+    assert!(!args.contains(&"--json-schema".to_string()));
+    assert!(args.contains(&"--append-system-prompt-file".to_string()));
 }

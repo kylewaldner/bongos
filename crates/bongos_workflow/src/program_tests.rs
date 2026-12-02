@@ -190,6 +190,7 @@ impl Fixture {
             script: script_path,
             output: declared.output.clone(),
             schema: declared.schema.clone(),
+            failure_reasons: Vec::new(),
             permissions: declared.permissions.clone().unwrap_or_default(),
             caps: ProgramCaps::resolve(declared, &settings),
             polls: declared
@@ -2506,6 +2507,37 @@ fn a_bad_script_result_gets_the_one_validation_message() {
         outcome.unwrap_err().detail,
         "Result failed validation at `/status`: expected one of \"one-shot\", \"planned\", \"waiting\", \"done\", got \"maybe\""
     );
+}
+
+#[test]
+fn a_declared_bongos_failure_result_fails_the_node_with_its_class() {
+    use bongos_workflow_model::FailureClass;
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let mut node = fixture.node("pass");
+    node.failure_reasons = vec![("flaky_vpn".to_string(), FailureClass::Environment)];
+    let classify = |node: &ProgramNode, text: &str| {
+        crate::runner_program::classify(
+            &key(),
+            node,
+            crate::runner_program::Exit::Code(0),
+            false,
+            &crate::runner_program::DenialLog::ended(Vec::new()),
+            crate::runner_program::ResultFile::Text(text.to_string()),
+            "",
+        )
+    };
+    let failure = classify(&node, "{\"bongos_failure\": \"flaky_vpn\"}").unwrap_err();
+    assert_eq!(failure.reason, FailureReason::ProgramDeclared);
+    assert_eq!(failure.class, FailureClass::Environment);
+    assert_eq!(failure.detail, "flaky_vpn");
+    assert_eq!(failure.node, Some(key()));
+    let unknown = classify(&node, "{\"bongos_failure\": \"other\"}").unwrap_err();
+    assert_eq!(unknown.reason, FailureReason::ProgramResultInvalid);
+    // A null `bongos_failure` is absent: the result is checked as the schema says.
+    let nulled = classify(&node, "{\"status\": \"done\", \"bongos_failure\": null}");
+    assert!(nulled.is_ok(), "{nulled:?}");
 }
 
 /// Starts `node` and returns the refusal, checking that nothing of the try was written.

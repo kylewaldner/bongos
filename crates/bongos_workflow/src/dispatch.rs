@@ -48,6 +48,28 @@ pub struct RunnerSnapshot {
     pub agent_confinement: AgentConfinementSettings,
     /// `unattended_runs.usage_limit_patterns`.
     pub usage_limit_patterns: Vec<String>,
+    /// The texts appended to an agent's system file by whether the run is unattended; empty until
+    /// the app fills them.
+    pub unattended_texts: UnattendedTexts,
+}
+
+/// The two texts that explain the engine-owned result fields to an agent, one for an unattended
+/// run and one for an attended run. Empty texts append nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnattendedTexts {
+    pub unattended: String,
+    pub attended: String,
+}
+
+impl UnattendedTexts {
+    /// The text for a run that is `unattended` or not.
+    pub fn for_run(&self, unattended: bool) -> &str {
+        if unattended {
+            &self.unattended
+        } else {
+            &self.attended
+        }
+    }
 }
 
 impl RunnerSnapshot {
