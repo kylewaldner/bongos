@@ -112,4 +112,42 @@
       "ctrl-c k": "keymap_editor::OpenCreateKeybindingModal",
     },
   },
+  {
+    // The `ctrl-c <key>` rows above make a lone `ctrl-c` wait for a second key; a menu or picker
+    // opened inside these surfaces still cancels at once.
+    "context": "AcpThread > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ProjectSearchBar > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ProjectSearchView > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ImageViewer > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "NotebookEditor > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
+  {
+    "context": "KeymapEditor > menu",
+    "bindings": {
+      "ctrl-c": "menu::Cancel",
+    },
+  },
 ]

@@ -487,8 +487,7 @@ fn unreachable(
             PALETTE_REACHABLE
                 .iter()
                 .any(|name| context.split(' ').next() == Some(*name))
-        })
-            && first(&keymap, "cmd-x", contexts) == Some("command_palette::Toggle");
+        }) && first(&keymap, "cmd-x", contexts) == Some("command_palette::Toggle");
         if !(by_menu || by_key || by_palette) {
             failures.push(format!("`{context}` {keys} {name} in {contexts:?}"));
         }
@@ -704,7 +703,18 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         Some("emacs::CopyFromAbove")
     );
     const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
-    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..], &SETTINGS_MENU[..]] {
+    const SURFACE_MENUS: [[&str; 2]; 6] = [
+        ["AcpThread", "menu"],
+        ["ProjectSearchBar", "menu"],
+        ["ProjectSearchView", "menu"],
+        ["ImageViewer", "menu"],
+        ["NotebookEditor", "menu"],
+        ["KeymapEditor", "menu"],
+    ];
+    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..], &SETTINGS_MENU[..]]
+        .into_iter()
+        .chain(SURFACE_MENUS.iter().map(|c| &c[..]))
+    {
         let (actions, pending) =
             super::keybinding_profile_tests::resolve(&keymap, "ctrl-c", contexts);
         assert_eq!(actions.first(), Some(&"menu::Cancel"), "{contexts:?}");
