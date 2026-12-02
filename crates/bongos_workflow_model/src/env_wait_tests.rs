@@ -227,6 +227,65 @@ fn attention_puts_a_person_first_then_the_environment() {
 }
 
 #[test]
+fn a_cleared_gate_wait_after_a_task_failure_still_counts_that_failure_against_retries() {
+    let definition = parse(SINGLE).unwrap();
+    let limits = Limits {
+        retries: 1,
+        ..Limits::default()
+    };
+    // The key's last try failed on its own; a start gate then made its retry wait.
+    let mut events = vec![
+        Event::Created,
+        started("work", 1),
+        failed("work", 1, FailureReason::AgentExitedNonzero),
+        Event::EnvWaitStarted {
+            key: Some(key("work")),
+            wait: wait(WaitAction::Wait),
+        },
+        Event::EnvWaitCleared {
+            key: Some(key("work")),
+            by: ClearedBy::Probe,
+        },
+    ];
+    let state = replay(&events);
+    assert!(state.env_waited_finishes.is_empty(), "a task failure counts");
+    assert_eq!(
+        step(&definition, &state, &limits, 6),
+        [Command::Start(key("work"))]
+    );
+    // Its one retry is spent: a second task failure fails the branch.
+    events.push(started("work", 2));
+    events.push(failed("work", 2, FailureReason::AgentExitedNonzero));
+    let commands = step(&definition, &replay(&events), &limits, 6);
+    assert!(
+        matches!(&commands[..], [Command::End { failure: Some(failure), .. }] if failure.reason == FailureReason::AgentExitedNonzero),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn a_gate_wait_on_a_retry_step_reopens_a_failed_run_and_resets_the_keys_retries() {
+    let events = vec![
+        Event::Created,
+        started("work", 1),
+        failed("work", 1, FailureReason::AgentExitedNonzero),
+        Event::Ended {
+            state: crate::record::EndState::Failed,
+            failure: None,
+            note: None,
+        },
+        Event::EnvWaitStarted {
+            key: Some(key("work")),
+            wait: wait(WaitAction::Wait),
+        },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ended, None);
+    assert_eq!(state.retry_floors[&key("work")], 1);
+    assert!(state.env_waits.contains_key(&Some(key("work"))));
+}
+
+#[test]
 fn a_waiting_run_gets_no_command_and_a_cleared_key_starts_again() {
     let definition = parse(SINGLE).unwrap();
     let limits = Limits {
