@@ -9,6 +9,8 @@
 //!   profile, the environment facts and the last verify, with no secret value.
 //! - `project profile: install` picks a profile of master and opens its confirmation view
 //!   (see [`crate::install_view`]); a prefix argument opens it to show only.
+//! - `project profile: uninstall` and `project profile: show installed` (see
+//!   [`crate::installed_view`]).
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
@@ -40,6 +42,11 @@ pub mod project_profile {
             /// Picks a project profile of master and shows what installing it does, for review
             /// and confirmation; with a prefix argument it only shows it.
             Install,
+            /// Shows what uninstalling the installed project profile removes, keeps and cannot
+            /// reverse, and uninstalls it once confirmed.
+            Uninstall,
+            /// Lists every project profile installed on this machine; `u` on a row uninstalls it.
+            ShowInstalled,
         ]
     );
 }
@@ -63,6 +70,12 @@ pub fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, _, cx: &mut Context<Workspace>| {
             watch_refusals(workspace, cx);
+            if let Some(profiles) = ProjectProfiles::try_global(cx)
+                .filter(|profiles| profiles.is_enabled())
+                .cloned()
+            {
+                crate::installed_view::show_misses(profiles.store().clone(), cx);
+            }
         },
     )
     .detach();
@@ -101,10 +114,13 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project_profile::DeepVerify>(),
         TypeId::of::<project_profile::Dump>(),
         TypeId::of::<project_profile::Install>(),
+        TypeId::of::<project_profile::Uninstall>(),
+        TypeId::of::<project_profile::ShowInstalled>(),
         TypeId::of::<project_profile_install::OpenFile>(),
         TypeId::of::<project_profile_install::Confirm>(),
         TypeId::of::<project_profile_install::InstallAnyway>(),
         TypeId::of::<project_profile_install::Cancel>(),
+        TypeId::of::<project_profile_install::UninstallRow>(),
     ]
 }
 
@@ -274,10 +290,44 @@ fn install_action(
     crate::install_view::install_command(source, project, repository, show_only, window, cx);
 }
 
+fn uninstall_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Uninstall,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(source) = crate::lane_source::global_source(cx) else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    crate::installed_view::uninstall_command(source, project, None, window, cx);
+}
+
+fn show_installed_action(
+    workspace: &mut Workspace,
+    _: &project_profile::ShowInstalled,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let enabled =
+        ProjectProfiles::try_global(cx).is_some() && ProjectProfileSettings::get_global(cx).enabled;
+    let source = crate::lane_source::global_source(cx).filter(|_| enabled);
+    let Some(source) = source else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    crate::installed_view::show_installed(source, window, cx);
+}
+
 /// Registers the handlers of the actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(verify_action);
     workspace.register_action(deep_verify_action);
     workspace.register_action(dump_action);
     workspace.register_action(install_action);
+    workspace.register_action(uninstall_action);
+    workspace.register_action(show_installed_action);
 }

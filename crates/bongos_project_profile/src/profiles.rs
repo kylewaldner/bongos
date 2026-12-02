@@ -79,6 +79,14 @@ pub enum ProfileEvent {
         scope: PreflightScope,
         problems: Vec<Problem>,
     },
+    /// An uninstall of profile `slug` of `project` ran; `report` is its result line
+    /// ("Removed 4, kept 1, not reversed 1") and `removed` whether its manifest was deleted.
+    Uninstalled {
+        project: String,
+        slug: String,
+        report: String,
+        removed: bool,
+    },
 }
 
 /// The time verify reports carry; the machine's clock unless a test sets one.

@@ -259,6 +259,84 @@ impl Store {
     pub fn manifest_path(&self, project: &str, slug: &str) -> Result<PathBuf> {
         Ok(self.profile_dir(project, slug)?.join(MANIFEST_FILE))
     }
+
+    /// Deletes the manifest of profile `slug` of `project`; one that is already gone is no
+    /// error. Only an uninstall that ran every line calls this.
+    pub fn remove_manifest(&self, project: &str, slug: &str) -> Result<()> {
+        let file = self.manifest_path(project, slug)?;
+        match std::fs::remove_file(&file) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("removing {}", file.display())),
+        }
+    }
+
+    /// Every `manifest.toml` under the store, by project id and slug, each parsed or with why
+    /// it cannot be read.
+    pub fn installed(&self) -> Vec<Installed> {
+        let mut out = Vec::new();
+        for project in sorted_names(&self.root) {
+            let Ok(project_dir) = self.project_dir(&project) else {
+                continue;
+            };
+            for slug in sorted_names(&project_dir) {
+                if !is_slug(&slug) || !project_dir.join(&slug).join(MANIFEST_FILE).is_file() {
+                    continue;
+                }
+                let manifest = match self.read_manifest(&project, &slug) {
+                    Ok(Some(manifest)) => Ok(manifest),
+                    Ok(None) => continue,
+                    Err(error) => Err(format!("{error:#}")),
+                };
+                out.push(Installed {
+                    project: project.clone(),
+                    slug,
+                    manifest,
+                });
+            }
+        }
+        out
+    }
+
+    /// The installed manifests of `project`.
+    pub fn installed_in(&self, project: &str) -> Vec<Installed> {
+        self.installed()
+            .into_iter()
+            .filter(|installed| installed.project == project)
+            .collect()
+    }
+
+    /// The file that keeps how much of the scheduled-misses file was read.
+    pub fn misses_offset_path(&self) -> PathBuf {
+        self.root.join(MISSES_OFFSET_FILE)
+    }
+}
+
+/// The offset into the scheduled-misses file up to which notices were shown, in the store's
+/// folder.
+pub const MISSES_OFFSET_FILE: &str = "misses.offset";
+
+/// An install manifest found in the store.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    pub project: String,
+    pub slug: String,
+    /// The manifest, or why it cannot be read.
+    pub manifest: std::result::Result<Manifest, String>,
+}
+
+/// The names of the folders in `dir`, sorted; none when it cannot be read.
+fn sorted_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
 }
 
 /// Whether `text` is a profile slug: `[a-z0-9][a-z0-9-]*`.

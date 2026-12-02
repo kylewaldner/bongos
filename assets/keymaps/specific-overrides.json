@@ -294,13 +294,15 @@
   },
   {
     // Project profile install view: enter opens the script or template on the line, y confirms
-    // and installs, A installs although the machine check failed, q closes.
+    // and installs (or uninstalls), A installs although the machine check failed, q closes; in
+    // the list of installed project profiles u uninstalls the one on the line.
     "context": "ProjectProfileInstall",
     "bindings": {
       "enter": "project_profile_install::OpenFile",
       "y": "project_profile_install::Confirm",
       "shift-a": "project_profile_install::InstallAnyway",
       "q": "project_profile_install::Cancel",
+      "u": "project_profile_install::UninstallRow",
     },
   },
   {
