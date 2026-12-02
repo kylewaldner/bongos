@@ -365,6 +365,8 @@ pub fn step(
         || state.halted
         || !state.held.is_empty()
         || !state.env_waits.is_empty()
+        || !state.questions.is_empty()
+        || !state.blocked.is_empty()
     {
         return Vec::new();
     }
@@ -964,6 +966,11 @@ impl<'a> Walk<'a> {
             if let (Some(Value::Object(edit)), Value::Object(result)) = (&close.edit, &mut value) {
                 result.extend(edit.clone());
             }
+        }
+        // The engine-owned fields (`bongos_*`) the runner keeps beside the declared ones are never
+        // routed on, and the definition's schema does not name them.
+        if let Value::Object(result) = &mut value {
+            result.retain(|name, _| !name.starts_with(schema::ENGINE_FIELD_PREFIX));
         }
         let typed = match schema::check(&node.schema, &value) {
             Ok(typed) => typed,

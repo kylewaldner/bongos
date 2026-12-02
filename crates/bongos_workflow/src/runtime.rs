@@ -68,8 +68,8 @@ use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason,
-    LaneRef, Limits, NodeKey, ResumeWhy, RunState, Tokens, WaitAction, WaitKey, record, replay,
-    scheduler,
+    LaneRef, Limits, NodeKey, Reply, ResumeWhy, RunState, Tokens, WaitAction, WaitKey, record,
+    replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -84,6 +84,7 @@ use crate::graph_edits::{
     run_end_batches,
 };
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
+use crate::reports::{self, Deletions, UnattendedRules};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 
 /// The name of the checkpoint log in an attempt directory (D5).
@@ -346,6 +347,10 @@ pub struct NodeStart<'a> {
     /// The agent session this try resumes instead of starting a new one; set only when the
     /// runner said it can resume the key ([`Runner::can_resume`]).
     pub resume: Option<String>,
+    /// What the try is told after its question, decision or stop was answered: the reply's
+    /// `text` when it resumes its session, else its `answered` appended to its prompt under
+    /// "Answered:". `None` for any other try.
+    pub reply: Option<Reply>,
 }
 
 /// What runs node tries: the agent runners, the program runner and the built-ins, or a fake in
@@ -381,6 +386,12 @@ pub trait Runner {
     /// on an agent whose CLI offers resuming. A key that cannot reruns from its start instead.
     fn can_resume(&self, _definition: &Definition, _key: &NodeKey) -> bool {
         false
+    }
+
+    /// The files the finished try of `key` of `run` left deleted in its tree against the run's
+    /// start, with what its task allows; `None` when that cannot be told (no tree, no git).
+    fn deletions(&mut self, _run: &str, _key: &NodeKey) -> Option<Deletions> {
+        None
     }
 
     /// The tries that ended since the last call.
@@ -424,6 +435,10 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
 
     fn can_resume(&self, definition: &Definition, key: &NodeKey) -> bool {
         (**self).can_resume(definition, key)
+    }
+
+    fn deletions(&mut self, run: &str, key: &NodeKey) -> Option<Deletions> {
+        (**self).deletions(run, key)
     }
 
     fn poll(&mut self) -> Vec<Finish> {
@@ -478,6 +493,9 @@ struct LiveRun {
     /// appended ([`Runtime::record_env_waits`]). In memory only: after a crash the key is simply
     /// asked again.
     gate_waits: BTreeMap<NodeKey, Failure>,
+    /// Whether the run is unattended when [`Runtime::set_unattended`] said so; else its binding's
+    /// facts say.
+    unattended: Option<bool>,
 }
 
 /// A try held while its graph edits land, one field at a time.
@@ -590,6 +608,8 @@ impl LiveRun {
             || state.halted
             || !state.held.is_empty()
             || !state.env_waits.is_empty()
+            || !state.questions.is_empty()
+            || !state.blocked.is_empty()
             || state.is_over()
         {
             return true;
@@ -608,7 +628,7 @@ impl LiveRun {
     }
 
     /// Whether the run waits for Kyle or the environment, or is done, so it gets no command and
-    /// holds no run slot or session slot.
+    /// holds no run slot or session slot: also a run with a held question or a blocked step.
     fn is_held(state: &RunState) -> bool {
         state.cancelled
             || state.ended.is_some()
@@ -616,6 +636,8 @@ impl LiveRun {
             || !state.interrupted.is_empty()
             || !state.held.is_empty()
             || !state.env_waits.is_empty()
+            || !state.questions.is_empty()
+            || !state.blocked.is_empty()
     }
 
     /// Whether the run is held only on its ask to run without the OS sandbox: every held key is
@@ -655,7 +677,14 @@ pub enum RuntimeError {
     NothingAsked(String),
     #[error("run {0} has no environment wait {1}")]
     NotWaiting(String, String),
+    #[error("run {0} has no question held at {1}")]
+    NoQuestion(String, String),
+    #[error("run {0} has no blocked step {1}")]
+    NotBlocked(String, String),
 }
+
+/// Who a retry step of a blocked step is recorded as letting it go.
+pub const RETRY_STEP_BY: &str = "retry step";
 
 impl RuntimeError {
     fn io(path: &Path, error: impl fmt::Display) -> Self {
@@ -715,6 +744,9 @@ pub struct Runtime<R: Runner> {
     gated: bool,
     /// The start gates' questions and answers ([`StartGateQueue`]).
     start_gates: StartGateQueue,
+    /// What the engine does with questions, decisions and stops while environment waits are on
+    /// ([`Runtime::set_unattended_rules`]).
+    rules: UnattendedRules,
 }
 
 /// The most rounds one [`Runtime::tick`] runs; a round that changes nothing ends it sooner.
@@ -744,6 +776,7 @@ impl<R: Runner> Runtime<R> {
             env_waits: false,
             gated: false,
             start_gates: StartGateQueue::default(),
+            rules: UnattendedRules::default(),
         }
     }
 
@@ -1430,6 +1463,15 @@ impl<R: Runner> Runtime<R> {
                 cost,
             });
         }
+        // A retry step of a blocked step lets it go and reruns it from its start.
+        if self.runs[index].state().blocked.contains_key(&key) {
+            self.runs[index].append(Event::Unblocked {
+                key: key.clone(),
+                by: RETRY_STEP_BY.to_string(),
+                answer: None,
+                rerun: true,
+            });
+        }
         self.start(index, key, true);
         self.requeue(index);
         Ok(())
@@ -2109,6 +2151,19 @@ impl<R: Runner> Runtime<R> {
     /// again); a refused one fails like a start failure, `pool request refused`. Whether anything
     /// was appended.
     fn start(&mut self, index: usize, key: NodeKey, forced: bool) -> bool {
+        if self.env_waits && self.run_unattended(index) {
+            let run = &self.runs[index];
+            if let Some(stop) =
+                reports::fix_round_stop(&run.definition, &run.state(), &key, &self.rules)
+            {
+                log::info!("workflows: run {} stops before {key}: fix rounds", run.id);
+                let run = &mut self.runs[index];
+                run.pool_waiting.remove(&key);
+                run.append(stop);
+                self.hold(index);
+                return true;
+            }
+        }
         if self.env_waits && self.gated {
             let id = self.runs[index].id.clone();
             match self.start_gates.ask(&id, &key) {
@@ -2236,6 +2291,7 @@ impl<R: Runner> Runtime<R> {
                     binding: run.binding.as_ref(),
                     grant,
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
+                    reply: state.replies.get(&key).cloned(),
                 })
             }
         };
@@ -2648,7 +2704,54 @@ impl<R: Runner> Runtime<R> {
             });
         }
         if let Some(why) = session_lost {
-            run.append(Event::SessionLost { key, why });
+            run.append(Event::SessionLost {
+                key: key.clone(),
+                why,
+            });
+        }
+        if self.env_waits {
+            self.append_reports(index, &key);
+        }
+    }
+
+    /// Appends what the engine-owned fields of `key`'s last finish and the stop list call for
+    /// ([`reports::finish_events`]): a held question, decisions, or a stop.
+    fn append_reports(&mut self, index: usize, key: &NodeKey) {
+        let unattended = self.run_unattended(index);
+        let state = self.runs[index].state();
+        let Some(finished) = state.last_finish(key).cloned() else {
+            return;
+        };
+        let is_agent = self.runs[index]
+            .definition
+            .node(&key.node)
+            .is_some_and(|node| {
+                node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
+            });
+        let deletions = if unattended && is_agent && finished.succeeded() {
+            let id = self.runs[index].id.clone();
+            self.runner.deletions(&id, key)
+        } else {
+            None
+        };
+        let run = &self.runs[index];
+        let events = reports::finish_events(
+            &reports::FinishFacts {
+                definition: &run.definition,
+                state: &state,
+                unattended,
+                rules: &self.rules,
+                deletions,
+            },
+            &finished,
+            &mut || bongos_work_model::new_id(),
+        );
+        let id = run.id.clone();
+        for event in events {
+            if let Event::Blocked { stop, .. } = &event {
+                log::info!("workflows: run {id} stops at {key}: {}", stop.label());
+            }
+            self.runs[index].append(event);
         }
     }
 
@@ -2725,6 +2828,91 @@ impl<R: Runner> Runtime<R> {
 
     pub fn env_waits_on(&self) -> bool {
         self.env_waits
+    }
+
+    /// Sets the `unattended.*` values the engine acts on (policy, the bounds, the stop list).
+    pub fn set_unattended_rules(&mut self, rules: UnattendedRules) {
+        self.rules = rules;
+    }
+
+    pub fn unattended_rules(&self) -> &UnattendedRules {
+        &self.rules
+    }
+
+    /// Records whether run `id` is unattended, over what its binding says.
+    pub fn set_unattended(&mut self, id: &str, unattended: bool) {
+        if let Some(index) = self.find(id) {
+            self.runs[index].unattended = Some(unattended);
+        }
+    }
+
+    /// Whether run `index` is unattended: what [`Runtime::set_unattended`] said, else its
+    /// binding's facts; an unbound run is attended.
+    fn run_unattended(&self, index: usize) -> bool {
+        let run = &self.runs[index];
+        run.unattended.unwrap_or_else(|| {
+            run.binding
+                .as_ref()
+                .is_some_and(|binding| binding.setup.facts.unattended)
+        })
+    }
+
+    /// Answers the question held at `key` of run `id` with `answer`, as `by`: appends
+    /// `QuestionAnswered`, after which the key resumes its session told "Answer: <answer>" (or
+    /// reruns with the question and answer under "Answered:" when it cannot), and queues the run.
+    /// Refused when no question is held there.
+    pub fn answer(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        answer: &str,
+        by: &str,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if !self.runs[index].state().questions.contains_key(key) {
+            return Err(RuntimeError::NoQuestion(id.to_string(), key.to_string()));
+        }
+        self.runs[index]
+            .try_append(Event::QuestionAnswered {
+                key: key.clone(),
+                answer: answer.to_string(),
+                by: by.to_string(),
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!("could not record the answer for run {id}: {error}"))
+            })?;
+        self.requeue(index);
+        Ok(())
+    }
+
+    /// Lets the blocked step `key` of run `id` go on, as `by`: with an `answer` it resumes as an
+    /// answered question does; without one it goes on from where it stopped (a failed try
+    /// reruns). Queues the run. Refused when the step is not blocked.
+    pub fn unblock(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        by: &str,
+        answer: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if !self.runs[index].state().blocked.contains_key(key) {
+            return Err(RuntimeError::NotBlocked(id.to_string(), key.to_string()));
+        }
+        self.runs[index]
+            .try_append(Event::Unblocked {
+                key: key.clone(),
+                by: by.to_string(),
+                answer: answer.map(str::to_string),
+                rerun: false,
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!(
+                    "could not record the unblock for run {id}: {error}"
+                ))
+            })?;
+        self.requeue(index);
+        Ok(())
     }
 
     /// Whether a start asks the start gates first (some gate is registered). Only while
@@ -3084,6 +3272,7 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         landing: BTreeMap::new(),
         pool_waiting: BTreeMap::new(),
         gate_waits: BTreeMap::new(),
+        unattended: None,
     })
 }
 

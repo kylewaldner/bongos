@@ -351,6 +351,8 @@ impl RunStatus {
         } else if !state.interrupted.is_empty()
             || !state.open_gates.is_empty()
             || !state.held.is_empty()
+            || !state.questions.is_empty()
+            || !state.blocked.is_empty()
             || state.ending.is_some()
             || state
                 .env_waits
@@ -1347,6 +1349,7 @@ impl<R: Runner> Lifecycle<R> {
     pub fn new(runner: R, worktrees: Box<dyn RunWorktrees>, settings: WorkflowsSettings) -> Self {
         let mut runtime = Runtime::new(settings.limits, runner);
         runtime.set_env_waits(settings.env_waits);
+        runtime.set_unattended_rules(settings.unattended_rules.clone());
         Self {
             runtime,
             worktrees,
@@ -1495,6 +1498,54 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Answers the question held at `key` of `run` ([`Runtime::answer`]): the key resumes its
+    /// session with the answer.
+    pub fn answer(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        answer: &str,
+        by: &str,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .answer(run, key, answer, by)
+            .map_err(|error| match error {
+                RuntimeError::NoQuestion(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("Run {run} has no question waiting at {key}."),
+                    "",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Lets the blocked step `key` of `run` go on ([`Runtime::unblock`]), with an answer that
+    /// resumes it as an answered question does.
+    pub fn unblock(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        by: &str,
+        answer: Option<&str>,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .unblock(run, key, by, answer)
+            .map_err(|error| match error {
+                RuntimeError::NotBlocked(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("Run {run} has no step blocked at {key}."),
+                    "",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        self.note(run);
+        Ok(())
+    }
+
     /// What `run` waits on a person or the environment for ([`RunState::attention`]).
     pub fn attention(&self, run: &str) -> Option<Attention> {
         self.state(run)?.attention()
@@ -1544,6 +1595,8 @@ impl<R: Runner> Lifecycle<R> {
     pub fn set_settings(&mut self, settings: WorkflowsSettings) {
         self.runtime.set_limits(settings.limits);
         self.runtime.set_env_waits(settings.env_waits);
+        self.runtime
+            .set_unattended_rules(settings.unattended_rules.clone());
         self.settings = settings;
     }
 
@@ -3661,6 +3714,33 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
         let status = RunStatus::of(&state);
+        // A blocked step is retried from its start, in a new session.
+        if !state.blocked.is_empty() && !state.is_over() {
+            let blocked: Vec<NodeKey> = state.blocked.keys().cloned().collect();
+            let key = match node {
+                Some(key) if blocked.contains(&key) => key,
+                Some(key) => {
+                    return Err(Refusal::new(
+                        RefusalKind::WrongState,
+                        format!("The step {key} is not blocked."),
+                        format!("Retry one of: {}.", key_list(&blocked)),
+                    ));
+                }
+                None => match blocked.as_slice() {
+                    [only] => only.clone(),
+                    several => {
+                        return Err(Refusal::new(
+                            RefusalKind::SeveralFailed,
+                            format!("Several steps are blocked: {}.", key_list(several)),
+                            "Pick the one to retry.",
+                        ));
+                    }
+                },
+            };
+            self.runtime.rerun(run, key).map_err(Refusal::runtime)?;
+            self.note(run);
+            return Ok(());
+        }
         if status != RunStatus::Failed {
             return Err(wrong_state(status, "retry a step of"));
         }

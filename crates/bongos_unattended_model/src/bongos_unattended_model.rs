@@ -2,9 +2,12 @@
 //! person. This crate is plain Rust and does not depend on gpui.
 
 pub mod env;
+pub mod stop_list;
 pub mod usage;
 
 #[cfg(test)]
 mod env_tests;
+#[cfg(test)]
+mod stop_list_tests;
 #[cfg(test)]
 mod usage_tests;

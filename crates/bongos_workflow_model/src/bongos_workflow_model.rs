@@ -33,9 +33,10 @@ pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use record::{
-    Attention, ClearedBy, ConsentAnswer, ConsentPending, DeferredStart, EnvWait, Event, LaneRef,
-    NodeKey, ParsedLog, ResumeWhy, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, Tokens,
-    UnattendedChoice, UnattendedSource, UsageLimitStop, WaitAction, WaitKey, append, parse_log,
+    Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
+    Event, LaneRef, NodeKey, ParsedLog, Question, RecordedDecision, Reply, ResumeWhy, RunOrigin,
+    RunState, RunSubject, RunToml, RunTreeRecord, StopItem, Tokens, UnattendedChoice,
+    UnattendedSource, UsageLimitStop, WaitAction, WaitKey, append, decision_resume_text, parse_log,
     repair, replay, seconds_between,
 };
 pub use scheduler::{
@@ -64,6 +65,8 @@ mod inputs_tests;
 mod layers_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod questions_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]

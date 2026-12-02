@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 
 use bongos_workflow_model::unsandboxed::{Launch, Mode, Permit, decide};
-use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey};
+use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, Reply};
 use serde_json::{Value, json};
 
 use super::{AgentEnd, Finish, LimitStop, NodeStart, Runner};
 use crate::dispatch_program::program_permit;
+use crate::reports::Deletions;
 
 /// What the fake's probe says when a `no_sandbox` node starts.
 pub const NO_SANDBOX_REASON: &str = "bwrap not found";
@@ -60,11 +61,17 @@ pub struct FakeRunner {
     pub resumable: bool,
     /// The session every start resumed (`None` for a new session), in order.
     pub resumes: Vec<(NodeKey, Option<String>)>,
+    /// What every start was told after an answer (`None` for none), in order.
+    pub replies: Vec<(NodeKey, Option<Reply>)>,
+    /// The deleted files each node's finished tries report ([`Runner::deletions`]).
+    pub deletions: BTreeMap<String, Deletions>,
     /// The reset time a node's scripted `UsageLimit` failures report.
     resets: BTreeMap<String, Option<String>>,
     /// Resumed tries of each node still to find their session lost.
     lost: BTreeMap<String, u32>,
     results: BTreeMap<String, Value>,
+    /// Results the next tries of each node finish with, in order, before its `results` one.
+    next_results: BTreeMap<String, std::collections::VecDeque<Value>>,
     /// The cost each node's tries report.
     costs: BTreeMap<String, f64>,
     /// Tries of each node still to fail, `agent exited nonzero` unless `failure_reasons` says.
@@ -84,6 +91,16 @@ impl FakeRunner {
     /// The result every try of `node` finishes with.
     pub fn script(&mut self, node: &str, result: Value) -> &mut Self {
         self.results.insert(node.to_string(), result);
+        self
+    }
+
+    /// The next try of `node` finishes with `result`; later calls queue more, taken in order
+    /// before the [`FakeRunner::script`] result.
+    pub fn script_next(&mut self, node: &str, result: Value) -> &mut Self {
+        self.next_results
+            .entry(node.to_string())
+            .or_default()
+            .push_back(result);
         self
     }
 
@@ -222,6 +239,7 @@ impl Runner for FakeRunner {
             }
         }
         self.resumes.push((node.key.clone(), node.resume.clone()));
+        self.replies.push((node.key.clone(), node.reply.clone()));
         let record = self.start(node.run, node.definition, node.key, node.try_number)?;
         if let Some(last) = self.running.last_mut() {
             last.resumed = node.resume.clone();
@@ -231,6 +249,10 @@ impl Runner for FakeRunner {
 
     fn can_resume(&self, _definition: &Definition, _key: &NodeKey) -> bool {
         self.resumable
+    }
+
+    fn deletions(&mut self, _run: &str, key: &NodeKey) -> Option<Deletions> {
+        self.deletions.get(&key.node).copied()
     }
 
     fn poll(&mut self) -> Vec<Finish> {
@@ -297,9 +319,10 @@ impl Runner for FakeRunner {
                     };
                 }
                 let result = self
-                    .results
-                    .get(&done.key.node)
-                    .cloned()
+                    .next_results
+                    .get_mut(&done.key.node)
+                    .and_then(std::collections::VecDeque::pop_front)
+                    .or_else(|| self.results.get(&done.key.node).cloned())
                     .unwrap_or_else(|| json!({ "summary": "ok" }));
                 Finish {
                     session_id,

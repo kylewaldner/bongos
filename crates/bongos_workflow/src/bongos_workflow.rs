@@ -35,6 +35,7 @@ pub mod project_sources;
 mod project_unattended;
 pub mod remote;
 pub mod repo_trees;
+pub mod reports;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -81,6 +82,7 @@ pub use remote::{
     InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
     execute_awaited,
 };
+pub use reports::{Deletions, UnattendedRules};
 pub use runs_panel::{RunsPanel, init_panel};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
@@ -164,6 +166,8 @@ mod mcp_tests;
 mod merge_repos_tests;
 #[cfg(test)]
 mod program_tests;
+#[cfg(test)]
+mod reports_tests;
 #[cfg(test)]
 mod runner_claude_tests;
 #[cfg(test)]
