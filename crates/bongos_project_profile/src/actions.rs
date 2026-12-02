@@ -11,6 +11,7 @@
 //!   (see [`crate::install_view`]); a prefix argument opens it to show only.
 //! - `project profile: uninstall` and `project profile: show installed` (see
 //!   [`crate::installed_view`]).
+//! - `project profile: switch` sets which profile is active (see [`crate::switch`]).
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,9 @@ pub mod project_profile {
             Uninstall,
             /// Lists every project profile installed on this machine; `u` on a row uninstalls it.
             ShowInstalled,
+            /// Makes another project profile the active one on this machine; it installs and
+            /// uninstalls nothing, and is refused while a lane runs.
+            Switch,
         ]
     );
 }
@@ -116,10 +120,14 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project_profile::Install>(),
         TypeId::of::<project_profile::Uninstall>(),
         TypeId::of::<project_profile::ShowInstalled>(),
+        TypeId::of::<project_profile::Switch>(),
         TypeId::of::<project_profile_install::OpenFile>(),
         TypeId::of::<project_profile_install::Confirm>(),
         TypeId::of::<project_profile_install::InstallAnyway>(),
         TypeId::of::<project_profile_install::Cancel>(),
+        TypeId::of::<project_profile_install::ToggleReplace>(),
+        TypeId::of::<project_profile_install::ToggleCreated>(),
+        TypeId::of::<project_profile_install::ToggleLoggedOut>(),
         TypeId::of::<project_profile_install::UninstallRow>(),
     ]
 }
@@ -322,6 +330,22 @@ fn show_installed_action(
     crate::installed_view::show_installed(source, window, cx);
 }
 
+fn switch_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Switch,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(source) = crate::lane_source::global_source(cx) else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    crate::switch::switch_command(source, project, window, cx);
+}
+
 /// Registers the handlers of the actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(verify_action);
@@ -330,4 +354,5 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(install_action);
     workspace.register_action(uninstall_action);
     workspace.register_action(show_installed_action);
+    workspace.register_action(switch_action);
 }
