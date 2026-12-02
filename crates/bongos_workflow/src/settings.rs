@@ -1,10 +1,15 @@
 use std::path::PathBuf;
 
+use bongos_unattended_model::stop_list::StopList;
 use bongos_workflow_model::unsandboxed::Mode;
 use bongos_workflow_model::{Ceilings, Limits, ValidationContext};
-use settings::{RegisterSetting, Settings, SettingsContent, WorkflowUnsandboxed};
+use settings::{
+    RegisterSetting, Settings, SettingsContent, UnattendedStopListSettingsContent,
+    WorkflowUnsandboxed,
+};
 
 use crate::agent_confinement::AgentConfinementSettings;
+use crate::reports::UnattendedRules;
 use crate::runner_claude::AgentDefaults;
 use crate::runner_program::ProgramSettings;
 
@@ -44,6 +49,10 @@ pub struct WorkflowsSettings {
     /// `unattended_runs.usage_limit_patterns`: the wording of an agent's error result that marks
     /// a usage limit.
     pub usage_limit_patterns: Vec<String>,
+    /// `unattended_runs.unattended.*`: the policy for an unattended run's questions, the bounds on
+    /// questions, fix rounds and deletions, and the shipped stop list. Read only while
+    /// `unattended_runs.enabled` is on.
+    pub unattended_rules: UnattendedRules,
 }
 
 impl WorkflowsSettings {
@@ -85,6 +94,7 @@ impl Default for WorkflowsSettings {
                 .iter()
                 .map(|pattern| pattern.to_string())
                 .collect(),
+            unattended_rules: UnattendedRules::default(),
         }
     }
 }
@@ -104,7 +114,27 @@ impl Settings for WorkflowsSettings {
         let ceiling_defaults = Ceilings::default();
         let confinement = content.confinement.clone().unwrap_or_default();
         let state_paths = confinement.agent_state_paths.unwrap_or_default();
+        let rule_defaults = UnattendedRules::default();
+        let limits = content
+            .unattended_runs
+            .as_ref()
+            .and_then(|unattended| unattended.unattended.clone())
+            .unwrap_or_default();
         Self {
+            unattended_rules: UnattendedRules {
+                ask: limits.policy.as_deref().map(str::trim) == Some("ask"),
+                max_questions_per_node: limits
+                    .max_questions_per_node
+                    .unwrap_or(rule_defaults.max_questions_per_node),
+                max_fix_rounds: limits
+                    .max_fix_rounds
+                    .unwrap_or(rule_defaults.max_fix_rounds),
+                max_deletions: limits.max_deletions.unwrap_or(rule_defaults.max_deletions),
+                stop_list: limits
+                    .stop_list
+                    .map(project_stop_list)
+                    .unwrap_or(rule_defaults.stop_list),
+            },
             env_waits: content
                 .unattended_runs
                 .as_ref()
@@ -215,6 +245,24 @@ impl Settings for WorkflowsSettings {
             },
         }
     }
+}
+
+/// The stop list of `unattended_runs.unattended.stop_list`: the shipped list with the project's
+/// items added and its dropped editable items removed (a baked-in item is never dropped).
+pub fn project_stop_list(setting: UnattendedStopListSettingsContent) -> StopList {
+    let items = setting
+        .items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| (item.id.trim().to_string(), item.text.trim().to_string()))
+        .filter(|(id, _)| !id.is_empty());
+    let dropped: Vec<String> = setting
+        .drop
+        .unwrap_or_default()
+        .iter()
+        .map(|id| id.trim().to_string())
+        .collect();
+    StopList::for_project(items, &dropped)
 }
 
 /// The model's mode for the `workflows.programs.unsandboxed` setting.

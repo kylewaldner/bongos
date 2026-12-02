@@ -31,6 +31,8 @@ const ALLOWED: &[&str] = &[
     "bongos_project_profile/src/install_view.rs",
     // `project profile: new` makes a working copy as the person who pressed the key.
     "bongos_project_profile/src/actions.rs",
+    // `decision: accept` and `decision: overturn` act as the person who pressed the key.
+    "bongos_unattended/src/decision_command.rs",
 ];
 
 /// The one file that defines `from_action`.

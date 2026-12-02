@@ -84,10 +84,21 @@ impl NodeKind for AgentNodes {
         // CLI cannot resume starts a new session with the whole prompt.
         let session = session_for(node.resume.as_deref(), &cli);
         let fenced = node.definition.result == ResultMode::Fenced;
+        // One answered (a question, a decision, a stop) is told the answer when it resumes, or
+        // gets it under "Answered:" when it starts a new session.
         let mut prompt = match &session {
-            Session::Resume(_) => RESUME_PROMPT.to_string(),
-            Session::New(_) => render_node_prompt(node, binding)
-                .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?,
+            Session::Resume(_) => node
+                .reply
+                .as_ref()
+                .map_or_else(|| RESUME_PROMPT.to_string(), |reply| reply.text.clone()),
+            Session::New(_) => {
+                let prompt = render_node_prompt(node, binding)
+                    .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
+                match &node.reply {
+                    Some(reply) => with_answered(&prompt, &reply.answered),
+                    None => prompt,
+                }
+            }
         };
         let mut system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
@@ -184,6 +195,16 @@ pub(crate) fn fenced_prompt(prompt: &str, schema: &OutputSchema) -> String {
     format!(
         "{}\n\nYour result must be one JSON object that matches this JSON schema:\n\n```json\n{document}\n```\n\nWhen you are done, end with one fenced json block holding the result, and write nothing after it.\n",
         prompt.trim_end()
+    )
+}
+
+/// `prompt` with a question and its answer appended under "Answered:", for a try that could not
+/// resume the session its question was asked in.
+pub(crate) fn with_answered(prompt: &str, answered: &str) -> String {
+    format!(
+        "{}\n\nAnswered:\n{}\n",
+        prompt.trim_end(),
+        answered.trim_end()
     )
 }
 

@@ -35,6 +35,7 @@ pub mod project_sources;
 mod project_unattended;
 pub mod remote;
 pub mod repo_trees;
+pub mod reports;
 pub mod run_end_checks;
 pub mod run_view;
 pub mod runner_claude;
@@ -74,7 +75,8 @@ pub use env_waits::{
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
-    Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
+    NewDecision, Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject,
+    WorkflowEvent,
 };
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use project_unattended::ProjectUnattended;
@@ -82,6 +84,7 @@ pub use remote::{
     InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
     execute_awaited,
 };
+pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{RunEndCheck, RunEndChecks, RunRef, VerifyStep};
 pub use runs_panel::{RunsPanel, init_panel};
 pub use runtime::{ProcessOutput, ProcessRequest};
@@ -167,6 +170,8 @@ mod mcp_tests;
 mod merge_repos_tests;
 #[cfg(test)]
 mod program_tests;
+#[cfg(test)]
+mod reports_tests;
 #[cfg(test)]
 mod runner_claude_tests;
 #[cfg(test)]

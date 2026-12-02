@@ -424,6 +424,11 @@ struct Observers(Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>);
 
 impl Global for Observers {}
 
+#[derive(Default)]
+struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
+
+impl Global for DecisionObservers {}
+
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
@@ -1122,6 +1127,12 @@ impl WorkflowEngine {
         cx.default_global::<Observers>().0.push(Rc::new(f));
     }
 
+    /// Calls `f` with every decision a run records, for the life of the app. A reload hands the
+    /// decisions of each loaded run on again ([`crate::NewDecision`]).
+    pub fn observe_decisions(cx: &mut App, f: impl Fn(&crate::NewDecision, &mut App) + 'static) {
+        cx.default_global::<DecisionObservers>().0.push(Rc::new(f));
+    }
+
     /// The active run of `task_id` as the `workflows` source reports it.
     pub fn active_run(&self, task_id: &str) -> Option<ActiveRun> {
         self.lifecycle().active_run(task_id)
@@ -1667,6 +1678,22 @@ impl WorkflowEngine {
         })
     }
 
+    /// The keys of `run` holding a question, in key order.
+    pub fn held_questions(&self, run: &str) -> Vec<NodeKey> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.questions.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The blocked steps of `run`, in key order.
+    pub fn blocked_steps(&self, run: &str) -> Vec<NodeKey> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.blocked.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// The worktrees a halted run is edited in.
     pub fn halt_worktrees(&self, run: &RunId) -> Option<HaltWorktrees> {
         self.lifecycle().halt_worktrees(run)
@@ -1894,12 +1921,27 @@ impl WorkflowEngine {
     pub fn publish(&self, cx: &mut App) {
         self.drive_env_waits(cx);
         self.submit_graph_edits(cx);
-        let (events, settling) = {
+        let (events, settling, decisions) = {
             let mut lifecycle = self.lifecycle();
-            (lifecycle.take_events(), lifecycle.take_settling())
+            (
+                lifecycle.take_events(),
+                lifecycle.take_settling(),
+                lifecycle.take_new_decisions(),
+            )
         };
         for run in settling {
             self.settle_run(run, cx);
+        }
+        if !decisions.is_empty() {
+            let observers: Vec<_> = cx
+                .try_global::<DecisionObservers>()
+                .map(|observers| observers.0.clone())
+                .unwrap_or_default();
+            for decision in &decisions {
+                for observer in &observers {
+                    observer(decision, cx);
+                }
+            }
         }
         if events.is_empty() {
             return;

@@ -1,16 +1,18 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
 //! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
-//! `bongos profile` and `bongos wait`.
+//! `bongos profile`, `bongos wait` and `bongos decision`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
-//! `run`, `trigger fire`, `queue push` and `wait probe` start an engine host; `status`, `dry-run`, `pick`,
+//! `run`, `trigger fire`, `queue push`, `wait probe`, `wait answer`, `wait unblock`, `decision accept` and
+//! `decision overturn` start an engine host; `status`, `dry-run`, `pick`,
 //! `profile`, `trigger list`, `queue list` and `pool status` run the app binary once in its read
 //! mode and start nothing; the other commands say no lanes are running (or, for `queue requeue`
-//! and `queue close`, that nothing was changed). `trigger`, `queue`, `pool` and `wait` carry
-//! their subcommands to the writer as an extension command of the same name
-//! (`HostCommands::register` in the writer serves it; `wait` is refused there while
-//! `unattended_runs.enabled` is off). `profile` needs only `work.enabled` and
+//! and `queue close`, that nothing was changed). `trigger`, `queue`, `pool`, `wait` and
+//! `decision` carry their subcommands to the writer as an extension command of the same name
+//! (`HostCommands::register` in the writer serves it; `wait` and `decision` are refused there
+//! while `unattended_runs.enabled` is off). The command line never names a person, so the writer
+//! records its answers and decisions as from the command line. `profile` needs only `work.enabled` and
 //! `project_repository.enabled`; `trigger`, `queue` and `pool` need `lanes.enabled` and
 //! `pools.enabled`; every other word needs `lanes.enabled`. Everything that touches the machine
 //! (settings, project list, `host.json`, the socket, the app binary) goes through [`Env`], so the
@@ -27,8 +29,8 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 8] = [
-    "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait",
+pub const WORDS: [&str; 9] = [
+    "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -135,6 +137,28 @@ enum Word {
         #[command(subcommand)]
         verb: WaitWord,
     },
+    /// The decisions unattended runs took for a person.
+    Decision {
+        #[command(subcommand)]
+        verb: DecisionWord,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DecisionWord {
+    /// Agree with the default a run took.
+    Accept {
+        /// The decision, by id.
+        id: String,
+    },
+    /// Say another option should have been taken: a rework change waits for a person to run
+    /// project: approve.
+    Overturn {
+        /// The decision, by id.
+        id: String,
+        /// The option that should have been taken.
+        option: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -150,6 +174,28 @@ enum WaitWord {
         /// A trigger that did not fire because of the environment.
         #[arg(long)]
         trigger: Option<String>,
+    },
+    /// Answer the question a run waits on you for; the run goes on with the answer.
+    Answer {
+        /// The run, by id.
+        run: String,
+        /// The step whose question to answer, like build#1; with none, the run's only one.
+        #[arg(long)]
+        key: Option<String>,
+        /// The answer.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Let a step blocked on the stop list go on, with an answer when one is given.
+    Unblock {
+        /// The run, by id.
+        run: String,
+        /// The blocked step, like build#1; with none, the run's only one.
+        #[arg(long)]
+        key: Option<String>,
+        /// The answer the step resumes with.
+        #[arg(num_args = 0..)]
+        text: Vec<String>,
     },
 }
 
@@ -779,6 +825,37 @@ fn command_of(word: &Word) -> Command {
             }
             command
         }
+        // The command line never names a person: the writer records these as from the command
+        // line, and an overturn's change waits for `project: approve`.
+        Word::Wait {
+            verb: WaitWord::Answer { run, key, text },
+        } => {
+            let mut payload = json!({ "run": run, "text": text.join(" ") });
+            if let Some(key) = key {
+                payload["key"] = json!(key);
+            }
+            extension("wait", "answer", payload)
+        }
+        Word::Wait {
+            verb: WaitWord::Unblock { run, key, text },
+        } => {
+            let mut payload = json!({ "run": run });
+            if let Some(key) = key {
+                payload["key"] = json!(key);
+            }
+            if !text.is_empty() {
+                payload["text"] = json!(text.join(" "));
+            }
+            extension("wait", "unblock", payload)
+        }
+        Word::Decision { verb } => match verb {
+            DecisionWord::Accept { id } => extension("decision", "accept", json!({ "id": id })),
+            DecisionWord::Overturn { id, option } => extension(
+                "decision",
+                "overturn",
+                json!({ "id": id, "option": option }),
+            ),
+        },
     }
 }
 

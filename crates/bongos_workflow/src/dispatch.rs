@@ -17,6 +17,7 @@ use crate::dispatch_agent::AgentNodes;
 use crate::dispatch_program::ProgramNodes;
 use crate::lifecycle::agent_of;
 use crate::process::{NodeProcess, ProcessRecord, stop_all};
+use crate::reports::Deletions;
 use crate::runner_claude::{AgentDefaults, ClaudeCli};
 use crate::runner_program::{Interpreter, ProgramSettings};
 use crate::runtime::{Finish, NodeStart, ProcessOutput, ProcessRequest, RunBinding, Runner};
@@ -309,6 +310,11 @@ impl Runner for AppRunner {
             )
     }
 
+    fn deletions(&mut self, run: &str, key: &NodeKey) -> Option<Deletions> {
+        let binding = self.bindings.get(run)?;
+        deletions_in(&self.git, binding, key)
+    }
+
     /// Runs the process in its own session, in `request.dir` or the run's worktree, its
     /// standard output and error going to `verify-pre-<try>.log` in the attempt directory.
     fn start_process(
@@ -454,6 +460,52 @@ impl Runner for AppRunner {
         }
         merge_into_run(&self.git, &binding.worktree, fan, *index)
     }
+}
+
+/// The files the try of `key` left deleted in the run worktree against the run's start (where the
+/// run branch left the task's branch): deletions committed since, staged or not
+/// (`git diff --name-only --diff-filter=D <start>`, which compares with the tree). The allowance is
+/// the task's `max_deletions` key. `None` for a key in a fan-out branch, a run with no branches,
+/// or when git cannot tell.
+fn deletions_in(git: &Git, binding: &RunBinding, key: &NodeKey) -> Option<Deletions> {
+    if binding.setup.branchless() || !key.branch.is_empty() {
+        return None;
+    }
+    let task_branch = binding.checkout.branch.as_deref()?;
+    let at = binding.worktree.at();
+    let start =
+        futures::executor::block_on(git.run_at(at, &["merge-base", "HEAD", task_branch])).ok()?;
+    let deleted = futures::executor::block_on(git.run_at(
+        at,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            &start,
+        ],
+    ))
+    .ok()?;
+    let count = deleted.lines().filter(|line| !line.is_empty()).count() as u32;
+    Some(Deletions {
+        count,
+        allowed: task_max_deletions(binding),
+    })
+}
+
+/// The `max_deletions` key of the run's task definition (a key the task format keeps among its
+/// unknown ones), when it has one.
+fn task_max_deletions(binding: &RunBinding) -> Option<u32> {
+    let path = match &binding.setup.task_source {
+        Some(source) => source.task_toml.clone(),
+        None => bongos_work_model::layout::task_file(&binding.task_dir),
+    };
+    let text = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = text.parse().ok()?;
+    table
+        .get("max_deletions")
+        .and_then(toml::Value::as_integer)
+        .and_then(|max| u32::try_from(max).ok())
 }
 
 /// Merges fan-out branch `index` of `fan` into the run branch with [`worktrees::join`], in the
