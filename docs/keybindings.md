@@ -260,6 +260,10 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `LanesView` | `o` | `lanes::Adopt` |
 | `LanesView` | `p` | `lanes_view::PauseLane` |
 | `LanesView` | `t` | `lanes_view::OpenTask` |
+| `ProjectProfileInstall` | `A` | `project_profile_install::InstallAnyway` |
+| `ProjectProfileInstall` | `enter` | `project_profile_install::OpenFile` |
+| `ProjectProfileInstall` | `q` | `project_profile_install::Cancel` |
+| `ProjectProfileInstall` | `y` | `project_profile_install::Confirm` |
 | `ProposalView` | `^` | `proposal::Up` |
 | `ProposalView` | `enter` | `proposal::Descend` |
 | `QueueView` | `Q` | `queue::Requeue` |
