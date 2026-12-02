@@ -543,10 +543,8 @@ mod tests {
                     .then_some(("keymaps/vim.json", Vim))
                     .into_iter()
                     .collect();
-                let mut expected = vec![
-                    (filtered_default.as_str(), Default),
-                    (emacs.as_str(), Base),
-                ];
+                let mut expected =
+                    vec![(filtered_default.as_str(), Default), (emacs.as_str(), Base)];
                 expected.extend(vim_part.clone());
                 expected.push((overrides, Default));
                 assert_eq!(

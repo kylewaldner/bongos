@@ -110,10 +110,7 @@ fn load_parts(
             } else {
                 without_ghost_filter(part)
             };
-            (
-                part_kind(&part),
-                part.load_with_taken(&taken, cx).unwrap(),
-            )
+            (part_kind(&part), part.load_with_taken(&taken, cx).unwrap())
         })
         .collect()
 }
@@ -307,8 +304,7 @@ fn emacs_ghost_violations(
                 .collect();
             let (bindings, _) = keymap.bindings_for_input(&keystrokes, &contexts);
             let input = input.join(" ");
-            let whole_key_is_claimed =
-                global_keys.contains(&input) || prefix_keys.contains(&input);
+            let whole_key_is_claimed = global_keys.contains(&input) || prefix_keys.contains(&input);
             let mut after_claim = false;
             for binding in &bindings {
                 if binding.meta() == Some(kind_meta(PartKind::Claim)) {
@@ -459,9 +455,8 @@ async fn the_guard_reports_ghosts_it_is_given(cx: &mut TestAppContext) {
         violations.join("\n")
     );
 
-    let mut injected = cx.update(|cx| {
-        load_parts(BaseKeymap::Emacs, false, false, MetaModifier::Alt, true, cx)
-    });
+    let mut injected =
+        cx.update(|cx| load_parts(BaseKeymap::Emacs, false, false, MetaModifier::Alt, true, cx));
     let cut = cx.update(|cx| {
         match KeymapFile::load(
             r#"[{"context": "Workspace", "bindings": {"ctrl-x": "editor::Cut"}}]"#,
