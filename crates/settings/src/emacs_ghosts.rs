@@ -1,0 +1,742 @@
+//! Finds and removes "ghost" keybindings: inherited rows (from a base keymap)
+//! that an Emacs claim section would leave reachable in some focus path, so the
+//! base binding still fires, or half-fires a chord, where Emacs should win.
+//!
+//! Everything works over JSON keymap sections of the shape
+//! `{"context": "...", "bindings": {"keys": action, ...}}` and never builds
+//! gpui bindings. Contexts are parsed and evaluated with gpui's own
+//! `KeyBindingContextPredicate`, so depth semantics match `Keymap`.
+//!
+//! Claims: every row of the claim sections except `null` rows (gpui skips a
+//! non-user `null` without shadowing). `unbind` maps are ignored. A context-less row is
+//! enabled at depth `stack.len()`. Claims load after inherited rows, so at
+//! equal depth a claim sorts first.
+
+use gpui::{KeyBindingContextPredicate, KeyContext, Keystroke};
+use serde_json::{Map, Value};
+
+/// Focus paths, root first, each element a `KeyContext::parse` string.
+pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
+    &["Workspace"],
+    &["Workspace", "Pane"],
+    &["Workspace", "Pane", "Editor mode=full extension=kt"],
+    &["Workspace", "Pane", "Editor mode=full extension=md"],
+    &["Workspace", "Pane", "Editor mode=full extension=svg"],
+    &["Workspace", "Pane", "Editor mode=full selection_mode"],
+    &["Workspace", "Pane", "Editor mode=full showing_completions"],
+    &[
+        "Workspace",
+        "Pane",
+        "Editor mode=full showing_signature_help",
+    ],
+    &["Workspace", "Pane", "Editor mode=full showing_code_actions"],
+    &["Workspace", "Pane", "Editor mode=full renaming"],
+    &["Workspace", "Pane", "Editor mode=full edit_prediction"],
+    &["Workspace", "Pane", "Editor mode=full jupyter"],
+    &[
+        "Workspace",
+        "Pane",
+        "Editor mode=full in_snippet has_next_tabstop has_previous_tabstop",
+    ],
+    &["Workspace", "Pane", "Editor mode=auto_height"],
+    &["Workspace", "Pane", "Editor mode=full editor_agent_diff"],
+    &["Workspace", "Pane", "AgentDiff"],
+    &["Workspace", "Pane", "Markdown"],
+    &["Workspace", "Pane", "MarkdownPreview"],
+    &["Workspace", "Pane", "ImageViewer"],
+    &["Workspace", "Pane", "InvalidBuffer"],
+    &["Workspace", "Pane", "NotebookEditor notebook_mode=command"],
+    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
+    &["Workspace", "Pane", "KeymapEditor"],
+    &["Workspace", "Pane", "KeymapEditor", "KeystrokeInput"],
+    &["Workspace", "Pane", "Diagnostics"],
+    &["Workspace", "Pane", "UndoTree"],
+    &["Workspace", "Pane", "InboxView"],
+    &["Workspace", "Pane", "GitGraph"],
+    &[
+        "Workspace",
+        "Pane",
+        "GitGraph",
+        "GitGraphSearchBar",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Pane", "ProjectSearchView"],
+    &[
+        "Workspace",
+        "Pane",
+        "ProjectSearchView",
+        "ProjectSearchBar",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "Pane",
+        "ProjectSearchView",
+        "ProjectSearchBar in_replace",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Pane", "SettingsWindow"],
+    &["Workspace", "Pane", "SettingsWindow", "NavigationMenu"],
+    &["Workspace", "Pane", "Terminal"],
+    &[
+        "Workspace",
+        "Pane",
+        "BufferSearchBar",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "Pane",
+        "BufferSearchBar in_replace",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Isearch", "Editor mode=full"],
+    &["Workspace", "Minibuffer", "Isearch", "Editor mode=full"],
+    &["Workspace", "KillRing", "Editor"],
+    &["Workspace", "Minibuffer", "KillRing", "Editor"],
+    &["Workspace", "QueryReplace"],
+    &["Workspace", "Minibuffer", "QueryReplace"],
+    &["Workspace", "QueryReplacePrompt", "Editor mode=single_line"],
+    &["Workspace", "Pane", "Editor mode=full QueryReplaceBatch"],
+    &["Workspace", "NavSwitcher", "Picker", "Editor mode=full"],
+    &["Workspace", "FindInFiles", "Picker", "Editor mode=full"],
+    &["Workspace", "TextFinder"],
+    &[
+        "Workspace",
+        "TextFinder",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Pane", "Editor mode=full markdown_table"],
+    &["Workspace", "Pane", "Editor mode=full prompts"],
+    &["Workspace", "Pane", "ChatList"],
+    &["Workspace", "Dock", "ChatPanel", "Terminal"],
+    &["Workspace", "Dock", "WorkPanel"],
+    &["Workspace", "Pane", "TaskDetailView"],
+    &["Workspace", "Pane", "LandingView"],
+    &["Workspace", "Dock", "RunsPanel"],
+    &["Workspace", "Pane", "RunView"],
+    &["Workspace", "Pane", "GraphEditsView"],
+    &["Workspace", "Pane", "RepositoryTreesView"],
+    &["Workspace", "Pane", "ProposalView"],
+    &["Workspace", "Pane", "LanesView"],
+    &["Workspace", "Pane", "LanesView", "LanesPoolsSection"],
+    &["Workspace", "Pane", "QueueView"],
+    &["Workspace", "ProjectProfileInstall"],
+    &["Workspace", "ProjectProfileInstall", "Editor mode=full"],
+    &["Workspace", "ProjectProfileStatus"],
+    &["Workspace", "ProjectProfileStatus", "Editor mode=full"],
+    &["Workspace", "ProjectProfileProblems"],
+    &["Workspace", "ProjectProfileProblems", "Editor mode=full"],
+    &["Workspace", "Pane", "ScratchList"],
+    &[
+        "Workspace",
+        "Modal",
+        "Minibuffer",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Minibuffer", "Editor mode=single_line"],
+    &[
+        "Workspace",
+        "Minibuffer",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Dock", "Terminal"],
+    &["Workspace", "Dock", "ProjectPanel menu"],
+    &["Workspace", "Dock", "ProjectPanel not_editing"],
+    &[
+        "Workspace",
+        "Dock",
+        "ProjectPanel",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Dock", "OutlinePanel not_editing"],
+    &["Workspace", "Dock", "GitPanel ChangesList"],
+    &[
+        "Workspace",
+        "Dock",
+        "GitPanel CommitEditor",
+        "Editor mode=auto_height",
+    ],
+    &["Workspace", "Dock", "DebugPanel"],
+    &["Workspace", "Dock", "DebugPanel", "VariableList"],
+    &["Workspace", "Dock", "DebugPanel", "BreakpointList"],
+    &[
+        "Workspace",
+        "Dock",
+        "DebugPanel",
+        "DebugConsole",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Dock", "ThreadsSidebar"],
+    &["Workspace", "Dock", "ThreadsSidebar not_searching"],
+    &[
+        "Workspace",
+        "Dock",
+        "ThreadsSidebar",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Dock", "AgentPanel"],
+    &["Workspace", "Dock", "AgentPanel", "Markdown"],
+    &["Workspace", "Dock", "AgentPanel", "Terminal"],
+    &["Workspace", "Dock", "AgentPanel", "AcpThread"],
+    &[
+        "Workspace",
+        "Dock",
+        "AgentPanel",
+        "AcpThread",
+        "Editor mode=full start_of_input end_of_input",
+    ],
+    &[
+        "Workspace",
+        "Dock",
+        "AgentPanel",
+        "AcpThread",
+        "ModeSelector",
+    ],
+    &[
+        "Workspace",
+        "Dock",
+        "AgentPanel",
+        "AcpThreadSearchBar",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Dock", "AgentPanel", "ThreadHistory"],
+    &["Workspace", "ThreadsArchiveView"],
+    &["Workspace", "ThreadSwitcher"],
+    &["Workspace", "ApplicationMenu"],
+    &["Workspace", "InlineAssistant", "Editor mode=auto_height"],
+    &["Workspace", "Prompt"],
+    &[
+        "Workspace",
+        "FileFinder",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "RecentProjects",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "StashList",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "GitBranchSelector",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "WorktreePicker",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "GitPicker"],
+    &["Workspace", "TabSwitcher"],
+    &["Workspace", "ToolchainSelector"],
+    &["Workspace", "RunModal"],
+    &["Workspace", "KeybindEditorModal", "Editor mode=single_line"],
+    &["Workspace", "SkillCreator", "Editor mode=single_line"],
+    &["Workspace", "InboxItemModal"],
+    &["Workspace", "ContextServerToolsModal"],
+    &[
+        "Workspace",
+        "ConfigureContextServerModal",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "OnboardingAiConfigurationModal"],
+    &["Workspace", "AskPass", "Editor mode=single_line"],
+    &["Workspace", "GitDiff", "Editor mode=full"],
+    &["Workspace", "StashDiff", "Editor mode=full"],
+    &["Workspace", "EditPredictionContext", "Editor mode=full"],
+    &["Workspace", "menu"],
+    &["Workspace", "Pane", "menu"],
+    &["Workspace", "Picker"],
+];
+
+/// Contexts named in a shipped keymap that are deliberately not modeled, with
+/// the reason.
+pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
+    (
+        "AgentFeedbackMessageEditor",
+        "transient feedback editor inside agent diff, not a focus path users type Emacs keys in",
+    ),
+    (
+        "GitCommit",
+        "commit message modal is covered through the CommitEditor stack",
+    ),
+];
+
+/// Context-less keys that are treated as claims sorting before every inherited
+/// row on that exact key in every stack.
+pub const EMACS_GLOBAL_KEYS: &[&str] = &["ctrl-n", "ctrl-p"];
+
+/// An inherited row deliberately kept even though it would otherwise be a ghost.
+pub struct AllowedInherited {
+    pub context: &'static str,
+    pub keystrokes: &'static str,
+    pub action: &'static str,
+    pub reason: &'static str,
+}
+
+pub const EMACS_INHERITED_ALLOW: &[AllowedInherited] = &[];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GhostRow {
+    pub context: String,
+    pub keystrokes: String,
+    /// The serialized action value (JSON).
+    pub action: String,
+    /// Descriptions (contexts joined with " > ") of the stacks it is a ghost in.
+    pub ghost_in: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GhostReport {
+    /// Ghost in every stack where the row is enabled.
+    pub dropped: Vec<GhostRow>,
+    /// Ghost in some stacks only.
+    pub partial: Vec<GhostRow>,
+}
+
+struct Stack {
+    description: String,
+    contexts: Vec<KeyContext>,
+}
+
+struct Claim {
+    /// Position in the merged keymap (inherited rows, then claims).
+    ix: usize,
+    keys: Vec<String>,
+    /// Depth per stack index.
+    depths: Vec<Option<usize>>,
+}
+
+struct Analyzed {
+    section: usize,
+    key: String,
+    row: GhostRow,
+    dropped: bool,
+}
+
+fn normalize_keystrokes(keystrokes: &str) -> Vec<String> {
+    keystrokes
+        .split_whitespace()
+        .map(|keystroke| match Keystroke::parse(keystroke) {
+            Ok(parsed) => parsed.unparse(),
+            Err(_) => keystroke.to_lowercase(),
+        })
+        .collect()
+}
+
+fn parse_stacks(stacks: &[&[&str]]) -> Vec<Stack> {
+    stacks
+        .iter()
+        .filter_map(|stack| {
+            let contexts = stack
+                .iter()
+                .map(|source| KeyContext::parse(source).ok())
+                .collect::<Option<Vec<_>>>()?;
+            Some(Stack {
+                description: stack.join(" > "),
+                contexts,
+            })
+        })
+        .collect()
+}
+
+fn section_parts(section: &Value) -> (&str, Option<&Map<String, Value>>) {
+    let context = section.get("context").and_then(Value::as_str).unwrap_or("");
+    (context, section.get("bindings").and_then(Value::as_object))
+}
+
+fn depths_for(context: &str, stacks: &[Stack]) -> Vec<Option<usize>> {
+    let predicate = if context.trim().is_empty() {
+        None
+    } else {
+        match KeyBindingContextPredicate::parse(context) {
+            Ok(predicate) => Some(predicate),
+            Err(_) => return vec![None; stacks.len()],
+        }
+    };
+    stacks
+        .iter()
+        .map(|stack| match &predicate {
+            Some(predicate) => predicate.depth_of(&stack.contexts),
+            None => Some(stack.contexts.len()),
+        })
+        .collect()
+}
+
+fn action_name(action: &Value) -> String {
+    match action {
+        Value::String(name) => name.clone(),
+        Value::Array(items) => items
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn is_allowed(allow: &[AllowedInherited], context: &str, keys: &[String], action: &Value) -> bool {
+    let name = action_name(action);
+    allow.iter().any(|allowed| {
+        allowed.context == context
+            && normalize_keystrokes(allowed.keystrokes) == keys
+            && allowed.action == name
+    })
+}
+
+fn analyze(
+    inherited: &[Value],
+    claims: &[Value],
+    stacks: &[&[&str]],
+    allow: &[AllowedInherited],
+) -> Vec<Analyzed> {
+    let stacks = parse_stacks(stacks);
+    let globals: Vec<Vec<String>> = EMACS_GLOBAL_KEYS
+        .iter()
+        .map(|keys| normalize_keystrokes(keys))
+        .collect();
+
+    // Binding order in the merged keymap: inherited rows first, then claims.
+    // `null` rows are not claims (a non-user null does not shadow in gpui).
+    let mut next_ix = 0usize;
+    let mut inherited_singles: Vec<Claim> = Vec::new();
+    for section in inherited {
+        let (context, bindings) = section_parts(section);
+        let Some(bindings) = bindings else { continue };
+        let depths = depths_for(context, &stacks);
+        for (key, action) in bindings {
+            let ix = next_ix;
+            next_ix += 1;
+            let keys = normalize_keystrokes(key);
+            if !action.is_null() && keys.len() == 1 {
+                inherited_singles.push(Claim {
+                    ix,
+                    keys,
+                    depths: depths.clone(),
+                });
+            }
+        }
+    }
+
+    let mut claim_rows = Vec::new();
+    for section in claims {
+        let (context, bindings) = section_parts(section);
+        let Some(bindings) = bindings else { continue };
+        let depths = depths_for(context, &stacks);
+        for (keys, action) in bindings {
+            let ix = next_ix;
+            next_ix += 1;
+            if action.is_null() {
+                continue;
+            }
+            claim_rows.push(Claim {
+                ix,
+                keys: normalize_keystrokes(keys),
+                depths: depths.clone(),
+            });
+        }
+    }
+
+    let mut result = Vec::new();
+    for (section_ix, section) in inherited.iter().enumerate() {
+        let (context, bindings) = section_parts(section);
+        let Some(bindings) = bindings else { continue };
+        let depths = depths_for(context, &stacks);
+        for (key, action) in bindings {
+            let keys = normalize_keystrokes(key);
+            if action.is_null() {
+                continue;
+            }
+            if keys.is_empty() || is_allowed(allow, context, &keys, action) {
+                continue;
+            }
+            let mut ghost_in = Vec::new();
+            let mut enabled = 0;
+            for (stack_ix, stack) in stacks.iter().enumerate() {
+                let Some(depth) = depths[stack_ix] else {
+                    continue;
+                };
+                enabled += 1;
+                let deep_enough = |claim: &Claim| {
+                    claim.depths[stack_ix].is_some_and(|claim_depth| claim_depth >= depth)
+                };
+                let shadowed = globals.contains(&keys)
+                    || claim_rows
+                        .iter()
+                        .any(|claim| claim.keys == keys && deep_enough(claim));
+                // gpui drops a pending match only when the first exact match
+                // (highest depth, then latest row) is a binding added after it.
+                // Only a claim can be added after a claim's pending match.
+                let replayed = keys.len() == 1 && {
+                    let first_exact = inherited_singles
+                        .iter()
+                        .map(|row| (row, false))
+                        .chain(claim_rows.iter().map(|row| (row, true)))
+                        .filter(|(row, _)| row.keys == keys)
+                        .filter_map(|(row, is_claim)| {
+                            row.depths[stack_ix].map(|d| (d, row.ix, is_claim))
+                        })
+                        .max();
+                    claim_rows.iter().any(|claim| {
+                        claim.keys.len() >= 2
+                            && claim.keys[0] == keys[0]
+                            && claim.depths[stack_ix].is_some()
+                            && !first_exact.is_some_and(|(_, first_ix, is_claim)| {
+                                is_claim && first_ix > claim.ix
+                            })
+                    })
+                };
+                let dead = keys.len() >= 2
+                    && (1..keys.len()).any(|prefix_len| {
+                        claim_rows
+                            .iter()
+                            .any(|claim| claim.keys == keys[..prefix_len] && deep_enough(claim))
+                    });
+                if shadowed || replayed || dead {
+                    ghost_in.push(stack.description.clone());
+                }
+            }
+            if enabled == 0 || ghost_in.is_empty() {
+                continue;
+            }
+            result.push(Analyzed {
+                section: section_ix,
+                key: key.clone(),
+                dropped: ghost_in.len() == enabled,
+                row: GhostRow {
+                    context: context.to_string(),
+                    keystrokes: key.clone(),
+                    action: action.to_string(),
+                    ghost_in,
+                },
+            });
+        }
+    }
+    result
+}
+
+pub fn find_ghosts(
+    inherited: &[Value],
+    claims: &[Value],
+    stacks: &[&[&str]],
+    allow: &[AllowedInherited],
+) -> GhostReport {
+    let mut report = GhostReport::default();
+    for analyzed in analyze(inherited, claims, stacks, allow) {
+        if analyzed.dropped {
+            report.dropped.push(analyzed.row);
+        } else {
+            report.partial.push(analyzed.row);
+        }
+    }
+    report
+}
+
+/// Removes exactly the `dropped` rows from the inherited sections, keeping
+/// order and every other field. A section whose bindings map becomes empty
+/// because of the removal is dropped entirely; sections that were already
+/// empty are kept.
+pub fn drop_ghosts(
+    inherited: &[Value],
+    claims: &[Value],
+    stacks: &[&[&str]],
+    allow: &[AllowedInherited],
+) -> Vec<Value> {
+    let dropped: Vec<(usize, String)> = analyze(inherited, claims, stacks, allow)
+        .into_iter()
+        .filter(|analyzed| analyzed.dropped)
+        .map(|analyzed| (analyzed.section, analyzed.key))
+        .collect();
+
+    let mut result = Vec::new();
+    for (section_ix, section) in inherited.iter().enumerate() {
+        let mut section = section.clone();
+        let mut removed_any = false;
+        let mut now_empty = false;
+        if let Some(bindings) = section.get_mut("bindings").and_then(Value::as_object_mut) {
+            let before = bindings.len();
+            let kept: Map<String, Value> = std::mem::take(bindings)
+                .into_iter()
+                .filter(|(key, _)| !dropped.iter().any(|(s, k)| *s == section_ix && k == key))
+                .collect();
+            removed_any = kept.len() != before;
+            now_empty = kept.is_empty();
+            *bindings = kept;
+        }
+        if removed_any && now_empty {
+            continue;
+        }
+        result.push(section);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn section(context: &str, bindings: Value) -> Value {
+        json!({ "context": context, "bindings": bindings })
+    }
+
+    const EDITOR: &[&str] = &["Workspace", "Pane", "Editor mode=full"];
+    const PICKER: &[&str] = &["Workspace", "Picker", "Editor mode=single_line"];
+
+    #[test]
+    fn workspace_row_under_deeper_claim_is_dropped() {
+        let inherited = [section("Workspace", json!({"ctrl-a": "a::One"}))];
+        let claims = [section("Editor", json!({"ctrl-a": "a::Two"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        assert!(report.partial.is_empty());
+        assert_eq!(report.dropped[0].keystrokes, "ctrl-a");
+    }
+
+    #[test]
+    fn row_at_claim_depth_is_ghost() {
+        let inherited = [section("Editor", json!({"ctrl-a": "a::One"}))];
+        let claims = [section(
+            "Editor && mode == full",
+            json!({"ctrl-a": "a::Two"}),
+        )];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+    }
+
+    #[test]
+    fn row_deeper_than_claim_is_not_ghost() {
+        let inherited = [section("Picker > Editor", json!({"up": "a::One"}))];
+        let claims = [section("Workspace", json!({"up": "a::Two"}))];
+        let report = find_ghosts(&inherited, &claims, &[PICKER], &[]);
+        assert_eq!(report, GhostReport::default());
+    }
+
+    #[test]
+    fn ghost_in_one_stack_is_partial() {
+        let inherited = [section("Workspace", json!({"ctrl-a": "a::One"}))];
+        let claims = [section(
+            "Editor && mode == full",
+            json!({"ctrl-a": "a::Two"}),
+        )];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR, PICKER], &[]);
+        assert!(report.dropped.is_empty());
+        assert_eq!(report.partial.len(), 1);
+        assert_eq!(report.partial[0].ghost_in, vec![EDITOR.join(" > ")]);
+    }
+
+    #[test]
+    fn allowed_rows_kept_and_global_keys_shadow_widgets() {
+        let allow = [AllowedInherited {
+            context: "Workspace",
+            keystrokes: "ctrl-n",
+            action: "a::One",
+            reason: "test",
+        }];
+        let inherited = [
+            section("Workspace", json!({"ctrl-n": "a::One"})),
+            section(
+                "Picker > Editor",
+                json!({"ctrl-n": "a::Down", "tab": "a::Tab"}),
+            ),
+        ];
+        let claims = [section("Editor", json!({"ctrl-q": "a::Two"}))];
+        let report = find_ghosts(&inherited, &claims, &[PICKER], &allow);
+        assert_eq!(report.dropped.len(), 1);
+        assert_eq!(report.dropped[0].action, "\"a::Down\"");
+        assert!(report.partial.is_empty());
+    }
+
+    #[test]
+    fn prefix_claims_kill_single_key_and_continuations() {
+        let inherited = [
+            section("Workspace", json!({"ctrl-x": "a::Prefix"})),
+            section("Workspace", json!({"ctrl-x ctrl-f": "a::Find"})),
+        ];
+        let claims = [section("Editor", json!({"ctrl-x ctrl-s": "a::Save"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        assert_eq!(report.dropped[0].keystrokes, "ctrl-x");
+
+        let claims = [section("Editor", json!({"ctrl-x": "a::Exact"}))];
+        let inherited = [section("Workspace", json!({"ctrl-x ctrl-f": "a::Find"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        assert_eq!(report.dropped[0].keystrokes, "ctrl-x ctrl-f");
+    }
+
+    #[test]
+    fn drop_ghosts_removes_exactly_dropped_rows() {
+        let inherited = vec![
+            json!({"context": "Workspace", "use_key_equivalents": true, "bindings": {
+                "ctrl-b": "a::Keep", "ctrl-a": "a::Ghost", "ctrl-c": null}}),
+            section("Workspace", json!({"ctrl-a": "a::OnlyGhost"})),
+            section("Nowhere", json!({"ctrl-a": "a::Unreachable"})),
+        ];
+        let claims = [section("Editor", json!({"ctrl-a": "a::Two"}))];
+        let result = drop_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        let expected = vec![
+            json!({"context": "Workspace", "use_key_equivalents": true, "bindings": {
+                "ctrl-b": "a::Keep", "ctrl-c": null}}),
+            section("Nowhere", json!({"ctrl-a": "a::Unreachable"})),
+        ];
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn null_claims_and_unbind_sections_do_not_ghost() {
+        let inherited = [
+            section("Workspace", json!({"ctrl-a": "a::One", "ctrl-b": null})),
+            section("Workspace", json!({"ctrl-x ctrl-f": "a::Find"})),
+        ];
+        let claims = [
+            section("Editor", json!({"ctrl-a": null, "ctrl-b": "a::Two"})),
+            json!({"context": "Editor", "unbind": {"ctrl-x": "a::Prefix"},
+                "bindings": {"ctrl-x ctrl-s": null}}),
+        ];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report, GhostReport::default());
+
+        let claims = [section("Editor", json!({"ctrl-a": "a::Two"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        assert_eq!(report.dropped[0].keystrokes, "ctrl-a");
+    }
+
+    #[test]
+    fn shallower_exact_claim_does_not_discard_prefix_pending() {
+        let inherited = [section("Editor", json!({"ctrl-x": "a::Prefix"}))];
+        let claims = [section(
+            "Workspace",
+            json!({"ctrl-x": "a::Exact", "ctrl-x ctrl-s": "a::Save"}),
+        )];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        let claims = [section("Workspace", json!({"ctrl-x": "a::Exact"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report, GhostReport::default());
+    }
+
+    #[test]
+    fn shipped_stacks_parse() {
+        for stack in SHIPPED_CONTEXT_STACKS {
+            assert!(!stack.is_empty());
+            for source in *stack {
+                assert!(KeyContext::parse(source).is_ok(), "{source}");
+            }
+        }
+    }
+}
