@@ -126,7 +126,7 @@ async fn a_command_echoes_that_notes_are_off_then_not_available(cx: &mut TestApp
     assert_eq!(OFF_MESSAGE, "Notes are off (notes.enabled)");
 
     cx.update(|_, cx| set_user_settings(cx, r#"{ "notes": { "enabled": true } }"#));
-    cx.dispatch_action(notes::Delete);
+    cx.dispatch_action(notes::MoveToProject);
     cx.run_until_parked();
     assert_eq!(echoed(&mut cx).as_deref(), Some(NOT_AVAILABLE_MESSAGE));
     assert_eq!(NOT_AVAILABLE_MESSAGE, "Not available yet.");
