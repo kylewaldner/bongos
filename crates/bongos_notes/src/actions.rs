@@ -161,11 +161,8 @@ pub fn register(workspace: &mut Workspace) {
         Rename,
         RenameFile,
         Delete,
-        OpenInBrowser,
-        OpenFolder,
-        RevealInFileManager,
         MoveToProject,
         MoveToTask,
-        InsertReference,
     );
+    crate::small_commands::register(workspace);
 }
