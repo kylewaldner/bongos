@@ -1,0 +1,227 @@
+//! Tests of the markers of a success end's verification and their replay: `Verifying`,
+//! `Verified` and `Advancing` set and clear `RunState::{verifying, pre_passed, post_passed,
+//! advancing}`, and a verification process under the pseudo key `verify/pre` is never a node of
+//! the run. The lines are synthetic.
+
+use crate::definition::parse;
+use crate::failure::{Failure, FailureReason};
+use crate::record::{
+    EndState, Event, NodeKey, VERIFY_PRE_NODE, VerifyOutcome, VerifyPhase, parse_log, replay,
+};
+use crate::scheduler::{Command, Limits, step};
+
+const SINGLE: &str = r#"
+schema = 1
+name = "single"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+retries = 0
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+fn work() -> NodeKey {
+    NodeKey::new("work", 1)
+}
+
+fn started(key: &NodeKey, try_number: u32) -> Event {
+    Event::NodeStarted {
+        key: key.clone(),
+        try_number,
+        pid: 4100 + try_number,
+        pid_start_time: 77,
+    }
+}
+
+fn finished(key: &NodeKey, try_number: u32) -> Event {
+    Event::NodeFinished {
+        key: key.clone(),
+        try_number,
+        result: Some(serde_json::json!({ "summary": "ok" })),
+        failure: None,
+        cost_usd: 0.25,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: Vec::new(),
+        tokens: None,
+    }
+}
+
+/// A run whose only node finished: held at its success end.
+fn at_end() -> Vec<Event> {
+    vec![Event::Created, started(&work(), 1), finished(&work(), 1)]
+}
+
+fn verifying(phase: VerifyPhase) -> Event {
+    Event::Verifying { phase }
+}
+
+fn passed(phase: VerifyPhase) -> Event {
+    Event::Verified {
+        phase,
+        outcome: VerifyOutcome::Passed,
+    }
+}
+
+#[test]
+fn verify_markers_round_trip_and_name_their_phase() {
+    let failure = Failure::new(FailureReason::VerificationFailed, None, "no merged pr");
+    for event in [
+        verifying(VerifyPhase::Pre),
+        passed(VerifyPhase::Post),
+        Event::Verified {
+            phase: VerifyPhase::Pre,
+            outcome: VerifyOutcome::PassedByPerson {
+                by: "person".to_string(),
+            },
+        },
+        Event::Verified {
+            phase: VerifyPhase::Post,
+            outcome: VerifyOutcome::Failed(failure),
+        },
+        Event::Advancing {
+            todo_id: Some("0190a1b2-todo".to_string()),
+        },
+        Event::Advancing { todo_id: None },
+    ] {
+        let line = event.to_line();
+        let parsed: Event = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(parsed, event, "{line}");
+    }
+    let line = verifying(VerifyPhase::Pre).to_line();
+    assert_eq!(line.trim_end(), r#"{"event":"Verifying","phase":"pre"}"#);
+}
+
+#[test]
+fn verify_markers_set_pre_passed_for_good_and_advancing_until_the_end() {
+    let mut events = at_end();
+    events.push(verifying(VerifyPhase::Pre));
+    let state = replay(&events);
+    assert_eq!(state.verifying, Some(VerifyPhase::Pre));
+    assert!(!state.pre_passed);
+
+    events.push(passed(VerifyPhase::Pre));
+    let state = replay(&events);
+    assert_eq!(state.verifying, None);
+    assert!(state.pre_passed);
+
+    events.push(Event::Advancing {
+        todo_id: Some("todo-1".to_string()),
+    });
+    events.push(verifying(VerifyPhase::Post));
+    let state = replay(&events);
+    assert_eq!(state.advancing, Some(Some("todo-1".to_string())));
+    assert_eq!(state.verifying, Some(VerifyPhase::Post));
+    assert!(state.pre_passed, "never cleared within the success end");
+    assert!(!state.post_passed);
+
+    events.push(passed(VerifyPhase::Post));
+    let state = replay(&events);
+    assert!(state.post_passed);
+    assert_eq!(state.ended, None);
+
+    events.push(Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.verifying, None);
+    assert_eq!(state.advancing, None);
+    assert!(!state.post_passed);
+    assert!(state.pre_passed);
+}
+
+#[test]
+fn verify_markers_a_failed_check_passes_nothing_and_the_end_clears_the_phase() {
+    let mut events = at_end();
+    events.push(verifying(VerifyPhase::Pre));
+    let failure = Failure::new(FailureReason::VerificationFailed, None, "the program said fail");
+    events.push(Event::Verified {
+        phase: VerifyPhase::Pre,
+        outcome: VerifyOutcome::Failed(failure.clone()),
+    });
+    events.push(Event::Ended {
+        state: EndState::Failed,
+        failure: Some(failure),
+        note: None,
+    });
+    let state = replay(&events);
+    assert!(!state.pre_passed);
+    assert_eq!(state.verifying, None);
+
+    // A retry step starts a node again: the next success end is verified anew.
+    let mut events = at_end();
+    events.push(passed(VerifyPhase::Pre));
+    events.push(Event::Ended {
+        state: EndState::Failed,
+        failure: None,
+        note: None,
+    });
+    events.push(started(&work(), 2));
+    let state = replay(&events);
+    assert!(!state.pre_passed);
+    assert_eq!(state.ended, None);
+}
+
+#[test]
+fn verify_marker_process_is_no_node_of_the_run() {
+    let definition = parse(SINGLE).unwrap();
+    let process = NodeKey::verify_pre();
+    assert_eq!(process.node, VERIFY_PRE_NODE);
+    assert!(process.is_verify());
+    assert!(!work().is_verify());
+
+    let mut events = at_end();
+    events.push(verifying(VerifyPhase::Pre));
+    events.push(started(&process, 1));
+    let state = replay(&events);
+    assert!(state.running.is_empty(), "{:?}", state.running);
+    assert_eq!(state.verify_running.as_ref().map(|running| running.pid), Some(4101));
+    assert_eq!(state.verifying, Some(VerifyPhase::Pre), "a process is no new start");
+    // The scheduler still offers the succeeded end the engine holds.
+    let commands = step(&definition, &state, &Limits::default(), 4);
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::End { state: EndState::Succeeded, .. })),
+        "{commands:?}"
+    );
+
+    let mut finished_events = events.clone();
+    finished_events.push(finished(&process, 1));
+    let state = replay(&finished_events);
+    assert_eq!(state.verify_running, None);
+    assert_eq!(state.finished.len(), 1, "only work's finish");
+    assert!((state.cost_usd - 0.5).abs() < 1e-9, "its cost still counts");
+
+    // A crash or a stop interrupts it: nothing is left to resume.
+    events.push(Event::Interrupted {
+        keys: vec![process],
+    });
+    let state = replay(&events);
+    assert_eq!(state.verify_running, None);
+    assert!(state.interrupted.is_empty());
+}
+
+#[test]
+fn verify_markers_an_old_log_without_them_reads_as_before() {
+    let text = concat!(
+        r#"{"event":"Created"}"#,
+        "\n",
+        r#"{"event":"NodeStarted","key":{"node":"work","pass":1},"try":1,"pid":4101,"pid_start_time":77}"#,
+        "\n",
+    );
+    let parsed = parse_log(text.as_bytes()).unwrap();
+    let state = replay(&parsed.events);
+    assert_eq!(state.verifying, None);
+    assert!(!state.pre_passed);
+    assert_eq!(state.advancing, None);
+    assert_eq!(state.verify_running, None);
+}

@@ -1367,6 +1367,11 @@ impl<R: Runner> Lifecycle<R> {
         self.clock = clock;
     }
 
+    /// Now by the lifecycle's wall clock, as RFC 3339: when a wait the engine starts begins.
+    pub fn now_text(&self) -> String {
+        consent::rfc3339((self.clock)())
+    }
+
     /// Answers `run`'s pending ask to run its programs without the OS sandbox, as `by`, at the
     /// lifecycle's clock. Allowed: `ConsentAnswered { allowed: true }` is appended, then (only once
     /// it is written) the run is granted for the rest of its life in this process and its held
@@ -1929,6 +1934,38 @@ impl<R: Runner> Lifecycle<R> {
         self.runtime.begin_ending(run).map_err(Refusal::runtime)?;
         self.note(run);
         Ok(())
+    }
+
+    /// Records a marker of the verification of `run`'s success end
+    /// ([`Runtime::record_end_marker`]).
+    pub fn record_end_marker(
+        &mut self,
+        run: &str,
+        event: bongos_workflow_model::Event,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_end_marker(run, event)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Asks for a verification process of `run` ([`Runtime::request_process`]).
+    pub fn request_process(
+        &mut self,
+        run: &str,
+        request: crate::runtime::ProcessRequest,
+    ) -> Result<
+        futures::channel::oneshot::Receiver<
+            Result<crate::runtime::ProcessOutput, bongos_workflow_model::Failure>,
+        >,
+        Refusal,
+    > {
+        self.entry(run)?;
+        self.runtime
+            .request_process(run, request)
+            .map_err(Refusal::runtime)
     }
 
     /// Records the change the run-end graph edits of `run` were made into

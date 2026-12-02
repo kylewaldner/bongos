@@ -35,8 +35,8 @@ pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DeferredStart, EnvWait, Event, LaneRef,
     NodeKey, ParsedLog, ResumeWhy, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, Tokens,
-    UnattendedChoice, UnattendedSource, UsageLimitStop, WaitAction, WaitKey, append, parse_log,
-    repair, replay, seconds_between,
+    UnattendedChoice, UnattendedSource, UsageLimitStop, VERIFY_PRE_NODE, VerifyOutcome,
+    VerifyPhase, WaitAction, WaitKey, append, parse_log, repair, replay, seconds_between,
 };
 pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,
@@ -82,3 +82,5 @@ mod unsandboxed_tests;
 mod usage_record_tests;
 #[cfg(test)]
 mod validate_tests;
+#[cfg(test)]
+mod verify_record_tests;

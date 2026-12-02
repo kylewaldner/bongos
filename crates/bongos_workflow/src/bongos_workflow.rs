@@ -35,6 +35,7 @@ pub mod project_sources;
 mod project_unattended;
 pub mod remote;
 pub mod repo_trees;
+pub mod run_end_checks;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -77,6 +78,8 @@ pub use lifecycle::{
 };
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use project_unattended::ProjectUnattended;
+pub use run_end_checks::{RunEndCheck, RunEndChecks, RunRef, VerifyStep};
+pub use runtime::{ProcessOutput, ProcessRequest};
 pub use remote::{
     InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
     execute_awaited,
@@ -178,5 +181,7 @@ mod sandbox_scenario_tests;
 mod settings_tests;
 #[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod verify_runtime_tests;
 #[cfg(test)]
 mod worktree_tests;
