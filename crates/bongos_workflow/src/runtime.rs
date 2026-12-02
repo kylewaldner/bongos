@@ -353,6 +353,34 @@ pub struct NodeStart<'a> {
     pub reply: Option<Reply>,
 }
 
+/// A process a check of a run's success end asks the runtime to run
+/// ([`Runtime::request_process`]): what to run, where, and with what added to its environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessRequest {
+    pub program: String,
+    pub args: Vec<String>,
+    /// The directory it runs in; the run's worktree when `None`.
+    pub dir: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+}
+
+/// How a process of [`ProcessRequest`] ended: its exit code (`None` when a signal ended it) and
+/// what it wrote to its standard output and error, in order. The runner reports it as the typed
+/// result of the process's finish.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProcessOutput {
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub output: String,
+}
+
+impl ProcessOutput {
+    pub fn succeeded(&self) -> bool {
+        self.exit_code == Some(0)
+    }
+}
+
 /// What runs node tries: the agent runners, the program runner and the built-ins, or a fake in
 /// tests. The runtime decides; the runner only starts, reports and stops.
 pub trait Runner {
@@ -392,6 +420,24 @@ pub trait Runner {
     /// start, with what its task allows; `None` when that cannot be told (no tree, no git).
     fn deletions(&mut self, _run: &str, _key: &NodeKey) -> Option<Deletions> {
         None
+    }
+
+    /// Starts try `try_number` of the verification process `request` of run `run` under the
+    /// pseudo key `key` ([`NodeKey::verify_pre`]); it is reported by [`Runner::poll`] with a
+    /// [`ProcessOutput`] as its result and stopped by [`Runner::stop`] like a node's try. The
+    /// default runs nothing.
+    fn start_process(
+        &mut self,
+        _run: &str,
+        key: &NodeKey,
+        _try_number: u32,
+        _request: &ProcessRequest,
+    ) -> Result<ProcessRecord, Failure> {
+        Err(Failure::new(
+            FailureReason::ProgramInterpreterMissing,
+            Some(key.clone()),
+            "this runner runs no verification process",
+        ))
     }
 
     /// The tries that ended since the last call.
@@ -439,6 +485,16 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
 
     fn deletions(&mut self, run: &str, key: &NodeKey) -> Option<Deletions> {
         (**self).deletions(run, key)
+    }
+
+    fn start_process(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        request: &ProcessRequest,
+    ) -> Result<ProcessRecord, Failure> {
+        (**self).start_process(run, key, try_number, request)
     }
 
     fn poll(&mut self) -> Vec<Finish> {
@@ -496,6 +552,21 @@ struct LiveRun {
     /// Whether the run is unattended when [`Runtime::set_unattended`] said so; else its binding's
     /// facts say.
     unattended: Option<bool>,
+    /// A verification process asked for and not started yet (no run slot was free, or a drain
+    /// is in force).
+    process_pending: Option<PendingProcess>,
+    /// The verification process running now under [`NodeKey::verify_pre`]: its request, kept so
+    /// a drain can start it again afterwards, and where its output goes.
+    process_running: Option<PendingProcess>,
+    /// Counted up each time a verification process of the run is stopped for good (a halt, a
+    /// cancel, a quit): a check that ran one before then is not taken as the run's verdict.
+    process_stops: u32,
+}
+
+/// A verification process asked for by a check, with where its output is answered.
+struct PendingProcess {
+    request: ProcessRequest,
+    reply: oneshot::Sender<Result<ProcessOutput, Failure>>,
 }
 
 /// A try held while its graph edits land, one field at a time.
@@ -702,6 +773,10 @@ pub enum Settlement {
     /// Open a gate on `key` (a key of no node, so the scheduler never walks it) and wait on Kyle;
     /// once it closes, the scheduler offers the end again and the engine settles it again.
     Wait { key: NodeKey, question: String },
+    /// Wait on the environment as a whole (`EnvWaitStarted` with no key): a check of the run's
+    /// success end could not decide. Once the wait clears the engine settles it again, from the
+    /// phase its markers name.
+    EnvWait(EnvWait),
 }
 
 /// The live runs and the loop that drives them.
@@ -941,6 +1016,12 @@ impl<R: Runner> Runtime<R> {
     /// (`Canceled`).
     pub fn drain(&mut self) -> oneshot::Receiver<()> {
         self.draining = true;
+        // A verification process is a re-read that runs again from its start: a drain stops it
+        // at once and keeps its request, which starts again after an undrain (or, after a
+        // handover, its run's checks run again in the process it went to).
+        for index in 0..self.runs.len() {
+            self.stop_process(index, true);
+        }
         let (sender, receiver) = oneshot::channel();
         self.drain_waiters.push(sender);
         self.notify_drained();
@@ -1122,6 +1203,7 @@ impl<R: Runner> Runtime<R> {
                 note,
             }),
             Settlement::Wait { key, question } => run.append(Event::GateOpened { key, question }),
+            Settlement::EnvWait(wait) => run.append(Event::EnvWaitStarted { key: None, wait }),
         }
         self.hold(index);
         Ok(())
@@ -1269,6 +1351,13 @@ impl<R: Runner> Runtime<R> {
                         running.as_ref().map(|running| (key, running))
                     }))
                     .map(|(key, running)| (key.clone(), process_record(running)))
+                    // A verification process a crash left behind is killed like a node's.
+                    .chain(
+                        state
+                            .verify_running
+                            .as_ref()
+                            .map(|running| (NodeKey::verify_pre(), process_record(running))),
+                    )
                     .unzip();
             keys.push(run_keys);
             records.extend(run_records);
@@ -1287,16 +1376,38 @@ impl<R: Runner> Runtime<R> {
                 let keys: Vec<NodeKey> = state.running.keys().cloned().collect();
                 run.append(Event::Interrupted { keys });
             }
+            if state.verify_running.is_some() && !state.is_over() {
+                // Its phase runs again from its start; the process itself was stopped above.
+                run.append(Event::Interrupted {
+                    keys: vec![NodeKey::verify_pre()],
+                });
+            }
+            let state = run.state();
+            if state.post_passed && state.ended.is_none() && !state.cancelled {
+                // Every check passed and only the end was missing: it ends succeeded, and
+                // nothing of its settlement runs again.
+                run.append(Event::Ended {
+                    state: record::EndState::Succeeded,
+                    failure: None,
+                    note: None,
+                });
+            }
             let state = run.state();
             // Replay never grants: a run loaded from disk starts with no grant, so a key its
             // log released from an ask asks again.
             self.consents.forget(&run.id);
             self.recover_builtins(&run, &state);
             if LiveRun::is_held(&state) {
+                // An uncleared wait of the whole run raised by its checks wins over their
+                // markers: the phase runs again only once the wait clears ([`Self::requeue`]).
                 run.status = Status::Held;
-            } else if self.hold_success && state.ending.is_some() && state.open_gates.is_empty() {
-                // Waiting at its success end while its graph edits land: never queued, so it never
-                // executes again; the engine re-enters the landing as it settles the run.
+            } else if self.hold_success
+                && (state.ending.is_some() || verifying_end(&state))
+                && state.open_gates.is_empty()
+            {
+                // Waiting at its success end while its graph edits land or its checks run: never
+                // queued, so it never executes again; the engine re-enters the landing or the
+                // phase its markers name as it settles the run.
                 run.status = Status::Held;
                 if !self.settling.contains(&run.id) {
                     self.settling.push(run.id.clone());
@@ -1334,7 +1445,7 @@ impl<R: Runner> Runtime<R> {
         changed |= self.check_caps();
         for _ in 0..MAX_ROUNDS {
             let woken = self.wake_parked();
-            let admitted = self.admit_queued();
+            let admitted = self.start_processes() | self.admit_queued();
             let stepped = self.step_runs();
             if !woken && !admitted && !stepped {
                 return changed;
@@ -1567,12 +1678,13 @@ impl<R: Runner> Runtime<R> {
         let run = &mut self.runs[index];
         let state = run.state();
         if self.hold_success
-            && state.ending.is_some()
+            && (state.ending.is_some() || verifying_end(&state))
             && state.open_gates.is_empty()
             && !LiveRun::is_held(&state)
         {
-            // A run waiting at its end while its graph edits land never executes again: what it
-            // waits for is the engine's settlement, offered again here.
+            // A run waiting at its end while its graph edits land, or while its success end is
+            // verified (a wait of its checks cleared, say), never executes again: what it waits
+            // for is the engine's settlement, offered again here.
             run.status = Status::Held;
             if !self.settling.contains(&run.id) {
                 self.settling.push(run.id.clone());
@@ -1630,6 +1742,9 @@ impl<R: Runner> Runtime<R> {
     /// Stops the tries in flight of the runs at `indices` with one [`Runner::stop`], so they share
     /// one grace period.
     fn stop_in_flight(&mut self, indices: &[usize]) {
+        for index in indices {
+            self.stop_process(*index, false);
+        }
         let mut tries = Vec::new();
         for index in indices {
             let run = &mut self.runs[*index];
@@ -1638,6 +1753,33 @@ impl<R: Runner> Runtime<R> {
             }
         }
         self.stop_tries(tries);
+    }
+
+    /// Stops the verification process of run `index`, if one runs, and appends `Interrupted`
+    /// for its pseudo key, so the log no longer names it running. With `keep` (a drain) its
+    /// request waits to start again; otherwise it is dropped with any request not started yet,
+    /// and the check that asked is told it was stopped.
+    fn stop_process(&mut self, index: usize, keep: bool) {
+        let key = NodeKey::verify_pre();
+        let run = &mut self.runs[index];
+        if run.in_flight.remove(&key) {
+            run.append(Event::Interrupted {
+                keys: vec![key.clone()],
+            });
+            if run.status == Status::Executing {
+                run.status = Status::Held;
+            }
+            let running = run.process_running.take();
+            if keep {
+                run.process_pending = running;
+            } else {
+                run.process_stops += 1;
+            }
+            let id = run.id.clone();
+            self.runner.stop(&[(id, key)]);
+        } else if !keep && run.process_pending.take().is_some() {
+            run.process_stops += 1;
+        }
     }
 
     /// Stops `tries` (already taken out of their runs' `in_flight`): each built-in's through it,
@@ -1720,6 +1862,11 @@ impl<R: Runner> Runtime<R> {
             let run = &mut self.runs[index];
             if !run.in_flight.remove(&finish.key) {
                 // Stopped by a halt, a cancel or a join `any`: what it reports does not count.
+                continue;
+            }
+            if finish.key.is_verify() {
+                self.finish_process(index, finish);
+                changed = true;
                 continue;
             }
             run.builtins.remove(&finish.key);
@@ -1988,7 +2135,11 @@ impl<R: Runner> Runtime<R> {
     fn step_runs(&mut self) -> bool {
         let mut changed = false;
         for index in 0..self.runs.len() {
-            if self.runs[index].status != Status::Executing {
+            // A run executing only for a verification process of its success end gets no
+            // command: what it waits for is its checks.
+            if self.runs[index].status != Status::Executing
+                || self.runs[index].process_running.is_some()
+            {
                 continue;
             }
             let state = self.runs[index].state();
@@ -3216,6 +3367,177 @@ impl<R: Runner> Runtime<R> {
     }
 }
 
+/// Verification of a success end (feature 53, D11): the engine's checks of a run held at its
+/// succeeded end record their markers here (`Verifying`, `Verified`, `Advancing`), and a check
+/// runs its processes through the runner under [`NodeKey::verify_pre`]. While such a process
+/// runs, the run is `Executing` and counts against `max_concurrent_runs` (it holds no session
+/// slot and gets no command); a drain stops it and starts it again afterwards, a halt, cancel or
+/// quit stops it for good, and a crash leaves it to the orphan kill at the next load. A run that
+/// waits on its checks with no process holds no slot.
+impl<R: Runner> Runtime<R> {
+    /// Asks for `request` to run as run `id`'s verification process; it starts at the next tick
+    /// once a run slot is free and no drain is in force. The receiver answers how it ended, or
+    /// is dropped when the process was stopped for good (see [`Self::process_stops`]). Refused
+    /// when the run is over or already has a process asked for or running.
+    pub fn request_process(
+        &mut self,
+        id: &str,
+        request: ProcessRequest,
+    ) -> Result<oneshot::Receiver<Result<ProcessOutput, Failure>>, RuntimeError> {
+        let index = self.live(id)?;
+        if self.quitting {
+            return Err(RuntimeError::Io("the app is quitting".to_string()));
+        }
+        let run = &mut self.runs[index];
+        if run.process_pending.is_some() || run.process_running.is_some() {
+            return Err(RuntimeError::Io(format!(
+                "run {id} runs a verification process already"
+            )));
+        }
+        let (reply, receiver) = oneshot::channel();
+        run.process_pending = Some(PendingProcess { request, reply });
+        Ok(receiver)
+    }
+
+    /// How many times a verification process of run `id` was stopped for good: a check that
+    /// began before the last stop has no verdict to give. 0 for a run not loaded.
+    pub fn process_stops(&self, id: &str) -> u32 {
+        self.find(id)
+            .map_or(0, |index| self.runs[index].process_stops)
+    }
+
+    /// Whether [`Runtime::quit`] ran: nothing of a run is settled after it.
+    pub fn is_quitting(&self) -> bool {
+        self.quitting
+    }
+
+    /// Starts the verification processes asked for, oldest run first, while run slots are free
+    /// (a run that does not count toward the limit starts at once). None while draining.
+    fn start_processes(&mut self) -> bool {
+        if self.quitting || self.draining {
+            return false;
+        }
+        let mut executing = self
+            .runs
+            .iter()
+            .filter(|run| {
+                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
+            })
+            .count();
+        let mut changed = false;
+        for index in 0..self.runs.len() {
+            if self.runs[index].process_pending.is_none() {
+                continue;
+            }
+            let counted = self.runs[index].started_by.counts_toward_run_limit();
+            if counted && !self.limits.admits_run(executing) {
+                continue;
+            }
+            let Some(pending) = self.runs[index].process_pending.take() else {
+                continue;
+            };
+            let key = NodeKey::verify_pre();
+            let try_number = self.runs[index].next_try(&key);
+            let id = self.runs[index].id.clone();
+            changed = true;
+            match self
+                .runner
+                .start_process(&id, &key, try_number, &pending.request)
+            {
+                Ok(record) => {
+                    let run = &mut self.runs[index];
+                    run.append(Event::NodeStarted {
+                        key: key.clone(),
+                        try_number,
+                        pid: record.pid,
+                        pid_start_time: record.start_time,
+                    });
+                    run.in_flight.insert(key);
+                    run.process_running = Some(pending);
+                    run.status = Status::Executing;
+                    if counted {
+                        executing += 1;
+                    }
+                }
+                Err(failure) => {
+                    pending.reply.send(Err(failure)).ok();
+                }
+            }
+        }
+        changed
+    }
+
+    /// Appends the finish of run `index`'s verification process and answers the check that
+    /// asked for it. The run gives its slot back.
+    fn finish_process(&mut self, index: usize, finish: Finish) {
+        let run = &mut self.runs[index];
+        let (result, failure) = match &finish.outcome {
+            Ok(value) => (Some(value.clone()), None),
+            Err(failure) => (None, Some(failure.clone())),
+        };
+        run.append(Event::NodeFinished {
+            key: finish.key.clone(),
+            try_number: finish.try_number,
+            result,
+            failure,
+            cost_usd: finish.cost_usd,
+            turns: None,
+            elapsed_ms: finish.elapsed_ms,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+            tokens: None,
+        });
+        if run.status == Status::Executing {
+            run.status = Status::Held;
+        }
+        if let Some(pending) = run.process_running.take() {
+            let key = finish.key;
+            let answer = finish.outcome.and_then(|value| {
+                serde_json::from_value::<ProcessOutput>(value).map_err(|error| {
+                    Failure::new(
+                        FailureReason::ProgramResultInvalid,
+                        Some(key),
+                        error.to_string(),
+                    )
+                })
+            });
+            pending.reply.send(answer).ok();
+        }
+    }
+
+    /// Appends one marker of the verification of run `id`'s success end: `Verifying`,
+    /// `Verified` or `Advancing`. Refused for any other event, when the run is over or held (a
+    /// halt, a wait, an end), and when the event cannot be written, so a marker the caller acts
+    /// on is on disk first.
+    pub fn record_end_marker(&mut self, id: &str, event: Event) -> Result<(), RuntimeError> {
+        if !matches!(
+            event,
+            Event::Verifying { .. } | Event::Verified { .. } | Event::Advancing { .. }
+        ) {
+            return Err(RuntimeError::Io(format!(
+                "not a marker of a success end: {event:?}"
+            )));
+        }
+        let index = self.live(id)?;
+        let state = self.runs[index].state();
+        if LiveRun::is_held(&state) {
+            return Err(RuntimeError::Io(format!(
+                "run {id} is not waiting at its success end"
+            )));
+        }
+        self.runs[index].try_append(event).map_err(|error| {
+            RuntimeError::Io(format!("could not record the end of run {id}: {error}"))
+        })
+    }
+}
+
+/// Whether a run whose state is `state` is held at its success end by its verification
+/// markers: checking, passed the checks before the advance, or advancing. Such a run never
+/// executes again; the engine re-enters its settlement from the markers.
+fn verifying_end(state: &RunState) -> bool {
+    state.verifying.is_some() || state.pre_passed || state.advancing.is_some()
+}
+
 /// The key whose finish took the run's cost to `cap` or past it, with the cost then; `None` with
 /// no cap, no finished try, or a cost under the cap.
 fn cap_crossing(state: &RunState, cap: Option<f64>) -> Option<(NodeKey, f64)> {
@@ -3273,6 +3595,9 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         pool_waiting: BTreeMap::new(),
         gate_waits: BTreeMap::new(),
         unattended: None,
+        process_pending: None,
+        process_running: None,
+        process_stops: 0,
     })
 }
 

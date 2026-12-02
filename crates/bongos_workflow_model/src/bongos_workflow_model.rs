@@ -36,8 +36,8 @@ pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
     Event, LaneRef, NodeKey, ParsedLog, Question, RecordedDecision, Reply, ResumeWhy, RunOrigin,
     RunState, RunSubject, RunToml, RunTreeRecord, StopItem, Tokens, UnattendedChoice,
-    UnattendedSource, UsageLimitStop, WaitAction, WaitKey, append, decision_resume_text, parse_log,
-    repair, replay, seconds_between,
+    UnattendedSource, UsageLimitStop, VERIFY_PRE_NODE, VerifyOutcome, VerifyPhase, WaitAction,
+    WaitKey, append, decision_resume_text, parse_log, repair, replay, seconds_between,
 };
 pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,
@@ -85,3 +85,5 @@ mod unsandboxed_tests;
 mod usage_record_tests;
 #[cfg(test)]
 mod validate_tests;
+#[cfg(test)]
+mod verify_record_tests;

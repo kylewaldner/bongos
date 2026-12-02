@@ -224,6 +224,53 @@ pub fn complete_change(tree: &WorkTree, ctx: &Context, task_id: &str, todo: &Tod
     commands::complete_run_todo(tree, ctx, task_id, index)
 }
 
+/// The refusal of [`advance_if_open`] when the todo is no longer open: the advance happened.
+pub const ALREADY_ADVANCED: &str = "the run's todo was advanced already";
+
+/// The stable id of the run's todo in `task` now ([`locate_todo`]); `None` when it cannot be
+/// found or was written before todos had ids.
+pub fn todo_id(task: Option<&Task>, todo: &TodoRef) -> Option<String> {
+    let task = task?;
+    let index = locate_todo(task, todo)?;
+    task.file.as_ref()?.todos.get(index)?.id.clone()
+}
+
+/// The advance of exactly the todo an earlier `Advancing` named, after a crash that may have
+/// come before or after its write: that todo (by `todo_id`, or with no id the todo still at
+/// `todo.index` with `todo.name`) is advanced when it is still open, and the change is refused
+/// with [`ALREADY_ADVANCED`] when it is not. Never another todo, even one of the same name.
+pub fn advance_if_open(
+    tree: &WorkTree,
+    ctx: &Context,
+    task_id: &str,
+    todo_id: Option<&str>,
+    todo: &TodoRef,
+) -> Outcome {
+    let task = tree
+        .task_by_id(task_id)
+        .ok_or_else(|| format!("no task {task_id} is loaded"))?;
+    let todos = task
+        .file
+        .as_ref()
+        .map(|file| file.todos.as_slice())
+        .unwrap_or_default();
+    let index = match todo_id {
+        Some(id) => todos
+            .iter()
+            .position(|found| found.id.as_deref() == Some(id)),
+        None => todos
+            .get(todo.index)
+            .is_some_and(|found| found.name == todo.name)
+            .then_some(todo.index),
+    };
+    match index {
+        Some(index) if todos[index].state == TodoState::Open => {
+            commands::complete_run_todo(tree, ctx, task_id, index)
+        }
+        _ => Err(ALREADY_ADVANCED.to_string()),
+    }
+}
+
 /// `run failed: <reason> at <node>` in the history; the todo stays open.
 pub fn failed_change(
     tree: &WorkTree,

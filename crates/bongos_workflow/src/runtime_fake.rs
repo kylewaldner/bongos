@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 
 use bongos_workflow_model::unsandboxed::{Launch, Mode, Permit, decide};
-use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, Reply};
+use bongos_workflow_model::{
+    Definition, Failure, FailureReason, NodeKey, Reply, VERIFY_PRE_NODE,
+};
 use serde_json::{Value, json};
 
-use super::{AgentEnd, Finish, LimitStop, NodeStart, Runner};
+use super::{AgentEnd, Finish, LimitStop, NodeStart, ProcessOutput, ProcessRequest, Runner};
 use crate::dispatch_program::program_permit;
 use crate::reports::Deletions;
 
@@ -22,6 +24,8 @@ struct Try {
     released: bool,
     /// The session the try resumed.
     resumed: Option<String>,
+    /// A verification process held by `hold_processes`: it finishes only when released.
+    held: bool,
 }
 
 /// A scripted [`Runner`] for tests. Each start takes the node's scripted result (or the default
@@ -65,6 +69,11 @@ pub struct FakeRunner {
     pub replies: Vec<(NodeKey, Option<Reply>)>,
     /// The deleted files each node's finished tries report ([`Runner::deletions`]).
     pub deletions: BTreeMap<String, Deletions>,
+    /// Every verification process asked to start, in order, as `(run, request)`. Each finishes
+    /// with the result scripted for [`VERIFY_PRE_NODE`], else exit code 0 and no output.
+    pub processes_started: Vec<(String, ProcessRequest)>,
+    /// Verification processes finish only when released, even with `auto_finish`.
+    pub hold_processes: bool,
     /// The reset time a node's scripted `UsageLimit` failures report.
     resets: BTreeMap<String, Option<String>>,
     /// Resumed tries of each node still to find their session lost.
@@ -211,9 +220,44 @@ impl Runner for FakeRunner {
             process,
             released: false,
             resumed: None,
+            held: false,
         });
         self.max_in_flight = self.max_in_flight.max(self.running.len());
         Ok(record)
+    }
+
+    fn start_process(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        request: &ProcessRequest,
+    ) -> Result<ProcessRecord, Failure> {
+        self.processes_started
+            .push((run.to_string(), request.clone()));
+        if !self.results.contains_key(VERIFY_PRE_NODE) {
+            self.results.insert(
+                VERIFY_PRE_NODE.to_string(),
+                serde_json::to_value(ProcessOutput {
+                    exit_code: Some(0),
+                    output: String::new(),
+                })
+                .unwrap_or_default(),
+            );
+        }
+        self.running.push(Try {
+            run: run.to_string(),
+            key: key.clone(),
+            try_number,
+            process: None,
+            released: false,
+            resumed: None,
+            held: self.hold_processes,
+        });
+        Ok(ProcessRecord {
+            pid: 9000 + self.processes_started.len() as u32,
+            start_time: 0,
+        })
     }
 
     fn unsandboxed_mode(&self, _run: &str) -> Mode {
@@ -259,7 +303,7 @@ impl Runner for FakeRunner {
         let auto_finish = self.auto_finish;
         let (done, running): (Vec<Try>, Vec<Try>) = std::mem::take(&mut self.running)
             .into_iter()
-            .partition(|running| auto_finish || running.released);
+            .partition(|running| (auto_finish && !running.held) || running.released);
         self.running = running;
         done.into_iter()
             .map(|mut done| {

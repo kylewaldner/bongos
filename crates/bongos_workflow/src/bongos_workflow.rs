@@ -36,6 +36,7 @@ mod project_unattended;
 pub mod remote;
 pub mod repo_trees;
 pub mod reports;
+pub mod run_end_checks;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -84,7 +85,9 @@ pub use remote::{
     execute_awaited,
 };
 pub use reports::{Deletions, UnattendedRules};
+pub use run_end_checks::{RunEndCheck, RunEndChecks, RunRef, VerifyStep};
 pub use runs_panel::{RunsPanel, init_panel};
+pub use runtime::{ProcessOutput, ProcessRequest};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
     ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
@@ -183,5 +186,7 @@ mod sandbox_scenario_tests;
 mod settings_tests;
 #[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod verify_runtime_tests;
 #[cfg(test)]
 mod worktree_tests;
