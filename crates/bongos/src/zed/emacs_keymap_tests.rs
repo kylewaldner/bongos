@@ -343,9 +343,6 @@ async fn every_emacs_key_resolves_in_an_editor(cx: &mut gpui::TestAppContext) {
                 assert!(!pending, "{}: {input} in {contexts:?}", platform.emacs);
             }
         }
-        // C-g in an idle editor never reaches Zed's go-to-line.
-        let (names, _) = resolve(&keymap, "ctrl-g", &EDITOR);
-        assert!(!names.contains(&"go_to_line::Toggle"), "{names:?}");
         // The word motions extend the region in mark mode.
         for input in ["alt-f", "alt-b"] {
             let (found, _) = bindings(&keymap, input, &MARK_MODE_EDITOR);

@@ -788,6 +788,10 @@ fn in_workspace_context(binding: &KeyBinding) -> bool {
         .is_some_and(|predicate| predicate.to_string().contains("Workspace"))
 }
 
+fn is_go_to_line(binding: &KeyBinding) -> bool {
+    binding.action().name() == "go_to_line::Toggle"
+}
+
 fn is_paste(binding: &KeyBinding) -> bool {
     binding.action().name().ends_with("::Paste")
 }
@@ -863,6 +867,7 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
             &any_inherited,
         ),
         (KOTLIN_EDITOR, "ctrl-x", &any_inherited),
+        (KOTLIN_EDITOR, "ctrl-g", &is_go_to_line),
         (KOTLIN_EDITOR, "ctrl-c", &any_inherited),
         (KOTLIN_EDITOR, "ctrl-h", &any_inherited),
         (BUFFER_SEARCH, "ctrl-c", &any_inherited),
@@ -1024,4 +1029,68 @@ async fn copy_is_not_hinted_as_ctrl_c(cx: &mut TestAppContext) {
     });
     let keys = copy_keys(&parts, &Resolver::new(&parts), stack);
     assert!(keys.contains(&"ctrl-c".to_string()), "{keys:?}");
+}
+
+#[gpui::test]
+async fn terminal_chords_send_control_bytes(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let chords = [
+        ("ctrl-x ctrl-c", "\u{18}\u{3}"),
+        ("ctrl-x ctrl-f", "\u{18}\u{6}"),
+        ("ctrl-x 4 ctrl-f", "\u{18}4\u{6}"),
+        ("ctrl-x ctrl-s", "\u{18}\u{13}"),
+        ("ctrl-x ctrl-w", "\u{18}\u{17}"),
+        ("ctrl-x s", "\u{18}s"),
+    ];
+    let stack = shipped(&["Workspace", "Dock", "Terminal"]);
+    for macos in [false, true] {
+        let resolver = resolver(macos, true, cx);
+        for (keys, bytes) in chords {
+            let resolved = resolver.resolve(keys, stack);
+            let (_, binding) = resolved
+                .first()
+                .unwrap_or_else(|| panic!("macos={macos} {keys} resolves to nothing"));
+            assert_eq!(
+                binding.action().name(),
+                "terminal::SendText",
+                "macos={macos} {keys}"
+            );
+            let input: Value = serde_json::from_str(&binding.action_input().unwrap()).unwrap();
+            assert_eq!(
+                input,
+                Value::String(bytes.to_string()),
+                "macos={macos} {keys}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn find_file_in_an_editor_is_go_to_file(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let resolver = resolver(macos, true, cx);
+        assert_eq!(
+            first_of(&resolver, "ctrl-x ctrl-f", shipped(KOTLIN_EDITOR)).as_deref(),
+            Some("navigation::GoToFile"),
+            "macos={macos}"
+        );
+    }
+}
+
+#[test]
+fn the_emacs_keymaps_bind_no_null() {
+    for asset in ["keymaps/linux/emacs.json", "keymaps/macos/emacs.json"] {
+        for section in KeymapFile::asset_sections(asset).unwrap() {
+            let Some(bindings) = section.get("bindings").and_then(Value::as_object) else {
+                continue;
+            };
+            let nulls: Vec<&String> = bindings
+                .iter()
+                .filter(|(_, action)| action.is_null())
+                .map(|(keys, _)| keys)
+                .collect();
+            assert!(nulls.is_empty(), "{asset} binds null: {nulls:?}");
+        }
+    }
 }
