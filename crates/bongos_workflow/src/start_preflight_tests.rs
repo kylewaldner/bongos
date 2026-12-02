@@ -137,6 +137,33 @@ fn a_refused_hand_start_is_cancelled_with_no_tree_and_the_next_start_goes_throug
     );
 }
 
+/// With a project repository open for the run, the check is asked about the repository's id,
+/// not the work tree's slug.
+#[gpui::test]
+fn the_preflight_knows_a_run_with_an_open_repository_by_its_id(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = linked(&world, auto_runner(), cx);
+    let check = FakePreflight::default();
+    register(&check, cx);
+    let id = bongos_work_model::new_id();
+    let repo = super::engine_tests::project_repo(&world.root.join("project"));
+    linked.engine.place_run(&id, repo);
+
+    let run = linked.start(
+        StartRequest {
+            run_id: Some(id.clone()),
+            ..StartRequest::new(LEAF)
+        },
+        cx,
+    );
+    assert_eq!(run, id);
+    assert_eq!(
+        check.asked.lock().unwrap()[0],
+        ("project-1".to_string(), run.clone())
+    );
+    assert_eq!(linked.status(&run), RunStatus::Running);
+}
+
 #[gpui::test]
 fn the_row_and_the_view_of_a_refused_run_say_why(cx: &mut TestAppContext) {
     let world = World::new();

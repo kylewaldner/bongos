@@ -1029,7 +1029,10 @@ required = true
     assert_eq!(m.harness.source.cached_secret_names(PROJECT), ["API_TOKEN"]);
     assert_eq!(
         m.harness.source.env(PROJECT, &build),
-        [set("API_TOKEN", PLANTED), set("FLAG", "1")]
+        [
+            EnvEdit::secret("API_TOKEN".to_string(), PLANTED.to_string()),
+            set("FLAG", "1")
+        ]
     );
 
     // A landed change resolves again, for the variables it now has.
@@ -1052,7 +1055,10 @@ secret = "API_TOKEN"
     assert!(m.harness.start_job(&build, cx));
     assert_eq!(
         m.harness.source.env(PROJECT, &build),
-        [set("TOKEN_FOR_BUILDS", PLANTED)]
+        [EnvEdit::secret(
+            "TOKEN_FOR_BUILDS".to_string(),
+            PLANTED.to_string()
+        )]
     );
 
     let report = m.verify(VerifyScope::Deep, cx);
@@ -1082,7 +1088,7 @@ secret = "API_TOKEN"
     let env = m.harness.source.env(PROJECT, &build);
     assert!(
         !env.iter()
-            .any(|edit| matches!(edit, EnvEdit::Set { value, .. } if value == PLANTED)),
+            .any(|edit| matches!(edit, EnvEdit::SetSecret { value, .. } if value.get() == Some(PLANTED))),
         "{env:?}"
     );
 }

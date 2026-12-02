@@ -230,7 +230,7 @@ fn variable_edit(
 ) -> Option<Option<EnvEdit>> {
     let name = variable.name.clone();
     if let Some(secret) = &variable.secret {
-        return Some(secrets(secret).map(|value| EnvEdit::Set { name, value }));
+        return Some(secrets(secret).map(|value| EnvEdit::secret(name, value)));
     }
     if variable.unset == Some(true) {
         return Some(Some(EnvEdit::Unset { name }));
