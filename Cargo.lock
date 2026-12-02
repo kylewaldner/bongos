@@ -3046,6 +3046,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_notes_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_work_model",
+ "chrono",
+ "serde",
+ "tempfile",
+ "toml 0.8.23",
+ "url",
+]
+
+[[package]]
 name = "bongos_pools"
 version = "0.1.0"
 dependencies = [
