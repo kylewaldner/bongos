@@ -478,6 +478,81 @@ fn a_started_entry_is_settled_first_and_a_failed_line_keeps_the_manifest() {
 }
 
 #[test]
+fn a_timer_that_cannot_be_stopped_keeps_its_files_and_a_retry_finishes_once_they_are_gone() {
+    let m = installed();
+    let manifest = m.manifest().unwrap();
+    let timer = manifest.entry("timer").unwrap().timer.clone().unwrap();
+    assert!(!timer.files.is_empty());
+    m.scheduler.answer("deactivate", false, "no such unit");
+    let calls_before = m.scheduler.calls().len();
+
+    let outcome = run_uninstall(&m, no_lanes()).unwrap();
+    assert!(!outcome.manifest_removed);
+    for file in &timer.files {
+        assert!(Path::new(&file.path).exists(), "{} was kept", file.path);
+    }
+    let calls = m.scheduler.calls()[calls_before..].to_vec();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("after_remove")),
+        "{calls:?}"
+    );
+    assert!(
+        outcome
+            .report_lines()
+            .iter()
+            .any(|line| line.ends_with("(timer could not be stopped)")),
+        "{:#?}",
+        outcome.report_lines()
+    );
+    assert!(m.manifest().is_some());
+
+    // The unit files go, so the scheduler no longer knows the unit and cannot stop it.
+    for file in &timer.files {
+        std::fs::remove_file(&file.path).unwrap();
+    }
+    let outcome = run_uninstall(&m, no_lanes()).unwrap();
+    assert!(outcome.manifest_removed, "{:#?}", outcome.report_lines());
+    assert!(!m.store.manifest_path(PROJECT, SLUG).unwrap().exists());
+}
+
+#[test]
+fn an_adopted_entry_is_kept_by_the_real_uninstall() {
+    let m = installed();
+    let mut manifest = m.manifest().unwrap();
+    let path = m.text("home/found.conf");
+    std::fs::write(&path, "mine\n").unwrap();
+    let mut entry = Entry::new("found", ActionKind::WriteFile, EntryState::Adopted, "x");
+    entry.created = vec![m.text("home/adopted-dir")];
+    entry.file = Some(bongos_project_profile_model::manifest::FileRecord {
+        path: path.clone(),
+        sha256: "0".repeat(64),
+        original: None,
+    });
+    std::fs::create_dir(m.text("home/adopted-dir")).unwrap();
+    manifest.put(entry);
+    m.store.write_manifest(PROJECT, SLUG, &manifest).unwrap();
+
+    let outcome = run_uninstall(&m, no_lanes()).unwrap();
+    assert!(outcome.manifest_removed, "{:#?}", outcome.report_lines());
+    assert!(Path::new(&path).exists());
+    assert!(m.path("home/adopted-dir").exists());
+}
+
+#[test]
+fn the_shown_plan_still_matches_when_a_kept_directory_grows() {
+    let m = installed();
+    std::fs::write(m.path("home/data/cache/mine"), "x").unwrap();
+    let shown =
+        crate::uninstall::plan_here(&m.store, PROJECT, SLUG, &crate::install::stamp(at(30)))
+            .unwrap()
+            .unwrap();
+    std::fs::write(m.path("home/data/cache/extra"), vec![0u8; 5000]).unwrap();
+    let outcome =
+        futures::executor::block_on(uninstall(&context(&m, no_lanes()), Some(shown.as_slice())));
+    assert!(outcome.is_ok(), "{:?}", outcome.err());
+}
+
+#[test]
 fn a_scheduled_miss_gives_one_notice_per_project_and_an_orphan_mark() {
     let m = installed();
     let state_dir = m.path("state");

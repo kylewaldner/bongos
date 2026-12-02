@@ -336,13 +336,35 @@ pub async fn run(
     let machine = look_here(&cx.store, &cx.project, &cx.slug, &manifest);
     let lines = plan(&manifest, &machine);
     if let Some(shown) = shown
-        && shown != lines.as_slice()
+        && !same_plan(shown, &lines)
     {
         return Err(MACHINE_CHANGED.to_string());
     }
     let mut ended = Vec::new();
+    // The timers that could not be stopped: their files stay and the scheduler is not told.
+    let mut running: BTreeSet<String> = BTreeSet::new();
+    let mut running_paths: BTreeSet<String> = BTreeSet::new();
     for line in lines {
-        let end = run_line(&line, cx).await;
+        let holds_timer_file = match &line.step {
+            Step::RemoveFile { path, .. }
+            | Step::RemoveLink { path, .. }
+            | Step::Restore { path, .. } => running_paths.contains(path),
+            Step::AfterRemove { .. } => running.contains(&line.action_id),
+            _ => false,
+        };
+        let end = if holds_timer_file {
+            LineEnd::Kept("timer could not be stopped".to_string())
+        } else {
+            run_line(&line, cx).await
+        };
+        if matches!(line.step, Step::Deactivate { .. }) && matches!(end, LineEnd::Failed(_)) {
+            running.insert(line.action_id.clone());
+            for entry in manifest.entries.iter().filter(|e| e.id == line.action_id) {
+                if let Some(timer) = &entry.timer {
+                    running_paths.extend(timer.files.iter().map(|file| file.path.clone()));
+                }
+            }
+        }
         ended.push((line, end));
     }
     let failed = ended
@@ -362,6 +384,21 @@ pub async fn run(
     clear_profile_folder(cx);
     export_removed(cx);
     Ok(outcome)
+}
+
+/// Whether two plans are the same, ignoring the size text of a kept directory: a directory that
+/// is kept either way may grow between the view and the run.
+fn same_plan(shown: &[UninstallLine], now: &[UninstallLine]) -> bool {
+    let plain = |line: &UninstallLine| {
+        let mut line = line.clone();
+        if line.text.starts_with("keep directory ")
+            && let Disposition::Keep { why } = &mut line.disposition
+        {
+            why.clear();
+        }
+        line
+    };
+    shown.len() == now.len() && shown.iter().zip(now).all(|(a, b)| plain(a) == plain(b))
 }
 
 /// Removes what only the manifest needed from the profile's folder: the undo copies, the command

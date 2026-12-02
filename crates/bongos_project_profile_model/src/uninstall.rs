@@ -154,6 +154,13 @@ pub fn plan(manifest: &Manifest, machine: &UninstallMachine) -> Vec<UninstallLin
         }
         if let Some(timer) = &entry.timer
             && !timer.deactivate.is_empty()
+            // A timer whose unit files are all gone is already stopped: the scheduler cannot
+            // stop a unit it no longer knows, so a retry would fail here forever.
+            && (timer.files.is_empty()
+                || timer
+                    .files
+                    .iter()
+                    .any(|file| machine.state(&file.path) != PathState::Missing))
         {
             planner.push(
                 entry,
