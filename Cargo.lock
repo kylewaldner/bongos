@@ -2470,6 +2470,7 @@ name = "bongos_emacs"
 version = "0.1.0"
 dependencies = [
  "bongos_emacs_model",
+ "bongos_languages",
  "bongos_minibuffer",
  "collections",
  "command_palette_hooks",

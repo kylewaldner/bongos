@@ -3,15 +3,19 @@
 
 mod case;
 pub mod comment;
+pub mod dabbrev;
 pub mod goto;
 mod kill;
 pub mod kill_ring;
 mod lines;
 pub mod mark_ring;
+pub mod paragraph;
 pub mod prefix_arg;
 pub mod recenter;
 pub mod rectangle;
 pub mod rectangle_ops;
+pub mod sentence;
+pub mod sexp;
 mod space;
 pub mod symbol;
 mod text;
@@ -24,6 +28,8 @@ mod case_tests;
 #[cfg(test)]
 mod comment_tests;
 #[cfg(test)]
+mod dabbrev_tests;
+#[cfg(test)]
 mod goto_tests;
 #[cfg(test)]
 mod kill_ring_tests;
@@ -34,6 +40,8 @@ mod lines_tests;
 #[cfg(test)]
 mod mark_ring_tests;
 #[cfg(test)]
+mod paragraph_tests;
+#[cfg(test)]
 mod prefix_arg_tests;
 #[cfg(test)]
 mod recenter_tests;
@@ -41,6 +49,10 @@ mod recenter_tests;
 mod rectangle_ops_tests;
 #[cfg(test)]
 mod rectangle_tests;
+#[cfg(test)]
+mod sentence_tests;
+#[cfg(test)]
+mod sexp_tests;
 #[cfg(test)]
 mod space_tests;
 #[cfg(test)]

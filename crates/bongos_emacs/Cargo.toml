@@ -35,6 +35,7 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_languages.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }

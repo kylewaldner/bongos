@@ -226,7 +226,7 @@ async fn the_split_actions_read_the_prefix_argument_and_the_others_ignore_it(
     cx.update(|cx| {
         bongos_emacs::init(cx);
         crate::init(cx);
-        assert_eq!(READS.len() + IGNORED.len(), 11);
+        assert_eq!(READS.len() + IGNORED.len(), 13);
         for name in READS {
             assert!(matches!(meaning(cx, name), Some(Meaning::Reads)), "{name}");
         }
