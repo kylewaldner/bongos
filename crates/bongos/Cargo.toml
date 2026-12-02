@@ -272,6 +272,7 @@ image.workspace = true
 image.workspace = true
 
 [dev-dependencies]
+bongos_buffers = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }
