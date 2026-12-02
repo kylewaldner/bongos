@@ -23,7 +23,7 @@ use workspace::item::{Item, ItemBufferKind, ItemEvent, SaveOptions};
 use workspace::searchable::SearchableItemHandle;
 use workspace::{ItemNavHistory, Pane, Workspace};
 
-use crate::ScratchNotes;
+use crate::{ScratchNotes, ScratchNotesEvent};
 
 /// What the tab of a note with no title reads.
 pub const UNTITLED_NOTE: &str = "Untitled note";
@@ -49,7 +49,7 @@ impl NoteView {
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| Editor::for_buffer(buffer.clone(), None, window, cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
                 cx.emit(event.clone())
             }),
@@ -58,7 +58,24 @@ impl NoteView {
                     this.refresh_title(&buffer, cx);
                 }
             }),
+            // A tab gaining focus reloads a clean note that another process changed.
+            cx.on_focus_in(&editor.focus_handle(cx), window, |this, _, cx| {
+                if let Some(notes) = ScratchNotes::global(cx) {
+                    notes.update(cx, |notes, cx| notes.check_disk(&this.id, cx));
+                }
+            }),
         ];
+        if let Some(notes) = ScratchNotes::global(cx) {
+            // A refused write moves the note to a new id; the tab follows it.
+            subscriptions.push(cx.subscribe(&notes, |this, _, event, cx| {
+                if let ScratchNotesEvent::Moved { from, to } = event
+                    && this.id == *from
+                {
+                    this.id = to.clone();
+                    cx.notify();
+                }
+            }));
+        }
         cx.on_release(|this, cx| {
             if let Some(notes) = ScratchNotes::global(cx) {
                 notes.update(cx, |notes, cx| notes.release(&this.id, cx));
