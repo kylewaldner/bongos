@@ -13,6 +13,8 @@ mod emacs_ghost_tests;
 #[cfg(test)]
 mod emacs_keymap_tests;
 #[cfg(test)]
+mod emacs_prefix_view_tests;
+#[cfg(test)]
 mod graph_keymap_tests;
 #[cfg(test)]
 mod inbox_keymap_tests;
