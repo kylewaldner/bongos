@@ -1239,7 +1239,7 @@ mod tests {
 
     impl Render for UndefinedView {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            use crate::{InteractiveElement as _, KeyDownEvent, StatefulInteractiveElement as _};
+            use crate::{InteractiveElement as _, KeyDownEvent};
             crate::div()
                 .id("undefined-view")
                 .key_context("UndefinedView")
@@ -1289,10 +1289,10 @@ mod tests {
         reports
     }
 
-    fn undefined_window<'a>(
-        cx: &'a mut TestAppContext,
+    fn undefined_window(
+        cx: &mut TestAppContext,
         log: Rc<RefCell<Vec<String>>>,
-    ) -> &'a mut crate::VisualTestContext {
+    ) -> &mut crate::VisualTestContext {
         let (view, cx) = cx.add_window_view(|_, cx| UndefinedView {
             focus_handle: cx.focus_handle(),
             log,
@@ -1380,6 +1380,27 @@ mod tests {
 
         cx.simulate_keystrokes("a b");
         assert!(reports.borrow().is_empty());
+    }
+
+    #[crate::test]
+    fn test_undefined_handlers_run_in_registration_order_first_true_wins(cx: &mut TestAppContext) {
+        let calls: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("a c", TestAction, Some("UndefinedView"))]);
+            for (name, result) in [("A", false), ("B", true), ("C", true)] {
+                let calls = calls.clone();
+                cx.on_undefined_key_sequence(move |_, _, _| {
+                    calls.borrow_mut().push(name);
+                    result
+                })
+                .detach();
+            }
+        });
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a b");
+        assert_eq!(*calls.borrow(), vec!["A", "B"]);
+        assert!(log.borrow().is_empty());
     }
 
     #[crate::test]

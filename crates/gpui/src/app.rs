@@ -2016,7 +2016,9 @@ impl App {
     /// prefix of the pending keystrokes has a binding of its own. The callback receives every
     /// keystroke of the sequence. Handlers run in registration order and the first one that
     /// returns `true` wins: the sequence is consumed and nothing is replayed. If no handler
-    /// returns `true`, the keystrokes are dispatched as usual.
+    /// returns `true`, the keystrokes are dispatched as usual. Keystroke observers are not
+    /// notified when a handler returns `true`, and a lone modifier tap can appear as a
+    /// keystroke in the reported sequence.
     pub fn on_undefined_key_sequence(
         &mut self,
         f: impl Fn(&[Keystroke], &mut Window, &mut App) -> bool + 'static,
