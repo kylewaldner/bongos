@@ -180,18 +180,53 @@ fn map_bindings(
         .collect()
 }
 
-/// Applies `alt_to_cmd` to every binding key; action values are untouched.
+/// Command chords that keep their macOS action while Command is Meta: no Meta row is
+/// translated onto them, and `drop_swallowed` leaves their bindings in place.
+pub const MACOS_KEPT_COMMAND_CHORDS: &[&str] = &["cmd-h", "cmd-`"];
+
+/// Named keys that count as printable for `drop_swallowed`. Every other named key (`enter`,
+/// `tab`, arrows, `escape` and the rest) is never swallowed.
+pub const SWALLOWED_NAMED_KEYS: &[&str] = &["space"];
+
+fn is_kept(keystroke: &str) -> bool {
+    let canonical = canonical_keystroke(keystroke);
+    MACOS_KEPT_COMMAND_CHORDS
+        .iter()
+        .any(|kept| canonical_keystroke(kept) == canonical)
+}
+
+fn is_reserved(keystroke: &str) -> bool {
+    let canonical = canonical_keystroke(keystroke);
+    MACOS_RESERVED_CHORDS
+        .iter()
+        .any(|reserved| canonical_keystroke(reserved.chord) == canonical)
+}
+
+/// Whether the `cmd` form of a translatable sequence starts on a kept chord, so the row stays out.
+fn lands_on_kept(keystrokes: &str) -> bool {
+    alt_to_cmd(keystrokes)
+        .split(' ')
+        .next()
+        .is_some_and(is_kept)
+}
+
+/// Applies `alt_to_cmd` to every binding key; action values are untouched. A row whose `cmd`
+/// form starts on a kept chord is left out.
 pub fn alt_to_cmd_sections(sections: &[Value]) -> Vec<Value> {
-    map_bindings(sections, |keystrokes, _| Some(alt_to_cmd(keystrokes)))
+    map_bindings(sections, |keystrokes, _| {
+        (!(is_translatable_sequence(keystrokes) && lands_on_kept(keystrokes)))
+            .then(|| alt_to_cmd(keystrokes))
+    })
 }
 
 /// Splits a keymap part into its translated rows (bindings with an `alt` keystroke and no
 /// `cmd`, already rewritten with `cmd`) and its other rows (unchanged). Take the taken set from
 /// the translated rows and apply `drop_taken` to the other rows, so translated rows never
-/// drop themselves.
+/// drop themselves. A translatable row whose `cmd` form starts on a kept chord is in neither.
 pub fn split_translated(sections: &[Value]) -> (Vec<Value>, Vec<Value>) {
     let translated = map_bindings(sections, |keystrokes, _| {
-        is_translatable_sequence(keystrokes).then(|| alt_to_cmd(keystrokes))
+        (is_translatable_sequence(keystrokes) && !lands_on_kept(keystrokes))
+            .then(|| alt_to_cmd(keystrokes))
     });
     let others = map_bindings(sections, |keystrokes, _| {
         (!is_translatable_sequence(keystrokes)).then(|| keystrokes.to_string())
@@ -232,6 +267,30 @@ pub fn drop_option_printables(sections: &[Value]) -> Vec<Value> {
             && is_printable_key(key);
         (!printable_option).then(|| keystrokes.to_string())
     })
+}
+
+/// Drops, in any context, each binding whose first keystroke is Command, optionally with
+/// Shift and no other modifier, on a printable key or a key in `SWALLOWED_NAMED_KEYS`, unless a
+/// Meta row took it (`taken`), it is kept or macOS reserves it. Under Command as Meta such a
+/// chord does nothing instead of running its usual action.
+pub fn drop_swallowed(sections: &[Value], taken: &HashSet<String>) -> Vec<Value> {
+    map_bindings(sections, |keystrokes, _| {
+        let first = keystrokes.split(' ').next().unwrap_or_default();
+        (!is_swallowed(first, taken)).then(|| keystrokes.to_string())
+    })
+}
+
+fn is_swallowed(keystroke: &str, taken: &HashSet<String>) -> bool {
+    let (modifiers, key) = split_keystroke(keystroke);
+    let command_only = modifiers.contains(&"cmd")
+        && modifiers
+            .iter()
+            .all(|modifier| *modifier == "cmd" || *modifier == "shift");
+    command_only
+        && (is_printable_key(key) || SWALLOWED_NAMED_KEYS.contains(&key))
+        && !taken.contains(&canonical_keystroke(keystroke))
+        && !is_kept(keystroke)
+        && !is_reserved(keystroke)
 }
 
 /// A chord macOS or the system keeps for itself while Command is Meta.

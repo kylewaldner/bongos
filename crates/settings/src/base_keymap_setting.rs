@@ -126,10 +126,11 @@ pub enum PartTransform {
     /// Every `alt` binding is rewritten to its `cmd` chord.
     AltToCmd,
     /// `alt` bindings are rewritten to `cmd`; the other bindings whose first keystroke is taken
-    /// by a translated row are dropped.
+    /// by a translated row are dropped, and so are swallowed Command chords
+    /// (`meta_keymap::drop_swallowed`).
     AltToCmdDropTaken,
     /// Bindings whose first keystroke is taken by a translated row are dropped, and so are
-    /// Option plus printable key bindings.
+    /// swallowed Command chords and Option plus printable key bindings.
     DropMetaTaken,
 }
 
@@ -198,12 +199,18 @@ impl KeymapPart {
                     PartTransform::AltToCmd => meta_keymap::alt_to_cmd_sections(&sections),
                     PartTransform::AltToCmdDropTaken => {
                         let (mut translated, others) = meta_keymap::split_translated(&sections);
-                        translated.extend(meta_keymap::drop_taken(&others, taken));
+                        translated.extend(meta_keymap::drop_swallowed(
+                            &meta_keymap::drop_taken(&others, taken),
+                            taken,
+                        ));
                         translated
                     }
-                    PartTransform::DropMetaTaken => meta_keymap::drop_option_printables(
-                        &meta_keymap::drop_taken(&sections, taken),
-                    ),
+                    PartTransform::DropMetaTaken => {
+                        meta_keymap::drop_option_printables(&meta_keymap::drop_swallowed(
+                            &meta_keymap::drop_taken(&sections, taken),
+                            taken,
+                        ))
+                    }
                 };
                 KeymapFile::load_asset_sections(path, sections, Some(source), cx)
             }
@@ -314,8 +321,19 @@ pub fn profile_keymap_for_platform(
         }
     }
     parts.push(overrides);
+    if command && macos && base == BaseKeymap::Emacs {
+        // Emacs keys for the surfaces whose Command chords the swallow rule unbinds; only this
+        // profile loads them.
+        parts.push(KeymapPart::asset(
+            COMMAND_META_KEYMAP_PATH,
+            KeybindSource::Default,
+        ));
+    }
     parts
 }
+
+/// The keymap part loaded only on macOS with the Emacs base keymap and Command as Meta.
+pub const COMMAND_META_KEYMAP_PATH: &str = "keymaps/macos/emacs-command-meta.json";
 
 /// Which key acts as Meta on macOS while the base keymap is Emacs.
 ///
@@ -482,6 +500,38 @@ mod tests {
                 MetaModifier::Alt
             )
         );
+    }
+
+    #[test]
+    fn command_meta_part_loads_only_for_macos_emacs_under_command() {
+        for base in [
+            BaseKeymap::Emacs,
+            BaseKeymap::VSCode,
+            BaseKeymap::Vim,
+            BaseKeymap::None,
+        ] {
+            for macos in [false, true] {
+                for meta in [MetaModifier::Alt, MetaModifier::Command] {
+                    let parts = profile_keymap_for_platform(base, false, macos, meta);
+                    let loaded = parts.iter().any(|part| {
+                        matches!(part, KeymapPart::Asset { path, .. } if *path == COMMAND_META_KEYMAP_PATH)
+                    });
+                    let expected =
+                        base == BaseKeymap::Emacs && macos && meta == MetaModifier::Command;
+                    assert_eq!(loaded, expected, "{base:?} macos={macos} {meta:?}");
+                    if expected {
+                        assert!(
+                            matches!(
+                                parts.last(),
+                                Some(KeymapPart::Asset { path, transform: PartTransform::None, .. })
+                                    if *path == COMMAND_META_KEYMAP_PATH
+                            ),
+                            "loaded last and untransformed"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
