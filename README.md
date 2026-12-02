@@ -1031,6 +1031,28 @@ bar.
 { "base_keymap": "VSCode", "emacs": { "cursor_style": "auto" } }
 ```
 
+### Zed keys that an Emacs key shadows
+
+Under the Emacs keymap, a Zed key that an Emacs key would shadow, or fall through to, is dropped, so
+no Zed command hides behind an Emacs key. `C-n` in the terminal goes to the shell, and `C-x` waits
+for the next key in editors and panels instead of cutting after a pause.
+
+- Rows that are shadowed only in some views (the arrows, Enter, Escape and Tab in pickers and menus)
+  are kept.
+- A small allow list keeps the inherited rows whose Zed meaning matches Emacs.
+- A test checks that no dropped ghost comes back, and that the key a menu or the command palette
+  shows for a command runs that command.
+- `C-x` chords in the terminal are sent to the shell as the control bytes they stand for.
+
+Your own `keymap.json` is never filtered, so any key, including a dropped one, can be bound there.
+For example, to bring back `C-n` for a new file:
+
+```json
+[
+  { "context": "Workspace", "bindings": { "ctrl-n": "workspace::NewFile" } }
+]
+```
+
 ### Windows
 
 Emacs windows are panes. The window commands act on the panes of the editor area and, for picking,
