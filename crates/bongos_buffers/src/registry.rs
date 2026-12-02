@@ -425,11 +425,20 @@ impl ScratchBuffers {
                 }
             }
         }
-        self.entries.retain(|_, entry| {
-            !entry.shown
+        let mut dropped = Vec::new();
+        self.entries.retain(|name, entry| {
+            let keep = !entry.shown
                 || held.contains(&entry.buffer.entity_id())
-                || entry.buffer.read(cx).len() > 0
+                || entry.buffer.read(cx).len() > 0;
+            if !keep {
+                dropped.push(name.clone());
+            }
+            keep
         });
+        // Text queued for a closed buffer is dropped, as for a killed one.
+        for name in dropped {
+            crate::append::fail_killed(&name, cx);
+        }
     }
 
     /// Turns the scratch buffer `buffer`, which now has a file, into a file buffer: it is no
@@ -449,6 +458,8 @@ impl ScratchBuffers {
         let Some(entry) = self.entries.remove(&name) else {
             return;
         };
+        // Text still queued for the name never goes into the file, nor into a new buffer.
+        crate::append::fail_killed(&name, cx);
         buffer.update(cx, |buffer, cx| buffer.set_discardable(false, cx));
         if let Some(project) = entry.project.upgrade() {
             project.update(cx, |project, cx| project.set_fundamental(buffer, false, cx));
@@ -480,6 +491,20 @@ impl ScratchBuffers {
             .iter()
             .find(|tracked| tracked.workspace.entity_id() == workspace_id)
             .map(|tracked| tracked.window)
+    }
+
+    /// The windows of the tracked workspaces whose project is `project_id`.
+    pub(crate) fn project_windows(&self, project_id: EntityId, cx: &App) -> Vec<AnyWindowHandle> {
+        self.workspaces
+            .iter()
+            .filter(|tracked| {
+                tracked
+                    .workspace
+                    .upgrade()
+                    .is_some_and(|workspace| workspace.read(cx).project().entity_id() == project_id)
+            })
+            .map(|tracked| tracked.window)
+            .collect()
     }
 
     /// Every editor of the buffer `buffer_id` in a center pane of a tracked workspace, with its
