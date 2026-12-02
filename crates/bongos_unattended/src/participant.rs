@@ -37,6 +37,8 @@ pub enum ProbeTarget {
     Run(String),
     Lane(String),
     Trigger(String),
+    /// The lanes that did not start.
+    Dispatcher,
 }
 
 impl std::fmt::Display for ProbeTarget {
@@ -45,6 +47,7 @@ impl std::fmt::Display for ProbeTarget {
             Self::Run(run) => write!(f, "run {run}"),
             Self::Lane(lane) => write!(f, "lane {lane}"),
             Self::Trigger(trigger) => write!(f, "trigger {trigger}"),
+            Self::Dispatcher => write!(f, "dispatcher"),
         }
     }
 }
@@ -62,6 +65,10 @@ pub enum Asked {
 pub trait WaitProbes {
     /// The waits of `project` open now, read from the run state and the `unattended` rows.
     fn open_waits(&self, project: &str, cx: &mut App) -> Vec<ProbeTarget>;
+
+    /// Keeps what the open waits of `project` call for besides their rechecks (their pools,
+    /// notices and long marks); every tick, before the rechecks.
+    fn keep(&self, _project: &str, _cx: &mut App) {}
 
     /// Rechecks the wait of `target` now. The task resolves once what the recheck found is
     /// recorded; `Err` says why nothing can be rechecked, and nothing was.
@@ -274,6 +281,7 @@ impl UnattendedParticipant {
         if !running || !crate::is_enabled(cx) {
             return Vec::new();
         }
+        self.0.probes.keep(project, cx);
         let mut recorded = Vec::new();
         for target in self.0.probes.open_waits(project, cx) {
             match self.recheck(project, &target, Asked::Timer, cx) {

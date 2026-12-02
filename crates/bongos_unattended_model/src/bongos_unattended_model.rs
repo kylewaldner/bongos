@@ -3,8 +3,11 @@
 
 pub mod env;
 pub mod usage;
+pub mod waits;
 
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod usage_tests;
+#[cfg(test)]
+mod waits_tests;

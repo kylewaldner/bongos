@@ -1,8 +1,9 @@
 //! The open waits of a project as the writer's engine and state store hold them, and their
 //! rechecks: a run's waits are rechecked through `WorkflowEngine::recheck_waits` with the
 //! environment probe the app set; a lane's wait, from its `unattended` row, by the environment
-//! handler's lane probe, which makes the lanes evaluate the lane again when it passes. A trigger's
-//! wait has no probe yet and is refused.
+//! handler's lane probe, which makes the lanes evaluate the lane again when it passes; a
+//! trigger's and the dispatcher's, from their rows, by the trigger waits. Every tick also keeps
+//! the pools, notices and long marks of the runs' waits.
 
 use bongos_lanes_model::LaneId;
 use bongos_project_repo::ProjectRepo;
@@ -19,14 +20,13 @@ pub const UNATTENDED_NAMESPACE: &str = "unattended";
 /// The prefix of a lane's environment wait row (`lane-wait/<lane id>`).
 pub const LANE_WAIT_PREFIX: &str = "lane-wait/";
 
-/// The prefix of a trigger's environment wait row (`trigger-wait/<trigger>`).
-pub const TRIGGER_WAIT_PREFIX: &str = "trigger-wait/";
+pub use crate::trigger_waits::{DISPATCHER_WAIT_KEY, TRIGGER_WAIT_PREFIX};
 
 /// [`WaitProbes`] over the workflow engine and the project's state store.
 #[derive(Default)]
 pub struct EngineWaits;
 
-fn repo_of(project: &str, cx: &App) -> Option<ProjectRepo> {
+pub(crate) fn repo_of(project: &str, cx: &App) -> Option<ProjectRepo> {
     OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())
@@ -60,10 +60,14 @@ fn waiting_rows(project: &str, cx: &App) -> Vec<ProbeTarget> {
     };
     let read = state.read(|read| {
         let kv = read.kv(UNATTENDED_NAMESPACE);
-        Ok((kv.scan(LANE_WAIT_PREFIX)?, kv.scan(TRIGGER_WAIT_PREFIX)?))
+        Ok((
+            kv.scan(LANE_WAIT_PREFIX)?,
+            kv.scan(TRIGGER_WAIT_PREFIX)?,
+            kv.get(DISPATCHER_WAIT_KEY)?.is_some(),
+        ))
     });
     match read {
-        Ok((lanes, triggers)) => lanes
+        Ok((lanes, triggers, dispatcher)) => lanes
             .into_iter()
             .filter_map(|(key, _)| {
                 key.strip_prefix(LANE_WAIT_PREFIX)
@@ -73,6 +77,7 @@ fn waiting_rows(project: &str, cx: &App) -> Vec<ProbeTarget> {
                 key.strip_prefix(TRIGGER_WAIT_PREFIX)
                     .map(|trigger| ProbeTarget::Trigger(trigger.to_string()))
             }))
+            .chain(dispatcher.then_some(ProbeTarget::Dispatcher))
             .collect(),
         Err(error) => {
             log::warn!("unattended: reading the wait rows of {project}: {error:#}");
@@ -88,6 +93,10 @@ impl WaitProbes for EngineWaits {
             .map(ProbeTarget::Run)
             .chain(waiting_rows(project, cx))
             .collect()
+    }
+
+    fn keep(&self, project: &str, cx: &mut App) {
+        keep_run_waits(project, cx);
     }
 
     fn recheck(
@@ -118,9 +127,18 @@ impl WaitProbes for EngineWaits {
                 })?;
                 Ok(handler.probe_lane(project, &lane, cx))
             }
-            ProbeTarget::Trigger(_) => Err(format!(
-                "Nothing can check the environment of {target} here."
-            )),
+            ProbeTarget::Trigger(trigger) => {
+                let waits = crate::trigger_waits::trigger_waits(cx).ok_or_else(|| {
+                    format!("Nothing can check the environment of {target} here.")
+                })?;
+                Ok(waits.recheck_trigger(project, trigger, cx))
+            }
+            ProbeTarget::Dispatcher => {
+                let waits = crate::trigger_waits::trigger_waits(cx).ok_or_else(|| {
+                    format!("Nothing can check the environment of {target} here.")
+                })?;
+                Ok(waits.recheck_dispatcher(project, cx))
+            }
         }
     }
 
@@ -129,6 +147,12 @@ impl WaitProbes for EngineWaits {
             && let Some(handler) = crate::env::handler(cx)
         {
             return handler.lane_status(project, lane);
+        }
+        if matches!(target, ProbeTarget::Trigger(_) | ProbeTarget::Dispatcher)
+            && let Some(status) = crate::trigger_waits::trigger_waits(cx)
+                .and_then(|waits| waits.status(project, &target.to_string()))
+        {
+            return format!("{}: {status}", capitalized(&target.to_string()));
         }
         let ProbeTarget::Run(run) = target else {
             return format!("Rechecked {target}.");
@@ -147,5 +171,62 @@ impl WaitProbes for EngineWaits {
                 wait.reading.as_deref().unwrap_or(&wait.waits_for)
             ),
         }
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Keeps the pools, notices and long marks of every environment wait of `project`'s runs in
+/// this process's engine, and removes the rows of waits that are gone.
+pub fn keep_run_waits(project: &str, cx: &mut App) {
+    let Some(keeper) = crate::wait_keeping::keeper(cx) else {
+        return;
+    };
+    let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+        return;
+    };
+    let mut live = std::collections::BTreeSet::new();
+    let mut waits = Vec::new();
+    for run in waiting_runs(project, cx) {
+        let Some(state) = engine.lifecycle().state(&run) else {
+            continue;
+        };
+        for (key, wait) in state.env_waits {
+            live.insert((run.clone(), crate::wait_keeping::key_text(&key)));
+            waits.push((run.clone(), key, wait));
+        }
+    }
+    for (run, key, wait) in waits {
+        keeper.keep(project, &run, &key, &wait, cx);
+    }
+    keeper.sweep(project, &live, cx);
+}
+
+/// Keeps the waits of `run` as they start: its pools are released at once, not at the next
+/// tick. Only where the timers of its project run, the writer.
+pub fn keep_run(run: &str, cx: &mut App) {
+    let Some(keeper) = crate::wait_keeping::keeper(cx) else {
+        return;
+    };
+    let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+        return;
+    };
+    let Some(project) = engine.run_project_id(run) else {
+        return;
+    };
+    if !crate::participant(cx).is_some_and(|participant| participant.is_running(&project)) {
+        return;
+    }
+    let Some(state) = engine.lifecycle().state(run) else {
+        return;
+    };
+    for (key, wait) in state.env_waits {
+        keeper.keep(&project, run, &key, &wait, cx);
     }
 }

@@ -825,7 +825,7 @@ async fn a_wait_past_the_ceiling_goes_to_a_person_and_is_no_longer_rechecked(
         .session("work", "sess-limit-0008");
     bench.add(1, SINGLE);
     bench.settle();
-    let probe = crate::usage_waits::UsageWaits(bench.coordinator.clone());
+    let probe = crate::usage_waits::UsageWaits::new(bench.coordinator.clone());
     use bongos_workflow::EnvironmentProbe as _;
     assert!(probe.checks(&bench.wait(1).unwrap()));
 
@@ -887,22 +887,36 @@ fn the_usage_gate_holds_only_the_nodes_of_the_runner_the_record_is_for(_cx: &mut
 }
 
 // A note takes the record's write lock, not the prober lock a probe holds for its whole call, so
-// it is never held up by a probe; and it lets the write lock go once written.
+// it is never held up by a probe; every write of the record is made under the write lock (a
+// second handle cannot take it at that moment), and the lock is let go once written.
 #[gpui::test]
 fn a_note_is_written_under_the_write_lock_while_a_probe_holds_the_prober(_cx: &mut TestAppContext) {
-    let bench = Bench::new(&[]);
-    let prober = bench
-        .files
-        .try_lock(RUNNER)
-        .unwrap()
-        .expect("the prober lock");
+    let temp = TempDir::new().unwrap();
+    let mut files = LimitFiles::new(temp.path().join("data/unattended"));
+    let observer = files.clone();
+    let writes: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let seen = writes.clone();
+    files.before_write = Some(Rc::new(move |runner: &str| {
+        let free = observer.try_lock_writes(runner).unwrap().is_some();
+        seen.borrow_mut().push(!free);
+    }));
+    let clock = Clock::new();
+    let coordinator = clock.coordinator(&files, ScriptedProber::answering(&[]));
+    let prober = files.try_lock(RUNNER).unwrap().expect("the prober lock");
     let until = base() + Duration::minutes(30);
-    bench.coordinator.note(RUNNER, &run_id(1), until);
-    assert_eq!(bench.files.read(RUNNER).unwrap().until, Some(until));
+    coordinator.note(RUNNER, &run_id(1), until);
+    assert_eq!(files.read(RUNNER).unwrap().until, Some(until));
     drop(prober);
-    let held = bench.files.lock_writes(RUNNER).unwrap();
-    drop(held);
     let later = until + Duration::minutes(5);
-    bench.coordinator.note(RUNNER, &run_id(2), later);
-    assert_eq!(bench.files.read(RUNNER).unwrap().until, Some(later));
+    coordinator.note(RUNNER, &run_id(2), later);
+    assert_eq!(files.read(RUNNER).unwrap().until, Some(later));
+    assert_eq!(
+        *writes.borrow(),
+        [true, true],
+        "each write held the write lock"
+    );
+    assert!(
+        files.try_lock_writes(RUNNER).unwrap().is_some(),
+        "let go once written"
+    );
 }

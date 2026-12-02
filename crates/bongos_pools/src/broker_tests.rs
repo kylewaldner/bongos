@@ -273,6 +273,7 @@ pub(crate) fn pool(name: &str, kind: PoolKind, size: u32) -> PoolConfig {
         guard: None,
         settle_seconds: 5,
         hold_while_waiting: false,
+        releasable: false,
         max_hold: None,
     }
 }
