@@ -17,7 +17,9 @@
 //! - Every refusal is written to the project's `kv("project-profile")` key `last-refusal` by the
 //!   writer (scope, time, requirement ids and messages, never a secret) and announced as
 //!   [`ProfileEvent::Refused`].
-//! - With no active profile every seam passes at once.
+//! - With no active profile every seam passes at once, but for one case: a firing of a timer
+//!   that an installed profile put in the scheduler is refused "project profile 'desk' is not
+//!   active here" while that profile is no longer the active one or no longer on master.
 
 use std::path::Path;
 use std::time::Duration;
@@ -302,6 +304,67 @@ fn lane_subset(all: Vec<Requirement>, lane: &LaneId) -> Vec<Requirement> {
     out
 }
 
+/// The requirement a firing refused by [`not_active`] names.
+pub const NOT_ACTIVE_REQUIREMENT: &str = "project profile";
+
+/// "project profile 'desk' is not active here".
+pub fn not_active_text(slug: &str) -> String {
+    format!("project profile '{slug}' is not active here")
+}
+
+/// The slugs of the installed profiles of `project` that put a timer named `trigger` in the
+/// scheduler; none while the feature is off.
+pub fn installed_with_timer(
+    profiles: &ProjectProfiles,
+    project: &str,
+    trigger: &str,
+) -> Vec<String> {
+    if !profiles.is_enabled() {
+        return Vec::new();
+    }
+    profiles
+        .store()
+        .installed_in(project)
+        .into_iter()
+        .filter(|installed| {
+            installed.manifest.as_ref().is_ok_and(|manifest| {
+                manifest.entries.iter().any(|entry| {
+                    entry
+                        .timer
+                        .as_ref()
+                        .is_some_and(|timer| timer.timer == trigger)
+                })
+            })
+        })
+        .map(|installed| installed.slug)
+        .collect()
+}
+
+/// Why a firing is refused before any check: the profiles in `installed` (see
+/// [`installed_with_timer`]) put its timer in the scheduler, and none of them is the active one
+/// here any more (the pointer names another or none, or master no longer has it): "project
+/// profile 'desk' is not active here". `None` when one of them is active.
+pub fn not_active(
+    profiles: &ProjectProfiles,
+    project: &str,
+    installed: &[String],
+) -> Option<Problem> {
+    let first = installed.first()?;
+    let active = profiles.active(project).map(|active| active.slug);
+    if active.is_some_and(|active| installed.contains(&active)) {
+        return None;
+    }
+    Some(Problem {
+        requirement: NOT_ACTIVE_REQUIREMENT.to_string(),
+        message: not_active_text(first),
+        hint: Some(
+            "install it again with project profile: install, or remove its timers with project \
+             profile: uninstall"
+                .to_string(),
+        ),
+    })
+}
+
 /// Registers the preflight with 51: a triggered run is refused with the problems' messages
 /// after "project profile verify failed: ".
 pub fn register_trigger(source: &ProfileLaneSource, cx: &mut App) {
@@ -315,17 +378,42 @@ pub(crate) fn trigger_check(
     source: ProfileLaneSource,
 ) -> impl Fn(&str, &str, &mut App) -> Task<Result<(), Vec<Problem>>> + 'static {
     move |project, trigger, cx| {
-        let task = source.preflight(project, PreflightScope::Trigger(trigger.to_string()), cx);
-        cx.spawn(async move |_| {
-            task.await.map_err(|problems| {
-                problems
-                    .into_iter()
-                    .map(|problem| Problem {
-                        message: format!("{TRIGGER_REFUSAL}{}", problem.message),
-                        ..problem
-                    })
-                    .collect()
-            })
+        let scope = PreflightScope::Trigger(trigger.to_string());
+        let installed = installed_with_timer(source.profiles(), project, trigger);
+        if installed.is_empty() {
+            let task = source.preflight(project, scope, cx);
+            return cx.spawn(async move |_| task.await.map_err(prefixed));
+        }
+        // An installed profile put this timer in the scheduler: the firing goes on only while
+        // that profile is the active one, which needs master read in this process first.
+        let read = source
+            .profiles()
+            .has_pointer(project)
+            .then(|| source.read_master(project, cx));
+        let source = source.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            if let Some(read) = read {
+                read.await;
+            }
+            if let Some(problem) = not_active(source.profiles(), &project, &installed) {
+                let problems = vec![problem];
+                source.refuse(&project, &scope, &problems);
+                return Err(problems);
+            }
+            let task = cx.update(|cx| source.preflight(&project, scope, cx));
+            task.await.map_err(prefixed)
         })
     }
+}
+
+/// The problems of a refused firing, each message after "project profile verify failed: ".
+fn prefixed(problems: Vec<Problem>) -> Vec<Problem> {
+    problems
+        .into_iter()
+        .map(|problem| Problem {
+            message: format!("{TRIGGER_REFUSAL}{}", problem.message),
+            ..problem
+        })
+        .collect()
 }

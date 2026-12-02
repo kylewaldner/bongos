@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -878,4 +879,94 @@ fn the_result_line_counts_actions_and_requirements() {
         result_text(&outcome, &report),
         "Installed 5 of 5. Verify: all 23 requirements ok."
     );
+}
+
+#[gpui::test]
+fn the_uninstall_view_always_asks_then_removes_and_reports(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains("Installed 3 of 3."));
+    let pointer = setup.store().read_pointer(PROJECT).unwrap();
+    let mut events = setup.harness.profiles.events();
+
+    let context = cx.update(|_, cx| {
+        crate::installed_view::uninstall_context(
+            &setup.harness.source,
+            PROJECT,
+            "Project",
+            SLUG,
+            None,
+            cx,
+        )
+    });
+    let target = crate::installed_view::prepare_uninstall(
+        context,
+        BTreeSet::new(),
+        setup.harness.profiles.clone(),
+    );
+    let ws = setup.path("ws").to_string_lossy().into_owned();
+    assert!(
+        target.text.contains(&format!("remove directory {ws}")),
+        "{}",
+        target.text
+    );
+    assert!(target.text.contains("Removed 3, kept 0, not reversed 0."));
+    let uninstall = cx.update(|window, cx| {
+        cx.new(|cx| {
+            ProfileInstallView::new_uninstall(target, WeakEntity::new_invalid(), window, cx)
+        })
+    });
+    draw(&uninstall, cx);
+    cx.run_until_parked();
+    assert!(
+        setup.path("ws").is_dir(),
+        "nothing is removed before the person confirms"
+    );
+    press_anyway(&uninstall, cx);
+    assert!(setup.path("ws").is_dir());
+
+    press_y(&uninstall, cx);
+    let shown = text(&uninstall, cx);
+    assert!(
+        shown.contains("Removed 3, kept 0, not reversed 0"),
+        "{shown}"
+    );
+    assert!(!setup.path("ws").exists() && !setup.path("tool.conf").exists());
+    assert!(
+        setup
+            .store()
+            .read_manifest(PROJECT, SLUG)
+            .unwrap()
+            .is_none()
+    );
+    assert!(setup.record().exists(), "the confirmation record stays");
+    assert_eq!(setup.store().read_pointer(PROJECT).unwrap(), pointer);
+    let mut uninstalled = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let crate::profiles::ProfileEvent::Uninstalled {
+            slug,
+            report,
+            removed,
+            ..
+        } = event
+        {
+            uninstalled.push((slug, report, removed));
+        }
+    }
+    assert_eq!(
+        uninstalled,
+        [(
+            SLUG.to_string(),
+            "Removed 3, kept 0, not reversed 0".to_string(),
+            true
+        )]
+    );
+
+    // A second y does nothing more; the view says the uninstall ran.
+    press_y(&uninstall, cx);
+    assert!(text(&uninstall, cx).contains("This uninstall has run"));
 }

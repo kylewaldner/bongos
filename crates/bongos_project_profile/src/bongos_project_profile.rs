@@ -21,6 +21,7 @@ pub mod facts;
 pub mod folder;
 pub mod install;
 pub mod install_view;
+pub mod installed_view;
 pub mod landing;
 pub mod lane_source;
 pub mod lane_values;

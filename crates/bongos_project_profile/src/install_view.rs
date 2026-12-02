@@ -27,8 +27,11 @@
 //! - Confirming takes a [`PersonAtKeyboard`], which only a window action makes, and writing a
 //!   confirmation takes it by value: nothing outside this view can write a confirmation.
 //! - A prefix argument opens the view in show-only form, with no `y`.
+//! - The same view shows an uninstall (D13, see [`crate::uninstall`]): every line of its plan with
+//!   what is removed, kept and not reversed, and it always asks. `y` runs it detached, under the
+//!   install lock, against the lines shown; with no install record it only says so.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +40,11 @@ use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::catalog::{Machine, suggest};
 use bongos_project_profile_model::confirmation::{Comparison, Confirmed, Files, normalize};
 use bongos_project_profile_model::format::Timer;
-use bongos_project_profile_model::plan::{InstallPlan, LineState, PlanMachine, Planned, Undo};
+use bongos_project_profile_model::plan::{
+    InstallPlan, LineState, PlanMachine, Planned, Undo, paths_needed,
+};
 use bongos_project_profile_model::scheduler::trigger_exec;
+use bongos_project_profile_model::uninstall::UninstallLine;
 use bongos_project_repo::{RepoEvent, StateWriter};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::Context as WorkContext;
@@ -65,8 +71,10 @@ use crate::lane_source::ProfileLaneSource;
 use crate::lane_values::ProfileAt;
 use crate::machine_facts::MachineFacts;
 use crate::profile_settings::ProjectProfileSettings;
+use crate::profiles::{ProfileEvent, ProjectProfiles};
 use crate::store::Store;
 use crate::timers::TimerSetup;
+use crate::uninstall::{NO_MANIFEST, UninstallContext};
 use crate::verify::{Status, VerifyReport, VerifyScope};
 
 pub mod project_profile_install {
@@ -83,6 +91,9 @@ pub mod project_profile_install {
             InstallAnyway,
             /// Closes the view; nothing is installed.
             Cancel,
+            /// In the list of installed project profiles: uninstalls the one on the cursor's
+            /// line, after its review.
+            UninstallRow,
         ]
     );
 }
@@ -302,6 +313,15 @@ impl ReviewInputs {
             timers: target.timers.clone(),
             show_only: target.show_only,
         })
+    }
+}
+
+/// The paths installing `target`'s profile names, as they expand on this machine: what an
+/// uninstall with no install record lists. Empty when master at the pinned commit lacks it.
+pub(crate) fn install_paths(target: &Target) -> BTreeSet<String> {
+    match ReviewInputs::new(target) {
+        Ok(inputs) => paths_needed(&inputs.profile, &inputs.files, &inputs.machine),
+        Err(_) => BTreeSet::new(),
     }
 }
 
@@ -932,11 +952,33 @@ pub enum InstallViewEvent {
     Close,
 }
 
-/// The confirmation view of one profile at one commit.
-pub struct ProfileInstallView {
+/// What the view is about: an install to confirm, or an uninstall.
+enum Kind {
+    Install(Box<Installing>),
+    Uninstall(Box<UninstallTarget>),
+}
+
+/// The install the view shows.
+struct Installing {
     target: Target,
     review: Review,
     options: Options,
+}
+
+/// The uninstall the view shows (D13): what runs it, and the lines shown, `None` when there is
+/// no install record. The view always asks.
+pub(crate) struct UninstallTarget {
+    pub context: Arc<UninstallContext>,
+    pub lines: Option<Vec<UninstallLine>>,
+    pub text: String,
+    pub profiles: ProjectProfiles,
+}
+
+/// The confirmation view of one profile at one commit, or of an uninstall.
+pub struct ProfileInstallView {
+    kind: Kind,
+    /// The text of the review, under which the status lines go.
+    body: String,
     workspace: WeakEntity<Workspace>,
     buffer: Entity<Buffer>,
     editor: Entity<Editor>,
@@ -966,8 +1008,37 @@ impl ProfileInstallView {
         cx: &mut Context<Self>,
     ) -> Self {
         let text = review.text.clone();
+        let watch = Self::watch_master(&target, cx);
+        let kind = Kind::Install(Box::new(Installing {
+            target,
+            review,
+            options,
+        }));
+        Self::with_kind(kind, text, watch, workspace, window, cx)
+    }
+
+    /// The view of an uninstall: it always asks before anything is removed.
+    pub(crate) fn new_uninstall(
+        target: UninstallTarget,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let text = target.text.clone();
+        let kind = Kind::Uninstall(Box::new(target));
+        Self::with_kind(kind, text, Task::ready(()), workspace, window, cx)
+    }
+
+    fn with_kind(
+        kind: Kind,
+        text: String,
+        watch: Task<()>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(text, cx);
+            let mut buffer = Buffer::local(text.clone(), cx);
             buffer.set_capability(Capability::ReadOnly, cx);
             buffer
         });
@@ -976,11 +1047,9 @@ impl ProfileInstallView {
             editor.set_read_only(true);
             editor
         });
-        let watch = Self::watch_master(&target, cx);
         Self {
-            target,
-            review,
-            options,
+            kind,
+            body: text,
             workspace,
             buffer,
             editor,
@@ -1035,7 +1104,7 @@ impl ProfileInstallView {
 
     fn show_status(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
         self.status = lines;
-        let mut text = self.review.text.clone();
+        let mut text = self.body.clone();
         if !self.status.is_empty() {
             text.push('\n');
             for line in &self.status {
@@ -1050,7 +1119,11 @@ impl ProfileInstallView {
 
     /// Why `y` (or `A` when `anyway`) is refused now; `None` when it may go on.
     fn refusal(&self, anyway: bool) -> Option<String> {
-        if self.target.show_only {
+        let Kind::Install(installing) = &self.kind else {
+            return None;
+        };
+        let Installing { target, review, .. } = &**installing;
+        if target.show_only {
             return Some(SHOW_ONLY.to_string());
         }
         match self.phase {
@@ -1066,17 +1139,17 @@ impl ProfileInstallView {
         if self.moved {
             return Some(MASTER_MOVED.to_string());
         }
-        if matches!(self.review.comparison, Comparison::Differs { .. }) && !self.presented {
+        if matches!(review.comparison, Comparison::Differs { .. }) && !self.presented {
             return Some(DIFF_FIRST.to_string());
         }
-        let failed = !self.review.plan.machine_check.is_empty();
+        let failed = !review.plan.machine_check.is_empty();
         if failed && !anyway {
             return Some(NEEDS_ANYWAY.to_string());
         }
         if anyway && !failed {
             return Some(ANYWAY_NOT_OFFERED.to_string());
         }
-        if let Some(refusal) = self.review.refusals.first() {
+        if let Some(refusal) = review.refusals.first() {
             return Some(format!(
                 "cannot install: step {} ({}): {}",
                 refusal.step, refusal.action_id, refusal.message
@@ -1088,6 +1161,14 @@ impl ProfileInstallView {
     /// `y` (`anyway` false) and `A` (`anyway` true): confirms what is shown and installs it.
     /// Only a window action makes the [`PersonAtKeyboard`] this takes.
     fn confirm(&mut self, anyway: bool, person: PersonAtKeyboard, cx: &mut Context<Self>) {
+        if let Kind::Uninstall(_) = &self.kind {
+            if anyway {
+                self.show_status(vec![format!("Not removed: {ANYWAY_NOT_OFFERED}.")], cx);
+            } else {
+                self.confirm_uninstall(cx);
+            }
+            return;
+        }
         if let Some(refusal) = self.refusal(anyway) {
             self.show_status(vec![format!("Not installed: {refusal}.")], cx);
             return;
@@ -1097,11 +1178,19 @@ impl ProfileInstallView {
         let Some(person) = person.take_attestation() else {
             return;
         };
-        let job = Job::new(&self.target, &self.review, self.options, anyway);
+        let Kind::Install(installing) = &self.kind else {
+            return;
+        };
+        let Installing {
+            target,
+            review,
+            options,
+        } = &**installing;
+        let job = Job::new(target, review, *options, anyway);
         let store = job.store.clone();
-        let source = self.target.source.clone();
-        let project = self.target.project.clone();
-        let slug = self.target.slug.clone();
+        let source = target.source.clone();
+        let project = target.project.clone();
+        let slug = target.slug.clone();
         self.phase = Phase::Installing;
         self.show_status(vec!["Installing...".to_string()], cx);
         let installing = cx.background_spawn(install(job, Confirming::Person { by, person }));
@@ -1141,11 +1230,80 @@ impl ProfileInstallView {
         .detach();
     }
 
+    /// `y` on an uninstall: runs it detached, under the install lock, against the lines shown;
+    /// the view hears the result while it is still open.
+    fn confirm_uninstall(&mut self, cx: &mut Context<Self>) {
+        let Kind::Uninstall(target) = &self.kind else {
+            return;
+        };
+        match self.phase {
+            Phase::Review => {}
+            Phase::Installing => {
+                self.show_status(vec!["The uninstall is running.".to_string()], cx);
+                return;
+            }
+            Phase::Finished => {
+                self.show_status(
+                    vec![
+                        "This uninstall has run; run project profile: uninstall again to review"
+                            .to_string(),
+                    ],
+                    cx,
+                );
+                return;
+            }
+        }
+        let Some(lines) = target.lines.clone() else {
+            self.show_status(vec![format!("{NO_MANIFEST}.")], cx);
+            return;
+        };
+        let context = target.context.clone();
+        let profiles = target.profiles.clone();
+        self.phase = Phase::Installing;
+        self.show_status(vec!["Uninstalling...".to_string()], cx);
+        let running = cx.background_spawn(async move {
+            crate::uninstall::run(&context, Some(&lines))
+                .await
+                .map(|outcome| (outcome, context))
+        });
+        // Detached, as an install is: closing the tab must not stop an uninstall midway.
+        cx.spawn(async move |this, cx| {
+            let (lines, finished) = match running.await {
+                Ok((outcome, context)) => {
+                    profiles.emit(ProfileEvent::Uninstalled {
+                        project: context.project.clone(),
+                        slug: context.slug.clone(),
+                        report: outcome.report(),
+                        removed: outcome.manifest_removed,
+                    });
+                    (outcome.report_lines(), true)
+                }
+                Err(message) => (vec![format!("Not removed: {message}.")], false),
+            };
+            this.update(cx, |this, cx| {
+                this.phase = if finished {
+                    Phase::Finished
+                } else {
+                    Phase::Review
+                };
+                this.show_status(lines, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// `q`: closes the view; nothing runs. Refused while the install runs.
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.phase == Phase::Installing {
+            let what = match self.kind {
+                Kind::Install(_) => "install",
+                Kind::Uninstall(_) => "uninstall",
+            };
             self.show_status(
-                vec!["The install is running; the view closes once it ends.".to_string()],
+                vec![format!(
+                    "The {what} is running; the view closes once it ends."
+                )],
                 cx,
             );
             return;
@@ -1156,7 +1314,10 @@ impl ProfileInstallView {
 
     /// The script or template named on `row`.
     fn file_on_row(&self, row: u32) -> Option<&String> {
-        self.review.file_rows.get(&row)
+        match &self.kind {
+            Kind::Install(installing) => installing.review.file_rows.get(&row),
+            Kind::Uninstall(_) => None,
+        }
     }
 
     /// `enter`: opens the script or template named on the cursor's line, read-only, with the
@@ -1172,12 +1333,20 @@ impl ProfileInstallView {
             self.show_status(lines, cx);
             return;
         };
-        let bytes = self.review.files.get(&path).cloned().unwrap_or_default();
+        let Kind::Install(installing) = &self.kind else {
+            return;
+        };
+        let bytes = installing
+            .review
+            .files
+            .get(&path)
+            .cloned()
+            .unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let title = format!(
             "profiles/{}/{path} at {}",
-            self.target.slug,
-            short(&self.target.commit)
+            installing.target.slug,
+            short(&installing.target.commit)
         );
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
@@ -1233,7 +1402,14 @@ impl Item for ProfileInstallView {
     type Event = InstallViewEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        format!("Install project profile {}", self.target.slug).into()
+        match &self.kind {
+            Kind::Install(installing) => {
+                format!("Install project profile {}", installing.target.slug).into()
+            }
+            Kind::Uninstall(target) => {
+                format!("Uninstall project profile {}", target.context.slug).into()
+            }
+        }
     }
 
     fn to_item_events(event: &InstallViewEvent, f: &mut dyn FnMut(ItemEvent)) {

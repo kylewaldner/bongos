@@ -26,6 +26,10 @@ const SLUG: &str = "desk";
 #[path = "timers_tests.rs"]
 mod timers_tests;
 
+/// Uninstalling what these tests install, on the same machine.
+#[path = "uninstall_tests.rs"]
+mod uninstall_tests;
+
 const PROFILE: &str = r#"schema = 1
 name = "Desk"
 

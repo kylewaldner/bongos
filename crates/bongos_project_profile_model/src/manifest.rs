@@ -157,6 +157,15 @@ pub struct TimerRecord {
     pub enabled_pattern: String,
     #[serde(default)]
     pub next_pattern: String,
+    /// The adapter's commands as rendered for this timer, kept so an uninstall stops and removes
+    /// it from the manifest alone: `deactivate`, then `after_remove` once its files are gone, and
+    /// the command that turns logged-out running off again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deactivate: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_remove: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logged_out_disable: Vec<String>,
 }
 
 /// One install action's record.
