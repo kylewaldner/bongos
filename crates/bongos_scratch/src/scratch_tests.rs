@@ -1,4 +1,4 @@
-//! Tests of the `scratch` settings and actions: off by default, the delay clamp, the palette,
+//! Tests of the `scratch` settings and actions: on by default, the delay clamp, the palette,
 //! the echo while off and the prefix argument meanings.
 
 use bongos_emacs::prefix_arg::{self, Meaning};
@@ -61,13 +61,13 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
 }
 
 #[gpui::test]
-fn scratch_settings_are_off_by_default(cx: &mut TestAppContext) {
+fn scratch_settings_are_on_by_default(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         assert_eq!(
             *ScratchSettings::get_global(cx),
             ScratchSettings {
-                enabled: false,
+                enabled: true,
                 autosave_delay: 1000,
             }
         );
@@ -89,7 +89,7 @@ fn the_autosave_delay_is_clamped_at_both_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn scratch_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppContext) {
+fn scratch_actions_are_shown_while_on_and_hidden_while_off(cx: &mut TestAppContext) {
     init(cx);
     assert_eq!(
         NAMES.len(),
@@ -97,15 +97,15 @@ fn scratch_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppConte
         "every action is listed"
     );
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden while off");
-    }
-    cx.update(|cx| set_user_settings(cx, r#"{ "scratch": { "enabled": true } }"#));
-    for name in NAMES {
         assert!(!palette_hidden(name, cx), "{name} shows while on");
     }
     cx.update(|cx| set_user_settings(cx, r#"{ "scratch": { "enabled": false } }"#));
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden again");
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+    cx.update(|cx| set_user_settings(cx, r#"{ "scratch": { "enabled": true } }"#));
+    for name in NAMES {
+        assert!(!palette_hidden(name, cx), "{name} shows again");
     }
 }
 
@@ -123,6 +123,7 @@ async fn a_command_while_off_echoes_that_notes_are_off(cx: &mut TestAppContext) 
         crate::register(workspace);
         window.focus(&workspace.focus_handle(cx), cx);
     });
+    cx.update(|_, cx| set_user_settings(cx, r#"{ "scratch": { "enabled": false } }"#));
     cx.run_until_parked();
     let echoed = |cx: &mut VisualTestContext| -> Option<String> {
         let strip = cx
