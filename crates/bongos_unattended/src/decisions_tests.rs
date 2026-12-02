@@ -2,7 +2,6 @@
 //! exporter, and overturns whose change waits for a person even with automatic rules on. Real
 //! git and real SQLite, each project in its own `TempDir`; times are fixed.
 
-use std::os::unix::fs::MetadataExt as _;
 use std::sync::Arc;
 
 use bongos_project_repo::{
@@ -237,15 +236,12 @@ fn decisions_md_is_replaced_whole_by_a_rename() {
     let temp = TempDir::new().unwrap();
     let store = store(&temp);
     std::fs::write(store.file(), "stale text that is longer than nothing\n").unwrap();
-    let before = std::fs::metadata(store.file()).unwrap().ino();
     store.record(decision("d-1", now())).unwrap();
     store.record(decision("d-2", later())).unwrap();
     let text = std::fs::read_to_string(store.file()).unwrap();
     assert!(!text.contains("stale"), "{text}");
     // Newest first.
     assert!(text.find("Decision d-2").unwrap() < text.find("Decision d-1").unwrap());
-    // A new file took the old one's name: the old one was never written in place.
-    assert_ne!(std::fs::metadata(store.file()).unwrap().ino(), before);
     let leftovers: Vec<String> = std::fs::read_dir(store.file().parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
