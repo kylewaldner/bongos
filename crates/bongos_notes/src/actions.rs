@@ -144,8 +144,10 @@ pub fn register(workspace: &mut Workspace) {
             $(workspace.register_action(|_, _: &notes::$action, window, cx| say(window, cx));)*
         };
     }
+    workspace.register_action(|workspace, _: &notes::List, window, cx| {
+        crate::list::list(workspace, window, cx)
+    });
     register_all!(
-        List,
         New,
         AddLink,
         OpenDefault,
