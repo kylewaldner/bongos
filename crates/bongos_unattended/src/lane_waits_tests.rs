@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_lanes::{LaneWaitAction, LaneWaitHandler as _, LaneWaitHandlers};
-use bongos_lanes_model::{LaneId, WaitReason};
+use bongos_lanes_model::{LaneId, LaneRecord, LaneState, WaitReason};
 use bongos_project_repo::{Location, StateApplyHooks, StateStore, StateWriter};
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
@@ -128,6 +128,61 @@ async fn an_environment_wait_is_rechecked_and_never_asked(cx: &mut TestAppContex
     // Each lane has its own row.
     assert_eq!(ask(&handler, &build(2), &unmounted, cx).await, recheck);
     assert_eq!(row(&writer, &build(2)).unwrap().tries, 1);
+}
+
+/// Writes `lane`'s record in `state` with `reason`.
+fn set_lane(writer: &StateWriter, lane: &LaneId, state: LaneState, reason: Option<WaitReason>) {
+    let mut record = LaneRecord::new(lane, state);
+    record.reason = reason;
+    writer
+        .transact(|tx| bongos_lanes::put_lane(tx, &record))
+        .unwrap();
+}
+
+// Once a lane no longer waits on its environment its row goes, so the next wait with the same
+// reason starts afresh, even within a recheck of the last row write.
+#[gpui::test]
+async fn a_wait_that_ended_starts_afresh(cx: &mut TestAppContext) {
+    setup(true, cx);
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let handler = handler(&writer);
+    let unmounted = WaitReason::Environment(UNMOUNTED.to_string());
+
+    set_lane(
+        &writer,
+        &build(1),
+        LaneState::Waiting,
+        Some(unmounted.clone()),
+    );
+    set_lane(
+        &writer,
+        &build(2),
+        LaneState::Waiting,
+        Some(unmounted.clone()),
+    );
+    ask(&handler, &build(1), &unmounted, cx).await;
+    ask(&handler, &build(2), &unmounted, cx).await;
+    cx.run_until_parked();
+    assert_eq!(row(&writer, &build(1)).unwrap().since, "t1");
+
+    // The drive is back and the lane runs: its row goes, the other lane's stays.
+    set_lane(&writer, &build(1), LaneState::Running, None);
+    cx.run_until_parked();
+    assert_eq!(row(&writer, &build(1)), None);
+    assert_eq!(row(&writer, &build(2)).unwrap().since, "t2");
+
+    // It waits on the same drive again: a new wait, one try, a new start.
+    set_lane(
+        &writer,
+        &build(1),
+        LaneState::Waiting,
+        Some(unmounted.clone()),
+    );
+    ask(&handler, &build(1), &unmounted, cx).await;
+    cx.run_until_parked();
+    let again = row(&writer, &build(1)).unwrap();
+    assert_eq!((again.since.as_str(), again.tries), ("t3", 1));
 }
 
 // A lane waiting on anything but its environment keeps the lanes' own handling, and gets no row.

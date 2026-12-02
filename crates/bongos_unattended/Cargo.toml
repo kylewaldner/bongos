@@ -20,6 +20,7 @@ bongos_project_repo.workspace = true
 bongos_unattended_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 serde.workspace = true
