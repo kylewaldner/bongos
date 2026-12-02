@@ -1,8 +1,9 @@
-//! Scratch notes for bongos: the `scratch` settings, the `scratch` and `scratch_list` actions and
-//! the registry of open notes with their autosave. Everything is behind `scratch.enabled`, which is off by default; while it is off the
+//! Scratch notes for bongos: the `scratch` settings, the `scratch` and `scratch_list` actions,
+//! the registry of open notes with their autosave, and the note tab. Everything is behind `scratch.enabled`, which is off by default; while it is off the
 //! commands are hidden from the palette and only echo that scratch notes are off.
 
 mod actions;
+mod note_view;
 mod notes;
 mod settings;
 
@@ -12,7 +13,10 @@ pub use actions::{
     NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, register, scratch, scratch_list,
 };
 pub use bongos_scratch_model::{NoteId, ScratchClock, ScratchDirs, SystemClock};
-pub use notes::{NOT_SAVED_PREFIX, ScratchNotes, ScratchNotesEvent, init_notes};
+pub use note_view::{NoteView, UNTITLED_NOTE, note_tab, open_note};
+pub use notes::{
+    NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, ScratchNotes, ScratchNotesEvent, init_notes,
+};
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 
 /// Registers the settings and declares the prefix argument meaning of each action.
@@ -22,6 +26,8 @@ pub fn init(cx: &mut App) {
     actions::declare_prefix_meanings(cx);
 }
 
+#[cfg(test)]
+mod note_view_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]

@@ -292,3 +292,106 @@ async fn a_whitespace_only_new_note_writes_nothing(cx: &mut TestAppContext) {
     let index = std::fs::read_to_string(harness.dirs.index_path()).unwrap();
     assert!(!index.contains(id.as_str()), "no index entry: {index}");
 }
+
+/// Writes `text` as the note's file and returns once it is on disk.
+fn written(
+    harness: &Harness,
+    id: &NoteId,
+    buffer: &Entity<Buffer>,
+    text: &str,
+    cx: &mut TestAppContext,
+) {
+    type_text(buffer, text, cx);
+    advance(DELAY, cx);
+    assert_eq!(harness.file(id).as_deref(), Some(text));
+}
+
+fn clear(buffer: &Entity<Buffer>, cx: &mut gpui::App) {
+    buffer.update(cx, |buffer, cx| {
+        let end = buffer.len();
+        buffer.edit([(0..end, "")], None, cx);
+    });
+}
+
+fn index_has(harness: &Harness, id: &NoteId) -> bool {
+    std::fs::read_to_string(harness.dirs.index_path())
+        .unwrap()
+        .contains(id.as_str())
+}
+
+#[gpui::test]
+async fn a_release_during_a_write_removes_the_note_after_it(cx: &mut TestAppContext) {
+    let harness = init(cx);
+    let (id, buffer) = open_new(&harness, cx).await;
+    written(&harness, &id, &buffer, "first", cx);
+
+    type_text(&buffer, " and more", cx);
+    harness.notes.update(cx, |notes, cx| {
+        // The write of the new text is in flight when the emptied note is released.
+        notes.flush(&id, cx);
+        clear(&buffer, cx);
+        notes.release(&id, cx);
+    });
+    assert!(
+        harness.notes.read_with(cx, |notes, _| notes.is_open(&id)),
+        "the removal waits for the write"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        harness.file(&id),
+        None,
+        "the file is removed after the write"
+    );
+    assert!(!index_has(&harness, &id), "the entry is removed");
+    assert!(!harness.notes.read_with(cx, |notes, _| notes.is_open(&id)));
+    assert!(harness.not_saved().is_empty());
+}
+
+#[gpui::test]
+async fn a_note_reopened_during_its_removal_stays_open_and_writes_again(cx: &mut TestAppContext) {
+    let harness = init(cx);
+    let (id, buffer) = open_new(&harness, cx).await;
+    written(&harness, &id, &buffer, "old text", cx);
+
+    let reopened = harness.notes.update(cx, |notes, cx| {
+        clear(&buffer, cx);
+        notes.release(&id, cx);
+        notes.open_buffer(id.clone(), cx)
+    });
+    let reopened = reopened.await.expect("the note reopens");
+    assert_eq!(
+        reopened.entity_id(),
+        buffer.entity_id(),
+        "the buffer is kept"
+    );
+    cx.run_until_parked();
+    assert!(harness.notes.read_with(cx, |notes, _| notes.is_open(&id)));
+    assert!(harness.not_saved().is_empty());
+
+    written(&harness, &id, &reopened, "new text", cx);
+    assert!(index_has(&harness, &id), "the written note has an entry");
+}
+
+#[gpui::test]
+async fn a_removal_whose_index_save_fails_still_removes_the_note(cx: &mut TestAppContext) {
+    let harness = init(cx);
+    let (id, buffer) = open_new(&harness, cx).await;
+    written(&harness, &id, &buffer, "doomed", cx);
+
+    // The index can no longer be replaced: a folder with something in it stands in its place.
+    let index = harness.dirs.index_path();
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    std::fs::write(index.join("keep"), "").unwrap();
+
+    cx.update(|cx| clear(&buffer, cx));
+    cx.run_until_parked();
+    harness.notes.update(cx, |notes, cx| notes.release(&id, cx));
+    cx.run_until_parked();
+    assert_eq!(harness.file(&id), None, "the file is removed");
+    assert!(
+        harness.not_saved().is_empty(),
+        "a removed note is not reported as kept"
+    );
+    assert!(!harness.notes.read_with(cx, |notes, _| notes.is_open(&id)));
+}

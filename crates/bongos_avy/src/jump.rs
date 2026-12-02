@@ -8,7 +8,7 @@ use bongos_window::targets::targets;
 use editor::{Editor, SelectionEffects, ToOffset as _};
 use gpui::{App, Entity, Focusable as _, Window};
 
-use crate::visible::Candidate;
+use crate::visible::{Candidate, item_editor};
 
 /// Jumps from the editor `origin` to `target`. Does nothing when the target's editor is gone
 /// (its pane was closed after the labels were drawn).
@@ -64,7 +64,7 @@ fn focus(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
             .find(|pane| {
                 pane.read(cx)
                     .active_item()
-                    .and_then(|item| item.downcast::<Editor>())
+                    .and_then(|item| item_editor(item.as_ref(), cx))
                     .is_some_and(|item| item == *editor)
             })
     });
