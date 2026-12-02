@@ -150,6 +150,19 @@ pub fn init(dirs: ChatDirs, channel: ChannelConfig, cx: &mut App) {
     )
 }
 
+/// Registers the `chats` settings and creates the global [`ChatHealth`] alone, for a process
+/// that runs agents but no chats (the engine host with no window): the workflow engine reads its
+/// Claude check from it, and the agents' base environment from `env`. It probes only while
+/// `chats.enabled` is on, as in a window. Nothing happens when the health exists already.
+pub fn init_health(env: std::collections::BTreeMap<String, String>, cx: &mut App) {
+    if ChatHealth::global(cx).is_some() {
+        return;
+    }
+    ChatsSettings::register(cx);
+    let health = cx.new(|cx| ChatHealth::new(env, cx));
+    ChatHealth::set_global(health, cx);
+}
+
 /// [`init`] with the home directory the agents keep their own files in and the environment added
 /// to the CLI probes and launches, for a test that runs fake CLIs without touching the real home.
 pub fn init_in(
