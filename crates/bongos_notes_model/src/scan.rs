@@ -144,7 +144,7 @@ fn read_entry(notes: &Path, relative: &Path, name: &str) -> Option<Entry> {
         let title = if link.title.trim().is_empty() {
             stem.to_string()
         } else {
-            link.title.clone()
+            link.title
         };
         return Some(Entry {
             path,
