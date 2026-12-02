@@ -1,5 +1,5 @@
 //! Scratch notes for bongos: the `scratch` settings, the `scratch` and `scratch_list` actions,
-//! the registry of open notes with their autosave, and the note tab. Everything is behind `scratch.enabled`, which is off by default; while it is off the
+//! the registry of open notes with their autosave, and the note tab. Everything is behind `scratch.enabled`, which is on by default; while it is off the
 //! commands are hidden from the palette and only echo that scratch notes are off.
 
 mod actions;
@@ -21,8 +21,9 @@ pub use list_view::{
 };
 pub use note_view::{NoteView, UNTITLED_NOTE, note_tab, open_note};
 pub use notes::{
-    BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, NOT_DELETED_PREFIX, NOT_REMOVED_PREFIX,
-    NOT_SAVED_PREFIX, NoteList, RELOADED_MESSAGE, ScratchNotes, ScratchNotesEvent, init_notes,
+    BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, DELETED_MESSAGE, NOT_DELETED_PREFIX,
+    NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, NoteList, RELOADED_MESSAGE, ScratchNotes,
+    ScratchNotesEvent, init_notes,
 };
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 

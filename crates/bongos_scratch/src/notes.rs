@@ -60,6 +60,9 @@ pub const NOT_DELETED_PREFIX: &str = "Scratch note not deleted: ";
 /// What opening a note whose deletion is still running says.
 pub const BEING_DELETED_MESSAGE: &str = "Note is being deleted.";
 
+/// What opening a note that was deleted, and is only still open in a stale view, says.
+pub const DELETED_MESSAGE: &str = "Note was deleted.";
+
 /// What a write refused because another process changed the note says.
 pub const CONFLICT_COPY_MESSAGE: &str =
     "This note changed in another window; your text is kept as a separate note.";
@@ -189,6 +192,26 @@ impl Tombstones {
     }
 }
 
+/// Which deletions refuse a write.
+#[derive(Clone, Copy)]
+enum WriteGate<'a> {
+    /// An autosave: no note being deleted or deleted is written.
+    Autosave(&'a Tombstones),
+    /// The write at quit: a note whose deletion has not finished is written, because the
+    /// deletion may fail and keep the note, and a deletion that finishes later removes the file
+    /// again. A note whose deletion finished is not written.
+    Quit(&'a Tombstones),
+}
+
+impl WriteGate<'_> {
+    fn refuses(&self, id: &NoteId) -> bool {
+        match self {
+            WriteGate::Autosave(tombstones) => tombstones.contains(id),
+            WriteGate::Quit(tombstones) => tombstones.contains(id) && !tombstones.is_deleting(id),
+        }
+    }
+}
+
 /// What this process last knew of a note's file.
 #[derive(Default)]
 struct DiskNote {
@@ -275,10 +298,10 @@ fn read_text(disk: &Mutex<Disk>, tombstones: &Tombstones, id: &NoteId) -> io::Re
 /// Writes `snapshot` as version `version` of the note. The text and its digest are made before
 /// the store mutex is taken, which is then held for this one write. Runs on a background task.
 /// `opens_on_first_write` sets the note's opened date when this write gives it its file. A note
-/// being deleted is not written, whenever the write was spawned.
+/// being deleted is not written, whenever the write was spawned, unless `gate` allows it.
 fn write_text(
     disk: &Mutex<Disk>,
-    tombstones: &Tombstones,
+    gate: WriteGate<'_>,
     id: &NoteId,
     version: u64,
     snapshot: text::BufferSnapshot,
@@ -294,7 +317,7 @@ fn write_text(
     }
     let mut guard = disk.lock();
     let disk = &mut *guard;
-    if tombstones.contains(id) {
+    if gate.refuses(id) {
         return Ok(Saved::Deleted);
     }
     disk.ensure_open()?;
@@ -672,9 +695,13 @@ impl ScratchNotes {
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Buffer>>> {
         self.ensure_loading(cx);
-        let deleted_open = self.open.get(&id).is_some_and(|note| note.deleted);
-        if deleted_open || self.tombstones.is_deleting(&id) {
+        if self.tombstones.is_deleting(&id) {
             return Task::ready(Err(anyhow!(BEING_DELETED_MESSAGE)));
+        }
+        // A deleted note that a stale view (one the deletion could not close) keeps open is gone,
+        // not being deleted.
+        if self.open.get(&id).is_some_and(|note| note.deleted) {
+            return Task::ready(Err(anyhow!(DELETED_MESSAGE)));
         }
         if let Some(note) = self.open.get_mut(&id) {
             note.views += 1;
@@ -950,12 +977,10 @@ impl ScratchNotes {
     /// and writes the edits the note had not saved yet.
     pub fn delete_note(&mut self, id: NoteId, cx: &mut Context<Self>) -> Task<()> {
         self.ensure_loading(cx);
-        self.tombstones.insert(&id);
-        if let Some(note) = self.open.get_mut(&id) {
-            note.deleted = true;
-            // Dropping the timer cancels the pending autosave; it holds no lock.
-            note.timer = None;
-            note.timer_at = None;
+        // A deletion already running does it all: a second one would clear the mark when the
+        // first fails, while it is still deleting.
+        if !self.mark_deleted(&id) {
+            return Task::ready(());
         }
         let disk = self.disk.clone();
         let tombstones = self.tombstones.clone();
@@ -973,6 +998,22 @@ impl ScratchNotes {
             this.update(cx, |this, cx| this.delete_finished(&id, result, cx))
                 .ok();
         })
+    }
+
+    /// Marks note `id` deleted, so no write spawned before or after brings its file back, and
+    /// stops its autosave. Returns false, changing nothing, when its deletion is already running.
+    fn mark_deleted(&mut self, id: &NoteId) -> bool {
+        if self.tombstones.is_deleting(id) {
+            return false;
+        }
+        self.tombstones.insert(id);
+        if let Some(note) = self.open.get_mut(id) {
+            note.deleted = true;
+            // Dropping the timer cancels the pending autosave; it holds no lock.
+            note.timer = None;
+            note.timer_at = None;
+        }
+        true
     }
 
     fn delete_finished(&mut self, id: &NoteId, result: io::Result<()>, cx: &mut Context<Self>) {
@@ -1228,7 +1269,10 @@ impl ScratchNotes {
         let disk = self.disk.clone();
         let tombstones = self.tombstones.clone();
         let id = id.clone();
-        Some(move || write_text(&disk, &tombstones, &id, version, snapshot, edited_at, opens))
+        Some(move || {
+            let gate = WriteGate::Autosave(&tombstones);
+            write_text(&disk, gate, &id, version, snapshot, edited_at, opens)
+        })
     }
 
     fn write_finished(&mut self, id: &NoteId, result: io::Result<Saved>, cx: &mut Context<Self>) {
@@ -1356,7 +1400,9 @@ impl ScratchNotes {
         let pending: Vec<NoteId> = self
             .open
             .iter()
-            .filter(|(_, note)| note.autosave.pending() && !note.deleted)
+            .filter(|(id, note)| {
+                note.autosave.pending() && (!note.deleted || self.tombstones.is_deleting(id))
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in pending {
@@ -1374,7 +1420,7 @@ impl ScratchNotes {
             writes.push(cx.background_spawn(async move {
                 let written = write_text(
                     &disk,
-                    &tombstones,
+                    WriteGate::Quit(&tombstones),
                     &id,
                     version,
                     snapshot.clone(),
@@ -1408,6 +1454,13 @@ impl ScratchNotes {
     #[cfg(test)]
     pub(crate) fn fail_writes(&self, error: Option<&str>) {
         self.disk.lock().fail_writes = error.map(str::to_string);
+    }
+
+    /// The synchronous part of [`ScratchNotes::delete_note`]: the note is marked deleted and its
+    /// deletion counts as running, but nothing is started, so it never finishes.
+    #[cfg(test)]
+    pub(crate) fn mark_deleted_only(&mut self, id: &NoteId) -> bool {
+        self.mark_deleted(id)
     }
 
     /// Makes every deletion fail with `error` (or succeed again with `None`).
