@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use bongos_work_model::artifacts::{project_session_context, session_context, session_context_at};
+use bongos_work_model::artifacts::{project_session_context, session_context, session_context_of};
 use bongos_work_model::new_id;
 use bongos_workflow_model::record::TodoRef;
 use bongos_workflow_model::template::{Scope, render};
@@ -239,8 +239,8 @@ fn add_item(scope: &mut Scope, node: &NodeStart<'_>) {
 }
 
 /// The system text: the project context of `project_session_context` for a run with no task,
-/// else the task context of `session_context`, read from the task's definition folder when the
-/// run's setup names its `task.toml` there.
+/// else the task context of `session_context`, built from the task the work tree joined when the
+/// task is in a new-format project.
 pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
     if let Some(source) = &binding.setup.project {
         let context =
@@ -248,9 +248,13 @@ pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
                 .map_err(|error| format!("{}: {error:#}", source.files_dir.display()))?;
         return Ok(project_system_text(&context, &binding.workflow));
     }
-    let context = match &binding.setup.task_file {
-        Some(task_file) => session_context_at(&binding.task_dir, task_file)
-            .map_err(|error| format!("{}: {error:#}", task_file.display()))?,
+    let context = match &binding.setup.task_source {
+        Some(source) => session_context_of(
+            &binding.task_dir,
+            source.task_toml.clone(),
+            &source.file,
+            source.parent_goal.clone(),
+        ),
         None => session_context(&binding.task_dir)
             .map_err(|error| format!("{}: {error:#}", binding.task_dir.display()))?,
     };

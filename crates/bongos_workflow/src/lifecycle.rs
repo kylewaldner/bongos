@@ -966,15 +966,22 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             }),
         RunSubject::Task { .. } => None,
     };
-    let task_file = match (&record.subject, &record.definitions) {
-        (RunSubject::Task { id }, Some(definitions)) => tree
-            .task_by_id(id)
-            .and_then(|task| task.definition.as_ref())
-            .map(|folder| bongos_work_model::layout::task_file(&definitions.join(folder))),
+    let task_source = match (&record.subject, &record.definitions) {
+        (RunSubject::Task { id }, Some(definitions)) => tree.task_by_id(id).and_then(|task| {
+            Some(crate::runtime::TaskSource {
+                task_toml: bongos_work_model::layout::task_file(
+                    &definitions.join(task.definition.as_ref()?),
+                ),
+                file: task.file.clone()?,
+                parent_goal: tree
+                    .parent_of(id)
+                    .map(|parent| parent.goal().to_string()),
+            })
+        }),
         _ => None,
     };
     RunSetup {
-        task_file,
+        task_source,
         lane: record.lane.clone(),
         lane_dirs: record.lane_dirs.clone(),
         env: record.env.clone(),
@@ -2124,8 +2131,8 @@ impl<R: Runner> Lifecycle<R> {
             unattended: request.unattended,
             origin: request.origin.clone(),
             tree: tree_record,
-            // A task of a new-format project keeps its `task.toml` under the definitions, which
-            // its agents read their context from.
+            // A task of a new-format project keeps its `task.toml` under the definitions, the
+            // path its agents are told.
             definitions: task
                 .definition
                 .as_ref()

@@ -164,28 +164,30 @@ fn a_hidden_artifact_never_appears_in_the_shared_list_or_the_session_context() {
 }
 
 #[test]
-fn a_task_of_a_new_format_project_reads_its_task_toml_from_its_definition_folder() {
+fn a_task_read_by_the_caller_gets_the_context_a_task_toml_on_disk_would() {
     let temp = TempDir::new().unwrap();
-    let definitions = temp.path().join("repository/definitions");
-    write(
-        &layout::task_file(&definitions),
-        &task_toml("g1", "Invoicing", |_| {}),
+    let (_, backfill) = seed(&temp);
+    let read = session_context(&backfill).unwrap();
+    let file = crate::io::read_task(&layout::task_file(&backfill)).unwrap();
+    let given = artifacts::session_context_of(
+        &backfill,
+        layout::task_file(&backfill),
+        &file,
+        Some("Invoicing".to_string()),
     );
-    let folder = definitions.join("tasks/backfill");
-    write(
-        &layout::task_file(&folder),
-        &task_toml("l1", "Backfill usage events", |_| {}),
-    );
-    // The files folder holds no `task.toml`.
+    assert_eq!(given, read);
+
+    // A task of a new-format project: its files folder holds no `task.toml`, and its file
+    // names another path.
     let files = temp.path().join("files/l1");
     fs::create_dir_all(&files).unwrap();
     assert!(session_context(&files).is_err());
-
-    let context = artifacts::session_context_at(&files, &layout::task_file(&folder)).unwrap();
+    let definition = temp.path().join("definitions/tasks/backfill/task.toml");
+    let context = artifacts::session_context_of(&files, definition.clone(), &file, None);
     assert_eq!(context.goal, "Backfill usage events");
-    assert_eq!(context.parent_goal.as_deref(), Some("Invoicing"));
-    assert_eq!(context.task_toml, layout::task_file(&folder));
+    assert_eq!(context.task_toml, definition);
     assert_eq!(context.task_dir, files);
+    assert_eq!(context.worktree, Some(PathBuf::from(WORKTREE)));
 }
 
 #[test]

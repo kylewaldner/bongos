@@ -820,7 +820,7 @@ pub struct RunToml {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<RunTreeRecord>,
     /// The definitions an agent of a project-subject run is pointed at; for a task run on a task
-    /// of a new-format project, the definitions its `task.toml` is read from.
+    /// of a new-format project, the definitions its `task.toml` is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definitions: Option<PathBuf>,
     /// Edits to the environment of the run's nodes, applied in order.

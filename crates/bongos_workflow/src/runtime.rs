@@ -217,9 +217,10 @@ pub struct RunSetup {
     /// For a project subject: the project, its files folder and the definitions its agents are
     /// pointed at.
     pub project: Option<ProjectSource>,
-    /// For a task of a new-format project, its `task.toml` in its definition folder, since the
-    /// task's directory is its files folder; `None` when `task.toml` is in the task's directory.
-    pub task_file: Option<PathBuf>,
+    /// For a task of a new-format project, the task as the work tree joined it, which its agents
+    /// take their context from: its directory is its files folder, which holds no `task.toml`.
+    /// `None` when `task.toml` is in the task's directory.
+    pub task_source: Option<TaskSource>,
     /// Who started the run and whether it runs unattended, which decide whether a program may
     /// ever run without the OS sandbox.
     pub facts: RunFacts,
@@ -252,6 +253,16 @@ pub struct ProjectSource {
     pub project: Project,
     pub files_dir: PathBuf,
     pub definitions: PathBuf,
+}
+
+/// Where the agents of a run on a task of a new-format project take their context from: the
+/// task's file as the work tree joined its definition and its state, its `task.toml` in the
+/// definitions, and its group's goal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskSource {
+    pub task_toml: PathBuf,
+    pub file: bongos_work_model::TaskFile,
+    pub parent_goal: Option<String>,
 }
 
 /// `BONGOS_LANE_DIR_<NAME>`: the name upper-cased, every character that is not an ASCII letter or
