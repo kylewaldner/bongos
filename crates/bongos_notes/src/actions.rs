@@ -147,10 +147,16 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &notes::List, window, cx| {
         crate::list::list(workspace, window, cx)
     });
+    workspace.register_action(|workspace, _: &notes::New, window, cx| {
+        crate::commands::new(workspace, window, cx)
+    });
+    workspace.register_action(|workspace, _: &notes::AddLink, window, cx| {
+        crate::commands::add_link_command(workspace, window, cx)
+    });
+    workspace.register_action(|workspace, _: &notes::OpenDefault, window, cx| {
+        crate::commands::open_default(workspace, window, cx)
+    });
     register_all!(
-        New,
-        AddLink,
-        OpenDefault,
         SetDefault,
         Rename,
         RenameFile,

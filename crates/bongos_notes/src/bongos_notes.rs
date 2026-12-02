@@ -3,6 +3,7 @@
 //! is off the commands are hidden from the palette and only echo that notes are off.
 
 mod actions;
+pub mod commands;
 pub mod list;
 pub mod notion;
 pub mod rewriters;
@@ -35,6 +36,9 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod commands_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]
