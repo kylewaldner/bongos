@@ -309,6 +309,7 @@ kind = "success"
         session_limit: 6,
         node_status: Default::default(),
         unsandboxed: false,
+        unattended: None,
     };
     let snapshot = Snapshot::build(&data, None);
     assert_eq!(
@@ -500,6 +501,7 @@ kind = "success"
         session_limit: 6,
         node_status: Default::default(),
         unsandboxed: false,
+        unattended: None,
     };
     let snapshot = Snapshot::build(&data, None);
     assert_eq!(
@@ -510,5 +512,91 @@ kind = "success"
         snapshot
             .text(Mode::List)
             .contains("failure (environment): disk below floor at implement#1")
+    );
+}
+
+#[test]
+fn the_header_shows_whether_the_run_is_unattended_and_why() {
+    use bongos_workflow_model::record::EndState;
+    use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, parse, replay};
+    let definition = parse(
+        r#"
+schema = 1
+name = "single"
+start = "implement"
+
+[nodes.implement]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let events = [
+        Event::Created,
+        Event::Ended {
+            state: EndState::Failed,
+            failure: Some(Failure::new(
+                FailureReason::DiskBelowFloor,
+                Some(NodeKey::new("implement", 1)),
+                "",
+            )),
+            note: None,
+        },
+    ];
+    // The log as written, read back line by line.
+    let reloaded = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .map(|line| serde_json::from_str::<Event>(&line).unwrap())
+        .collect::<Vec<_>>();
+    let data = crate::run_view::RunData {
+        run: "run".to_string(),
+        workflow: "single".to_string(),
+        layer: "user".to_string(),
+        todo: "todo".to_string(),
+        definition,
+        state: replay(&reloaded),
+        worktree: None,
+        attempt_dir: None,
+        session_limit: 6,
+        node_status: Default::default(),
+        unsandboxed: false,
+        unattended: Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        }),
+    };
+    let snapshot = Snapshot::build(&data, None);
+    assert!(
+        snapshot
+            .text(Mode::List)
+            .contains("unattended: on (project setting)")
+    );
+    let old = Snapshot::build(
+        &crate::run_view::RunData {
+            unattended: None,
+            ..data.clone()
+        },
+        None,
+    );
+    assert!(old.text(Mode::List).contains("unattended: not recorded"));
+    let started = Snapshot::build(
+        &crate::run_view::RunData {
+            unattended: Some(UnattendedChoice {
+                value: false,
+                source: UnattendedSource::Start,
+            }),
+            ..data
+        },
+        None,
+    );
+    assert!(
+        started
+            .text(Mode::List)
+            .contains("unattended: off (your choice)")
     );
 }

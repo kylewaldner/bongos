@@ -32,6 +32,7 @@ pub mod outcomes;
 pub mod picker;
 pub mod process;
 pub mod project_sources;
+mod project_unattended;
 pub mod remote;
 pub mod repo_trees;
 pub mod run_view;
@@ -65,7 +66,7 @@ pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
     EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,
-    WorkflowEngine, live_run_index,
+    UnattendedTextsSource, WorkflowEngine, live_run_index,
 };
 pub use env_waits::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck, WaitDue,
@@ -75,6 +76,7 @@ pub use lifecycle::{
     Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
+pub use project_unattended::ProjectUnattended;
 pub use remote::{
     InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
     execute_awaited,
@@ -87,7 +89,10 @@ pub use start_preflight::{
 };
 pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
 pub use status_item::WorkflowStatus;
-pub use summary::{SummaryFacts, SummaryLine, SummaryLines};
+pub use summary::{
+    ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
+    SummaryLine, SummaryLines,
+};
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].

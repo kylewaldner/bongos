@@ -24,7 +24,7 @@ use crate::actions::{OFF_MESSAGE, show_toast, workflow};
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
-use crate::run_view::{format_cost, format_ms};
+use crate::run_view::{format_cost, format_ms, unattended_text};
 use crate::runtime::Runner;
 
 /// The key under which the dock remembers the panel.
@@ -56,6 +56,8 @@ pub struct RunRow {
     pub refusal: Option<String>,
     /// What the run waits on the environment for, while it does ([`RunState::attention`]).
     pub env_wait: Option<String>,
+    /// Whether the run is unattended and why.
+    pub unattended: Option<bongos_workflow_model::UnattendedChoice>,
 }
 
 impl RunRow {
@@ -114,6 +116,7 @@ impl RunRow {
             },
             refusal: crate::start_preflight::refused_problems(&state),
             env_wait: env_wait_text(&state),
+            unattended: record.unattended,
         })
     }
 
@@ -148,6 +151,7 @@ impl RunRow {
         for chip in &self.outcomes {
             line.push_str(&format!(" [{chip}]"));
         }
+        line.push_str(&format!(" | {}", unattended_text(self.unattended)));
         if let Some(reason) = &self.cap_reason {
             line.push_str(&format!(" | {reason}"));
         }
@@ -447,7 +451,12 @@ impl RunsPanel {
             )
             .child(Label::new(nodes).size(LabelSize::Small))
             .child(Label::new(format_ms(row.elapsed_ms)).size(LabelSize::Small))
-            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small));
+            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small))
+            .child(
+                Label::new(unattended_text(row.unattended))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
         if let Some(reason) = cap_label(row) {
             line = line.child(
                 Label::new(reason)

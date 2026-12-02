@@ -20,6 +20,7 @@ use bongos_work::Focus;
 use bongos_workflow_model::definition::{Definition, NodeKind};
 use bongos_workflow_model::layout::{GraphLayout, LayoutNode, Status, layout};
 use bongos_workflow_model::record::{CapReached, NodeKey, RunState, branch_label};
+use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, PathBuilder, Render, SharedString, Styled as _, WeakEntity,
@@ -88,6 +89,32 @@ pub struct RunData {
     pub node_status: BTreeMap<NodeKey, NodeStatus>,
     /// Whether a person's grant to run without the OS sandbox is live for the run.
     pub unsandboxed: bool,
+    /// Whether the run is unattended and why; `None` for a record that predates the field.
+    pub unattended: Option<UnattendedChoice>,
+}
+
+/// The run's unattended setting as a line: `unattended: on (project setting)`, or
+/// `unattended: not recorded` for a run whose record has none (it counts as attended).
+pub fn unattended_text(choice: Option<UnattendedChoice>) -> String {
+    match choice {
+        None => "unattended: not recorded".to_string(),
+        Some(choice) => format!(
+            "unattended: {} ({})",
+            if choice.value { "on" } else { "off" },
+            source_text(choice.source)
+        ),
+    }
+}
+
+/// How a source of the unattended setting reads.
+pub fn source_text(source: UnattendedSource) -> &'static str {
+    match source {
+        UnattendedSource::Start => "your choice",
+        UnattendedSource::Queue => "queue setting",
+        UnattendedSource::Lane => "lane setting",
+        UnattendedSource::Project => "project setting",
+        UnattendedSource::Trigger => "trigger setting",
+    }
 }
 
 impl RunData {
@@ -115,6 +142,7 @@ impl RunData {
             session_limit,
             node_status: BTreeMap::new(),
             unsandboxed: lifecycle.consent_grant(run).is_some(),
+            unattended: record.unattended,
         })
     }
 
@@ -200,6 +228,8 @@ pub struct Snapshot {
     pub workflow: String,
     pub layer: String,
     pub todo: String,
+    /// Whether the run is unattended and why.
+    pub unattended: Option<UnattendedChoice>,
     pub status: RunStatus,
     pub elapsed_ms: u64,
     pub cost_usd: f64,
@@ -287,6 +317,7 @@ impl Snapshot {
             workflow: data.workflow.clone(),
             layer: data.layer.clone(),
             todo: data.todo.clone(),
+            unattended: data.unattended,
             status: RunStatus::of(state),
             elapsed_ms: state
                 .finished
@@ -344,6 +375,7 @@ impl Snapshot {
             "Run {} ({}) of {}",
             self.workflow, self.layer, self.todo
         );
+        let _ = writeln!(out, "{}", unattended_text(self.unattended));
         let _ = writeln!(
             out,
             "state: {}  time: {}  cost: {}",
@@ -902,6 +934,11 @@ impl RunView {
                     snapshot.workflow, snapshot.layer, snapshot.todo
                 ))
                 .size(LabelSize::Large),
+            )
+            .child(
+                Label::new(unattended_text(snapshot.unattended))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
             )
             .child(
                 Label::new(format!(

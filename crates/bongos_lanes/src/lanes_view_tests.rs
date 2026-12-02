@@ -549,6 +549,7 @@ workflow = "ship"
         profile: Some(Arc::new(profile)),
         ungated: [("ship".to_string(), vec!["merge".to_string()])].into(),
         within: Some("0193".to_string()),
+        project_unattended: None,
     };
     let inputs = crate::summary_inputs(&table, HandoverNote::default(), &context);
     let counts: Vec<_> = inputs

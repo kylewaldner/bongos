@@ -29,3 +29,11 @@ pub fn texts(definitions: &Path) -> UnattendedTexts {
         attended: pick("attended", ATTENDED_TEXT),
     }
 }
+
+/// The shipped texts, with no project replacement.
+pub fn shipped() -> UnattendedTexts {
+    UnattendedTexts {
+        unattended: UNATTENDED_TEXT.to_string(),
+        attended: ATTENDED_TEXT.to_string(),
+    }
+}

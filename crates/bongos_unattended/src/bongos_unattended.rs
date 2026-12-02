@@ -8,6 +8,8 @@ mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
 #[cfg(test)]
+mod summary_choice_tests;
+#[cfg(test)]
 mod texts_tests;
 #[cfg(test)]
 mod usage_waits_tests;
@@ -30,6 +32,8 @@ use settings::{Settings as _, SettingsStore};
 pub mod engine_waits;
 pub mod lane_waits;
 pub mod participant;
+pub mod project_default;
+pub mod summary_choice;
 pub mod texts;
 pub mod unattended_settings;
 pub mod usage_waits;
@@ -72,6 +76,8 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
+    project_default::register(cx);
+    summary_choice::register(cx);
     lane_waits::register(cx);
     wait_command::register_host_command(cx);
     sync_registration(cx);
