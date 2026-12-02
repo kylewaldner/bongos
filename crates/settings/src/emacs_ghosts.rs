@@ -7,8 +7,8 @@
 //! gpui bindings. Contexts are parsed and evaluated with gpui's own
 //! `KeyBindingContextPredicate`, so depth semantics match `Keymap`.
 //!
-//! Claims: every row of the claim sections, including rows whose action is
-//! `null` (a `null` is still a binding in gpui terms). A context-less row is
+//! Claims: every row of the claim sections except `null` rows (gpui skips a
+//! non-user `null` without shadowing). `unbind` maps are ignored. A context-less row is
 //! enabled at depth `stack.len()`. Claims load after inherited rows, so at
 //! equal depth a claim sorts first.
 
@@ -90,7 +90,52 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "BufferSearchBar in_replace",
         "Editor mode=single_line",
     ],
-    &["Workspace", "Pane", "Isearch", "Editor mode=single_line"],
+    &["Workspace", "Isearch", "Editor mode=full"],
+    &["Workspace", "Minibuffer", "Isearch", "Editor mode=full"],
+    &["Workspace", "KillRing", "Editor"],
+    &["Workspace", "Minibuffer", "KillRing", "Editor"],
+    &["Workspace", "QueryReplace"],
+    &["Workspace", "Minibuffer", "QueryReplace"],
+    &["Workspace", "QueryReplacePrompt", "Editor mode=single_line"],
+    &["Workspace", "Pane", "Editor mode=full QueryReplaceBatch"],
+    &["Workspace", "NavSwitcher", "Picker", "Editor mode=full"],
+    &["Workspace", "FindInFiles", "Picker", "Editor mode=full"],
+    &["Workspace", "TextFinder"],
+    &[
+        "Workspace",
+        "TextFinder",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Pane", "Editor mode=full markdown_table"],
+    &["Workspace", "Pane", "Editor mode=full prompts"],
+    &["Workspace", "Pane", "ChatList"],
+    &["Workspace", "Dock", "ChatPanel", "Terminal"],
+    &["Workspace", "Dock", "WorkPanel"],
+    &["Workspace", "Pane", "TaskDetailView"],
+    &["Workspace", "Pane", "LandingView"],
+    &["Workspace", "Dock", "RunsPanel"],
+    &["Workspace", "Pane", "RunView"],
+    &["Workspace", "Pane", "GraphEditsView"],
+    &["Workspace", "Pane", "RepositoryTreesView"],
+    &["Workspace", "Pane", "ProposalView"],
+    &["Workspace", "Pane", "LanesView"],
+    &["Workspace", "Pane", "LanesView", "LanesPoolsSection"],
+    &["Workspace", "Pane", "QueueView"],
+    &["Workspace", "ProjectProfileInstall"],
+    &["Workspace", "ProjectProfileInstall", "Editor mode=full"],
+    &["Workspace", "ProjectProfileStatus"],
+    &["Workspace", "ProjectProfileStatus", "Editor mode=full"],
+    &["Workspace", "ProjectProfileProblems"],
+    &["Workspace", "ProjectProfileProblems", "Editor mode=full"],
+    &["Workspace", "Pane", "ScratchList"],
+    &[
+        "Workspace",
+        "Modal",
+        "Minibuffer",
+        "Picker",
+        "Editor mode=single_line",
+    ],
     &["Workspace", "Minibuffer", "Editor mode=single_line"],
     &[
         "Workspace",
@@ -212,8 +257,8 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "GitDiff", "Editor mode=full"],
     &["Workspace", "StashDiff", "Editor mode=full"],
     &["Workspace", "EditPredictionContext", "Editor mode=full"],
-    &["Workspace", "ContextMenu menu"],
-    &["Workspace", "Pane", "ContextMenu menu"],
+    &["Workspace", "menu"],
+    &["Workspace", "Pane", "menu"],
     &["Workspace", "Picker"],
 ];
 
@@ -268,6 +313,8 @@ struct Stack {
 }
 
 struct Claim {
+    /// Position in the merged keymap (inherited rows, then claims).
+    ix: usize,
     keys: Vec<String>,
     /// Depth per stack index.
     depths: Vec<Option<usize>>,
@@ -362,13 +409,41 @@ fn analyze(
         .map(|keys| normalize_keystrokes(keys))
         .collect();
 
+    // Binding order in the merged keymap: inherited rows first, then claims.
+    // `null` rows are not claims (a non-user null does not shadow in gpui).
+    let mut next_ix = 0usize;
+    let mut inherited_singles: Vec<Claim> = Vec::new();
+    for section in inherited {
+        let (context, bindings) = section_parts(section);
+        let Some(bindings) = bindings else { continue };
+        let depths = depths_for(context, &stacks);
+        for (key, action) in bindings {
+            let ix = next_ix;
+            next_ix += 1;
+            let keys = normalize_keystrokes(key);
+            if !action.is_null() && keys.len() == 1 {
+                inherited_singles.push(Claim {
+                    ix,
+                    keys,
+                    depths: depths.clone(),
+                });
+            }
+        }
+    }
+
     let mut claim_rows = Vec::new();
     for section in claims {
         let (context, bindings) = section_parts(section);
         let Some(bindings) = bindings else { continue };
         let depths = depths_for(context, &stacks);
-        for keys in bindings.keys() {
+        for (keys, action) in bindings {
+            let ix = next_ix;
+            next_ix += 1;
+            if action.is_null() {
+                continue;
+            }
             claim_rows.push(Claim {
+                ix,
                 keys: normalize_keystrokes(keys),
                 depths: depths.clone(),
             });
@@ -382,6 +457,9 @@ fn analyze(
         let depths = depths_for(context, &stacks);
         for (key, action) in bindings {
             let keys = normalize_keystrokes(key);
+            if action.is_null() {
+                continue;
+            }
             if keys.is_empty() || is_allowed(allow, context, &keys, action) {
                 continue;
             }
@@ -399,12 +477,28 @@ fn analyze(
                     || claim_rows
                         .iter()
                         .any(|claim| claim.keys == keys && deep_enough(claim));
-                let replayed = keys.len() == 1
-                    && claim_rows.iter().any(|claim| {
+                // gpui drops a pending match only when the first exact match
+                // (highest depth, then latest row) is a binding added after it.
+                // Only a claim can be added after a claim's pending match.
+                let replayed = keys.len() == 1 && {
+                    let first_exact = inherited_singles
+                        .iter()
+                        .map(|row| (row, false))
+                        .chain(claim_rows.iter().map(|row| (row, true)))
+                        .filter(|(row, _)| row.keys == keys)
+                        .filter_map(|(row, is_claim)| {
+                            row.depths[stack_ix].map(|d| (d, row.ix, is_claim))
+                        })
+                        .max();
+                    claim_rows.iter().any(|claim| {
                         claim.keys.len() >= 2
                             && claim.keys[0] == keys[0]
                             && claim.depths[stack_ix].is_some()
-                    });
+                            && !first_exact.is_some_and(|(_, first_ix, is_claim)| {
+                                is_claim && first_ix > claim.ix
+                            })
+                    })
+                };
                 let dead = keys.len() >= 2
                     && (1..keys.len()).any(|prefix_len| {
                         claim_rows
@@ -600,6 +694,40 @@ mod tests {
             section("Nowhere", json!({"ctrl-a": "a::Unreachable"})),
         ];
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn null_claims_and_unbind_sections_do_not_ghost() {
+        let inherited = [
+            section("Workspace", json!({"ctrl-a": "a::One", "ctrl-b": null})),
+            section("Workspace", json!({"ctrl-x ctrl-f": "a::Find"})),
+        ];
+        let claims = [
+            section("Editor", json!({"ctrl-a": null, "ctrl-b": "a::Two"})),
+            json!({"context": "Editor", "unbind": {"ctrl-x": "a::Prefix"},
+                "bindings": {"ctrl-x ctrl-s": null}}),
+        ];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report, GhostReport::default());
+
+        let claims = [section("Editor", json!({"ctrl-a": "a::Two"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        assert_eq!(report.dropped[0].keystrokes, "ctrl-a");
+    }
+
+    #[test]
+    fn shallower_exact_claim_does_not_discard_prefix_pending() {
+        let inherited = [section("Editor", json!({"ctrl-x": "a::Prefix"}))];
+        let claims = [section(
+            "Workspace",
+            json!({"ctrl-x": "a::Exact", "ctrl-x ctrl-s": "a::Save"}),
+        )];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report.dropped.len(), 1);
+        let claims = [section("Workspace", json!({"ctrl-x": "a::Exact"}))];
+        let report = find_ghosts(&inherited, &claims, &[EDITOR], &[]);
+        assert_eq!(report, GhostReport::default());
     }
 
     #[test]
