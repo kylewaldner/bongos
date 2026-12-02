@@ -1359,3 +1359,53 @@ fn a_codex_node_cannot_return_graph_edits() {
     let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
     assert_no_errors(&claude);
 }
+
+fn with_failure_reasons(table: &str) -> String {
+    format!("{VALID}\n[failure_reasons]\n{table}\n")
+}
+
+#[test]
+fn declared_failure_reasons_parse_and_validate() {
+    let text = with_failure_reasons(
+        "flaky_vpn = { class = \"environment\", wait = \"wait\" }\nbad_data = { class = \"task\" }",
+    );
+    let definition = parse(&text).unwrap();
+    assert_eq!(definition.failure_reasons.len(), 2);
+    assert_eq!(
+        definition.failure_reasons[0].class,
+        crate::failure::FailureClass::Environment
+    );
+    assert_eq!(
+        definition.failure_reasons[0].wait,
+        Some(crate::failure::FailureWait::Wait)
+    );
+    assert!(
+        !has_errors(&diagnostics(&text)),
+        "{}",
+        render(&diagnostics(&text))
+    );
+}
+
+#[test]
+fn reclassifying_a_built_in_failure_reason_is_an_error() {
+    for name in ["disk below floor", "disk_below_floor"] {
+        let text = with_failure_reasons(&format!("\"{name}\" = {{ class = \"task\" }}"));
+        assert_error(
+            &text,
+            None,
+            name,
+            "reclassifying a built-in reason is not allowed",
+        );
+    }
+}
+
+#[test]
+fn a_wait_needs_the_environment_class() {
+    let text = with_failure_reasons("bad_data = { class = \"task\", wait = \"ask\" }");
+    assert_error(
+        &text,
+        None,
+        "bad_data",
+        "only valid for the environment class",
+    );
+}

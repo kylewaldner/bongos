@@ -14,6 +14,7 @@ use crate::definition::{
     AgentKind, CHECKS_PROGRAM, Definition, EndKind, FieldType, NO_VERDICT, Node, NodeKind, Outcome,
     OutputField, Route, Scope, Target, checks_output,
 };
+use crate::failure::{FailureClass, FailureReason};
 
 /// The program nodes bongos ships, named by `use`.
 pub const SHIPPED_PROGRAMS: &[&str] = &[
@@ -320,6 +321,36 @@ impl<'a> Validator<'a> {
 
         if !self.context.dir_exists {
             self.error(None, 1, "the definition directory is missing");
+        }
+
+        for decl in &definition.failure_reasons {
+            let built_in = FailureReason::ALL.iter().any(|reason| {
+                decl.name == reason.label()
+                    || serde_json::to_value(reason)
+                        .ok()
+                        .and_then(|value| value.as_str().map(|name| name == decl.name))
+                        .unwrap_or(false)
+            });
+            if built_in {
+                self.error(
+                    None,
+                    decl.line,
+                    format!(
+                        "failure reason '{}': reclassifying a built-in reason is not allowed",
+                        decl.name
+                    ),
+                );
+            }
+            if decl.wait.is_some() && decl.class != FailureClass::Environment {
+                self.error(
+                    None,
+                    decl.line,
+                    format!(
+                        "failure reason '{}': `wait` is only valid for the environment class",
+                        decl.name
+                    ),
+                );
+            }
         }
 
         if definition.instances == Some(0) {

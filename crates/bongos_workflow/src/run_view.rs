@@ -209,6 +209,8 @@ pub struct Snapshot {
     pub gates: Vec<GateCard>,
     pub outcomes: Vec<String>,
     pub failure: Option<String>,
+    /// The class of the run's failure.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The problems, one per line, that the start preflight refused the run with.
     pub refusal: Option<String>,
     /// Why the run is halted by the cost cap, naming the node that crossed it.
@@ -272,6 +274,11 @@ impl Snapshot {
             Some((_, Some(failure))) => Some(failure.to_string()),
             _ => None,
         };
+        let failure_class = match &state.ended {
+            _ if refusal.is_some() => None,
+            Some((_, Some(failure))) => Some(failure.class),
+            _ => None,
+        };
         Self {
             run: data.run.clone(),
             workflow: data.workflow.clone(),
@@ -290,6 +297,7 @@ impl Snapshot {
             gates,
             outcomes,
             failure,
+            failure_class,
             refusal,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             detail,
@@ -346,7 +354,8 @@ impl Snapshot {
             let _ = writeln!(out, "halted: {reason}");
         }
         if let Some(failure) = &self.failure {
-            let _ = writeln!(out, "failure: {failure}");
+            let class = self.failure_class.map_or("", |class| class.label());
+            let _ = writeln!(out, "failure ({class}): {failure}");
         }
         if let Some(problems) = &self.refusal {
             let _ = writeln!(out, "{}", crate::start_preflight::cancelled_text(problems));
@@ -907,12 +916,10 @@ impl RunView {
                     .as_ref()
                     .map(|reason| Label::new(reason.clone()).color(Color::Warning)),
             )
-            .children(
-                snapshot
-                    .failure
-                    .as_ref()
-                    .map(|failure| Label::new(format!("failed: {failure}")).color(Color::Error)),
-            )
+            .children(snapshot.failure.as_ref().map(|failure| {
+                let class = snapshot.failure_class.map_or("", |class| class.label());
+                Label::new(format!("Failed ({class}): {failure}")).color(Color::Error)
+            }))
             .children(snapshot.refusal.as_ref().map(|problems| {
                 v_flex()
                     .child(
