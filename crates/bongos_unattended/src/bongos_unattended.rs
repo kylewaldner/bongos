@@ -8,13 +8,15 @@ mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
 #[cfg(test)]
+mod usage_waits_tests;
+#[cfg(test)]
 mod wait_command_tests;
 #[cfg(test)]
 mod wait_participant_tests;
 
 use std::rc::Rc;
 
-use bongos_workflow::{OnRefusal, StartRefusalPolicy};
+use bongos_workflow::{EngineRoots, OnRefusal, StartRefusalPolicy};
 use bongos_workflow_model::Failure;
 use bongos_workflow_model::record::RunToml;
 
@@ -27,12 +29,16 @@ pub mod engine_waits;
 pub mod lane_waits;
 pub mod participant;
 pub mod unattended_settings;
+pub mod usage_waits;
 pub mod wait_command;
 
 pub use engine_waits::EngineWaits;
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use unattended_settings::UnattendedRunsSettings;
+pub use usage_waits::{
+    CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
+};
 pub use wait_command::{
     ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
 };
@@ -71,7 +77,23 @@ pub fn init(cx: &mut App) {
 }
 
 fn sync_registration(cx: &mut App) {
-    if !is_enabled(cx) || participant(cx).is_some() {
+    if !is_enabled(cx) {
+        return;
+    }
+    let schedule = UnattendedRunsSettings::get_global(cx).usage;
+    match usage_waits::coordinator(cx) {
+        Some(coordinator) => coordinator.set_schedule(schedule),
+        None => {
+            let files = LimitFiles::new(unattended_dir(cx));
+            let prober = Rc::new(CliProber {
+                dir: files.dir().to_path_buf(),
+            });
+            let coordinator = UsageCoordinator::new(files, prober, usage_waits::system_clock());
+            coordinator.set_schedule(schedule);
+            usage_waits::install(coordinator, cx);
+        }
+    }
+    if participant(cx).is_some() {
         return;
     }
     register_participant(
@@ -94,6 +116,16 @@ pub fn register_participant(participant: UnattendedParticipant, cx: &mut App) {
     for project in writers {
         participant.started(&project, cx);
     }
+}
+
+/// `<data dir>/unattended`: the directory of the machine-wide usage-limit records. The data
+/// directory is the engine's ([`EngineRoots`] when set, as tests do).
+pub fn unattended_dir(cx: &App) -> std::path::PathBuf {
+    let data_dir = cx
+        .try_global::<EngineRoots>()
+        .map(|roots| roots.data_dir.clone())
+        .unwrap_or_else(|| paths::data_dir().clone());
+    data_dir.join("unattended")
 }
 
 /// A run the start preflight refused waits on the environment while unattended runs are on, so
