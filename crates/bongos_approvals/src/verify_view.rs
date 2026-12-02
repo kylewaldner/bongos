@@ -63,14 +63,15 @@ pub fn render(audit: &ApprovalAudit) -> String {
 }
 
 /// [`render`] with the platform's `caveat` (see `bongos_approvals_model::caveat`). While it
-/// holds the buffer starts with the caveat line and lists the verified approvals under the weaker
-/// group; every count stays as the audit made it.
+/// holds the buffer starts with the caveat line, prints no all-clear line, and lists the passing
+/// approvals under a separate heading made of the caveat, each noted with the caveat; every
+/// count stays as the audit made it.
 pub fn render_with_caveat(audit: &ApprovalAudit, caveat: Option<&str>) -> String {
     let mut text = match caveat {
         Some(caveat) => format!("{caveat}\n{}\n", audit.summary()),
         None => format!("{}\n", audit.summary()),
     };
-    if audit.failing == 0 && !audit.cancelled && audit.checked > 0 {
+    if caveat.is_none() && audit.failing == 0 && !audit.cancelled && audit.checked > 0 {
         let _ = writeln!(
             text,
             "\nAll {} approval{} check out",
@@ -84,26 +85,26 @@ pub fn render_with_caveat(audit: &ApprovalAudit, caveat: Option<&str>) -> String
             let _ = writeln!(text, "{}", failing_line(landing));
         }
     }
-    let verified = if caveat.is_some() {
-        audit
+    if audit.weaker > 0 {
+        let _ = writeln!(text, "\nWeaker ({})", audit.weaker);
+        for landing in &audit.landings {
+            if let LandingState::Weaker { reason } = &landing.state {
+                let _ = writeln!(text, "{}", plain_line(landing, reason));
+            }
+        }
+    }
+    if let Some(caveat) = caveat {
+        let held_back = audit
             .landings
             .iter()
             .filter(|landing| landing.state == LandingState::Ok)
-            .count()
-    } else {
-        0
-    };
-    if audit.weaker + verified > 0 {
-        let _ = writeln!(text, "\nWeaker ({})", audit.weaker + verified);
-        for landing in &audit.landings {
-            match &landing.state {
-                LandingState::Weaker { reason } => {
-                    let _ = writeln!(text, "{}", plain_line(landing, reason));
+            .count();
+        if held_back > 0 {
+            let _ = writeln!(text, "\n{caveat} ({held_back})");
+            for landing in &audit.landings {
+                if landing.state == LandingState::Ok {
+                    let _ = writeln!(text, "{}", plain_line(landing, caveat));
                 }
-                LandingState::Ok if caveat.is_some() => {
-                    let _ = writeln!(text, "{}", plain_line(landing, "verified"));
-                }
-                _ => {}
             }
         }
     }
@@ -347,12 +348,15 @@ mod tests {
     const CAVEAT: &str = "weaker (unconfined agents can reach the key)";
 
     #[test]
-    fn the_buffer_starts_with_the_caveat_and_lists_verified_approvals_as_weaker() {
+    fn the_buffer_starts_with_the_caveat_and_never_says_verified_while_it_holds() {
         let audit = audit(vec![LandingState::Ok, LandingState::Ok]);
         let text = render_with_caveat(&audit, Some(CAVEAT));
         assert!(text.starts_with(CAVEAT));
-        assert!(text.contains("Weaker (2)"));
-        assert!(text.contains("c0 (c0012345): verified"));
+        assert!(text.starts_with(&format!("{CAVEAT}\n{}\n", audit.summary())));
+        assert!(text.contains(&format!("\n{CAVEAT} (2)")));
+        assert!(text.contains(&format!("c0 (c0012345): {CAVEAT}")));
+        assert!(!text.contains("Weaker ("));
+        assert!(!text.contains("verified") && !text.contains("check out"));
         assert!(!render(&audit).contains("Weaker"));
         assert!(!render(&audit).contains(CAVEAT));
     }
