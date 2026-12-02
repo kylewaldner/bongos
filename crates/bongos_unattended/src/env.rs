@@ -1075,7 +1075,7 @@ impl EnvSources for SystemSources {
         let engine = cx
             .try_global::<WorkflowEngine>()
             .ok_or_else(|| "no workflow engine runs here".to_string())?;
-        match engine.runner_inputs().snapshot().claude.clone() {
+        match engine.runner_inputs().snapshot().claude {
             Some(Ok(_)) => Ok(()),
             Some(Err(error)) => Err(error.to_string()),
             None => Err(format!("{RUNNER_NAME} was not checked yet")),

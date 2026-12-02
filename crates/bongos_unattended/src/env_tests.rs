@@ -664,7 +664,7 @@ async fn an_unmounted_location_with_an_empty_directory_is_mount_missing(cx: &mut
     let sources = FakeSources::new();
     let worktree = mount.join("runs");
     std::fs::create_dir_all(&worktree).unwrap();
-    bench.facts.borrow_mut().worktree = Some(worktree.clone());
+    bench.facts.borrow_mut().worktree = Some(worktree);
     sources.drives.borrow_mut().push(drive(&mount));
     let state = writer(&root);
     *sources.writer.borrow_mut() = Some(state.clone());
