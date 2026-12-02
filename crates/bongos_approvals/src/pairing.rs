@@ -186,7 +186,8 @@ impl ConfirmScreen {
 
 /// Signs `request` on the machine with the key, in `store`, making `request`'s approver's key
 /// when it has none, and returns the response line to paste back. The statement is signed as it
-/// was requested, by pairing.
+/// was requested, by pairing. As with an approval signed at a window, the key becomes the root
+/// when the trusted approvers have none.
 pub async fn confirm_request<S: ApprovalKeyStore + ?Sized>(
     store: &S,
     approvals_dir: &Path,
@@ -198,6 +199,7 @@ pub async fn confirm_request<S: ApprovalKeyStore + ?Sized>(
     let key = load_or_create(store, approvals_dir, &request.approver)
         .await
         .map_err(ConfirmError::KeyStore)?;
+    crate::window::enroll_on_approve(approvals_dir, &key, &request.approver, request.at).await;
     let signed =
         sign_with(key.pkcs8(), request).map_err(|error| ConfirmError::Sign(error.to_string()))?;
     Ok(response_line(&signed))
