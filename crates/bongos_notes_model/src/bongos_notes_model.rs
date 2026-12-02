@@ -15,7 +15,9 @@ pub use link::{LinkKind, NoteLink, infer_kind};
 pub use ops::{add_link, create_note, rename_title, set_default};
 pub use refs::{Resolution, resolve};
 pub use rows::{PrefixChoice, Row, Scope, ScopeListing, rows};
-pub use scan::{Entry, Listing, NoteKind, scan};
+pub use scan::{
+    Entry, Listing, NoteKind, entry_from_text, is_hidden, is_note_name, scan, sidecar_name,
+};
 
 #[cfg(test)]
 mod dates_tests;
