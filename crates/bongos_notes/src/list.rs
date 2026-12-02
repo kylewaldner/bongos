@@ -164,7 +164,7 @@ fn relative_to_notes(entry: &Entry) -> String {
         .to_string()
 }
 
-fn last_opened_key(scope_id: &str) -> String {
+pub(crate) fn last_opened_key(scope_id: &str) -> String {
     format!("last_opened:{scope_id}")
 }
 

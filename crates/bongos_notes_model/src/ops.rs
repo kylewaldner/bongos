@@ -226,12 +226,104 @@ pub fn move_note_with(
     fs::create_dir_all(&dst_notes)?;
     let (base, suffix) = split_name(&name);
     let (target, target_name) = reserve_unique(&dst_notes, base, suffix, taken_keys)?;
-    move_reserved(&source, &target, rename)?;
-    let sidecar_error = carry_sidecars(&sidecars, &dst_notes, &target_name, rename);
+    finish_move(
+        src_dir,
+        &source,
+        was_default,
+        &sidecars,
+        &target,
+        &target_name,
+        rename,
+    )
+}
+
+/// The name the note `<notes>/<rel>` would take in `<dst_dir>/notes/` by [`move_note`]'s rules:
+/// its file name, made unique against the target folder, its trash, the names with sidecars left
+/// there, and `taken_keys`. A missing target folder takes nothing.
+pub fn move_target_name(dst_dir: &Path, rel: &str, taken_keys: &[String]) -> io::Result<String> {
+    let name = file_name_of(Path::new(rel))?;
+    let dst_notes = dst_dir.join(NOTES_DIR);
+    let (base, suffix) = split_name(&name);
+    let mut taken = taken_keys.to_vec();
+    loop {
+        let candidate = unique_name(&dst_notes, base, suffix, &taken);
+        let has_sidecars = match sidecars_of(&dst_notes, &candidate) {
+            Ok(sidecars) => !sidecars.is_empty(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if !has_sidecars {
+            return Ok(candidate);
+        }
+        taken.push(candidate);
+    }
+}
+
+/// Moves the note `<src_dir>/notes/<rel>` and its sidecars to `<dst_dir>/notes/<target_name>`,
+/// a name chosen beforehand (by [`move_target_name`]), and returns its new path. Fails without
+/// moving anything when that name, or a sidecar of it, is taken by the time of the move, so the
+/// note never lands under a name other than the one chosen. Otherwise as [`move_note`].
+pub fn move_note_as(
+    src_dir: &Path,
+    rel: &str,
+    dst_dir: &Path,
+    target_name: &str,
+) -> io::Result<PathBuf> {
+    move_note_as_with(src_dir, rel, dst_dir, target_name, &std_rename)
+}
+
+/// [`move_note_as`] with the rename step given by the caller, as [`move_note_with`].
+pub fn move_note_as_with(
+    src_dir: &Path,
+    rel: &str,
+    dst_dir: &Path,
+    target_name: &str,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    let source = note_path(&src_dir.join(NOTES_DIR), rel)?;
+    let name = file_name_of(&source)?;
+    check_new_name(&name, target_name)?;
+    let was_default = is_default(src_dir, &source)?;
+    let sidecars = sidecars_of(parent_of(&source)?, &name)?;
+    let dst_notes = dst_dir.join(NOTES_DIR);
+    fs::create_dir_all(&dst_notes)?;
+    if !sidecars_of(&dst_notes, target_name)?.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("sidecar files of {target_name} already exist"),
+        ));
+    }
+    let target = dst_notes.join(target_name);
+    reserve(&target)?;
+    finish_move(
+        src_dir,
+        &source,
+        was_default,
+        &sidecars,
+        &target,
+        target_name,
+        rename,
+    )
+}
+
+/// Moves `source` onto the reserved `target`, carries its sidecars, then clears the source's
+/// default when it was the moved note.
+fn finish_move(
+    src_dir: &Path,
+    source: &Path,
+    was_default: bool,
+    sidecars: &[(PathBuf, String)],
+    target: &Path,
+    target_name: &str,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    move_reserved(source, target, rename)?;
+    let folder = parent_of(target)?;
+    let sidecar_error = carry_sidecars(sidecars, folder, target_name, rename);
     if was_default {
         set_default(src_dir, None)?;
     }
-    sidecar_error.map_or(Ok(target), Err)
+    sidecar_error.map_or(Ok(target.to_path_buf()), Err)
 }
 
 /// `<notes>/<rel>` after checking that `rel` is a relative path of visible names naming
@@ -385,12 +477,17 @@ fn reserve_unique(
 
 /// Moves `source` onto `target`, a file this call reserved. On a failure the source is left in
 /// place and the reservation removed; across devices the source is copied, the copy synced, and
-/// only then the source removed. A failed removal leaves both copies and is reported.
+/// only then the source removed. A failed removal leaves both copies and is reported. A source
+/// that changed (modified time or size) between the start of the move and the end of the copy
+/// is someone else's write in progress: both copies are kept and the move is reported failed.
 fn move_reserved(
     source: &Path,
     target: &Path,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    // Read before the rename, so any write after the move began is seen; an unreadable stamp
+    // never matches, which keeps both copies.
+    let stamp = file_stamp(source).ok();
     match rename(source, target) {
         Ok(()) => {
             sync_parent(target).ok();
@@ -401,6 +498,13 @@ fn move_reserved(
             if let Err(error) = copy_synced(source, target) {
                 fs::remove_file(target).ok();
                 return Err(error);
+            }
+            if stamp.is_none() || file_stamp(source).ok() != stamp {
+                return Err(io::Error::other(format!(
+                    "{} changed while it was copied to {}; both copies are kept",
+                    source.display(),
+                    target.display()
+                )));
             }
             fs::remove_file(source)?;
             sync_parent(source).ok();
@@ -415,6 +519,12 @@ fn move_reserved(
             Err(error)
         }
     }
+}
+
+/// The modified time and size of the file at `path`.
+fn file_stamp(path: &Path) -> io::Result<(std::time::SystemTime, u64)> {
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.modified()?, metadata.len()))
 }
 
 fn copy_synced(source: &Path, target: &Path) -> io::Result<()> {
