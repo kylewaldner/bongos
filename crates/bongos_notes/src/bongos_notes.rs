@@ -4,11 +4,13 @@
 
 mod actions;
 pub mod commands;
+pub mod counts;
 pub mod list;
 pub mod notion;
 pub mod rewriters;
 pub mod scope;
 mod settings;
+pub mod work_sources;
 
 use gpui::App;
 
@@ -20,23 +22,30 @@ pub use rewriters::{ReferenceRewriter, add_reference_rewriter, rewrite_reference
 pub use actions::{
     NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, notes, register,
 };
+pub use counts::{Count, NoteCounts, ScopeNotes};
 pub use list::{
     HOST as LIST_HOST, ListAction, add_list_action, list_actions, open_entry, set_docs_home_probe,
 };
-pub use scope::{NO_PROJECT_MESSAGE, Scope, ScopeKind, Scopes, resolve};
+pub use scope::{NO_PROJECT_MESSAGE, Scope, ScopeKind, Scopes, resolve, scope_of};
 pub use settings::NotesSettings;
 
-/// Registers the settings and declares the prefix argument meaning of each action.
+/// Registers the settings, declares the prefix argument meaning of each action, and starts the
+/// note counts and their Work panel chips and section (all idle while `notes.enabled` is false).
+/// Call after `bongos_work::init`.
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     NotesSettings::register(cx);
     actions::declare_prefix_meanings(cx);
     list::register_notion_actions(cx);
+    counts::init(cx);
+    work_sources::init(cx);
 }
 
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod commands_tests;
+#[cfg(test)]
+mod counts_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
@@ -47,3 +56,5 @@ mod notion_tests;
 mod rewriters_tests;
 #[cfg(test)]
 mod scope_tests;
+#[cfg(test)]
+mod work_sources_tests;
