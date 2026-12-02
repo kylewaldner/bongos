@@ -177,7 +177,7 @@ fn work_page(
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 4] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Cross-task dependencies",
