@@ -2,6 +2,7 @@ mod base_keymap_setting;
 mod content_into_gpui;
 mod editable_setting_control;
 mod editorconfig_store;
+pub mod emacs_ghosts;
 mod keymap_file;
 mod keymap_profiles;
 #[cfg(test)]
