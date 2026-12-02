@@ -49,9 +49,6 @@ pub mod notes {
 /// What a notes command says while `notes.enabled` is false.
 pub const OFF_MESSAGE: &str = "Notes are off (notes.enabled)";
 
-/// What a notes command says while notes are on but the command has no behavior yet.
-pub const NOT_AVAILABLE_MESSAGE: &str = "Not available yet.";
-
 /// Every `notes` action, registered on each workspace.
 pub fn action_types() -> Vec<TypeId> {
     vec![

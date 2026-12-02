@@ -22,9 +22,7 @@ pub use notion::FakeNotionBridge;
 pub use notion::{NotionBridge, notion_bridge, set_notion_bridge};
 pub use rewriters::{ReferenceRewriter, add_reference_rewriter, rewrite_references};
 
-pub use actions::{
-    NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, notes, register,
-};
+pub use actions::{OFF_MESSAGE, action_types, init_palette, notes, register};
 pub use counts::{Count, NoteCounts, ScopeNotes};
 pub use list::{
     HOST as LIST_HOST, ListAction, add_list_action, list_actions, open_entry, set_docs_home_probe,

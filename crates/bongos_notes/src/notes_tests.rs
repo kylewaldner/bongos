@@ -12,7 +12,7 @@ use project::Project;
 use settings::{Settings as _, SettingsStore};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::{NOT_AVAILABLE_MESSAGE, NotesSettings, OFF_MESSAGE, action_types, notes};
+use crate::{NotesSettings, OFF_MESSAGE, action_types, notes};
 
 const NAMES: &[&str] = &[
     "notes::List",
@@ -93,7 +93,7 @@ fn notes_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn a_command_echoes_that_notes_are_off_then_not_available(cx: &mut TestAppContext) {
+async fn a_command_echoes_that_notes_are_off(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window: WindowHandle<MultiWorkspace> =
@@ -124,12 +124,6 @@ async fn a_command_echoes_that_notes_are_off_then_not_available(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(echoed(&mut cx).as_deref(), Some(OFF_MESSAGE));
     assert_eq!(OFF_MESSAGE, "Notes are off (notes.enabled)");
-
-    cx.update(|_, cx| set_user_settings(cx, r#"{ "notes": { "enabled": true } }"#));
-    cx.dispatch_action(notes::MoveToProject);
-    cx.run_until_parked();
-    assert_eq!(echoed(&mut cx).as_deref(), Some(NOT_AVAILABLE_MESSAGE));
-    assert_eq!(NOT_AVAILABLE_MESSAGE, "Not available yet.");
 }
 
 #[gpui::test]
