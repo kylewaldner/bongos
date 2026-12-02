@@ -263,6 +263,8 @@ pub struct SettingsContent {
     pub navigation: Option<NavigationSettingsContent>,
     /// Settings for the undo tree: a view of a buffer's undo history as a tree.
     pub undo_tree: Option<UndoTreeSettingsContent>,
+    /// Settings for scratch buffers: buffers that belong to no file.
+    pub scratch_buffers: Option<ScratchBuffersSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
@@ -1533,6 +1535,25 @@ pub struct UndoTreeSettingsContent {
     ///
     /// Default: "zed"
     pub grouping: Option<UndoGroupingContent>,
+}
+
+/// Settings for scratch buffers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchBuffersSettingsContent {
+    /// Whether scratch buffers are on. While it is off their commands are hidden.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// The most megabytes a command appends to a scratch buffer. Values are kept between 1 and
+    /// 1024.
+    ///
+    /// Default: 64
+    pub append_limit_mb: Option<u64>,
+    /// The most characters of a scratch buffer the quit notice shows.
+    ///
+    /// Default: 200
+    pub quit_notice_chars: Option<usize>,
 }
 
 /// Settings for the inbox.
