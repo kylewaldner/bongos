@@ -8,7 +8,7 @@ use std::time::Duration as StdDuration;
 
 use bongos_lanes::{LaneWaitHandler as _, Problem};
 use bongos_lanes_model::{LaneId, WaitReason};
-use bongos_pools::{FiringKind, FiringResult, HistoryEntry, TriggerRecord};
+use bongos_pools::{FireOutcome, FiringKind, FiringResult, HistoryEntry, TriggerRecord};
 use bongos_project_profile::{PreflightScope, ProfileEvent};
 use bongos_project_repo::StateWriter;
 use bongos_unattended_model::usage::rfc3339;
@@ -23,7 +23,7 @@ use crate::lane_waits::{LANE_WAIT_PREFIX, UNATTENDED_NAMESPACE};
 use crate::participant::{Asked, ProbeTarget, WaitProbes as _};
 use crate::trigger_waits::{
     DISPATCHER_WAIT_KEY, DispatcherWaitRow, FIRED_BY, TRIGGER_WAIT_PREFIX, TriggerSources,
-    TriggerWaitRow, TriggerWaits, read_trigger_row,
+    TriggerWaitRow, TriggerWaits, fire_result, read_trigger_row,
 };
 
 const NIGHTLY: &str = "nightly";
@@ -73,6 +73,9 @@ struct FakeTriggers {
     declared: Cell<Option<bool>>,
     /// Why a firing cannot be made, while set.
     fire_fails: RefCell<Option<String>>,
+    /// What [`Triggers::fire`](bongos_pools::Triggers::fire) comes to without claiming, while
+    /// set.
+    fire_outcome: RefCell<Option<FireOutcome>>,
     fired: RefCell<Vec<(String, String)>>,
     dispatcher_running: Cell<bool>,
     notices: RefCell<Vec<String>>,
@@ -95,6 +98,7 @@ impl FakeTriggers {
             next_slot: Cell::new(true),
             declared: Cell::new(Some(true)),
             fire_fails: RefCell::default(),
+            fire_outcome: RefCell::default(),
             fired: RefCell::default(),
             dispatcher_running: Cell::new(false),
             notices: RefCell::default(),
@@ -140,6 +144,10 @@ impl TriggerSources for FakeTriggers {
     fn fire(&self, _project: &str, name: &str, by: &str, _cx: &mut App) -> Result<String, String> {
         if let Some(why) = self.fire_fails.borrow().clone() {
             return Err(why);
+        }
+        // An outcome that wrote nothing, mapped as the app maps it.
+        if let Some(outcome) = self.fire_outcome.borrow().clone() {
+            return fire_result(outcome);
         }
         self.fired
             .borrow_mut()
@@ -388,6 +396,116 @@ async fn a_trigger_fired_before_a_crash_is_not_fired_again(cx: &mut TestAppConte
         restarted.status(PROJECT, "trigger nightly").as_deref(),
         Some("fired once already by the environment handler")
     );
+}
+
+// A firing by hand that wrote nothing (refused, or its claim could not be written) is not a
+// firing: the row is kept and tried again at the next recheck. Every other outcome is in the
+// trigger's record and drops the row.
+#[test]
+fn only_a_firing_that_wrote_nothing_keeps_the_wait() {
+    let why = "the writer drained".to_string();
+    assert_eq!(
+        fire_result(FireOutcome::Refused { why: why.clone() }),
+        Err("refused: the writer drained".to_string())
+    );
+    assert_eq!(
+        fire_result(FireOutcome::Failed { why }),
+        Err("the claim could not be written: the writer drained".to_string())
+    );
+    for outcome in [
+        FireOutcome::NothingToTake,
+        FireOutcome::Duplicate,
+        FireOutcome::Skipped {
+            why: "paused".to_string(),
+        },
+        FireOutcome::Claimed {
+            run: "01890a5d-ac96-774b-bcce-b30200000004".to_string(),
+        },
+    ] {
+        assert_eq!(fire_result(outcome.clone()), Ok(format!("{outcome:?}")));
+    }
+}
+
+#[gpui::test]
+async fn a_refused_or_failed_firing_keeps_the_trigger_wait(cx: &mut TestAppContext) {
+    let world = world(cx);
+    refuse(&world, cx);
+    *world.triggers.preflight.borrow_mut() = Ok(());
+    for outcome in [
+        FireOutcome::Refused {
+            why: "the writer drained".to_string(),
+        },
+        FireOutcome::Failed {
+            why: "disk full".to_string(),
+        },
+    ] {
+        *world.triggers.fire_outcome.borrow_mut() = Some(outcome);
+        world.triggers.advance(Duration::seconds(30));
+        recheck(&world, cx).await;
+        assert!(row(&world).is_some(), "kept for the next recheck");
+        assert!(
+            world
+                .waits
+                .status(PROJECT, "trigger nightly")
+                .is_some_and(|text| text.starts_with("not fired: ")),
+        );
+    }
+    *world.triggers.fire_outcome.borrow_mut() = None;
+    world.triggers.advance(Duration::seconds(30));
+    recheck(&world, cx).await;
+    assert_eq!(world.triggers.fired.borrow().len(), 1);
+    assert_eq!(row(&world), None);
+}
+
+// A wait handed to a person goes once the person fires the trigger by hand, or once the trigger
+// is removed; it is never preflighted nor fired by the handler.
+#[gpui::test]
+async fn an_asked_trigger_wait_goes_when_a_person_fires_it(cx: &mut TestAppContext) {
+    let world = world(cx);
+    world.triggers.next_slot.set(false);
+    refuse(&world, cx);
+    world.triggers.advance(Duration::hours(6));
+    recheck(&world, cx).await;
+    assert!(row(&world).unwrap().ask.is_some());
+    let checks = world.triggers.preflights.borrow().len();
+
+    world.triggers.advance(Duration::minutes(5));
+    let at = world.triggers.now.get();
+    world
+        .triggers
+        .record
+        .borrow_mut()
+        .history
+        .push(HistoryEntry {
+            result: Some(FiringResult::Started {
+                run: "01890a5d-ac96-774b-bcce-b30200000005".to_string(),
+            }),
+            ..manual(at, "pat")
+        });
+    world.triggers.advance(Duration::seconds(30));
+    recheck(&world, cx).await;
+    assert_eq!(row(&world), None);
+    assert_eq!(
+        world.waits.status(PROJECT, "trigger nightly").as_deref(),
+        Some("superseded by the manual (pat) firing")
+    );
+    assert_eq!(world.triggers.preflights.borrow().len(), checks);
+    assert!(world.triggers.fired.borrow().is_empty());
+
+    // Asked again, then removed by a landing: it goes as removed.
+    refuse(&world, cx);
+    world.triggers.advance(Duration::hours(7));
+    recheck(&world, cx).await;
+    assert!(row(&world).unwrap().ask.is_some());
+    world.triggers.declared.set(Some(false));
+    world.triggers.advance(Duration::seconds(30));
+    recheck(&world, cx).await;
+    assert_eq!(row(&world), None);
+    assert_eq!(
+        world.waits.status(PROJECT, "trigger nightly").as_deref(),
+        Some("trigger removed")
+    );
+    assert!(world.triggers.fired.borrow().is_empty());
 }
 
 // An event trigger has no next slot: it keeps trying for `wait.long_hours`, then is handed to a

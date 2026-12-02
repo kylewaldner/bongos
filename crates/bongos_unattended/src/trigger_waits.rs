@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_lanes::Problem;
-use bongos_pools::{FiringKind, FiringResult, TriggerRecord};
+use bongos_pools::{FireOutcome, FiringKind, FiringResult, TriggerRecord};
 use bongos_project_profile::{PreflightScope, ProfileEvent, ProjectProfiles};
 use bongos_project_repo::StateWriter;
 use bongos_unattended_model::usage::{parse_time, rfc3339};
@@ -406,11 +406,6 @@ impl TriggerWaits {
             self.outcome(project, &target, "no longer waits".to_string());
             return Task::ready(());
         };
-        if let Some(ask) = &row.ask {
-            // Handed to a person: it waits for them to fire or dismiss it.
-            self.outcome(project, &target, ask.clone());
-            return Task::ready(());
-        }
         let since = parse_time(&row.since).unwrap_or_else(|| self.0.sources.now());
         let record = self.0.sources.record(project, name, cx);
         if handler_fired_since(record.as_ref(), since) {
@@ -422,15 +417,34 @@ impl TriggerWaits {
             passed: false,
             declared: true,
             has_next_slot: self.0.sources.has_next_slot(project, name, cx),
-            asked: false,
+            asked: row.ask.is_some(),
         };
         let settings = wait_settings(cx);
         if check.fired_since.is_some() {
+            // Fired by itself, or by a person (also once the wait was handed to one).
             let step = trigger_step(name, &check, since, self.0.sources.now(), &settings);
             if let TriggerStep::Drop(why) = step {
                 self.drop_trigger(&writer, project, name, why);
             }
             return Task::ready(());
+        }
+        if let Some(ask) = row.ask.clone() {
+            // Handed to a person: neither preflighted nor fired again; it waits for them to fire
+            // or dismiss it, and goes when the trigger is removed.
+            let declared = self.0.sources.declared(project, name, cx);
+            let this = self.clone();
+            let project = project.to_string();
+            let name = name.to_string();
+            return cx.spawn(async move |cx| {
+                let removed = declared.await == Some(false);
+                cx.update(|_| {
+                    if removed {
+                        this.drop_trigger(&writer, &project, &name, "trigger removed".to_string());
+                    } else {
+                        this.outcome(&project, &target, ask);
+                    }
+                });
+            });
         }
         let verify =
             self.0
@@ -580,6 +594,21 @@ impl TriggerWaits {
     }
 }
 
+/// What a firing by hand came to, for [`TriggerSources::fire`]: a firing that wrote nothing
+/// because it was refused or its claim could not be written is an error, so the wait's row is
+/// kept and tried again at the next recheck; any other outcome is in the trigger's record (or
+/// leaves nothing to fire) and drops the row.
+pub(crate) fn fire_result(outcome: FireOutcome) -> Result<String, String> {
+    match outcome {
+        FireOutcome::Refused { why } => Err(format!("refused: {why}")),
+        FireOutcome::Failed { why } => Err(format!("the claim could not be written: {why}")),
+        FireOutcome::NothingToTake
+        | FireOutcome::Duplicate
+        | FireOutcome::Skipped { .. }
+        | FireOutcome::Claimed { .. } => Ok(format!("{outcome:?}")),
+    }
+}
+
 /// The project profile, the triggers and the lanes of this process.
 pub struct SystemTriggerSources;
 
@@ -687,7 +716,7 @@ impl TriggerSources for SystemTriggerSources {
             bongos_pools::Firing::Manual { by: by.to_string() },
             cx,
         );
-        Ok(format!("{outcome:?}"))
+        fire_result(outcome)
     }
 
     fn dispatcher_running(&self, project: &str, cx: &App) -> bool {

@@ -192,18 +192,11 @@ pub fn keep_run_waits(project: &str, cx: &mut App) {
         return;
     };
     let mut live = std::collections::BTreeSet::new();
-    let mut waits = Vec::new();
     for run in waiting_runs(project, cx) {
         let Some(state) = engine.lifecycle().state(&run) else {
             continue;
         };
-        for (key, wait) in state.env_waits {
-            live.insert((run.clone(), crate::wait_keeping::key_text(&key)));
-            waits.push((run.clone(), key, wait));
-        }
-    }
-    for (run, key, wait) in waits {
-        keeper.keep(project, &run, &key, &wait, cx);
+        live.extend(keeper.keep_run_state(project, &run, &state, cx));
     }
     // Until the runs on disk are loaded (after a restart), a run still waiting looks gone.
     if engine.runs_loaded(cx) {
@@ -229,7 +222,5 @@ pub fn keep_run(run: &str, cx: &mut App) {
     let Some(state) = engine.lifecycle().state(run) else {
         return;
     };
-    for (key, wait) in state.env_waits {
-        keeper.keep(&project, run, &key, &wait, cx);
-    }
+    keeper.keep_run_state(&project, run, &state, cx);
 }

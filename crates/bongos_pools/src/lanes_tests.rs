@@ -1345,3 +1345,62 @@ async fn a_jobs_released_hold_comes_back_through_its_queue_and_goes_at_its_end(
     assert!(jobs_rows(&project).0.is_empty());
     assert!(jobs.job_pools(&run).is_empty());
 }
+
+// A job holding `jobs` and `disk` lets go of `jobs` only, gets it back (its `disk` hold kept from
+// before), and a later wait that releases everything frees both pools, the kept hold too.
+#[gpui::test]
+async fn releasing_all_after_a_reacquire_frees_the_kept_holds_too(cx: &mut TestAppContext) {
+    let world = World::new();
+    let table = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n[kind.binding]\npools = [\"jobs\", \"disk\"]\n";
+    let brokers = PoolsForChecks::new();
+    let project = world.project(
+        cx,
+        "p",
+        host(1),
+        vec![pool("jobs", PoolKind::Rw, 1), pool("disk", PoolKind::Rw, 1)],
+        vec![],
+    );
+    brokers.insert(project.broker.clone());
+    let answered = table.to_string();
+    let jobs = JobPools::new(
+        brokers,
+        Rc::new(move |_project, _commit, _cx| Task::ready(Ok(Some(answered.clone())))),
+        cx.foreground_executor().clone(),
+    );
+    cx.update(|cx| jobs.install(cx));
+    let holders = |pool: &str| -> Vec<String> {
+        let (table, _) = project.broker.tables();
+        table.pools[pool]
+            .holds
+            .iter()
+            .map(|hold| hold.holder.path.owner.0.clone())
+            .collect()
+    };
+    let bench = LaneBench::new("p", table, &["a"]);
+    let _started = bench.start(cx).await;
+    let run = bench.run_of("a");
+    assert_eq!(jobs.job_pools(&run), ["disk", "jobs"]);
+
+    // The first wait lets go of `jobs` only, and gets it back.
+    let (needs, label) = jobs.release_job(&run, &|pool| pool == "jobs");
+    cx.run_until_parked();
+    assert!(holders("jobs").is_empty());
+    assert_eq!(holders("disk"), [run.as_str()]);
+    let asking = jobs.reacquire_job(&project.broker, &run, needs, label);
+    asking.await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(jobs.job_pools(&run), ["disk", "jobs"]);
+
+    // A second wait past the hold limit releases everything: both pools are free.
+    let (needs, _) = jobs.release_job(&run, &|_| true);
+    let mut released: Vec<&str> = needs.iter().map(|need| need.pool.as_str()).collect();
+    released.sort();
+    assert_eq!(released, ["disk", "jobs"]);
+    cx.run_until_parked();
+    assert!(holders("jobs").is_empty());
+    assert!(holders("disk").is_empty());
+    assert!(jobs.job_pools(&run).is_empty());
+
+    bench.finish("a", cx);
+    assert!(holders("jobs").is_empty() && holders("disk").is_empty());
+}

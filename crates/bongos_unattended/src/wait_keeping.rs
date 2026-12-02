@@ -33,7 +33,7 @@ use bongos_unattended_model::usage::parse_time;
 use bongos_unattended_model::waits::{
     HoldRelease, WaitSettings, hold_release, long_age, long_text,
 };
-use bongos_workflow_model::{EnvWait, WaitAction, WaitKey};
+use bongos_workflow_model::{EnvWait, RunState, WaitAction, WaitKey};
 use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Global, Task};
 use serde::{Deserialize, Serialize};
@@ -98,12 +98,13 @@ pub trait KeeperSources {
     fn now(&self) -> DateTime<Utc>;
     /// The project's state writer, where the rows are.
     fn writer(&self, project: &str, cx: &App) -> Option<Arc<StateWriter>>;
-    /// Releases the holds of `run` that `filter` names, its lane job's included.
+    /// Releases the holds of `run` that `filter` names, its lane job's too when `with_job`.
     fn release(
         &self,
         project: &str,
         run: &str,
         filter: ReleaseFilter,
+        with_job: bool,
         cx: &mut App,
     ) -> Vec<ReleasedHold>;
     /// Asks for `released` again for `run`; resolves once all are held, or why not.
@@ -127,6 +128,12 @@ enum Reacquire {
     Held,
     /// It cannot be asked here now (the writer moves): asked again at the next recheck.
     Retry,
+    /// The wait of `project` was let clear at `at`: until the engine removes it, a tick lets go
+    /// of nothing for it (a later wait at the same key starts after `at`).
+    Cleared {
+        project: String,
+        at: DateTime<Utc>,
+    },
 }
 
 /// What an asking-again came to.
@@ -225,6 +232,26 @@ impl WaitKeeper {
         self.mark_long(&writer, run, key, wait, since, now, &settings);
     }
 
+    /// Keeps every environment wait of `run` in `state` (see [`Self::keep`]) and returns their
+    /// ids (run, wait key text). A gate open in `state` is not an environment wait: nothing is
+    /// let go for it, so the run and its lane job keep their holds through a gate.
+    pub fn keep_run_state(
+        &self,
+        project: &str,
+        run: &str,
+        state: &RunState,
+        cx: &mut App,
+    ) -> Vec<(String, String)> {
+        state
+            .env_waits
+            .iter()
+            .map(|(key, wait)| {
+                self.keep(project, run, key, wait, cx);
+                (run.to_string(), key_text(key))
+            })
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn release(
         &self,
@@ -239,15 +266,25 @@ impl WaitKeeper {
     ) {
         let id = (run.to_string(), key_text(key));
         // Holds asked for again are not let go once more while the wait clears; a recheck that
-        // finds the environment failing again ends that ([`Self::not_clear`]).
-        if self.0.reacquiring.borrow().contains_key(&id) {
-            return;
+        // finds the environment failing again ends that ([`Self::not_clear`]). A wait let clear
+        // lets go of nothing until the engine removes it; a later wait at the same key does.
+        {
+            let mut reacquiring = self.0.reacquiring.borrow_mut();
+            match reacquiring.get(&id) {
+                Some(Reacquire::Cleared { at, .. }) if since > *at => {
+                    reacquiring.remove(&id);
+                }
+                Some(_) => return,
+                None => {}
+            }
         }
         let filter = match hold_release(since, now, settings) {
             HoldRelease::Releasable => ReleaseFilter::Releasable,
             HoldRelease::All => ReleaseFilter::All,
         };
-        let released = self.0.sources.release(project, run, filter, cx);
+        // Only environment waits come here (see [`Self::keep_run_state`]): they let the lane
+        // job's holds go too.
+        let released = self.0.sources.release(project, run, filter, true, cx);
         let row_key = row_key(RELEASED_PREFIX, run, key);
         let all = filter == ReleaseFilter::All;
         if released.is_empty() {
@@ -349,16 +386,22 @@ impl WaitKeeper {
                 None
             }
         };
+        // Let clear: the entry stays, so a tick before the engine removes the wait does not let
+        // go of the holds just held again (see [`Self::release`]).
+        let cleared = Reacquire::Cleared {
+            project: project.to_string(),
+            at: self.0.sources.now(),
+        };
         let Some(row) = row.filter(|row| !row.holds.is_empty()) else {
-            self.0.reacquiring.borrow_mut().remove(&id);
+            self.0.reacquiring.borrow_mut().insert(id, cleared);
             return None;
         };
         let waiting = format!("waiting for pool {}", row.holds[0].need.pool);
         let state = self.0.reacquiring.borrow().get(&id).cloned();
         match state {
             Some(Reacquire::Asking) => Some(waiting),
-            Some(Reacquire::Held) => {
-                self.0.reacquiring.borrow_mut().remove(&id);
+            Some(Reacquire::Held | Reacquire::Cleared { .. }) => {
+                self.0.reacquiring.borrow_mut().insert(id, cleared);
                 delete_row(&writer, &row_key);
                 None
             }
@@ -400,7 +443,7 @@ impl WaitKeeper {
             let found = asking.await;
             cx.update(|cx| {
                 if !sources.run_live(&project, &run, cx) {
-                    let dropped = sources.release(&project, &run, ReleaseFilter::All, cx);
+                    let dropped = sources.release(&project, &run, ReleaseFilter::All, true, cx);
                     if !dropped.is_empty() {
                         log::info!(
                             "unattended: run {run} ended while its pools were asked for again; \
@@ -523,6 +566,10 @@ impl WaitKeeper {
             self.0.reacquiring.borrow_mut().remove(&id);
             delete_row(&writer, &key);
         }
+        // The waits let clear that the engine removed since.
+        self.0.reacquiring.borrow_mut().retain(|id, state| {
+            !matches!(state, Reacquire::Cleared { project: of, .. } if of == project && !live.contains(id))
+        });
     }
 }
 
@@ -592,10 +639,10 @@ impl KeeperSources for SystemKeeperSources {
         project: &str,
         run: &str,
         filter: ReleaseFilter,
+        with_job: bool,
         cx: &mut App,
     ) -> Vec<ReleasedHold> {
-        // An environment wait lets the lane job's holds go too; a gate never comes here.
-        bongos_pools::release_run(project, run, filter, true, cx)
+        bongos_pools::release_run(project, run, filter, with_job, cx)
     }
 
     fn reacquire(

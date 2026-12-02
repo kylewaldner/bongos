@@ -12,7 +12,7 @@ use bongos_pools_model::Need;
 use bongos_project_repo::StateWriter;
 use bongos_unattended_model::usage::rfc3339;
 use bongos_workflow::{EnvironmentProbe as _, Recheck};
-use bongos_workflow_model::{FailureReason, WaitAction};
+use bongos_workflow_model::{EnvWait, FailureClass, FailureReason, RunState, WaitAction};
 use chrono::{DateTime, Duration, Utc};
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Task, TestAppContext};
@@ -23,7 +23,7 @@ use crate::env_tests::{
 };
 use crate::wait_keeping::{
     KeeperSources, LONG_PREFIX, LongRow, NOTIFIED_PREFIX, RELEASED_PREFIX, ReleasedRow, WaitKeeper,
-    row_key,
+    key_text, row_key,
 };
 
 fn hold(pool: &str, level: HoldLevel) -> ReleasedHold {
@@ -46,6 +46,8 @@ struct FakePools {
     releasable: RefCell<Vec<ReleasedHold>>,
     all: RefCell<Vec<ReleasedHold>>,
     releases: RefCell<Vec<ReleaseFilter>>,
+    /// Whether each release let the lane job's holds go too.
+    with_job: RefCell<Vec<bool>>,
     asked: RefCell<Vec<Vec<ReleasedHold>>>,
     grant: RefCell<Option<oneshot::Sender<Result<(), String>>>>,
     notices: RefCell<Vec<(String, String)>>,
@@ -61,6 +63,7 @@ impl FakePools {
             releasable: RefCell::default(),
             all: RefCell::default(),
             releases: RefCell::default(),
+            with_job: RefCell::default(),
             asked: RefCell::default(),
             grant: RefCell::default(),
             notices: RefCell::default(),
@@ -83,9 +86,11 @@ impl KeeperSources for FakePools {
         _project: &str,
         _run: &str,
         filter: ReleaseFilter,
+        with_job: bool,
         _cx: &mut App,
     ) -> Vec<ReleasedHold> {
         self.releases.borrow_mut().push(filter);
+        self.with_job.borrow_mut().push(with_job);
         let mut released = std::mem::take(&mut *self.releasable.borrow_mut());
         if filter == ReleaseFilter::All {
             released.extend(std::mem::take(&mut *self.all.borrow_mut()));
@@ -239,6 +244,111 @@ async fn releasable_pools_go_at_once_all_after_the_hold_limit_and_come_back_befo
         .update(|cx| handler.recheck(&run_id(1), &work(), &wait, cx))
         .await;
     assert_eq!(found, Recheck::Clear);
+}
+
+// Between the recheck that lets the wait clear and the engine removing it, a tick past the hold
+// limit lets go of nothing: the holds just held again stay. A later wait at the same key lets go
+// as usual.
+#[gpui::test]
+async fn a_tick_while_the_wait_clears_does_not_let_go_of_the_holds_held_again(
+    cx: &mut TestAppContext,
+) {
+    let world = world(cx);
+    let sources = FakeSources::new();
+    let handler = handler(&sources, world.bench.log(), cx);
+    world.bench.runtime.borrow_mut().runner_mut().fail_as(
+        "work",
+        1,
+        FailureReason::NetworkUnavailable,
+    );
+    world.bench.add(1, AGENT);
+    world.bench.settle(&handler, base());
+    *world.pools.releasable.borrow_mut() = vec![hold("gpu", HoldLevel::Run)];
+    keep(&world, cx);
+    assert_eq!(world.pools.releases.borrow().len(), 1);
+
+    *sources.network.borrow_mut() = vec![true, true];
+    world.pools.now.set(base() + Duration::minutes(10));
+    let wait = world.bench.wait(1, &work());
+    let found = cx
+        .update(|cx| handler.recheck(&run_id(1), &work(), &wait, cx))
+        .await;
+    assert_eq!(found, Recheck::Still("waiting for pool gpu".to_string()));
+    let grant = world.pools.grant.borrow_mut().take().unwrap();
+    grant.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    sources.advance(Duration::minutes(15));
+    let found = cx
+        .update(|cx| handler.recheck(&run_id(1), &work(), &wait, cx))
+        .await;
+    assert_eq!(found, Recheck::Clear);
+
+    // The engine has not removed the wait yet; a tick past the hold limit comes first.
+    world.pools.now.set(base() + Duration::minutes(40));
+    *world.pools.releasable.borrow_mut() = vec![hold("gpu", HoldLevel::Run)];
+    *world.pools.all.borrow_mut() = vec![hold("jobs", HoldLevel::Job)];
+    keep(&world, cx);
+    assert_eq!(world.pools.releases.borrow().len(), 1, "nothing let go");
+    assert_eq!(released(&world), None);
+
+    // A later wait at the same key lets go again.
+    let later = bongos_workflow_model::EnvWait {
+        since: rfc3339(base() + Duration::hours(1)),
+        ..wait
+    };
+    world.pools.now.set(base() + Duration::hours(1));
+    cx.update(|cx| world.keeper.keep(PROJECT, &run_id(1), &work(), &later, cx));
+    assert_eq!(
+        *world.pools.releases.borrow(),
+        [ReleaseFilter::Releasable, ReleaseFilter::Releasable]
+    );
+    assert_eq!(
+        released(&world).unwrap().holds,
+        [hold("gpu", HoldLevel::Run)]
+    );
+}
+
+// A lane job's holds go only for an environment wait: a run stopped at an open gate keeps them
+// (and its own), however long the gate stays open.
+#[gpui::test]
+async fn a_lane_jobs_holds_go_for_an_environment_wait_and_never_for_a_gate(
+    cx: &mut TestAppContext,
+) {
+    let world = world(cx);
+    *world.pools.releasable.borrow_mut() = vec![hold("gpu", HoldLevel::Run)];
+    *world.pools.all.borrow_mut() = vec![hold("jobs", HoldLevel::Job)];
+    let gate = work().unwrap();
+    let mut state = RunState::default();
+    state.open_gates.insert(gate, "Ship it?".to_string());
+    for minutes in [0, 45, 600] {
+        world.pools.now.set(base() + Duration::minutes(minutes));
+        let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run_id(1), &state, cx));
+        assert!(kept.is_empty());
+    }
+    assert!(world.pools.releases.borrow().is_empty(), "nothing let go");
+    assert_eq!(released(&world), None);
+
+    // An environment wait past the hold limit lets go of everything, the lane job's too.
+    state.env_waits.insert(
+        work(),
+        EnvWait {
+            reason: FailureReason::NetworkUnavailable,
+            class: FailureClass::Environment,
+            action: WaitAction::Wait,
+            waits_for: "the network".to_string(),
+            since: rfc3339(base()),
+            next_check: None,
+            reading: None,
+        },
+    );
+    let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run_id(1), &state, cx));
+    assert_eq!(kept, [(run_id(1), key_text(&work()))]);
+    assert_eq!(*world.pools.releases.borrow(), [ReleaseFilter::All]);
+    assert_eq!(*world.pools.with_job.borrow(), [true]);
+    assert_eq!(
+        released(&world).unwrap().holds,
+        [hold("gpu", HoldLevel::Run), hold("jobs", HoldLevel::Job)]
+    );
 }
 
 // With no `released/` row (nothing was released, or a crash came between the release and the

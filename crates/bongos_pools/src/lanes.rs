@@ -300,6 +300,42 @@ impl Drop for WaitGuard {
     }
 }
 
+/// What [`release_from`] took of a lease.
+enum Released {
+    /// It holds none of the chosen pools.
+    Nothing,
+    /// It holds only chosen pools: dropping the lease releases them.
+    All,
+    /// Its holds of the chosen pools, split off to be dropped; the rest stay with the lease.
+    Part(Option<Lease>),
+}
+
+/// Takes the holds of `lease` in the pools `chosen` answers true for, adding their needs to
+/// `released`.
+fn release_from(
+    lease: &Lease,
+    chosen: &dyn Fn(&str) -> bool,
+    released: &mut Vec<Need>,
+) -> Released {
+    let pools: BTreeSet<String> = lease.hold_ids().into_iter().map(|hold| hold.pool).collect();
+    let going: BTreeSet<String> = pools.iter().filter(|pool| chosen(pool)).cloned().collect();
+    if going.is_empty() {
+        return Released::Nothing;
+    }
+    released.extend(
+        lease
+            .needs()
+            .iter()
+            .filter(|need| going.contains(&need.pool))
+            .cloned(),
+    );
+    if going.len() == pools.len() {
+        Released::All
+    } else {
+        Released::Part(lease.split_off(&going))
+    }
+}
+
 /// The pools of lane jobs, over the brokers of the projects this process writes. Kept as a
 /// global; the job hook registered with [`JobHooks`] finds it there.
 #[derive(Clone)]
@@ -392,36 +428,46 @@ impl JobPools {
 
     /// Releases the holds of the job of run `run` in the pools `chosen` answers true for; returns
     /// the needs released and its holder's label. The holds of other pools stay with the job.
+    /// The holds kept from before a reacquire (see [`JobPools::reacquire_job`]) are released the
+    /// same way.
     pub fn release_job(&self, run: &str, chosen: &dyn Fn(&str) -> bool) -> (Vec<Need>, String) {
-        let (released, label, dropped) = {
+        let mut released = Vec::new();
+        let mut label = None;
+        let mut dropped = Vec::new();
+        {
             let mut held = self.inner.held.borrow_mut();
-            let Some(lease) = held.get(run) else {
-                return (Vec::new(), String::new());
-            };
-            let pools: BTreeSet<String> =
-                lease.hold_ids().into_iter().map(|hold| hold.pool).collect();
-            let going: BTreeSet<String> =
-                pools.iter().filter(|pool| chosen(pool)).cloned().collect();
-            if going.is_empty() {
-                return (Vec::new(), lease.label().0.clone());
+            let mut kept = self.inner.kept.borrow_mut();
+            if let Some(lease) = held.get(run) {
+                label = Some(lease.label().0.clone());
+                match release_from(lease, chosen, &mut released) {
+                    Released::Nothing => {}
+                    Released::All => dropped.extend(held.remove(run)),
+                    Released::Part(part) => dropped.extend(part),
+                }
             }
-            let released: Vec<Need> = lease
-                .needs()
-                .iter()
-                .filter(|need| going.contains(&need.pool))
-                .cloned()
-                .collect();
-            let label = lease.label().0.clone();
-            let dropped = if going.len() == pools.len() {
-                held.remove(run)
-            } else {
-                lease.split_off(&going)
-            };
-            (released, label, dropped)
-        };
-        // Dropped outside the borrow: a release goes to the broker's queue.
+            if let Some(leases) = kept.get_mut(run) {
+                let mut staying = Vec::new();
+                for lease in std::mem::take(leases) {
+                    label.get_or_insert_with(|| lease.label().0.clone());
+                    match release_from(&lease, chosen, &mut released) {
+                        Released::Nothing => staying.push(lease),
+                        Released::All => dropped.push(lease),
+                        Released::Part(part) => {
+                            dropped.extend(part);
+                            staying.push(lease);
+                        }
+                    }
+                }
+                if staying.is_empty() {
+                    kept.remove(run);
+                } else {
+                    *leases = staying;
+                }
+            }
+        }
+        // Dropped outside the borrows: a release goes to the broker's queue.
         drop(dropped);
-        (released, label)
+        (released, label.unwrap_or_default())
     }
 
     /// Asks `broker` again for `needs` as the job of run `run` (`Level::Job`, labeled `label`), in
