@@ -13,6 +13,8 @@ mod schema;
 mod settings;
 #[cfg(test)]
 mod true_dark_tests;
+#[cfg(test)]
+mod worker_bee_tests;
 
 use std::sync::Arc;
 
