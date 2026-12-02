@@ -1319,7 +1319,8 @@ impl<R: Runner> Runtime<R> {
         Ok(())
     }
 
-    /// Resumes run `id`: appends `Resumed` when it was paused, halted or held, then starts a new
+    /// Resumes run `id`: appends `EnvWaitCleared` (by a person) for each environment wait, and
+    /// `Resumed` when it was paused, halted or held, then starts a new
     /// try of every key a halt stopped, a quit interrupted or a hold named
     /// ([`scheduler::resume_set`] less the keys still in flight), in the same worktree. A resumed
     /// try does not count against `retries`, and completed keys are not rerun. The run then

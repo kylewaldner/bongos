@@ -3368,9 +3368,11 @@ impl<R: Runner> Lifecycle<R> {
         })
     }
 
-    /// Resumes a paused, halted, interrupted or held run. Each key a halt stopped, a quit
-    /// interrupted or a check without a verdict held reruns from its start in the same worktree,
-    /// as a new try that does not count against `retries`; completed keys are not rerun.
+    /// Resumes a paused, halted, interrupted or held run, or one waiting on the environment.
+    /// Each key a halt stopped, a quit interrupted, a check without a verdict held or an
+    /// environment wait parked reruns from its start in the same worktree, as a new try that does
+    /// not count against `retries`; completed keys are not rerun. A resume is a person clearing
+    /// every environment wait of the run.
     pub fn resume(&mut self, run: &str) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
         let status = RunStatus::of(&state);
