@@ -2203,6 +2203,7 @@ dependencies = [
  "title_bar",
  "toolchain_selector",
  "tracing",
+ "ttf-parser",
  "ui",
  "ui_prompt",
  "url",
