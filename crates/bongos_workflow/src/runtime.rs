@@ -217,6 +217,9 @@ pub struct RunSetup {
     /// For a project subject: the project, its files folder and the definitions its agents are
     /// pointed at.
     pub project: Option<ProjectSource>,
+    /// For a task of a new-format project, its `task.toml` in its definition folder, since the
+    /// task's directory is its files folder; `None` when `task.toml` is in the task's directory.
+    pub task_file: Option<PathBuf>,
     /// Who started the run and whether it runs unattended, which decide whether a program may
     /// ever run without the OS sandbox.
     pub facts: RunFacts,

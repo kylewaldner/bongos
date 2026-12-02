@@ -164,6 +164,39 @@ fn a_hidden_artifact_never_appears_in_the_shared_list_or_the_session_context() {
 }
 
 #[test]
+fn a_task_of_a_new_format_project_reads_its_task_toml_from_its_definition_folder() {
+    let temp = TempDir::new().unwrap();
+    let definitions = temp.path().join("repository/definitions");
+    write(
+        &layout::task_file(&definitions),
+        &task_toml("g1", "Invoicing", |_| {}),
+    );
+    let folder = definitions.join("tasks/backfill");
+    write(
+        &layout::task_file(&folder),
+        &task_toml("l1", "Backfill usage events", |_| {}),
+    );
+    // The files folder holds the shared documents but no `task.toml`.
+    let files = temp.path().join("files/l1");
+    write(&files.join("plan.md"), "# plan\n");
+    assert!(session_context(&files).is_err());
+
+    let context = artifacts::session_context_at(&files, &layout::task_file(&folder)).unwrap();
+    assert_eq!(context.goal, "Backfill usage events");
+    assert_eq!(context.parent_goal.as_deref(), Some("Invoicing"));
+    assert_eq!(context.task_toml, layout::task_file(&folder));
+    assert_eq!(context.task_dir, files);
+    assert_eq!(
+        context
+            .artifacts
+            .iter()
+            .map(|artifact| artifact.path.clone())
+            .collect::<Vec<_>>(),
+        [files.join("plan.md")]
+    );
+}
+
+#[test]
 fn hide_all_leaves_only_the_goal_and_task_paths() {
     let temp = TempDir::new().unwrap();
     let (root, backfill) = seed(&temp);

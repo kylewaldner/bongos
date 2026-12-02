@@ -966,7 +966,15 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             }),
         RunSubject::Task { .. } => None,
     };
+    let task_file = match (&record.subject, &record.definitions) {
+        (RunSubject::Task { id }, Some(definitions)) => tree
+            .task_by_id(id)
+            .and_then(|task| task.definition.as_ref())
+            .map(|folder| bongos_work_model::layout::task_file(&definitions.join(folder))),
+        _ => None,
+    };
     RunSetup {
+        task_file,
         lane: record.lane.clone(),
         lane_dirs: record.lane_dirs.clone(),
         env: record.env.clone(),
@@ -2116,7 +2124,12 @@ impl<R: Runner> Lifecycle<R> {
             unattended: request.unattended,
             origin: request.origin.clone(),
             tree: tree_record,
-            definitions: None,
+            // A task of a new-format project keeps its `task.toml` under the definitions, which
+            // its agents read their context from.
+            definitions: task
+                .definition
+                .as_ref()
+                .and(context.definitions.clone()),
             env: request.env.clone(),
             lane_dirs: request.lane_dirs,
             todo: Some(TodoRef {

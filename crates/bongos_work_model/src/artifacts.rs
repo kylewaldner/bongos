@@ -223,11 +223,19 @@ pub fn shared_artifacts(task_dir: &Path) -> Vec<SharedArtifact> {
 /// paths of its `task.toml`, directory and worktree, its group's goal, and its
 /// [`shared_artifacts`]. Fails when `task.toml` cannot be read.
 pub fn session_context(task_dir: &Path) -> Result<SessionContext> {
-    let task_toml = layout::task_file(task_dir);
+    session_context_at(task_dir, &layout::task_file(task_dir))
+}
+
+/// [`session_context`] for a task whose `task.toml` is `task_toml`, which for a task of a
+/// new-format project is in its definition folder, not in `task_dir` (its files folder). The
+/// parent's goal is read from the folder that holds `task_toml`.
+pub fn session_context_at(task_dir: &Path, task_toml: &Path) -> Result<SessionContext> {
+    let task_toml = task_toml.to_path_buf();
     let file = read_task(&task_toml)?;
     // A nested task lives in `<parent>/tasks/<slug>/`.
-    let parent_goal = task_dir
+    let parent_goal = task_toml
         .parent()
+        .and_then(Path::parent)
         .filter(|parent| parent.file_name().is_some_and(|name| name == TASKS_DIR))
         .and_then(Path::parent)
         .and_then(|parent| read_task(&layout::task_file(parent)).ok())
