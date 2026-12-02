@@ -209,6 +209,8 @@ pub struct Snapshot {
     pub gates: Vec<GateCard>,
     pub outcomes: Vec<String>,
     pub failure: Option<String>,
+    /// The problems, one per line, that the start preflight refused the run with.
+    pub refusal: Option<String>,
     /// Why the run is halted by the cost cap, naming the node that crossed it.
     pub cap_reason: Option<String>,
     pub detail: Option<Detail>,
@@ -264,7 +266,9 @@ impl Snapshot {
             .iter()
             .map(|reported| format!("{}: {}", reported.key.node, outcome_text(&reported.outcome)))
             .collect();
+        let refusal = crate::start_preflight::refused_problems(state);
         let failure = match &state.ended {
+            _ if refusal.is_some() => None,
             Some((_, Some(failure))) => Some(failure.to_string()),
             _ => None,
         };
@@ -286,6 +290,7 @@ impl Snapshot {
             gates,
             outcomes,
             failure,
+            refusal,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             detail,
             selected,
@@ -342,6 +347,12 @@ impl Snapshot {
         }
         if let Some(failure) = &self.failure {
             let _ = writeln!(out, "failure: {failure}");
+        }
+        if let Some(problems) = &self.refusal {
+            let _ = writeln!(out, "{}", crate::start_preflight::cancelled_text(problems));
+            for problem in problems.lines().filter(|line| !line.trim().is_empty()) {
+                let _ = writeln!(out, "problem: {problem}");
+            }
         }
         if let Some(note) = self.unsandboxed {
             let _ = writeln!(out, "{note}");
@@ -902,6 +913,19 @@ impl RunView {
                     .as_ref()
                     .map(|failure| Label::new(format!("failed: {failure}")).color(Color::Error)),
             )
+            .children(snapshot.refusal.as_ref().map(|problems| {
+                v_flex()
+                    .child(
+                        Label::new(crate::start_preflight::cancelled_text(problems))
+                            .color(Color::Error),
+                    )
+                    .children(
+                        problems
+                            .lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .map(|problem| Label::new(problem.to_string()).size(LabelSize::Small)),
+                    )
+            }))
             .children(
                 snapshot
                     .unsandboxed

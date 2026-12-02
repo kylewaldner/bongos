@@ -27,6 +27,10 @@ const ALLOWED: &[&str] = &[
     "bongos_workflow/src/picker.rs",
     // The pool, queue and trigger actions run work as the person who pressed the key.
     "bongos_pools/src/actions.rs",
+    // `y` and `A` of `project profile: install` confirm the profile the view showed the person.
+    "bongos_project_profile/src/install_view.rs",
+    // `project profile: new` makes a working copy as the person who pressed the key.
+    "bongos_project_profile/src/actions.rs",
 ];
 
 /// The one file that defines `from_action`.

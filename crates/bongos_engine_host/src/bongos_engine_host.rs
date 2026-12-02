@@ -55,7 +55,7 @@ pub use protocol::{
     ClientMessage, HostCommand, HostCtl, HostEvent, HostMode, HostResult, HostTopic, LanesVerb,
     PROTOCOL_VERSION, ServerMessage, WorkflowVerb, version_refusal,
 };
-pub use read_modes::{AsyncReadHandler, ReadHandler, ReadModes, ReadProject};
+pub use read_modes::{AsyncReadHandler, ReadExit, ReadHandler, ReadModes, ReadProject};
 pub use server::EngineServer;
 pub use socket::{
     bind_socket, default_host_log_path, default_hosts_dir, host_log_path, project_hex, socket_path,

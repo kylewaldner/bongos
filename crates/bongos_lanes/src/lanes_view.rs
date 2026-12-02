@@ -42,6 +42,11 @@ pub trait LanesViewSection {
     fn title(&self) -> String;
     /// The rows of the section.
     fn rows(&self, cx: &App) -> Vec<String>;
+    /// Whether the section is drawn at all, title included; a section whose feature is off says
+    /// `false` and has no rows.
+    fn shown(&self, _cx: &App) -> bool {
+        true
+    }
     /// Lets the section attach its action handlers to its element.
     fn decorate(&self, element: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
         element
@@ -670,6 +675,9 @@ impl Render for LanesView {
             );
         }
         for (section_index, section) in self.sections.iter().enumerate() {
+            if !section.section.shown(cx) {
+                continue;
+            }
             let mut element = div()
                 .id(("lanes-view-section", section_index))
                 .key_context(section.section.key_context())
