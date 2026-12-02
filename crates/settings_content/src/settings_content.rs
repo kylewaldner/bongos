@@ -1543,7 +1543,7 @@ pub struct UndoTreeSettingsContent {
 pub struct ScratchBuffersSettingsContent {
     /// Whether scratch buffers are on. While it is off their commands are hidden.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The most megabytes a command appends to a scratch buffer. Values are kept between 1 and
     /// 1024.

@@ -2763,7 +2763,7 @@
   // Settings for scratch buffers: buffers that belong to no file.
   "scratch_buffers": {
     // Whether scratch buffers are on. While it is off their commands are hidden.
-    "enabled": false,
+    "enabled": true,
     // The most megabytes a command appends to a scratch buffer. Kept between 1 and 1024.
     "append_limit_mb": 64,
     // The most characters of a scratch buffer the quit notice shows.

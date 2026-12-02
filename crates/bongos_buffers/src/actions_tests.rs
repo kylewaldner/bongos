@@ -66,7 +66,7 @@ async fn default_settings_and_the_append_limit_clamp(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         let settings = ScratchBuffersSettings::get_global(cx);
-        assert!(!settings.enabled);
+        assert!(settings.enabled);
         assert_eq!(settings.append_limit_mb, 64);
         assert_eq!(settings.quit_notice_chars, 200);
     });
@@ -94,6 +94,10 @@ async fn the_scratch_actions_are_hidden_while_off_and_shown_while_on(cx: &mut Te
     init(cx);
     assert_eq!(action_types().len(), NAMES.len());
     for name in NAMES {
+        assert!(!hidden(cx, name), "{name} by default");
+    }
+    set_enabled(cx, false);
+    for name in NAMES {
         assert!(hidden(cx, name), "{name} while off");
     }
     set_enabled(cx, true);
@@ -109,6 +113,7 @@ async fn the_scratch_actions_are_hidden_while_off_and_shown_while_on(cx: &mut Te
 #[gpui::test]
 async fn a_command_dispatched_while_off_echoes_the_off_message(cx: &mut TestAppContext) {
     init(cx);
+    set_enabled(cx, false);
     let messages = Rc::new(RefCell::new(Vec::<String>::new()));
     cx.update(|cx| {
         let messages = messages.clone();
