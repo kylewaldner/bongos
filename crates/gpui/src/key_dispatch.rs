@@ -125,6 +125,7 @@ pub(crate) struct DispatchResult {
     pub(crate) bindings: SmallVec<[KeyBinding; 1]>,
     pub(crate) to_replay: SmallVec<[Replay; 1]>,
     pub(crate) context_stack: Vec<KeyContext>,
+    pub(crate) undefined: Option<SmallVec<[Keystroke; 1]>>,
 }
 
 type KeyListener = Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App)>;
@@ -480,7 +481,45 @@ impl DispatchTree {
     /// - pending: the new set of pending keystrokes to store
     /// - to_replay: any keystroke that had been pushed to pending, but are no-longer matched,
     ///   these should be replayed first.
+    /// The result also reports `undefined` when the whole sequence is a dead end: at least two
+    /// keystrokes, no exact or pending match, and no earlier prefix with a binding.
     pub fn dispatch_key(
+        &mut self,
+        input: SmallVec<[Keystroke; 1]>,
+        keystroke: Keystroke,
+        dispatch_path: &SmallVec<[DispatchNodeId; 32]>,
+    ) -> DispatchResult {
+        let undefined = self.undefined_sequence(&input, &keystroke, dispatch_path);
+        let mut result = self.dispatch_key_inner(input, keystroke, dispatch_path);
+        result.undefined = undefined;
+        result
+    }
+
+    fn undefined_sequence(
+        &self,
+        pending: &SmallVec<[Keystroke; 1]>,
+        keystroke: &Keystroke,
+        dispatch_path: &SmallVec<[DispatchNodeId; 32]>,
+    ) -> Option<SmallVec<[Keystroke; 1]>> {
+        if pending.is_empty() {
+            return None;
+        }
+        let mut full = pending.clone();
+        full.push(keystroke.clone());
+        let (bindings, is_pending, _) = self.bindings_for_input(&full, dispatch_path);
+        if is_pending || !bindings.is_empty() {
+            return None;
+        }
+        for k in 1..full.len() {
+            let (bindings, _, _) = self.bindings_for_input(&full[..k], dispatch_path);
+            if !bindings.is_empty() {
+                return None;
+            }
+        }
+        Some(full)
+    }
+
+    fn dispatch_key_inner(
         &mut self,
         mut input: SmallVec<[Keystroke; 1]>,
         keystroke: Keystroke,
@@ -512,7 +551,7 @@ impl DispatchTree {
 
         let (suffix, mut to_replay) = self.replay_prefix(input, dispatch_path);
 
-        let mut result = self.dispatch_key(suffix, keystroke, dispatch_path);
+        let mut result = self.dispatch_key_inner(suffix, keystroke, dispatch_path);
         to_replay.extend(result.to_replay);
         result.to_replay = to_replay;
         result
@@ -1191,5 +1230,168 @@ mod tests {
         });
         cx.simulate_keystrokes("ctrl-b [");
         test.update(cx, |test, _| assert_eq!(test.text.borrow().as_str(), "["))
+    }
+
+    struct UndefinedView {
+        focus_handle: FocusHandle,
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for UndefinedView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use crate::{InteractiveElement as _, KeyDownEvent, StatefulInteractiveElement as _};
+            crate::div()
+                .id("undefined-view")
+                .key_context("UndefinedView")
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                    this.log
+                        .borrow_mut()
+                        .push(format!("key {}", event.keystroke.key));
+                }))
+                .on_action(cx.listener(|this, _: &TestAction, _, _| {
+                    this.log.borrow_mut().push("action".to_string());
+                }))
+        }
+    }
+
+    /// Binds `bindings` and registers a handler returning `handler_result` (none when `None`).
+    /// Returns the handler's reports.
+    fn undefined_bind(
+        cx: &mut TestAppContext,
+        bindings: &[(&'static str, bool)],
+        handler_result: Option<bool>,
+    ) -> Rc<RefCell<Vec<Vec<String>>>> {
+        let reports: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
+        let bindings: Vec<KeyBinding> = bindings
+            .iter()
+            .map(|(keys, with_action)| {
+                if *with_action {
+                    KeyBinding::new(keys, TestAction, Some("UndefinedView"))
+                } else {
+                    KeyBinding::new(keys, SecondaryTestAction, Some("UndefinedView"))
+                }
+            })
+            .collect();
+        let handler_reports = reports.clone();
+        cx.update(|cx| {
+            cx.bind_keys(bindings);
+            if let Some(result) = handler_result {
+                cx.on_undefined_key_sequence(move |keystrokes, _, _| {
+                    handler_reports
+                        .borrow_mut()
+                        .push(keystrokes.iter().map(|k| k.key.clone()).collect());
+                    result
+                })
+                .detach();
+            }
+        });
+        reports
+    }
+
+    fn undefined_window<'a>(
+        cx: &'a mut TestAppContext,
+        log: Rc<RefCell<Vec<String>>>,
+    ) -> &'a mut crate::VisualTestContext {
+        let (view, cx) = cx.add_window_view(|_, cx| UndefinedView {
+            focus_handle: cx.focus_handle(),
+            log,
+        });
+        let focus_handle = view.update(cx, |view, _| view.focus_handle.clone());
+        cx.update(|window, cx| {
+            window.focus(&focus_handle, cx);
+            window.activate_window();
+        });
+        cx
+    }
+
+    #[crate::test]
+    fn test_undefined_sequence_reports_keystrokes(cx: &mut TestAppContext) {
+        let reports = undefined_bind(cx, &[("a c", true)], Some(true));
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a b");
+        assert_eq!(
+            *reports.borrow(),
+            vec![vec!["a".to_string(), "b".to_string()]]
+        );
+        assert!(log.borrow().is_empty());
+    }
+
+    #[crate::test]
+    fn test_undefined_handler_true_stops_replay(cx: &mut TestAppContext) {
+        undefined_bind(cx, &[("a c", true)], Some(true));
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a b");
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        assert!(!cx.update(|window, _| window.has_pending_keystrokes()));
+    }
+
+    #[crate::test]
+    fn test_undefined_ignores_binding_of_last_key(cx: &mut TestAppContext) {
+        let reports = undefined_bind(cx, &[("a c", false), ("n", true)], Some(true));
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a n");
+        assert_eq!(
+            *reports.borrow(),
+            vec![vec!["a".to_string(), "n".to_string()]]
+        );
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    }
+
+    fn replayed_log(cx: &mut TestAppContext, handler_result: Option<bool>) -> (Vec<String>, usize) {
+        let reports = undefined_bind(cx, &[("a c", false), ("n", true)], handler_result);
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a n");
+        let log = log.borrow().clone();
+        let count = reports.borrow().len();
+        (log, count)
+    }
+
+    #[crate::test]
+    fn test_undefined_false_handler_replays(cx: &mut TestAppContext) {
+        let (log, count) = replayed_log(cx, Some(false));
+        assert_eq!(count, 1);
+        assert_eq!(log, vec!["key a", "action"]);
+    }
+
+    #[crate::test]
+    fn test_undefined_no_handler_replays(cx: &mut TestAppContext) {
+        let (log, count) = replayed_log(cx, None);
+        assert_eq!(count, 0);
+        assert_eq!(log, vec!["key a", "action"]);
+    }
+
+    #[crate::test]
+    fn test_undefined_not_reported_when_prefix_key_bound(cx: &mut TestAppContext) {
+        let reports = undefined_bind(cx, &[("a", true), ("a c", false)], Some(true));
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a");
+        assert!(cx.update(|window, _| window.has_pending_keystrokes()));
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(reports.borrow().is_empty());
+        assert_eq!(*log.borrow(), vec!["action".to_string()]);
+
+        cx.simulate_keystrokes("a b");
+        assert!(reports.borrow().is_empty());
+    }
+
+    #[crate::test]
+    fn test_undefined_three_keystroke_dead_end(cx: &mut TestAppContext) {
+        let reports = undefined_bind(cx, &[("a b d", true)], Some(true));
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let cx = undefined_window(cx, log.clone());
+        cx.simulate_keystrokes("a b c");
+        assert_eq!(
+            *reports.borrow(),
+            vec![vec!["a".to_string(), "b".to_string(), "c".to_string()]]
+        );
+        assert!(log.borrow().is_empty());
     }
 }
