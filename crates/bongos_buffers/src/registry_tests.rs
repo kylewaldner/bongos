@@ -561,3 +561,60 @@ async fn closing_a_window_drops_its_non_empty_scratch_and_frees_the_project(
         "no entry keeps the project alive"
     );
 }
+
+#[gpui::test]
+async fn closing_the_creating_window_keeps_a_scratch_another_window_shows(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let first = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    let mut first_cx = VisualTestContext::from_window(window.into(), cx);
+    let (second, mut second_cx) = open_window(&app_state, cx).await;
+
+    let held = create(&first, "*notes*", &mut first_cx);
+    let weak_held = held.downgrade();
+    let second_pane = active_pane(&second, &mut second_cx);
+    let other = reveal(&second, &second_pane, "*notes*", &mut second_cx);
+    assert_ne!(other, held);
+    let buffer = cx.update(|cx| buffer_of(&held, cx));
+
+    drop(held);
+    drop(first);
+    drop(project);
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+    drop(first_cx);
+    second_cx.run_until_parked();
+
+    assert_eq!(
+        names(&mut second_cx),
+        ["*notes*"],
+        "the second window shows it"
+    );
+    assert_eq!(
+        held_editor("*notes*", &mut second_cx),
+        Some(other.clone()),
+        "the entry is re-homed on the second window's editor"
+    );
+    assert!(
+        weak_held.upgrade().is_none(),
+        "the editor bound to the closed window is freed"
+    );
+    insert(&other, "still here", &mut second_cx);
+    assert_eq!(
+        buffer.read_with(&second_cx, |buffer, _| buffer.text()),
+        "still here"
+    );
+
+    assert!(cx.update(|cx| ScratchBuffers::kill("*notes*", cx)));
+    second_cx.run_until_parked();
+    assert!(!second_cx.has_pending_prompt());
+    assert!(!holds(&second_pane, &other, &mut second_cx));
+    assert_eq!(editors_of_buffer(&second, &buffer, &mut second_cx), 0);
+    assert!(names(&mut second_cx).is_empty(), "the name is free");
+}
