@@ -3,10 +3,17 @@
 //! is off the commands are hidden from the palette and only echo that notes are off.
 
 mod actions;
+pub mod notion;
+pub mod rewriters;
 pub mod scope;
 mod settings;
 
 use gpui::App;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use notion::FakeNotionBridge;
+pub use notion::{NotionBridge, notion_bridge, set_notion_bridge};
+pub use rewriters::{ReferenceRewriter, add_reference_rewriter, rewrite_references};
 
 pub use actions::{
     NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, notes, register,
@@ -23,5 +30,9 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod notes_tests;
+#[cfg(test)]
+mod notion_tests;
+#[cfg(test)]
+mod rewriters_tests;
 #[cfg(test)]
 mod scope_tests;
