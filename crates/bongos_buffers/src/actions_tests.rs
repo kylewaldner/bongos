@@ -10,7 +10,7 @@ use project::Project;
 use settings::{Settings as _, SettingsStore};
 use workspace::{AppState, MinibufferRouting, MultiWorkspace};
 
-use super::{IGNORED, NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, READS, action_types};
+use super::{IGNORED, OFF_MESSAGE, READS, action_types};
 use crate::ScratchBuffersSettings;
 
 actions!(
@@ -130,10 +130,6 @@ async fn a_command_dispatched_while_off_echoes_the_off_message(cx: &mut TestAppC
     assert_eq!(
         OFF_MESSAGE,
         "Scratch buffers are off (scratch_buffers.enabled)"
-    );
-    assert_eq!(
-        NOT_AVAILABLE_MESSAGE,
-        "Scratch buffers are not available yet."
     );
 }
 
