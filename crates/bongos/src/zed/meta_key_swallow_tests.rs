@@ -1,10 +1,100 @@
 //! The swallow rule: under Command as Meta on macOS, a Command or Command-Shift chord on a
 //! printable key that no Meta row takes, that is not kept and that macOS does not reserve is
 //! unbound, so it does nothing instead of running its usual macOS action. Every surface a dropped
-//! binding served stays reachable through another key or a menu item.
+//! binding served stays reachable through another key or a menu item. The tests pass `macos`
+//! and the meta modifier to the loader explicitly so they run on any platform.
 
+use gpui::{Action, KeyBinding, Keymap, Keystroke, TestAppContext};
 use serde_json::Value;
+use settings::{BaseKeymap, KeymapFile, KeymapPart, MetaModifier, PartTransform};
 use std::collections::HashSet;
+
+use super::keybinding_profile_tests::{EDITOR, PANE_TERMINAL, WORKSPACE, first, stack};
+use super::meta_key_keymap_tests::{mac_emacs, rows};
+use super::tests::init_keymap_test;
+
+const PICKER: [&str; 3] = ["Workspace", "Picker", "Editor mode=single_line"];
+const FILE_FINDER_FIELD: [&str; 4] = [
+    "Workspace",
+    "FileFinder",
+    "Picker",
+    "Editor mode=single_line",
+];
+const TEXT_FINDER_FIELD: [&str; 4] = [
+    "Workspace",
+    "TextFinder",
+    "Picker",
+    "Editor mode=single_line",
+];
+
+/// A representative focus stack for each context a dropped binding can have. The first stack a
+/// binding's context matches is the one its surface is checked in, so the plainer stacks come
+/// first.
+const STACKS: &[&[&str]] = &[
+    &WORKSPACE,
+    &["Workspace", "Pane"],
+    &EDITOR,
+    &["Workspace", "Pane", "Editor mode=full extension=md"],
+    &["Workspace", "Pane", "Editor mode=full extension=svg"],
+    &PANE_TERMINAL,
+    &["Workspace", "Dock", "AgentPanel"],
+    &["Workspace", "Dock", "AgentPanel", "AcpThread"],
+    &[
+        "Workspace",
+        "Dock",
+        "AgentPanel",
+        "AcpThread",
+        "Editor mode=full",
+    ],
+    &[
+        "Workspace",
+        "Pane",
+        "BufferSearchBar",
+        "Editor mode=single_line",
+    ],
+    &["Workspace", "Pane", "ProjectSearchView"],
+    &["Workspace", "Pane", "ProjectSearchBar"],
+    &["Workspace", "Pane", "KeymapEditor"],
+    &["Workspace", "Pane", "ImageViewer"],
+    &["Workspace", "Pane", "NotebookEditor"],
+    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
+    &["SettingsWindow"],
+    &PICKER,
+    &FILE_FINDER_FIELD,
+    &TEXT_FINDER_FIELD,
+    &[
+        "Workspace",
+        "RecentProjects",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+    &[
+        "Workspace",
+        "ToolchainSelector",
+        "Picker",
+        "Editor mode=single_line",
+    ],
+];
+
+/// Contexts where `M-x` cannot reach an action: opening the palette takes focus from a picker
+/// or a menu, and a picker-only action cannot run from it.
+const NO_PALETTE: &[&str] = &["Picker", "FileFinder", "TextFinder", "menu"];
+
+fn command(base: BaseKeymap, macos: bool, meta: MetaModifier) -> Vec<KeymapPart> {
+    settings::profile_keymap_for_platform(base, false, macos, meta)
+}
+
+fn load(base: BaseKeymap, macos: bool, meta: MetaModifier, cx: &TestAppContext) -> Vec<KeyBinding> {
+    cx.update(|cx| super::profile_key_bindings(base, false, macos, meta, cx))
+}
+
+fn taken() -> HashSet<String> {
+    let mut taken = HashSet::new();
+    for part in command(BaseKeymap::Emacs, true, MetaModifier::Command) {
+        taken.extend(part.translated_first_keystrokes().unwrap());
+    }
+    taken
+}
 
 fn sections(json: &str) -> Vec<Value> {
     serde_json::from_str(json).unwrap()
@@ -17,6 +107,72 @@ fn keys(sections: &[Value], index: usize) -> Vec<String> {
         .keys()
         .cloned()
         .collect()
+}
+
+/// Every binding of some sections as `(context, keys, action)`.
+fn flat(sections: &[Value]) -> Vec<(String, String, Value)> {
+    let mut out = Vec::new();
+    for section in sections {
+        let context = section
+            .get("context")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(bindings) = section.get("bindings").and_then(Value::as_object) {
+            for (keys, action) in bindings {
+                out.push((context.to_string(), keys.clone(), action.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The `(context, keys, action)` rows the swallow rule drops from the macOS Emacs profile under
+/// Command: the parts loaded with and without `drop_swallowed`.
+fn swallowed_rows() -> Vec<(String, String, Value)> {
+    let taken = taken();
+    let mut dropped = Vec::new();
+    for part in command(BaseKeymap::Emacs, true, MetaModifier::Command) {
+        let KeymapPart::Asset {
+            path, transform, ..
+        } = part
+        else {
+            continue;
+        };
+        let sections = KeymapFile::asset_sections(path).unwrap();
+        let without = match transform {
+            PartTransform::DropMetaTaken => settings::drop_taken(&sections, &taken),
+            PartTransform::AltToCmdDropTaken => {
+                let (_, others) = settings::split_translated(&sections);
+                settings::drop_taken(&others, &taken)
+            }
+            PartTransform::None | PartTransform::AltToCmd => continue,
+        };
+        let with = flat(&settings::drop_swallowed(&without, &taken));
+        dropped.extend(flat(&without).into_iter().filter(|row| !with.contains(row)));
+    }
+    dropped
+}
+
+fn parse(keystroke: &str) -> (gpui::Modifiers, String) {
+    let keystroke = Keystroke::parse(keystroke).unwrap();
+    (keystroke.modifiers, keystroke.key)
+}
+
+fn menu_actions(cx: &mut TestAppContext) -> Vec<Box<dyn Action>> {
+    fn collect(items: &[gpui::MenuItem], out: &mut Vec<Box<dyn Action>>) {
+        for item in items {
+            match item {
+                gpui::MenuItem::Action { action, .. } => out.push(action.boxed_clone()),
+                gpui::MenuItem::Submenu(menu) => collect(&menu.items, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in cx.update(|cx| super::app_menus(cx)) {
+        collect(&menu.items, &mut out);
+    }
+    out
 }
 
 #[test]
@@ -74,4 +230,317 @@ fn drop_swallowed_drops_printable_command_chords_only() {
     assert_eq!(out[0]["bindings"]["cmd-h"], "f");
     assert_eq!(settings::SWALLOWED_NAMED_KEYS, ["space"]);
     assert_eq!(settings::MACOS_KEPT_COMMAND_CHORDS, ["cmd-h", "cmd-`"]);
+}
+
+#[gpui::test]
+async fn an_alt_row_onto_a_kept_chord_is_not_translated(cx: &mut TestAppContext) {
+    let input = sections(
+        r#"[{ "context": "Editor", "bindings": {
+            "alt-h": "a",
+            "alt-h x": "b",
+            "alt-`": "c",
+            "alt-f": "d",
+            "ctrl-alt-h": "e",
+            "ctrl-x alt-h": "f",
+            "cmd-h": "g"
+        } }]"#,
+    );
+    let (translated, others) = settings::split_translated(&input);
+    assert_eq!(
+        keys(&translated, 0),
+        ["cmd-f", "ctrl-cmd-h", "ctrl-x cmd-h"]
+    );
+    assert_eq!(keys(&others, 0), ["cmd-h"]);
+    let fixture_taken = settings::taken_first_keystrokes(&translated);
+    assert!(!fixture_taken.contains("cmd-h"), "{fixture_taken:?}");
+    assert_eq!(
+        keys(&settings::alt_to_cmd_sections(&input), 0),
+        ["cmd-f", "ctrl-cmd-h", "ctrl-x cmd-h", "cmd-h"]
+    );
+
+    // In the profile, Command-h keeps its macOS action and the file finder's split.
+    init_keymap_test(cx);
+    let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
+    assert!(!taken_contains(&taken(), "cmd-h"));
+    assert_eq!(first(&keymap, "cmd-h", &WORKSPACE), Some("zed::Hide"));
+    assert_eq!(
+        first(&keymap, "cmd-h", &FILE_FINDER_FIELD),
+        Some("pane::SplitLeft")
+    );
+}
+
+fn taken_contains(taken: &HashSet<String>, keystroke: &str) -> bool {
+    let wanted = parse(keystroke);
+    taken.iter().any(|chord| parse(chord) == wanted)
+}
+
+/// The keys the enumeration covers: letters, digits, the US punctuation keys, the characters
+/// they type with Shift, and `space`.
+fn enumerated_keys() -> Vec<String> {
+    let mut keys: Vec<String> = ('a'..='z').chain('0'..='9').map(String::from).collect();
+    keys.extend("`-=[]\\;',./".chars().map(String::from));
+    keys.extend("~!@#$%^&*()_+{}|:\"<>?".chars().map(String::from));
+    keys.push("space".to_string());
+    keys
+}
+
+#[gpui::test]
+async fn every_command_chord_is_taken_kept_reserved_or_unbound(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let bindings = mac_emacs(MetaModifier::Command, cx);
+    let taken = taken();
+    let kept: Vec<_> = settings::MACOS_KEPT_COMMAND_CHORDS
+        .iter()
+        .map(|chord| parse(chord))
+        .collect();
+    let reserved: Vec<_> = settings::MACOS_RESERVED_CHORDS
+        .iter()
+        .map(|entry| parse(entry.chord))
+        .collect();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    let keys = enumerated_keys();
+    for key in &keys {
+        for chord in [format!("cmd-{key}"), format!("cmd-shift-{key}")] {
+            let wanted = parse(&chord);
+            checked += 1;
+            if taken_contains(&taken, &chord)
+                || kept.contains(&wanted)
+                || reserved.contains(&wanted)
+            {
+                continue;
+            }
+            let bound: Vec<String> = bindings
+                .iter()
+                .filter(|binding| {
+                    let keystroke = binding.keystrokes()[0].inner();
+                    (keystroke.modifiers, keystroke.key.clone()) == wanted
+                })
+                .map(|binding| format!("{:?}", rows(std::slice::from_ref(binding))[0]))
+                .collect();
+            if !bound.is_empty() {
+                failures.push(format!("{chord}: {bound:?}"));
+            }
+        }
+    }
+    assert_eq!(checked, 2 * keys.len());
+    assert!(keys.len() > 60, "only {} keys", keys.len());
+    assert!(
+        failures.is_empty(),
+        "Command chords still bound under Command as Meta:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[gpui::test]
+async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
+    let menus = menu_actions(cx);
+    let dropped = swallowed_rows();
+    assert!(dropped.len() > 50, "only {} rows dropped", dropped.len());
+    // The examples of the design: each is bound only on its swallowed chord.
+    for (context, keys, action) in [
+        (
+            "Picker > Editor",
+            "cmd-shift-a",
+            "picker::ToggleActionsMenu",
+        ),
+        (
+            "FileFinder || (FileFinder > Picker > Editor) || (FileFinder > Picker > menu)",
+            "cmd-shift-p",
+            "file_finder::SelectPrevious",
+        ),
+    ] {
+        assert!(
+            dropped.contains(&(context.into(), keys.into(), Value::from(action))),
+            "{keys} {action}"
+        );
+    }
+
+    let mut failures = Vec::new();
+    for (context, keys, action) in dropped {
+        let (name, data) = match &action {
+            Value::Null => continue,
+            Value::String(name) => (name.clone(), None),
+            Value::Array(items) => (
+                items[0].as_str().unwrap().to_string(),
+                items.get(1).cloned(),
+            ),
+            other => panic!("{other:?}"),
+        };
+        let action = cx
+            .update(|cx| cx.build_action(&name, data))
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let predicate = (!context.is_empty())
+            .then(|| gpui::KeyBindingContextPredicate::parse(&context).unwrap());
+        // As the keymap does, a context matches a stack when it matches one of its prefixes.
+        let Some(contexts) = STACKS.iter().find(|contexts| {
+            let contexts = stack(contexts);
+            predicate.as_ref().is_none_or(|predicate| {
+                (1..=contexts.len()).any(|depth| predicate.eval(&contexts[..depth]))
+            })
+        }) else {
+            failures.push(format!(
+                "no stack in STACKS matches `{context}` ({keys} {name})"
+            ));
+            continue;
+        };
+        let by_menu = menus.iter().any(|item| item.partial_eq(action.as_ref()));
+        let by_key = keymap.bindings_for_action(action.as_ref()).any(|binding| {
+            let (resolved, _) = keymap.bindings_for_input(
+                &binding
+                    .keystrokes()
+                    .iter()
+                    .map(|keystroke| keystroke.inner().clone())
+                    .collect::<Vec<_>>(),
+                &stack(contexts),
+            );
+            resolved
+                .first()
+                .is_some_and(|winner| winner.action().partial_eq(action.as_ref()))
+        });
+        let by_palette = contexts.first() == Some(&"Workspace")
+            && !contexts.iter().any(|context| {
+                NO_PALETTE
+                    .iter()
+                    .any(|name| context.split(' ').next() == Some(*name))
+            })
+            && first(&keymap, "cmd-x", contexts) == Some("command_palette::Toggle");
+        if !(by_menu || by_key || by_palette) {
+            failures.push(format!("`{context}` {keys} {name} in {contexts:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "dropped and unreachable under Command as Meta:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[gpui::test]
+async fn command_a_is_unbound_and_c_x_h_selects_all(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
+    for contexts in [&WORKSPACE[..], &EDITOR[..], &PANE_TERMINAL[..], &PICKER[..]] {
+        assert_eq!(first(&keymap, "cmd-a", contexts), None, "{contexts:?}");
+    }
+    assert_eq!(
+        first(&keymap, "ctrl-x h", &EDITOR),
+        Some("editor::SelectAll")
+    );
+    let option = Keymap::new(mac_emacs(MetaModifier::Alt, cx));
+    assert_eq!(first(&option, "cmd-a", &EDITOR), Some("editor::SelectAll"));
+}
+
+#[gpui::test]
+async fn option_linux_vscode_and_vim_are_untouched(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (base, macos, meta) in [
+        (BaseKeymap::Emacs, true, MetaModifier::Alt),
+        (BaseKeymap::Emacs, false, MetaModifier::Alt),
+        (BaseKeymap::Emacs, false, MetaModifier::Command),
+        (BaseKeymap::VSCode, true, MetaModifier::Command),
+        (BaseKeymap::VSCode, true, MetaModifier::Alt),
+        (BaseKeymap::VSCode, false, MetaModifier::Alt),
+        (BaseKeymap::Vim, true, MetaModifier::Command),
+        (BaseKeymap::Vim, false, MetaModifier::Alt),
+    ] {
+        let parts = command(base, macos, meta);
+        // No part is transformed, so the swallow rule never runs there.
+        for part in &parts {
+            if let KeymapPart::Asset { transform, .. } = part {
+                assert_eq!(*transform, PartTransform::None, "{base:?} {macos} {meta:?}");
+            }
+        }
+        let untransformed: Vec<KeyBinding> = cx.update(|cx| {
+            parts
+                .iter()
+                .flat_map(|part| part.load(cx).unwrap())
+                .collect()
+        });
+        assert_eq!(
+            rows(&load(base, macos, meta, cx)),
+            rows(&untransformed),
+            "{base:?} macos={macos} {meta:?}"
+        );
+    }
+    // The Command chords the rule unbinds under Command still work under Option and in VS Code
+    // and Vim.
+    for (base, meta) in [
+        (BaseKeymap::Emacs, MetaModifier::Alt),
+        (BaseKeymap::VSCode, MetaModifier::Command),
+        (BaseKeymap::Vim, MetaModifier::Command),
+    ] {
+        let keymap = Keymap::new(load(base, true, meta, cx));
+        assert_eq!(
+            first(&keymap, "cmd-shift-p", &WORKSPACE),
+            Some("command_palette::Toggle"),
+            "{base:?}"
+        );
+        assert_eq!(
+            first(&keymap, "cmd-,", &WORKSPACE),
+            Some("zed::OpenSettings"),
+            "{base:?}"
+        );
+        assert_eq!(
+            first(&keymap, "cmd-shift-a", &PICKER),
+            Some("picker::ToggleActionsMenu"),
+            "{base:?}"
+        );
+    }
+}
+
+/// What the app menu shows for the item running `action`, resolved against the loaded keymap.
+fn menu_shortcut_for(
+    action: &str,
+    meta: MetaModifier,
+    cx: &mut TestAppContext,
+) -> gpui::MenuShortcut {
+    let action = menu_actions(cx)
+        .into_iter()
+        .find(|item| item.name() == action)
+        .unwrap_or_else(|| panic!("no menu item runs {action}"));
+    let keymap = Keymap::new(mac_emacs(meta, cx));
+    gpui::menu_shortcut(
+        keymap.bindings_for_action(action.as_ref()),
+        gpui::default_menu_context(),
+    )
+}
+
+#[gpui::test]
+async fn settings_and_open_show_command_keys_only_under_option(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (action, key) in [("zed::OpenSettings", ","), ("workspace::Open", "o")] {
+        match menu_shortcut_for(action, MetaModifier::Command, cx) {
+            gpui::MenuShortcut::Key(keystroke) => {
+                assert!(!keystroke.modifiers.platform, "{action}: {keystroke:?}")
+            }
+            gpui::MenuShortcut::Hint(_) | gpui::MenuShortcut::None => {}
+        }
+        match menu_shortcut_for(action, MetaModifier::Alt, cx) {
+            gpui::MenuShortcut::Key(keystroke) => {
+                assert!(keystroke.modifiers.platform, "{action}");
+                assert!(!keystroke.modifiers.shift, "{action}");
+                assert_eq!(keystroke.key, key, "{action}");
+            }
+            other => panic!("{action}: {other:?}"),
+        }
+    }
+}
+
+#[gpui::test]
+async fn emacs_keys_for_quit_close_yank_and_find_file_resolve(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
+    assert_eq!(first(&keymap, "ctrl-x ctrl-c", &EDITOR), Some("zed::Quit"));
+    assert_eq!(
+        first(&keymap, "ctrl-x 0", &EDITOR),
+        Some("window::DeleteWindow")
+    );
+    assert_eq!(first(&keymap, "ctrl-y", &EDITOR), Some("emacs::Yank"));
+    assert_eq!(
+        first(&keymap, "ctrl-x ctrl-f", &EDITOR),
+        Some("navigation::GoToFile")
+    );
 }

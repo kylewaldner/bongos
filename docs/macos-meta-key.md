@@ -117,11 +117,25 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 - `ctrl-x`
 <!-- chords:end -->
 
-## Chords that stay free
+## Command chords that do nothing
 
-These keep their macOS action: Command-A, Command-H (Hide), Command-K, Command-,
-(Settings), Command-/, Command-` and Command-Tab. Command-E and Command-O are not free: they
-are Meta chords (inside incremental search and the minibuffer) and are dropped everywhere.
+A Command or Command-Shift chord on a printable key (a letter, a digit, punctuation, or Space)
+that no Meta chord above takes does nothing, so a Command chord never runs a macOS shortcut where
+you expect Meta. Command-A, Command-, (Settings), Command-K and Command-/ are unbound this way;
+`C-x h` selects all, and the Settings and Open menu items stay clickable without a Command key.
+Chords with Control or Option, and Command with any other key (Return, Tab, the arrows, Escape,
+Backspace, Delete, Home, End, the page keys and the function keys), keep their bindings, so
+Command-Return still commits and confirms.
+
+Two chords are kept and keep their macOS action: Command-H (Hide, and split left in the file
+finder) and Command-` (cycle windows). No Meta binding moves onto them, so with Command as Meta
+an `M-h` or `` M-` `` command is reached through `M-x` instead.
+
+Where a surface lost its only key this way, it has an Emacs key: `C-c a` opens a picker's actions
+menu (and the recent projects actions), `C-c p` selects the previous file finder entry, `C-c j`
+and `C-c k` split down and up from the file and text finders, `C-c n` adds a toolchain in the
+toolchain selector, and `C-c ,` opens the settings file from the settings window. Everything else
+is in a menu or in `M-x`.
 
 macOS keeps Command-Space, Command-Tab, Command-Shift-Tab, Command-Shift-3, Command-Shift-4,
 Command-Control-Q and Command-Option-Escape for itself, so a Meta binding on them cannot fire. The

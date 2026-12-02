@@ -49,9 +49,9 @@ pub use keymap_file::{
 };
 pub use meta_keymap::{
     MACOS_KEPT_COMMAND_CHORDS, MACOS_RESERVED_CHORDS, MetaModifier, ReservedChord,
-    SWALLOWED_NAMED_KEYS, alt_to_cmd, alt_to_cmd_sections, drop_option_printables,
-    drop_swallowed, drop_taken, effective_meta_modifier, meta_modifier, resolve_meta_word,
-    split_translated, taken_first_keystrokes,
+    SWALLOWED_NAMED_KEYS, alt_to_cmd, alt_to_cmd_sections, drop_option_printables, drop_swallowed,
+    drop_taken, effective_meta_modifier, meta_modifier, resolve_meta_word, split_translated,
+    taken_first_keystrokes,
 };
 pub use settings_file::*;
 pub use settings_json::*;
