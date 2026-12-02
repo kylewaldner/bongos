@@ -2,6 +2,8 @@
 //! on without a person.
 
 #[cfg(test)]
+mod lane_waits_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
@@ -22,11 +24,13 @@ use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
 pub mod engine_waits;
+pub mod lane_waits;
 pub mod participant;
 pub mod unattended_settings;
 pub mod wait_command;
 
 pub use engine_waits::EngineWaits;
+pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use unattended_settings::UnattendedRunsSettings;
 pub use wait_command::{
@@ -53,12 +57,13 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
         .and_then(|registration| registration.participant.clone())
 }
 
-/// Registers the unattended runs settings, the choice of what a refused start becomes and the
-/// `wait` host command (which refuses while the setting is off), and the writer participant once
+/// Registers the unattended runs settings, the choice of what a refused start becomes, the
+/// handler of lane waits and the `wait` host command (which refuses while the setting is off), and the writer participant once
 /// `unattended_runs.enabled` is on.
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
+    lane_waits::register(cx);
     wait_command::register_host_command(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
