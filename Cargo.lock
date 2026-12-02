@@ -3089,6 +3089,7 @@ dependencies = [
  "libc",
  "log",
  "paths",
+ "project",
  "regex",
  "release_channel",
  "semver",

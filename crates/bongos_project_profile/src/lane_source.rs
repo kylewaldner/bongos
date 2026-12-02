@@ -676,6 +676,26 @@ impl ProfileLaneSource {
         .unwrap_or_default()
     }
 
+    /// Every "waiting for stop" line of `project`: the project-wide ones, then each lane's with
+    /// the lane named first. Empty with no active profile.
+    pub fn all_waiting_for_stop(&self, project: &str) -> Vec<String> {
+        let mut lines = self.project_waiting_for_stop(project);
+        let mut lanes: BTreeSet<LaneId> = self
+            .with_master(project, |master| {
+                master.map(Master::lanes).unwrap_or_default()
+            })
+            .unwrap_or_default();
+        if let Some(Some(rows)) = self.applied_rows().get(project) {
+            lanes.extend(rows.lanes.keys().cloned());
+        }
+        for lane in lanes {
+            for line in self.waiting_for_stop(project, &lane) {
+                lines.push(format!("{lane}: {line}"));
+            }
+        }
+        lines
+    }
+
     /// The commit counts are read at and its profiles: the dispatcher's adopted lane-table
     /// commit, else master's. While that commit is still being read, the one counts were last
     /// read at; after its read failed, none.

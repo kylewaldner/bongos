@@ -204,6 +204,30 @@ pub fn plan_here(
     build(profile, files, manifest, &machine)
 }
 
+/// The lines of `plan` (made against the install's manifest) whose end state the manifest does
+/// not record: the actions a landed change made differ from what is installed. A timer line is
+/// not compared here, since the plan cannot know what a scheduler holds; verify checks timers.
+/// Nothing here touches the machine.
+pub fn drift(plan: &InstallPlan) -> Vec<PlanLine> {
+    plan.lines
+        .iter()
+        .filter(|line| {
+            !matches!(line.state, LineState::AlreadySatisfied)
+                && !matches!(line.action, Planned::InstallTimer { .. })
+        })
+        .cloned()
+        .collect()
+}
+
+/// "changed since install: 3 actions differ", "changed since install: 1 action differs".
+pub fn drift_text(differing: usize) -> String {
+    if differing == 1 {
+        "changed since install: 1 action differs".to_string()
+    } else {
+        format!("changed since install: {differing} actions differ")
+    }
+}
+
 /// The folder of the environment files of profile `slug` of `project`.
 pub fn env_dir(store: &Store, project: &str, slug: &str) -> Result<PathBuf> {
     Ok(store.profile_dir(project, slug)?.join(ENV_DIR))

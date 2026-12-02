@@ -177,7 +177,7 @@ fn work_page(
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 3] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stale After Days",
@@ -220,6 +220,29 @@ fn work_page(
                     original_window
                         .update(cx, |_workspace, original_window, cx| {
                             if let Ok(action) = cx.build_action(WORK_ADD_REPOSITORY, None) {
+                                original_window.dispatch_action(action, cx);
+                            }
+                            original_window.activate_window();
+                        })
+                        .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Project profile".into(),
+                description: Some(
+                    "The project profile active on this machine: what is installed, the last verify, the values it sets and what changed since the install."
+                        .into(),
+                ),
+                button_text: "Show Project Profile".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            if let Ok(action) = cx.build_action(PROJECT_PROFILE_STATUS, None) {
                                 original_window.dispatch_action(action, cx);
                             }
                             original_window.activate_window();
@@ -2203,6 +2226,7 @@ fn chats_page() -> SettingsPage {
 /// The name of the `work: add repository` action. The page runs it by name, so the settings UI
 /// does not depend on the crate that defines it.
 const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
+const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
