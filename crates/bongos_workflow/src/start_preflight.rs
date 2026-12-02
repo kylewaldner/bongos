@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bongos_workflow_model::record::RunToml;
 use gpui::{App, Global, Task};
 
-/// The id of the project a run belongs to (its slug).
+/// The id of the project a run belongs to: its repository's id, else its slug when no repository is open.
 pub type ProjectId = String;
 
 /// One check of a start.

@@ -133,7 +133,12 @@ impl ProfileLaneSource {
         cx: &mut AsyncApp,
     ) -> Result<(), Vec<Problem>> {
         let prepared = cx.update(|cx| {
-            let inputs = self.verify_inputs(project)?;
+            let Some(inputs) = self.verify_inputs(project) else {
+                // The project has a pointer but master is not read (no verified commit, or its
+                // read failed): nothing can be checked, so the start is refused rather than
+                // let through. A read master that lacks the profile runs as if none is active.
+                return (!self.master_is_read(project)).then_some(Err(()));
+            };
             let scripts =
                 crate::confirmation::Scripts::read(self.profiles().store(), project, &inputs.slug);
             let all = trusted_requirements(&inputs, &scripts);
@@ -149,15 +154,21 @@ impl ProfileLaneSource {
             };
             let budget = ProjectProfileSettings::try_get(cx)
                 .map_or(DEFAULT_BUDGET, |settings| settings.preflight_budget);
-            Some((
+            Some(Ok((
                 requirements,
                 self.checker(project, scripts, cx),
                 budget,
                 secrets,
-            ))
+            )))
         });
-        let Some((requirements, checker, budget, mut problems)) = prepared else {
-            return Ok(());
+        let (requirements, checker, budget, mut problems) = match prepared {
+            None => return Ok(()),
+            Some(Err(())) => {
+                return Err(vec![crate::lane_source::unreadable(format!(
+                    "the project profile of {project} is not read yet"
+                ))]);
+            }
+            Some(Ok(prepared)) => prepared,
         };
 
         let sink = Sink::default();

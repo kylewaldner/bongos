@@ -32,9 +32,10 @@
 #   4. The drive is unmounted: `lanes: start` in a window (summary, confirmation, hand-over) and
 #      `bongos lanes start` refuse naming the drive, the second with its hint, and run no lane and make
 #      no run; a timer firing of `nightly-check` fails for the missing drive and the failed firing is in
-#      `trigger list`; `bongos trigger fire nightly-check --scheduled` starts nothing; after the drive is
-#      mounted again `C-c w p v` stores a report and `bongos profile verify` passes, and a second
-#      `bongos lanes start` starts a host that runs build-1.
+#      `trigger list`; `bongos trigger fire nightly-check --scheduled` starts nothing; `bongos run` is
+#      refused (exit 1, the drive on stderr) and the runs are recounted after the window's firings (none
+#      started); after the drive is mounted again `C-c w p v` stores a report, `bongos profile verify`
+#      passes, `bongos run` starts, and a second `bongos lanes start` starts a host that runs build-1.
 #   5. `C-c w p u` with the lanes stopped: the printed list says "Removed 4, kept 1, not reversed 1";
 #      the link, the timer files and one directory are gone, the directory holding a file the install
 #      did not make is kept, the install record is gone, and a second uninstall says "No install
@@ -149,6 +150,16 @@ done
 export BONGOS_BIN="$RUN/ns-49/bongos"
 BONGOS_CLI="$RUN/ns-49/cli"
 cleanup_ns() { kill "$NS_PID" 2>/dev/null || true; }
+# A failure before the end still stops the namespace holder: the cleanup joins the trap the base
+# script set.
+chain_exit_trap() {
+  local previous
+  eval "set -- $(trap -p EXIT)"
+  previous=${3:-}
+  # shellcheck disable=SC2064
+  trap "rc=\$?; cleanup_ns; (exit \$rc); $previous" EXIT
+}
+chain_exit_trap
 
 # --- The command line, with no display -------------------------------------------------------------
 
@@ -162,10 +173,10 @@ cli() {
   CLI_CODE=0
   env -u DISPLAY -u WAYLAND_DISPLAY "$BONGOS_CLI" "$@" --project "$PROJ" >"$CLI_OUT" 2>"$CLI_ERR" || CLI_CODE=$?
 }
-# The words of `bongos profile` are read as they are written, so `--project` goes before the verb.
+# `--project` follows the verb of `bongos profile`, as it does for every other word.
 cli_profile() {
   CLI_CODE=0
-  env -u DISPLAY -u WAYLAND_DISPLAY "$BONGOS_CLI" profile --project "$PROJ" "$@" >"$CLI_OUT" 2>"$CLI_ERR" || CLI_CODE=$?
+  env -u DISPLAY -u WAYLAND_DISPLAY "$BONGOS_CLI" profile "$@" --project "$PROJ" >"$CLI_OUT" 2>"$CLI_ERR" || CLI_CODE=$?
 }
 cli_profile_ok() {
   cli_profile "$@"
@@ -554,6 +565,9 @@ TOML
   SEARCH_ID=$LAST_ID
   write_task "$SEED" billing-page "Billing page" '["billing"]'
   BILLING_ID=$LAST_ID
+  # The task of a hand start (`bongos run`): no lane takes it, since only the three above are started.
+  write_task "$SEED" release-notes "Release notes" '["docs"]'
+  NOTES_ID=$LAST_ID
   mkdir -p "$SEED/definitions/pools" "$SEED/definitions/triggers" "$SEED/definitions/lanes/hooks"
   cat >"$SEED/definitions/pools/pools.toml" <<'TOML'
 schema = 1
@@ -794,7 +808,16 @@ cli_ok host stop
 poll 60 "the host to exit" host_gone "$HOST_PID" || fail "the host $HOST_PID did not exit after host stop"
 drive_unmount
 if drive_is_mounted; then fail "the fake drive is still mounted"; fi
-RUNS_BEFORE=$(find "$PROJ/files" -path '*runs/*/run.toml' 2>/dev/null | wc -l)
+# The runs that started: a run the profile refused is on record (failed, then cancelled, with no tree) but
+# never started.
+count_runs() {
+  local n=0 d
+  for d in $(find "$PROJ/files" -path '*runs/*/run.toml' -printf '%h\n' 2>/dev/null); do
+    grep -qs profile_verify_failed "$d"/attempts/*/events.jsonl || n=$((n + 1))
+  done
+  echo "$n"
+}
+RUNS_BEFORE=$(count_runs)
 # A command line start with no live preflight in front of it first starts a host, which refuses; nothing
 # runs and no run is made, and the idle host is stopped here.
 nothing_started() {
@@ -806,7 +829,7 @@ nothing_started() {
     cli_ok host stop --now
     poll 60 "the idle host to exit" host_gone "$pid" || fail "the idle host $pid did not exit"
   fi
-  RUNS_AFTER=$(find "$PROJ/files" -path '*runs/*/run.toml' 2>/dev/null | wc -l)
+  RUNS_AFTER=$(count_runs)
   [ "$RUNS_AFTER" = "$RUNS_BEFORE" ] || fail "a run was created with the drive unmounted: $RUNS_BEFORE then $RUNS_AFTER"
 }
 refused() {
@@ -815,6 +838,14 @@ refused() {
   grep -q "$FAKE_DRIVE" "$CLI_ERR" || fail "bongos $* did not name the drive on stderr: $(cat "$CLI_ERR")"
   grep -q 'mount the fake drive, then retry' "$CLI_ERR" || fail "bongos $* did not say the hint on stderr: $(cat "$CLI_ERR")"
   say "smoke: bongos $*: exit 1, stderr: $(head -n1 "$CLI_ERR")"
+  nothing_started
+}
+# A hand start of a workflow: refused with the problems on stderr (the hint is the verify report's).
+refused_run() {
+  cli run "$@"
+  [ "$CLI_CODE" = 1 ] || fail "bongos run $* exited $CLI_CODE with the drive unmounted: $(cat "$CLI_ERR") $(cat "$CLI_OUT")"
+  grep -q "$FAKE_DRIVE" "$CLI_ERR" || fail "bongos run $* did not name the drive on stderr: $(cat "$CLI_ERR")"
+  say "smoke: bongos run $*: exit 1, stderr: $(head -n1 "$CLI_ERR")"
   nothing_started
 }
 scheduled_starts_nothing() {
@@ -856,14 +887,18 @@ quit_app
 # The command line, with no writer: every start is refused and runs nothing.
 refused lanes start
 scheduled_starts_nothing
+# A hand start of a workflow from a shell is checked too: refused with the problems on stderr.
+refused_run "release check" --task "$NOTES_ID"
 # The timer of the project runs in a window that holds the writer: its firing finds the drive gone and
-# fails, which the history of the trigger shows. A firing before the window has read master may pass, so
-# the history is read until a firing is refused.
+# fails, which the history of the trigger shows. A firing never starts a run while the drive is gone,
+# even in a window that has just started.
 launch_drawn
 poll 30 "the window to take the writer" host_mode_is window || fail "host.json does not say window: $(cat "$PROJ/state/host.json")"
 refused_firing() { trig_true 'any(h.get("result", {}).get("kind") == "failed" and "is not mounted" in h["result"].get("why", "") for h in T["nightly-check"]["history"])'; }
 poll 240 "a timer firing of nightly-check to be refused for the missing drive" refused_firing || fail "no failed firing in the history of nightly-check: $(cat "$CLI_OUT")"
 cli_ok trigger list --json
+RUNS_AFTER=$(count_runs)
+[ "$RUNS_AFTER" = "$RUNS_BEFORE" ] || fail "a run was started while the drive was unmounted: $RUNS_BEFORE then $RUNS_AFTER"
 say "smoke: the failed firing shows: $(jq_get 'json.dumps([h for h in T["nightly-check"]["history"] if h.get("result", {}).get("kind") == "failed"][-1], sort_keys=True)')"
 drive_mount || fail "the fake drive could not be mounted again"
 focus_center
@@ -877,6 +912,12 @@ cli_profile_ok verify --json
 # Every requirement is ok but the advisory one that says the landed scripts are not reviewed yet.
 jq_true 'd["passed"] is True and all(r["status"] == "ok" or (r["advisory"] and r["id"] == "confirmation") for r in d["results"])' || fail "verify after the drive is mounted again: $(cat "$CLI_OUT")"
 say "smoke: the drive is mounted again: verify passed, $(jq_get 'json.dumps(d["counts"])')"
+# With the drive back a hand start of a workflow goes through.
+cli_ok run "release check" --task "$NOTES_ID"
+say "smoke: bongos run after the drive is mounted again started: $(head -n1 "$CLI_OUT")"
+RUN_HOST_PID=$(host_json pid)
+cli_ok host stop --now
+poll 60 "the host of the run to exit" host_gone "$RUN_HOST_PID" || fail "the host of the run did not exit"
 hold_all
 poll 60 "the second lanes start to be taken" cliq lanes start || fail "the second lanes start: $(cat "$CLI_ERR") $(cat "$CLI_OUT")"
 host_mode_is host || fail "the second start made no host: $(cat "$PROJ/state/host.json")"

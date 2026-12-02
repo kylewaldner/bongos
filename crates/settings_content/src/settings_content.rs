@@ -1953,8 +1953,8 @@ pub struct ProjectProfileSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// Whether a profile that is the same as the one you confirmed is installed without asking
-    /// again.
+    /// Whether a profile that is the same as the one you confirmed asks again before it is
+    /// installed. False installs it without asking.
     ///
     /// Default: true
     pub confirm_unchanged: Option<bool>,

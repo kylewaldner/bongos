@@ -408,6 +408,13 @@ impl ProfileLaneSource {
         self.read_all(project, commits, cx)
     }
 
+    /// Whether master's verified commit is read.
+    pub(crate) fn master_is_read(&self, project: &str) -> bool {
+        self.repos()
+            .verified_commit(project)
+            .is_some_and(|commit| matches!(self.0.commits.at(project, &commit), At::Read(_)))
+    }
+
     /// The active profile at master and every lane location as it applies now: a lane's
     /// applied row when the writer keeps one, else master's locations for it.
     pub(crate) fn verify_inputs(&self, project: &str) -> Option<VerifyInputs> {
