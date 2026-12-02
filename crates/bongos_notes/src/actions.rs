@@ -156,13 +156,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &notes::OpenDefault, window, cx| {
         crate::commands::open_default(workspace, window, cx)
     });
-    register_all!(
-        SetDefault,
-        Rename,
-        RenameFile,
-        Delete,
-        MoveToProject,
-        MoveToTask,
-    );
+    register_all!(SetDefault, Rename, RenameFile, Delete);
     crate::small_commands::register(workspace);
+    crate::move_commands::register(workspace);
 }

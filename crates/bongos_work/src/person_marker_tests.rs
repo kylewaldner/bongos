@@ -33,6 +33,8 @@ const ALLOWED: &[&str] = &[
     "bongos_project_profile/src/actions.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
     "bongos_notes/src/commands.rs",
+    // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
+    "bongos_notes/src/move_commands.rs",
 ];
 
 /// The one file that defines `from_action`.

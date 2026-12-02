@@ -6,6 +6,7 @@ mod actions;
 pub mod commands;
 pub mod counts;
 pub mod list;
+pub mod move_commands;
 pub mod notion;
 pub mod rewriters;
 pub mod scope;
@@ -39,6 +40,7 @@ pub fn init(cx: &mut App) {
     actions::declare_prefix_meanings(cx);
     list::register_notion_actions(cx);
     small_commands::init(cx);
+    move_commands::init(cx);
     counts::init(cx);
     work_sources::init(cx);
 }
@@ -50,6 +52,8 @@ mod commands_tests;
 mod counts_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod move_commands_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]
