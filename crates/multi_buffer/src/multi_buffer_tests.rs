@@ -6274,3 +6274,32 @@ fn test_is_valid_anchor_past_last_excerpt_for_buffer(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn test_clear_title_restores_untitled_title(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("", cx));
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+    assert_eq!(multibuffer.read(cx).title(cx), "untitled");
+
+    let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    cx.observe(&multibuffer, {
+        let notifications = notifications.clone();
+        move |_, _| {
+            notifications.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    })
+    .detach();
+
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_title("*scratch*".into(), cx)
+    });
+    assert_eq!(multibuffer.read(cx).title(cx), "*scratch*");
+
+    multibuffer.update(cx, |multibuffer, cx| multibuffer.clear_title(cx));
+    assert_eq!(multibuffer.read(cx).title(cx), "untitled");
+    assert_eq!(
+        notifications.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "set_title and clear_title each notify"
+    );
+}
