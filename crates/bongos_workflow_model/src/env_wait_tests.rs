@@ -49,6 +49,7 @@ fn failed(node: &str, try_number: u32, reason: FailureReason) -> Event {
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: Vec::new(),
+        tokens: None,
     }
 }
 
@@ -96,6 +97,7 @@ fn the_wait_events_round_trip_and_a_run_wait_writes_no_key() {
         Event::EnvWaitCleared {
             key: Some(key("work")),
             by: ClearedBy::Recheck,
+            at: None,
         },
     ];
     let text: String = events.iter().map(Event::to_line).collect();
@@ -147,6 +149,7 @@ fn a_wait_replays_open_until_cleared_and_a_second_clear_changes_nothing() {
     let clear = Event::EnvWaitCleared {
         key: Some(key("work")),
         by: ClearedBy::Probe,
+        at: None,
     };
     events.push(clear.clone());
     let cleared = replay(&events);
@@ -247,6 +250,7 @@ fn a_cleared_gate_wait_after_a_task_failure_still_counts_that_failure_against_re
         Event::EnvWaitCleared {
             key: Some(key("work")),
             by: ClearedBy::Probe,
+            at: None,
         },
     ];
     let state = replay(&events);
@@ -303,6 +307,7 @@ fn a_waiting_run_gets_no_command_and_a_cleared_key_starts_again() {
     events.push(Event::EnvWaitCleared {
         key: Some(key("work")),
         by: ClearedBy::Person,
+        at: None,
     });
     // With no retries left the cleared key starts all the same: the wait does not count.
     assert_eq!(
@@ -387,6 +392,7 @@ fn start_refusal_wait_gets_no_command_until_it_clears() {
     events.push(Event::EnvWaitCleared {
         key: None,
         by: ClearedBy::Person,
+        at: None,
     });
     let state = replay(&events);
     assert!(state.env_waits.is_empty());

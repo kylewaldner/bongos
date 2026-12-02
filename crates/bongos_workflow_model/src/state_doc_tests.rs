@@ -26,6 +26,7 @@ fn finished(key: NodeKey, try_number: u32, result: Option<Value>) -> Event {
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: Vec::new(),
+        tokens: None,
     }
 }
 
