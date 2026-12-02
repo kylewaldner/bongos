@@ -3050,6 +3050,7 @@ dependencies = [
 name = "bongos_notes"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_emacs",
  "bongos_emacs_model",
  "bongos_minibuffer",
