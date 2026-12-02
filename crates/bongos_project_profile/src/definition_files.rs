@@ -19,14 +19,22 @@ pub const PROFILE_FILE: &str = "profile.toml";
 /// The largest file read; a bigger one is left out (the schema check limits file sizes).
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Why an entry under `profiles/` is not a file of its profile folder: a symbolic link, or a
+/// file over the size limit.
+pub const LEFT_OUT_LINK: &str = "a symbolic link";
+pub const LEFT_OUT_LARGE: &str = "larger than 4 MB";
+pub const LEFT_OUT_UNREADABLE: &str = "could not be read";
+
 /// The texts of the relevant files, by path relative to `definitions/`, the bytes of every
-/// file under `profiles/` (what a confirmation copies and compares), and the links among them
-/// that leave the folder.
+/// file under `profiles/` (what a confirmation copies and compares), the links among them
+/// that leave the folder, and every entry under `profiles/` left out of the bytes (with why),
+/// so the install view can say a profile folder is not complete.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DefinitionFiles {
     files: BTreeMap<String, String>,
     profile_bytes: BTreeMap<String, Vec<u8>>,
     escaping: BTreeSet<String>,
+    left_out: BTreeMap<String, &'static str>,
 }
 
 impl DefinitionFiles {
@@ -42,7 +50,26 @@ impl DefinitionFiles {
             files,
             profile_bytes,
             escaping: BTreeSet::new(),
+            left_out: BTreeMap::new(),
         }
+    }
+
+    /// Marks `path` (relative to `definitions/`) as left out of the bytes, for `reason`.
+    pub fn with_left_out(mut self, path: &str, reason: &'static str) -> Self {
+        self.left_out.insert(path.to_string(), reason);
+        self
+    }
+
+    /// The entries of `profiles/<slug>/` left out of [`Self::profile_folder`], as (path inside
+    /// the folder, why), in path order.
+    pub fn left_out(&self, slug: &str) -> Vec<(String, String)> {
+        let prefix = format!("profiles/{slug}/");
+        self.left_out
+            .iter()
+            .filter_map(|(path, reason)| {
+                Some((path.strip_prefix(&prefix)?.to_string(), reason.to_string()))
+            })
+            .collect()
     }
 
     /// Every file of the folder `profiles/<slug>/`, by path inside that folder. A symbolic link
@@ -114,6 +141,9 @@ impl DefinitionFiles {
                 continue;
             };
             if kind.is_symlink() {
+                if relative.starts_with("profiles/") {
+                    self.left_out.insert(relative.clone(), LEFT_OUT_LINK);
+                }
                 let inside = path
                     .canonicalize()
                     .is_ok_and(|target| target.starts_with(root));
@@ -127,12 +157,20 @@ impl DefinitionFiles {
                     .metadata()
                     .is_ok_and(|metadata| metadata.len() <= MAX_FILE_BYTES);
                 if !small {
+                    if relative.starts_with("profiles/") {
+                        self.left_out.insert(relative, LEFT_OUT_LARGE);
+                    }
                     continue;
                 }
-                if relative.starts_with("profiles/")
-                    && let Ok(bytes) = std::fs::read(&path)
-                {
-                    self.profile_bytes.insert(relative.clone(), bytes);
+                if relative.starts_with("profiles/") {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            self.profile_bytes.insert(relative.clone(), bytes);
+                        }
+                        Err(_) => {
+                            self.left_out.insert(relative.clone(), LEFT_OUT_UNREADABLE);
+                        }
+                    }
                 }
                 if is_read(&relative)
                     && let Ok(text) = std::fs::read_to_string(&path)

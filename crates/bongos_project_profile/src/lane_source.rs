@@ -211,6 +211,30 @@ impl ProfileLaneSource {
         *self.0.scheduler.write().unwrap_or_else(|e| e.into_inner()) = runner;
     }
 
+    /// What this source asks of the machine.
+    pub(crate) fn facts(&self) -> Arc<dyn MachineFacts> {
+        self.0
+            .facts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The home and host the tokens of every profile expand with.
+    pub(crate) fn machine_tokens(&self) -> &MachineTokens {
+        &self.0.machine
+    }
+
+    /// The profiles of `commit` of `project`, read once (off the main thread) and kept.
+    pub(crate) fn load_commit(
+        &self,
+        project: &str,
+        commit: &str,
+        cx: &App,
+    ) -> Task<Option<Arc<CommitProfiles>>> {
+        self.0.commits.load(project, commit, cx)
+    }
+
     pub(crate) fn scheduler(&self) -> Arc<dyn SchedulerRunner> {
         self.0
             .scheduler

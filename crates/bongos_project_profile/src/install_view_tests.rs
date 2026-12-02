@@ -1,0 +1,781 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bongos_project_profile_model::scheduler::shipped;
+use bongos_work_model::PersonAtKeyboard;
+use gpui::{
+    Empty, Entity, IntoElement as _, Render, TestAppContext, VisualTestContext, WeakEntity, point,
+    px, size,
+};
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::confirmation::CONFIRMED_FILE;
+use crate::definition_files::{DefinitionFiles, LEFT_OUT_LARGE, LEFT_OUT_LINK};
+use crate::install::Outcome;
+use crate::lane_source_tests::{Harness, PROJECT};
+use crate::machine_facts::Job as FactsJob;
+use crate::store::INSTALL_LOCK_FILE;
+use crate::timers::{Exec, SchedulerRunner};
+use crate::verify::{RequirementResult, Status, VerifyReport, VerifyScope};
+
+const SLUG: &str = "desk";
+const SECRET_VALUE: &str = "s3cr3t-value-never-shown";
+const TEMPLATE: &str = "home = @\n";
+
+/// Three actions over the test's folder (`@`): a directory, a file from a template and the
+/// environment file, with a variable backed by a secret read from a file.
+const PROFILE: &str = r#"schema = 1
+name = "Desk"
+description = "the desk machine"
+
+[secrets.API_TOKEN]
+from = ["file:@/secret"]
+
+[[variable]]
+scope = "all"
+name = "FLAG"
+value = "on"
+
+[[variable]]
+scope = "all"
+name = "TOKEN"
+secret = "API_TOKEN"
+
+[[install]]
+id = "dirs"
+make_directory = ["@/ws"]
+
+[[install]]
+id = "conf"
+write_file = { template = "templates/tool.conf", path = "@/tool.conf" }
+
+[[install]]
+id = "env"
+set_variable = "all"
+"#;
+
+/// [`PROFILE`] with a command that declares no undo and a timer that runs at night.
+const PROFILE_WITH_COMMAND_AND_TIMER: &str = r#"
+[expects]
+scheduler = "launchd-agent"
+
+[timers.nightly]
+at = ["02:30"]
+logged_out = true
+
+[[install]]
+id = "prepare"
+run_command = { script = "scripts/prepare.sh", args = ["--fast", "two words"] }
+
+[[install]]
+id = "nightly"
+install_timer = "nightly"
+"#;
+
+/// A scheduler that starts nothing.
+struct NoScheduler;
+
+impl SchedulerRunner for NoScheduler {
+    fn run(&self, _argv: &[String]) -> Exec {
+        Exec {
+            success: true,
+            output: String::new(),
+        }
+    }
+}
+
+/// The window's root; the view is drawn only when a test draws it.
+struct Root;
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// A machine whose drive `fast` is mounted at `@/fast`, and which notes whether the
+/// confirmation record existed the first time the install asked for the mount table.
+struct WatchingFacts {
+    mount: PathBuf,
+    record: PathBuf,
+    seen: Mutex<Option<bool>>,
+}
+
+impl MachineFacts for WatchingFacts {
+    fn run(&self, _about: &Path, job: FactsJob) {
+        job();
+    }
+
+    fn mount_points(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut seen = self.seen.lock().unwrap();
+        if seen.is_none() {
+            *seen = Some(self.record.exists());
+        }
+        Ok(vec![self.mount.clone()])
+    }
+
+    fn device(&self, path: &Path) -> std::io::Result<u64> {
+        if !path.exists() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        }
+        Ok(if path.starts_with(&self.mount) { 2 } else { 1 })
+    }
+
+    fn free_bytes(&self, _path: &Path) -> std::io::Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn label_of(&self, _mount: &Path) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn labels(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn host_name(&self) -> String {
+        "desk-1".to_string()
+    }
+
+    fn os(&self) -> String {
+        "linux".to_string()
+    }
+
+    fn which(&self, _tool: &str) -> bool {
+        false
+    }
+
+    fn env_var(&self, _name: &str) -> Option<Zeroizing<Vec<u8>>> {
+        None
+    }
+}
+
+struct Setup {
+    harness: Harness,
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+fn options(confirm_unchanged: bool) -> Options {
+    Options {
+        confirm_unchanged,
+        command_timeout: Duration::from_secs(60),
+        output_tail_bytes: 1024,
+    }
+}
+
+impl Setup {
+    fn new(cx: &mut TestAppContext) -> Self {
+        cx.update(|cx| {
+            let _ = workspace::AppState::test(cx);
+            editor::init(cx);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("secret"), SECRET_VALUE).unwrap();
+        let harness = Harness::new(cx);
+        Self {
+            harness,
+            root,
+            _dir: dir,
+        }
+    }
+
+    fn here(&self, text: &str) -> String {
+        text.replace('@', &self.root.to_string_lossy())
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    fn files(&self, profile: &str) -> DefinitionFiles {
+        DefinitionFiles::new([
+            (format!("profiles/{SLUG}/profile.toml"), self.here(profile)),
+            (
+                format!("profiles/{SLUG}/templates/tool.conf"),
+                self.here(TEMPLATE),
+            ),
+            (
+                format!("profiles/{SLUG}/scripts/prepare.sh"),
+                "#!/bin/sh\necho prepared\n".to_string(),
+            ),
+        ])
+    }
+
+    /// `files` is master at `commit`.
+    fn master(&self, commit: &str, files: DefinitionFiles) {
+        self.harness.repos.commit(commit, files);
+        self.harness.repos.verify(commit);
+    }
+
+    fn store(&self) -> &Store {
+        self.harness.profiles.store()
+    }
+
+    fn record(&self) -> PathBuf {
+        self.store()
+            .profile_dir(PROJECT, SLUG)
+            .unwrap()
+            .join(CONFIRMED_FILE)
+    }
+
+    fn timers(&self) -> TimerSetup {
+        let cli = self.path("bongos-cli");
+        let home = self.root.to_string_lossy().into_owned();
+        TimerSetup {
+            runner: Arc::new(NoScheduler),
+            shipped: shipped(),
+            cli: Arc::new(move || Ok(cli.clone())),
+            xdg_config_home: format!("{home}/.config"),
+            home,
+            user: "tester".to_string(),
+            uid: 1000,
+        }
+    }
+
+    fn target(&self, commit: &str, show_only: bool, cx: &mut TestAppContext) -> Target {
+        let loading = cx.update(|cx| self.harness.source.load_commit(PROJECT, commit, cx));
+        cx.run_until_parked();
+        let at = futures::executor::block_on(loading).unwrap();
+        Target {
+            source: self.harness.source.clone(),
+            project: PROJECT.to_string(),
+            project_name: "Project".to_string(),
+            repository: None,
+            slug: SLUG.to_string(),
+            commit: commit.to_string(),
+            at,
+            timers: self.timers(),
+            show_only,
+        }
+    }
+
+    fn start(&self, target: Target, options: Options, cx: &mut TestAppContext) -> Started {
+        let task = cx.update(|cx| start(target, options, cx));
+        cx.run_until_parked();
+        futures::executor::block_on(task)
+    }
+
+    /// The review of master at `commit`, which must need the view.
+    fn review(&self, commit: &str, show_only: bool, cx: &mut TestAppContext) -> (Target, Review) {
+        let target = self.target(commit, show_only, cx);
+        match self.start(target, options(true), cx) {
+            Started::View(prepared) => *prepared,
+            Started::Installed(result) => panic!("installed without the view: {result}"),
+            Started::Failed(message) => panic!("failed: {message}"),
+        }
+    }
+
+    /// Confirms master's folder at `commit` as a person did before.
+    fn confirm_before(&self, commit: &str, files: &DefinitionFiles) {
+        self.store()
+            .write_confirmation(
+                PROJECT,
+                SLUG,
+                commit,
+                chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                "earlier",
+                &files.profile_folder(SLUG),
+            )
+            .unwrap();
+    }
+}
+
+/// A window and the view of `prepared` in it, not drawn yet.
+fn open_view(
+    prepared: (Target, Review),
+    cx: &mut TestAppContext,
+) -> (Entity<ProfileInstallView>, &mut VisualTestContext) {
+    let (_root, cx) = cx.add_window_view(|_, _| Root);
+    let (target, review) = prepared;
+    let view = cx.update(|window, cx| {
+        cx.new(|cx| {
+            ProfileInstallView::new(
+                target,
+                review,
+                options(true),
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        })
+    });
+    (view, cx)
+}
+
+/// Draws the view, as the window shows it to the person.
+fn draw(view: &Entity<ProfileInstallView>, cx: &mut VisualTestContext) {
+    let view = view.clone();
+    cx.draw(
+        point(px(0.), px(0.)),
+        size(px(900.), px(700.)),
+        move |_, _| view.into_any_element(),
+    );
+}
+
+fn text(view: &Entity<ProfileInstallView>, cx: &mut VisualTestContext) -> String {
+    view.update(cx, |view, cx| view.text(cx))
+}
+
+fn press_y(view: &Entity<ProfileInstallView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.confirm(false, PersonAtKeyboard::for_test(), cx)
+    });
+    cx.run_until_parked();
+}
+
+fn press_anyway(view: &Entity<ProfileInstallView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.confirm(true, PersonAtKeyboard::for_test(), cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_view_lists_every_action_exactly_and_no_secret_value(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    std::fs::write(setup.path("tool.conf"), "mine\n").unwrap();
+    let profile = format!("{PROFILE}{PROFILE_WITH_COMMAND_AND_TIMER}");
+    setup.master("c1", setup.files(&profile));
+    let (target, review) = setup.review("c1", false, cx);
+    let file_rows = review.file_rows.clone();
+    let (view, cx) = open_view((target, review), cx);
+    let text = text(&view, cx);
+    let root = setup.root.to_string_lossy().into_owned();
+    for expected in [
+        format!("  1. make directory {root}/ws"),
+        format!(
+            "  2. write file {root}/tool.conf from templates/tool.conf [replaces {root}/tool.conf]"
+        ),
+        "     template: templates/tool.conf (enter opens it)".to_string(),
+        "set variables of scope all in ".to_string(),
+        "FLAG, TOKEN (from secret API_TOKEN)".to_string(),
+        "     secrets (names only): API_TOKEN".to_string(),
+        "run scripts/prepare.sh --fast 'two words'".to_string(),
+        "[no undo declared]".to_string(),
+        "     script: scripts/prepare.sh (enter opens it)".to_string(),
+        "  5. install timer nightly".to_string(),
+        "     schedule: at 02:30 every day".to_string(),
+        format!(
+            "     runs: {root}/bongos-cli trigger fire nightly --scheduled --project {PROJECT}"
+        ),
+        "     logged out: runs while you are logged out".to_string(),
+        "Machine check: ok".to_string(),
+        "y: confirm and install".to_string(),
+    ] {
+        assert!(text.contains(&expected), "{expected:?} is not in:\n{text}");
+    }
+    assert!(text.contains(NEVER_HEADER), "{text}");
+    assert!(!text.contains(SECRET_VALUE), "{text}");
+    let script_row = text
+        .lines()
+        .position(|line| line.starts_with("     script: scripts/prepare.sh"))
+        .unwrap() as u32;
+    assert_eq!(
+        file_rows.get(&script_row).map(String::as_str),
+        Some("scripts/prepare.sh")
+    );
+}
+
+#[gpui::test]
+fn a_timer_that_cannot_be_installed_here_is_shown_and_refuses_y(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let profile = r#"schema = 1
+name = "Desk"
+
+[expects]
+scheduler = "launchd-agent"
+
+[timers.poll]
+every = "30m"
+
+[[install]]
+id = "timer"
+install_timer = "poll"
+"#;
+    setup.master("c1", setup.files(profile));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("Cannot install here:"), "{shown}");
+    assert!(
+        shown.contains("launchd-agent") && shown.contains("every"),
+        "{shown}"
+    );
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains("Not installed: cannot install: step 1 (timer)"));
+    assert!(!setup.record().exists());
+}
+
+#[gpui::test]
+fn a_never_installed_profile_always_shows_the_view(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let target = setup.target("c1", false, cx);
+    let Started::View(prepared) = setup.start(target, options(false), cx) else {
+        panic!("a never installed profile must show the view");
+    };
+    let (_, review) = *prepared;
+    assert_eq!(review.comparison, Comparison::Never);
+    assert!(
+        review.text.contains(&format!("\n\n{NEVER_HEADER}\n")),
+        "{}",
+        review.text
+    );
+}
+
+#[gpui::test]
+fn a_changed_profile_shows_the_diff_first_and_takes_y_only_once_shown(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let old = setup.files(&PROFILE.replace("value = \"on\"", "value = \"old\""));
+    setup.confirm_before("c0", &old);
+    let new = setup.files(PROFILE);
+    setup.master("c1", new.clone());
+    let target = setup.target("c1", false, cx);
+    let Started::View(prepared) = setup.start(target, options(false), cx) else {
+        panic!("a changed profile must show the view");
+    };
+    let (view, cx) = open_view(*prepared, cx);
+    let shown = text(&view, cx);
+    let diff = shown.find("-value = \"old\"").expect(&shown);
+    assert!(shown.contains("+value = \"on\""), "{shown}");
+    assert!(diff < shown.find("Plan:").unwrap(), "{shown}");
+    assert!(shown.contains("Changed since you confirmed it: profile.toml"));
+
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains(DIFF_FIRST));
+    let record = std::fs::read_to_string(setup.record()).unwrap();
+    assert!(
+        record.contains("c0"),
+        "the earlier confirmation stays: {record}"
+    );
+
+    draw(&view, cx);
+    press_y(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("Installed 3 of 3."), "{shown}");
+    let copy = setup
+        .store()
+        .read_confirmation(PROJECT, SLUG)
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy.record.commit, "c1");
+    assert_eq!(copy.files, new.profile_folder(SLUG));
+}
+
+#[gpui::test]
+fn an_unchanged_profile_skips_the_view_only_when_confirm_unchanged_is_off(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let files = setup.files(PROFILE);
+    setup.confirm_before("c0", &files);
+    setup.master("c1", files);
+
+    let target = setup.target("c1", false, cx);
+    let Started::View(prepared) = setup.start(target, options(true), cx) else {
+        panic!("confirm_unchanged on shows the view");
+    };
+    assert!(
+        prepared
+            .1
+            .text
+            .contains("Unchanged since you confirmed it.")
+    );
+    assert!(!setup.path("ws").exists());
+
+    let target = setup.target("c1", false, cx);
+    match setup.start(target, options(false), cx) {
+        Started::Installed(result) => assert!(result.starts_with("Installed 3 of 3."), "{result}"),
+        Started::View(_) => panic!("an unchanged profile installs without the view"),
+        Started::Failed(message) => panic!("{message}"),
+    }
+    assert!(setup.path("ws").is_dir());
+    let copy = setup
+        .store()
+        .read_confirmation(PROJECT, SLUG)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        copy.record.by, "earlier",
+        "no confirmation is written without the view"
+    );
+}
+
+#[gpui::test]
+fn a_failed_machine_check_refuses_y_and_takes_install_anyway(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let profile = PROFILE.replace(
+        "description = \"the desk machine\"",
+        "description = \"the desk machine\"\n\n[expects]\nhost = \"other-*\"",
+    );
+    setup.master("c1", setup.files(&profile));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("Machine check failed:"), "{shown}");
+    assert!(shown.contains("A: install anyway") && !shown.contains("y: confirm"));
+
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains(NEEDS_ANYWAY));
+    assert!(!setup.record().exists() && !setup.path("ws").exists());
+
+    press_anyway(&view, cx);
+    assert!(
+        text(&view, cx).contains("Installed 3 of 3."),
+        "{}",
+        text(&view, cx)
+    );
+    assert!(setup.record().exists() && setup.path("ws").is_dir());
+    let manifest = setup.store().read_manifest(PROJECT, SLUG).unwrap().unwrap();
+    assert!(manifest.machine_check_overridden);
+}
+
+#[gpui::test]
+fn install_anyway_is_refused_when_the_machine_check_passed(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    press_anyway(&view, cx);
+    assert!(text(&view, cx).contains(ANYWAY_NOT_OFFERED));
+    assert!(!setup.record().exists());
+}
+
+#[gpui::test]
+fn q_runs_nothing(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    view.update(cx, |view, cx| view.cancel(cx));
+    cx.run_until_parked();
+    assert!(view.update(cx, |view, _| view.is_closed()));
+    let project_dir = setup.store().project_dir(PROJECT).unwrap();
+    assert!(!project_dir.join(INSTALL_LOCK_FILE).exists());
+    assert!(!setup.record().exists());
+    assert!(
+        setup
+            .store()
+            .read_manifest(PROJECT, SLUG)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!setup.path("ws").exists() && !setup.path("tool.conf").exists());
+}
+
+#[gpui::test]
+fn master_moving_while_the_view_is_open_refuses_y(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    // Master moves with no event seen yet: the install itself finds it under the lock.
+    setup
+        .harness
+        .repos
+        .commit("c2", setup.files(&PROFILE.replace("\"on\"", "\"off\"")));
+    setup.harness.repos.verify("c2");
+    press_y(&view, cx);
+    assert!(
+        text(&view, cx).contains(&format!("Not installed: {MASTER_MOVED}.")),
+        "{}",
+        text(&view, cx)
+    );
+    assert!(!setup.record().exists() && !setup.path("ws").exists());
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains(MASTER_MOVED));
+    assert!(!setup.record().exists());
+}
+
+#[gpui::test]
+fn a_landing_to_master_marks_the_open_view_stale(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    setup.harness.repos.commit("c2", setup.files(PROFILE));
+    setup.harness.repos.land("c2");
+    cx.run_until_parked();
+    assert!(text(&view, cx).contains("master moved; review again (master is at c2)"));
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains(&format!("Not installed: {MASTER_MOVED}.")));
+    assert!(!setup.record().exists());
+}
+
+#[gpui::test]
+fn a_running_install_refuses_y_naming_its_pid(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    let held = setup.store().lock_install(PROJECT).unwrap();
+    press_y(&view, cx);
+    let expected = format!(
+        "another install of this project is running (pid {})",
+        std::process::id()
+    );
+    assert!(text(&view, cx).contains(&expected), "{}", text(&view, cx));
+    assert!(!setup.record().exists() && !setup.path("ws").exists());
+    drop(held);
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains("Installed 3 of 3."));
+}
+
+#[gpui::test]
+fn the_show_only_form_has_no_y(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", true, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    let shown = text(&view, cx);
+    assert!(
+        shown.contains("Show only: nothing is installed from this view."),
+        "{shown}"
+    );
+    assert!(!shown.contains("y: confirm") && !shown.contains("A: install"));
+    press_y(&view, cx);
+    press_anyway(&view, cx);
+    assert!(text(&view, cx).contains(SHOW_ONLY));
+    assert!(!setup.record().exists() && !setup.path("ws").exists());
+}
+
+#[gpui::test]
+fn entries_left_out_of_the_folder_are_listed_and_keep_the_view(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let files = setup
+        .files(PROFILE)
+        .with_left_out("profiles/desk/data/big.bin", LEFT_OUT_LARGE)
+        .with_left_out("profiles/desk/scripts/linked.sh", LEFT_OUT_LINK);
+    setup.confirm_before("c0", &files);
+    setup.master("c1", files);
+    let target = setup.target("c1", false, cx);
+    let Started::View(prepared) = setup.start(target, options(false), cx) else {
+        panic!("a folder with entries left out shows the view");
+    };
+    let text = &prepared.1.text;
+    assert!(
+        text.contains("profiles/desk/data/big.bin: larger than 4 MB"),
+        "{text}"
+    );
+    assert!(
+        text.contains("profiles/desk/scripts/linked.sh: a symbolic link"),
+        "{text}"
+    );
+}
+
+#[test]
+fn loading_a_folder_notes_links_and_large_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("definitions/profiles/desk");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("profile.toml"), "schema = 1\nname = \"Desk\"\n").unwrap();
+    std::fs::write(folder.join("big.bin"), vec![0u8; 4 * 1024 * 1024 + 1]).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder.join("profile.toml"), folder.join("linked.toml")).unwrap();
+    let files = DefinitionFiles::load(&dir.path().join("definitions"));
+    let left_out = files.left_out("desk");
+    assert!(left_out.contains(&("big.bin".to_string(), LEFT_OUT_LARGE.to_string())));
+    #[cfg(unix)]
+    assert!(left_out.contains(&("linked.toml".to_string(), LEFT_OUT_LINK.to_string())));
+    assert!(!files.profile_folder("desk").contains_key("big.bin"));
+}
+
+#[gpui::test]
+fn y_writes_the_confirmation_before_the_plan_runs_and_shows_a_partial_report(
+    cx: &mut TestAppContext,
+) {
+    let setup = Setup::new(cx);
+    std::fs::create_dir_all(setup.path("fast")).unwrap();
+    std::fs::write(setup.path("blocked"), "a file").unwrap();
+    let facts = Arc::new(WatchingFacts {
+        mount: setup.path("fast"),
+        record: setup.record(),
+        seen: Mutex::new(None),
+    });
+    setup.harness.source.set_machine(facts.clone(), None);
+    let profile = r#"schema = 1
+name = "Desk"
+
+[drives.fast]
+mount = "@/fast"
+
+[locations]
+ws = { path = "{drive.fast}/ws", drive = "fast" }
+
+[[install]]
+id = "ws"
+make_directory = ["ws"]
+
+[[install]]
+id = "blocked"
+make_directory = ["@/blocked/sub"]
+"#;
+    let files = setup.files(profile);
+    setup.master("c1", files.clone());
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    press_y(&view, cx);
+    assert_eq!(
+        *facts.seen.lock().unwrap(),
+        Some(true),
+        "the confirmation record exists when the first action runs"
+    );
+    let shown = text(&view, cx);
+    assert!(
+        shown.contains("Installed 1 of 2; step 2 failed: could not create"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  step 2 (blocked) failed: could not create"),
+        "{shown}"
+    );
+    assert!(shown.contains("Verify: "), "{shown}");
+    assert!(setup.path("fast/ws").is_dir());
+    let copy = setup
+        .store()
+        .read_confirmation(PROJECT, SLUG)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        copy.files,
+        files.profile_folder(SLUG),
+        "the bytes shown are confirmed"
+    );
+}
+
+#[test]
+fn the_result_line_counts_actions_and_requirements() {
+    let outcome = Outcome {
+        total: 5,
+        done: 5,
+        failed: Vec::new(),
+    };
+    let report = VerifyReport {
+        scope: VerifyScope::Fast,
+        profile: Some(SLUG.to_string()),
+        results: (0..23)
+            .map(|index| RequirementResult {
+                id: format!("r{index}"),
+                advisory: false,
+                status: Status::Ok { note: None },
+            })
+            .collect(),
+        note: None,
+        at: None,
+    };
+    assert_eq!(
+        result_text(&outcome, &report),
+        "Installed 5 of 5. Verify: all 23 requirements ok."
+    );
+}
