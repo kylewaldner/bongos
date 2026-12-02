@@ -5,9 +5,9 @@
 //! Every limit the node declares is handed to the CLI or enforced here, and a node that cannot be
 //! enforced does not start: [`ClaudeRunner::new`] refuses a CLI that is missing, logged out, not
 //! checked yet, or lacks a flag the runner needs ("Claude Code 2.1.0 lacks --json-schema; update
-//! it"). The result is only ever the `structured_output` of the final `result` event, checked
-//! against the node's declared fields with [`schema::check`]; the free text of the answer is never
-//! parsed. Each try ends with the typed result or one failure:
+//! it"). The result is the `structured_output` of the final `result` event, else the last fenced
+//! json block of its text ([`extract`]), checked against the node's schema with [`schema::validate`]
+//! and [`schema::check`]; prose is never read for a result. Each try ends with the typed result or one failure:
 //!
 //! - `time cap hit`: the engine's own timer on `max_minutes` stopped the process;
 //! - `mcp server unavailable: <server>`: a server the node allows reported `failed` at init;
@@ -42,8 +42,9 @@ use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
 use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
+use bongos_workflow_model::result::extract;
 use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey, Tokens, schema};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agent_confinement::{self, AgentJob, Running};
 use crate::mcp;
@@ -224,6 +225,9 @@ pub struct ClaudeNode {
     pub confinement: Option<AgentJob>,
     /// The run's edits to the environment ([`crate::runtime::RunSetup::env_edits`]).
     pub env: Vec<EnvEdit>,
+    /// `result = "fenced"`: the CLI gets no `--json-schema` and the result is the last fenced
+    /// block of the answer.
+    pub fenced: bool,
 }
 
 /// The session one try runs in.
@@ -343,8 +347,10 @@ impl ClaudeCli {
             args.push("--max-budget-usd".to_string());
             args.push(caps.max_cost_usd.to_string());
         }
-        args.push("--json-schema".to_string());
-        args.push(node.schema_text.clone());
+        if !node.fenced {
+            args.push("--json-schema".to_string());
+            args.push(node.schema_text.clone());
+        }
         args.push("--append-system-prompt-file".to_string());
         args.push(system_file.to_string_lossy().into_owned());
         match &node.session {
@@ -725,16 +731,33 @@ pub fn classify(
                 .to_string(),
         );
     }
-    // Only the structured result counts; the answer's text is never read for one.
-    match result.get("structured_output") {
-        None | Some(Value::Null) => fail(
+    // The structured result, else the last fenced block of the answer (never its prose), checked
+    // strictly against the schema. The engine-owned fields are kept beside the typed ones.
+    let value = match extract(result.get("structured_output"), text) {
+        Ok(value) => value,
+        Err(error) => return fail(FailureReason::NodeOutputInvalid, error.to_string()),
+    };
+    if let Err(errors) = schema::validate(&node.schema, &value) {
+        return fail(
             FailureReason::NodeOutputInvalid,
-            "the agent returned no structured result".to_string(),
-        ),
-        Some(value) => match schema::check(&node.schema, value) {
-            Ok(typed) => done(Ok(typed.to_json())),
-            Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
-        },
+            schema::format_errors(&errors),
+        );
+    }
+    let (engine, declared): (Map<String, Value>, Map<String, Value>) = value
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|(name, _)| name.starts_with(schema::ENGINE_FIELD_PREFIX));
+    match schema::check(&node.schema, &Value::Object(declared)) {
+        Ok(typed) => {
+            let mut merged = typed.to_json();
+            if let Value::Object(fields) = &mut merged {
+                fields.extend(engine.into_iter().filter(|(_, value)| !value.is_null()));
+            }
+            done(Ok(merged))
+        }
+        Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
     }
 }
 

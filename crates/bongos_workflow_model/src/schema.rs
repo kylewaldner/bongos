@@ -30,6 +30,62 @@ pub fn json_schema(output: &[OutputField]) -> Value {
     })
 }
 
+/// Names starting with this belong to the engine; a definition may not declare one.
+pub const ENGINE_FIELD_PREFIX: &str = "bongos_";
+
+/// The engine-owned optional result fields, with their fixed object shapes: `bongos_decisions`,
+/// `bongos_question` and `bongos_stop` on every agent node, and `bongos_failure` on a program node.
+/// None is ever routed on.
+pub fn engine_fields(program: bool) -> Vec<(&'static str, Value)> {
+    let text = json!({ "type": "string" });
+    let texts = json!({ "type": "array", "items": { "type": "string" } });
+    if program {
+        return vec![("bongos_failure", text)];
+    }
+    vec![
+        (
+            "bongos_decisions",
+            json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": text,
+                        "options": texts,
+                        "default": text,
+                        "why": text,
+                    },
+                    "required": ["question", "options", "default", "why"],
+                    "additionalProperties": false,
+                },
+            }),
+        ),
+        (
+            "bongos_question",
+            json!({
+                "type": "object",
+                "properties": {
+                    "question": text,
+                    "options": texts,
+                    "recommended": text,
+                    "why": text,
+                },
+                "required": ["question"],
+                "additionalProperties": false,
+            }),
+        ),
+        (
+            "bongos_stop",
+            json!({
+                "type": "object",
+                "properties": { "item": text, "detail": text },
+                "required": ["item", "detail"],
+                "additionalProperties": false,
+            }),
+        ),
+    ]
+}
+
 /// The schema Codex's `--output-schema` strict mode accepts, derived from a node's schema
 /// `document`: every property is `required`, and a property the document does not require is
 /// nullable (`type` is `[T, "null"]`, an `enum` also lists `null`). The result check treats `null`
@@ -403,6 +459,23 @@ impl OutputSchema {
 
     pub fn document(&self) -> &Value {
         &self.document
+    }
+
+    /// This schema with the engine-owned optional fields of a node of that kind added to its
+    /// properties ([`engine_fields`]). The declared field list is unchanged, so nothing routes on
+    /// an engine field.
+    pub fn with_engine_fields(&self, program: bool) -> Result<OutputSchema, String> {
+        let mut document = self.document.clone();
+        if let Some(root) = document.as_object_mut()
+            && let Value::Object(properties) = root
+                .entry("properties")
+                .or_insert_with(|| Value::Object(Map::new()))
+        {
+            for (name, schema) in engine_fields(program) {
+                properties.insert(name.to_string(), schema);
+            }
+        }
+        OutputSchema::compile(document, self.fields.clone())
     }
 
     pub fn fields(&self) -> &[OutputField] {
