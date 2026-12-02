@@ -34,11 +34,12 @@ capture() {
   say "smoke: screenshot $RUN/$1.png"
 }
 
-# The number of pixels of <$2> (like "#2b2d30") in frame <$1>.
+# The number of pixels of <$2> (like "#2b2d30") in frame <$1>. The two leftmost columns are
+# left out: the X server paints them black in every frame, whatever the app draws.
 count_color() {
   local hex
   hex=$(printf '%s' "${2#\#}" | tr 'A-F' 'a-f')
-  convert "$RUN/$1.png" -format %c histogram:info: |
+  convert "$RUN/$1.png" -chop 2x0 -format %c histogram:info: |
     awk -v want="#${hex}" '
       { n = $1; sub(/:/, "", n); if (match($0, /#[0-9A-Fa-f]+/)) {
           c = tolower(substr($0, RSTART, 7)); if (c == want) total += n } }
