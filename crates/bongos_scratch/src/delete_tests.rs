@@ -2,7 +2,8 @@
 //! every window, and the writes that race it: a pending autosave, a write waiting on the store
 //! mutex and a note moved to a new id by a refused write.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use bongos_minibuffer::SessionView;
 use bongos_scratch_model::{NoteStore, WriteOutcome};
@@ -15,10 +16,11 @@ use workspace::{MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
 use crate::note_view_tests::{DELAY, Env, TestClock, at};
+use crate::notes::Saved;
 use crate::{
-    CONFLICT_COPY_MESSAGE, DELETE_HOST, NO_NOTE_MESSAGE, NOT_DELETED_PREFIX, NoteId, NoteView,
-    ScratchClock, ScratchListView, ScratchNotesEvent, UNTITLED_NOTE, delete_prompt, note_tab,
-    scratch, scratch_list,
+    BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, DELETE_HOST, NO_NOTE_MESSAGE, NOT_DELETED_PREFIX,
+    NoteId, NoteView, ScratchClock, ScratchListView, ScratchNotesEvent, UNTITLED_NOTE,
+    delete_prompt, note_tab, scratch, scratch_list,
 };
 
 /// The note tab setup, with the delete question routed to the minibuffer strip.
@@ -38,6 +40,9 @@ async fn setup(cx: &mut TestAppContext) -> Env {
     env.cx.run_until_parked();
     env
 }
+
+/// How long a test waits for its write thread before failing instead of hanging.
+const HANG_GUARD: Duration = Duration::from_secs(60);
 
 fn later(hours: i64) -> DateTime<Utc> {
     at(9) + Days::hours(hours)
@@ -234,6 +239,15 @@ async fn a_pending_autosave_after_yes_writes_nothing_back(cx: &mut TestAppContex
     assert!(!env.is_open(&id));
 }
 
+/// Runs `scratch: delete`'s yes on note `id` as the question's answer does: the tab's id is
+/// resolved now, and the note is marked deleted at once, without taking the store mutex.
+fn yes_lands(env: &mut Env, id: &NoteId) {
+    env.notes.update(&mut env.cx, |notes, cx| {
+        let id = notes.current_id(id);
+        notes.delete_note(id, cx).detach();
+    });
+}
+
 #[gpui::test]
 async fn a_write_waiting_on_the_store_when_yes_lands_writes_nothing(cx: &mut TestAppContext) {
     let mut env = setup(cx).await;
@@ -241,23 +255,34 @@ async fn a_write_waiting_on_the_store_when_yes_lands_writes_nothing(cx: &mut Tes
     env.type_text(&view, " second");
     drop(view);
 
-    // The test holds the store mutex, so the write spawned now waits for it. Nothing here may
-    // run the executor while the mutex is held: the waiting write would block the test thread.
+    // The autosave write starts, and runs on a thread of its own.
+    let write = env.notes.update(&mut env.cx, |notes, cx| {
+        notes.start_write_elsewhere(&id, cx)
+    });
     let store = env.notes.read_with(&env.cx, |notes, _| notes.store_mutex());
     let held = store.lock();
-    env.notes
-        .update(&mut env.cx, |notes, cx| notes.flush(&id, cx));
-    // The yes lands, as the question's answer does it: the tab's id is resolved now. It takes
-    // no store lock on the main thread and marks the note at once.
-    env.notes.update(&mut env.cx, |notes, cx| {
-        let id = notes.current_id(&id);
-        notes.delete_note(id, cx).detach();
+    let (reached_lock, lock_reached) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        crate::notes::before_store_lock(move || {
+            reached_lock.send(()).expect("the test is waiting");
+        });
+        write()
     });
+    // The write has made its text and digest and is at the store mutex, which the test holds:
+    // anything it checks before taking the lock is already checked.
+    lock_reached
+        .recv_timeout(HANG_GUARD)
+        .expect("the write reaches the store mutex");
+    yes_lands(&mut env, &id);
     assert!(
         is_deleted(&mut env, &id),
-        "yes marks the note before the write runs"
+        "yes marks the note while the write waits"
     );
     drop(held);
+    let result = writer.join().expect("the write thread finishes");
+    assert!(matches!(result, Ok(Saved::Deleted)), "{result:?}");
+    env.notes
+        .update(&mut env.cx, |notes, cx| notes.finish_write(&id, result, cx));
     env.cx.run_until_parked();
     env.advance(DELAY * 3);
 
@@ -276,6 +301,133 @@ async fn a_write_waiting_on_the_store_when_yes_lands_writes_nothing(cx: &mut Tes
             .iter()
             .any(|line| line == CONFLICT_COPY_MESSAGE)
     );
+}
+
+#[gpui::test]
+async fn a_refused_write_finishing_after_yes_makes_no_copy(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let (view, id) = written_note(&mut env, "mine");
+    write_from_other_process(&env, &id, "theirs", later(1));
+    env.type_text(&view, " also");
+    drop(view);
+
+    // The write runs and is refused because the file changed; its continuation on the main
+    // thread is queued when the yes lands.
+    let write = env.notes.update(&mut env.cx, |notes, cx| {
+        notes.start_write_elsewhere(&id, cx)
+    });
+    let result = write();
+    assert!(matches!(result, Ok(Saved::Conflict)), "{result:?}");
+    let finish_id = id.clone();
+    env.notes.update(&mut env.cx, |_, cx| {
+        cx.spawn(async move |notes, cx| {
+            notes
+                .update(cx, |notes, cx| notes.finish_write(&finish_id, result, cx))
+                .ok();
+        })
+        .detach();
+    });
+    yes_lands(&mut env, &id);
+    env.cx.run_until_parked();
+    env.advance(DELAY * 3);
+
+    assert!(note_files(&env).is_empty(), "{:?}", note_files(&env));
+    assert_eq!(env.entry(&id), None);
+    assert!(
+        !env.events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, ScratchNotesEvent::Moved { .. })),
+        "no conflict copy"
+    );
+    assert!(
+        !env.echoed()
+            .iter()
+            .any(|line| line == CONFLICT_COPY_MESSAGE)
+    );
+    assert!(!has_tab(&env.workspace.clone(), &id, &mut env.cx));
+    assert!(!env.is_open(&id));
+}
+
+#[gpui::test]
+async fn a_note_being_deleted_does_not_open(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    // A note whose tab is open, and one whose tab is closed and buffer dropped.
+    let (open_view, open_id) = written_note(&mut env, "open tab");
+    drop(open_view);
+    let (closed_view, closed_id) = written_note(&mut env, "closed tab");
+    env.close(closed_view).await;
+    assert!(!env.is_open(&closed_id));
+
+    // Enter on the list row of the closed note, after the yes but before the list redraws.
+    let list = list(&mut env);
+    let ids = row_ids(&mut env, &list);
+    let row = ids
+        .iter()
+        .position(|row| *row == closed_id)
+        .expect("the note is listed");
+    for _ in 0..row {
+        env.cx.dispatch_action(menu::SelectNext);
+    }
+    env.cx.run_until_parked();
+    yes_lands(&mut env, &closed_id);
+    env.cx.dispatch_action(scratch_list::Open);
+    // And the open tab's note is asked for again after its yes.
+    yes_lands(&mut env, &open_id);
+    let reopening = env.notes.update(&mut env.cx, |notes, cx| {
+        notes.open_buffer(open_id.clone(), cx)
+    });
+    env.cx.run_until_parked();
+
+    let error = reopening.await.expect_err("the open tab's note is refused");
+    assert_eq!(error.to_string(), BEING_DELETED_MESSAGE);
+    assert!(
+        env.echoed()
+            .iter()
+            .any(|line| line == BEING_DELETED_MESSAGE),
+        "{:?}",
+        env.echoed()
+    );
+    assert!(note_files(&env).is_empty(), "{:?}", note_files(&env));
+    for id in [&open_id, &closed_id] {
+        assert!(!has_tab(&env.workspace.clone(), id, &mut env.cx));
+        assert!(!env.is_open(id));
+    }
+
+    // Once deleted, the id opens again as an empty note that saves.
+    let opening = env
+        .workspace
+        .update_in(&mut env.cx, |workspace, window, cx| {
+            let pane = workspace.active_pane().clone();
+            crate::open_note(workspace, pane, closed_id.clone(), window, cx)
+        });
+    env.cx.run_until_parked();
+    let view = opening.await.expect("the deleted note's id opens again");
+    assert_eq!(env.text(&view), "");
+    env.type_text(&view, "again");
+    env.advance(DELAY);
+    assert_eq!(env.file(&closed_id).as_deref(), Some("again"));
+}
+
+#[gpui::test]
+async fn a_failed_deletion_saves_the_edits_not_saved_yet(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let (view, id) = written_note(&mut env, "first");
+    env.type_text(&view, " unsaved");
+    drop(view);
+    assert!(env.notes.read_with(&env.cx, |notes, _| notes.pending(&id)));
+    env.notes
+        .read_with(&env.cx, |notes, _| notes.fail_deletes(Some("disk is full")));
+    assert!(ask(&mut env).is_some());
+    answer(&mut env, "yes");
+
+    let expected = format!("{NOT_DELETED_PREFIX}disk is full");
+    assert!(env.echoed().contains(&expected), "{:?}", env.echoed());
+    assert_eq!(env.file(&id).as_deref(), Some("first unsaved"));
+    assert!(env.entry(&id).is_some());
+    assert!(!is_deleted(&mut env, &id));
+    assert!(!has_tab(&env.workspace.clone(), &id, &mut env.cx));
+    assert!(!env.is_open(&id), "the buffer is dropped once saved");
 }
 
 #[gpui::test]
@@ -382,7 +534,7 @@ async fn a_failed_removal_echoes_and_keeps_the_file_and_entry(cx: &mut TestAppCo
     let mut env = setup(cx).await;
     let (_, id) = written_note(&mut env, "keep me");
     env.notes
-        .read_with(&env.cx, |notes, _| notes.fail_writes(Some("disk is full")));
+        .read_with(&env.cx, |notes, _| notes.fail_deletes(Some("disk is full")));
     assert!(ask(&mut env).is_some());
     answer(&mut env, "yes");
 
@@ -395,7 +547,7 @@ async fn a_failed_removal_echoes_and_keeps_the_file_and_entry(cx: &mut TestAppCo
     assert!(!has_tab(&env.workspace.clone(), &id, &mut env.cx));
 
     env.notes
-        .read_with(&env.cx, |notes, _| notes.fail_writes(None));
+        .read_with(&env.cx, |notes, _| notes.fail_deletes(None));
     let list = list(&mut env);
     assert_eq!(row_ids(&mut env, &list), vec![id.clone()]);
     env.cx.dispatch_action(scratch_list::Open);
