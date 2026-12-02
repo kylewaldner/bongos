@@ -649,7 +649,7 @@ async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `emacs` commands, with the palette text of each.
-const EMACS_ACTIONS: [(&str, &str); 71] = [
+const EMACS_ACTIONS: [(&str, &str); 74] = [
     ("emacs::KeyboardQuit", "emacs: keyboard quit"),
     ("emacs::ForwardWord", "emacs: forward word"),
     ("emacs::BackwardWord", "emacs: backward word"),
@@ -745,6 +745,9 @@ const EMACS_ACTIONS: [(&str, &str); 71] = [
     ("emacs::YankRectangle", "emacs: yank rectangle"),
     ("emacs::KeepRectangle", "emacs: keep rectangle"),
     ("emacs::ToggleMetaKey", "emacs: toggle meta key"),
+    ("emacs::ForwardSentence", "emacs: forward sentence"),
+    ("emacs::BackwardSentence", "emacs: backward sentence"),
+    ("emacs::KillSentence", "emacs: kill sentence"),
 ];
 
 #[gpui::test]
