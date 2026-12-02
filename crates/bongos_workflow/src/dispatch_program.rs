@@ -181,6 +181,12 @@ impl NodeKind for ProgramNodes {
             script,
             output: definition_node.output.clone(),
             schema: definition_node.schema.clone(),
+            failure_reasons: node
+                .definition
+                .failure_reasons
+                .iter()
+                .map(|decl| (decl.name.clone(), decl.class))
+                .collect(),
             permissions,
             caps: ProgramCaps::resolve(definition_node, &inputs.programs),
             polls: definition_node

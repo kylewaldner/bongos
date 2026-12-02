@@ -1409,3 +1409,17 @@ fn a_wait_needs_the_environment_class() {
         "only valid for the environment class",
     );
 }
+
+#[test]
+fn a_declared_engine_field_in_a_result_is_an_error() {
+    let text = mutate(
+        "output = { notes = { type = \"text\" } }",
+        "output = { notes = { type = \"text\" }, bongos_x = { type = \"text\", optional = true } }",
+    );
+    assert_error(
+        &text,
+        Some("fix"),
+        "bongos_x",
+        "names starting with `bongos_` belong to the engine",
+    );
+}

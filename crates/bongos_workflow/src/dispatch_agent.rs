@@ -21,7 +21,8 @@ use crate::runtime::{Finish, NodeStart, RunBinding};
 use crate::task_link::{project_system_text, prompt_scope, system_text};
 use crate::worktrees::{Git, branch_worktree_path, create_branch};
 use bongos_unattended_model::usage::RESUME_PROMPT;
-use bongos_workflow_model::definition::AgentKind;
+use bongos_workflow_model::OutputSchema;
+use bongos_workflow_model::definition::{AgentKind, OutputField, ResultMode};
 
 /// Runs Claude agent nodes through one [`ClaudeRunner`], built from the snapshot's CLI check.
 #[derive(Default)]
@@ -82,13 +83,20 @@ impl NodeKind for AgentNodes {
         // A try that resumes its session after a usage limit is told only to go on; one whose
         // CLI cannot resume starts a new session with the whole prompt.
         let session = session_for(node.resume.as_deref(), &cli);
-        let prompt = match &session {
+        let fenced = node.definition.result == ResultMode::Fenced;
+        let mut prompt = match &session {
             Session::Resume(_) => RESUME_PROMPT.to_string(),
             Session::New(_) => render_node_prompt(node, binding)
                 .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?,
         };
-        let system = system_for(binding)
+        let mut system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        let engine_text = inputs
+            .unattended_texts
+            .for_run(binding.setup.facts.unattended);
+        if !engine_text.trim().is_empty() {
+            system = format!("{}\n\n{}\n", system.trim_end(), engine_text.trim_end());
+        }
         let worktree = node_worktree(key, binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let schema_text = schema_text(
@@ -97,6 +105,13 @@ impl NodeKind for AgentNodes {
             definition_node,
         )
         .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        // Every agent node's schema also offers the engine-owned optional fields.
+        let schema = with_engine_fields(&schema_text, definition_node.schema.fields())
+            .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
+        let schema_text = schema.document().to_string();
+        if fenced && matches!(session, Session::New(_)) {
+            prompt = fenced_prompt(&prompt, &schema);
+        }
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
         let confinement = if inputs.agent_confinement.agent_steps {
             let (host_git, tree_git) = host_git(binding, &worktree)
@@ -115,7 +130,7 @@ impl NodeKind for AgentNodes {
         let claude_node = ClaudeNode {
             caps,
             output: definition_node.output.clone(),
-            schema: definition_node.schema.clone(),
+            schema: std::sync::Arc::new(schema),
             schema_text,
             mcp_exclude: inputs.mcp_exclude.clone(),
             mcp_installed: inputs
@@ -134,6 +149,7 @@ impl NodeKind for AgentNodes {
             usage_limit_patterns: inputs.usage_limit_patterns.clone(),
             confinement,
             env: binding.setup.env_edits(),
+            fenced,
         };
         self.runner_for(cli, inputs)
             .start(node.run, key, node.try_number, claude_node)
@@ -151,6 +167,24 @@ impl NodeKind for AgentNodes {
             runner.stop(tries);
         }
     }
+}
+
+/// The schema in `text`, compiled with the declared `fields` and the engine-owned agent fields.
+fn with_engine_fields(text: &str, fields: &[OutputField]) -> Result<OutputSchema, String> {
+    let document: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("the node's schema file: {error}"))?;
+    OutputSchema::compile(document, fields.to_vec())?.with_engine_fields(false)
+}
+
+/// The prompt of a `result = "fenced"` node: the prompt, then the schema and the instruction to
+/// end with one fenced json block.
+pub(crate) fn fenced_prompt(prompt: &str, schema: &OutputSchema) -> String {
+    let document =
+        serde_json::to_string_pretty(schema.document()).unwrap_or_else(|_| "{}".to_string());
+    format!(
+        "{}\n\nYour result must be one JSON object that matches this JSON schema:\n\n```json\n{document}\n```\n\nWhen you are done, end with one fenced json block holding the result, and write nothing after it.\n",
+        prompt.trim_end()
+    )
 }
 
 /// The session a try runs in: the one it resumes when its CLI offers `--resume`, else a new one.

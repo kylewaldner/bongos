@@ -8,6 +8,8 @@ mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
 #[cfg(test)]
+mod texts_tests;
+#[cfg(test)]
 mod usage_waits_tests;
 #[cfg(test)]
 mod wait_command_tests;
@@ -28,6 +30,7 @@ use settings::{Settings as _, SettingsStore};
 pub mod engine_waits;
 pub mod lane_waits;
 pub mod participant;
+pub mod texts;
 pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;

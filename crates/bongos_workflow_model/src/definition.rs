@@ -30,6 +30,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "ends",
     "graph_edits",
     "failure_reasons",
+    "result",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -125,6 +126,18 @@ pub struct Definition {
     pub graph_edits: Option<GraphEditsDecl>,
     /// The `[failure_reasons]` table: reasons this workflow adds, in line order.
     pub failure_reasons: Vec<FailureReasonDecl>,
+    /// How a Claude agent node hands its result back (`result`).
+    pub result: ResultMode,
+}
+
+/// How an agent's result reaches the engine (`result`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResultMode {
+    /// The CLI's structured output (`--json-schema`); the default.
+    #[default]
+    Structured,
+    /// No `--json-schema`: the prompt ends with the schema and asks for one fenced json block.
+    Fenced,
 }
 
 /// One reason declared in `[failure_reasons]`.
@@ -527,6 +540,8 @@ struct RawDefinition {
     graph_edits: Option<Spanned<RawGraphEdits>>,
     #[serde(default)]
     failure_reasons: HashMap<String, Spanned<RawFailureReason>>,
+    #[serde(default)]
+    result: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -822,6 +837,18 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         .collect::<Result<Vec<_>, _>>()?;
     failure_reasons.sort_by_key(|decl| (decl.line, decl.name.clone()));
 
+    let result = match raw.result.as_ref().map(|mode| mode.get_ref().as_str()) {
+        None | Some("structured") => ResultMode::Structured,
+        Some("fenced") => ResultMode::Fenced,
+        Some(other) => {
+            let line = raw.result.as_ref().map_or(1, |mode| lines.line_of(mode));
+            return Err(ParseError {
+                line,
+                message: format!("unknown result '{other}'; use structured or fenced"),
+            });
+        }
+    };
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -837,6 +864,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         unknown_keys,
         graph_edits,
         failure_reasons,
+        result,
     })
 }
 

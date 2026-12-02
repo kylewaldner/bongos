@@ -353,6 +353,22 @@ impl<'a> Validator<'a> {
             }
         }
 
+        for node in &definition.nodes {
+            for field in &node.output {
+                if field.name.starts_with(crate::schema::ENGINE_FIELD_PREFIX) {
+                    self.error(
+                        Some(&node.name),
+                        field.line,
+                        format!(
+                            "output field '{}': names starting with `{}` belong to the engine",
+                            field.name,
+                            crate::schema::ENGINE_FIELD_PREFIX
+                        ),
+                    );
+                }
+            }
+        }
+
         if definition.instances == Some(0) {
             self.error(
                 None,
