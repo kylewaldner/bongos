@@ -189,7 +189,7 @@ pub async fn write_last_opened(
         .await
 }
 
-fn is_link(kind: &NoteKind) -> bool {
+pub(crate) fn is_link(kind: &NoteKind) -> bool {
     matches!(
         kind,
         NoteKind::Link | NoteKind::NotionPage | NoteKind::NotionDatabase
@@ -219,7 +219,7 @@ pub(crate) fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Works
 }
 
 /// Whether `entry` of `scope` is human-only, by the artifacts of the scope's task in `tree`.
-fn locked_in(tree: &WorkTree, scope: &Scope, entry: &Entry) -> bool {
+pub(crate) fn locked_in(tree: &WorkTree, scope: &Scope, entry: &Entry) -> bool {
     tree.task_by_dir(&scope_dir(scope)).is_some_and(|task| {
         human_only(task, std::slice::from_ref(&entry.path)).contains(&entry.path)
     })
