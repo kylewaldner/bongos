@@ -76,6 +76,24 @@ const STACKS: &[&[&str]] = &[
     ],
 ];
 
+/// The actions menu of the file and text finders (`Picker > menu`). A binding whose context names
+/// `Picker > menu` is also checked there.
+const MENU_STACKS: &[&[&str]] = &[
+    &["Workspace", "FileFinder", "Picker", "menu"],
+    &["Workspace", "TextFinder", "Picker", "menu"],
+];
+
+/// The items of the finders' actions menu: reachable by clicking or confirming them there.
+const ACTIONS_MENU_ITEMS: &[&str] = &[
+    "pane::SplitLeft",
+    "pane::SplitRight",
+    "pane::SplitUp",
+    "pane::SplitDown",
+];
+
+/// Actions a finder forwards to another one: reachable where the other one is.
+const FORWARDED: &[(&str, &str)] = &[("file_finder::SelectPrevious", "menu::SelectPrevious")];
+
 /// Contexts where `M-x` cannot reach an action: opening the palette takes focus from a picker
 /// or a menu, and a picker-only action cannot run from it.
 const NO_PALETTE: &[&str] = &["Picker", "FileFinder", "TextFinder", "menu"];
@@ -359,6 +377,7 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
     }
 
     let mut failures = Vec::new();
+    let mut checked_in_menu = 0;
     for (context, keys, action) in dropped {
         let (name, data) = match &action {
             Value::Null => continue,
@@ -387,19 +406,7 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
             continue;
         };
         let by_menu = menus.iter().any(|item| item.partial_eq(action.as_ref()));
-        let by_key = keymap.bindings_for_action(action.as_ref()).any(|binding| {
-            let (resolved, _) = keymap.bindings_for_input(
-                &binding
-                    .keystrokes()
-                    .iter()
-                    .map(|keystroke| keystroke.inner().clone())
-                    .collect::<Vec<_>>(),
-                &stack(contexts),
-            );
-            resolved
-                .first()
-                .is_some_and(|winner| winner.action().partial_eq(action.as_ref()))
-        });
+        let by_key = by_key_in(&keymap, action.as_ref(), contexts);
         let by_palette = contexts.first() == Some(&"Workspace")
             && !contexts.iter().any(|context| {
                 NO_PALETTE
@@ -410,12 +417,58 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
         if !(by_menu || by_key || by_palette) {
             failures.push(format!("`{context}` {keys} {name} in {contexts:?}"));
         }
+        // A binding that also names the finders' actions menu must stay reachable there.
+        if context.contains("Picker > menu") {
+            for contexts in MENU_STACKS.iter().filter(|contexts| {
+                let contexts = stack(contexts);
+                predicate
+                    .as_ref()
+                    .is_some_and(|predicate| predicate.eval(&contexts))
+            }) {
+                checked_in_menu += 1;
+                let forwarded =
+                    FORWARDED
+                        .iter()
+                        .filter(|(from, _)| *from == name)
+                        .any(|(_, to)| {
+                            let to = cx.update(|cx| cx.build_action(to, None)).unwrap();
+                            by_key_in(&keymap, to.as_ref(), contexts)
+                        });
+                if !(ACTIONS_MENU_ITEMS.contains(&name.as_str())
+                    || by_key_in(&keymap, action.as_ref(), contexts)
+                    || forwarded)
+                {
+                    failures.push(format!("`{context}` {keys} {name} in {contexts:?}"));
+                }
+            }
+        }
     }
+    assert!(
+        checked_in_menu > 0,
+        "no binding was checked in a menu stack"
+    );
     assert!(
         failures.is_empty(),
         "dropped and unreachable under Command as Meta:\n{}",
         failures.join("\n")
     );
+}
+
+/// Whether some key bound to `action` resolves to it first in the stack `contexts`.
+fn by_key_in(keymap: &Keymap, action: &dyn Action, contexts: &[&str]) -> bool {
+    keymap.bindings_for_action(action).any(|binding| {
+        let (resolved, _) = keymap.bindings_for_input(
+            &binding
+                .keystrokes()
+                .iter()
+                .map(|keystroke| keystroke.inner().clone())
+                .collect::<Vec<_>>(),
+            &stack(contexts),
+        );
+        resolved
+            .first()
+            .is_some_and(|winner| winner.action().partial_eq(action))
+    })
 }
 
 #[gpui::test]
@@ -488,6 +541,99 @@ async fn option_linux_vscode_and_vim_are_untouched(cx: &mut TestAppContext) {
             Some("picker::ToggleActionsMenu"),
             "{base:?}"
         );
+    }
+}
+
+/// The Emacs keys added for surfaces the swallow rule leaves keyless, as `(keys, action)`.
+const COMMAND_META_KEYS: &[(&str, &str)] = &[
+    ("ctrl-c a", "picker::ToggleActionsMenu"),
+    ("ctrl-c a", "recent_projects::ToggleActionsMenu"),
+    ("ctrl-c n", "toolchain::AddToolchain"),
+    ("ctrl-c ,", "settings_editor::OpenCurrentFile"),
+    ("ctrl-c p", "file_finder::SelectPrevious"),
+    ("ctrl-c j", "pane::SplitDown"),
+    ("ctrl-c k", "pane::SplitUp"),
+];
+
+#[gpui::test]
+async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    const PICKER_LIST: [&str; 3] = ["Workspace", "Picker", "menu"];
+    const FILE_FINDER_MENU: [&str; 4] = ["Workspace", "FileFinder", "Picker", "menu"];
+    let has_key = |bindings: &[KeyBinding], keys: &str, action: &str| {
+        rows(bindings)
+            .iter()
+            .any(|(_, bound, name)| bound == keys && name == action)
+    };
+
+    // Elsewhere none of the keys is bound, and `ctrl-c` keeps what it did before them.
+    for (base, macos, meta) in [
+        (BaseKeymap::Emacs, true, MetaModifier::Alt),
+        (BaseKeymap::Emacs, false, MetaModifier::Alt),
+        (BaseKeymap::Emacs, false, MetaModifier::Command),
+        (BaseKeymap::VSCode, true, MetaModifier::Command),
+        (BaseKeymap::VSCode, true, MetaModifier::Alt),
+        (BaseKeymap::Vim, true, MetaModifier::Command),
+        (BaseKeymap::Vim, true, MetaModifier::Alt),
+    ] {
+        let bindings = load(base, macos, meta, cx);
+        for (keys, action) in COMMAND_META_KEYS {
+            assert!(
+                !has_key(&bindings, keys, action),
+                "{keys} {action} under {base:?} macos={macos} {meta:?}"
+            );
+        }
+        let keymap = Keymap::new(bindings);
+        if base == BaseKeymap::Emacs {
+            assert_eq!(
+                first(&keymap, "ctrl-c a", &PICKER),
+                Some("emacs::CopyFromAbove"),
+                "{base:?} macos={macos} {meta:?}"
+            );
+        } else {
+            // In VS Code and Vim `ctrl-c` cancels a picker at once, without waiting for a key.
+            for contexts in [
+                &PICKER[..],
+                &FILE_FINDER_FIELD[..],
+                &TEXT_FINDER_FIELD[..],
+                &PICKER_LIST[..],
+            ] {
+                assert_eq!(
+                    super::keybinding_profile_tests::resolve(&keymap, "ctrl-c", contexts),
+                    (vec!["menu::Cancel"], false),
+                    "{base:?} {meta:?} {contexts:?}"
+                );
+            }
+        }
+    }
+
+    // Under Command as Meta they resolve, and `ctrl-c` still cancels a menu at once.
+    let bindings = mac_emacs(MetaModifier::Command, cx);
+    for (keys, action) in COMMAND_META_KEYS {
+        assert!(has_key(&bindings, keys, action), "{keys} {action}");
+    }
+    let keymap = Keymap::new(bindings);
+    assert_eq!(
+        first(&keymap, "ctrl-c a", &PICKER),
+        Some("picker::ToggleActionsMenu")
+    );
+    assert_eq!(
+        first(&keymap, "ctrl-c j", &FILE_FINDER_FIELD),
+        Some("pane::SplitDown")
+    );
+    assert_eq!(
+        first(&keymap, "ctrl-c k", &TEXT_FINDER_FIELD),
+        Some("pane::SplitUp")
+    );
+    assert_eq!(
+        first(&keymap, "ctrl-c a", &EDITOR),
+        Some("emacs::CopyFromAbove")
+    );
+    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..]] {
+        let (actions, pending) =
+            super::keybinding_profile_tests::resolve(&keymap, "ctrl-c", contexts);
+        assert_eq!(actions.first(), Some(&"menu::Cancel"), "{contexts:?}");
+        assert!(!pending, "{contexts:?}");
     }
 }
 

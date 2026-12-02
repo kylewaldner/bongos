@@ -321,8 +321,19 @@ pub fn profile_keymap_for_platform(
         }
     }
     parts.push(overrides);
+    if command && macos && base == BaseKeymap::Emacs {
+        // Emacs keys for the surfaces whose Command chords the swallow rule unbinds; only this
+        // profile loads them.
+        parts.push(KeymapPart::asset(
+            COMMAND_META_KEYMAP_PATH,
+            KeybindSource::Default,
+        ));
+    }
     parts
 }
+
+/// The keymap part loaded only on macOS with the Emacs base keymap and Command as Meta.
+pub const COMMAND_META_KEYMAP_PATH: &str = "keymaps/macos/emacs-command-meta.json";
 
 /// Which key acts as Meta on macOS while the base keymap is Emacs.
 ///
@@ -489,6 +500,38 @@ mod tests {
                 MetaModifier::Alt
             )
         );
+    }
+
+    #[test]
+    fn command_meta_part_loads_only_for_macos_emacs_under_command() {
+        for base in [
+            BaseKeymap::Emacs,
+            BaseKeymap::VSCode,
+            BaseKeymap::Vim,
+            BaseKeymap::None,
+        ] {
+            for macos in [false, true] {
+                for meta in [MetaModifier::Alt, MetaModifier::Command] {
+                    let parts = profile_keymap_for_platform(base, false, macos, meta);
+                    let loaded = parts.iter().any(|part| {
+                        matches!(part, KeymapPart::Asset { path, .. } if *path == COMMAND_META_KEYMAP_PATH)
+                    });
+                    let expected =
+                        base == BaseKeymap::Emacs && macos && meta == MetaModifier::Command;
+                    assert_eq!(loaded, expected, "{base:?} macos={macos} {meta:?}");
+                    if expected {
+                        assert!(
+                            matches!(
+                                parts.last(),
+                                Some(KeymapPart::Asset { path, transform: PartTransform::None, .. })
+                                    if *path == COMMAND_META_KEYMAP_PATH
+                            ),
+                            "loaded last and untransformed"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

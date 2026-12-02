@@ -1,0 +1,48 @@
+// Emacs keys for the actions whose Command chords the swallow rule unbinds when Command is Meta.
+// Loaded only on macOS with the Emacs base keymap and Command as Meta, after the overrides, so
+// these rows never exist under Option as Meta, VS Code, Vim or Linux.
+//
+// None of them sits in a `menu` context: `ctrl-c` in a menu or a picker list cancels it at once
+// and must not wait for a second key.
+[
+  {
+    // Shadows `emacs::CopyFromAbove` (`ctrl-c a` in `Editor`) in picker query editors only.
+    "context": "Picker > Editor",
+    "bindings": {
+      "ctrl-c a": "picker::ToggleActionsMenu",
+    },
+  },
+  {
+    "context": "RecentProjects > Picker > Editor",
+    "bindings": {
+      "ctrl-c a": "recent_projects::ToggleActionsMenu",
+    },
+  },
+  {
+    "context": "ToolchainSelector > Picker > Editor",
+    "bindings": {
+      "ctrl-c n": "toolchain::AddToolchain",
+    },
+  },
+  {
+    "context": "SettingsWindow",
+    "bindings": {
+      "ctrl-c ,": "settings_editor::OpenCurrentFile",
+    },
+  },
+  {
+    "context": "FileFinder > Picker > Editor",
+    "bindings": {
+      "ctrl-c p": "file_finder::SelectPrevious",
+      "ctrl-c j": "pane::SplitDown",
+      "ctrl-c k": "pane::SplitUp",
+    },
+  },
+  {
+    "context": "TextFinder > Picker > Editor",
+    "bindings": {
+      "ctrl-c j": "pane::SplitDown",
+      "ctrl-c k": "pane::SplitUp",
+    },
+  },
+]
