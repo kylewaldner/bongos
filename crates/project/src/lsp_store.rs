@@ -5099,6 +5099,11 @@ impl LspStore {
         let buffer = buffer_handle.read(cx);
         // A fundamental buffer keeps plain text until the mode is turned off.
         if buffer.is_fundamental() {
+            // A registry reload clears every buffer's language first, so put
+            // plain text back.
+            if buffer.language() != Some(&*language::PLAIN_TEXT) {
+                self.set_language_for_buffer(buffer_handle, language::PLAIN_TEXT.clone(), cx);
+            }
             return None;
         }
         let file = buffer.file()?;
@@ -5137,7 +5142,8 @@ impl LspStore {
     /// plain text and leaves every language server; while it stays on,
     /// language detection, server registration and save-time formatting skip
     /// it. Off, the buffer's language is detected again and it rejoins its
-    /// servers.
+    /// servers. Fundamental mode covers local projects only; a remote or
+    /// collaboration guest buffer is not forwarded to the host.
     pub fn set_fundamental(&mut self, buffer: &Entity<Buffer>, on: bool, cx: &mut Context<Self>) {
         if buffer.read(cx).is_fundamental() == on {
             return;

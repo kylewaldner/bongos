@@ -210,6 +210,21 @@ async fn test_detection_keeps_plain_text_while_fundamental(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn test_registry_reload_keeps_plain_text_while_fundamental(cx: &mut TestAppContext) {
+    let env = setup("fun main() {}\n", cx).await;
+    set_fundamental(&env, true, cx);
+
+    let before = env.registry.reload_count();
+    env.registry.reload();
+    cx.run_until_parked();
+    assert!(env.registry.reload_count() > before);
+
+    assert!(is_fundamental(&env.buffer, cx));
+    assert_eq!(language_name(&env.buffer, cx), Some("Plain Text".into()));
+    assert_eq!(server_count(&env, cx), 0);
+}
+
+#[gpui::test]
 async fn test_save_of_fundamental_buffer_is_not_formatted(cx: &mut TestAppContext) {
     let env = setup("fun main() {}   ", cx).await;
 
