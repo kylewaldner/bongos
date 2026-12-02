@@ -59,7 +59,7 @@ mod tests {
         // total 110, keep 75, target drop 35, next line start is 40.
         let trim = trim_plan(100, 10, 100, &head).unwrap();
         assert_eq!(trim.drop_bytes, 40);
-        assert_eq!(&head[..trim.drop_bytes].as_bytes()[39], &b'\n');
+        assert_eq!(&head.as_bytes()[..trim.drop_bytes][39], &b'\n');
     }
 
     #[test]
