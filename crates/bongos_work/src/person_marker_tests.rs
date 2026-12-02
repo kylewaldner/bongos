@@ -31,6 +31,8 @@ const ALLOWED: &[&str] = &[
     "bongos_project_profile/src/install_view.rs",
     // `project profile: new` makes a working copy as the person who pressed the key.
     "bongos_project_profile/src/actions.rs",
+    // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
+    "bongos_notes/src/commands.rs",
 ];
 
 /// The one file that defines `from_action`.

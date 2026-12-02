@@ -11,8 +11,8 @@ pub mod rows;
 pub mod scan;
 
 pub use dates::format_modified;
-pub use link::{LinkKind, NoteLink, infer_kind};
-pub use ops::{add_link, create_note, rename_title, set_default};
+pub use link::{LinkKind, NoteLink, TITLE_PENDING_KEY, infer_kind};
+pub use ops::{add_link, create_note, rename_title, replace_url_title, set_default};
 pub use refs::{Resolution, resolve};
 pub use rows::{PrefixChoice, Row, Scope, ScopeListing, rows};
 pub use scan::{

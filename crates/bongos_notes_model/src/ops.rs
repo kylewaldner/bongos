@@ -71,6 +71,24 @@ pub fn add_link(dir: &Path, link: &NoteLink, taken_keys: &[String]) -> io::Resul
     Ok(path)
 }
 
+/// Replaces the title of the link record at `path` with `title`, only while it still equals the
+/// record's url (the title a link gets when none was given). Returns whether it was replaced.
+pub fn replace_url_title(path: &Path, title: &str) -> io::Result<bool> {
+    let text = fs::read_to_string(path)?;
+    let mut link = NoteLink::parse(&text)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if link.title != link.url {
+        return Ok(false);
+    }
+    link.title = clean_title(title);
+    link.set_title_pending(false);
+    let text = link
+        .to_toml_string()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    write_atomic(path, text.as_bytes())?;
+    Ok(true)
+}
+
 /// Sets the title of the note at `path`: only the first ATX heading line (the one the title is
 /// read from) is rewritten, keeping its `#` level; the rest of the file is kept byte for byte.
 /// A note with no heading gets `# <title>` and a blank line at the top.

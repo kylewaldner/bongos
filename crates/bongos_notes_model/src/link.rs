@@ -33,6 +33,10 @@ fn schema_one() -> u32 {
     1
 }
 
+/// The key of a link record that marks a title which is only the url, to be replaced when the
+/// real title arrives.
+pub const TITLE_PENDING_KEY: &str = "title_pending";
+
 impl NoteLink {
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
@@ -40,6 +44,24 @@ impl NoteLink {
 
     pub fn to_toml_string(&self) -> Result<String, toml::ser::Error> {
         toml::to_string(self)
+    }
+
+    /// Whether the title is only the url, waiting for the real one.
+    pub fn title_pending(&self) -> bool {
+        self.extra
+            .get(TITLE_PENDING_KEY)
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Marks the title as waiting for the real one, or clears the mark.
+    pub fn set_title_pending(&mut self, pending: bool) {
+        if pending {
+            self.extra
+                .insert(TITLE_PENDING_KEY.to_string(), toml::Value::Boolean(true));
+        } else {
+            self.extra.remove(TITLE_PENDING_KEY);
+        }
     }
 
     /// The stored kind, else the kind inferred from the url, else a generic link.
