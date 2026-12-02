@@ -83,6 +83,16 @@ pub struct TreeEntry {
     pub path: String,
 }
 
+/// One commit of a first-parent listing, as `git rev-list --parents --timestamp` prints it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedCommit {
+    pub id: String,
+    /// The committer time, in seconds since the epoch.
+    pub committed_at: i64,
+    /// Every parent, the first one first.
+    pub parents: Vec<String>,
+}
+
 /// The environment variables that make git work on another repository, index, object store,
 /// configuration, history or attributes than the one in the directory it runs in, or read
 /// pathspecs differently. They are removed from the inherited environment of every command.
@@ -475,6 +485,47 @@ impl Git {
             rest = &rest[size + 1..];
         }
         Ok(contents)
+    }
+
+    /// The commits of `revision` (a commit or a range) following first parents only, newest
+    /// first, each with its committer time and all its parents, from one `git rev-list`.
+    pub async fn rev_list_first_parent(
+        &self,
+        directory: &Path,
+        revision: &str,
+    ) -> Result<Vec<ListedCommit>, GitError> {
+        let output = self
+            .run(
+                directory,
+                &[
+                    "rev-list",
+                    "--first-parent",
+                    "--parents",
+                    "--timestamp",
+                    revision,
+                ],
+            )
+            .await?;
+        output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut words = line.split_whitespace();
+                let committed_at = words.next().and_then(|time| time.parse().ok());
+                let id = words.next();
+                match (committed_at, id) {
+                    (Some(committed_at), Some(id)) => Ok(ListedCommit {
+                        id: id.to_string(),
+                        committed_at,
+                        parents: words.map(str::to_string).collect(),
+                    }),
+                    _ => Err(GitError::Failed {
+                        args: "rev-list --first-parent --parents --timestamp".to_string(),
+                        stderr: format!("unexpected output: {line}"),
+                    }),
+                }
+            })
+            .collect()
     }
 
     /// The commit id `revision` names.

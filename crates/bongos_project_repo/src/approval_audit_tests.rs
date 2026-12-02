@@ -19,10 +19,15 @@ use tempfile::TempDir;
 
 use crate::approval_tests::{commit, engine_request};
 use crate::landing::{LandOptions, LandingRecord};
+use crate::master_tests::{landed_project, split_by_outside_commit};
 use crate::test_support::{
-    FakeSigner, add_task, bare_fixture_project, keyboard, landed, new_copy, person, start, test_key,
+    FakeSigner, add_task, bare_fixture_project, fake_approvers, keyboard, landed, main_commit,
+    new_copy, outside_document, person, run_git, start, test_key,
 };
-use crate::{ApprovalAudit, ProjectRepo};
+use crate::{
+    ADOPTED_MERGE_DIFFERS, ApprovalAudit, MasterStatus, NO_LANDING_RECORD, ProjectRepo,
+    ROOT_CHANGED_SINCE_FIRST_LANDING, SplitResolution, StateApplyHooks,
+};
 
 fn enforced_project(root: &TempDir) -> ProjectRepo {
     let repo = bare_fixture_project(root);
@@ -194,6 +199,11 @@ fn a_squashed_landing_whose_commit_lost_its_trailers_fails_as_evidence_differs()
         &crate::Identity::default(),
     ))
     .unwrap();
+    // Master was moved to it too, so the commit on master is the one the record names.
+    run_git(
+        &repo,
+        &["update-ref", "refs/heads/main", &rewritten, &landing.commit],
+    );
     landing.commit = rewritten;
     let text = toml::to_string(&landing).unwrap();
     repo.writer_or_error()
@@ -404,4 +414,338 @@ fn it_runs_while_a_writer_holds_the_store() {
             .unwrap(),
         Some("yes".to_string())
     );
+}
+
+/// Commits on top of `main` with plain git, outside bongos, committed (and authored) at `at`,
+/// with `more_parents` after `main`'s tip (a merge when there is one), and moves `main` to it
+/// unless `move_main` is false. Returns the commit.
+fn plain_git_commit(
+    repo: &ProjectRepo,
+    message: &str,
+    at: DateTime<Utc>,
+    more_parents: &[&str],
+    move_main: bool,
+) -> String {
+    let main = main_commit(repo);
+    let tree = run_git(repo, &["rev-parse", &format!("{main}^{{tree}}")]);
+    let date = format!("{} +0000", at.timestamp());
+    let mut command = util::command::new_command(repo.git().binary());
+    command
+        .current_dir(&repo.location().repository)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_COMMITTER_DATE", &date)
+        .env("GIT_AUTHOR_DATE", &date)
+        .args([
+            "-c",
+            "user.name=someone",
+            "-c",
+            "user.email=someone@example.com",
+            "commit-tree",
+            &tree,
+            "-p",
+            &main,
+        ]);
+    for parent in more_parents {
+        command.args(["-p", parent]);
+    }
+    command.args(["-m", message]);
+    let output = block_on(command.output()).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let commit = String::from_utf8(output.stdout).unwrap().trim().to_string();
+    if move_main {
+        run_git(repo, &["update-ref", "refs/heads/main", &commit, &main]);
+    }
+    commit
+}
+
+/// The entries of the walk of `main`: (commit, state), oldest first.
+fn main_entries(audit: &ApprovalAudit) -> Vec<(String, LandingState)> {
+    audit
+        .landings
+        .iter()
+        .filter(|landing| landing.change_id.is_empty())
+        .map(|landing| (landing.commit.clone(), landing.state.clone()))
+        .collect()
+}
+
+fn unrecorded() -> LandingState {
+    LandingState::Failing {
+        claimed: String::new(),
+        reason: NO_LANDING_RECORD.to_string(),
+    }
+}
+
+#[test]
+fn a_plain_git_commit_on_main_fails() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    let change_id = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let plain = plain_git_commit(
+        &repo,
+        "edit with git",
+        start() + Duration::hours(1),
+        &[],
+        true,
+    );
+
+    let audit = audit(&repo);
+    assert_eq!(state_of(&audit, &change_id), LandingState::Ok);
+    assert_eq!(main_entries(&audit), vec![(plain, unrecorded())]);
+    assert_eq!((audit.checked, audit.failing), (2, 1), "{audit:?}");
+    assert_eq!(audit.summary(), "checked 2 approvals, 1 failing");
+}
+
+#[test]
+fn an_adopted_tip_and_an_intermediate_commit_of_its_range_pass() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let middle = outside_document(&repo, "one.md", "a first edit made with git");
+    let tip = outside_document(&repo, "two.md", "a second edit made with git");
+    let MasterStatus::Outside(seen) = block_on(repo.check_master()).unwrap() else {
+        panic!("expected an outside change");
+    };
+    assert_eq!(seen.commit, tip);
+    block_on(repo.approve_outside(
+        bongos_project_repo_model::PersonAtKeyboard::for_test(),
+        start(),
+    ))
+    .unwrap();
+    assert!(
+        repo.adopted_approval(&middle)
+            .unwrap()
+            .and_then(|row| row.signed)
+            .is_some()
+    );
+
+    let audit = audit(&repo);
+    assert_eq!(
+        main_entries(&audit),
+        vec![(middle, LandingState::Ok), (tip, LandingState::Ok)]
+    );
+    assert_eq!((audit.checked, audit.failing), (3, 0), "{audit:?}");
+}
+
+#[test]
+fn a_splits_merge_commit_passes_and_one_with_other_parents_fails() {
+    let root = TempDir::new().unwrap();
+    let (repo, remote) = landed_project(&root, &StateApplyHooks::new());
+    repo.set_approval_integrity_enforced(true);
+    let (_old, _new, outside) = split_by_outside_commit(&repo, &remote);
+    let merge = block_on(repo.resolve_split(
+        SplitResolution::KeepBongos,
+        bongos_project_repo_model::PersonAtKeyboard::for_test(),
+        start(),
+    ))
+    .unwrap()
+    .merge;
+    assert_eq!(main_commit(&repo), merge);
+    let before = audit(&repo);
+    assert_eq!(
+        main_entries(&before),
+        vec![(merge.clone(), LandingState::Ok)]
+    );
+
+    // A merge on top whose recorded row is the resolution's, of other parents.
+    let row = repo.adopted_approval(&merge).unwrap().expect("the row");
+    let other = plain_git_commit(
+        &repo,
+        "merge with git",
+        start() + Duration::hours(2),
+        &[&outside],
+        true,
+    );
+    let value = toml::Value::try_from(&row).unwrap();
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.kv(crate::adoption::ADOPTED_APPROVALS_NAMESPACE)
+                .put(&other, value.clone())
+        })
+        .unwrap();
+
+    let audit = audit(&repo);
+    assert_eq!(
+        main_entries(&audit),
+        vec![
+            (merge, LandingState::Ok),
+            (
+                other,
+                LandingState::Failing {
+                    claimed: person().name,
+                    reason: ADOPTED_MERGE_DIFFERS.to_string(),
+                }
+            ),
+        ]
+    );
+    assert_eq!(audit.failing, before.failing + 1, "{audit:?}");
+}
+
+#[test]
+fn a_commit_from_before_since_groups_apart_as_pre_feature() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let older = plain_git_commit(&repo, "old edit", start() - Duration::days(1), &[], true);
+    let newer = plain_git_commit(&repo, "new edit", start() + Duration::days(1), &[], true);
+
+    let audit = audit(&repo);
+    assert_eq!(
+        main_entries(&audit),
+        vec![(older, LandingState::PreFeature), (newer, unrecorded())]
+    );
+    assert_eq!(
+        (audit.checked, audit.pre_feature, audit.failing),
+        (3, 1, 1),
+        "{audit:?}"
+    );
+}
+
+#[test]
+fn a_merge_commit_is_followed_along_its_first_parent_only() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let side = plain_git_commit(&repo, "side edit", start() + Duration::hours(1), &[], false);
+    let merge = plain_git_commit(
+        &repo,
+        "merge with git",
+        start() + Duration::hours(2),
+        &[&side],
+        true,
+    );
+
+    let audit = audit(&repo);
+    assert_eq!(main_entries(&audit), vec![(merge, unrecorded())]);
+    assert!(!audit.landings.iter().any(|landing| landing.commit == side));
+}
+
+#[test]
+fn a_changed_approvers_root_fails() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    assert_eq!(audit(&repo).failing, 0);
+
+    let other_key = bongos_approvals_model::generate_pkcs8().unwrap();
+    repo.set_approval_verifiers(fake_approvers(|keys| {
+        keys.insert(
+            0,
+            bongos_approvals_model::FixedKey::trusted(
+                "someone else",
+                bongos_approvals_model::public_key(&other_key).unwrap(),
+            ),
+        );
+    }));
+
+    let audit = audit(&repo);
+    let root_failures: Vec<&LandingState> = audit
+        .landings
+        .iter()
+        .filter(|landing| landing.change_id.is_empty())
+        .map(|landing| &landing.state)
+        .collect();
+    assert_eq!(
+        root_failures,
+        vec![&LandingState::Failing {
+            claimed: String::new(),
+            reason: ROOT_CHANGED_SINCE_FIRST_LANDING.to_string(),
+        }]
+    );
+}
+
+#[test]
+fn the_walk_of_main_runs_while_a_writer_holds_the_store() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let plain = plain_git_commit(
+        &repo,
+        "edit with git",
+        start() + Duration::hours(1),
+        &[],
+        true,
+    );
+    let writer = repo.writer_or_error().unwrap();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    /// Releases the holder when dropped, so a panic in the scope cannot leave it waiting.
+    struct Release(std::sync::mpsc::Sender<()>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.send(()).ok();
+        }
+    }
+
+    let audit = std::thread::scope(|scope| {
+        let release = Release(release_tx);
+        let holder = scope.spawn(move || {
+            writer.transact(|tx| {
+                tx.set_meta("audit-test-held", "yes")?;
+                held_tx.send(()).unwrap();
+                release_rx.recv().ok();
+                Ok(())
+            })
+        });
+        held_rx.recv().unwrap();
+        let audit = audit(&repo);
+        drop(release);
+        holder.join().unwrap().unwrap();
+        audit
+    });
+
+    assert_eq!(main_entries(&audit), vec![(plain, unrecorded())]);
+    assert_eq!((audit.checked, audit.failing), (2, 1), "{audit:?}");
+}
+
+#[test]
+fn cancel_during_the_walk_of_main_returns_a_partial_result() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    let change_id = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    plain_git_commit(&repo, "first edit", start() + Duration::hours(1), &[], true);
+    plain_git_commit(
+        &repo,
+        "second edit",
+        start() + Duration::hours(2),
+        &[],
+        true,
+    );
+    let cancel = AtomicBool::new(false);
+
+    // Cancelled once the last landing is judged, before the first commit of `main`.
+    let audit = block_on(repo.verify_approvals_every(
+        1,
+        |_, _| cancel.store(true, Ordering::SeqCst),
+        &cancel,
+    ))
+    .unwrap();
+
+    assert!(audit.cancelled);
+    assert_eq!(main_entries(&audit), Vec::new());
+    assert_eq!(audit.landings.len(), 1);
+    assert_eq!(audit.landings[0].change_id, change_id);
+    assert_eq!(audit.summary(), "checked 1 approval (cancelled)");
+}
+
+#[test]
+fn re_pinning_the_approvers_root_changes_only_a_project_that_pinned_one() {
+    let root = TempDir::new().unwrap();
+    let unpinned = enforced_project(&root);
+    assert!(!unpinned.repin_approval_root("new-root").unwrap());
+    let pin = |repo: &ProjectRepo| {
+        repo.read_state(|read| read.meta(crate::integrity::APPROVAL_ROOT_KEY_ID_KEY))
+            .unwrap()
+    };
+    assert_eq!(pin(&unpinned), None);
+
+    approved_and_landed(&unpinned, "amber-otter-0001", "alpha", start());
+    let first = pin(&unpinned).expect("the first landing pinned the root");
+    assert!(!unpinned.repin_approval_root(&first).unwrap());
+    assert!(unpinned.repin_approval_root("new-root").unwrap());
+    assert_eq!(pin(&unpinned).as_deref(), Some("new-root"));
 }

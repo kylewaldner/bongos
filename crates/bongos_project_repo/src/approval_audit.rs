@@ -6,13 +6,17 @@
 //! writer of this or another process; a landing that commits after the read is not in it. Each
 //! landing is judged at its own landing time, against the trusted approvers' root its evidence
 //! names, and classified by [`classify`]. Nothing is written.
+//!
+//! After the landings, the commits on `main` since evidence started are walked along first
+//! parents: each one must be a landing's, or carry an adoption approval; one with neither went
+//! around landing and fails. Their entries follow the landings', with no change id.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use bongos_approvals_model::{
-    ApproverState, AuditInput, AuthorKind as GrantAuthorKind, ChangeFacts, EVIDENCE_DIFFERS,
+    ApproverState, AuditInput, AuthorKind as GrantAuthorKind, Basis, ChangeFacts, EVIDENCE_DIFFERS,
     Expected, GRANT_NOT_COVERING, LandedApproval, LandedEvidence, LandingState, RowState,
     SignedApproval, SignedGrant, TrustedApprovers, UnverifiedReason, WeakerReason, claimed,
     classify, covers, from_trailer, has_format_trailer, parse_trailer_text, verify_grant,
@@ -20,9 +24,11 @@ use bongos_approvals_model::{
 use bongos_project_repo_model::parse_trailers;
 use chrono::{DateTime, Utc};
 
+use crate::adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 use crate::approval::ApprovalRecord;
 use crate::changes::{ChangeRow, ChangeState};
-use crate::create::ProjectRepo;
+use crate::create::{MAIN_BRANCH, ProjectRepo};
+use crate::git::ListedCommit;
 use crate::grants::{APPROVAL_GRANTS_NAMESPACE, grant_kind, key_retired_by, read_grants};
 use crate::integrity::{
     APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY, root_changed, row_state,
@@ -32,6 +38,15 @@ use crate::state::{StateRead, StateStore};
 
 /// The failing reason of a landing whose commit could not be read.
 pub const COULD_NOT_READ_COMMIT: &str = "could not read the commit";
+/// The failing reason of a commit on `main` that neither landed nor was adopted.
+pub const NO_LANDING_RECORD: &str = "commit on main with no landing record or approval";
+/// The failing reason of the one entry made when `main` could not be listed.
+pub const COULD_NOT_READ_MAIN: &str = "could not read main";
+/// The failing reason of the one entry made when the trusted approvers' root is not the one the
+/// first landing with evidence recorded.
+pub const ROOT_CHANGED_SINCE_FIRST_LANDING: &str = "approvers root changed since the first landing";
+/// The failing reason of a merge commit whose adoption approval names other parents.
+pub const ADOPTED_MERGE_DIFFERS: &str = "merge commit's parents differ from its approval";
 
 /// How many landings are judged between two progress reports.
 pub const AUDIT_PROGRESS_EVERY: usize = 50;
@@ -48,8 +63,9 @@ pub struct AuditedLanding {
     pub approvers: Vec<ApproverState>,
 }
 
-/// The result of [`ProjectRepo::verify_approvals`]: each landing judged, oldest first, and the
-/// counts by state.
+/// The result of [`ProjectRepo::verify_approvals`]: each landing judged, oldest first, then the
+/// entries of the walk of `main` (with an empty change id: a changed root, `main` that could not
+/// be read, and each commit that is not a landing's, oldest first), and the counts by state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApprovalAudit {
     pub landings: Vec<AuditedLanding>,
@@ -122,6 +138,19 @@ struct AuditSnapshot {
     revocations: Vec<(String, Option<DateTime<Utc>>)>,
     since: Option<DateTime<Utc>>,
     pinned_root: Option<String>,
+    /// Every commit a landing record (current or older) or a landed row names, with what the
+    /// record says of it.
+    landed_commits: HashMap<String, LandedCommit>,
+    /// The adoption approvals by commit; `None` for one that does not read.
+    adopted: HashMap<String, Option<AdoptionRow>>,
+}
+
+/// What a landing record says of the commit it landed.
+#[derive(Default)]
+struct LandedCommit {
+    /// The commit `main` was at before; empty when unknown.
+    old: String,
+    squash: Option<bool>,
 }
 
 /// What the evidence's approval comes to, before classification.
@@ -143,8 +172,15 @@ fn time(text: &str) -> Result<DateTime<Utc>> {
 
 fn read_snapshot(read: &StateRead) -> Result<AuditSnapshot> {
     // Newest first: the first record of a change is its current one.
-    let mut records = std::collections::HashMap::new();
+    let mut records = HashMap::new();
+    let mut landed_commits = HashMap::new();
     for (change_id, text) in read.landings()? {
+        if let Ok(record) = toml::from_str::<LandingRecord>(&text) {
+            landed_commits.entry(record.commit).or_insert(LandedCommit {
+                old: record.old,
+                squash: record.squash,
+            });
+        }
         records.entry(change_id).or_insert(text);
     }
     let mut landings = Vec::new();
@@ -197,8 +233,21 @@ fn read_snapshot(read: &StateRead) -> Result<AuditSnapshot> {
             &b.row.change_id,
         ))
     });
+    for landing in &landings {
+        if !landing.commit.is_empty() {
+            landed_commits.entry(landing.commit.clone()).or_default();
+        }
+    }
+    let adopted = read
+        .kv(ADOPTED_APPROVALS_NAMESPACE)
+        .scan("")?
+        .into_iter()
+        .map(|(commit, value)| (commit, value.try_into::<AdoptionRow>().ok()))
+        .collect();
     let (grants, revocations) = read_grants(read.kv(APPROVAL_GRANTS_NAMESPACE).scan("")?);
     Ok(AuditSnapshot {
+        landed_commits,
+        adopted,
         landings,
         grants,
         revocations,
@@ -229,9 +278,10 @@ impl ProjectRepo {
     /// evidence its record holds against the trailers its commit carries, the signatures against
     /// the trusted approvers at the landing's time, a grant against the grants and revocations as
     /// they stood when it landed, and a squashed landing's patch id against the approved
-    /// version's. `progress` hears (judged, total) every [`AUDIT_PROGRESS_EVERY`] landings;
-    /// `cancel`, read between landings, stops the walk with what it judged so far. An error
-    /// means the store could not be read.
+    /// version's. Then the commits on `main` since evidence started that are not a landing's are
+    /// judged, along first parents. `progress` hears (judged, total) every
+    /// [`AUDIT_PROGRESS_EVERY`] landings; `cancel`, read between landings and between commits,
+    /// stops the walk with what it judged so far. An error means the store could not be read.
     pub async fn verify_approvals(
         &self,
         progress: impl FnMut(usize, usize),
@@ -287,7 +337,178 @@ impl ProjectRepo {
                 progress(index + 1, total);
             }
         }
+        if !audit.cancelled {
+            self.audit_main(&snapshot, trusted.as_deref(), cancel, &mut audit)
+                .await;
+        }
         Ok(audit)
+    }
+
+    /// The walk of `main` after the landings. With no `since` nothing is checked. The root of
+    /// the trusted approvers is compared with the first landing's; then `main`, read once, is
+    /// listed along first parents in one `git rev-list` down to the first landing with evidence
+    /// (excluded, with everything before it), and each commit is judged: a landing's commit (and,
+    /// for a landing that did not squash, the commits it brought down to its `old`) is the
+    /// landing pass's; an adopted one is judged by its adoption row; any other one committed at
+    /// or before `since` is pre-feature, and the rest fail. `cancel` is read between commits.
+    async fn audit_main(
+        &self,
+        snapshot: &AuditSnapshot,
+        trusted: Option<&dyn TrustedApprovers>,
+        cancel: &AtomicBool,
+        audit: &mut ApprovalAudit,
+    ) {
+        let Some(since) = snapshot.since else {
+            return;
+        };
+        // The landing that started evidence: the oldest with evidence from `since` on.
+        let first = snapshot
+            .landings
+            .iter()
+            .filter(|landing| landing.row.updated >= since)
+            .find_map(|landing| match &landing.evidence {
+                Ok(Some(evidence)) => Some((landing, evidence)),
+                _ => None,
+            });
+        let failing = |commit: String, at: DateTime<Utc>, reason: &str| AuditedLanding {
+            change_id: String::new(),
+            commit,
+            landed_at: at,
+            state: LandingState::Failing {
+                claimed: String::new(),
+                reason: reason.to_string(),
+            },
+            approvers: Vec::new(),
+        };
+        let first_root = first
+            .map(|(_, evidence)| evidence.root_key_id.as_str())
+            .or(snapshot.pinned_root.as_deref());
+        if root_changed(trusted, first_root) {
+            let (commit, at) = first.map_or((String::new(), since), |(landing, _)| {
+                (landing.commit.clone(), landing.row.updated)
+            });
+            audit.push(failing(commit, at, ROOT_CHANGED_SINCE_FIRST_LANDING));
+        }
+        let repository = &self.location.repository;
+        let listed = match self.git.rev_parse(repository, MAIN_BRANCH).await {
+            Ok(main) => self.git.rev_list_first_parent(repository, &main).await,
+            Err(error) => Err(error),
+        };
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(error) => {
+                log::error!("listing main for the approval audit: {error}");
+                audit.push(failing(String::new(), since, COULD_NOT_READ_MAIN));
+                return;
+            }
+        };
+        // Newest first, down to the first landing with evidence: what lies below it is older.
+        let stop = first.map(|(landing, _)| landing.commit.as_str());
+        let walked: Vec<&ListedCommit> = listed
+            .iter()
+            .take_while(|commit| Some(commit.id.as_str()) != stop)
+            .collect();
+        let mut covered = HashSet::new();
+        // The commit `main` was at before the landing last met, while its own commits are met.
+        let mut until: Option<&str> = None;
+        for commit in &walked {
+            if let Some(landed) = snapshot.landed_commits.get(&commit.id) {
+                covered.insert(commit.id.as_str());
+                // A squashed landing made one commit; another may have brought several.
+                until = (landed.squash != Some(true) && !landed.old.is_empty())
+                    .then_some(landed.old.as_str());
+                continue;
+            }
+            match until {
+                Some(old) if old == commit.id => until = None,
+                Some(_) => {
+                    covered.insert(commit.id.as_str());
+                }
+                None => {}
+            }
+        }
+        for commit in walked.into_iter().rev() {
+            if covered.contains(commit.id.as_str()) {
+                continue;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                audit.cancelled = true;
+                return;
+            }
+            let committed_at =
+                DateTime::from_timestamp(commit.committed_at, 0).unwrap_or(DateTime::UNIX_EPOCH);
+            let state = match snapshot.adopted.get(&commit.id) {
+                Some(Some(row)) => self.adopted_state(snapshot, commit, row, committed_at, trusted),
+                _ if committed_at <= since => LandingState::PreFeature,
+                _ => LandingState::Failing {
+                    claimed: String::new(),
+                    reason: NO_LANDING_RECORD.to_string(),
+                },
+            };
+            audit.push(AuditedLanding {
+                change_id: String::new(),
+                commit: commit.id.clone(),
+                landed_at: committed_at,
+                state,
+                approvers: Vec::new(),
+            });
+        }
+    }
+
+    /// The state of `commit` on `main`, adopted by `row`. The row being there passes: an
+    /// adoption records it under the adopted tip and each commit of its range, and a split's
+    /// resolution under its merge too, whose parents must then be the row's base and tip. A
+    /// signed line (an unsigned row was written while signed approvals were not enforced) must
+    /// verify for this adoption, as when it was taken.
+    fn adopted_state(
+        &self,
+        snapshot: &AuditSnapshot,
+        commit: &ListedCommit,
+        row: &AdoptionRow,
+        committed_at: DateTime<Utc>,
+        trusted: Option<&dyn TrustedApprovers>,
+    ) -> LandingState {
+        let failing = |reason: &str| LandingState::Failing {
+            claimed: row.name.clone(),
+            reason: reason.to_string(),
+        };
+        let merge = commit.parents.len() > 1;
+        if merge && commit.parents != [row.base.clone(), row.tip.clone()] {
+            return failing(ADOPTED_MERGE_DIFFERS);
+        }
+        let Some(line) = row.signed.as_deref() else {
+            return LandingState::Ok;
+        };
+        let expected = Expected {
+            project_id: self.location.id.clone(),
+            change_id: String::new(),
+            author_patch_id: String::new(),
+            basis: Basis::Adopt,
+        };
+        let at = time(&row.at).unwrap_or(committed_at);
+        let state = row_state(
+            Some(line),
+            &row.name,
+            "",
+            at,
+            trusted,
+            snapshot.pinned_root.as_deref(),
+            &expected,
+        );
+        let states_this = SignedApproval::from_line(line).is_ok_and(|signed| {
+            let statement = &signed.statement;
+            statement.commit == row.tip
+                && statement.base.as_deref() == Some(row.base.as_str())
+                && (merge || statement.adopted.contains(&commit.id))
+        });
+        match state {
+            RowState::Unverified { reason, .. } => failing(reason.text()),
+            _ if !states_this => failing(UnverifiedReason::OtherChange.text()),
+            RowState::Verified { .. } => LandingState::Ok,
+            RowState::Weaker { reason, .. } => LandingState::Weaker {
+                reason: reason.text().to_string(),
+            },
+        }
     }
 
     async fn audit_landing(
