@@ -33,13 +33,15 @@
 #      on work", and the run resumes the same session when that task's fake run merges.
 #   8. `bongos ledger jobs` and `bongos ledger throughput` print the night's rows.
 #   9. `supervision: progress report` runs on the fake runner and prints at most ten lines.
-# Known missing today, so the run fails at stage 2: environment probes, lane rechecks and cleanup
-# (stages 2 and 3); the tool-call policy hook (stage 4);
+# Known missing today, so the run fails at stage 4: the tool-call policy hook (stage 4);
 # decisions, verification and prerequisite waits (stages 5 to 7); the ledger and the progress report
 # (stages 8 and 9).
 # Fakes of the machine: the mount table and the free space the probes read come from the files
 # $RUN/mountinfo-53 and $RUN/free-53, named to the host by BONGOS_TEST_MOUNTINFO and
-# BONGOS_TEST_FREE_BYTES; nothing is mounted and no disk fills.
+# BONGOS_TEST_FREE_BYTES; nothing is mounted and no disk fills. A debug build reads them instead of
+# the system's: the mount table (a path under one of its mounts has that mount's device) and one
+# free-space figure for every path, both for the project profile's checks and for the environment
+# probes.
 # The scenario leaves the app and the host stopped, restores settings.json and never writes final.png.
 
 if [ -n "${stock:-}" ]; then
@@ -246,8 +248,9 @@ TOML
 # One lane per stage that needs a lane, each taking only its own work kind, so a stage that fails
 # leaves the others' tasks alone. The agent lanes run unattended; the mount and disk lanes run a program
 # job, which an unattended run may not run unsandboxed, so they are attended. The seed holds only what the build
-# validates today; stage 2 lands the drive's profile, the named directories and the cleanup hook
-# (LANE_TABLE_DRIVE), and stage 4 the project's tool-call policy.
+# validates today; the mount and disk lanes take no task until stage 2 lands the drive's profile, the
+# named directories, the cleanup hook and their work kinds (LANE_TABLE_DRIVE), and stage 4 the
+# project's tool-call policy.
 LANE_TABLE='schema = 1
 owner = "top"
 
@@ -281,12 +284,12 @@ state = ["ready", "in-progress"]
 workflow = "agent job"
 
 [rules.mount]
-work_kind = "mount"
+work_kind = "mount-later"
 state = ["ready", "in-progress"]
 workflow = "quick job"
 
 [rules.disk]
-work_kind = "disk"
+work_kind = "disk-later"
 state = ["ready", "in-progress"]
 workflow = "quick job"
 
@@ -304,6 +307,7 @@ t = t.replace("name = \"mount\"\ncount = 1\nrules = [\"mount\"]\nunattended = fa
               "name = \"mount\"\ncount = 1\nrules = [\"mount\"]\nunattended = false\n\n[kind.binding]\ndirs = [\"target\"]\n")
 t = t.replace("name = \"disk\"\ncount = 1\nrules = [\"disk\"]\nunattended = false\n",
               "name = \"disk\"\ncount = 1\nrules = [\"disk\"]\nunattended = false\n\n[kind.binding]\ndirs = [\"target\"]\n\n[kind.binding.hooks]\ncleanup = { run = \"lanes/hooks/cleanup.py\", timeout = \"2m\" }\n")
+t = t.replace("work_kind = \"mount-later\"", "work_kind = \"mount\"").replace("work_kind = \"disk-later\"", "work_kind = \"disk\"")
 print(t, end="")')
 
 # The agent job: one agent node whose prompt is the task's goal, then the merge.
@@ -673,7 +677,7 @@ git init -q -b main "$CODE"
 printf '# storefront\n' >"$CODE/README.md"
 git -C "$CODE" add README.md
 git -C "$CODE" "${GIT_ID[@]}" commit -qm "first commit"
-mkdir -p "$DRIVE"
+mkdir -p "$DRIVE/mount-1" "$DRIVE/disk-1"
 build_seed
 write_fake_claude
 write_fixtures
@@ -691,7 +695,7 @@ cat >"$SETTINGS_FILE" <<JSON
   "base_keymap": "Emacs",
   "task_builder": { "enabled": false },
   "project_repository": { "enabled": true },
-  "unattended_runs": { "enabled": true },
+  "unattended_runs": { "enabled": true, "wait": { "recheck_seconds": 10 } },
   "workflows": { "programs": { "unsandboxed": "allow" } },
   "chats": { "enabled": true, "agents": { "claude": { "command": "$RUN/bin/claude" } } },
   "work": {
@@ -765,9 +769,15 @@ poll 60 "the install of desk to write its result" test -f "$LAST_INSTALL" ||
   fail "the install of desk wrote no result"
 say "smoke: $(head -n1 "$LAST_INSTALL")"
 quit_app
-: >"$RUN/mountinfo-53"
+# The lanes start with the drive mounted (a missing drive refuses the dispatcher's start), the
+# mount and disk lanes paused so they take nothing yet; then the drive goes and they resume.
+cli_ok lanes pause mount-1
+cli_ok lanes pause disk-1
 poll 60 "lanes start to be taken again" lanes_started || fail "lanes start: $(show)"
 HOST_PID=$(host_json pid)
+: >"$RUN/mountinfo-53"
+cli_ok lanes resume mount-1
+cli_ok lanes resume disk-1
 mount_waits() { st_true 'L["mount-1"]["state"] == "waiting" and "not mounted" in (L["mount-1"]["reason"] or "")'; }
 poll 120 "mount-1 to wait on the missing drive" mount_waits || fail "mount-1 does not wait on the drive: $(show)"
 cli wait probe --lane mount-1
@@ -781,6 +791,10 @@ say "smoke: mount-1 waited on the missing drive and went on after bongos wait pr
 
 # ---------------------------------------------------------------------------------------------
 step "Unattended 3: a forced low free space runs the cleanup hook fixture"
+# disk-1 still waits on the drive from stage 2; at its next recheck the drive is back and its disk
+# is below the floor, so the environment handler runs its cleanup hook. The hook runs in the lane's
+# named directory, which the lane's first job would have made; it has had none yet.
+mkdir -p "$PROJ/lanes/disk-1/target"
 printf '%s\n' 1000 >"$RUN/free-53"
 cleanup_log() { find "$LOGS_DIR" "$DATA_DIR" -name 'disk-1-cleanup.log' 2>/dev/null | head -n1; }
 cleanup_ran() { [ -n "$(cleanup_log)" ] && grep -q '"cleanup": "disk-1"' "$(cleanup_log)"; }

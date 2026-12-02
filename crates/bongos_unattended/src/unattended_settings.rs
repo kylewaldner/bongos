@@ -13,6 +13,8 @@ pub struct UnattendedRunsSettings {
     pub enabled: bool,
     /// How long between checks of whether a wait has cleared (`wait.recheck_seconds`).
     pub recheck: Duration,
+    /// How many cleanups run before a disk below its floor asks a person (`wait.cleanup_tries`).
+    pub cleanup_tries: u32,
     /// How a run waits on a usage limit (`wait.usage_*` and `wait.max_resumes`).
     pub usage: UsageSchedule,
 }
@@ -29,7 +31,8 @@ impl Settings for UnattendedRunsSettings {
         let minutes = |minutes: u64| seconds(minutes.saturating_mul(60));
         Self {
             enabled: unattended.enabled.expect(DEFINED),
-            recheck: Duration::from_secs(wait.recheck_seconds.expect(DEFINED)),
+            recheck: Duration::from_secs(wait.recheck_seconds.expect(DEFINED).max(1)),
+            cleanup_tries: wait.cleanup_tries.expect(DEFINED),
             usage: UsageSchedule {
                 margin: seconds(wait.usage_margin_seconds.expect(DEFINED)),
                 retry: minutes(wait.usage_retry_minutes.expect(DEFINED).max(1)),
@@ -41,6 +44,18 @@ impl Settings for UnattendedRunsSettings {
                         .saturating_mul(3600),
                 ),
             },
+        }
+    }
+}
+
+impl UnattendedRunsSettings {
+    /// The settings environment rechecks step by.
+    pub fn env(&self) -> bongos_unattended_model::env::EnvSettings {
+        bongos_unattended_model::env::EnvSettings {
+            recheck: chrono::Duration::from_std(self.recheck)
+                .unwrap_or_else(|_| chrono::Duration::seconds(60)),
+            cleanup_tries: self.cleanup_tries,
+            network_retry: self.usage.retry,
         }
     }
 }
