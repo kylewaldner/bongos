@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use bongos_workflow_model::definition::Node;
 use bongos_workflow_model::{ClearedBy, EnvWait, Failure, NodeKey, WaitAction, WaitKey};
-use gpui::{App, Global, Task};
+use gpui::{App, AppContext as _, Global, Task};
 
 use crate::WorkflowEngine;
 use crate::lifecycle::{Refusal, RefusalKind, RunId};
@@ -221,11 +221,19 @@ impl WorkflowEngine {
     /// a person clears a wait then).
     pub fn probe_now(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
         self.recheck_waits(run, ClearedBy::Recheck, cx)
+            .map(Task::detach)
     }
 
     /// [`Self::probe_now`], recording `by` on each wait it clears ([`ClearedBy::Probe`] for the
-    /// probe's own schedule).
-    pub fn recheck_waits(&self, run: &RunId, by: ClearedBy, cx: &mut App) -> Result<(), Refusal> {
+    /// probe's own schedule). The task resolves once every recheck it began has been recorded
+    /// (and a wait found fine cleared), so a caller can await a recheck in flight; dropping it
+    /// does not stop the rechecks.
+    pub fn recheck_waits(
+        &self,
+        run: &RunId,
+        by: ClearedBy,
+        cx: &mut App,
+    ) -> Result<Task<()>, Refusal> {
         let waits: Vec<(WaitKey, EnvWait, u32)> = {
             let lifecycle = self.lifecycle();
             let state = lifecycle.state(run).ok_or_else(|| {
@@ -258,17 +266,25 @@ impl WorkflowEngine {
                 "Fix it by hand, then resume the run.",
             ));
         };
+        let mut recorded = Vec::new();
         for (key, wait, count) in waits {
             let task = probe.recheck(run, &key, &wait, cx);
             let engine = self.clone();
             let run = run.clone();
+            let (done, finished) = futures::channel::oneshot::channel::<()>();
             cx.spawn(async move |cx| {
                 let found = task.await;
                 cx.update(|cx| engine.recheck_found(&run, &key, count, found, by, cx));
+                done.send(()).ok();
             })
             .detach();
+            recorded.push(finished);
         }
-        Ok(())
+        Ok(cx.background_spawn(async move {
+            for finished in recorded {
+                finished.await.ok();
+            }
+        }))
     }
 
     /// Records what a recheck of `run`'s wait at `key` (its `count`-th) found, and clears it when

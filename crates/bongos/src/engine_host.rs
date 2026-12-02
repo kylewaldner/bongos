@@ -181,6 +181,7 @@ pub fn run(project_id: String, mode: Mode) -> ! {
         bongos_graph::init(cx);
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
+        bongos_unattended::init(cx);
         bongos_engine_host::init(cx);
 
         match start(&project_id, mode, locations.as_deref(), cx) {
