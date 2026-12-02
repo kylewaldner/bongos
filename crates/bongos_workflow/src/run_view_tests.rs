@@ -470,7 +470,7 @@ kind = "success"
 "#,
     )
     .unwrap();
-    let events = vec![
+    let events = [
         Event::Created,
         Event::Ended {
             state: EndState::Failed,
