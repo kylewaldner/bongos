@@ -11,8 +11,11 @@
 //!   the profile verifies". It is rechecked every `wait.recheck_seconds` and at `wait: probe
 //!   now`: a preflight of the trigger that still fails keeps the row; one that passes re-reads the
 //!   trigger's declaration at the verified commit and drops the row as "trigger removed" when it
-//!   is gone, else fires the trigger once by hand (`Firing::Manual`, by "environment handler"),
-//!   whose claim keeps it from running twice, and drops the row. When the trigger fires by itself
+//!   is gone (when the declaration cannot be read, the row stays), else fires the trigger once by
+//!   hand (`Firing::Manual`, by "environment handler"), whose claim keeps it from running twice,
+//!   and drops the row. A firing by this handler after the wait started is found in the
+//!   trigger's history, so a crash between the firing and the row's removal does not fire it
+//!   again; a firing that could not be made keeps the row. When the trigger fires by itself
 //!   meanwhile (its next slot), the row is dropped as "superseded by the <slot> firing". A trigger
 //!   with no next slot (not a timer) is handed to a person after `wait.long_hours`, and stays
 //!   listed until a person fires or dismisses it.
@@ -52,6 +55,8 @@ pub const TRIGGER_WAIT_PREFIX: &str = "trigger-wait/";
 pub const DISPATCHER_WAIT_KEY: &str = "dispatcher-wait";
 /// Who fires a trigger whose profile verifies again.
 pub const FIRED_BY: &str = "environment handler";
+/// The outcome of a wait whose trigger this handler fired already.
+const FIRED_ALREADY: &str = "fired once already by the environment handler";
 /// The run part of the notice rows of trigger and dispatcher waits, which have no run.
 pub const NOTICE_RUNS: [&str; 2] = ["trigger", "dispatcher"];
 
@@ -102,8 +107,9 @@ pub trait TriggerSources {
     fn record(&self, project: &str, name: &str, cx: &App) -> Option<TriggerRecord>;
     /// Whether trigger `name` has a next scheduled slot.
     fn has_next_slot(&self, project: &str, name: &str, cx: &App) -> bool;
-    /// Whether trigger `name` is declared at the verified commit, read afresh.
-    fn declared(&self, project: &str, name: &str, cx: &mut App) -> Task<bool>;
+    /// Whether trigger `name` is declared at the verified commit, read afresh; `None` when that
+    /// cannot be known now (no verified commit, or its triggers file could not be read).
+    fn declared(&self, project: &str, name: &str, cx: &mut App) -> Task<Option<bool>>;
     /// Fires trigger `name` once by hand, by `by`; what came of the claim.
     fn fire(&self, project: &str, name: &str, by: &str, cx: &mut App) -> Result<String, String>;
     /// Whether the lanes of `project` run in this process now.
@@ -208,6 +214,18 @@ fn fired_since(record: Option<&TriggerRecord>, since: DateTime<Utc>) -> Option<S
             FiringKind::Event => Some(format!("event {}", entry.key.as_deref().unwrap_or(""))),
             _ => None,
         }
+    })
+}
+
+/// Whether this handler fired the trigger by hand after `since`, whatever came of it: its one
+/// firing for the wait, made already (a crash came before the row went).
+fn handler_fired_since(record: Option<&TriggerRecord>, since: DateTime<Utc>) -> bool {
+    record.is_some_and(|record| {
+        record.history.iter().any(|entry| {
+            entry.firing == FiringKind::Manual
+                && entry.by.as_deref() == Some(FIRED_BY)
+                && parse_time(&entry.at).is_some_and(|at| at > since)
+        })
     })
 }
 
@@ -395,6 +413,10 @@ impl TriggerWaits {
         }
         let since = parse_time(&row.since).unwrap_or_else(|| self.0.sources.now());
         let record = self.0.sources.record(project, name, cx);
+        if handler_fired_since(record.as_ref(), since) {
+            self.drop_trigger(&writer, project, name, FIRED_ALREADY.to_string());
+            return Task::ready(());
+        }
         let mut check = TriggerCheck {
             fired_since: fired_since(record.as_ref(), since),
             passed: false,
@@ -457,17 +479,45 @@ impl TriggerWaits {
             }
             check.passed = true;
             let declared = cx.update(|cx| this.0.sources.declared(&project, &name, cx));
-            check.declared = declared.await;
+            let Some(declared) = declared.await else {
+                // Not known (no verified commit, or its triggers could not be read): kept, and
+                // read again at the next recheck.
+                cx.update(|_| {
+                    this.outcome(
+                        &project,
+                        &target,
+                        "the trigger's declaration could not be read; rechecked later".to_string(),
+                    )
+                });
+                return;
+            };
+            check.declared = declared;
             cx.update(|cx| {
                 let now = this.0.sources.now();
                 match trigger_step(&name, &check, since, now, &settings) {
                     TriggerStep::Fire => {
-                        let fired = this.0.sources.fire(&project, &name, FIRED_BY, cx);
-                        let text = match fired {
-                            Ok(text) => format!("fired once: {text}"),
-                            Err(why) => format!("not fired: {why}"),
-                        };
-                        this.drop_trigger(&writer, &project, &name, text);
+                        // Read again just before: another recheck may have fired it meanwhile.
+                        let record = this.0.sources.record(&project, &name, cx);
+                        if handler_fired_since(record.as_ref(), since) {
+                            this.drop_trigger(&writer, &project, &name, FIRED_ALREADY.to_string());
+                            return;
+                        }
+                        // A firing that claimed anything is in the trigger's history, so a crash
+                        // before the row goes does not fire it twice (see above). One that could
+                        // not be made keeps the row, to be tried at the next recheck.
+                        match this.0.sources.fire(&project, &name, FIRED_BY, cx) {
+                            Ok(text) => this.drop_trigger(
+                                &writer,
+                                &project,
+                                &name,
+                                format!("fired once: {text}"),
+                            ),
+                            Err(why) => this.outcome(
+                                &project,
+                                &target,
+                                format!("not fired: {why}; tried again at the next recheck"),
+                            ),
+                        }
                     }
                     TriggerStep::Drop(why) => this.drop_trigger(&writer, &project, &name, why),
                     TriggerStep::Ask(_) | TriggerStep::Keep => {}
@@ -564,17 +614,16 @@ impl TriggerSources for SystemTriggerSources {
         triggers(project, cx).is_some_and(|triggers| triggers.next_slot(name).is_some())
     }
 
-    fn declared(&self, project: &str, name: &str, cx: &mut App) -> Task<bool> {
+    fn declared(&self, project: &str, name: &str, cx: &mut App) -> Task<Option<bool>> {
         let Some(repo) = crate::engine_waits::repo_of(project, cx) else {
-            return Task::ready(false);
+            return Task::ready(None);
         };
         let commit = match repo.verified_commit() {
             Ok(Some(commit)) => commit,
-            Ok(None) => return Task::ready(false),
+            Ok(None) => return Task::ready(None),
             Err(error) => {
-                // Unknown: not removed. It fires, and the claim decides.
                 log::warn!("unattended: reading the verified commit of {project}: {error:#}");
-                return Task::ready(true);
+                return Task::ready(None);
             }
         };
         let name = name.to_string();
@@ -587,7 +636,7 @@ impl TriggerSources for SystemTriggerSources {
                         "unattended: reading the triggers at {}: {error:#}",
                         commit.0
                     );
-                    return true;
+                    return None;
                 }
             };
             let file = pin
@@ -595,12 +644,37 @@ impl TriggerSources for SystemTriggerSources {
                 .join(bongos_project_repo_model::layout::DEFINITIONS_DIR)
                 .join(bongos_pools::TRIGGERS_FILE);
             let text = background
-                .spawn(async move { std::fs::read_to_string(file).unwrap_or_default() })
+                .spawn(async move {
+                    match std::fs::read_to_string(file) {
+                        Ok(text) => Ok(text),
+                        // No triggers file at the commit: no trigger is declared there.
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(String::new())
+                        }
+                        Err(error) => Err(error),
+                    }
+                })
                 .await;
             drop(pin);
+            let text = match text {
+                Ok(text) => text,
+                Err(error) => {
+                    log::warn!(
+                        "unattended: reading the triggers at {}: {error:#}",
+                        commit.0
+                    );
+                    return None;
+                }
+            };
             match bongos_pools_model::parse_triggers(&text) {
-                Ok(parsed) => parsed.decls.iter().any(|decl| decl.name == name),
-                Err(_) => false,
+                Ok(parsed) => Some(parsed.decls.iter().any(|decl| decl.name == name)),
+                Err(error) => {
+                    log::warn!(
+                        "unattended: parsing the triggers at {}: {error:?}",
+                        commit.0
+                    );
+                    None
+                }
             }
         })
     }

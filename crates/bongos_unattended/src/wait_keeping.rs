@@ -114,6 +114,8 @@ pub trait KeeperSources {
         released: Vec<ReleasedHold>,
         cx: &mut App,
     ) -> Task<Result<(), String>>;
+    /// Whether `run` is live (loaded and not over) in this process's engine.
+    fn run_live(&self, project: &str, run: &str, cx: &App) -> bool;
     /// Tells a person: a toast in a window, else a desktop notification.
     fn notify(&self, title: &str, body: &str, cx: &mut App);
 }
@@ -125,6 +127,16 @@ enum Reacquire {
     Held,
     /// It cannot be asked here now (the writer moves): asked again at the next recheck.
     Retry,
+}
+
+/// What an asking-again came to.
+enum Asked {
+    /// Held again, for a run still live.
+    Held,
+    /// The run ended meanwhile: whatever was granted is let go again, and nothing is held.
+    Ended,
+    /// Refused, for a run still live: asked again later.
+    Refused(String),
 }
 
 struct Inner {
@@ -226,7 +238,8 @@ impl WaitKeeper {
         cx: &mut App,
     ) {
         let id = (run.to_string(), key_text(key));
-        // Holds asked for again are not let go once more while the wait clears.
+        // Holds asked for again are not let go once more while the wait clears; a recheck that
+        // finds the environment failing again ends that ([`Self::not_clear`]).
         if self.0.reacquiring.borrow().contains_key(&id) {
             return;
         }
@@ -356,6 +369,55 @@ impl WaitKeeper {
         }
     }
 
+    /// The recheck of the wait of `run` at `key` found the environment failing again: holds held
+    /// again (or an asking-again refused) no longer keep the wait's pools from being let go. An
+    /// asking-again still in flight stays; the recheck after its answer ends it.
+    pub fn not_clear(&self, run: &str, key: &WaitKey) {
+        let id = (run.to_string(), key_text(key));
+        let mut reacquiring = self.0.reacquiring.borrow_mut();
+        if reacquiring
+            .get(&id)
+            .is_some_and(|state| *state != Reacquire::Asking)
+        {
+            reacquiring.remove(&id);
+        }
+    }
+
+    /// Asks for `holds` again for `run`. Once answered, a run that ended meanwhile lets go again
+    /// of whatever was granted, since nothing else would: its end released its holds before.
+    fn ask_again(
+        &self,
+        project: &str,
+        run: &str,
+        holds: Vec<ReleasedHold>,
+        cx: &mut App,
+    ) -> Task<Asked> {
+        let asking = self.0.sources.reacquire(project, run, holds, cx);
+        let sources = self.0.sources.clone();
+        let project = project.to_string();
+        let run = run.to_string();
+        cx.spawn(async move |cx| {
+            let found = asking.await;
+            cx.update(|cx| {
+                if !sources.run_live(&project, &run, cx) {
+                    let dropped = sources.release(&project, &run, ReleaseFilter::All, cx);
+                    if !dropped.is_empty() {
+                        log::info!(
+                            "unattended: run {run} ended while its pools were asked for again; \
+                             let go of {} hold(s)",
+                            dropped.len()
+                        );
+                    }
+                    return Asked::Ended;
+                }
+                match found {
+                    Ok(()) => Asked::Held,
+                    Err(why) => Asked::Refused(why),
+                }
+            })
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_reacquire(
         &self,
@@ -371,28 +433,41 @@ impl WaitKeeper {
             .reacquiring
             .borrow_mut()
             .insert(id.clone(), Reacquire::Asking);
-        let asking = self.0.sources.reacquire(project, run, holds, cx);
+        let asking = self.ask_again(project, run, holds, cx);
         let this = self.clone();
         cx.spawn(async move |_| {
-            let found = asking.await;
-            let state = match found {
-                Ok(()) => {
+            let state = match asking.await {
+                Asked::Held => {
                     // Held again: the row goes now, so a crash before the clear asks nothing twice.
                     delete_row(&writer, &row_key);
-                    Reacquire::Held
+                    Some(Reacquire::Held)
                 }
-                Err(why) => {
+                Asked::Ended => {
+                    delete_row(&writer, &row_key);
+                    None
+                }
+                Asked::Refused(why) => {
                     log::warn!("unattended: asking again for {row_key}: {why}");
-                    Reacquire::Retry
+                    Some(Reacquire::Retry)
                 }
             };
-            this.0.reacquiring.borrow_mut().insert(id, state);
+            let mut reacquiring = this.0.reacquiring.borrow_mut();
+            // A sweep that found the wait gone meanwhile forgot it: nothing to keep then.
+            match (reacquiring.get_mut(&id), state) {
+                (Some(entry), Some(state)) => *entry = state,
+                (Some(_), None) => {
+                    reacquiring.remove(&id);
+                }
+                (None, _) => {}
+            }
         })
         .detach();
     }
 
     /// Removes the rows of `project`'s run waits not in `live` (by run and wait key text). Holds
-    /// a run released for a wait a person cleared are asked for again first.
+    /// a run still live released for a wait a person cleared are asked for again first; those of
+    /// a run that ended are not (its end let go of everything it held). Called only once the
+    /// engine has loaded its runs, so the waits of runs not loaded yet are not taken for gone.
     pub fn sweep(&self, project: &str, live: &BTreeSet<(String, String)>, cx: &mut App) {
         let Some(writer) = self.0.sources.writer(project, cx) else {
             return;
@@ -433,10 +508,11 @@ impl WaitKeeper {
                 && let Ok(row) = value.try_into::<ReleasedRow>()
                 && !row.holds.is_empty()
                 && !self.0.reacquiring.borrow().contains_key(&id)
+                && self.0.sources.run_live(project, run, cx)
             {
-                let asking = self.0.sources.reacquire(project, run, row.holds, cx);
-                cx.background_spawn(async move {
-                    if let Err(why) = asking.await {
+                let asking = self.ask_again(project, run, row.holds, cx);
+                cx.spawn(async move |_| {
+                    if let Asked::Refused(why) = asking.await {
                         log::warn!(
                             "unattended: asking again for the pools of a cleared wait: {why}"
                         );
@@ -531,6 +607,12 @@ impl KeeperSources for SystemKeeperSources {
     ) -> Task<Result<(), String>> {
         let asking = bongos_pools::reacquire_run(project, run, released, cx);
         cx.background_spawn(async move { asking.await.map_err(|refused| refused.to_string()) })
+    }
+
+    fn run_live(&self, _project: &str, run: &str, cx: &App) -> bool {
+        cx.try_global::<bongos_workflow::WorkflowEngine>()
+            .and_then(|engine| engine.lifecycle().state(run))
+            .is_some_and(|state| !state.is_over())
     }
 
     fn notify(&self, title: &str, body: &str, cx: &mut App) {

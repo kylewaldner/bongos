@@ -889,6 +889,7 @@ fn the_usage_gate_holds_only_the_nodes_of_the_runner_the_record_is_for(_cx: &mut
 // A note takes the record's write lock, not the prober lock a probe holds for its whole call, so
 // it is never held up by a probe; every write of the record is made under the write lock (a
 // second handle cannot take it at that moment), and the lock is let go once written.
+#[cfg(unix)]
 #[gpui::test]
 fn a_note_is_written_under_the_write_lock_while_a_probe_holds_the_prober(_cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();

@@ -55,6 +55,14 @@ fn entry(at: DateTime<Utc>, firing: FiringKind, result: Option<FiringResult>) ->
     }
 }
 
+/// A firing by hand by `by`, claimed and not answered yet.
+fn manual(at: DateTime<Utc>, by: &str) -> HistoryEntry {
+    HistoryEntry {
+        by: Some(by.to_string()),
+        ..entry(at, FiringKind::Manual, None)
+    }
+}
+
 struct FakeTriggers {
     now: Cell<DateTime<Utc>>,
     writer: Arc<StateWriter>,
@@ -62,7 +70,9 @@ struct FakeTriggers {
     preflights: RefCell<Vec<PreflightScope>>,
     record: RefCell<TriggerRecord>,
     next_slot: Cell<bool>,
-    declared: Cell<bool>,
+    declared: Cell<Option<bool>>,
+    /// Why a firing cannot be made, while set.
+    fire_fails: RefCell<Option<String>>,
     fired: RefCell<Vec<(String, String)>>,
     dispatcher_running: Cell<bool>,
     notices: RefCell<Vec<String>>,
@@ -83,7 +93,8 @@ impl FakeTriggers {
             preflights: RefCell::default(),
             record: RefCell::new(record),
             next_slot: Cell::new(true),
-            declared: Cell::new(true),
+            declared: Cell::new(Some(true)),
+            fire_fails: RefCell::default(),
             fired: RefCell::default(),
             dispatcher_running: Cell::new(false),
             notices: RefCell::default(),
@@ -122,14 +133,22 @@ impl TriggerSources for FakeTriggers {
         self.next_slot.get()
     }
 
-    fn declared(&self, _project: &str, _name: &str, _cx: &mut App) -> Task<bool> {
+    fn declared(&self, _project: &str, _name: &str, _cx: &mut App) -> Task<Option<bool>> {
         Task::ready(self.declared.get())
     }
 
     fn fire(&self, _project: &str, name: &str, by: &str, _cx: &mut App) -> Result<String, String> {
+        if let Some(why) = self.fire_fails.borrow().clone() {
+            return Err(why);
+        }
         self.fired
             .borrow_mut()
             .push((name.to_string(), by.to_string()));
+        // As the claim does, the firing goes into the trigger's history.
+        self.record
+            .borrow_mut()
+            .history
+            .push(manual(self.now.get(), by));
         Ok("Claimed".to_string())
     }
 
@@ -300,7 +319,7 @@ async fn a_trigger_wait_is_dropped_when_its_next_slot_fires_first(cx: &mut TestA
 async fn a_trigger_removed_while_it_waits_is_dropped_and_never_fired(cx: &mut TestAppContext) {
     let world = world(cx);
     refuse(&world, cx);
-    world.triggers.declared.set(false);
+    world.triggers.declared.set(Some(false));
     *world.triggers.preflight.borrow_mut() = Ok(());
     recheck(&world, cx).await;
     assert_eq!(row(&world), None);
@@ -308,6 +327,66 @@ async fn a_trigger_removed_while_it_waits_is_dropped_and_never_fired(cx: &mut Te
     assert_eq!(
         world.waits.status(PROJECT, "trigger nightly").as_deref(),
         Some("trigger removed")
+    );
+}
+
+// When the trigger's declaration cannot be read (no verified commit, or its file does not read
+// or parse), the trigger is not taken for removed: the row stays and it is read again at the
+// next recheck, which fires it once it reads.
+#[gpui::test]
+async fn a_trigger_whose_declaration_cannot_be_read_keeps_waiting(cx: &mut TestAppContext) {
+    let world = world(cx);
+    refuse(&world, cx);
+    world.triggers.declared.set(None);
+    *world.triggers.preflight.borrow_mut() = Ok(());
+    recheck(&world, cx).await;
+    assert!(row(&world).is_some(), "kept");
+    assert!(world.triggers.fired.borrow().is_empty());
+    assert_eq!(
+        world.waits.status(PROJECT, "trigger nightly").as_deref(),
+        Some("the trigger's declaration could not be read; rechecked later")
+    );
+    world.triggers.declared.set(Some(true));
+    world.triggers.advance(Duration::seconds(30));
+    recheck(&world, cx).await;
+    assert_eq!(world.triggers.fired.borrow().len(), 1);
+    assert_eq!(row(&world), None);
+}
+
+// A crash between the handler's firing and the removal of the row leaves the row: after the
+// restart its recheck finds the handler's own firing in the trigger's history and drops the row
+// without firing again. A firing that could not be made keeps the row for the next recheck.
+#[gpui::test]
+async fn a_trigger_fired_before_a_crash_is_not_fired_again(cx: &mut TestAppContext) {
+    let world = world(cx);
+    refuse(&world, cx);
+    *world.triggers.preflight.borrow_mut() = Ok(());
+
+    *world.triggers.fire_fails.borrow_mut() = Some("the triggers do not run here".to_string());
+    world.triggers.advance(Duration::seconds(30));
+    recheck(&world, cx).await;
+    assert!(row(&world).is_some(), "kept for the next recheck");
+    assert!(world.triggers.fired.borrow().is_empty());
+    *world.triggers.fire_fails.borrow_mut() = None;
+
+    // The handler fired, and the process died before the row went.
+    world.triggers.advance(Duration::seconds(30));
+    let at = world.triggers.now.get();
+    world
+        .triggers
+        .record
+        .borrow_mut()
+        .history
+        .push(manual(at, FIRED_BY));
+    let restarted = TriggerWaits::new(world.triggers.clone());
+    world.triggers.advance(Duration::seconds(30));
+    let checking = cx.update(|cx| restarted.recheck_trigger(PROJECT, NIGHTLY, cx));
+    checking.await;
+    assert!(world.triggers.fired.borrow().is_empty(), "not fired again");
+    assert_eq!(row(&world), None);
+    assert_eq!(
+        restarted.status(PROJECT, "trigger nightly").as_deref(),
+        Some("fired once already by the environment handler")
     );
 }
 

@@ -1294,3 +1294,54 @@ fn nothing_is_registered_until_a_profile_registers(cx: &mut TestAppContext) {
         assert_eq!(registered.pool_size("q", "jobs"), None);
     });
 }
+
+// A lane job's hold let go while its run waits is asked for again in line behind the request
+// that took the pool meanwhile, held as the job's again, and released at the job's end.
+#[gpui::test]
+async fn a_jobs_released_hold_comes_back_through_its_queue_and_goes_at_its_end(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let (project, jobs, _) = pools_with_table(&world, cx, &shared_jobs(1));
+    let bench = LaneBench::new("p", &shared_jobs(1), &["a"]);
+    let _started = bench.start(cx).await;
+    let run = bench.run_of("a");
+    assert_eq!(jobs.job_pools(&run), ["jobs"]);
+
+    let (needs, label) = jobs.release_job(&run, &|_| true);
+    assert_eq!(
+        needs
+            .iter()
+            .map(|need| need.pool.as_str())
+            .collect::<Vec<_>>(),
+        ["jobs"]
+    );
+    cx.run_until_parked();
+    assert!(jobs_rows(&project).0.is_empty());
+    assert!(jobs.job_pools(&run).is_empty());
+    assert!(jobs.release_job(&run, &|_| true).0.is_empty());
+
+    // The release check takes `jobs` meanwhile; the job's ask waits behind it.
+    let check = watch(cx, project.broker.acquire(release_check()));
+    cx.run_until_parked();
+    let check = lease(&check);
+    let asking = jobs.reacquire_job(&project.broker, &run, needs, label);
+    let answer: Rc<RefCell<Option<Result<(), crate::Refused>>>> = Rc::default();
+    let into = answer.clone();
+    cx.foreground_executor()
+        .spawn(async move { *into.borrow_mut() = Some(asking.await) })
+        .detach();
+    cx.run_until_parked();
+    assert_eq!(jobs_rows(&project).1, [run.as_str()]);
+    assert!(answer.borrow().is_none());
+    drop(check);
+    cx.run_until_parked();
+    assert_eq!(*answer.borrow(), Some(Ok(())));
+    assert_eq!(jobs_rows(&project).0, [run.as_str()]);
+    assert_eq!(jobs.job_pools(&run), ["jobs"]);
+
+    // The job's end lets it go as before.
+    bench.finish("a", cx);
+    assert!(jobs_rows(&project).0.is_empty());
+    assert!(jobs.job_pools(&run).is_empty());
+}

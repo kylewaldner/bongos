@@ -49,6 +49,8 @@ struct FakePools {
     asked: RefCell<Vec<Vec<ReleasedHold>>>,
     grant: RefCell<Option<oneshot::Sender<Result<(), String>>>>,
     notices: RefCell<Vec<(String, String)>>,
+    /// The runs over (ended or cancelled); every other run is live.
+    ended: RefCell<BTreeSet<String>>,
 }
 
 impl FakePools {
@@ -62,6 +64,7 @@ impl FakePools {
             asked: RefCell::default(),
             grant: RefCell::default(),
             notices: RefCell::default(),
+            ended: RefCell::default(),
         })
     }
 }
@@ -101,6 +104,10 @@ impl KeeperSources for FakePools {
         let (grant, granted) = oneshot::channel();
         *self.grant.borrow_mut() = Some(grant);
         cx.background_spawn(async move { granted.await.unwrap_or(Err("gone".to_string())) })
+    }
+
+    fn run_live(&self, _project: &str, run: &str, _cx: &App) -> bool {
+        !self.ended.borrow().contains(run)
     }
 
     fn notify(&self, title: &str, body: &str, _cx: &mut App) {
@@ -342,4 +349,115 @@ async fn one_notice_when_a_wait_starts_and_one_when_it_asks(cx: &mut TestAppCont
     };
     cx.update(|cx| restarted.keep(PROJECT, &run_id(1), &work(), &later, cx));
     assert_eq!(titles().len(), 3);
+}
+
+/// Writes the `released/` row of run 1's wait at `work`, as a release did.
+fn write_released(world: &World, holds: Vec<ReleasedHold>) {
+    let row = ReleasedRow { holds, all: false };
+    let key = row_key(RELEASED_PREFIX, &run_id(1), &work());
+    world
+        .state
+        .transact(|tx| crate::wait_keeping::put_row(tx, &key, &row))
+        .unwrap();
+}
+
+// A wait a person cleared is gone at the next sweep: the holds its live run let go are asked for
+// again, and its row goes. Once granted they stay held.
+#[gpui::test]
+async fn a_sweep_asks_again_for_the_pools_of_a_wait_a_person_cleared(cx: &mut TestAppContext) {
+    let world = world(cx);
+    write_released(&world, vec![hold("gpu", HoldLevel::Run)]);
+    cx.update(|cx| world.keeper.sweep(PROJECT, &BTreeSet::new(), cx));
+    assert_eq!(released(&world), None);
+    assert_eq!(
+        *world.pools.asked.borrow(),
+        [vec![hold("gpu", HoldLevel::Run)]]
+    );
+    let grant = world.pools.grant.borrow_mut().take().unwrap();
+    grant.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert!(
+        world.pools.releases.borrow().is_empty(),
+        "held for the live run"
+    );
+}
+
+// The `released/` row of a run that ended is only removed: nothing is asked for again, since
+// nothing would let it go.
+#[gpui::test]
+async fn a_sweep_drops_the_released_row_of_an_ended_run_without_asking(cx: &mut TestAppContext) {
+    let world = world(cx);
+    write_released(&world, vec![hold("gpu", HoldLevel::Run)]);
+    world.pools.ended.borrow_mut().insert(run_id(1));
+    cx.update(|cx| world.keeper.sweep(PROJECT, &BTreeSet::new(), cx));
+    cx.run_until_parked();
+    assert_eq!(released(&world), None);
+    assert!(world.pools.asked.borrow().is_empty());
+    assert!(world.pools.releases.borrow().is_empty());
+}
+
+// A run cancelled while its pools are asked for again: once granted, they are let go again at
+// once (the run's end released its holds before the grant), and the row goes.
+#[gpui::test]
+async fn pools_granted_to_a_run_cancelled_mid_ask_are_let_go(cx: &mut TestAppContext) {
+    let world = world(cx);
+    write_released(&world, vec![hold("gpu", HoldLevel::Run)]);
+    let waiting = cx.update(|cx| world.keeper.before_clear(PROJECT, &run_id(1), &work(), cx));
+    assert_eq!(waiting.as_deref(), Some("waiting for pool gpu"));
+    world.pools.ended.borrow_mut().insert(run_id(1));
+    let grant = world.pools.grant.borrow_mut().take().unwrap();
+    grant.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(*world.pools.releases.borrow(), [ReleaseFilter::All]);
+    assert_eq!(released(&world), None);
+    // Nothing is left of the asking: a later sweep asks for nothing.
+    cx.update(|cx| world.keeper.sweep(PROJECT, &BTreeSet::new(), cx));
+    assert_eq!(world.pools.asked.borrow().len(), 1);
+}
+
+// Pools held again for a wait whose environment fails again before it clears are let go again
+// at the next keep: the recheck that finds it failing ends the asking-again.
+#[gpui::test]
+async fn pools_held_again_are_let_go_when_the_environment_fails_again(cx: &mut TestAppContext) {
+    let world = world(cx);
+    let sources = FakeSources::new();
+    let handler = handler(&sources, world.bench.log(), cx);
+    world.bench.runtime.borrow_mut().runner_mut().fail_as(
+        "work",
+        1,
+        FailureReason::NetworkUnavailable,
+    );
+    world.bench.add(1, AGENT);
+    world.bench.settle(&handler, base());
+    *world.pools.releasable.borrow_mut() = vec![hold("gpu", HoldLevel::Run)];
+    keep(&world, cx);
+    assert_eq!(world.pools.releases.borrow().len(), 1);
+
+    *sources.network.borrow_mut() = vec![true, false, false, false];
+    let wait = world.bench.wait(1, &work());
+    let found = cx
+        .update(|cx| handler.recheck(&run_id(1), &work(), &wait, cx))
+        .await;
+    assert_eq!(found, Recheck::Still("waiting for pool gpu".to_string()));
+    let grant = world.pools.grant.borrow_mut().take().unwrap();
+    grant.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(released(&world), None, "held again");
+    // Held again, the pools are not let go while the wait clears.
+    keep(&world, cx);
+    assert_eq!(world.pools.releases.borrow().len(), 1);
+
+    // The network is down again before the clear.
+    sources.advance(Duration::minutes(15));
+    let found = cx
+        .update(|cx| handler.recheck(&run_id(1), &work(), &wait, cx))
+        .await;
+    assert_ne!(found, Recheck::Clear);
+    *world.pools.releasable.borrow_mut() = vec![hold("gpu", HoldLevel::Run)];
+    keep(&world, cx);
+    assert_eq!(world.pools.releases.borrow().len(), 2);
+    assert_eq!(
+        released(&world).unwrap().holds,
+        [hold("gpu", HoldLevel::Run)]
+    );
 }

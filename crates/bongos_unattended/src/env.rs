@@ -870,7 +870,10 @@ impl EnvironmentHandler {
                 Some(waiting) => Recheck::Still(waiting),
                 None => Recheck::Clear,
             }),
-            still => still,
+            still => {
+                keeper.not_clear(&run, &key);
+                still
+            }
         })
     }
 

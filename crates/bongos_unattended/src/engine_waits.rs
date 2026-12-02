@@ -205,7 +205,10 @@ pub fn keep_run_waits(project: &str, cx: &mut App) {
     for (run, key, wait) in waits {
         keeper.keep(project, &run, &key, &wait, cx);
     }
-    keeper.sweep(project, &live, cx);
+    // Until the runs on disk are loaded (after a restart), a run still waiting looks gone.
+    if engine.runs_loaded(cx) {
+        keeper.sweep(project, &live, cx);
+    }
 }
 
 /// Keeps the waits of `run` as they start: its pools are released at once, not at the next
