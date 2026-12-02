@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
+use bongos_emacs_model::sentence::RegionKind;
 use editor::test::editor_test_context::EditorTestContext;
 use gpui::TestAppContext;
-use language::{Language, LanguageConfig};
+use language::{Language, LanguageConfig, LanguageRegistry};
 
 use crate::actions::{BackwardSentence, ForwardSentence, KillSentence, Yank};
 use crate::apply_tests::init_test;
+use crate::sentence::collect_regions;
 
 /// Comments and strings of the Rust grammar, named as the sentence commands read them.
 const OVERRIDES: &str = r#"
@@ -48,6 +50,99 @@ async fn test_context(
         cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
     }
     cx
+}
+
+/// The real Kotlin language, whose comment overrides are inclusive (`@comment.inclusive`).
+async fn kotlin_language(cx: &TestAppContext) -> Arc<Language> {
+    let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+    bongos_languages::init(&registry);
+    registry.language_for_name("Kotlin").await.unwrap()
+}
+
+/// The comment and string regions of the whole buffer, as their text.
+fn region_texts(cx: &mut EditorTestContext) -> Vec<(String, RegionKind)> {
+    cx.multibuffer(|multibuffer, cx| {
+        let snapshot = multibuffer.snapshot(cx);
+        let text = snapshot.text();
+        collect_regions(&snapshot, 0..text.len(), &text)
+            .into_iter()
+            .map(|(range, kind)| (text[range].to_string(), kind))
+            .collect()
+    })
+}
+
+fn regions(expected: &[(&str, RegionKind)]) -> Vec<(String, RegionKind)> {
+    expected
+        .iter()
+        .map(|(text, kind)| (text.to_string(), *kind))
+        .collect()
+}
+
+#[gpui::test]
+async fn regions_of_inclusive_kotlin_comments_stop_at_the_comment(cx: &mut TestAppContext) {
+    let kotlin = kotlin_language(cx).await;
+    let mut cx = test_context(Some(kotlin), cx).await;
+
+    cx.set_state("fun a() {/* todo */}\nˇ");
+    cx.run_until_parked();
+    assert_eq!(
+        region_texts(&mut cx),
+        regions(&[("/* todo */", RegionKind::Comment)])
+    );
+
+    cx.set_state("fun a() { foo(/* c */) }\nˇ");
+    cx.run_until_parked();
+    assert_eq!(
+        region_texts(&mut cx),
+        regions(&[("/* c */", RegionKind::Comment)])
+    );
+
+    cx.set_state("fun a() { b(\"s\") // n.\n}\nˇ");
+    cx.run_until_parked();
+    assert_eq!(
+        region_texts(&mut cx),
+        regions(&[
+            ("\"s\"", RegionKind::String),
+            ("// n.", RegionKind::Comment)
+        ])
+    );
+}
+
+#[gpui::test]
+async fn regions_of_plain_overrides_take_the_whole_node(cx: &mut TestAppContext) {
+    let mut cx = test_context(Some(code_language()), cx).await;
+    cx.set_state("fn a() {/* todo */}\nfn b() { c(/* d */); let e = \"f\"; }\nˇ");
+    cx.run_until_parked();
+    assert_eq!(
+        region_texts(&mut cx),
+        regions(&[
+            ("/* todo */", RegionKind::Comment),
+            ("/* d */", RegionKind::Comment),
+            ("\"f\"", RegionKind::String),
+        ])
+    );
+}
+
+#[gpui::test]
+async fn a_kotlin_comment_after_a_brace_keeps_the_body(cx: &mut TestAppContext) {
+    let kotlin = kotlin_language(cx).await;
+    let mut cx = test_context(Some(kotlin), cx).await;
+    cx.set_state("fun a() {/* x */\n    ˇb()\n    c()\n}\n");
+    cx.run_until_parked();
+
+    // The body's braces still count, so the step stays among its statements.
+    cx.dispatch_action(forward(None));
+    cx.assert_editor_state("fun a() {/* x */\n    b()ˇ\n    c()\n}\n");
+}
+
+#[gpui::test]
+async fn a_brace_in_a_char_literal_does_not_open_a_body(cx: &mut TestAppContext) {
+    let mut cx = test_context(Some(code_language()), cx).await;
+    cx.set_state("fn a() {\n    let x = '{';\n    ˇlet y = 1;\n}\n");
+    cx.run_until_parked();
+
+    cx.dispatch_action(backward(None));
+    cx.assert_editor_state("fn a() {\n    ˇlet x = '{';\n    let y = 1;\n}\n");
 }
 
 fn forward(count: Option<i32>) -> ForwardSentence {

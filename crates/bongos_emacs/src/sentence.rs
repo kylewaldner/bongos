@@ -52,55 +52,104 @@ pub(crate) fn window_around(snapshot: &MultiBufferSnapshot, offset: usize) -> Ra
     start..end
 }
 
-/// The comment and string regions of the buffer's language inside `window`, as sorted,
-/// disjoint byte ranges of the buffer. A region runs from the first to the last non-blank
-/// character whose scope override is `comment` or `string`; a buffer with no syntax has none.
+/// The comment or string override that the scope lookup reports at `offset`, if any.
+fn region_at(snapshot: &MultiBufferSnapshot, offset: usize) -> Option<RegionKind> {
+    snapshot
+        .language_scope_at(MultiBufferOffset(offset))
+        .and_then(|scope| match scope.override_name() {
+            Some("comment") => Some(RegionKind::Comment),
+            Some("string") => Some(RegionKind::String),
+            _ => None,
+        })
+}
+
+/// Whether the language at `offset` captures its `kind` regions with an inclusive override
+/// (`@comment.inclusive`). A language that mixes inclusive and plain captures under one name
+/// counts as plain.
+fn override_is_inclusive(snapshot: &MultiBufferSnapshot, offset: usize, kind: RegionKind) -> bool {
+    let name = match kind {
+        RegionKind::Comment => "comment",
+        RegionKind::String => "string",
+    };
+    let Some(language) = snapshot.language_at(MultiBufferOffset(offset)) else {
+        return false;
+    };
+    let Some(config) = language
+        .grammar()
+        .and_then(|grammar| grammar.override_config.as_ref())
+    else {
+        return false;
+    };
+    let mut entries = config
+        .values
+        .values()
+        .filter(|entry| entry.name == name)
+        .peekable();
+    entries.peek().is_some() && entries.all(|entry| entry.range_is_inclusive)
+}
+
+/// The comment and string regions of the buffer's language in `text`, the buffer text of
+/// `window`, as sorted, disjoint byte ranges of `text`. Each region is trimmed to its first and
+/// last non-blank character; a buffer with no syntax has none.
 ///
-/// The scope lookup excludes an override's first byte (an offset counts only strictly inside
-/// the captured node), so the first character of a region reads as outside it. The character
-/// after it reads as inside, and since the character before that one read as outside, the
-/// region must start exactly there: a region that opens right after a non-blank character
-/// that read as outside takes that character in.
+/// The scope lookup at an offset between characters tells whether that offset lies in an
+/// override's captured node `start..end`, so every character boundary of the window is probed
+/// and each run of boundaries reading the same kind becomes one region. A plain override counts
+/// only offsets strictly inside the node, so its run is `start + first char ..= end - last char`
+/// and the region widens it by one character at each end. An inclusive override counts
+/// `start..=end`, so the region is the run itself: the character starting at `end` is not part
+/// of the node even though its offset reads as inside.
 pub(crate) fn collect_regions(
     snapshot: &MultiBufferSnapshot,
     window: Range<usize>,
+    text: &str,
 ) -> Vec<(Range<usize>, RegionKind)> {
-    let mut regions = Vec::new();
-    let mut open: Option<(Range<usize>, RegionKind)> = None;
-    // The start of the previous character when it was non-blank and outside every region.
-    let mut previous_outside: Option<usize> = None;
-    let mut offset = window.start;
-    for chunk in
-        snapshot.text_for_range(MultiBufferOffset(window.start)..MultiBufferOffset(window.end))
-    {
-        for c in chunk.chars() {
-            let width = c.len_utf8();
-            if c.is_whitespace() {
-                previous_outside = None;
-            } else {
-                let kind = snapshot
-                    .language_scope_at(MultiBufferOffset(offset))
-                    .and_then(|scope| match scope.override_name() {
-                        Some("comment") => Some(RegionKind::Comment),
-                        Some("string") => Some(RegionKind::String),
-                        _ => None,
-                    });
-                match (&mut open, kind) {
-                    (Some((range, open_kind)), Some(kind)) if *open_kind == kind => {
-                        range.end = offset + width;
-                    }
-                    (_, kind) => {
-                        regions.extend(open.take());
-                        let start = previous_outside.unwrap_or(offset);
-                        open = kind.map(|kind| (start..offset + width, kind));
-                    }
+    // Character boundaries of `text`, local to it, ending with its length.
+    let boundaries: Vec<usize> = text
+        .char_indices()
+        .map(|(ix, _)| ix)
+        .chain([text.len()])
+        .collect();
+    let mut regions: Vec<(Range<usize>, RegionKind)> = Vec::new();
+    let mut push = |range: Range<usize>, kind: RegionKind| {
+        let start = range
+            .start
+            .max(regions.last().map_or(0, |(last, _)| last.end));
+        let slice = text.get(start..range.end).unwrap_or("");
+        let trimmed = slice.trim_start();
+        let start = start + slice.len() - trimmed.len();
+        let end = start + trimmed.trim_end().len();
+        if start < end {
+            regions.push((start..end, kind));
+        }
+    };
+
+    // The open run: its kind and the indices into `boundaries` of its first and last offset.
+    let mut run: Option<(RegionKind, usize, usize)> = None;
+    let mut close = |run: (RegionKind, usize, usize)| {
+        let (kind, first, last) = run;
+        let range = if override_is_inclusive(snapshot, window.start + boundaries[first], kind) {
+            boundaries[first]..boundaries[last]
+        } else {
+            boundaries[first.saturating_sub(1)]..boundaries[(last + 1).min(boundaries.len() - 1)]
+        };
+        push(range, kind);
+    };
+    for (ix, &offset) in boundaries.iter().enumerate() {
+        let kind = region_at(snapshot, window.start + offset);
+        match (&mut run, kind) {
+            (Some((open_kind, _, last)), Some(kind)) if *open_kind == kind => *last = ix,
+            (_, kind) => {
+                if let Some(open) = run.take() {
+                    close(open);
                 }
-                previous_outside = kind.is_none().then_some(offset);
+                run = kind.map(|kind| (kind, ix, ix));
             }
-            offset += width;
         }
     }
-    regions.extend(open);
+    if let Some(open) = run {
+        close(open);
+    }
     regions
 }
 
@@ -120,8 +169,8 @@ fn text_kind(snapshot: &MultiBufferSnapshot, offset: usize) -> TextKind {
 }
 
 /// The bodies of the `{ }` blocks that enclose `offset` in `text`, innermost first, as the
-/// ranges between their braces. Braces inside `regions` do not count; a block whose `}` is
-/// missing runs to the end of `text`.
+/// ranges between their braces. Braces inside `regions` or in a character literal (`'{'`) do
+/// not count; a block whose `}` is missing runs to the end of `text`.
 fn enclosing_bodies(
     text: &str,
     offset: usize,
@@ -129,9 +178,15 @@ fn enclosing_bodies(
 ) -> Vec<Range<usize>> {
     let in_region = |ix: usize| {
         let next = regions.partition_point(|(range, _)| range.end <= ix);
-        regions
+        let in_region = regions
             .get(next)
-            .is_some_and(|(range, _)| range.start <= ix)
+            .is_some_and(|(range, _)| range.start <= ix);
+        // A brace is one byte, so the quotes of a character literal sit right around it.
+        let in_char_literal = text[..ix].ends_with('\'')
+            && text
+                .get(ix + 1..)
+                .is_some_and(|rest| rest.starts_with('\''));
+        in_region || in_char_literal
     };
     let mut opens = Vec::new();
     let mut depth = 0usize;
@@ -174,21 +229,40 @@ fn enclosing_bodies(
         .collect()
 }
 
+/// The text of a window and its comment and string regions (local to the text), read once and
+/// reused by every step of a count whose window stays the same.
+struct Scan {
+    window: Range<usize>,
+    text: String,
+    regions: Vec<(Range<usize>, RegionKind)>,
+}
+
+impl Scan {
+    fn new(snapshot: &MultiBufferSnapshot, window: Range<usize>) -> Self {
+        let text: String = snapshot
+            .text_for_range(MultiBufferOffset(window.start)..MultiBufferOffset(window.end))
+            .collect();
+        let regions = collect_regions(snapshot, window.clone(), &text);
+        Self {
+            window,
+            text,
+            regions,
+        }
+    }
+}
+
 /// One step from `offset`: the end of the sentence at or after it, or the start of the one
 /// before it.
 ///
 /// In code the model treats a block as one sentence, so the step first looks inside the
 /// innermost `{ }` body around the caret, where the statements are, and widens to the next
 /// enclosing body (and at last the whole window) while there is no sentence left that way.
-fn step(snapshot: &MultiBufferSnapshot, offset: usize, forward: bool) -> usize {
-    let window = window_around(snapshot, offset);
-    let text: String = snapshot
-        .text_for_range(MultiBufferOffset(window.start)..MultiBufferOffset(window.end))
-        .collect();
-    let regions: Vec<(Range<usize>, RegionKind)> = collect_regions(snapshot, window.clone())
-        .into_iter()
-        .map(|(range, kind)| (range.start - window.start..range.end - window.start, kind))
-        .collect();
+fn step(snapshot: &MultiBufferSnapshot, scan: &Scan, offset: usize, forward: bool) -> usize {
+    let Scan {
+        window,
+        text,
+        regions,
+    } = scan;
     let kind = text_kind(snapshot, offset);
     let local = offset.clamp(window.start, window.end) - window.start;
     let mut scopes = if kind == TextKind::Code {
@@ -237,8 +311,16 @@ fn target(
     let n = if backward { n.saturating_neg() } else { n };
     let forward = n >= 0;
     let mut pos = offset;
+    let mut scan: Option<Scan> = None;
     for _ in 0..n.unsigned_abs() {
-        let next = step(snapshot, pos, forward);
+        let window = window_around(snapshot, pos);
+        if scan.as_ref().is_none_or(|scan| scan.window != window) {
+            scan = Some(Scan::new(snapshot, window));
+        }
+        let Some(current) = &scan else {
+            break;
+        };
+        let next = step(snapshot, current, pos, forward);
         if next == pos {
             break;
         }
