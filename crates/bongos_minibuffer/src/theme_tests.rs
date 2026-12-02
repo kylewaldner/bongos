@@ -19,6 +19,9 @@ const HOST: &str = "test_host";
 
 /// The themes of the One family, as they ship with the app.
 const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+const TRUE_DARK_THEMES: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
+const INNER_LIGHT_THEMES: &str =
+    include_str!("../../../assets/themes/inner-light/inner-light.json");
 
 /// The colors a theme gives the strip.
 #[derive(Debug)]
@@ -36,8 +39,9 @@ fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         editor::init(cx);
         crate::init(cx);
         let registry = ThemeRegistry::global(cx);
-        theme_settings::load_user_theme(&registry, ONE_THEMES.as_bytes())
-            .expect("the One themes load");
+        for themes in [ONE_THEMES, TRUE_DARK_THEMES, INNER_LIGHT_THEMES] {
+            theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
+        }
         app_state
     });
     cx.update(|cx| {
@@ -117,7 +121,7 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
     }));
 
     let mut seen = Vec::new();
-    for name in ["One Light", "One Dark"] {
+    for name in ["One Light", "One Dark", "True Dark", "The Inner Light"] {
         use_theme(name, cx);
         let theme = expected(cx);
 
@@ -149,7 +153,7 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
     }
 
     // The two themes really differ, so the checks above are not vacuous.
-    let [light, dark] = &seen[..] else {
+    let [light, dark, true_dark, inner_light] = &seen[..] else {
         unreachable!()
     };
     assert_ne!(light.line, dark.line);
@@ -157,4 +161,12 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
     assert_ne!(light.list, dark.list);
     assert_ne!(light.text, dark.text);
     assert!(light.line.l > dark.line.l, "One Light is the light theme");
+    assert_ne!(inner_light.line, true_dark.line);
+    assert_ne!(inner_light.border, true_dark.border);
+    assert_ne!(inner_light.list, true_dark.list);
+    assert_ne!(inner_light.text, true_dark.text);
+    assert!(
+        inner_light.line.l > true_dark.line.l,
+        "The Inner Light is the light theme"
+    );
 }

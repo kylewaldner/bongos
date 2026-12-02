@@ -7,11 +7,11 @@
 // custom settings, run `bongos: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
-  "ui_font_size": 16,
+  "ui_font_size": 14,
   "buffer_font_size": 15,
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark",
+    "light": "The Inner Light",
+    "dark": "True Dark",
   },
 }
