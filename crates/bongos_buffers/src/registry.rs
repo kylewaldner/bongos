@@ -300,7 +300,8 @@ impl ScratchBuffers {
     /// Drops the entries of a closed workspace's project. Scratch text is session-local and the
     /// held editor is bound to its window, so the entry cannot outlive the window; the held editor
     /// also holds the project strongly and would keep it alive. An entry stays while another
-    /// tracked workspace uses the same project.
+    /// tracked workspace uses the same project. An entry that a pane of another workspace still
+    /// shows stays too, re-homed on the editor of that pane, so the old held editor is freed.
     fn workspace_released(
         &mut self,
         workspace_id: EntityId,
@@ -315,10 +316,43 @@ impl ScratchBuffers {
                 .upgrade()
                 .is_some_and(|workspace| workspace.read(cx).project().entity_id() == project_id)
         });
-        if !in_use {
-            self.entries
-                .retain(|_, entry| entry.project.entity_id() != project_id);
+        if in_use {
+            return;
         }
+        let mut shown_elsewhere = Vec::new();
+        for (name, entry) in &self.entries {
+            if entry.project.entity_id() != project_id {
+                continue;
+            }
+            let buffer_id = entry.buffer.entity_id();
+            let found = self.workspaces.iter().find_map(|tracked| {
+                let workspace = tracked.workspace.upgrade()?;
+                let workspace = workspace.read(cx);
+                workspace.panes().iter().find_map(|pane| {
+                    pane.read(cx)
+                        .items()
+                        .find_map(|item| editor_of(item.as_ref(), buffer_id, cx))
+                        .map(|editor| (editor, tracked.window))
+                })
+            });
+            if let Some((editor, window)) = found {
+                shown_elsewhere.push((name.clone(), editor, window));
+            }
+        }
+        let mut kept = HashSet::new();
+        for (name, editor, window) in shown_elsewhere {
+            let project = editor.read(cx).project().map(|project| project.downgrade());
+            if let Some(entry) = self.entries.get_mut(&name) {
+                entry.editor = editor;
+                entry.window = window;
+                if let Some(project) = project {
+                    entry.project = project;
+                }
+            }
+            kept.insert(name);
+        }
+        self.entries
+            .retain(|name, entry| entry.project.entity_id() != project_id || kept.contains(name));
     }
 
     fn mark_shown(&mut self, item: &dyn ItemHandle, cx: &App) {
