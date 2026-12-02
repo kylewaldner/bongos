@@ -2277,6 +2277,7 @@ dependencies = [
  "futures 0.3.32",
  "gpui",
  "language",
+ "log",
  "project",
  "serde_json",
  "settings",
