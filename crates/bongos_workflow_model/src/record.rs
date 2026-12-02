@@ -315,6 +315,42 @@ pub enum Event {
         key: Option<NodeKey>,
         by: ClearedBy,
     },
+    /// The start preflight refused the start and the run waits on the environment instead of
+    /// ending: `trees` is what the start left to make, made once the wait clears. Written just
+    /// before the run's own `EnvWaitStarted`, so a reload keeps the wait.
+    StartDeferred {
+        trees: DeferredStart,
+    },
+}
+
+/// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
+/// worktree from the task's checkout (`slug`, `worktree`, `branch`), and for a task run in several
+/// repositories the tree of each further one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeferredStart {
+    /// A task run: its run worktree of `primary_repo`, then one per entry of `repos`.
+    Task {
+        slug: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default)]
+        primary_repo: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repos: Vec<RepoTree>,
+    },
+    /// A project run in a fresh worktree of a repository.
+    Project {
+        slug: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// A run whose tree the start made already (a snapshot, a work directory): nothing is left.
+    Nothing,
 }
 
 /// What is done about an environment wait.
@@ -1076,6 +1112,9 @@ pub struct RunState {
     /// The indices in `finished` of the environment failures a cleared wait answered: they do
     /// not count against `retries`.
     pub env_waited_finishes: BTreeSet<usize>,
+    /// The trees a start held for its start preflight left to make, once its refusal became a
+    /// wait of the whole run (`StartDeferred`): what a reload rebuilds the hold from.
+    pub deferred_start: Option<DeferredStart>,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -1540,6 +1579,9 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         // Informational: what a cleanup did shows in the log; the wait goes on until cleared.
         Event::EnvCleanupRan { .. } => {}
+        Event::StartDeferred { trees } => {
+            state.deferred_start = Some(trees.clone());
+        }
         Event::EnvWaitCleared { key, by: _ } => {
             // A second clear of the same wait finds nothing and changes nothing.
             if state.env_waits.remove(key).is_some()

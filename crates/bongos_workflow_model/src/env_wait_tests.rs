@@ -6,7 +6,9 @@ use serde_json::json;
 
 use crate::definition::parse;
 use crate::failure::{Failure, FailureClass, FailureReason};
-use crate::record::{Attention, ClearedBy, EnvWait, Event, NodeKey, WaitAction, parse_log, replay};
+use crate::record::{
+    Attention, ClearedBy, DeferredStart, EnvWait, Event, NodeKey, WaitAction, parse_log, replay,
+};
 use crate::scheduler::{Command, Limits, step};
 
 const SINGLE: &str = r#"
@@ -314,5 +316,83 @@ fn a_waiting_run_gets_no_command_and_a_cleared_key_starts_again() {
     assert!(
         matches!(&commands[..], [Command::End { failure: Some(failure), .. }] if failure.reason == FailureReason::AgentExitedNonzero),
         "{commands:?}"
+    );
+}
+
+/// A refused start that waits: the trees it left and the wait of the whole run.
+fn refused_start() -> Vec<Event> {
+    vec![
+        Event::Created,
+        Event::StartDeferred {
+            trees: DeferredStart::Task {
+                slug: "leaf".to_string(),
+                worktree: Some("/work/leaf".into()),
+                branch: Some("task/leaf".to_string()),
+                primary_repo: "app".to_string(),
+                repos: Vec::new(),
+            },
+        },
+        Event::EnvWaitStarted {
+            key: None,
+            wait: EnvWait::for_failure(
+                &Failure::new(
+                    FailureReason::ProfileVerifyFailed,
+                    None,
+                    "drive 'fast' is not mounted",
+                ),
+                WaitAction::Ask,
+                "2026-01-01T00:00:00Z",
+            ),
+        },
+    ]
+}
+
+#[test]
+fn start_refusal_replays_to_a_wait_of_the_whole_run_with_its_trees() {
+    let events = refused_start();
+    let text: String = events.iter().map(Event::to_line).collect();
+    assert_eq!(parse_log(&text).unwrap().events, events);
+    let deferred: serde_json::Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(deferred["trees"]["kind"], json!("task"));
+    assert_eq!(deferred["trees"].get("repos"), None);
+
+    let state = replay(&events);
+    let wait = state.env_waits.get(&None).expect("the run waits");
+    assert_eq!(wait.reason, FailureReason::ProfileVerifyFailed);
+    assert_eq!(wait.class, FailureClass::Environment);
+    assert_eq!(wait.action, WaitAction::Ask);
+    assert_eq!(wait.waits_for, "drive 'fast' is not mounted");
+    assert!(matches!(
+        state.deferred_start,
+        Some(DeferredStart::Task { ref slug, .. }) if slug == "leaf"
+    ));
+    assert_eq!(
+        state.attention(),
+        Some(Attention::WaitingOnYou(
+            "Waiting on environment: project profile verify failed: drive 'fast' is not mounted"
+                .to_string()
+        ))
+    );
+    assert!(state.ended.is_none());
+    assert!(state.env_waits_due().is_empty());
+}
+
+#[test]
+fn start_refusal_wait_gets_no_command_until_it_clears() {
+    let definition = parse(SINGLE).unwrap();
+    let limits = Limits::default();
+    let mut events = refused_start();
+    assert!(step(&definition, &replay(&events), &limits, 6).is_empty());
+
+    events.push(Event::EnvWaitCleared {
+        key: None,
+        by: ClearedBy::Person,
+    });
+    let state = replay(&events);
+    assert!(state.env_waits.is_empty());
+    assert_eq!(state.env_wait_count.get(&None), Some(&1));
+    assert_eq!(
+        step(&definition, &state, &limits, 6),
+        [Command::Start(key("work"))]
     );
 }

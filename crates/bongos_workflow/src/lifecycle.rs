@@ -1240,6 +1240,67 @@ enum DeferredTrees {
     },
 }
 
+impl DeferredTrees {
+    /// What the run log keeps of the trees a start left, `None` when it left none
+    /// (`StartDeferred`).
+    fn to_record(trees: Option<&Self>) -> bongos_workflow_model::DeferredStart {
+        use bongos_workflow_model::DeferredStart;
+        match trees {
+            None => DeferredStart::Nothing,
+            Some(Self::Task {
+                checkout,
+                primary_repo,
+                repos,
+            }) => DeferredStart::Task {
+                slug: checkout.slug.clone(),
+                worktree: checkout.worktree.clone(),
+                branch: checkout.branch.clone(),
+                primary_repo: primary_repo.clone(),
+                repos: repos.clone(),
+            },
+            Some(Self::Project { checkout }) => DeferredStart::Project {
+                slug: checkout.slug.clone(),
+                worktree: checkout.worktree.clone(),
+                branch: checkout.branch.clone(),
+            },
+        }
+    }
+
+    /// The trees the run log kept ([`Self::to_record`]).
+    fn from_record(record: &bongos_workflow_model::DeferredStart) -> Option<Self> {
+        use bongos_workflow_model::DeferredStart;
+        match record.clone() {
+            DeferredStart::Nothing => None,
+            DeferredStart::Task {
+                slug,
+                worktree,
+                branch,
+                primary_repo,
+                repos,
+            } => Some(Self::Task {
+                checkout: TaskCheckout {
+                    slug,
+                    worktree,
+                    branch,
+                },
+                primary_repo,
+                repos,
+            }),
+            DeferredStart::Project {
+                slug,
+                worktree,
+                branch,
+            } => Some(Self::Project {
+                checkout: TaskCheckout {
+                    slug,
+                    worktree,
+                    branch,
+                },
+            }),
+        }
+    }
+}
+
 /// A run another process drives, as its records on disk say.
 struct ObservedRun {
     entry: RunEntry,
@@ -1351,6 +1412,11 @@ impl<R: Runner> Lifecycle<R> {
                 ),
                 other => Refusal::runtime(other),
             })?;
+        // The wait of a start the preflight refused: the start goes on at its trees, with no
+        // second preflight.
+        if key.is_none() {
+            self.resume_gate(run);
+        }
         self.note(run);
         Ok(())
     }
@@ -2156,6 +2222,67 @@ impl<R: Runner> Lifecycle<R> {
         self.refuse_start_of(run, reason, detail);
     }
 
+    /// The start preflight of `run` refused it with `failure`, and the run waits on the
+    /// environment instead of ending: the trees its start left are written to its log, then a
+    /// wait of the whole run (action `Ask`, since now by the lifecycle's clock). It stays held
+    /// with no tree, worktree, pool, session or run slot until [`Self::clear_wait`] of the `None`
+    /// key makes its trees ([`Self::release_gate`]); the preflight is not asked again. Whether
+    /// the run waits now: `false` for a run no longer gated (cancelled meanwhile), and for one
+    /// whose wait could not be written, which ends as [`Self::refuse_gate`] ends it.
+    pub fn wait_gate(&mut self, run: &str, failure: Failure) -> bool {
+        let Some(gated) = self.gated.get(run) else {
+            return false;
+        };
+        if !self.status(run).is_some_and(RunStatus::is_active) {
+            self.gated.remove(run);
+            return false;
+        }
+        let trees = DeferredTrees::to_record(gated.trees.as_ref());
+        let wait = bongos_workflow_model::EnvWait::for_failure(
+            &failure,
+            WaitAction::Ask,
+            consent::rfc3339((self.clock)()),
+        );
+        if let Err(error) = self.runtime.wait_start(run, trees, wait) {
+            log::warn!("workflows: run {run} could not wait on the environment: {error}");
+            self.gated.remove(run);
+            self.refuse_start_of(run, failure.reason, failure.detail);
+            return false;
+        }
+        log::info!("workflows: run {run} waits on the environment at its start: {failure}");
+        self.note(run);
+        true
+    }
+
+    /// The problems of the wait of the whole run `run` holds while its start waits on the
+    /// environment ([`Self::wait_gate`]); `None` for any other run.
+    pub fn start_wait(&self, run: &str) -> Option<String> {
+        if !self.gated.contains_key(run) {
+            return None;
+        }
+        self.state(run)?
+            .env_waits
+            .get(&None)
+            .map(|wait| wait.waits_for.clone())
+    }
+
+    /// The wait of the whole run `run` held at its start is over (cleared or resumed): its
+    /// trees are made now and it starts as a run whose preflight passed. The run is held back
+    /// meanwhile, so nothing of it starts before its trees are there.
+    fn resume_gate(&mut self, run: &str) {
+        if !self.gated.contains_key(run) {
+            return;
+        }
+        self.runtime.hold_back(run);
+        // A run that has not begun waits for its workflow's instance limit like a new start.
+        let limited = self.limited_before_begun(run);
+        if let Some(gated) = self.gated.get_mut(run) {
+            gated.held_back |= limited;
+        }
+        self.release_gate(run);
+        self.release_instances();
+    }
+
     fn refuse_start_of(
         &mut self,
         run: &str,
@@ -2905,6 +3032,7 @@ impl<R: Runner> Lifecycle<R> {
         // A run this process drives now is no longer shown from its records.
         self.observed
             .retain(|observed| !report.loaded.contains(&observed.entry.id));
+        self.rebuild_start_waits(&report.loaded);
         // A run the app quit with while its start preflight ran has no tree: it never starts in
         // an empty one, but ends failed and cancelled so it holds nothing.
         let unmade: Vec<RunId> = self
@@ -2912,6 +3040,7 @@ impl<R: Runner> Lifecycle<R> {
             .iter()
             .filter(|entry| {
                 report.loaded.contains(&entry.id)
+                    && !self.gated.contains_key(&entry.id)
                     && entry.worktree.path.as_os_str().is_empty()
                     && !self.runtime.has_begun(&entry.id)
                     && self.status(&entry.id).is_some_and(RunStatus::is_active)
@@ -2948,6 +3077,40 @@ impl<R: Runner> Lifecycle<R> {
         self.release_instances();
         self.note_all();
         Ok(report)
+    }
+
+    /// Holds again each of `loaded` whose start waits on the environment: its log has the trees
+    /// its start left (`StartDeferred`) and no node started. One whose wait of the whole run is
+    /// open waits again, held with nothing made, for [`Self::clear_wait`]; one whose wait cleared
+    /// before its trees were made (a crash between the two) has them made now. The preflight is
+    /// not asked again either way.
+    fn rebuild_start_waits(&mut self, loaded: &[RunId]) {
+        for id in loaded {
+            let Some(state) = self.state(id) else {
+                continue;
+            };
+            let Some(deferred) = state.deferred_start.as_ref() else {
+                continue;
+            };
+            if self.runtime.has_begun(id) || !self.status(id).is_some_and(RunStatus::is_active) {
+                continue;
+            }
+            let waiting = state.env_waits.contains_key(&None);
+            let unmade = self
+                .entry(id)
+                .is_ok_and(|entry| entry.worktree.path.as_os_str().is_empty());
+            if !waiting && !unmade {
+                continue;
+            }
+            let trees = DeferredTrees::from_record(deferred);
+            let held_back = self.limited_before_begun(id);
+            self.gated.insert(id.clone(), Gated { held_back, trees });
+            if waiting {
+                log::info!("workflows: run {id} waits on the environment at its start again");
+            } else {
+                self.resume_gate(id);
+            }
+        }
     }
 
     /// One run directory: `Ok(None)` for a cleared run.
@@ -3389,6 +3552,10 @@ impl<R: Runner> Lifecycle<R> {
             self.runtime.hold_back(run);
         }
         self.runtime.resume(run).map_err(Refusal::runtime)?;
+        // A start waiting on the environment goes on at its trees.
+        if state.env_waits.contains_key(&None) {
+            self.resume_gate(run);
+        }
         self.release_instances();
         self.note(run);
         Ok(())

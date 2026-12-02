@@ -67,8 +67,8 @@ use bongos_workflow_model::record::{RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
-    ClearedBy, Command, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason, LaneRef,
-    Limits, NodeKey, RunState, WaitAction, WaitKey, record, replay, scheduler,
+    ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason,
+    LaneRef, Limits, NodeKey, RunState, WaitAction, WaitKey, record, replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -2786,6 +2786,31 @@ impl<R: Runner> Runtime<R> {
             self.runs[index].append(Event::Resumed);
         }
         self.requeue(index);
+        Ok(())
+    }
+
+    /// Run `id`, which has not begun, waits on the environment as a whole instead of ending after
+    /// its start preflight refused it: appends `StartDeferred` with the trees its start left,
+    /// then the run's own `EnvWaitStarted`, and holds it (no command, no run slot, no session
+    /// slot) until [`Runtime::clear_wait`] of the `None` key. Refused when either cannot be
+    /// written; a crash between the two leaves a run with no wait, which a reload closes out.
+    pub fn wait_start(
+        &mut self,
+        id: &str,
+        trees: DeferredStart,
+        wait: EnvWait,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let io = |error: std::io::Error| {
+            RuntimeError::Io(format!("could not record the wait of run {id}: {error}"))
+        };
+        self.runs[index]
+            .try_append(Event::StartDeferred { trees })
+            .map_err(io)?;
+        self.runs[index]
+            .try_append(Event::EnvWaitStarted { key: None, wait })
+            .map_err(io)?;
+        self.hold(index);
         Ok(())
     }
 

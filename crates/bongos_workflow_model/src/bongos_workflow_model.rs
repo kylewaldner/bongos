@@ -32,8 +32,8 @@ pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use record::{
-    Attention, ClearedBy, ConsentAnswer, ConsentPending, EnvWait, Event, LaneRef, NodeKey,
-    ParsedLog, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
+    Attention, ClearedBy, ConsentAnswer, ConsentPending, DeferredStart, EnvWait, Event, LaneRef,
+    NodeKey, ParsedLog, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
     UnattendedSource, WaitAction, WaitKey, append, parse_log, repair, replay,
 };
 pub use scheduler::{
