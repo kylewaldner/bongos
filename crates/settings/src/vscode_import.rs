@@ -227,6 +227,7 @@ impl VsCodeSettings {
             minibuffer: None,
             navigation: None,
             undo_tree: None,
+            scratch_buffers: None,
             work: None,
             inbox: None,
             chats: None,

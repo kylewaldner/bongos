@@ -5804,6 +5804,7 @@ mod tests {
                 "bedrock",
                 "bongos",
                 "branches",
+                "buffer",
                 "buffer_search",
                 "builder",
                 "chat",
