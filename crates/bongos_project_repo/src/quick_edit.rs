@@ -6,10 +6,20 @@
 //! person at the keyboard writes a `PersonEdit` approval, so the change lands with no further
 //! action; anyone else's waits for `project: approve`. A refused landing drops the staged state,
 //! and a change that did not land is checked out as a working copy for the person to repair.
+//!
+//! A person's quick edit from a window of another process, while signed approvals are enforced,
+//! takes two rounds: the host makes the branch and answers with the statement the person signs
+//! and a token, writing nothing else; the window sends the signed line back with the token, and
+//! the host writes the row, the staged state, the record and the approval in the one
+//! transaction. A token is kept in memory only, and one left unfinished for
+//! [`QUICK_EDIT_APPROVAL_WAIT`] (or finished with a line that is refused) is discarded: its
+//! branch is deleted and nothing was written.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_approvals_model::{ApprovalStatement, Basis, SignedApproval};
 use bongos_project_repo_model::checks::ApprovalBasis;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_project_repo_model::{
@@ -22,19 +32,30 @@ use bongos_work_model::store::{PendingMark, WorkTree};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::approval::PersonGrant;
+use crate::approval::{ApprovalRow, PersonGrant};
 use crate::changes::{ChangeRow, ChangeState};
 use crate::create::ProjectRepo;
+use crate::git::Git;
+use crate::integrity::same_approval;
 use crate::landing::{ALREADY_LANDING, LandMode, LandRequest, LandingResult, author_identity};
+use crate::landing_queue::Engine;
 use crate::router::{
     DefinitionOp, FileOp, check_file_op, project_of, staged_file_op, staged_file_ops,
 };
-use crate::state::StateRead;
+use crate::sink::{PersonClaim, RepoCommand, RepoReply};
+use crate::state::{StateRead, StateWriter};
 use crate::state_ops::StateOp;
 use crate::working_copies::{clean_name, fresh_name};
 
 /// The `kv` namespace of the quick edits' records, by change id.
 pub const QUICK_EDITS_NAMESPACE: &str = "quick-edits";
+/// How long a window's quick edit waits for the person's signed approval before it is discarded.
+pub const QUICK_EDIT_APPROVAL_WAIT: chrono::Duration = chrono::Duration::minutes(2);
+/// Why a quick edit's signed approval is refused when its token no longer waits.
+pub const QUICK_EDIT_APPROVAL_GONE: &str =
+    "this quick edit no longer waits for an approval (it expired or was refused); make the edit again";
+/// Why a window's quick edit cannot be approved when the host asks for the person's signature.
+pub const QUICK_EDIT_NEEDS_A_SIGNATURE: &str = "approving the quick edit needs a signature with the person's approval key, and this machine has none";
 /// The mark of a task whose quick edit is landing or waits to.
 pub const LANDING_MARK: &str = "landing";
 /// The mark of a task whose quick edit was refused or stopped.
@@ -77,6 +98,65 @@ struct QuickEditRecord {
     /// Why it did not land (the failing check's message, the conflicting files), once it did not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+}
+
+/// A quick edit whose branch exists, and whose row, staged state and record are made but not
+/// written.
+struct PreparedQuickEdit {
+    row: ChangeRow,
+    state: Vec<StateOp>,
+    record: toml::Value,
+    commit: String,
+}
+
+/// A window's quick edit waiting for the person's signed approval of `statement`, since
+/// `since` on the host's clock.
+pub(crate) struct AwaitingApproval {
+    prepared: PreparedQuickEdit,
+    approver: String,
+    statement: ApprovalStatement,
+    since: DateTime<Utc>,
+}
+
+/// The quick edits waiting for a signed approval, by token.
+pub(crate) type AwaitingApprovals = HashMap<String, AwaitingApproval>;
+
+/// Deletes the branch of a quick edit that was never written and takes it off the list of
+/// those whose landing follows.
+async fn discard_prepared(engine: &Engine, git: &Git, repository: &Path, row: &ChangeRow) {
+    engine.quick_edits_to_land.lock().remove(&row.change_id);
+    if let Err(error) = git.branch_delete(repository, &row.branch).await {
+        log::error!(
+            "deleting the branch {} of a discarded quick edit: {error:#}",
+            row.branch
+        );
+    }
+}
+
+/// Discards every quick edit that waited [`QUICK_EDIT_APPROVAL_WAIT`] or longer for its
+/// approval, at `now` on the engine's clock when one is set.
+async fn expire_awaiting(engine: &Engine, git: &Git, repository: &Path, now: DateTime<Utc>) {
+    let now = engine.clock_or(now);
+    let expired: Vec<AwaitingApproval> = {
+        let mut awaiting = engine.quick_edit_approvals.lock();
+        let tokens: Vec<String> = awaiting
+            .iter()
+            .filter(|(_, waiting)| now - waiting.since >= QUICK_EDIT_APPROVAL_WAIT)
+            .map(|(token, _)| token.clone())
+            .collect();
+        tokens
+            .iter()
+            .filter_map(|token| awaiting.remove(token))
+            .collect()
+    };
+    for waiting in expired {
+        log::info!(
+            "discarding the quick edit {} of {}: its approval did not come in time",
+            waiting.prepared.row.change_id,
+            waiting.approver
+        );
+        discard_prepared(engine, git, repository, &waiting.prepared.row).await;
+    }
 }
 
 /// The tasks a change writes (a task file of each), for the pending marks.
@@ -237,6 +317,26 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<QuickEditStarted> {
         let writer = self.writer_or_error()?;
+        let prepared = self.prepare_quick_edit(edit, now).await?;
+        // Everything that can fail runs before the one transaction that writes the row, the
+        // staged state, the record and the approval: a failure leaves nothing open.
+        let approval = match grant {
+            Some(grant) => self
+                .person_approval(&prepared.row, ApprovalBasis::PersonEdit, grant, now)
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        self.write_quick_edit(&writer, prepared, approval).await
+    }
+
+    /// Makes the branch of `edit` and its row, staged state and record, writing no state. A
+    /// failure leaves no branch.
+    async fn prepare_quick_edit(
+        &self,
+        edit: QuickEdit,
+        now: DateTime<Utc>,
+    ) -> Result<PreparedQuickEdit> {
         if edit.definition.is_empty() {
             bail!("a quick edit needs a change to definitions");
         }
@@ -291,6 +391,13 @@ impl ProjectRepo {
             subject.clone()
         };
         let identity = author_identity(&edit.meta.author);
+        let record = QuickEditRecord {
+            subject: edit.meta.subject.clone(),
+            tasks: edit.tasks.clone(),
+            label: LANDING_MARK.to_string(),
+            reason: None,
+        };
+        let record = toml::Value::try_from(&record).context("serializing a quick edit")?;
         let commit = self
             .git
             .commit_tree(&repository, &tree, &[&edit.base], &message, &identity)
@@ -303,11 +410,10 @@ impl ProjectRepo {
             )
             .await?;
 
-        let change_id = bongos_work_model::new_id();
         let row = ChangeRow {
-            change_id: change_id.clone(),
-            name: name.clone(),
-            branch: branch.clone(),
+            change_id: bongos_work_model::new_id(),
+            name,
+            branch,
             author: edit.meta.author.clone(),
             created: now,
             updated: now,
@@ -315,29 +421,37 @@ impl ProjectRepo {
             commit: None,
             amend_commits: Vec::new(),
         };
-        let record = QuickEditRecord {
-            subject: edit.meta.subject.clone(),
-            tasks: edit.tasks.clone(),
-            label: LANDING_MARK.to_string(),
-            reason: None,
-        };
-        let record = toml::Value::try_from(&record).context("serializing a quick edit")?;
-        // Everything that can fail runs before the one transaction that writes the row, the
-        // staged state, the record and the approval: a failure leaves nothing open.
-        let prepared = match grant {
-            Some(grant) => self
-                .person_approval(&row, ApprovalBasis::PersonEdit, grant, now)
-                .await
-                .map(Some),
-            None => Ok(None),
-        };
+        Ok(PreparedQuickEdit {
+            row,
+            state,
+            record,
+            commit,
+        })
+    }
+
+    /// Writes the row, the staged state, the record and `approval` of `prepared` in one
+    /// transaction. When `approval` failed, or the transaction does, nothing is written and the
+    /// branch is deleted.
+    async fn write_quick_edit(
+        &self,
+        writer: &StateWriter,
+        prepared: PreparedQuickEdit,
+        approval: Result<Option<(String, ApprovalRow)>>,
+    ) -> Result<QuickEditStarted> {
+        let PreparedQuickEdit {
+            row,
+            state,
+            record,
+            commit,
+        } = prepared;
+        let change_id = row.change_id.clone();
         // Listed before its row exists, so nothing sees the row without knowing its landing
         // follows (`landing_in_process`); `land_quick_edit` takes it off.
         self.engine
             .quick_edits_to_land
             .lock()
             .insert(change_id.clone());
-        let written = prepared.and_then(|approval| {
+        let written = approval.and_then(|approval| {
             writer.transact(|tx| {
                 tx.set_change(&row)?;
                 if !state.is_empty() {
@@ -356,17 +470,224 @@ impl ProjectRepo {
             Ok(Some((_, approval))) => self.approval_recorded(&approval, &row),
             Ok(None) => {}
             Err(error) => {
-                self.engine.quick_edits_to_land.lock().remove(&change_id);
-                self.git.branch_delete(&repository, &branch).await.ok();
+                discard_prepared(&self.engine, &self.git, &self.location.repository, &row).await;
                 return Err(error);
             }
         }
         Ok(QuickEditStarted {
             change_id,
-            name,
-            branch,
+            name: row.name,
+            branch: row.branch,
             commit,
         })
+    }
+
+    /// The first round of `approver`'s quick edit from a window of another process, while
+    /// signed approvals are enforced: makes its branch and the statement `approver` signs to
+    /// approve it, and returns a new token with the statement in its signed form. No state is
+    /// written. Everything that can fail runs before the token is kept; a failure leaves no
+    /// branch. The edit waits [`QUICK_EDIT_APPROVAL_WAIT`] on the engine's clock for
+    /// [`Self::finish_quick_edit_approval`], and is discarded after.
+    pub(crate) async fn await_quick_edit_approval(
+        &self,
+        edit: QuickEdit,
+        approver: String,
+        now: DateTime<Utc>,
+    ) -> Result<(String, String)> {
+        self.writer_or_error()?;
+        self.expire_quick_edit_approvals(now).await;
+        let since = self.engine.clock_or(now);
+        let prepared = self.prepare_quick_edit(edit, now).await?;
+        // Listed from now on, as a quick edit whose row is about to be written is.
+        self.engine
+            .quick_edits_to_land
+            .lock()
+            .insert(prepared.row.change_id.clone());
+        let statement = async {
+            let (statement, _) = self
+                .approval_statement(&prepared.row, ApprovalBasis::PersonEdit, &approver, now)
+                .await?;
+            let text = String::from_utf8(statement.signing_bytes())
+                .context("writing the approval statement")?;
+            anyhow::Ok((statement, text))
+        }
+        .await;
+        let (statement, text) = match statement {
+            Ok(statement) => statement,
+            Err(error) => {
+                discard_prepared(
+                    &self.engine,
+                    &self.git,
+                    &self.location.repository,
+                    &prepared.row,
+                )
+                .await;
+                return Err(error);
+            }
+        };
+        let token = uuid::Uuid::new_v4().to_string();
+        log::info!(
+            "quick edit {} of {approver} waits for the person's signed approval",
+            prepared.row.change_id
+        );
+        self.engine.quick_edit_approvals.lock().insert(
+            token.clone(),
+            AwaitingApproval {
+                prepared,
+                approver,
+                statement,
+                since,
+            },
+        );
+        self.spawn_quick_edit_expiry();
+        Ok((token, text))
+    }
+
+    /// Discards the quick edits awaiting approval once their wait ran out, on the engine's own
+    /// handles only, so a project closed meanwhile is not held open.
+    fn spawn_quick_edit_expiry(&self) {
+        let engine = self.engine.clone();
+        let git = self.git.clone();
+        let repository = self.location.repository.clone();
+        let wait = QUICK_EDIT_APPROVAL_WAIT
+            .to_std()
+            .unwrap_or(std::time::Duration::from_secs(120));
+        // Armed now, before the answer goes back.
+        let deadline = (engine.timer())(wait);
+        smol::spawn(async move {
+            deadline.await;
+            expire_awaiting(&engine, &git, &repository, Utc::now()).await;
+        })
+        .detach();
+    }
+
+    /// Discards every quick edit that waited [`QUICK_EDIT_APPROVAL_WAIT`] or longer for its
+    /// approval at `now` (the engine's clock when one is set): its branch is deleted and it is
+    /// taken off the quick edits whose landing follows. Nothing of it was written.
+    pub async fn expire_quick_edit_approvals(&self, now: DateTime<Utc>) {
+        expire_awaiting(&self.engine, &self.git, &self.location.repository, now).await;
+    }
+
+    /// The second round: `line`, the signed approval of the quick edit `token` waits for. Taken
+    /// only when it reads, is of exactly the statement given for `token`, and is taken as the host
+    /// takes any window's signed line (of the change as it is now, dated near `now`, verifying
+    /// against the trusted approvers). Then the row, the staged state, the record and the
+    /// approval are written in one transaction. The token is used up either way: a refused line
+    /// discards the edit, writing nothing. Does not land it.
+    pub(crate) async fn finish_quick_edit_approval(
+        &self,
+        token: &str,
+        line: &str,
+        now: DateTime<Utc>,
+    ) -> Result<QuickEditStarted> {
+        let writer = self.writer_or_error()?;
+        self.expire_quick_edit_approvals(now).await;
+        let Some(waiting) = self.engine.quick_edit_approvals.lock().remove(token) else {
+            bail!(QUICK_EDIT_APPROVAL_GONE);
+        };
+        let AwaitingApproval {
+            prepared,
+            approver,
+            statement,
+            ..
+        } = waiting;
+        let approval = self
+            .take_quick_edit_line(&prepared.row, &approver, &statement, line, now)
+            .await;
+        if let Err(error) = &approval {
+            log::info!(
+                "discarding the quick edit {} of {approver}: {error:#}",
+                prepared.row.change_id
+            );
+        }
+        self.write_quick_edit(&writer, prepared, approval.map(Some))
+            .await
+    }
+
+    /// The approval row of `line`, `approver`'s signed approval of `statement`, the statement of
+    /// the quick edit `row`, when it is taken at `now`.
+    async fn take_quick_edit_line(
+        &self,
+        row: &ChangeRow,
+        approver: &str,
+        statement: &ApprovalStatement,
+        line: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(String, ApprovalRow)> {
+        let signed = SignedApproval::from_line(line)
+            .map_err(|_| anyhow!("the signed approval of the quick edit does not read"))?;
+        if !same_approval(&signed.statement, statement) {
+            bail!("the signed approval is not of this quick edit's statement");
+        }
+        let refused = self
+            .signed_line_refusal(
+                row,
+                ApprovalBasis::PersonEdit,
+                approver,
+                &signed,
+                line,
+                now,
+                true,
+            )
+            .await?;
+        if let Some(refused) = refused {
+            return Err(refused.into());
+        }
+        let grant = PersonGrant::for_signed_peer(approver.to_string(), signed);
+        self.person_approval(row, ApprovalBasis::PersonEdit, grant, now)
+            .await
+    }
+
+    /// A quick edit of a window that does not hold the writer, sent to the process that does,
+    /// with `person`'s claim when the person at the keyboard made it; returns its change. While
+    /// that process enforces signed approvals it answers a person's edit with the statement the
+    /// person signs: it is checked to be this person's quick edit approval in this project,
+    /// signed here, and sent back. With no way to sign here the edit is left to expire there.
+    pub async fn quick_edit_through_host(
+        &self,
+        edit: QuickEdit,
+        person: Option<PersonClaim>,
+        now: DateTime<Utc>,
+    ) -> Result<String> {
+        let reply = self
+            .send_command(RepoCommand::QuickEdit {
+                edit,
+                person: person.clone(),
+            })
+            .await?;
+        let (token, statement) = match reply {
+            RepoReply::Started { change_id } => return Ok(change_id),
+            RepoReply::NeedsApproval { token, statement } => (token, statement),
+            other => bail!("unexpected answer to a quick edit: {other:?}"),
+        };
+        let Some(person) = person else {
+            bail!("the host asked for a person's approval of a quick edit no person made");
+        };
+        let statement = ApprovalStatement::from_signing_bytes(statement.as_bytes())
+            .context("reading the host's approval statement")?;
+        if statement.project_id != self.location.id
+            || statement.approver != person.name
+            || statement.basis != Basis::Edit
+        {
+            bail!("the host's statement is not of this quick edit; try again");
+        }
+        let at = statement.at;
+        if at > now + crate::approval::SIGNED_LINE_SKEW
+            || at < now - crate::approval::SIGNED_LINE_SKEW
+        {
+            bail!("the host's statement is dated {at}, too far from this machine's clock");
+        }
+        let signed = self
+            .sign_approval(statement)
+            .await?
+            .ok_or_else(|| anyhow!(QUICK_EDIT_NEEDS_A_SIGNATURE))?;
+        let reply = self
+            .send_command(RepoCommand::QuickEditFinish { token, signed })
+            .await?;
+        match reply {
+            RepoReply::Started { change_id } => Ok(change_id),
+            other => bail!("unexpected answer to a quick edit's approval: {other:?}"),
+        }
     }
 
     /// The tree of `base` with `ops` made in `definitions/`, built in a temporary index in
