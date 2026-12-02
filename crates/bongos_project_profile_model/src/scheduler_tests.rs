@@ -9,9 +9,9 @@ fn context(trigger: &str, slots: Vec<Slot>) -> Context {
         exec: trigger_exec("/opt/bongos app/bin/bongos", trigger, "0123456789ab"),
         slots,
         catch_up: true,
-        home: "/home/kyle".to_string(),
-        xdg_config_home: "/home/kyle/.config".to_string(),
-        user: "kyle".to_string(),
+        home: "/home/u".to_string(),
+        xdg_config_home: "/home/u/.config".to_string(),
+        user: "u".to_string(),
         uid: 1000,
     }
 }
@@ -106,7 +106,7 @@ fn a_plist_abandons_the_process_group_and_escapes_xml() {
     let plist = &rendered.files[0];
     assert_eq!(
         plist.path,
-        "/home/kyle/Library/LaunchAgents/bongos.0123456789ab.laptop.n---.plist"
+        "/home/u/Library/LaunchAgents/bongos.0123456789ab.laptop.n---.plist"
     );
     assert!(
         plist
@@ -182,7 +182,7 @@ next_pattern = "next (.+)"
         rendered.activate,
         [
             vec!["tool", "add", "/srv/cfg/a/u-t.one"],
-            vec!["tool", "add", "/home/kyle/b/u-t.two"],
+            vec!["tool", "add", "/home/u/b/u-t.two"],
             vec!["tool", "go"]
         ]
     );
