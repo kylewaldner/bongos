@@ -932,7 +932,7 @@ repository holds the profiles; nothing about a machine is in the app. A project 
   `skipped`), `advisory`, `message` (the note of an ok, the failure, or why it was skipped) and
   `hint`. A report never holds a secret value. New fields may be added without a new schema name.
 - **Settings.** User level `project_profile`: `enabled` true, `confirm_unchanged` true (a profile
-  identical to the confirmed copy installs without asking again), `preflight_budget_ms` 2000,
+  identical to the confirmed copy still asks again; false installs it without asking), `preflight_budget_ms` 2000,
   `probe_timeout_seconds` 5, `deep_probe_timeout_seconds` 300, `command_timeout_seconds` 3600,
   `output_tail_kb` 16 and `secret_name_patterns` (`token`, `secret`, `password`, `key`). The
   local record of what is active, confirmed and installed lives in the app's state folder, never in

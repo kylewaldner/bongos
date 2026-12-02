@@ -53,10 +53,11 @@ fn source_files() -> Vec<PathBuf> {
     files
 }
 
-/// The text of `source` before its test module: tests sit at the end of a file, after the first
-/// `#[cfg(test)]` line.
+/// The text of `source` before its inline test module: tests sit at the end of a file, after
+/// the first `#[cfg(test)]` line that opens `mod tests {`. A `#[cfg(test)] mod x;` earlier in a
+/// file does not end the scan.
 fn before_tests(source: &str) -> &str {
-    match source.find("\n#[cfg(test)]") {
+    match source.find("\n#[cfg(test)]\nmod tests {") {
         Some(at) => &source[..at],
         None => source,
     }
@@ -177,9 +178,30 @@ fn is_word(chars: &[char], at: usize) -> bool {
     at > 0 && (chars[at - 1].is_alphanumeric() || chars[at - 1] == '_')
 }
 
+/// `text` with the allowed example removed where it is a whole path component (`/mnt/fast` is
+/// followed by a `/` or by nothing that continues a name), never inside `/mnt/fastest`.
+fn without_allowed(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(ALLOWED) {
+        let end = at + ALLOWED.len();
+        out.push_str(&rest[..at]);
+        let continues = rest[end..]
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '-' | '.'));
+        if continues {
+            out.push_str(ALLOWED);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The absolute-path patterns `text` holds, with the allowed neutral example removed first.
 fn machine_paths(text: &str) -> Vec<&'static str> {
-    let text = text.replace(ALLOWED, "");
+    let text = without_allowed(text);
     PATHS
         .iter()
         .copied()
@@ -233,6 +255,7 @@ fn the_scanner_reads_literals_and_skips_comments() {
     assert_eq!(found, ["x/home/y", "/Users/z", "e"]);
     assert_eq!(machine_paths("{drive}/mnt/fast/x"), Vec::<&str>::new());
     assert_eq!(machine_paths("/mnt/slow"), ["/mnt/"]);
+    assert_eq!(machine_paths("/mnt/fastest"), ["/mnt/"]);
     assert_eq!(machine_paths("/run/media/u/D"), ["/run/media/"]);
 }
 
@@ -332,9 +355,12 @@ fn every_command_of_the_feature_is_named_project_profile(cx: &mut TestAppContext
         "{names:?}"
     );
     // The palette says "project profile: <verb>": the namespace is the words "project profile"
-    // and a command is never in a namespace called "profile".
+    // and a command of the feature is in no namespace that only starts with those words.
     for name in &names {
         let (namespace, _) = name.split_once("::").unwrap();
-        assert!(namespace.starts_with("project_profile"), "{name}");
+        assert!(
+            namespace == "project_profile" || namespace.starts_with("project_profile_"),
+            "{name}"
+        );
     }
 }

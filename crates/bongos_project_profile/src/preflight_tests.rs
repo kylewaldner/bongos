@@ -568,3 +568,32 @@ async fn the_window_is_told_of_a_refused_run_and_only_of_that(cx: &mut TestAppCo
     );
     assert_eq!(crate::run_preflight::VERIFY_BUTTON, "verify");
 }
+
+/// A project with a pointer whose master is not read (no verified commit, or one that cannot
+/// be read) refuses a run and a firing: with an unmounted drive nothing can be told apart from
+/// a passing machine, so the start fails closed.
+#[gpui::test]
+async fn a_run_or_firing_is_refused_while_master_is_not_read(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    m.harness.point_at("desk");
+    for scope in [
+        PreflightScope::Run,
+        PreflightScope::Trigger("nightly".to_string()),
+    ] {
+        let problems = preflight(&m, scope, cx).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert_eq!(problems[0].requirement, "project profile");
+    }
+
+    // A verified commit that cannot be read is the same.
+    m.harness.repos.verify("gone");
+    let problems = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+    assert_eq!(problems[0].requirement, "project profile");
+
+    // Once master is read the machine decides.
+    m.activate(DESK);
+    let problems = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+    problem_of(&problems, "drive:fast");
+    healthy(&m);
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+}

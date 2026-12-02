@@ -1575,3 +1575,18 @@ fi
         }
     }
 }
+
+#[test]
+fn profile_takes_project_after_the_verb() {
+    let fake = Fake::new();
+    let outcome = fake.run("profile verify --project p1 --json");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(
+        fake.log(),
+        vec!["read_mode p1 profile verify --json".to_string()]
+    );
+    let fake = Fake::new();
+    let outcome = fake.run("profile verify --project=p1");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(fake.log(), vec!["read_mode p1 profile verify".to_string()]);
+}
