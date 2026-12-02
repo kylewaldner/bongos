@@ -423,6 +423,11 @@ struct Observers(Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>);
 
 impl Global for Observers {}
 
+#[derive(Default)]
+struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
+
+impl Global for DecisionObservers {}
+
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
@@ -1119,6 +1124,12 @@ impl WorkflowEngine {
     /// Calls `f` with every event of the engine, for the life of the app.
     pub fn observe(cx: &mut App, f: impl Fn(&WorkflowEvent, &mut App) + 'static) {
         cx.default_global::<Observers>().0.push(Rc::new(f));
+    }
+
+    /// Calls `f` with every decision a run records, for the life of the app. A reload hands the
+    /// decisions of each loaded run on again ([`crate::NewDecision`]).
+    pub fn observe_decisions(cx: &mut App, f: impl Fn(&crate::NewDecision, &mut App) + 'static) {
+        cx.default_global::<DecisionObservers>().0.push(Rc::new(f));
     }
 
     /// The active run of `task_id` as the `workflows` source reports it.
@@ -1893,12 +1904,27 @@ impl WorkflowEngine {
     pub fn publish(&self, cx: &mut App) {
         self.drive_env_waits(cx);
         self.submit_graph_edits(cx);
-        let (events, settling) = {
+        let (events, settling, decisions) = {
             let mut lifecycle = self.lifecycle();
-            (lifecycle.take_events(), lifecycle.take_settling())
+            (
+                lifecycle.take_events(),
+                lifecycle.take_settling(),
+                lifecycle.take_new_decisions(),
+            )
         };
         for run in settling {
             self.settle_run(run, cx);
+        }
+        if !decisions.is_empty() {
+            let observers: Vec<_> = cx
+                .try_global::<DecisionObservers>()
+                .map(|observers| observers.0.clone())
+                .unwrap_or_default();
+            for decision in &decisions {
+                for observer in &observers {
+                    observer(decision, cx);
+                }
+            }
         }
         if events.is_empty() {
             return;

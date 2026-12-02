@@ -2,6 +2,8 @@
 //! on without a person.
 
 #[cfg(test)]
+mod decisions_tests;
+#[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod lane_waits_tests;
@@ -31,6 +33,7 @@ use bongos_work::OpenProjectRepos;
 use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
+pub mod decisions;
 pub mod engine_waits;
 pub mod env;
 pub mod lane_waits;
@@ -43,6 +46,10 @@ pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
 
+pub use decisions::{
+    DecisionStore, DecisionsExporter, OverturnChange, OverturnedDecisionHook, Overturner,
+    land_overturn, overturn,
+};
 pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
@@ -60,6 +67,8 @@ pub use wait_command::{
 struct Registration {
     /// The writer participant, once `unattended_runs.enabled` turned on.
     participant: Option<UnattendedParticipant>,
+    /// Whether the decisions store, its exporter and its approval hook are registered.
+    decisions: bool,
 }
 
 impl Global for Registration {}
@@ -97,6 +106,10 @@ fn sync_registration(cx: &mut App) {
         return;
     }
     let settings = UnattendedRunsSettings::get_global(cx).clone();
+    if !cx.default_global::<Registration>().decisions {
+        cx.default_global::<Registration>().decisions = true;
+        decisions::register(cx);
+    }
     let schedule = settings.usage;
     match usage_waits::coordinator(cx) {
         Some(coordinator) => coordinator.set_schedule(schedule),

@@ -410,6 +410,16 @@ pub enum WorkflowEvent {
     },
 }
 
+/// A decision a run recorded (`DecisionRecorded`) that the lifecycle had not handed on yet. A
+/// reload hands every decision of a loaded run on again, so whoever keeps them must take a
+/// decision it already has as a no-op.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDecision {
+    pub run: RunId,
+    pub task_id: String,
+    pub decision: bongos_workflow_model::RecordedDecision,
+}
+
 /// The checks of a start that read the machine: agent CLIs, the interpreter and MCP servers.
 /// The app answers from 04's health and the program runner's lookup; tests script them.
 pub trait StartChecks {
@@ -1221,6 +1231,9 @@ pub struct Lifecycle<R: Runner> {
     /// run that already waits is an update too.
     statuses: BTreeMap<RunId, (RunStatus, BTreeSet<NodeKey>)>,
     events: Vec<WorkflowEvent>,
+    /// How many decisions of each run were handed on, and those not taken yet.
+    decisions_seen: BTreeMap<RunId, usize>,
+    new_decisions: Vec<NewDecision>,
     /// The files of the projects whose writer moves to another process now: no run starts under
     /// them ([`Self::refuse_starts_under`]).
     moving: Vec<PathBuf>,
@@ -1357,6 +1370,8 @@ impl<R: Runner> Lifecycle<R> {
             runs: Vec::new(),
             statuses: BTreeMap::new(),
             events: Vec::new(),
+            decisions_seen: BTreeMap::new(),
+            new_decisions: Vec::new(),
             moving: Vec::new(),
             observed: Vec::new(),
             clock: consent::system_clock(),
@@ -1603,6 +1618,11 @@ impl<R: Runner> Lifecycle<R> {
     /// The events since the last call, oldest first.
     pub fn take_events(&mut self) -> Vec<WorkflowEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The decisions recorded since the last call, in log order.
+    pub fn take_new_decisions(&mut self) -> Vec<NewDecision> {
+        std::mem::take(&mut self.new_decisions)
     }
 
     /// One pass of the run loop ([`Runtime::tick`]); whether anything changed.
@@ -4334,6 +4354,19 @@ impl<R: Runner> Lifecycle<R> {
         let status = RunStatus::of(&state);
         let gates: BTreeSet<NodeKey> = state.open_gates.keys().cloned().collect();
         let task_id = entry.task_id.clone();
+        let seen = self.decisions_seen.entry(run.to_string()).or_default();
+        // A retry's new attempt starts its replayed state afresh: its decisions are new too.
+        if state.decisions.len() < *seen {
+            *seen = 0;
+        }
+        for decision in &state.decisions[*seen..] {
+            self.new_decisions.push(NewDecision {
+                run: run.to_string(),
+                task_id: task_id.clone(),
+                decision: decision.clone(),
+            });
+        }
+        *seen = state.decisions.len();
         if self.statuses.get(run) != Some(&(status, gates.clone())) {
             self.statuses.insert(run.to_string(), (status, gates));
             self.events.push(WorkflowEvent::Changed {

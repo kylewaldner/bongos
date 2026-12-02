@@ -74,7 +74,8 @@ pub use env_waits::{
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
-    Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
+    NewDecision, Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject,
+    WorkflowEvent,
 };
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use project_unattended::ProjectUnattended;
