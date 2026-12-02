@@ -668,3 +668,360 @@ async fn vscode_and_vim_load_their_parts_unfiltered(cx: &mut TestAppContext) {
         }
     }
 }
+
+struct Resolver(Keymap);
+
+fn kind_of_meta(meta: Option<KeyBindingMetaIndex>) -> PartKind {
+    match meta.map(|meta| meta.0) {
+        Some(1000) => PartKind::Inherited,
+        Some(1001) => PartKind::Claim,
+        _ => PartKind::Other,
+    }
+}
+
+impl Resolver {
+    fn new(parts: &[(PartKind, Vec<KeyBinding>)]) -> Self {
+        let tagged = parts
+            .iter()
+            .flat_map(|(kind, bindings)| {
+                bindings.iter().map(move |binding| {
+                    let mut binding = binding.clone();
+                    binding.set_meta(KeyBindingMetaIndex(1000 + *kind as u32));
+                    binding
+                })
+            })
+            .collect();
+        Self(Keymap::new(tagged))
+    }
+
+    /// The bindings that run for the keys in the stack, first match first.
+    fn resolve(&self, keys: &str, stack: &[&str]) -> Vec<(PartKind, KeyBinding)> {
+        let contexts: Vec<KeyContext> = stack
+            .iter()
+            .map(|context| KeyContext::parse(context).unwrap())
+            .collect();
+        let keystrokes: Vec<Keystroke> = keys
+            .split_whitespace()
+            .map(|key| Keystroke::parse(key).unwrap())
+            .collect();
+        let (bindings, _) = self.0.bindings_for_input(&keystrokes, &contexts);
+        bindings
+            .into_iter()
+            .filter(|binding| !gpui::is_no_action(binding.action()))
+            .filter(|binding| !gpui::is_unbind(binding.action()))
+            .map(|binding| (kind_of_meta(binding.meta()), binding))
+            .collect()
+    }
+}
+
+fn shipped(stack: &[&str]) -> &'static [&'static str] {
+    SHIPPED_CONTEXT_STACKS
+        .iter()
+        .find(|shipped| **shipped == stack)
+        .unwrap_or_else(|| panic!("{stack:?} is not a shipped context stack"))
+}
+
+fn resolver(macos: bool, filtered: bool, cx: &TestAppContext) -> Resolver {
+    let parts = cx.update(|cx| {
+        load_parts(
+            BaseKeymap::Emacs,
+            false,
+            macos,
+            MetaModifier::Alt,
+            filtered,
+            cx,
+        )
+    });
+    Resolver::new(&parts)
+}
+
+fn first_inherited(resolver: &Resolver, keys: &str, stack: &[&str]) -> Option<String> {
+    resolver
+        .resolve(keys, stack)
+        .into_iter()
+        .find(|(kind, _)| *kind == PartKind::Inherited)
+        .map(|(_, binding)| binding.action().name().to_string())
+}
+
+fn first_of(resolver: &Resolver, keys: &str, stack: &[&str]) -> Option<String> {
+    resolver
+        .resolve(keys, stack)
+        .into_iter()
+        .next()
+        .map(|(_, binding)| binding.action().name().to_string())
+}
+
+/// The inherited rows that resolve for the keys in the stack and match, minus the exempt ones.
+fn ghosts_of(
+    resolver: &Resolver,
+    keys: &str,
+    stack: &[&str],
+    exemptions: &[Exemption],
+    is_ghost: &dyn Fn(&KeyBinding) -> bool,
+) -> Vec<String> {
+    let description = stack.join(" > ");
+    resolver
+        .resolve(keys, stack)
+        .into_iter()
+        .filter(|(kind, _)| *kind == PartKind::Inherited)
+        .filter(|(_, binding)| is_ghost(binding))
+        .filter(|(_, binding)| {
+            !exemptions
+                .iter()
+                .any(|exemption| exemption.covers(binding, &description))
+        })
+        .map(|(_, binding)| describe(&binding))
+        .collect()
+}
+
+fn is_new_file_or_finder(binding: &KeyBinding) -> bool {
+    ["workspace::NewFile", "file_finder::Toggle"].contains(&binding.action().name())
+}
+
+fn any_inherited(_: &KeyBinding) -> bool {
+    true
+}
+
+fn in_workspace_context(binding: &KeyBinding) -> bool {
+    binding
+        .predicate()
+        .is_some_and(|predicate| predicate.to_string().contains("Workspace"))
+}
+
+fn is_paste(binding: &KeyBinding) -> bool {
+    binding.action().name().ends_with("::Paste")
+}
+
+fn is_new_thread(binding: &KeyBinding) -> bool {
+    binding.action().name().contains("NewThread")
+}
+
+const KOTLIN_EDITOR: &[&str] = &["Workspace", "Pane", "Editor mode=full extension=kt"];
+const BUFFER_SEARCH: &[&str] = &[
+    "Workspace",
+    "Pane",
+    "BufferSearchBar",
+    "Editor mode=single_line",
+];
+const PROJECT_SEARCH: &[&str] = &[
+    "Workspace",
+    "Pane",
+    "ProjectSearchView",
+    "ProjectSearchBar",
+    "Editor mode=single_line",
+];
+const FILE_FINDER: &[&str] = &[
+    "Workspace",
+    "FileFinder",
+    "Picker",
+    "Editor mode=single_line",
+];
+const MINIBUFFER_PICKER: &[&str] = &[
+    "Workspace",
+    "Minibuffer",
+    "Picker",
+    "Editor mode=single_line",
+];
+
+#[gpui::test]
+async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let partial = checked_in_partial(false);
+    let exemptions = exemptions(&partial);
+    let thread_stacks: [&[&str]; 4] = [
+        &["Workspace", "Dock", "ThreadsSidebar"],
+        &["Workspace", "Dock", "AgentPanel"],
+        &["Workspace", "Dock", "AgentPanel", "AcpThread"],
+        &["Workspace", "Dock", "ThreadsSidebar not_searching"],
+    ];
+    let mut cases: Vec<(&[&str], &str, &dyn Fn(&KeyBinding) -> bool)> = vec![
+        (KOTLIN_EDITOR, "ctrl-n", &is_new_file_or_finder),
+        (KOTLIN_EDITOR, "ctrl-p", &is_new_file_or_finder),
+        (
+            &["Workspace", "Pane", "Terminal"],
+            "ctrl-n",
+            &in_workspace_context,
+        ),
+        (
+            &["Workspace", "Pane", "Terminal"],
+            "ctrl-p",
+            &in_workspace_context,
+        ),
+        (
+            &["Workspace", "Dock", "Terminal"],
+            "ctrl-n",
+            &in_workspace_context,
+        ),
+        (
+            &["Workspace", "Dock", "Terminal"],
+            "ctrl-p",
+            &in_workspace_context,
+        ),
+        (
+            &["Workspace", "Dock", "ProjectPanel not_editing"],
+            "ctrl-x",
+            &any_inherited,
+        ),
+        (KOTLIN_EDITOR, "ctrl-x", &any_inherited),
+        (KOTLIN_EDITOR, "ctrl-c", &any_inherited),
+        (KOTLIN_EDITOR, "ctrl-h", &any_inherited),
+        (BUFFER_SEARCH, "ctrl-c", &any_inherited),
+        (BUFFER_SEARCH, "ctrl-h", &any_inherited),
+        (BUFFER_SEARCH, "ctrl-v", &is_paste),
+        (PROJECT_SEARCH, "ctrl-v", &is_paste),
+    ];
+    for stack in thread_stacks {
+        cases.push((stack, "ctrl-n", &is_new_thread));
+    }
+
+    let filtered = [resolver(false, true, cx), resolver(true, true, cx)];
+    let unfiltered = resolver(false, false, cx);
+    for (stack, keys, is_ghost) in cases {
+        let stack = shipped(stack);
+        for (macos, filtered) in filtered.iter().enumerate() {
+            let remaining = ghosts_of(filtered, keys, stack, &exemptions, is_ghost);
+            assert!(
+                remaining.is_empty(),
+                "macos={} {keys} in {stack:?}: {remaining:?}",
+                macos == 1
+            );
+        }
+        let ghosts = ghosts_of(&unfiltered, keys, stack, &exemptions, is_ghost);
+        assert!(
+            !ghosts.is_empty(),
+            "{keys} in {stack:?} has no ghost without the filter, so the case cannot fail"
+        );
+    }
+}
+
+#[gpui::test]
+async fn file_finder_previous_is_the_menu_row(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let stack = shipped(FILE_FINDER);
+    for macos in [false, true] {
+        assert_eq!(
+            first_inherited(&resolver(macos, true, cx), "ctrl-p", stack).as_deref(),
+            Some("menu::SelectPrevious"),
+            "macos={macos}"
+        );
+    }
+    assert_eq!(
+        first_inherited(&resolver(false, false, cx), "ctrl-p", stack).as_deref(),
+        Some("file_finder::Toggle")
+    );
+}
+
+#[gpui::test]
+async fn menus_and_pickers_resolve_to_menu_rows(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let keys = [
+        ("up", "menu::SelectPrevious"),
+        ("down", "menu::SelectNext"),
+        ("enter", "menu::Confirm"),
+        ("escape", "menu::Cancel"),
+        ("home", "menu::SelectFirst"),
+        ("end", "menu::SelectLast"),
+    ];
+    for macos in [false, true] {
+        let resolver = resolver(macos, true, cx);
+        for stack in [&["Workspace", "Picker"][..], &["Workspace", "Pane", "menu"]] {
+            let stack = shipped(stack);
+            for (key, action) in keys {
+                assert_eq!(
+                    first_inherited(&resolver, key, stack).as_deref(),
+                    Some(action),
+                    "macos={macos} {key} in {stack:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn minibuffer_pickers_resolve_to_minibuffer_rows(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let stack = shipped(MINIBUFFER_PICKER);
+    for macos in [false, true] {
+        let resolver = resolver(macos, true, cx);
+        for key in ["up", "down", "enter", "escape", "tab"] {
+            let first = first_of(&resolver, key, stack).unwrap_or_default();
+            assert!(
+                first.starts_with("minibuffer::"),
+                "macos={macos} {key} resolves to {first}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn completion_menu_and_tab_resolve_to_editor_rows(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let completions = shipped(&["Workspace", "Pane", "Editor mode=full showing_completions"]);
+    let kotlin = shipped(KOTLIN_EDITOR);
+    for macos in [false, true] {
+        let resolver = resolver(macos, true, cx);
+        for (key, stack, action) in [
+            ("up", completions, "editor::ContextMenuPrevious"),
+            ("down", completions, "editor::ContextMenuNext"),
+            ("tab", kotlin, "editor::Tab"),
+        ] {
+            assert_eq!(
+                first_of(&resolver, key, stack).as_deref(),
+                Some(action),
+                "macos={macos} {key} in {stack:?}"
+            );
+        }
+    }
+}
+
+/// The keys that run `editor::Copy` in the stack: bindings for it that win their own key.
+fn copy_keys(
+    parts: &[(PartKind, Vec<KeyBinding>)],
+    resolver: &Resolver,
+    stack: &[&str],
+) -> Vec<String> {
+    let contexts: Vec<KeyContext> = stack
+        .iter()
+        .map(|context| KeyContext::parse(context).unwrap())
+        .collect();
+    let mut keys = BTreeSet::new();
+    for binding in parts.iter().flat_map(|(_, bindings)| bindings) {
+        let enabled = binding
+            .predicate()
+            .is_none_or(|predicate| predicate.depth_of(&contexts).is_some());
+        if binding.action().name() == "editor::Copy" && enabled {
+            let key = keys_of(binding);
+            if first_of(resolver, &key, stack).as_deref() == Some("editor::Copy") {
+                keys.insert(key);
+            }
+        }
+    }
+    keys.into_iter().collect()
+}
+
+#[gpui::test]
+async fn copy_is_not_hinted_as_ctrl_c(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let stack = shipped(KOTLIN_EDITOR);
+    for macos in [false, true] {
+        let parts = cx
+            .update(|cx| load_parts(BaseKeymap::Emacs, false, macos, MetaModifier::Alt, true, cx));
+        let keys = copy_keys(&parts, &Resolver::new(&parts), stack);
+        assert!(
+            !keys.contains(&"ctrl-c".to_string()),
+            "macos={macos}: {keys:?}"
+        );
+    }
+    let parts = cx.update(|cx| {
+        load_parts(
+            BaseKeymap::Emacs,
+            false,
+            false,
+            MetaModifier::Alt,
+            false,
+            cx,
+        )
+    });
+    let keys = copy_keys(&parts, &Resolver::new(&parts), stack);
+    assert!(keys.contains(&"ctrl-c".to_string()), "{keys:?}");
+}
