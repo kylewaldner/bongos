@@ -1,4 +1,4 @@
-//! Tests of the `notes` settings and actions: off by default, the palette, the echoes and the
+//! Tests of the `notes` settings and actions: on by default, the palette, the echoes and the
 //! prefix argument meanings.
 
 use bongos_emacs::prefix_arg::{self, Meaning};
@@ -62,13 +62,13 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
 }
 
 #[gpui::test]
-fn notes_settings_are_off_by_default(cx: &mut TestAppContext) {
+fn notes_settings_are_on_by_default(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         assert_eq!(
             *NotesSettings::get_global(cx),
             NotesSettings {
-                enabled: false,
+                enabled: true,
                 open_default_with_chat: true,
             }
         );
@@ -76,19 +76,19 @@ fn notes_settings_are_off_by_default(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn notes_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppContext) {
+fn notes_actions_are_shown_while_on_and_hidden_while_off(cx: &mut TestAppContext) {
     init(cx);
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
-    for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden while off");
-    }
-    cx.update(|cx| set_user_settings(cx, r#"{ "notes": { "enabled": true } }"#));
     for name in NAMES {
         assert!(!palette_hidden(name, cx), "{name} shows while on");
     }
     cx.update(|cx| set_user_settings(cx, r#"{ "notes": { "enabled": false } }"#));
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden again");
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+    cx.update(|cx| set_user_settings(cx, r#"{ "notes": { "enabled": true } }"#));
+    for name in NAMES {
+        assert!(!palette_hidden(name, cx), "{name} shows again");
     }
 }
 
@@ -124,6 +124,59 @@ async fn a_command_echoes_that_notes_are_off(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(echoed(&mut cx).as_deref(), Some(OFF_MESSAGE));
     assert_eq!(OFF_MESSAGE, "Notes are off (notes.enabled)");
+}
+
+#[gpui::test]
+async fn the_small_commands_echo_that_notes_are_off(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace: Entity<Workspace> = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        crate::register(workspace);
+        window.focus(&workspace.focus_handle(cx), cx);
+    });
+    cx.update(|_, cx| set_user_settings(cx, r#"{ "notes": { "enabled": false } }"#));
+    cx.run_until_parked();
+    let log = |cx: &mut VisualTestContext| -> Vec<String> {
+        let strip = cx
+            .update(|window, cx| minibuffer_for_window(window.window_handle(), cx))
+            .expect("the window has a strip");
+        strip.read_with(cx, |strip, _| {
+            strip
+                .messages()
+                .into_iter()
+                .map(|line| line.text.to_string())
+                .collect()
+        })
+    };
+    // Each command adds one echo line of its own, so a stale line cannot pass for it.
+    let mut expected = log(&mut cx).len();
+    for (name, dispatch) in [
+        (
+            "open in browser",
+            (|cx: &mut VisualTestContext| cx.dispatch_action(notes::OpenInBrowser))
+                as fn(&mut VisualTestContext),
+        ),
+        ("open folder", |cx| cx.dispatch_action(notes::OpenFolder)),
+        ("reveal in file manager", |cx| {
+            cx.dispatch_action(notes::RevealInFileManager)
+        }),
+        ("insert reference", |cx| {
+            cx.dispatch_action(notes::InsertReference)
+        }),
+    ] {
+        dispatch(&mut cx);
+        cx.run_until_parked();
+        expected += 1;
+        let lines = log(&mut cx);
+        assert_eq!(lines.len(), expected, "{name} echoes one line");
+        assert_eq!(lines[0], OFF_MESSAGE, "{name} echoes that notes are off");
+    }
 }
 
 #[gpui::test]
