@@ -555,3 +555,100 @@ fn a_start_gate_wait_waits_without_a_session_and_its_clear_asks_again() {
         Some((EndState::Succeeded, None))
     );
 }
+
+fn usage_limit() -> NodeGo {
+    NodeGo::Wait(Failure::new(
+        FailureReason::UsageLimit,
+        Some(key("work")),
+        "resets at 14:00",
+    ))
+}
+
+/// Answers the one pending gate question about `work` with `answer`.
+fn answer_work(runtime: &mut Runtime<FakeRunner>, answer: NodeGo) {
+    assert_eq!(
+        runtime.start_gates_mut().take_requests(),
+        [(RUN.to_string(), key("work"))]
+    );
+    runtime.start_gates_mut().answer(RUN, &key("work"), answer);
+}
+
+#[test]
+fn a_start_gate_wait_on_a_retry_step_of_a_failed_run_waits_and_its_clear_reruns_the_key() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = auto();
+    runner.fail_as("work", 1, FailureReason::AgentExitedNonzero);
+    let mut runtime = runtime_with(runner, 0, true);
+    runtime.add(spec(temp.path(), SINGLE)).unwrap();
+    ticks(&mut runtime, 5);
+    assert!(matches!(
+        runtime.state(RUN).unwrap().ended,
+        Some((EndState::Failed, _))
+    ));
+
+    runtime.set_start_gates(true);
+    runtime.rerun(RUN, key("work")).unwrap();
+    ticks(&mut runtime, 3);
+    answer_work(&mut runtime, usage_limit());
+    ticks(&mut runtime, 3);
+    assert_eq!(record(&mut runtime), [RUN], "the wait is recorded");
+
+    // The wait reopened the failed run: it waits on the environment, with nothing started.
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(state.ended, None);
+    assert_eq!(
+        state.env_waits[&Some(key("work"))].reason,
+        FailureReason::UsageLimit
+    );
+    assert!(matches!(
+        state.attention(),
+        Some(Attention::WaitingOnEnvironment(_))
+    ));
+    assert_eq!(started(&runtime), ["work#1"]);
+
+    runtime
+        .clear_wait(RUN, &Some(key("work")), ClearedBy::Probe, None)
+        .unwrap();
+    ticks(&mut runtime, 3);
+    answer_work(&mut runtime, NodeGo::Go);
+    ticks(&mut runtime, 5);
+    assert_eq!(started(&runtime), ["work#1", "work#1"]);
+    assert_eq!(
+        runtime.state(RUN).unwrap().ended,
+        Some((EndState::Succeeded, None))
+    );
+}
+
+#[test]
+fn a_start_gate_wait_on_a_resumed_interrupted_key_reruns_it_on_the_clear_with_no_second_resume() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime_with(FakeRunner::new(), 2, true);
+    runtime.add(spec(temp.path(), SINGLE)).unwrap();
+    runtime.tick();
+    assert_eq!(started(&runtime), ["work#1"]);
+    runtime.quit();
+    drop(runtime);
+
+    let mut runtime = runtime_with(auto(), 2, true);
+    runtime.set_start_gates(true);
+    runtime.load(spec(temp.path(), SINGLE)).unwrap();
+    assert_eq!(runtime.resume(RUN).unwrap(), [key("work")]);
+    ticks(&mut runtime, 3);
+    answer_work(&mut runtime, usage_limit());
+    ticks(&mut runtime, 3);
+    assert_eq!(record(&mut runtime), [RUN], "the wait is recorded");
+    let state = runtime.state(RUN).unwrap();
+    assert!(state.env_waits.contains_key(&Some(key("work"))));
+    assert!(runtime.runner().started.is_empty());
+
+    runtime
+        .clear_wait(RUN, &Some(key("work")), ClearedBy::Probe, None)
+        .unwrap();
+    ticks(&mut runtime, 3);
+    answer_work(&mut runtime, NodeGo::Go);
+    ticks(&mut runtime, 5);
+    assert_eq!(started(&runtime), ["work#1"]);
+    let state = runtime.state(RUN).unwrap();
+    assert!(state.interrupted.is_empty());
+    assert_eq!(state.ended, Some((EndState::Succeeded, None)));
+}

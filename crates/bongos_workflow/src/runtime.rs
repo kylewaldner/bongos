@@ -2626,8 +2626,6 @@ impl<R: Runner> Runtime<R> {
     }
 }
 
-/// The key whose finish took the run's cost to `cap` or past it, with the cost then; `None` with
-/// no cap, no finished try, or a cost under the cap.
 /// Environment waits (feature 53, D3): while on, a node whose try fails with an environment
 /// failure is not retried, not counted against `retries` and does not fail its branch. The run is
 /// held from that finish (no command, no run slot, no session slot); its other branches finish
@@ -2703,7 +2701,12 @@ impl<R: Runner> Runtime<R> {
         }
         for index in 0..self.runs.len() {
             let state = self.runs[index].state();
-            if state.cancelled || state.ended.is_some() {
+            // A failed run still records a start gate's wait for a retry step's key: the wait
+            // reopens it as that key's start would have ([`bongos_workflow_model::replay`]).
+            if state.cancelled
+                || state.is_over()
+                || (state.ended.is_some() && self.runs[index].gate_waits.is_empty())
+            {
                 self.runs[index].gate_waits.clear();
                 continue;
             }
@@ -2816,6 +2819,8 @@ impl<R: Runner> Runtime<R> {
     }
 }
 
+/// The key whose finish took the run's cost to `cap` or past it, with the cost then; `None` with
+/// no cap, no finished try, or a cost under the cap.
 fn cap_crossing(state: &RunState, cap: Option<f64>) -> Option<(NodeKey, f64)> {
     let cap = cap?;
     if state.cost_usd < cap {

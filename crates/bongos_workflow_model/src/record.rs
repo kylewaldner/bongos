@@ -1244,16 +1244,22 @@ pub fn replay(events: &[Event]) -> RunState {
             }
             continue;
         }
+        // A start gate's wait on a retry step's key reopens a failed end as the start would have.
         if state.ended.is_some()
             && matches!(
                 event,
-                Event::NodeStarted { .. } | Event::DefinitionReloaded { .. }
+                Event::NodeStarted { .. }
+                    | Event::DefinitionReloaded { .. }
+                    | Event::EnvWaitStarted { key: Some(_), .. }
             )
         {
             state.ended = None;
             retry_pending = true;
         }
-        if retry_pending && let Event::NodeStarted { key, .. } = event {
+        if retry_pending
+            && let Event::NodeStarted { key, .. }
+            | Event::EnvWaitStarted { key: Some(key), .. } = event
+        {
             let failed = state
                 .finished
                 .iter()
@@ -1539,15 +1545,25 @@ fn apply(state: &mut RunState, event: &Event) {
             if state.env_waits.remove(key).is_some()
                 && let Some(key) = key
             {
-                if let Some(index) = state
-                    .finished
-                    .iter()
-                    .rposition(|finished| &finished.key == key)
-                    && state.finished[index].failure.is_some()
+                // Only the environment failure (or check with no verdict) the wait answered goes
+                // uncounted: never a task failure before a start gate's wait, nor a finish the
+                // key has started again since.
+                if !state.running.contains_key(key)
+                    && let Some(index) = state
+                        .finished
+                        .iter()
+                        .rposition(|finished| &finished.key == key)
+                    && state.finished[index].failure.as_ref().is_some_and(|failure| {
+                        failure.class == FailureClass::Environment
+                            || failure.reason == FailureReason::CheckNoVerdict
+                    })
                 {
                     state.env_waited_finishes.insert(index);
                 }
                 if !state.running.contains_key(key) {
+                    // A key a quit interrupted that waited reruns from the clear, with no
+                    // second resume.
+                    state.interrupted.remove(key);
                     state.env_cleared.insert(key.clone());
                 }
             }
