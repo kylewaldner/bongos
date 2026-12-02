@@ -10,6 +10,7 @@ pub mod edit_commands;
 pub mod list;
 pub mod move_commands;
 pub mod notion;
+pub mod references;
 pub mod rewriters;
 pub mod scope;
 mod settings;
@@ -45,6 +46,7 @@ pub fn init(cx: &mut App) {
     counts::init(cx);
     chat_hook::init(cx);
     work_sources::init(cx);
+    references::init(cx);
 }
 
 #[cfg(test)]
@@ -64,6 +66,8 @@ mod move_commands_tests;
 mod notes_tests;
 #[cfg(test)]
 mod notion_tests;
+#[cfg(test)]
+mod references_tests;
 #[cfg(test)]
 mod rewriters_tests;
 #[cfg(test)]
