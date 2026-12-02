@@ -126,10 +126,11 @@ pub enum PartTransform {
     /// Every `alt` binding is rewritten to its `cmd` chord.
     AltToCmd,
     /// `alt` bindings are rewritten to `cmd`; the other bindings whose first keystroke is taken
-    /// by a translated row are dropped.
+    /// by a translated row are dropped, and so are swallowed Command chords
+    /// (`meta_keymap::drop_swallowed`).
     AltToCmdDropTaken,
     /// Bindings whose first keystroke is taken by a translated row are dropped, and so are
-    /// Option plus printable key bindings.
+    /// swallowed Command chords and Option plus printable key bindings.
     DropMetaTaken,
 }
 
@@ -198,12 +199,18 @@ impl KeymapPart {
                     PartTransform::AltToCmd => meta_keymap::alt_to_cmd_sections(&sections),
                     PartTransform::AltToCmdDropTaken => {
                         let (mut translated, others) = meta_keymap::split_translated(&sections);
-                        translated.extend(meta_keymap::drop_taken(&others, taken));
+                        translated.extend(meta_keymap::drop_swallowed(
+                            &meta_keymap::drop_taken(&others, taken),
+                            taken,
+                        ));
                         translated
                     }
-                    PartTransform::DropMetaTaken => meta_keymap::drop_option_printables(
-                        &meta_keymap::drop_taken(&sections, taken),
-                    ),
+                    PartTransform::DropMetaTaken => {
+                        meta_keymap::drop_option_printables(&meta_keymap::drop_swallowed(
+                            &meta_keymap::drop_taken(&sections, taken),
+                            taken,
+                        ))
+                    }
                 };
                 KeymapFile::load_asset_sections(path, sections, Some(source), cx)
             }
