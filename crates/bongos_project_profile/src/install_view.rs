@@ -8,7 +8,16 @@
 //!
 //! - Keys (context `ProjectProfileInstall`): `enter` opens the script or template named on the
 //!   cursor's line, read-only, with the bytes shown; `y` confirms and installs; `A` installs
-//!   although the machine check failed (refused otherwise); `q` closes and runs nothing.
+//!   although the machine check failed (refused otherwise); `q` closes and runs nothing. The line
+//!   choices act on the plan line under the cursor: `r` toggles "replace" on a line that
+//!   replaces a different file or link, `b` toggles "bongos created this" on a line whose items
+//!   already exist, and `l` unticks the logged-out line of a timer, so its install runs no
+//!   `enable` command. On any other line they change nothing.
+//! - Installing a profile while another profile of the project is installed here is a
+//!   replacement: the other one's uninstall list, then this install's list, shown together
+//!   and confirmed once. Under one install lock the uninstall runs first (each line recorded in
+//!   its manifest as it runs); a failing line stops the replacement, nothing is rolled back, and
+//!   installing again plans again. A replacement always shows the view.
 //! - The view cannot be skipped for a profile never confirmed here, one whose files differ from
 //!   the confirmed copy (the diff of every changed file comes first, and `y` is refused until
 //!   the view has been drawn with it), a failed machine check, a line that replaces something, a
@@ -32,7 +41,7 @@
 //!   install lock, against the lines shown; with no install record it only says so.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,15 +49,16 @@ use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::catalog::{Machine, suggest};
 use bongos_project_profile_model::confirmation::{Comparison, Confirmed, Files, normalize};
 use bongos_project_profile_model::format::Timer;
+use bongos_project_profile_model::manifest::{Manifest, PathState};
 use bongos_project_profile_model::plan::{
-    InstallPlan, LineState, PlanMachine, Planned, Undo, paths_needed,
+    InstallPlan, LineState, PlanMachine, Planned, Undo, build, paths_needed,
 };
 use bongos_project_profile_model::scheduler::trigger_exec;
-use bongos_project_profile_model::uninstall::UninstallLine;
+use bongos_project_profile_model::uninstall::{Disposition, Step, UninstallLine, report_counts};
 use bongos_project_repo::{RepoEvent, StateWriter};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::Context as WorkContext;
-use editor::Editor;
+use editor::{Editor, SelectionEffects};
 use futures::StreamExt as _;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -64,8 +74,8 @@ use crate::applied::Master;
 use crate::commits::{CommitProfiles, ProfileRepos};
 use crate::confirmation::ConfirmedCopy;
 use crate::install::{
-    Choices, FailedStep, InstallContext, Outcome, TimerInputs, own_adapter_in, plan_here, run_held,
-    timer_refusals,
+    Choices, FailedStep, InstallContext, Outcome, TimerInputs, look_at, own_adapter_in, path_state,
+    plan_here, run_held, timer_refusals,
 };
 use crate::lane_source::ProfileLaneSource;
 use crate::lane_values::ProfileAt;
@@ -74,7 +84,7 @@ use crate::profile_settings::ProjectProfileSettings;
 use crate::profiles::{ProfileEvent, ProjectProfiles};
 use crate::store::Store;
 use crate::timers::TimerSetup;
-use crate::uninstall::{NO_MANIFEST, UninstallContext};
+use crate::uninstall::{LineEnd, NO_MANIFEST, UninstallContext, UninstallOutcome, same_plan};
 use crate::verify::{Status, VerifyReport, VerifyScope};
 
 pub mod project_profile_install {
@@ -91,6 +101,14 @@ pub mod project_profile_install {
             InstallAnyway,
             /// Closes the view; nothing is installed.
             Cancel,
+            /// On a line that replaces a different file or link: toggles replacing it (its
+            /// original is kept first).
+            ToggleReplace,
+            /// On a line whose items already exist: toggles recording them as made by bongos.
+            ToggleCreated,
+            /// On a timer that runs while logged out: unticks (or ticks again) turning on
+            /// running while logged out.
+            ToggleLoggedOut,
             /// In the list of installed project profiles: uninstalls the one on the cursor's
             /// line, after its review.
             UninstallRow,
@@ -122,6 +140,9 @@ pub const SHOW_ONLY: &str = "show only: nothing is installed from this view";
 
 /// Why `y` is refused when the machine check failed.
 pub const NEEDS_ANYWAY: &str = "the machine check failed: press A to install anyway";
+
+/// Why a line choice is refused in the show-only form or once the install ran.
+pub const NO_CHOICES: &str = "nothing can be chosen in this view now";
 
 /// Why `A` is refused when the machine check passed.
 pub const ANYWAY_NOT_OFFERED: &str = "install anyway is offered only when the machine check failed";
@@ -177,11 +198,46 @@ pub(crate) struct Review {
     pub text: String,
     /// The script or template each row of `text` names, by row.
     pub file_rows: BTreeMap<u32, String>,
+    /// The index of the plan line each row of `text` belongs to, by row.
+    pub line_rows: BTreeMap<u32, usize>,
+    /// The profiles installed here that this install replaces: their uninstall lists run
+    /// first.
+    pub replaced: Vec<Replaced>,
+    /// Why the profile installed here cannot be replaced (its install record cannot be read).
+    pub replace_problem: Option<String>,
+    /// The person's choices on the plan lines.
+    pub choices: Choices,
+    /// The diff of the changed files, shown first.
+    diff: String,
+    /// The bongos command a timer runs, or why it cannot be found.
+    cli: Result<PathBuf, String>,
+    /// The user logged-out running is turned on for.
+    user: String,
+}
+
+/// A profile installed here that a replacement uninstalls first: what runs its uninstall and
+/// the lines shown.
+#[derive(Clone)]
+pub(crate) struct Replaced {
+    pub context: Arc<UninstallContext>,
+    pub lines: Vec<UninstallLine>,
+}
+
+/// A choice the person makes on a plan line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineChoice {
+    /// `r`: replace the different file or link at the line's path.
+    Replace,
+    /// `b`: record the items that exist as made by bongos.
+    Created,
+    /// `l`: leave running while logged out off for the line's timer.
+    LoggedOut,
 }
 
 impl Review {
     /// Whether the view must be shown: anything but an unchanged confirmed profile with
-    /// `confirm_unchanged` off and nothing to choose or warn about.
+    /// `confirm_unchanged` off and nothing to choose or warn about. A replacement always shows
+    /// it.
     pub(crate) fn needs_view(&self, confirm_unchanged: bool, show_only: bool) -> bool {
         show_only
             || confirm_unchanged
@@ -194,6 +250,117 @@ impl Review {
                 .any(|line| matches!(line.state, LineState::Replaces { .. }))
             || !self.refusals.is_empty()
             || !self.left_out.is_empty()
+            || !self.replaced.is_empty()
+            || self.replace_problem.is_some()
+    }
+
+    /// Makes the text again, with the choices as they are now.
+    fn render(&mut self, project: &str, slug: &str, commit: &str, show_only: bool) {
+        let shown = Shown {
+            project,
+            slug,
+            commit,
+            profile: &self.profile,
+            files: &self.files,
+            left_out: &self.left_out,
+            comparison: &self.comparison,
+            diff: &self.diff,
+            plan: &self.plan,
+            refusals: &self.refusals,
+            os: &self.machine.os,
+            user: &self.user,
+            cli: self.cli.as_ref().map_err(String::as_str),
+            show_only,
+            choices: &self.choices,
+            replaced: &self.replaced,
+            replace_problem: self.replace_problem.as_deref(),
+        };
+        let lines = shown.text();
+        self.text = lines.text;
+        self.file_rows = lines.files;
+        self.line_rows = lines.plan_lines;
+    }
+
+    /// The timer of plan line `index` when it runs while logged out and this machine can turn
+    /// that on.
+    fn logged_out_timer(&self, index: usize) -> Option<&str> {
+        let line = self.plan.lines.get(index)?;
+        let Planned::InstallTimer { timer } = &line.action else {
+            return None;
+        };
+        let spec = self.profile.timers.get(timer)?;
+        (spec.logged_out == Some(true) && !self.machine.os.eq_ignore_ascii_case("macos"))
+            .then_some(timer.as_str())
+    }
+
+    /// Toggles `choice` on plan line `index`. Answers what the line says now, or why the line
+    /// has no such choice (nothing changes then).
+    pub(crate) fn toggle(&mut self, choice: LineChoice, index: usize) -> Result<String, String> {
+        let Some(line) = self.plan.lines.get(index) else {
+            return Err(no_choice(choice));
+        };
+        let id = line.action_id.clone();
+        let step = index + 1;
+        let flip = |set: &mut BTreeSet<String>| {
+            if !set.remove(&id) {
+                set.insert(id.clone());
+                true
+            } else {
+                false
+            }
+        };
+        match choice {
+            LineChoice::Replace => {
+                let LineState::Replaces { path } = &line.state else {
+                    return Err(no_choice(choice));
+                };
+                let path = path.clone();
+                Ok(if flip(&mut self.choices.replace) {
+                    format!(
+                        "Step {step}: {path} is replaced; its original is kept in originals/{id}/                          first."
+                    )
+                } else {
+                    format!("Step {step}: {path} is not replaced.")
+                })
+            }
+            LineChoice::Created => {
+                if !matches!(line.state, LineState::Exists { .. }) {
+                    return Err(no_choice(choice));
+                }
+                Ok(if flip(&mut self.choices.created) {
+                    format!("Step {step}: recorded as created by bongos; an uninstall removes it.")
+                } else {
+                    format!("Step {step}: recorded as existing before; an uninstall keeps it.")
+                })
+            }
+            LineChoice::LoggedOut => {
+                let Some(timer) = self.logged_out_timer(index).map(str::to_string) else {
+                    return Err(no_choice(choice));
+                };
+                Ok(if flip(&mut self.choices.skip_logged_out) {
+                    format!(
+                        "Step {step}: running while logged out is left off; timer {timer} runs                          only while you are logged in."
+                    )
+                } else {
+                    format!("Step {step}: running while logged out is turned on when it is off.")
+                })
+            }
+        }
+    }
+}
+
+/// Why a line has no `choice`.
+fn no_choice(choice: LineChoice) -> String {
+    match choice {
+        LineChoice::Replace => "No replace choice on this line: only a line that replaces a \
+                                different file or link has one"
+            .to_string(),
+        LineChoice::Created => "No \"bongos created this\" choice on this line: only a line \
+                                whose items already exist has one"
+            .to_string(),
+        LineChoice::LoggedOut => "No logged-out line here: only a timer that runs while you \
+                                  are logged out has one"
+            .to_string(),
     }
 }
 
@@ -211,10 +378,18 @@ pub(crate) enum Started {
 /// be shown or, for an unchanged confirmed profile with `confirm_unchanged` off, installs it
 /// from the confirmed copy (no confirmation is written) and verifies.
 pub(crate) fn start(target: Target, options: Options, cx: &mut App) -> Task<Started> {
-    let inputs = match ReviewInputs::new(&target) {
+    let mut inputs = match ReviewInputs::new(&target) {
         Ok(inputs) => inputs,
         Err(message) => return Task::ready(Started::Failed(message)),
     };
+    inputs.uninstall = Some(crate::installed_view::uninstall_context(
+        &target.source,
+        &target.project,
+        &target.project_name,
+        &target.slug,
+        crate::installed_view::location_of(&target.project, cx),
+        cx,
+    ));
     let reviewing = cx.background_spawn(async move { prepare(inputs) });
     cx.spawn(async move |cx| {
         let review = reviewing.await;
@@ -226,21 +401,9 @@ pub(crate) fn start(target: Target, options: Options, cx: &mut App) -> Task<Star
             .background_spawn(install(job, Confirming::AlreadyConfirmed))
             .await;
         match installed {
-            Ok(outcome) => {
-                let verifying =
-                    cx.update(|cx| target.source.verify(&target.project, VerifyScope::Fast, cx));
-                let report = verifying.await;
-                let store = target.source.profiles().store().clone();
-                let lines = result_lines(&outcome, &report);
-                store_result(
-                    store,
-                    target.project.clone(),
-                    target.slug.clone(),
-                    &lines,
-                    cx,
-                )
-                .await;
-                Started::Installed(result_text(&outcome, &report))
+            Ok(ran) => {
+                let lines = finish(&target, &ran, cx).await;
+                Started::Installed(lines.first().cloned().unwrap_or_default())
             }
             Err(message) => Started::Failed(message),
         }
@@ -260,6 +423,9 @@ struct ReviewInputs {
     machine: PlanMachine,
     timers: TimerSetup,
     show_only: bool,
+    /// What the uninstall of a profile this install replaces runs with (its slug and name
+    /// are set per profile); `None` plans no replacement.
+    uninstall: Option<UninstallContext>,
 }
 
 impl ReviewInputs {
@@ -303,6 +469,7 @@ impl ReviewInputs {
             machine,
             timers: target.timers.clone(),
             show_only: target.show_only,
+            uninstall: None,
         })
     }
 }
@@ -397,6 +564,7 @@ fn prepare(inputs: ReviewInputs) -> Review {
         machine,
         timers,
         show_only,
+        uninstall,
     } = inputs;
     let (confirmed, comparison) = match store.read_confirmation(&project, &slug) {
         Ok(confirmed) => {
@@ -431,7 +599,21 @@ fn prepare(inputs: ReviewInputs) -> Review {
             );
             None
         });
-    let plan = plan_here(&profile, &files, manifest.as_ref(), machine.clone());
+    let (replaced, replace_problem) = match uninstall {
+        Some(base) => replaced_here(&store, &project, &slug, &base),
+        None => (Vec::new(), None),
+    };
+    let removing: Vec<UninstallLine> = replaced
+        .iter()
+        .flat_map(|replaced| replaced.lines.iter().cloned())
+        .collect();
+    let plan = plan_replacing(
+        &profile,
+        &files,
+        manifest.as_ref(),
+        machine.clone(),
+        &removing,
+    );
     let own = |name: &str| own_adapter_in(&files, name);
     let inputs = TimerInputs {
         profile: &profile,
@@ -444,24 +626,7 @@ fn prepare(inputs: ReviewInputs) -> Review {
     };
     let refusals = timer_refusals(&plan, &inputs);
     let cli = (timers.cli)();
-    let shown = Shown {
-        project: &project,
-        slug: &slug,
-        commit: &commit,
-        profile: &profile,
-        files: &files,
-        left_out: &left_out,
-        comparison: &comparison,
-        diff: &diff,
-        plan: &plan,
-        refusals: &refusals,
-        os: &machine.os,
-        user: &timers.user,
-        cli: cli.as_ref().map_err(String::as_str),
-        show_only,
-    };
-    let (text, file_rows) = shown.text();
-    Review {
+    let mut review = Review {
         profile,
         files,
         left_out,
@@ -469,9 +634,109 @@ fn prepare(inputs: ReviewInputs) -> Review {
         machine,
         plan,
         refusals,
-        text,
-        file_rows,
+        text: String::new(),
+        file_rows: BTreeMap::new(),
+        line_rows: BTreeMap::new(),
+        replaced,
+        replace_problem,
+        choices: Choices::default(),
+        diff,
+        cli,
+        user: timers.user.clone(),
+    };
+    review.render(&project, &slug, &commit, show_only);
+    review
+}
+
+/// The other profiles of `project` installed here, each with its uninstall list as the machine
+/// is now, or why one cannot be replaced. `base` is what their uninstall runs with.
+fn replaced_here(
+    store: &Store,
+    project: &str,
+    slug: &str,
+    base: &UninstallContext,
+) -> (Vec<Replaced>, Option<String>) {
+    let now = crate::install::stamp((base.now)());
+    let mut replaced = Vec::new();
+    for installed in store.installed_in(project) {
+        if installed.slug == slug {
+            continue;
+        }
+        let manifest = match installed.manifest {
+            Ok(manifest) => manifest,
+            Err(why) => {
+                return (
+                    replaced,
+                    Some(format!(
+                        "the install record of project profile {} cannot be read ({why}); it \
+                         cannot be replaced",
+                        installed.slug
+                    )),
+                );
+            }
+        };
+        let lines = match crate::uninstall::plan_here(store, project, &installed.slug, &now) {
+            Ok(Some(lines)) => lines,
+            Ok(None) => continue,
+            Err(error) => {
+                return (
+                    replaced,
+                    Some(format!(
+                        "the install record of project profile {} cannot be read ({error:#}); \
+                         it cannot be replaced",
+                        installed.slug
+                    )),
+                );
+            }
+        };
+        let mut context = base.clone();
+        context.slug = installed.slug.clone();
+        if !manifest.project_name.is_empty() {
+            context.project_name = manifest.project_name;
+        }
+        replaced.push(Replaced {
+            context: Arc::new(context),
+            lines,
+        });
     }
+    (replaced, None)
+}
+
+/// The plan of installing `profile` here as the machine will be once `removing` (the uninstall
+/// lists of the profiles it replaces) has run: a path those lists remove counts as missing, and
+/// one they put an original back at as that original.
+fn plan_replacing(
+    profile: &Profile,
+    files: &Files,
+    manifest: Option<&Manifest>,
+    mut machine: PlanMachine,
+    removing: &[UninstallLine],
+) -> InstallPlan {
+    if removing.is_empty() {
+        return plan_here(profile, files, manifest, machine);
+    }
+    machine.paths = look_at(&paths_needed(profile, files, &machine));
+    let original_state = |original: &Option<String>| match original {
+        Some(original) => path_state(Path::new(original)),
+        None => PathState::Missing,
+    };
+    for line in removing {
+        if line.disposition != Disposition::Remove {
+            continue;
+        }
+        let (path, state) = match &line.step {
+            Step::RemoveFile { path, original, .. } | Step::RemoveLink { path, original, .. } => {
+                (path, original_state(original))
+            }
+            Step::Restore { path, original } => (path, path_state(Path::new(original))),
+            Step::RemoveDirectory { path } => (path, PathState::Missing),
+            _ => continue,
+        };
+        if let Some(known) = machine.paths.get_mut(path) {
+            *known = state;
+        }
+    }
+    build(profile, files, manifest, &machine)
 }
 
 /// The unified diff of every file of `changed`, from the confirmed copy to master.
@@ -517,14 +782,18 @@ struct Shown<'a> {
     user: &'a str,
     cli: Result<&'a PathBuf, &'a str>,
     show_only: bool,
+    choices: &'a Choices,
+    replaced: &'a [Replaced],
+    replace_problem: Option<&'a str>,
 }
 
-/// The lines of the view, with the file each row names.
+/// The lines of the view, with the file each row names and the plan line each row is part of.
 #[derive(Default)]
 struct Lines {
     text: String,
     row: u32,
     files: BTreeMap<u32, String>,
+    plan_lines: BTreeMap<u32, usize>,
 }
 
 impl Lines {
@@ -548,7 +817,7 @@ impl Lines {
 }
 
 impl Shown<'_> {
-    fn text(&self) -> (String, BTreeMap<u32, String>) {
+    fn text(&self) -> Lines {
         let mut out = Lines::default();
         let name = &self.profile.name;
         let (slug, project, commit) = (self.slug, self.project, self.commit);
@@ -599,17 +868,30 @@ impl Shown<'_> {
             }
         }
         out.line("");
+        self.replaced_lines(&mut out);
         if self.plan.lines.is_empty() {
             out.line("Plan: nothing to install.");
         } else {
             out.line("Plan:");
         }
         for (index, line) in self.plan.lines.iter().enumerate() {
+            let first_row = out.row;
+            let id = &line.action_id;
             let mut marks = Vec::new();
             match &line.state {
                 LineState::Will => {}
                 LineState::AlreadySatisfied => marks.push("already satisfied".to_string()),
-                LineState::Replaces { path } => marks.push(format!("replaces {path}")),
+                LineState::Replaces { path } => {
+                    marks.push(format!("replaces {path}"));
+                    if self.choices.replace.contains(id) {
+                        marks.push(format!(
+                            "replace chosen: the original is kept in originals/{id}/ first"
+                        ));
+                    }
+                }
+                LineState::Exists { .. } if self.choices.created.contains(id) => {
+                    marks.push("exists, marked: bongos created this".to_string())
+                }
                 LineState::Exists { .. } => marks.push("exists, not created by bongos".to_string()),
             }
             if line.undo == Undo::None {
@@ -654,10 +936,16 @@ impl Shown<'_> {
                 Planned::WriteFile { template, .. } => {
                     out.file("template", template, self.files);
                 }
-                Planned::InstallTimer { timer } => self.timer_lines(&mut out, timer),
+                Planned::InstallTimer { timer } => {
+                    let skip = self.choices.skip_logged_out.contains(id);
+                    self.timer_lines(&mut out, timer, skip)
+                }
                 Planned::MakeDirectory { .. }
                 | Planned::MakeLink { .. }
                 | Planned::SetVariable { .. } => {}
+            }
+            for row in first_row..out.row {
+                out.plan_lines.insert(row, index);
             }
         }
         if !self.refusals.is_empty() {
@@ -672,10 +960,50 @@ impl Shown<'_> {
         }
         out.line("");
         out.line(self.keys());
-        (out.text, out.files)
+        out
     }
 
-    fn timer_lines(&self, out: &mut Lines, timer: &str) {
+    /// For a replacement: the uninstall list of each profile replaced, before the install's.
+    fn replaced_lines(&self, out: &mut Lines) {
+        if let Some(problem) = self.replace_problem {
+            out.line(format!("Cannot install: {problem}."));
+            out.line("");
+        }
+        if self.replaced.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = self
+            .replaced
+            .iter()
+            .map(|replaced| replaced.context.slug.as_str())
+            .collect();
+        out.line(format!(
+            "Replaces project profile {} installed here: its uninstall runs first, then this \
+             install, under one confirmation.",
+            names.join(", ")
+        ));
+        for replaced in self.replaced {
+            out.line("");
+            out.line(format!(
+                "First, uninstall project profile {}:",
+                replaced.context.slug
+            ));
+            if replaced.lines.is_empty() {
+                out.line("  nothing to reverse");
+            }
+            for (index, line) in replaced.lines.iter().enumerate() {
+                out.line(crate::uninstall::line_text(index + 1, line));
+            }
+            out.line(format!(
+                "  {}.",
+                bongos_project_profile_model::uninstall::report(&replaced.lines)
+            ));
+        }
+        out.line("");
+        out.line(format!("Then install project profile {}:", self.slug));
+    }
+
+    fn timer_lines(&self, out: &mut Lines, timer: &str, skip_logged_out: bool) {
         let Some(spec) = self.profile.timers.get(timer) else {
             return;
         };
@@ -690,6 +1018,11 @@ impl Shown<'_> {
         if spec.logged_out == Some(true) {
             if self.os.eq_ignore_ascii_case("macos") {
                 out.line("     logged out: on macOS timers run only while you are logged in");
+            } else if skip_logged_out {
+                out.line(
+                    "     logged out: unticked; the install does not turn on running while \
+                     logged out, so this timer runs only while you are logged in",
+                );
             } else {
                 out.line(format!(
                     "     logged out: runs while you are logged out; the install turns on \
@@ -703,6 +1036,31 @@ impl Shown<'_> {
     fn keys(&self) -> String {
         let mut keys = vec!["enter: open the script or template on this line"];
         if !self.show_only {
+            let lines = &self.plan.lines;
+            if lines
+                .iter()
+                .any(|line| matches!(line.state, LineState::Replaces { .. }))
+            {
+                keys.push("r: replace what is there on this line (or not)");
+            }
+            if lines
+                .iter()
+                .any(|line| matches!(line.state, LineState::Exists { .. }))
+            {
+                keys.push("b: bongos created this (or not)");
+            }
+            let logged_out = !self.os.eq_ignore_ascii_case("macos")
+                && lines.iter().any(|line| match &line.action {
+                    Planned::InstallTimer { timer } => self
+                        .profile
+                        .timers
+                        .get(timer)
+                        .is_some_and(|spec| spec.logged_out == Some(true)),
+                    _ => false,
+                });
+            if logged_out {
+                keys.push("l: untick (or tick) the logged-out line");
+            }
             if self.plan.machine_check.is_empty() {
                 keys.push("y: confirm and install");
             } else {
@@ -793,6 +1151,64 @@ fn result_lines(outcome: &Outcome, report: &VerifyReport) -> Vec<String> {
     lines
 }
 
+/// How an install ran: the uninstalls a replacement ran first, by slug, then the install.
+pub(crate) struct InstallRun {
+    pub removed: Vec<(String, UninstallOutcome)>,
+    /// Why the replacement stopped before the install ran; `outcome` is `None` then.
+    pub stopped: Option<String>,
+    pub outcome: Option<Outcome>,
+}
+
+/// The result line and the lines under it: what the view shows and the store keeps. `report` is
+/// the verify after the install, when it ran.
+fn run_lines(ran: &InstallRun, report: Option<&VerifyReport>) -> Vec<String> {
+    let mut lines = match (&ran.outcome, report, &ran.stopped) {
+        (Some(outcome), Some(report), _) => result_lines(outcome, report),
+        (Some(outcome), None, _) => vec![format!("Installed {}.", outcome.report())],
+        (None, _, Some(stopped)) => vec![stopped.clone()],
+        (None, _, None) => Vec::new(),
+    };
+    for (slug, removed) in &ran.removed {
+        let (gone, kept, not_reversed, _) = removed.counts();
+        lines.push(format!(
+            "  replaced {slug}: {}",
+            report_counts(gone, kept, not_reversed)
+        ));
+        lines.extend(
+            removed
+                .report_lines()
+                .into_iter()
+                .skip(1)
+                .map(|line| format!("  {line}")),
+        );
+    }
+    lines
+}
+
+/// After an install ran: verifies (when the install ran), stores the result lines beside the
+/// profile's manifest and answers them.
+async fn finish(target: &Target, ran: &InstallRun, cx: &mut AsyncApp) -> Vec<String> {
+    let report = match ran.outcome {
+        Some(_) => {
+            let verifying =
+                cx.update(|cx| target.source.verify(&target.project, VerifyScope::Fast, cx));
+            Some(verifying.await)
+        }
+        None => None,
+    };
+    let lines = run_lines(ran, report.as_ref());
+    let store = target.source.profiles().store().clone();
+    store_result(
+        store,
+        target.project.clone(),
+        target.slug.clone(),
+        &lines,
+        cx,
+    )
+    .await;
+    lines
+}
+
 /// Stores `lines` as the result of the last install of `slug`, off the main thread.
 async fn store_result(
     store: Store,
@@ -842,12 +1258,16 @@ struct Job {
     writer: Option<Arc<StateWriter>>,
     now: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
     overridden: bool,
+    choices: Choices,
+    replaced: Vec<Replaced>,
+    profiles: ProjectProfiles,
 }
 
 impl Job {
     fn new(target: &Target, review: &Review, options: Options, overridden: bool) -> Self {
         let source = &target.source;
         let profiles = source.profiles().clone();
+        let clock = profiles.clone();
         Self {
             store: profiles.store().clone(),
             repos: source.repos().clone(),
@@ -864,8 +1284,11 @@ impl Job {
             options,
             timers: target.timers.clone(),
             writer: source.repos().writer(&target.project),
-            now: Arc::new(move || profiles.now()),
+            now: Arc::new(move || clock.now()),
             overridden,
+            choices: review.choices.clone(),
+            replaced: review.replaced.clone(),
+            profiles,
         }
     }
 
@@ -891,10 +1314,13 @@ impl Job {
 }
 
 /// Installs what the view showed, in order: the lock, master still at the pinned commit, the
-/// plan made again under the lock equal to the plan shown, the confirmation from the bytes shown
-/// (for a person's confirmation), the confirmed copy read back holding exactly those bytes, then
-/// the plan. Nothing is written before every check passes.
-async fn install(job: Job, confirming: Confirming) -> Result<Outcome, String> {
+/// profiles installed here besides this one exactly those shown as replaced with the uninstall
+/// lists shown, the plan made again under the lock equal to the plan shown, no lane running
+/// when a profile is replaced, the confirmation from the bytes shown (for a person's
+/// confirmation), the confirmed copy read back holding exactly those bytes; then the uninstall of
+/// each replaced profile and the plan, all under the one lock. Nothing is written before every
+/// check passes.
+async fn install(job: Job, confirming: Confirming) -> Result<InstallRun, String> {
     let lock = job
         .store
         .lock_install(&job.project)
@@ -902,15 +1328,44 @@ async fn install(job: Job, confirming: Confirming) -> Result<Outcome, String> {
     if job.repos.verified_commit(&job.project).as_deref() != Some(job.commit.as_str()) {
         return Err(MASTER_MOVED.to_string());
     }
+    // A profile installed (or uninstalled) since the view opened changes what is replaced.
+    let others: Vec<String> = job
+        .store
+        .installed_in(&job.project)
+        .into_iter()
+        .map(|installed| installed.slug)
+        .filter(|slug| *slug != job.slug)
+        .collect();
+    let shown: Vec<&str> = job
+        .replaced
+        .iter()
+        .map(|replaced| replaced.context.slug.as_str())
+        .collect();
+    if others != shown {
+        return Err(MACHINE_CHANGED.to_string());
+    }
+    let now = crate::install::stamp((job.now)());
+    let mut removing = Vec::new();
+    for replaced in &job.replaced {
+        let lines =
+            crate::uninstall::plan_here(&job.store, &job.project, &replaced.context.slug, &now)
+                .map_err(|error| format!("{error:#}"))?
+                .ok_or_else(|| MACHINE_CHANGED.to_string())?;
+        if !same_plan(&replaced.lines, &lines) {
+            return Err(MACHINE_CHANGED.to_string());
+        }
+        removing.extend(lines);
+    }
     let manifest = job
         .store
         .read_manifest(&job.project, &job.slug)
         .map_err(|error| format!("{error:#}"))?;
-    let plan = plan_here(
+    let plan = plan_replacing(
         &job.profile,
         &job.files,
         manifest.as_ref(),
         job.machine.clone(),
+        &removing,
     );
     if plan != job.shown {
         return Err(MACHINE_CHANGED.to_string());
@@ -919,6 +1374,17 @@ async fn install(job: Job, confirming: Confirming) -> Result<Outcome, String> {
     // written (the scheduler or the bongos command may have gone since the view opened).
     if let Some(refusal) = job.timer_refusal(&plan) {
         return Err(refusal);
+    }
+    // A replaced profile is uninstalled only while its lanes and dispatcher are stopped.
+    for replaced in &job.replaced {
+        let context = &replaced.context;
+        if let Some(refusal) = context
+            .lanes
+            .refusal(&context.project_name)
+            .map_err(|error| format!("{error:#}"))?
+        {
+            return Err(refusal);
+        }
     }
     if let Confirming::Person { by, person } = confirming {
         job.store
@@ -946,6 +1412,62 @@ async fn install(job: Job, confirming: Confirming) -> Result<Outcome, String> {
             "the confirmed copy does not hold the files shown; nothing was installed".to_string(),
         );
     }
+    let mut ran = InstallRun {
+        removed: Vec::new(),
+        stopped: None,
+        outcome: None,
+    };
+    for replaced in &job.replaced {
+        let context = &replaced.context;
+        let slug = context.slug.clone();
+        let removed = match crate::uninstall::run_held(context, Some(&replaced.lines), &lock).await
+        {
+            Ok(removed) => removed,
+            // Refused before anything of it ran: so far nothing was removed at all.
+            Err(message) if ran.removed.is_empty() => return Err(message),
+            Err(message) => {
+                ran.stopped = Some(stopped_text(&slug, &job.slug, &message));
+                return Ok(ran);
+            }
+        };
+        job.profiles.emit(ProfileEvent::Uninstalled {
+            project: job.project.clone(),
+            slug: slug.clone(),
+            report: removed.report(),
+            removed: removed.manifest_removed,
+        });
+        let failed = removed
+            .lines
+            .iter()
+            .enumerate()
+            .find_map(|(index, (_, end))| match end {
+                LineEnd::Failed(message) => Some(format!("step {} failed: {message}", index + 1)),
+                _ => None,
+            });
+        let finished = removed.manifest_removed;
+        ran.removed.push((slug.clone(), removed));
+        if !finished {
+            let why = failed.unwrap_or_else(|| "its install record was kept".to_string());
+            ran.stopped = Some(stopped_text(&slug, &job.slug, &why));
+            return Ok(ran);
+        }
+    }
+    // Planned again now that the replaced profiles are gone: a line runs against the machine as
+    // it is, and a different file or link is still replaced only on the person's choice.
+    let plan = if job.replaced.is_empty() {
+        plan
+    } else {
+        let manifest = job
+            .store
+            .read_manifest(&job.project, &job.slug)
+            .map_err(|error| format!("{error:#}"))?;
+        plan_here(
+            &job.profile,
+            &job.files,
+            manifest.as_ref(),
+            job.machine.clone(),
+        )
+    };
     let context = InstallContext {
         store: job.store.clone(),
         project: job.project.clone(),
@@ -962,11 +1484,20 @@ async fn install(job: Job, confirming: Confirming) -> Result<Outcome, String> {
         now: job.now.clone(),
         timers: job.timers.clone(),
     };
-    let outcome = run_held(&plan, &Choices::default(), &context, &lock)
+    let outcome = run_held(&plan, &job.choices, &context, &lock)
         .await
         .map_err(|error| format!("{error:#}"))?;
     drop(lock);
-    Ok(outcome)
+    ran.outcome = Some(outcome);
+    Ok(ran)
+}
+
+/// Why a replacement stopped while uninstalling `slug` before installing `installing`.
+fn stopped_text(slug: &str, installing: &str, why: &str) -> String {
+    format!(
+        "Not replaced: the uninstall of {slug} stopped: {why}. Nothing was rolled back and \
+         nothing of {installing} was installed; install again to plan again."
+    )
 }
 
 /// Where the view stands.
@@ -1185,7 +1716,61 @@ impl ProfileInstallView {
                 refusal.step, refusal.action_id, refusal.message
             ));
         }
+        if let Some(problem) = &review.replace_problem {
+            return Some(format!("cannot install: {problem}"));
+        }
         None
+    }
+
+    /// The row of the cursor.
+    fn cursor_row(&self, cx: &mut Context<Self>) -> u32 {
+        self.editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor.selections.newest::<Point>(&snapshot).head().row
+        })
+    }
+
+    /// `r`, `b` and `l`: toggles `choice` on the plan line on `row` and shows the plan again
+    /// with it. On a line without that choice, in the show-only form, or once the install
+    /// started, nothing changes and the view says why.
+    pub(crate) fn choose(&mut self, choice: LineChoice, row: u32, cx: &mut Context<Self>) {
+        let Kind::Install(installing) = &mut self.kind else {
+            self.show_status(vec![format!("{NO_CHOICES}.")], cx);
+            return;
+        };
+        if installing.target.show_only || self.phase != Phase::Review {
+            self.show_status(vec![format!("{NO_CHOICES}.")], cx);
+            return;
+        }
+        let Installing { target, review, .. } = &mut **installing;
+        let toggled = match review.line_rows.get(&row) {
+            Some(index) => review.toggle(choice, *index),
+            None => Err(no_choice(choice)),
+        };
+        match toggled {
+            Ok(said) => {
+                review.render(
+                    &target.project,
+                    &target.slug,
+                    &target.commit,
+                    target.show_only,
+                );
+                self.body = review.text.clone();
+                self.show_status(vec![said], cx);
+            }
+            Err(why) => self.show_status(vec![format!("{why}.")], cx),
+        }
+    }
+
+    /// The key of `choice`: on the cursor's line, keeping the cursor where it was.
+    fn choose_here(&mut self, choice: LineChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.cursor_row(cx);
+        self.choose(choice, row, cx);
+        self.editor.update(cx, |editor, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([Point::new(row, 0)..Point::new(row, 0)])
+            });
+        });
     }
 
     /// `y` (`anyway` false) and `A` (`anyway` true): confirms what is shown and installs it.
@@ -1217,10 +1802,7 @@ impl ProfileInstallView {
             options,
         } = &**installing;
         let job = Job::new(target, review, *options, anyway);
-        let store = job.store.clone();
-        let source = target.source.clone();
-        let project = target.project.clone();
-        let slug = target.slug.clone();
+        let target = target.clone();
         self.phase = Phase::Installing;
         self.show_status(vec!["Installing...".to_string()], cx);
         let installing = cx.background_spawn(install(job, Confirming::Person { by, person }));
@@ -1229,8 +1811,8 @@ impl ProfileInstallView {
         // started) nor the verify after it. The view hears the result while it is still open.
         cx.spawn(async move |this, cx| {
             let installed = installing.await;
-            let outcome = match installed {
-                Ok(outcome) => outcome,
+            let ran = match installed {
+                Ok(ran) => ran,
                 Err(message) => {
                     this.update(cx, |this, cx| {
                         this.phase = Phase::Review;
@@ -1243,14 +1825,12 @@ impl ProfileInstallView {
                     return;
                 }
             };
-            this.update(cx, |this, cx| {
-                this.show_status(vec![format!("{} Verifying...", outcome.report())], cx);
-            })
-            .ok();
-            let verifying = cx.update(|cx| source.verify(&project, VerifyScope::Fast, cx));
-            let report = verifying.await;
-            let lines = result_lines(&outcome, &report);
-            store_result(store, project, slug, &lines, cx).await;
+            if let Some(outcome) = &ran.outcome {
+                let status = format!("{} Verifying...", outcome.report());
+                this.update(cx, |this, cx| this.show_status(vec![status], cx))
+                    .ok();
+            }
+            let lines = finish(&target, &ran, cx).await;
             this.update(cx, |this, cx| {
                 this.phase = Phase::Finished;
                 this.show_status(lines, cx);
@@ -1353,10 +1933,7 @@ impl ProfileInstallView {
     /// `enter`: opens the script or template named on the cursor's line, read-only, with the
     /// bytes shown.
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self.editor.update(cx, |editor, cx| {
-            let snapshot = editor.display_snapshot(cx);
-            editor.selections.newest::<Point>(&snapshot).head().row
-        });
+        let row = self.cursor_row(cx);
         let Some(path) = self.file_on_row(row).cloned() else {
             let mut lines = self.status.clone();
             lines.push("No script or template is named on this line.".to_string());
@@ -1417,6 +1994,21 @@ impl Render for ProfileInstallView {
                     this.open_file(window, cx)
                 }),
             )
+            .on_action(cx.listener(
+                |this, _: &project_profile_install::ToggleReplace, window, cx| {
+                    this.choose_here(LineChoice::Replace, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &project_profile_install::ToggleCreated, window, cx| {
+                    this.choose_here(LineChoice::Created, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &project_profile_install::ToggleLoggedOut, window, cx| {
+                    this.choose_here(LineChoice::LoggedOut, window, cx)
+                },
+            ))
             .size_full()
             .child(self.editor.clone())
     }

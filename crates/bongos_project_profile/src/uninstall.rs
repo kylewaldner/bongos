@@ -40,7 +40,7 @@ use crate::confirmation::{Ran, RunOptions, run_confirmed_with};
 use crate::exporter::{ACTIONS_KEY, INSTALLED_KEY, KV_NAMESPACE};
 use crate::install::{look_at, path_state, settle_in, stamp, symlink};
 use crate::store::{
-    ENV_DIR, Installed, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir,
+    ENV_DIR, InstallLock, Installed, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir,
 };
 use crate::timers::SchedulerRunner;
 
@@ -73,6 +73,22 @@ impl LaneCheck {
     /// or `Waiting` and the dispatcher has no live host. A project whose state store is gone
     /// runs nothing.
     pub fn refusal(&self, project_name: &str) -> Result<Option<String>> {
+        let Some((busy, dispatcher)) = self.read()? else {
+            return Ok(None);
+        };
+        let live = dispatcher
+            .is_some_and(|record| record.ended.is_none() && (self.host_live)(&record.host));
+        Ok(running_text(busy, live, project_name))
+    }
+
+    /// How many lanes of the project are `Running` or `Waiting`; 0 when the project's state
+    /// store is gone.
+    pub fn busy_lanes(&self) -> Result<usize> {
+        Ok(self.read()?.map_or(0, |(busy, _)| busy))
+    }
+
+    /// The count of busy lanes and the dispatcher record; `None` when nothing can be read.
+    fn read(&self) -> Result<Option<(usize, Option<DispatcherRecord>)>> {
         let (lanes, dispatcher) = if let Some(writer) = &self.writer {
             writer.read(read_lanes)?
         } else if let Some(location) = &self.location {
@@ -88,9 +104,7 @@ impl LaneCheck {
             .values()
             .filter(|record| matches!(record.state, LaneState::Running | LaneState::Waiting))
             .count();
-        let live = dispatcher
-            .is_some_and(|record| record.ended.is_none() && (self.host_live)(&record.host));
-        Ok(running_text(busy, live, project_name))
+        Ok(Some((busy, dispatcher)))
     }
 }
 
@@ -130,6 +144,7 @@ pub fn running_text(lanes: usize, dispatcher: bool, project_name: &str) -> Optio
 }
 
 /// What an uninstall runs with.
+#[derive(Clone)]
 pub struct UninstallContext {
     pub store: Store,
     pub project: String,
@@ -316,8 +331,21 @@ pub async fn run(
     cx: &UninstallContext,
     shown: Option<&[UninstallLine]>,
 ) -> std::result::Result<UninstallOutcome, String> {
+    let lock = cx
+        .store
+        .lock_install(&cx.project)
+        .map_err(|error| format!("{error:#}"))?;
+    run_held(cx, shown, &lock).await
+}
+
+/// [`run`] for a caller that already holds the project's install lock (`_lock`): the replace
+/// flow runs the uninstall of the profile it replaces and the install after it under one lock.
+pub(crate) async fn run_held(
+    cx: &UninstallContext,
+    shown: Option<&[UninstallLine]>,
+    _lock: &InstallLock,
+) -> std::result::Result<UninstallOutcome, String> {
     let error = |error: anyhow::Error| format!("{error:#}");
-    let _lock = cx.store.lock_install(&cx.project).map_err(error)?;
     if let Some(refusal) = cx.lanes.refusal(&cx.project_name).map_err(error)? {
         return Err(refusal);
     }
@@ -388,7 +416,7 @@ pub async fn run(
 
 /// Whether two plans are the same, ignoring the size text of a kept directory: a directory that
 /// is kept either way may grow between the view and the run.
-fn same_plan(shown: &[UninstallLine], now: &[UninstallLine]) -> bool {
+pub(crate) fn same_plan(shown: &[UninstallLine], now: &[UninstallLine]) -> bool {
     let plain = |line: &UninstallLine| {
         let mut line = line.clone();
         if line.text.starts_with("keep directory ")
@@ -631,6 +659,16 @@ async fn run_undo(script: &str, cx: &UninstallContext) -> LineEnd {
     }
 }
 
+/// Line `step` of an uninstall as the views show it, with its mark.
+pub(crate) fn line_text(step: usize, line: &UninstallLine) -> String {
+    let mark = match &line.disposition {
+        Disposition::Remove => String::new(),
+        Disposition::Keep { why } => format!(" [kept: {why}]"),
+        Disposition::NotReversed => " [not reversed]".to_string(),
+    };
+    format!("  {step}. {}{mark}", line.text)
+}
+
 /// The text of the uninstall view: every line in order with its mark, and what stays.
 pub fn review_text(project_name: &str, slug: &str, lines: &[UninstallLine]) -> String {
     let mut out = vec![
@@ -647,12 +685,7 @@ pub fn review_text(project_name: &str, slug: &str, lines: &[UninstallLine]) -> S
         out.push("Plan:".to_string());
     }
     for (index, line) in lines.iter().enumerate() {
-        let mark = match &line.disposition {
-            Disposition::Remove => String::new(),
-            Disposition::Keep { why } => format!(" [kept: {why}]"),
-            Disposition::NotReversed => " [not reversed]".to_string(),
-        };
-        out.push(format!("  {}. {}{mark}", index + 1, line.text));
+        out.push(line_text(index + 1, line));
     }
     out.push(String::new());
     out.push(format!(

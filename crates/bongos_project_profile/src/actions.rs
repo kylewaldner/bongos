@@ -19,6 +19,8 @@
 //!   profile of master read-only; `project profile: validate` lists the problems of the working
 //!   copy of the focused editor, else of master ([`crate::authoring`]).
 //!
+//! - `project profile: switch` sets which profile is active (see [`crate::switch`]).
+//!
 //! The handlers that change something take the person from the window's action: `new` builds its
 //! context with `Context::at_keyboard(PersonAtKeyboard::from_action(window, cx))`.
 
@@ -82,6 +84,9 @@ pub mod project_profile {
             /// Lists the problems of the project profiles of the working copy of the focused
             /// editor, else of master.
             Validate,
+            /// Makes another project profile the active one on this machine; it installs and
+            /// uninstalls nothing, and is refused while a lane runs.
+            Switch,
         ]
     );
 }
@@ -158,10 +163,14 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project_profile::Validate>(),
         TypeId::of::<project_profile_status::VerifyNow>(),
         TypeId::of::<project_profile_problems::OpenProblem>(),
+        TypeId::of::<project_profile::Switch>(),
         TypeId::of::<project_profile_install::OpenFile>(),
         TypeId::of::<project_profile_install::Confirm>(),
         TypeId::of::<project_profile_install::InstallAnyway>(),
         TypeId::of::<project_profile_install::Cancel>(),
+        TypeId::of::<project_profile_install::ToggleReplace>(),
+        TypeId::of::<project_profile_install::ToggleCreated>(),
+        TypeId::of::<project_profile_install::ToggleLoggedOut>(),
         TypeId::of::<project_profile_install::UninstallRow>(),
     ]
 }
@@ -700,6 +709,22 @@ fn show_installed_action(
     crate::installed_view::show_installed(source, window, cx);
 }
 
+fn switch_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Switch,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(source) = crate::lane_source::global_source(cx) else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    crate::switch::switch_command(source, project, window, cx);
+}
+
 /// Registers the handlers of the actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(status_action);
@@ -713,4 +738,5 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(install_action);
     workspace.register_action(uninstall_action);
     workspace.register_action(show_installed_action);
+    workspace.register_action(switch_action);
 }

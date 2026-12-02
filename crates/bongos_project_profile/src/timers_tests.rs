@@ -18,13 +18,13 @@ use crate::timers::{Exec, SchedulerRunner, TimerSetup, check};
 /// the latest answer whose prefix starts the command first; a command with no answer succeeds
 /// with no output.
 #[derive(Default)]
-pub(super) struct FakeScheduler {
+pub(crate) struct FakeScheduler {
     calls: Mutex<Vec<String>>,
     answers: Mutex<Vec<(String, Exec)>>,
 }
 
 impl FakeScheduler {
-    pub(super) fn answer(&self, prefix: &str, success: bool, output: &str) {
+    pub(crate) fn answer(&self, prefix: &str, success: bool, output: &str) {
         self.answers.lock().unwrap().push((
             prefix.to_string(),
             Exec {
@@ -35,7 +35,7 @@ impl FakeScheduler {
     }
 
     /// The commands run so far, the detection ones left out.
-    pub(super) fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.all_calls()
             .into_iter()
             .filter(|call| !call.starts_with("detect"))
@@ -92,7 +92,7 @@ enable = ["enable", "{user}"]
 disable = ["disable", "{user}"]
 "#;
 
-fn fake_adapter() -> Adapter {
+pub(crate) fn fake_adapter() -> Adapter {
     parse_adapter("fake.toml", FAKE_ADAPTER).unwrap()
 }
 

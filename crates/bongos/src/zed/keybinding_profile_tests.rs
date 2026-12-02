@@ -689,6 +689,21 @@ const PANEL_KEYS: &[(&str, &[&str], &str)] = &[
         "project_profile_install::Cancel",
     ),
     (
+        "r",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleReplace",
+    ),
+    (
+        "b",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleCreated",
+    ),
+    (
+        "l",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleLoggedOut",
+    ),
+    (
         "enter",
         &["Workspace", "ProjectProfileInstall", "Editor"],
         "project_profile_install::OpenFile",
