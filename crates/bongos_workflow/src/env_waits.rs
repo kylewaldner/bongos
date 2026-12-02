@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use bongos_workflow_model::definition::Node;
-use bongos_workflow_model::{ClearedBy, EnvWait, Failure, NodeKey, RunState, WaitAction, WaitKey};
+use bongos_workflow_model::{
+    ClearedBy, EnvWait, Failure, FailureWait, NodeKey, RunState, WaitAction, WaitKey,
+};
 use gpui::{App, AppContext as _, Global, Task};
 
 use crate::WorkflowEngine;
@@ -49,6 +51,8 @@ pub struct WaitDue<'a> {
     pub state: &'a RunState,
     pub key: &'a NodeKey,
     pub failure: &'a Failure,
+    /// For a reason the workflow declares, what its declaration says to do about it.
+    pub declared: Option<FailureWait>,
     pub now: &'a str,
 }
 
@@ -359,6 +363,22 @@ impl WorkflowEngine {
         cx: &mut App,
     ) -> Result<(), Refusal> {
         self.act(cx, |lifecycle, _| lifecycle.ask_wait(run, key, waits_for))
+    }
+
+    /// Records a cleanup run for `run`'s wait at `key` (`EnvCleanupRan`), its `try_n`-th, with
+    /// what came of it ([`CLEANUP_CANCELLED`](bongos_workflow_model::record::CLEANUP_CANCELLED)
+    /// for one stopped by a handover, which is not counted).
+    pub fn record_cleanup(
+        &self,
+        run: &RunId,
+        key: &WaitKey,
+        try_n: u32,
+        outcome: String,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| {
+            lifecycle.record_cleanup(run, key, try_n, outcome)
+        })
     }
 
     /// Records a probe of whether a usage limit reset in `run`'s log.

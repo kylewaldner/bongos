@@ -1459,6 +1459,22 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Records a cleanup run for `run`'s wait at `key` ([`Runtime::record_cleanup`]).
+    pub fn record_cleanup(
+        &mut self,
+        run: &str,
+        key: &WaitKey,
+        try_n: u32,
+        outcome: String,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_cleanup(run, key, try_n, outcome)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
     /// Makes `run`'s wait at `key` one only a person clears ([`Runtime::ask_wait`]).
     pub fn ask_wait(&mut self, run: &str, key: &WaitKey, waits_for: String) -> Result<(), Refusal> {
         self.entry(run)?;

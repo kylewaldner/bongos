@@ -29,7 +29,7 @@ use bongos_workflow::runner_claude::{PASSED_ENV, RUNNER_NAME};
 use bongos_workflow::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, Recheck, WaitDue, WorkflowEngine,
 };
-use bongos_workflow_model::definition::{Node, NodeKind};
+use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::{EnvWait, Failure, FailureReason, NodeKey, WaitAction, WaitKey};
 use chrono::{DateTime, Utc};
 use futures::future::{Either, select};
@@ -130,6 +130,20 @@ impl LimitFiles {
         fs::rename(&temporary, &path)
     }
 
+    /// The lock every read-modify-write of `runner`'s record holds, so that two writers (in this
+    /// process or another) never lose each other's write; held while the value lives. It is
+    /// apart from the prober lock, which a probe holds for its whole call.
+    pub fn lock_writes(&self, runner: &str) -> io::Result<ProberLock> {
+        fs::create_dir_all(&self.dir)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(format!("limited-until-{runner}.write.lock")))?;
+        lock_exclusive(&file)?;
+        Ok(ProberLock { _file: file })
+    }
+
     /// Takes the prober lock of `runner` without waiting: `None` when another holder (in this
     /// process or another) has it.
     pub fn try_lock(&self, runner: &str) -> io::Result<Option<ProberLock>> {
@@ -166,6 +180,26 @@ fn lock_exclusive_now(file: &File) -> io::Result<bool> {
 #[cfg(not(unix))]
 fn lock_exclusive_now(_file: &File) -> io::Result<bool> {
     Ok(true)
+}
+
+#[cfg(unix)]
+fn lock_exclusive(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    loop {
+        // SAFETY: `flock` on a descriptor this function borrows for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_exclusive(_file: &File) -> io::Result<()> {
+    Ok(())
 }
 
 /// What one recheck of a usage wait found.
@@ -223,6 +257,11 @@ impl UsageCoordinator {
         &self.0.files
     }
 
+    /// The prober the coordinator probes with.
+    pub fn prober(&self) -> Rc<dyn UsageProber> {
+        self.0.prober.clone()
+    }
+
     pub fn now(&self) -> DateTime<Utc> {
         (self.0.clock)()
     }
@@ -254,6 +293,13 @@ impl UsageCoordinator {
     /// Notes a limit of `runner` seen by `run` that holds until `until` in the record, unless it
     /// holds as long already.
     pub fn note(&self, runner: &str, run: &str, until: DateTime<Utc>) {
+        let _locked = match self.0.files.lock_writes(runner) {
+            Ok(locked) => locked,
+            Err(error) => {
+                log::error!("unattended: locking the usage limit record of {runner}: {error}");
+                return;
+            }
+        };
         let record = self.0.files.read(runner);
         if let Some(next) = noted(record.as_ref(), until, run, self.now())
             && let Err(error) = self.0.files.write(runner, &next)
@@ -290,13 +336,15 @@ impl UsageCoordinator {
                 .and_then(|stop| stop.resets_at.as_deref())
                 .and_then(usage::parse_time);
             let resumes = state.resumes.get(due.key).copied().unwrap_or(0);
+            let until = schedule.due(resets_at, since);
+            // The limit holds for every agent on the account whatever this run does next, so it
+            // is noted even when this wait goes to a person.
+            self.note(runner, due.run, until);
             if let Some(text) = schedule.bound(resets_at, since, resumes) {
                 wait.action = WaitAction::Ask;
                 wait.waits_for = text;
                 return wait;
             }
-            let until = schedule.due(resets_at, since);
-            self.note(runner, due.run, until);
             until
         } else {
             self.holds(RUNNER_NAME)
@@ -367,7 +415,12 @@ impl UsageCoordinator {
             cx.update(|_| {
                 let now = this.now();
                 let next = probed(result.ok, &run, now, &this.schedule());
-                if let Err(error) = this.0.files.write(&runner, &next) {
+                let written = this
+                    .0
+                    .files
+                    .lock_writes(&runner)
+                    .and_then(|_locked| this.0.files.write(&runner, &next));
+                if let Err(error) = written {
                     log::error!("unattended: writing the usage limit record of {runner}: {error}");
                 }
                 drop(lock);
@@ -485,25 +538,38 @@ impl EnvironmentProbe for UsageWaits {
         let key = key.clone();
         cx.spawn(async move |cx| {
             let outcome = checking.await;
-            cx.update(|cx| {
-                if let Some(probe) = outcome.probe
-                    && let Err(refusal) =
-                        engine.record_usage_probe(&run, probe.ok, probe.cost_usd, cx)
-                {
-                    log::warn!("unattended: recording the usage probe of run {run}: {refusal}");
-                }
-                match outcome.checked {
-                    Checked::Clear => Recheck::Clear,
-                    Checked::Still(reading) => Recheck::Still(reading),
-                    Checked::Ask(text) => {
-                        if let Err(refusal) = engine.ask_wait(&run, &key, text.clone(), cx) {
-                            log::warn!("unattended: run {run}: {refusal}");
-                        }
-                        Recheck::Still(text)
-                    }
-                }
-            })
+            cx.update(|cx| apply_outcome(&crate::env::EngineRunLog, &run, &key, outcome, cx))
         })
+    }
+}
+
+/// What a recheck of `run`'s usage wait at `key` comes to: the probe it made, if any, is
+/// recorded in the run's log (`UsageProbe`), and a wait past its bounds is handed to a person.
+pub fn apply_outcome(
+    log: &dyn crate::env::RunLog,
+    run: &str,
+    key: &WaitKey,
+    outcome: CheckOutcome,
+    cx: &mut App,
+) -> Recheck {
+    if let Some(probe) = outcome.probe {
+        log.record_usage_probe(run, probe.ok, probe.cost_usd, cx);
+    }
+    match outcome.checked {
+        Checked::Clear => Recheck::Clear,
+        Checked::Still(reading) => Recheck::Still(reading),
+        Checked::Ask(text) => {
+            log.ask(run, key, text.clone(), cx);
+            Recheck::Still(text)
+        }
+    }
+}
+
+/// The name of the runner whose usage record holds `agent`'s nodes.
+pub fn runner_of(agent: AgentKind) -> &'static str {
+    match agent {
+        AgentKind::Claude => RUNNER_NAME,
+        AgentKind::Codex => "codex",
     }
 }
 
@@ -512,12 +578,18 @@ impl EnvironmentProbe for UsageWaits {
 pub struct UsageGate;
 
 impl UsageGate {
-    /// The answer for `node` given `coordinator`'s record.
-    pub fn answer(coordinator: &UsageCoordinator, key: &NodeKey, node: &Node) -> NodeGo {
+    /// The answer for `node`, which runs on `agent`, given `coordinator`'s record of that
+    /// agent's runner: a limit of one runner never holds another's nodes.
+    pub fn answer(
+        coordinator: &UsageCoordinator,
+        key: &NodeKey,
+        node: &Node,
+        agent: AgentKind,
+    ) -> NodeGo {
         if node.kind.value != NodeKind::Agent {
             return NodeGo::Go;
         }
-        match coordinator.holds(RUNNER_NAME) {
+        match coordinator.holds(runner_of(agent)) {
             Some(until) => NodeGo::Wait(Failure::new(
                 FailureReason::UsageLimit,
                 Some(key.clone()),
@@ -529,9 +601,12 @@ impl UsageGate {
 }
 
 impl NodeStartGate for UsageGate {
-    fn before_node(&self, _run: &str, key: &NodeKey, node: &Node, cx: &mut App) -> Task<NodeGo> {
+    fn before_node(&self, run: &str, key: &NodeKey, node: &Node, cx: &mut App) -> Task<NodeGo> {
         let answer = match coordinator(cx) {
-            Some(coordinator) => Self::answer(&coordinator, key, node),
+            Some(coordinator) => {
+                let agent = crate::env::node_agent(run, node, cx);
+                Self::answer(&coordinator, key, node, agent)
+            }
             None => NodeGo::Go,
         };
         Task::ready(answer)
@@ -544,6 +619,26 @@ impl NodeStartGate for UsageGate {
 /// [`PROBE_TIMEOUT`].
 pub struct CliProber {
     pub dir: PathBuf,
+}
+
+/// The arguments of the usage probe's call: one turn of JSON output on `model`, the CLI's own
+/// extra arguments, then the prompt.
+pub fn probe_args(model: &str, extra_args: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--max-turns",
+        "1",
+        "--output-format",
+        "json",
+        "--model",
+        model,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    args.extend(extra_args.iter().cloned());
+    args.push(PROBE_PROMPT.to_string());
+    args
 }
 
 impl UsageProber for CliProber {
@@ -566,17 +661,7 @@ impl UsageProber for CliProber {
         let patterns = snapshot.usage_limit_patterns.clone();
         let mut command = new_command(&cli.program);
         command
-            .args([
-                "-p",
-                "--max-turns",
-                "1",
-                "--output-format",
-                "json",
-                "--model",
-                &snapshot.agents.model,
-            ])
-            .args(&cli.extra_args)
-            .arg(PROBE_PROMPT)
+            .args(probe_args(&snapshot.agents.model, &cli.extra_args))
             .env_clear()
             .envs(
                 snapshot

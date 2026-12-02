@@ -11,6 +11,7 @@ use bongos_unattended_model::usage::{LimitRecord, probed, rfc3339};
 use bongos_workflow::runtime::fake::FakeRunner;
 use bongos_workflow::runtime::{RunSpec, Runtime};
 use bongos_workflow::{NodeGo, WaitDue};
+use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::{
     Attention, ClearedBy, EnvWait, Event, FailureReason, Limits, NodeKey, ResumeWhy, RunState,
     WaitAction, parse, replay,
@@ -209,7 +210,7 @@ impl Bench {
                         .and_then(|definition| definition.node(&key.node))
                         .cloned()
                         .unwrap();
-                    let go = UsageGate::answer(&self.coordinator, &key, &node);
+                    let go = UsageGate::answer(&self.coordinator, &key, &node, AgentKind::Claude);
                     self.runtime.start_gates_mut().answer(&run, &key, go);
                 }
             }
@@ -489,7 +490,7 @@ fn with_no_record_no_node_waits_and_a_limit_with_no_reset_waits_the_retry_interv
     let node = parse(SINGLE).unwrap().node("work").cloned().unwrap();
     assert_eq!(bench.files.read(RUNNER), None);
     assert_eq!(
-        UsageGate::answer(&bench.coordinator, &work(), &node),
+        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Claude),
         NodeGo::Go
     );
 
@@ -501,19 +502,24 @@ fn with_no_record_no_node_waits_and_a_limit_with_no_reset_waits_the_retry_interv
     assert_eq!(wait.next_check, Some(rfc3339(due)));
     assert_eq!(bench.files.read(RUNNER).unwrap().until, Some(due));
     assert!(matches!(
-        UsageGate::answer(&bench.coordinator, &work(), &node),
+        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Claude),
         NodeGo::Wait(failure) if failure.reason == FailureReason::UsageLimit
     ));
     // A program node is never held.
     let program = parse(PROGRAM).unwrap().node("build").cloned().unwrap();
     assert_eq!(
-        UsageGate::answer(&bench.coordinator, &NodeKey::new("build", 1), &program),
+        UsageGate::answer(
+            &bench.coordinator,
+            &NodeKey::new("build", 1),
+            &program,
+            AgentKind::Claude,
+        ),
         NodeGo::Go
     );
     // Past `until` the gate lets nodes start; the prober decides.
     bench.clock.0.set(due);
     assert_eq!(
-        UsageGate::answer(&bench.coordinator, &work(), &node),
+        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Claude),
         NodeGo::Go
     );
 }
@@ -632,10 +638,14 @@ fn a_thirty_hour_reset_leaves_the_run_waiting_on_you(_cx: &mut TestAppContext) {
                 .to_string()
         ))
     );
-    // Not failed, not healed: no record holds other nodes for it, and no further try ran.
+    // Not failed, not healed, and no further try ran. The limit is the account's, so the record
+    // holds every other agent node until the reset even though this run asks a person.
     assert!(bench.state(1).ended.is_none());
     assert_eq!(bench.runner().started.len(), 1);
-    assert_eq!(bench.files.read(RUNNER), None);
+    assert_eq!(
+        bench.files.read(RUNNER).and_then(|record| record.until),
+        Some(reset + Duration::seconds(60))
+    );
 }
 
 #[gpui::test]
@@ -713,10 +723,15 @@ fn the_thirteenth_resume_leaves_the_run_waiting_on_you(_cx: &mut TestAppContext)
         state: &state,
         key: &key,
         failure: &failure,
+        declared: None,
         now: &now,
     });
     assert_eq!(wait.action, WaitAction::Ask);
     assert!(wait.waits_for.contains("wait.max_resumes"), "{wait:?}");
+    // The limit still holds every agent on the account: a wait handed to a person notes it too.
+    let record = bench.files.read(RUNNER).expect("the record is written");
+    assert!(record.until.is_some(), "{record:?}");
+    assert_eq!(record.seen_by_run, run_id(1));
     let mut waiting = events.clone();
     waiting.push(Event::EnvWaitStarted {
         key: Some(key),
@@ -850,4 +865,44 @@ async fn a_wait_past_the_ceiling_goes_to_a_person_and_is_no_longer_rechecked(
     );
     assert_eq!(bench.prober.calls.get(), 0);
     assert!(bench.state(1).ended.is_none());
+}
+
+// The record of one runner holds only that runner's agent nodes: a Codex node starts while
+// Claude's limit holds.
+#[gpui::test]
+fn the_usage_gate_holds_only_the_nodes_of_the_runner_the_record_is_for(_cx: &mut TestAppContext) {
+    let mut bench = Bench::new(&[]);
+    bench.runner().limit("work", 1, None);
+    bench.add(1, SINGLE);
+    bench.settle();
+    let node = parse(SINGLE).unwrap().node("work").cloned().unwrap();
+    assert!(matches!(
+        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Claude),
+        NodeGo::Wait(failure) if failure.reason == FailureReason::UsageLimit
+    ));
+    assert_eq!(
+        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Codex),
+        NodeGo::Go
+    );
+}
+
+// A note takes the record's write lock, not the prober lock a probe holds for its whole call, so
+// it is never held up by a probe; and it lets the write lock go once written.
+#[gpui::test]
+fn a_note_is_written_under_the_write_lock_while_a_probe_holds_the_prober(_cx: &mut TestAppContext) {
+    let bench = Bench::new(&[]);
+    let prober = bench
+        .files
+        .try_lock(RUNNER)
+        .unwrap()
+        .expect("the prober lock");
+    let until = base() + Duration::minutes(30);
+    bench.coordinator.note(RUNNER, &run_id(1), until);
+    assert_eq!(bench.files.read(RUNNER).unwrap().until, Some(until));
+    drop(prober);
+    let held = bench.files.lock_writes(RUNNER).unwrap();
+    drop(held);
+    let later = until + Duration::minutes(5);
+    bench.coordinator.note(RUNNER, &run_id(2), later);
+    assert_eq!(bench.files.read(RUNNER).unwrap().until, Some(later));
 }

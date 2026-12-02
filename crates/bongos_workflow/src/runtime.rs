@@ -2956,11 +2956,23 @@ impl<R: Runner> Runtime<R> {
                 let wait = if failure.reason == FailureReason::CheckNoVerdict {
                     EnvWait::for_failure(&failure, WaitAction::Ask, now)
                 } else {
+                    let declared = if failure.reason == FailureReason::ProgramDeclared {
+                        self.definition(&id).and_then(|definition| {
+                            definition
+                                .failure_reasons
+                                .iter()
+                                .find(|decl| decl.name == failure.detail)
+                                .and_then(|decl| decl.wait)
+                        })
+                    } else {
+                        None
+                    };
                     wait_for(&WaitDue {
                         run: &id,
                         state: &state,
                         key: &key,
                         failure: &failure,
+                        declared,
                         now,
                     })
                 };
@@ -3109,6 +3121,31 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         self.runs[index].append(Event::UsageProbe { ok, cost_usd });
+        Ok(())
+    }
+
+    /// Records a cleanup run for run `id`'s wait at `key` (`EnvCleanupRan`), its `try_n`-th, with
+    /// what came of it. Refused when the run has no such wait.
+    pub fn record_cleanup(
+        &mut self,
+        id: &str,
+        key: &WaitKey,
+        try_n: u32,
+        outcome: String,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if !self.runs[index].state().env_waits.contains_key(key) {
+            return Err(RuntimeError::NotWaiting(
+                id.to_string(),
+                key.as_ref()
+                    .map_or("of the run".to_string(), |key| format!("at {key}")),
+            ));
+        }
+        self.runs[index].append(Event::EnvCleanupRan {
+            key: key.clone(),
+            try_n,
+            outcome,
+        });
         Ok(())
     }
 
