@@ -15,7 +15,8 @@ pub use actions::{
 pub use bongos_scratch_model::{NoteId, ScratchClock, ScratchDirs, SystemClock};
 pub use note_view::{NoteView, UNTITLED_NOTE, note_tab, open_note};
 pub use notes::{
-    NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, ScratchNotes, ScratchNotesEvent, init_notes,
+    CONFLICT_COPY_MESSAGE, NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, RELOADED_MESSAGE, ScratchNotes,
+    ScratchNotesEvent, init_notes,
 };
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 
@@ -26,6 +27,8 @@ pub fn init(cx: &mut App) {
     actions::declare_prefix_meanings(cx);
 }
 
+#[cfg(test)]
+mod conflict_tests;
 #[cfg(test)]
 mod note_view_tests;
 #[cfg(test)]
