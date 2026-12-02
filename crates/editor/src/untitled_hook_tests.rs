@@ -348,3 +348,58 @@ async fn test_new_file_without_hook_adds_untitled_editor(cx: &mut TestAppContext
         assert!(!buffer.is_discardable());
     });
 }
+
+#[gpui::test]
+async fn test_untitled_discardable_buffer_with_a_file_is_dirty_and_serialized_with_its_path(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx, |_| {});
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({ "a.txt": "on disk" }))
+        .await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let workspace_db = cx.update(|cx| WorkspaceDb::global(cx));
+    let workspace_id = workspace_db.next_id().await.unwrap();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let app_state = AppState::test(cx);
+        Workspace::new(Some(workspace_id), project.clone(), app_state, window, cx)
+    });
+
+    // A buffer that has a file, as an untitled buffer does after Save As.
+    let buffer = project
+        .update(cx, |project, cx| {
+            let path = project.find_project_path(path!("/root/a.txt"), cx).unwrap();
+            project.open_buffer(path, cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        buffer.set_discardable(true, cx);
+        buffer.set_text("edited", cx);
+    });
+    assert!(buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
+    assert!(!buffer.read_with(cx, |buffer, _| buffer.is_discardable()));
+
+    let editor = cx.new_window_entity(|window, cx| {
+        Editor::for_buffer(buffer, Some(project.clone()), window, cx)
+    });
+    let item_id = editor.entity_id().as_u64() as ItemId;
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.serialize(workspace, item_id, false, window, cx)
+            })
+        })
+        .expect("the editor serializes")
+        .await
+        .unwrap();
+    let serialized = cx
+        .update(|_, cx| EditorDb::global(cx))
+        .get_serialized_editor(item_id, workspace_id)
+        .unwrap()
+        .expect("a stored editor");
+    assert_eq!(
+        serialized.abs_path,
+        Some(PathBuf::from(path!("/root/a.txt")))
+    );
+}

@@ -2427,7 +2427,7 @@ impl Buffer {
         if self.capability == Capability::ReadOnly {
             return false;
         }
-        if self.discardable {
+        if self.is_discardable() {
             return false;
         }
         if self.has_conflict {
@@ -2454,9 +2454,11 @@ impl Buffer {
         }
     }
 
-    /// Whether the buffer is discardable; see [`Buffer::set_discardable`].
+    /// Whether the buffer is discardable; see [`Buffer::set_discardable`]. A
+    /// buffer that has a file (for example after Save As) is never discardable,
+    /// so its edits are not lost.
     pub fn is_discardable(&self) -> bool {
-        self.discardable
+        self.discardable && self.file.is_none()
     }
 
     /// Marks the buffer as having a conflict regardless of current buffer state.

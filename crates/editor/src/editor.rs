@@ -12656,7 +12656,9 @@ struct UntitledHook(Rc<UntitledHookFn>);
 impl gpui::Global for UntitledHook {}
 
 /// Sets the function called each time an untitled editor is created by a
-/// new-file action or restored from a session. Replaces any earlier hook.
+/// new-file action or restored from a session. Replaces any earlier hook. The
+/// hook runs for `New` after the editor is added to a pane, and for `Restored`
+/// before the item is added to a pane.
 pub fn set_untitled_hook(
     cx: &mut App,
     hook: impl Fn(&Entity<Editor>, UntitledOrigin, &mut Window, &mut App) + 'static,
