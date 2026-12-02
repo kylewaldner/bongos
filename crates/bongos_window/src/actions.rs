@@ -28,6 +28,10 @@ actions!(
         SwapPanes,
         /// Moves the current tab to another window.
         MoveBufferToPane,
+        /// Scrolls the other window down a page, without moving focus.
+        ScrollOtherWindow,
+        /// Scrolls the other window up a page, without moving focus.
+        ScrollOtherWindowDown,
     ]
 );
 
@@ -35,7 +39,7 @@ actions!(
 pub const READS: [&str; 2] = ["window::SplitWindowBelow", "window::SplitWindowRight"];
 
 /// The actions that have no use for a prefix argument.
-pub const IGNORED: [&str; 9] = [
+pub const IGNORED: [&str; 11] = [
     "window::SwitchWindow",
     "window::ToggleDeleteOtherWindows",
     "window::DeleteWindow",
@@ -45,4 +49,6 @@ pub const IGNORED: [&str; 9] = [
     "window::BalancePanes",
     "window::SwapPanes",
     "window::MoveBufferToPane",
+    "window::ScrollOtherWindow",
+    "window::ScrollOtherWindowDown",
 ];
