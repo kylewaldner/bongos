@@ -19,6 +19,7 @@ pub mod io;
 pub mod journal;
 pub mod layout;
 pub mod mentions;
+pub mod notes;
 pub mod rollup;
 pub mod rules;
 pub mod slug;
@@ -77,6 +78,9 @@ mod graph_tests;
 
 #[cfg(test)]
 mod mentions_tests;
+
+#[cfg(test)]
+mod notes_tests;
 
 #[cfg(test)]
 mod rollup_tests;

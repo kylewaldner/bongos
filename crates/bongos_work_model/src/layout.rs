@@ -26,6 +26,12 @@ pub const PROPOSALS_DIR: &str = "proposals";
 pub const DOCUMENTS_DIR: &str = "documents";
 pub const PROJECTS_DIR: &str = "projects";
 pub const ONEOFFS_DIR: &str = "oneoffs";
+/// The directory of a task's or project's notes.
+pub const NOTES_DIR: &str = "notes";
+/// The notes manifest, inside [`NOTES_DIR`].
+pub const NOTES_MANIFEST: &str = ".notes.toml";
+/// The directory of deleted notes, inside [`NOTES_DIR`].
+pub const TRASH_DIR: &str = ".trash";
 /// The suffix of a link file such as `design.link.toml`.
 pub const LINK_SUFFIX: &str = ".link.toml";
 
