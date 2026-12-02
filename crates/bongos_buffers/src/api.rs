@@ -45,7 +45,7 @@ pub fn open(
         }
     };
     let capability = if options.read_only {
-        Capability::ReadOnly
+        Capability::Read
     } else {
         Capability::ReadWrite
     };
