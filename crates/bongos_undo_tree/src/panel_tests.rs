@@ -408,3 +408,104 @@ fn both_default_keymaps_bind_the_panel_keys(cx: &mut TestAppContext) {
         }
     });
 }
+
+/// A view, like the markdown preview or a log view, that acts as an editor it keeps beside its
+/// own focus.
+mod own_focus {
+    use std::any::TypeId;
+
+    use editor::Editor;
+    use gpui::{
+        AnyEntity, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+        ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    };
+    use workspace::item::Item;
+
+    pub(super) struct Wrapper {
+        pub(super) editor: Entity<Editor>,
+        pub(super) focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<()> for Wrapper {}
+
+    impl Focusable for Wrapper {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for Wrapper {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.editor.clone())
+        }
+    }
+
+    impl Item for Wrapper {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            "Preview".into()
+        }
+
+        fn act_as_type<'a>(
+            &'a self,
+            type_id: TypeId,
+            self_handle: &'a Entity<Self>,
+            _: &'a App,
+        ) -> Option<AnyEntity> {
+            if type_id == TypeId::of::<Self>() {
+                Some(self_handle.clone().into())
+            } else if type_id == TypeId::of::<Editor>() {
+                Some(self.editor.clone().into())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn vundo_echoes_in_a_view_that_only_acts_as_an_editor(cx: &mut TestAppContext) {
+    let mut setup = setup(cx).await;
+    setup.fixture.type_step("one ");
+    let buffer = setup.fixture.buffer.clone();
+    let pane = setup.fixture.pane.clone();
+    let workspace = setup.fixture.cx.workspace.clone();
+    setup.fixture.cx.update(|window, cx| {
+        let editor = cx.new(|cx| Editor::for_buffer(buffer, None, window, cx));
+        let wrapper = cx.new(|cx| own_focus::Wrapper {
+            editor,
+            focus_handle: cx.focus_handle(),
+        });
+        workspace.update(cx, |workspace, cx| {
+            workspace.add_item(
+                pane,
+                Box::new(wrapper.clone()),
+                None,
+                true,
+                true,
+                window,
+                cx,
+            )
+        });
+        window.focus(&wrapper.focus_handle(cx), cx);
+    });
+    setup.fixture.cx.run_until_parked();
+
+    setup
+        .fixture
+        .cx
+        .cx
+        .cx
+        .dispatch_action(crate::actions::Vundo);
+    setup.fixture.cx.run_until_parked();
+    assert!(setup.panels().is_empty(), "no undo tree opens");
+    assert!(
+        setup
+            .messages
+            .borrow()
+            .iter()
+            .any(|line| line == crate::preview::NEEDS_SINGLE_BUFFER_MESSAGE),
+        "the view gets the echo, as it did before notes acted as editors"
+    );
+}

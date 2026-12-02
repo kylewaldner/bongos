@@ -1,6 +1,7 @@
 //! Opening the undo tree panel beside a buffer (`undo_tree::Vundo`).
 
 use anyhow::{Context as _, Result};
+use bongos_emacs::item_editor::item_editor;
 use editor::Editor;
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
 use language::Buffer;
@@ -30,7 +31,7 @@ pub(crate) fn vundo(
         return;
     }
     let opened = active
-        .and_then(|item| item.downcast::<Editor>())
+        .and_then(|item| item_editor(item.as_ref(), cx))
         .filter(|editor| editor.read(cx).mode().is_full())
         .context(NEEDS_SINGLE_BUFFER_MESSAGE)
         .and_then(|editor| open_beside(workspace, &editor, &pane, window, cx));

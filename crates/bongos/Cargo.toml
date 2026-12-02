@@ -182,6 +182,7 @@ bongos_lanes.workspace = true
 bongos_linear.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
+bongos_scratch.workspace = true
 bongos_navigation.workspace = true
 bongos_window.workspace = true
 bongos_net.workspace = true
