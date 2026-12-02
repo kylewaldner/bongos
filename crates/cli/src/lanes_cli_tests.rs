@@ -374,6 +374,16 @@ fn dry_run_pick_and_run_reach_the_writer_and_print_its_answer() {
 }
 
 #[test]
+fn run_prints_a_start_refusal_wait_and_exits_done() {
+    let line = "run 0190a0a0-0000-7000-8000-000000000001 is waiting on the environment: drive \
+                'fast' is not mounted";
+    let fake = Fake::new().replying(move |_| Ok(Value::String(line.to_string())));
+    let outcome = fake.run("run build --task t1");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(outcome.stdout, format!("{line}\n"));
+}
+
+#[test]
 fn run_with_no_writer_starts_a_host() {
     let fake = Fake::new();
     let outcome = fake.run("run build --task t1");

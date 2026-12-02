@@ -69,6 +69,7 @@ use crate::runtime::{GraphEditSubmission, Runner, Settlement};
 use crate::sandbox_switch;
 use crate::shipped::Template;
 use crate::start_preflight::StartPreflights;
+use crate::start_refusal::{OnRefusal, StartRefusalPolicy};
 use crate::task_link::{self, Completed, Finale, Next, StoreWrites, TaskWrites, WriteCommand};
 use crate::worktrees::{Git, RunWorktree, TaskCheckout};
 
@@ -278,10 +279,21 @@ type GateWaiters = Arc<
     Mutex<
         std::collections::HashMap<
             RunId,
-            Vec<futures::channel::oneshot::Sender<Result<(), String>>>,
+            Vec<futures::channel::oneshot::Sender<Result<StartOutcome, String>>>,
         >,
     >,
 >;
+
+/// How the start of a run settled ([`WorkflowEngine::started`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The run started: it was not held for a start preflight, or the preflight passed.
+    Started,
+    /// The preflight refused it and the run waits on the environment instead of ending
+    /// ([`crate::OnRefusal::Wait`]), with the text to show: "run <id> is waiting on the
+    /// environment: <first problem>".
+    Waiting(String),
+}
 
 impl Global for WorkflowEngine {}
 
@@ -1310,19 +1322,33 @@ impl WorkflowEngine {
         cx.spawn(async move |cx| {
             let verdict = check.await;
             cx.update(|cx| {
+                // What a refusal becomes is chosen before the lifecycle is locked: the policy
+                // may read settings, never the engine.
+                let refusal = verdict.err().map(|detail| {
+                    let failure = bongos_workflow_model::Failure::new(
+                        bongos_workflow_model::FailureReason::ProfileVerifyFailed,
+                        None,
+                        detail.clone(),
+                    );
+                    let choice = StartRefusalPolicy::choose(&record, &failure, cx);
+                    (detail, failure, choice)
+                });
                 let answer = {
                     let mut lifecycle = engine.lifecycle();
-                    match verdict {
-                        Ok(()) => {
+                    match refusal {
+                        None => {
                             lifecycle.release_gate(&run);
-                            Ok(())
+                            Ok(StartOutcome::Started)
                         }
-                        Err(detail) => {
-                            lifecycle.refuse_gate(
-                                &run,
-                                bongos_workflow_model::FailureReason::ProfileVerifyFailed,
-                                detail.clone(),
-                            );
+                        Some((detail, failure, OnRefusal::Wait))
+                            if lifecycle.wait_gate(&run, failure.clone()) =>
+                        {
+                            Ok(StartOutcome::Waiting(crate::start_refusal::waiting_text(
+                                &run, &detail,
+                            )))
+                        }
+                        Some((detail, failure, _)) => {
+                            lifecycle.refuse_gate(&run, failure.reason, detail.clone());
                             Err(crate::start_preflight::refusal_text(&detail))
                         }
                     }
@@ -1336,7 +1362,7 @@ impl WorkflowEngine {
     }
 
     /// Tells whoever waits on the start of `run` how its start preflight ended.
-    fn answer_start(&self, run: &str, answer: Result<(), String>) {
+    fn answer_start(&self, run: &str, answer: Result<StartOutcome, String>) {
         let waiters = self
             .gate_waiters
             .lock()
@@ -1348,9 +1374,14 @@ impl WorkflowEngine {
         }
     }
 
-    /// Resolves once the start of `run` is settled: `Ok` when it is not held for a start
-    /// preflight, or the preflight passed, and `Err(message)` when the preflight refused it.
-    pub fn started(&self, run: &str) -> futures::future::BoxFuture<'static, Result<(), String>> {
+    /// Resolves once the start of `run` is settled: `Ok(Started)` when it is not held for a start
+    /// preflight, or the preflight passed; `Ok(Waiting(text))` when the preflight refused it and
+    /// it waits on the environment ([`crate::OnRefusal::Wait`]); and `Err(message)` when the
+    /// preflight refused it and it ended.
+    pub fn started(
+        &self,
+        run: &str,
+    ) -> futures::future::BoxFuture<'static, Result<StartOutcome, String>> {
         let (sender, receiver) = futures::channel::oneshot::channel();
         {
             // The check is made under the waiters' lock, so an answer cannot slip between them.
@@ -1358,13 +1389,17 @@ impl WorkflowEngine {
                 .gate_waiters
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if self.lifecycle().is_gated(run) {
+            let lifecycle = self.lifecycle();
+            if let Some(problems) = lifecycle.start_wait(run) {
+                let text = crate::start_refusal::waiting_text(run, &problems);
+                sender.send(Ok(StartOutcome::Waiting(text))).ok();
+            } else if lifecycle.is_gated(run) {
                 waiters.entry(run.to_string()).or_default().push(sender);
             } else {
-                sender.send(Ok(())).ok();
+                sender.send(Ok(StartOutcome::Started)).ok();
             }
         }
-        Box::pin(async move { receiver.await.unwrap_or(Ok(())) })
+        Box::pin(async move { receiver.await.unwrap_or(Ok(StartOutcome::Started)) })
     }
 
     /// Marks the run's todo started and records `run started: <workflow>` on its task.

@@ -3318,6 +3318,8 @@ name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
  "bongos_unattended_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
  "gpui",
  "settings",
 ]

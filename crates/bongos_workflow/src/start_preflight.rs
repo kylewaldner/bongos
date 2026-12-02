@@ -4,7 +4,8 @@
 //! not checked: its own source checks it. Any other run is made, recorded and held, then every
 //! registered [`StartPreflight`] is awaited before its worktree, branch or process is made. A
 //! refusal ends the run failed with [`FailureReason::ProfileVerifyFailed`] and cancels it, so it
-//! never counts as active.
+//! never counts as active, unless the [`crate::StartRefusalPolicy`] makes it wait on the
+//! environment instead ([`crate::start_refusal`]).
 //!
 //! [`FailureReason::ProfileVerifyFailed`]: bongos_workflow_model::FailureReason::ProfileVerifyFailed
 

@@ -132,7 +132,8 @@ fn start_run(
 
 /// [`execute`] for a command that waits for the engine's answer: a start resolves only once the
 /// run's start preflight answered, with the refusal when it refused (the problems, one per
-/// line); every other verb resolves at once.
+/// line), or "run <id> is waiting on the environment: <first problem>" when the refused run waits
+/// instead of ending; every other verb resolves at once.
 pub fn execute_awaited(
     verb: WorkflowVerb,
     payload: WorkflowPayload,
@@ -150,9 +151,10 @@ pub fn execute_awaited(
         Err(message) => return gpui::Task::ready(Err(message)),
     };
     let started = engine.started(&run);
-    cx.spawn(async move |_| {
-        started.await?;
-        Ok(format!("Started the run {run}"))
+    cx.spawn(async move |_| match started.await? {
+        crate::StartOutcome::Started => Ok(format!("Started the run {run}")),
+        // The run exists and goes on by itself once the environment is fixed: not a refusal.
+        crate::StartOutcome::Waiting(text) => Ok(text),
     })
 }
 
