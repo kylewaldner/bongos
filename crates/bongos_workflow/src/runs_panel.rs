@@ -49,6 +49,8 @@ pub struct RunRow {
     pub cap_reason: Option<String>,
     /// One chip per outcome the run reported, such as `pr`.
     pub outcomes: Vec<String>,
+    /// The class of the run's failure.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The problems, one per line, that the start preflight refused the run with.
     pub refusal: Option<String>,
 }
@@ -103,6 +105,10 @@ impl RunRow {
             cost_usd: state.cost_usd,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             outcomes,
+            failure_class: match &state.ended {
+                Some((_, Some(failure))) => Some(failure.class),
+                _ => None,
+            },
             refusal: crate::start_preflight::refused_problems(&state),
         })
     }
@@ -112,7 +118,10 @@ impl RunRow {
     pub fn status_text(&self) -> String {
         match &self.refusal {
             Some(problems) => crate::start_preflight::cancelled_text(problems),
-            None => self.status.label().to_string(),
+            None => match (self.status, self.failure_class) {
+                (RunStatus::Failed, Some(class)) => format!("failed ({})", class.label()),
+                _ => self.status.label().to_string(),
+            },
         }
     }
 

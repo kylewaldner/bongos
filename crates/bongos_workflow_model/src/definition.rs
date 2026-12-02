@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use toml::Spanned;
 
+use crate::failure::{FailureClass, FailureWait};
 use crate::schema::OutputSchema;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -28,6 +29,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "nodes",
     "ends",
     "graph_edits",
+    "failure_reasons",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -121,6 +123,18 @@ pub struct Definition {
     pub unknown_keys: Vec<UnknownKey>,
     /// The `[graph_edits]` table; `None` when absent, which means [`Scope::None`].
     pub graph_edits: Option<GraphEditsDecl>,
+    /// The `[failure_reasons]` table: reasons this workflow adds, in line order.
+    pub failure_reasons: Vec<FailureReasonDecl>,
+}
+
+/// One reason declared in `[failure_reasons]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureReasonDecl {
+    pub name: String,
+    pub line: usize,
+    pub class: FailureClass,
+    /// What an environment failure of this reason does; only valid with the environment class.
+    pub wait: Option<FailureWait>,
 }
 
 /// Which tasks a workflow's graph edits may touch.
@@ -511,6 +525,16 @@ struct RawDefinition {
     ends: HashMap<String, Spanned<RawEnd>>,
     #[serde(default)]
     graph_edits: Option<Spanned<RawGraphEdits>>,
+    #[serde(default)]
+    failure_reasons: HashMap<String, Spanned<RawFailureReason>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFailureReason {
+    class: String,
+    #[serde(default)]
+    wait: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -791,6 +815,13 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         .map(|decl| convert_graph_edits(decl, &lines))
         .transpose()?;
 
+    let mut failure_reasons = raw
+        .failure_reasons
+        .into_iter()
+        .map(|(name, decl)| convert_failure_reason(name, decl, &lines))
+        .collect::<Result<Vec<_>, _>>()?;
+    failure_reasons.sort_by_key(|decl| (decl.line, decl.name.clone()));
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -805,6 +836,50 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         ends: ends.into_iter().map(|(_, end)| end).collect(),
         unknown_keys,
         graph_edits,
+        failure_reasons,
+    })
+}
+
+fn convert_failure_reason(
+    name: String,
+    decl: Spanned<RawFailureReason>,
+    lines: &LineIndex,
+) -> Result<FailureReasonDecl, ParseError> {
+    let line = lines.line_of(&decl);
+    let raw = decl.into_inner();
+    let class = match raw.class.as_str() {
+        "task" => FailureClass::Task,
+        "environment" => FailureClass::Environment,
+        "definition" => FailureClass::Definition,
+        other => {
+            return Err(ParseError {
+                line,
+                message: format!(
+                    "failure reason '{name}': unknown class '{other}'; use task, environment or \
+                     definition"
+                ),
+            });
+        }
+    };
+    let wait = match raw.wait.as_deref() {
+        None => None,
+        Some("wait") => Some(FailureWait::Wait),
+        Some("cleanup") => Some(FailureWait::Cleanup),
+        Some("ask") => Some(FailureWait::Ask),
+        Some(other) => {
+            return Err(ParseError {
+                line,
+                message: format!(
+                    "failure reason '{name}': unknown wait '{other}'; use wait, cleanup or ask"
+                ),
+            });
+        }
+    };
+    Ok(FailureReasonDecl {
+        name,
+        line,
+        class,
+        wait,
     })
 }
 

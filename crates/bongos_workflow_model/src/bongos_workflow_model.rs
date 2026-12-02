@@ -27,7 +27,7 @@ pub mod validate;
 
 pub use definition::{Definition, ParseError, Warning, parse};
 pub use env::{EnvEdit, SecretEnvValue};
-pub use failure::{Failure, FailureClass, FailureReason};
+pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
 pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};

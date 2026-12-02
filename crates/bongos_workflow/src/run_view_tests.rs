@@ -449,3 +449,65 @@ fn history_rows_show_the_time_of_the_fake_clock(cx: &mut TestAppContext) {
     let text = cx.update(|cx| view.read(cx).text());
     assert!(text.contains(&expected), "{text}");
 }
+
+#[test]
+fn a_failed_run_shows_its_class_after_a_reload() {
+    use bongos_workflow_model::{EndState, Event, Failure, FailureReason, NodeKey, parse, replay};
+    let definition = parse(
+        r#"
+schema = 1
+name = "single"
+start = "implement"
+
+[nodes.implement]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let events = vec![
+        Event::Created,
+        Event::Ended {
+            state: EndState::Failed,
+            failure: Some(Failure::new(
+                FailureReason::DiskBelowFloor,
+                Some(NodeKey::new("implement", 1)),
+                "",
+            )),
+            note: None,
+        },
+    ];
+    // The log as written, read back line by line.
+    let reloaded = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .map(|line| serde_json::from_str::<Event>(&line).unwrap())
+        .collect::<Vec<_>>();
+    let data = crate::run_view::RunData {
+        run: "run".to_string(),
+        workflow: "single".to_string(),
+        layer: "user".to_string(),
+        todo: "todo".to_string(),
+        definition,
+        state: replay(&reloaded),
+        worktree: None,
+        attempt_dir: None,
+        session_limit: 6,
+        node_status: Default::default(),
+        unsandboxed: false,
+    };
+    let snapshot = Snapshot::build(&data, None);
+    assert_eq!(
+        snapshot.failure_class,
+        Some(bongos_workflow_model::FailureClass::Environment)
+    );
+    assert!(
+        snapshot
+            .text(Mode::List)
+            .contains("failure (environment): disk below floor at implement#1")
+    );
+}

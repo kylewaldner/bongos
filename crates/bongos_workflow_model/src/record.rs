@@ -998,6 +998,14 @@ impl RunState {
     }
 }
 
+/// A failure with its key, computed when an old record has none.
+fn with_key(failure: &Option<Failure>) -> Option<Failure> {
+    failure.clone().map(|mut failure| {
+        failure.ensure_key();
+        failure
+    })
+}
+
 /// Rebuilds the run state from its events. Pure: the same events always give the same state.
 ///
 /// After a failed `Ended` every event still applies, and a `NodeStarted` (retry step) or
@@ -1112,7 +1120,7 @@ fn apply(state: &mut RunState, event: &Event) {
                 key: key.clone(),
                 try_number: *try_number,
                 result: result.clone(),
-                failure: failure.clone(),
+                failure: with_key(failure),
                 cost_usd: *cost_usd,
                 turns: *turns,
                 elapsed_ms: *elapsed_ms,
@@ -1172,7 +1180,7 @@ fn apply(state: &mut RunState, event: &Event) {
             prune_consent(state);
         }
         Event::Held { key, failure } => {
-            state.held.insert(key.clone(), failure.clone());
+            state.held.insert(key.clone(), with_key(&Some(failure.clone())).unwrap());
             prune_consent(state);
         }
         Event::Interrupted { keys } => {
@@ -1187,7 +1195,7 @@ fn apply(state: &mut RunState, event: &Event) {
             failure,
             note,
         } => {
-            state.ended = Some((*end, failure.clone()));
+            state.ended = Some((*end, with_key(failure)));
             state.ending = None;
             state.end_note = note.clone();
         }
