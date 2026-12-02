@@ -1040,7 +1040,7 @@ for the next key in editors and panels instead of cutting after a pause.
 - Rows that are shadowed only in some views (the arrows, Enter, Escape and Tab in pickers and menus)
   are kept.
 - A small allow list keeps the inherited rows whose Zed meaning matches Emacs.
-- The kept chords (`C-g`, `C-k`, `C-c`, and `M-g` in some views) make a key hint wait for the
+- The kept chords (`C-g`, `C-k`, `C-c`, `C-h`, `Cmd-K` on macOS, and `M-g` in some views) make a key hint wait for the
   pending-key timeout, about one second, before its command runs.
 - A test checks that no dropped ghost comes back, and that the key a menu or the command palette
   shows for a command is the first binding to run for those keys and does not start a longer chord
