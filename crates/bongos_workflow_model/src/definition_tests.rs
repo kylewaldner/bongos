@@ -441,3 +441,17 @@ fn graph_edits_is_a_known_top_level_key() {
     .unwrap();
     assert!(definition.unknown_keys.is_empty());
 }
+
+#[test]
+fn result_defaults_to_structured_and_parses_fenced() {
+    use crate::definition::ResultMode;
+    assert_eq!(parse(MINIMAL).unwrap().result, ResultMode::Structured);
+    let fenced = format!("result = \"fenced\"\n{MINIMAL}");
+    assert_eq!(parse(&fenced).unwrap().result, ResultMode::Fenced);
+    let unknown = format!("result = \"loose\"\n{MINIMAL}");
+    let error = parse(&unknown).unwrap_err();
+    assert!(
+        error.message.contains("unknown result 'loose'"),
+        "{error:?}"
+    );
+}

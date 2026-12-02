@@ -307,6 +307,18 @@ pub struct EngineRoots {
 
 impl Global for EngineRoots {}
 
+/// Where the runner snapshot gets the texts that explain the engine-owned result fields; the app
+/// sets it, and with none set the texts stay empty.
+pub struct UnattendedTextsSource(Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>);
+
+impl Global for UnattendedTextsSource {}
+
+impl UnattendedTextsSource {
+    pub fn set(source: impl Fn(&App) -> crate::dispatch::UnattendedTexts + 'static, cx: &mut App) {
+        cx.set_global(Self(Rc::new(source)));
+    }
+}
+
 /// What the app knows now that the runner snapshot is built from, read on the main thread. A
 /// part that could not be read leaves the snapshot's last value in place.
 pub(crate) struct AppReading {
@@ -490,6 +502,9 @@ impl WorkflowEngine {
             .unwrap_or_else(PoisonError::into_inner)
             .refresh(&previous, reading);
         next.refusing_runs = self.refusing_runs(cx);
+        if let Some(source) = cx.try_global::<UnattendedTextsSource>() {
+            next.unattended_texts = (source.0)(cx);
+        }
         if next != previous {
             self.inputs.set(next);
         }
@@ -1199,6 +1214,17 @@ impl WorkflowEngine {
         let task_dirs = self.dirs_at(subject_task, request.definition_commit.clone(), cx)?;
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
+        }
+        // A start that states no choice (a hand start) records the project's, whoever started it.
+        if request.unattended.is_none() {
+            let project = task_dirs
+                .repo
+                .as_ref()
+                .map(|repo| repo.location().id.clone());
+            request.unattended = Some(crate::ProjectUnattended::choice(
+                project.as_deref().unwrap_or_default(),
+                cx,
+            ));
         }
         // A lane run takes the trees of its further repositories from its job's trees in the
         // request, which the lane made from the task's branch in each; the task's own trees there

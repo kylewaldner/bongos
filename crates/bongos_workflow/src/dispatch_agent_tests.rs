@@ -135,7 +135,16 @@ fn run(
     state: &RunState,
     budget_left_usd: Option<f64>,
 ) -> Result<(Vec<String>, String), Failure> {
-    let definition = parse(FLOW).unwrap();
+    run_flow(world, state, budget_left_usd, FLOW)
+}
+
+fn run_flow(
+    world: &World,
+    state: &RunState,
+    budget_left_usd: Option<f64>,
+    flow: &str,
+) -> Result<(Vec<String>, String), Failure> {
+    let definition = parse(flow).unwrap();
     let key = NodeKey::new("triage", 1);
     let mut kind = AgentNodes::default();
     kind.start(
@@ -324,4 +333,48 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
             assert!(fs::symlink_metadata(&scratch).is_err());
         }
     }
+}
+
+#[test]
+fn every_agent_result_schema_offers_the_engine_fields() {
+    let world = world();
+    let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(after(&argv, "--json-schema")).unwrap();
+    for name in ["why", "bongos_decisions", "bongos_question", "bongos_stop"] {
+        assert!(schema["properties"].get(name).is_some(), "{name}");
+    }
+    assert_eq!(schema["required"], json!(["why"]));
+    assert!(schema["properties"].get("bongos_failure").is_none());
+}
+
+#[test]
+fn the_system_file_gets_the_result_text_for_the_runs_unattended_value() {
+    for unattended in [true, false] {
+        let mut world = world();
+        world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
+            unattended: "TEXT-ON".to_string(),
+            attended: "TEXT-OFF".to_string(),
+        };
+        world.binding.setup.facts.unattended = unattended;
+        let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+        let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
+        assert!(system.contains("Goal: Add login"), "{system}");
+        assert_eq!(system.contains("TEXT-ON"), unattended, "{system}");
+        assert_eq!(system.contains("TEXT-OFF"), !unattended, "{system}");
+    }
+}
+
+#[test]
+fn a_fenced_result_workflow_drops_the_flag_and_ends_the_prompt_with_the_schema() {
+    let world = world();
+    let flow = format!("result = \"fenced\"\n{FLOW}");
+    let (argv, stdin) = run_flow(&world, &RunState::default(), None, &flow).unwrap();
+    assert!(!argv.contains(&"--json-schema".to_string()), "{argv:?}");
+    assert!(stdin.starts_with("Triage the login bug."), "{stdin}");
+    assert!(stdin.contains("\"bongos_stop\""), "{stdin}");
+    assert!(
+        stdin.trim_end().ends_with("write nothing after it."),
+        "{stdin}"
+    );
+    assert!(stdin.contains("end with one fenced json block"), "{stdin}");
 }

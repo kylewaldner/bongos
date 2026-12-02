@@ -18,6 +18,7 @@ pub mod inputs;
 pub mod layers;
 pub mod layout;
 pub mod record;
+pub mod result;
 pub mod scheduler;
 pub mod schema;
 pub mod state_doc;
@@ -25,7 +26,7 @@ pub mod template;
 pub mod unsandboxed;
 pub mod validate;
 
-pub use definition::{Definition, ParseError, Warning, parse};
+pub use definition::{Definition, ParseError, ResultMode, Warning, parse};
 pub use env::{EnvEdit, SecretEnvValue};
 pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
 pub use inputs::{InputValue, resolve};
@@ -65,6 +66,8 @@ mod layers_tests;
 mod layout_tests;
 #[cfg(test)]
 mod record_tests;
+#[cfg(test)]
+mod result_tests;
 #[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]

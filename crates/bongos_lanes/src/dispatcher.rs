@@ -710,6 +710,7 @@ fn start_verified(
     // before the new one starts.
     crate::recovery::close_dead_dispatcher(&parts, cx).map_err(store_error)?;
 
+    let project_default = bongos_workflow::ProjectUnattended::choice(&project, cx);
     let unattended = request.unattended.map(|value| UnattendedChoice {
         value,
         source: UnattendedSource::Start,
@@ -725,7 +726,7 @@ fn start_verified(
         Author::Person(_) => StartedBy::Person,
         Author::Lane(_) | Author::System => StartedBy::Host,
     };
-    start.unattended = Some(unattended.unwrap_or(PROJECT_UNATTENDED));
+    start.unattended = Some(unattended.unwrap_or(project_default));
     start.definition_commit = Some(CommitId(verified.clone()));
     let run_id = parts
         .engine
@@ -774,6 +775,7 @@ fn start_verified(
         bound: request.bound,
         max_jobs: request.max_jobs,
         unattended,
+        project_default,
         verified,
         table_commit,
         stamp,
@@ -1020,6 +1022,9 @@ pub struct DispatcherConfig {
     pub max_jobs: Option<u32>,
     /// The start's unattended choice.
     pub unattended: Option<UnattendedChoice>,
+    /// The project's default, read when the lanes started: what a job takes when nothing nearer
+    /// states a value.
+    pub project_default: UnattendedChoice,
     pub verified: String,
     /// The commit `table` was read at.
     pub table_commit: String,
@@ -1814,7 +1819,7 @@ impl Dispatcher {
                 value,
                 source: UnattendedSource::Lane,
             },
-            None => PROJECT_UNATTENDED,
+            None => self.0.config.project_default,
         }
     }
 }

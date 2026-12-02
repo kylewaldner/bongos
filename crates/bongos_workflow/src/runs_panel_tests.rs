@@ -154,3 +154,30 @@ fn a_cap_halted_row_shows_its_reason(cx: &mut TestAppContext) {
     );
     assert!(row.text().contains("cost cap of $1.00"), "{}", row.text());
 }
+
+#[gpui::test]
+fn a_row_shows_whether_its_run_is_unattended_and_why(cx: &mut TestAppContext) {
+    let world = two_task_world();
+    let engine = engine_of(&world, cx);
+    start_task(&engine, &world, LEAF, cx);
+    let mut row = rows_of(&engine).remove(0);
+    assert_eq!(
+        row.unattended,
+        Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        })
+    );
+    assert!(
+        row.text().contains("unattended: on (project setting)"),
+        "{}",
+        row.text()
+    );
+    row.unattended = None;
+    assert!(row.text().contains("unattended: not recorded"));
+    row.unattended = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Start,
+    });
+    assert!(row.text().contains("unattended: off (your choice)"));
+}

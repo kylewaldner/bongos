@@ -61,6 +61,7 @@ fn node(session: Session, root: &Path) -> ClaudeNode {
         usage_limit_patterns: patterns(),
         confinement: None,
         env: Vec::new(),
+        fenced: false,
     }
 }
 
