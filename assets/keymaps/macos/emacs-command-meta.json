@@ -3,7 +3,7 @@
 // these rows never exist under Option as Meta, VS Code, Vim or Linux.
 //
 // None of them sits in a `menu` context: `ctrl-c` in a menu or a picker list cancels it at once
-// and must not wait for a second key.
+// and must not wait for a second key (the one `menu` row below only restores that cancel).
 [
   {
     // Shadows `emacs::CopyFromAbove` (`ctrl-c a` in `Editor`) in picker query editors only.
