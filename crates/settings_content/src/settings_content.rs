@@ -1747,7 +1747,7 @@ pub struct ScratchSettingsContent {
     /// Whether scratch notes are on. While it is off, the scratch commands are hidden and only
     /// say "Scratch notes are off (scratch.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// Milliseconds after the last edit before a scratch note is saved. Values outside 200 to
     /// 10000 are clamped.

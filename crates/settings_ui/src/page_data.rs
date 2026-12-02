@@ -5241,8 +5241,48 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn scratch_notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Notes",
+                description: "Whether scratch notes are on. While they are off, the scratch commands are hidden and only say scratch notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.enabled"),
+                    pick: |settings_content| settings_content.scratch.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.scratch.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Autosave Delay",
+                description: "Milliseconds after the last edit before a scratch note is saved. Values outside 200 to 10000 are clamped.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.autosave_delay"),
+                    pick: |settings_content| {
+                        settings_content.scratch.as_ref()?.autosave_delay.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch
+                            .get_or_insert_default()
+                            .autosave_delay = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
+        scratch_notes_section(),
         which_key_section(),
         multibuffer_section(),
         scrolling_section(),
