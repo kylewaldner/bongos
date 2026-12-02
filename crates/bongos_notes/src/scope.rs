@@ -77,6 +77,19 @@ fn task_scope(task: &Task, tree: &WorkTree) -> Scope {
     }
 }
 
+/// The scope whose notes live in the directory of `task`: its project for a project's top group,
+/// the task itself otherwise.
+pub fn scope_of(task: &Task, tree: &WorkTree) -> Scope {
+    match tree
+        .projects
+        .iter()
+        .find(|project| project.task.dir == task.dir)
+    {
+        Some(project) => project_scope(project, tree),
+        None => task_scope(task, tree),
+    }
+}
+
 /// The scopes for the task `focus_id` (`None` for no focused task) and the ones `prefix` picks.
 ///
 /// No prefix picks the task scope; `C-u` picks the project scope. `C-u C-u` (16) picks the

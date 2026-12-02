@@ -13,14 +13,16 @@ use bongos_notes_model::rows::{self, PrefixChoice, ScopeListing};
 use bongos_notes_model::{Entry, NoteKind, NoteLink, Row, scan};
 use bongos_work_model::DocsHome;
 use bongos_work_model::layout::NOTES_DIR;
+use bongos_work_model::store::WorkTree;
 use db::kvp::KeyValueStore;
 use futures::channel::mpsc;
-use gpui::{App, Global, TaskExt as _, Window};
+use gpui::{App, Entity, Global, TaskExt as _, Window};
 use settings::Settings as _;
-use workspace::{OpenOptions, Workspace};
+use workspace::{MultiWorkspace, OpenOptions, Workspace};
 
 use crate::NotesSettings;
 use crate::actions::OFF_MESSAGE;
+use crate::counts::human_only;
 use crate::notion::notion_bridge;
 use crate::scope::{Scope, Scopes, resolve};
 
@@ -206,6 +208,23 @@ fn entry_path(scope: &Scope, entry: &Entry) -> PathBuf {
     scope_dir(scope).join(&entry.path)
 }
 
+/// The workspace of `window`: its root, or the active workspace of a multi-workspace root.
+fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+    window.root::<Workspace>().flatten().or_else(|| {
+        window
+            .root::<MultiWorkspace>()
+            .flatten()
+            .map(|multi| multi.read(cx).workspace().clone())
+    })
+}
+
+/// Whether `entry` of `scope` is human-only, by the artifacts of the scope's task in `tree`.
+fn locked_in(tree: &WorkTree, scope: &Scope, entry: &Entry) -> bool {
+    tree.task_by_dir(&scope_dir(scope)).is_some_and(|task| {
+        human_only(task, std::slice::from_ref(&entry.path)).contains(&entry.path)
+    })
+}
+
 /// Opens a note. A text note opens in an editor; a link note never opens a pane: its url goes to
 /// the browser. The note is remembered as the last opened one of its scope.
 pub fn open_entry(scope: &Scope, entry: &Entry, window: &mut Window, cx: &mut App) {
@@ -236,7 +255,7 @@ pub(crate) fn open_entry_recording(
                 return;
             }
         }
-    } else if let Some(workspace) = window.root::<Workspace>().flatten() {
+    } else if let Some(workspace) = window_workspace(window, cx) {
         workspace.update(cx, |workspace, cx| {
             workspace
                 .open_abs_path(path, OpenOptions::default(), window, cx)
@@ -424,7 +443,9 @@ pub(crate) fn list(
     } else {
         PrefixChoice::All
     };
-    let listed = Rc::new(scan_scopes(&scopes, focus.is_some(), |_, _| false));
+    let listed = Rc::new(scan_scopes(&scopes, focus.is_some(), |scope, entry| {
+        locked_in(&tree, scope, entry)
+    }));
     let now = SystemTime::now();
     let offset = local_offset_secs();
     let rows = list_rows(&listed, choice, "", now, offset);

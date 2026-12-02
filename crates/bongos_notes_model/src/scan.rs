@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 use bongos_work_model::layout::{LINK_SUFFIX, NOTES_DIR};
@@ -100,7 +100,7 @@ fn walk(notes: &Path, relative: &Path, entries: &mut Vec<Entry>) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with('.') {
+        if is_hidden(name) {
             continue;
         }
         let relative = relative.join(name);
@@ -117,9 +117,59 @@ fn walk(notes: &Path, relative: &Path, entries: &mut Vec<Entry>) {
     }
 }
 
+/// Whether a name under `notes/` is left out of every listing and count: a hidden name (the
+/// trash, the manifest, sidecars).
+pub fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+/// Whether the file `name` can be a note: a `*.md` or a `*.link.toml` file.
+pub fn is_note_name(name: &str) -> bool {
+    name.ends_with(LINK_SUFFIX) || name.ends_with(".md")
+}
+
+/// The name of the sidecar that marks the note `name` as pulled from Notion.
+pub fn sidecar_name(name: &str) -> String {
+    format!(".{name}.notion.toml")
+}
+
+/// How many bytes of a text note [`entry_from_text`] needs to find its title.
+pub const TITLE_BYTES: usize = TITLE_WINDOW as usize;
+
 fn read_entry(notes: &Path, relative: &Path, name: &str) -> Option<Entry> {
     let full = notes.join(relative);
     let modified = fs::metadata(&full).ok()?.modified().ok()?;
+    if name.ends_with(LINK_SUFFIX) {
+        let text = fs::read_to_string(&full).ok()?;
+        return entry_from_text(relative, name, &text, modified, None);
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&full)
+        .ok()?
+        .take(TITLE_WINDOW)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let sidecar = fs::read_to_string(full.with_file_name(sidecar_name(name))).ok();
+    entry_from_text(
+        relative,
+        name,
+        &String::from_utf8_lossy(&bytes),
+        modified,
+        sidecar.as_deref(),
+    )
+}
+
+/// The note at `relative` (a path under `notes/` whose last name is `name`) from what its file
+/// holds: for a text note at least its first [`TITLE_BYTES`] bytes, with the text of its sidecar
+/// when it has one. `None` for a file that is not a note or a link that does not parse. This is
+/// what [`scan`] does for each file, for callers that read the files another way.
+pub fn entry_from_text(
+    relative: &Path,
+    name: &str,
+    text: &str,
+    modified: SystemTime,
+    sidecar: Option<&str>,
+) -> Option<Entry> {
     let path = format!(
         "{NOTES_DIR}/{}",
         relative
@@ -129,7 +179,7 @@ fn read_entry(notes: &Path, relative: &Path, name: &str) -> Option<Entry> {
             .join("/")
     );
     if let Some(stem) = name.strip_suffix(LINK_SUFFIX) {
-        let link = NoteLink::parse(&fs::read_to_string(&full).ok()?).ok()?;
+        let link = NoteLink::parse(text).ok()?;
         let kind = match link.resolved_kind() {
             LinkKind::Page => NoteKind::NotionPage,
             LinkKind::Database => NoteKind::NotionDatabase,
@@ -157,14 +207,8 @@ fn read_entry(notes: &Path, relative: &Path, name: &str) -> Option<Entry> {
         });
     }
     let stem = name.strip_suffix(".md")?;
-    let mut bytes = Vec::new();
-    fs::File::open(&full)
-        .ok()?
-        .take(TITLE_WINDOW)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let title = note_title(&String::from_utf8_lossy(&bytes)).unwrap_or_else(|| stem.to_string());
-    let kind = match sidecar_url(&full, name) {
+    let title = note_title(text).unwrap_or_else(|| stem.to_string());
+    let kind = match sidecar.and_then(sidecar_url) {
         Some(url) => NoteKind::NotionLocal { url },
         None => NoteKind::Text,
     };
@@ -183,9 +227,8 @@ fn read_entry(notes: &Path, relative: &Path, name: &str) -> Option<Entry> {
     })
 }
 
-/// The `url` of the sidecar `.<name>.notion.toml` next to the note `full`.
-fn sidecar_url(full: &Path, name: &str) -> Option<String> {
-    let sidecar: PathBuf = full.with_file_name(format!(".{name}.notion.toml"));
-    let table: toml::Table = toml::from_str(&fs::read_to_string(sidecar).ok()?).ok()?;
+/// The `url` of a sidecar (`.<name>.notion.toml`), from its text.
+fn sidecar_url(sidecar: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(sidecar).ok()?;
     table.get("url")?.as_str().map(str::to_string)
 }

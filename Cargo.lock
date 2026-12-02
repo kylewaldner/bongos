@@ -3060,6 +3060,8 @@ dependencies = [
  "chrono",
  "command_palette_hooks",
  "db",
+ "editor",
+ "fs",
  "futures 0.3.32",
  "gpui",
  "log",
