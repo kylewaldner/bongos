@@ -127,23 +127,8 @@ fn sync_palette(cx: &mut App) {
     });
 }
 
-/// Echoes why a notes command does nothing yet.
-fn say(window: &mut Window, cx: &mut App) {
-    let message = if NotesSettings::get_global(cx).enabled {
-        NOT_AVAILABLE_MESSAGE
-    } else {
-        OFF_MESSAGE
-    };
-    bongos_minibuffer::message(window, cx, message);
-}
-
 /// Registers the handlers of the `notes` actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    macro_rules! register_all {
-        ($($action:ident),* $(,)?) => {
-            $(workspace.register_action(|_, _: &notes::$action, window, cx| say(window, cx));)*
-        };
-    }
     workspace.register_action(|workspace, _: &notes::List, window, cx| {
         crate::list::list(workspace, window, cx)
     });
@@ -156,7 +141,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &notes::OpenDefault, window, cx| {
         crate::commands::open_default(workspace, window, cx)
     });
-    register_all!(SetDefault, Rename, RenameFile, Delete);
     crate::small_commands::register(workspace);
+    crate::edit_commands::register(workspace);
     crate::move_commands::register(workspace);
 }
