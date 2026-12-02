@@ -479,15 +479,24 @@ jobs:
             exit 1
           fi
           python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
-          {
-            echo "AUTOPILOT_COORD_REF=$IN_COORD_REF"
-            echo "AUTOPILOT_APP_BASE=$IN_APP_BASE"
-            echo "AUTOPILOT_STATE_PREFIX=$IN_STATE_PREFIX"
-            echo "AUTOPILOT_PRIVATE=$RUNNER_TEMP/coord"
-            echo "RELEASE_SHA=$IN_SHA"
-            echo "PUBLISH_DIR=$RUNNER_TEMP/publish-artifact"
-            echo "PUBLISH_STAGE=$RUNNER_TEMP/publish-stage"
-          } >> "$GITHUB_ENV"
+          case "$IN_SHA" in
+            *[!0-9a-f]*|'') echo "::error::sha must be a full lowercase commit sha"; exit 1 ;;
+          esac
+          if [ "${#IN_SHA}" != 40 ]; then echo "::error::sha must be a full commit sha"; exit 1; fi
+          # the release job's character check of every value written to GITHUB_ENV
+          put() {
+            case "$2" in
+              *[!A-Za-z0-9._/@\ -]*) echo "::error::$1 has a character that is not allowed"; exit 1 ;;
+            esac
+            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
+          }
+          put AUTOPILOT_COORD_REF "$IN_COORD_REF"
+          put AUTOPILOT_APP_BASE "$IN_APP_BASE"
+          put AUTOPILOT_STATE_PREFIX "$IN_STATE_PREFIX"
+          put AUTOPILOT_PRIVATE "$RUNNER_TEMP/coord"
+          put RELEASE_SHA "$IN_SHA"
+          put PUBLISH_DIR "$RUNNER_TEMP/publish-artifact"
+          put PUBLISH_STAGE "$RUNNER_TEMP/publish-stage"
 
       # The same commands as the release job's step of the same name.
       - name: Clone the coordination repository
