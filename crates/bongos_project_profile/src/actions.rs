@@ -6,7 +6,8 @@
 //!   the project open in the window and show the report in a read-only buffer; only the deep
 //!   one runs the `deep` requirements.
 //! - `project profile: dump` writes `project-profile.txt` in the logs folder: the active
-//!   profile, the environment facts and the last verify, with no secret value.
+//!   profile, the environment facts, the last verify, the text of the status view and the rows of
+//!   the Lanes view section, with no secret value.
 //! - `project profile: install` picks a profile of master and opens its confirmation view
 //!   (see [`crate::install_view`]); a prefix argument opens it to show only.
 //! - `project profile: uninstall` and `project profile: show installed` (see
@@ -301,12 +302,25 @@ fn dump_action(
     let Some((profiles, project)) = gate(workspace, cx) else {
         return;
     };
-    let text = dump_of(&profiles, &project, cx);
+    let mut text = dump_of(&profiles, &project, cx);
+    // The status view and the Lanes view section as text, so a script can read what they say.
+    let view = crate::lane_source::global_source(cx).map(|source| {
+        let section = crate::view::section_rows(&source, std::slice::from_ref(&project));
+        (crate::view::Inputs::gather(&source, &project), section)
+    });
     let path = dump_path(paths::logs_dir());
     let message = format!("Wrote {}", path.display());
-    let writing = cx
-        .background_executor()
-        .spawn(async move { write_dump(&path, &text) });
+    let writing = cx.background_executor().spawn(async move {
+        if let Some((inputs, section)) = view {
+            text.push_str("\nstatus view:\n");
+            text.push_str(&inputs.text());
+            text.push_str("\nLanes view section:\n");
+            for row in section {
+                text.push_str(&format!("  {row}\n"));
+            }
+        }
+        write_dump(&path, &text)
+    });
     cx.spawn(async move |workspace, cx| {
         let message = match writing.await {
             Ok(()) => message,
