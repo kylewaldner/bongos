@@ -1283,6 +1283,15 @@ impl WorkflowEngine {
             self.lifecycle().release_gate(run);
             return;
         };
+        // The checks know a project by its repository's id, the key of its state and its
+        // profiles; the work tree's slug names it only when no repository is open for the run.
+        let repository = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .map(|repo| repo.location().id.clone());
+        let project = repository.unwrap_or(project);
         let check = StartPreflights::check(&project, &record, cx);
         let engine = self.clone();
         let run = run.to_string();

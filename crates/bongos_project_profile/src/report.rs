@@ -163,6 +163,86 @@ pub fn from_toml(text: &str) -> Result<VerifyReport> {
     })
 }
 
+/// The schema `bongos profile verify --json` names.
+pub const VERIFY_SCHEMA: &str = "project-profile-verify 1";
+
+/// The document of `bongos profile verify --json`: the schema, the project, the scope (`fast` or
+/// `deep`), the active profile's slug (`null` with none), the time, a note about the whole run,
+/// whether every required requirement passed, the counts and each requirement.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyDocument {
+    pub schema: String,
+    pub project: String,
+    pub profile: Option<String>,
+    pub scope: String,
+    pub at: Option<String>,
+    pub note: Option<String>,
+    pub passed: bool,
+    pub counts: VerifyCounts,
+    pub results: Vec<VerifyEntry>,
+}
+
+/// How many requirements are ok, failed and skipped.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyCounts {
+    pub ok: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
+
+/// One requirement: its id, status (`ok`, `failed` or `skipped`), whether it is advisory (a
+/// failure of an advisory requirement does not fail the verify), the note of an ok, the message
+/// of a failure or why it was skipped, and the hint of a failure. No secret value.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyEntry {
+    pub id: String,
+    pub status: String,
+    pub advisory: bool,
+    pub message: Option<String>,
+    pub hint: Option<String>,
+}
+
+/// The document of `bongos profile verify --json` for `report` of `project`.
+pub fn verify_document(project: &str, report: &VerifyReport) -> VerifyDocument {
+    let (ok, failed, skipped) = report.counts();
+    let results = report
+        .results
+        .iter()
+        .map(|result| {
+            let (status, message, hint) = match &result.status {
+                Status::Ok { note } => ("ok", note.clone(), None),
+                Status::Failed { message, hint } => ("failed", Some(message.clone()), hint.clone()),
+                Status::Skipped { because } => ("skipped", Some(because.clone()), None),
+            };
+            VerifyEntry {
+                id: result.id.clone(),
+                status: status.to_string(),
+                advisory: result.advisory,
+                message,
+                hint,
+            }
+        })
+        .collect();
+    VerifyDocument {
+        schema: VERIFY_SCHEMA.to_string(),
+        project: project.to_string(),
+        profile: report.profile.clone(),
+        scope: scope_text(&report.scope),
+        at: report.at.as_ref().map(time_text),
+        note: report.note.clone(),
+        passed: report.passed(),
+        counts: VerifyCounts {
+            ok,
+            failed,
+            skipped,
+        },
+        results,
+    }
+}
+
 /// The text of the output buffer of a verify of `project`: a heading, the outcome and one line
 /// for each requirement (failures first), with the hint of a failure under it.
 pub fn report_text(project: &str, report: &VerifyReport) -> String {

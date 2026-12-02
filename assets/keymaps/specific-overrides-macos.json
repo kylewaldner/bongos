@@ -288,6 +288,33 @@
       "enter": "project_profile_install::OpenFile",
     },
   },
+  {
+    // The project profile settings view: v verifies the active profile and reads the view again.
+    "context": "ProjectProfileStatus",
+    "bindings": {
+      "v": "project_profile_status::VerifyNow",
+    },
+  },
+  {
+    // The view's body is a read-only editor, whose own v would win otherwise.
+    "context": "ProjectProfileStatus > Editor",
+    "bindings": {
+      "v": "project_profile_status::VerifyNow",
+    },
+  },
+  {
+    // The problems of a project profile with file and line: enter jumps to the one on the row.
+    "context": "ProjectProfileProblems",
+    "bindings": {
+      "enter": "project_profile_problems::OpenProblem",
+    },
+  },
+  {
+    "context": "ProjectProfileProblems > Editor",
+    "bindings": {
+      "enter": "project_profile_problems::OpenProblem",
+    },
+  },
   // The Lanes view, on the row at point. `o` adopts through the same prompt as `lanes: adopt`.
   {
     "context": "LanesView",

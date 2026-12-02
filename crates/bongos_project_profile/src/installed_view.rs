@@ -194,15 +194,15 @@ pub(crate) fn uninstall_command(
 }
 
 /// Which profile of a project an uninstall is about.
-struct Chosen {
+pub(crate) struct Chosen {
     /// The slug: an installed one (the given one, else the active one, else the first), else the
     /// pointer's.
-    slug: Option<String>,
+    pub(crate) slug: Option<String>,
     /// The project name its manifest records; `None` with no manifest.
-    manifest_name: Option<String>,
+    pub(crate) manifest_name: Option<String>,
 }
 
-fn choose(store: &Store, project: &str, slug: Option<String>) -> Chosen {
+pub(crate) fn choose(store: &Store, project: &str, slug: Option<String>) -> Chosen {
     let installed = store.installed_in(project);
     let pointer = store
         .read_pointer(project)

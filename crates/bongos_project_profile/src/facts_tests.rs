@@ -577,9 +577,10 @@ required = true
     );
 }
 
-/// The actions are in the palette only while `project_profile.enabled` is true.
+/// The actions are in the palette only while `project_profile.enabled` is true, which it is by
+/// default.
 #[gpui::test]
-fn the_actions_are_hidden_from_the_palette_while_the_feature_is_off(cx: &mut TestAppContext) {
+fn the_actions_are_hidden_from_the_palette_only_while_the_feature_is_off(cx: &mut TestAppContext) {
     use command_palette_hooks::CommandPaletteFilter;
     use settings::{Settings as _, SettingsStore};
 
@@ -600,7 +601,7 @@ fn the_actions_are_hidden_from_the_palette_while_the_feature_is_off(cx: &mut Tes
             ]
         })
     };
-    assert_eq!(hidden(cx), [true; 3]);
+    assert_eq!(hidden(cx), [false; 3], "on by default");
     let set_enabled = |enabled: bool, cx: &mut TestAppContext| {
         cx.update(|cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -610,8 +611,8 @@ fn the_actions_are_hidden_from_the_palette_while_the_feature_is_off(cx: &mut Tes
             });
         });
     };
-    set_enabled(true, cx);
-    assert_eq!(hidden(cx), [false; 3]);
     set_enabled(false, cx);
     assert_eq!(hidden(cx), [true; 3]);
+    set_enabled(true, cx);
+    assert_eq!(hidden(cx), [false; 3]);
 }

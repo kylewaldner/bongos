@@ -8,7 +8,7 @@ const DEFINED: &str = "default.json defines every `project_profile` setting";
 /// any machine or project is here: those live in a project's profile.
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct ProjectProfileSettings {
-    /// Whether project profiles are on (off by default). While false, nothing of this feature is
+    /// Whether project profiles are on (on by default). While false, nothing of this feature is
     /// registered and every seam answers as with no profile.
     pub enabled: bool,
     /// Whether a profile the same as the confirmed copy installs without asking again.
