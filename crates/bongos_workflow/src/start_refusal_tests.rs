@@ -429,3 +429,35 @@ fn a_crash_before_the_wait_was_written_closes_the_run_out_at_the_reload() {
     assert_eq!(lifecycle.status(&run), Some(RunStatus::Cancelled));
     assert!(lifecycle.runtime().runner().started.is_empty());
 }
+
+#[test]
+fn a_crash_between_the_deferral_and_its_wait_closes_the_run_out_at_the_reload() {
+    let world = World::new();
+    let run = {
+        let (mut lifecycle, _) = gating_lifecycle(&world);
+        let run = world
+            .start(&mut lifecycle, with_workflow("single"))
+            .unwrap();
+        assert!(lifecycle.wait_gate(&run, refusal()));
+        run
+    };
+    // Only `StartDeferred` is written, as a crash before the run's wait would leave the log.
+    let log = events_of(&world, &run);
+    let text = fs::read_to_string(&log).unwrap();
+    let last = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+    assert!(text[last..].contains("EnvWaitStarted"), "{}", &text[last..]);
+    fs::write(&log, &text[..last]).unwrap();
+    assert!(matches!(
+        logged(&world, &run).last(),
+        Some(Event::StartDeferred { .. })
+    ));
+
+    let (mut lifecycle, admission) = gating_lifecycle(&world);
+    lifecycle.load_runs(&world.tree).unwrap();
+    finish_all(&mut lifecycle);
+    assert!(!lifecycle.is_gated(&run));
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Cancelled));
+    assert!(lifecycle.runtime().runner().started.is_empty());
+    assert!(admission.admitted.lock().unwrap().is_empty(), "no pool");
+    assert_eq!(runs_made(&world), 0);
+}
