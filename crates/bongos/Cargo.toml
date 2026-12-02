@@ -182,10 +182,12 @@ bongos_lanes.workspace = true
 bongos_linear.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
+bongos_scratch.workspace = true
 bongos_navigation.workspace = true
 bongos_window.workspace = true
 bongos_net.workspace = true
 bongos_pools.workspace = true
+bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
@@ -289,6 +291,7 @@ search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
 repl = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+ttf-parser = "0.25"
 
 [package.metadata.cargo-machete]
 ignored = ["profiling", "zstd", "tracing"]

@@ -1724,6 +1724,8 @@ mod run_end_tests;
 mod run_view_tests;
 #[path = "runs_panel_tests.rs"]
 mod runs_panel_tests;
+#[path = "start_preflight_tests.rs"]
+mod start_preflight_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
 

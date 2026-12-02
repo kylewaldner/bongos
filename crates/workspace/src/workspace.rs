@@ -16403,8 +16403,8 @@ mod tests {
             parsed["theme"],
             serde_json::json!({
                 "mode": "system",
-                "light": "One Light",
-                "dark": "One Dark"
+                "light": "The Inner Light",
+                "dark": "True Dark"
             })
         );
 

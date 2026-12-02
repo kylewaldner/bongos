@@ -1525,3 +1525,25 @@ async fn a_project_with_no_lanes_running_is_in_window_mode_with_no_host_process(
     assert!(harness.engine.jobs.borrow().is_empty());
     assert!(harness.state().lanes.is_empty());
 }
+
+// A refused start says each problem with its hint, so a person at a terminal knows what to do.
+#[test]
+fn a_refusal_of_the_profile_says_the_problem_and_its_hint() {
+    let refusal = crate::dispatcher::StartRefusal::Profile(vec![
+        Problem {
+            requirement: "drive:fast".to_string(),
+            message: "drive 'fast' is not mounted".to_string(),
+            hint: Some("mount the drive, then retry".to_string()),
+        },
+        Problem {
+            requirement: "link:workspace".to_string(),
+            message: "link workspace is missing".to_string(),
+            hint: None,
+        },
+    ]);
+    assert_eq!(
+        refusal.to_string(),
+        "the project profile refused the dispatcher: drive 'fast' is not mounted; mount the \
+         drive, then retry; link workspace is missing"
+    );
+}

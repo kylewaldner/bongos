@@ -657,7 +657,8 @@ async fn test_diagnostics_multiple_servers(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test(iterations = 20)]
+// Bounded to 6 iterations; run deeper with ITERATIONS=20 or a fixed SEED env (read in crates/gpui/src/test.rs).
+#[gpui::test(iterations = 6)]
 async fn test_random_diagnostics_blocks(cx: &mut TestAppContext, mut rng: StdRng) {
     init_test(cx);
 

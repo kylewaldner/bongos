@@ -312,6 +312,18 @@ pub struct RunWorktree {
     pub git_dir: PathBuf,
 }
 
+impl RunWorktree {
+    /// The tree of a run whose start waits for its preflight: nothing is made yet.
+    pub fn pending() -> Self {
+        Self {
+            run_dir: PathBuf::new(),
+            path: PathBuf::new(),
+            branch: String::new(),
+            git_dir: PathBuf::new(),
+        }
+    }
+}
+
 /// The last 8 hex digits of a run id.
 pub fn short_id(run_id: &str) -> String {
     let hex: Vec<char> = run_id

@@ -1,0 +1,42 @@
+schema = 1
+name = "launchd-agent"
+os = "macos"
+detect = [["launchctl", "managername"]]
+unit = "bongos-{project}-{profile}-{trigger}"
+
+[[file]]
+path = "{home}/Library/LaunchAgents/{label}.plist"
+quote = "xml"
+template = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key>
+<string>{label}</string>
+<key>ProgramArguments</key>
+<array>
+{exec_xml}
+</array>
+<key>AbandonProcessGroup</key>
+<true/>
+<key>StartCalendarInterval</key>
+<array>
+{slots}
+</array>
+</dict>
+</plist>
+"""
+
+[slot]
+at = "<dict><key>Hour</key><integer>{H}</integer><key>Minute</key><integer>{M}</integer></dict>"
+at_day = "<dict><key>Weekday</key><integer>{dow_num}</integer><key>Hour</key><integer>{H}</integer><key>Minute</key><integer>{M}</integer></dict>"
+every = ""
+join = "\n"
+
+[commands]
+activate = [["launchctl", "bootstrap", "gui/{uid}", "{file}"]]
+deactivate = [["launchctl", "bootout", "gui/{uid}/{label}"]]
+status = ["launchctl", "print", "gui/{uid}/{label}"]
+enabled_pattern = "state = (?:waiting|running|not running)"
+next_pattern = "(?m)^\\s*next fire = (.+)$"

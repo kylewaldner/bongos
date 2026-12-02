@@ -123,7 +123,7 @@ enum Word {
         #[command(subcommand)]
         verb: PoolWord,
     },
-    /// Lane profiles, read from the project without a running host.
+    /// Project profiles: install, uninstall and verify, read from the project without a running host.
     Profile {
         /// What the profile reads are told, as they are written.
         #[arg(num_args = 0.., allow_hyphen_values = true)]
@@ -378,8 +378,44 @@ fn line(mut text: String) -> String {
     text
 }
 
+/// `args` with a `--project` that follows the `profile` word moved in front of it: the word
+/// passes its arguments on as they are written, which would otherwise swallow the option.
+fn hoist_project(args: &[String]) -> Vec<String> {
+    // The word is the first argument that is not a leading `--project` and its value.
+    let mut at = 0;
+    while at < args.len() {
+        match args[at].as_str() {
+            "--project" => at += 2,
+            arg if arg.starts_with("--project=") => at += 1,
+            _ => break,
+        }
+    }
+    if args.get(at).map(String::as_str) != Some("profile") {
+        return args.to_vec();
+    }
+    let mut front: Vec<String> = args[..at].to_vec();
+    let mut rest = Vec::new();
+    let mut tail = args[at + 1..].iter();
+    while let Some(arg) = tail.next() {
+        if arg == "--project" {
+            front.push(arg.clone());
+            if let Some(value) = tail.next() {
+                front.push(value.clone());
+            }
+        } else if arg.starts_with("--project=") {
+            front.push(arg.clone());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    front.push("profile".to_string());
+    front.extend(rest);
+    front
+}
+
 /// Runs the command `args` (the arguments after the program name) and says what it printed.
 pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
+    let args = hoist_project(args);
     let parsed = match LanesCli::try_parse_from(
         std::iter::once("bongos".to_string()).chain(args.iter().cloned()),
     ) {

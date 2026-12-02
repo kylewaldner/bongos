@@ -689,7 +689,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   Each command goes to whichever process holds the writer. With no writer, `lanes start` and `run`
   start a host; `status`, `dry-run` and `pick` read the project's state without one; the others say
   nothing is running. `bongos run` starts a hand-started run, never a lane run, in a window or a
-  host. `profile` is a reserved word for a later feature; `trigger`, `queue` and `pool` are described under "Pools, queues and triggers".
+  host. `trigger`, `queue` and `pool` are described under "Pools, queues and triggers"; `profile` is described under "Project profiles".
 - **`status --json`.** A document with `schema` (`"lanes-status 1"`), `project`, `header` and
   `lanes`. `header` has `dispatcher` (`not started`, `running`, `pausing` or `ended`), `lanes`,
   `running`, `idle`, `waiting`, `paused`, `stopped`, `halted`, `table_commit` and `table_wait`. Each
@@ -881,6 +881,77 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
+
+## Project profiles
+
+A project profile says what one machine needs for a project: where its drives are mounted, where its
+lane directories and worktrees live, how many lanes of each kind it runs, its pools and timers, the
+variables, tools and checks a run needs, and the steps that set the machine up. The project's
+repository holds the profiles; nothing about a machine is in the app. A project can have several
+(one per machine), and this machine runs one of them, the active profile. Turn the feature off with
+`project_profile.enabled` (true by default).
+
+- **Format.** `definitions/profiles/<name>/profile.toml` on master, with its scripts, templates and
+  optional scheduler adapters beside it. Sections: `[expects]` (host pattern, `os`, drive labels,
+  `scheduler`), `[drives.<name>]` (`mount`, `label`, `role`, `floor_gb`, `hint`), `[links.<name>]`,
+  `[locations]` (named paths, `drive`, `max_bytes`, `separate` groups), `[lanes.<kind>]` (`count` and
+  `[[lanes.<kind>.lane]]` rows with `match`, `drive`, `dirs`, `trees`, `floors_gb` and `env`),
+  `[pools.<name>]` (`size`, `guard`), `[timers.<name>]` (`at`, `days`, `every`, `catch_up`,
+  `logged_out`), `[[variable]]` (`scope`, then one of `value`, `path_add`, `unset` or `secret`),
+  `[secrets.<name>]` (`from` the environment, the keychain or a `file:` path), `[tools.<name>]`
+  (`version` command, `pattern`, `hint`), `[values]`, `[hooks]`, `[settings]` (only the project
+  settings that may be overridden), `[[requirement]]` (a `probe` script, `advisory`, `deep`,
+  `timeout_seconds`) and `[[install]]`. The file names its own schema (`schema = 1`); an unknown key
+  is an error that names the file and line.
+- **Tokens.** Paths, commands and values may hold `{home}`, `{project}`, `{profile}`, `{host}`,
+  `{lane}`, `{lane_index}`, `{drive.<name>}`, `{loc.<name>}` and `{value.<name>}`. A token that
+  does not exist in its place is an error with its line. Scheduler adapters also see `{unit}`,
+  `{trigger}`, `{project_name}`, `{xdg_config_home}` and the slots of a timer.
+- **Install actions.** Six kinds: `make_directory`, `make_link`, `set_variable` (writes an
+  environment file for a scope, never a secret value), `install_timer`, `run_command` (a script from
+  the profile's folder, with `skip_if` and `undo` scripts) and `write_file` (from a template). An
+  install shows every line, command, path and variable name first, runs only after you confirm, and
+  records what it made. Uninstall reverses only what the record says bongos made, lists what it
+  keeps and what it cannot reverse, and refuses while the project's lanes run. What you confirmed is
+  copied: probes, tool checks and scripts run from that copy, never from a later edit on master, and
+  the settings view says how many scripts changed since.
+- **Commands.** All are in the palette as `project profile: ...`: `install` (with a prefix argument:
+  show only), `uninstall`, `verify`, `deep verify`, `show`, `new` (a working copy, from the active
+  profile or an empty skeleton), `switch`, `validate`, `show changes`, `show installed`, `status`
+  and `dump`. With the Emacs keymap they are `C-c w p i`, `u`, `v`, `V`, `s`, `c`, `w`, `d`, `r`, `l`
+  and `t`; `dump` has no key. In the install view `y` confirms, `A` installs although the machine
+  check failed, `q` closes, and `r`, `b` and `l` choose, on the line at point, to replace a different
+  file, to record items that exist as made by bongos and to leave a timer's logged-out running off.
+  In the status view `v` verifies again. A start of lanes, a hand-started run or a trigger firing is
+  refused, with the problem and its hint, when the active profile's drives or locations are not
+  there.
+- **Adapters.** A timer is installed through a scheduler adapter, a small TOML file with the files
+  to write, the slot syntax and the commands to activate, deactivate, query and (for running while
+  logged out) enable it. `systemd-user` (Linux) and `launchd-agent` (macOS) ship with the app; a
+  profile may carry its own in `schedulers/<name>.toml` and name it in `[expects]`. The timer runs
+  `bongos trigger fire <name> --scheduled`.
+- **`bongos profile`.** `install [--profile <name>]`, `uninstall [--confirm <code>]` and `verify
+  [--deep] [--json]`, each with `--project <name|id|path>`, read the project's state with no host
+  and no window. `install` installs only a profile identical to the copy you confirmed in a window,
+  with nothing to review, and otherwise says to run `project profile: install` in a window; it
+  never offers to replace or adopt anything. `uninstall` prints the lines it would run and "run
+  again with --confirm 3f9a2c to remove these" (the code is the first six hex digits of the sha256 of
+  the printed list); it removes only when given the matching code. `verify` prints the report.
+  Exit codes: 0 done (for `verify`, every required requirement is ok; a failed advisory one still
+  exits 0), 1 refused or failed (for `verify`, a required requirement failed), 2 usage error.
+- **`verify --json`.** `schema` is `"project-profile-verify 1"`, with `project`, `profile` (the
+  active profile's folder name, null with none), `scope` (`fast` or `deep`), `at` (RFC 3339, null when no
+  check ran), `note` (a line about the whole run, such as that no profile is active), `passed`
+  (true when no required requirement failed), `counts` (`ok`, `failed`, `skipped`) and `results`.
+  A result has `id` (`drive:fast`, `secret:API_TOKEN` and so on), `status` (`ok`, `failed` or
+  `skipped`), `advisory`, `message` (the note of an ok, the failure, or why it was skipped) and
+  `hint`. A report never holds a secret value. New fields may be added without a new schema name.
+- **Settings.** User level `project_profile`: `enabled` true, `confirm_unchanged` true (a profile
+  identical to the confirmed copy still asks again; false installs it without asking), `preflight_budget_ms` 2000,
+  `probe_timeout_seconds` 5, `deep_probe_timeout_seconds` 300, `command_timeout_seconds` 3600,
+  `output_tail_kb` 16 and `secret_name_patterns` (`token`, `secret`, `password`, `key`). The
+  local record of what is active, confirmed and installed lives in the app's state folder, never in
+  a repository.
 
 ## Emacs keys
 
@@ -1375,7 +1446,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1386,6 +1457,52 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Scratch notes
+
+Scratch notes are quick Markdown notes that live outside any project, for a thought you want to keep
+without making a file for it. They are on by default; `scratch.enabled` turns them off, and while it
+is off the scratch commands are hidden from the command palette and only say `Scratch notes are off
+(scratch.enabled)`. The settings page has a "Scratch Notes" section under Editor.
+
+| Command | What it does |
+|---|---|
+| `scratch: new` | start a new note in a tab |
+| `scratch: list` | open the list of notes in a tab: a preview, the created and modified dates, and the last opened date when the list is sorted by it |
+| `scratch: sort` | ask by which field to sort the list |
+| `scratch: sort by created`, `scratch: sort by modified`, `scratch: sort by last opened` | sort by that field at once, without asking |
+| `scratch: delete` | delete the note on the list's row, or the note of the active tab |
+
+Keys under each profile (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
+
+| Profile | New | List | Sort |
+|---|---|---|---|
+| Emacs | C-c s n | C-c s l | C-c s s |
+| VS Code | `ctrl-k b s n` | `ctrl-k b s l` | `ctrl-k b s s` |
+| Vim | `space s n` | `space s l` | `space s s` |
+
+`ctrl-k b` is `cmd-k b` on macOS and also works under Vim. In the Helix keymap `space s` is the
+outline toggle; the scratch leader chords shadow it, so Helix users open the outline by command
+(`outline: toggle` in M-x).
+
+Keys inside the list (under every profile): RET opens the note on the row, `s` sorts, `d` deletes, `g`
+reads the folder again (refresh) and `q` closes the list. `j`, `k`, `n`, `p`, the arrow keys, C-n and
+C-p move the cursor, and home and end (alt-< and alt->) go to the first and last row.
+
+- **Where the notes live.** In the `scratch` folder of the bongos data directory: one Markdown file
+  per note (`<id>.md`, the id being the creation time and six random letters) and an `index.json` that
+  holds each note's dates, preview and the sort. The first non-blank line of a note, without its
+  leading `#`s, is its preview. Files you copy into the folder by hand become notes.
+- **Autosave.** A note is saved when you stop typing for `scratch.autosave_delay` milliseconds
+  (1000 by default, held between 200 and 10000), and again when bongos quits.
+- **Sorting.** The list shows the newest first, by modified date until you choose otherwise. The
+  choice is kept in `index.json`. A prefix argument (C-u) before a sort command reverses the order.
+- **Delete.** `scratch: delete` asks `Delete note "<title>"? (yes or no)` and deletes only on `yes`.
+  The file is removed, not moved to a trash.
+- **Index rebuild.** `index.json` is a cache of the files. If it is missing, or does not parse, it is
+  rebuilt from the note files; a damaged one is first kept as `index.json.damaged`.
+- **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
+  `scratch_sort` and `scratch_delete`.
 
 ## Rich markdown
 

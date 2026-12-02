@@ -228,6 +228,7 @@ members = [
     "crates/bongos_isearch_model",
     "crates/bongos_query_replace",
     "crates/bongos_query_replace_model",
+    "crates/bongos_scratch_model",
     "crates/bongos_minibuffer",
     "crates/bongos_minibuffer_model",
     "crates/bongos_navigation",
@@ -252,8 +253,11 @@ members = [
     "crates/bongos_workflow",
     "crates/bongos_lanes",
     "crates/bongos_lanes_model",
+    "crates/bongos_scratch",
     "crates/bongos_pools",
     "crates/bongos_pools_model",
+    "crates/bongos_project_profile",
+    "crates/bongos_project_profile_model",
     "crates/bongos_workflow_model",
     "crates/zed_actions",
     "crates/windows_resources",
@@ -521,6 +525,7 @@ bongos_isearch = { path = "crates/bongos_isearch" }
 bongos_isearch_model = { path = "crates/bongos_isearch_model" }
 bongos_query_replace = { path = "crates/bongos_query_replace" }
 bongos_query_replace_model = { path = "crates/bongos_query_replace_model" }
+bongos_scratch_model = { path = "crates/bongos_scratch_model" }
 bongos_minibuffer = { path = "crates/bongos_minibuffer" }
 bongos_minibuffer_model = { path = "crates/bongos_minibuffer_model" }
 bongos_navigation = { path = "crates/bongos_navigation" }
@@ -544,8 +549,11 @@ bongos_work_model = { path = "crates/bongos_work_model" }
 bongos_workflow = { path = "crates/bongos_workflow" }
 bongos_lanes = { path = "crates/bongos_lanes" }
 bongos_lanes_model = { path = "crates/bongos_lanes_model" }
+bongos_scratch = { path = "crates/bongos_scratch" }
 bongos_pools = { path = "crates/bongos_pools" }
 bongos_pools_model = { path = "crates/bongos_pools_model" }
+bongos_project_profile = { path = "crates/bongos_project_profile" }
+bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
 bongos_workflow_model = { path = "crates/bongos_workflow_model" }
 zed_actions = { path = "crates/zed_actions" }
 zed_credentials_provider = { path = "crates/zed_credentials_provider" }

@@ -13,6 +13,7 @@ mod global_mark;
 mod goto_line;
 mod goto_stack;
 mod intercept;
+pub mod item_editor;
 mod jumps;
 mod kill;
 pub mod kill_ring_sink;

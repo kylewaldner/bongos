@@ -265,6 +265,58 @@
       "^": "proposal::Up",
     },
   },
+  {
+    // Project profile install view: enter opens the script or template on the line, y confirms
+    // and installs (or uninstalls), A installs although the machine check failed, q closes; r
+    // toggles replace on a line that replaces something, b toggles "bongos created this" on a
+    // line that exists, l unticks the logged-out line of a timer; in the list of installed
+    // project profiles u uninstalls the one on the line.
+    "context": "ProjectProfileInstall",
+    "bindings": {
+      "enter": "project_profile_install::OpenFile",
+      "y": "project_profile_install::Confirm",
+      "shift-a": "project_profile_install::InstallAnyway",
+      "q": "project_profile_install::Cancel",
+      "r": "project_profile_install::ToggleReplace",
+      "b": "project_profile_install::ToggleCreated",
+      "l": "project_profile_install::ToggleLoggedOut",
+      "u": "project_profile_install::UninstallRow",
+    },
+  },
+  {
+    // The view's body is a read-only editor, whose own enter would win otherwise.
+    "context": "ProjectProfileInstall > Editor",
+    "bindings": {
+      "enter": "project_profile_install::OpenFile",
+    },
+  },
+  {
+    // The project profile settings view: v verifies the active profile and reads the view again.
+    "context": "ProjectProfileStatus",
+    "bindings": {
+      "v": "project_profile_status::VerifyNow",
+    },
+  },
+  {
+    // The view's body is a read-only editor, whose own v would win otherwise.
+    "context": "ProjectProfileStatus > Editor",
+    "bindings": {
+      "v": "project_profile_status::VerifyNow",
+    },
+  },
+  {
+    // The problems of a project profile with file and line: enter jumps to the one on the row.
+    "context": "ProjectProfileProblems",
+    "bindings": {
+      "enter": "project_profile_problems::OpenProblem",
+    },
+  },
+  {
+    "context": "ProjectProfileProblems > Editor",
+    "bindings": {
+      "enter": "project_profile_problems::OpenProblem",
+    },
+  },
   // The Lanes view, on the row at point. `o` adopts through the same prompt as `lanes: adopt`.
   {
     "context": "LanesView",
@@ -278,6 +330,30 @@
       "g": "lanes_view::Refresh",
       "t": "lanes_view::OpenTask",
       "n": "menu::SelectNext",
+    },
+  },
+  // The scratch notes list, on the row at point. `s` and `d` act through the same prompts as
+  // `scratch: sort` and `scratch: delete`.
+  {
+    "context": "ScratchList",
+    "bindings": {
+      "enter": "scratch_list::Open",
+      "s": "scratch::Sort",
+      "d": "scratch::Delete",
+      "g": "scratch_list::Refresh",
+      "q": "scratch_list::Close",
+      "j": "menu::SelectNext",
+      "n": "menu::SelectNext",
+      "ctrl-n": "menu::SelectNext",
+      "down": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+      "p": "menu::SelectPrevious",
+      "ctrl-p": "menu::SelectPrevious",
+      "up": "menu::SelectPrevious",
+      "home": "menu::SelectFirst",
+      "alt-<": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "alt->": "menu::SelectLast",
     },
   },
   // Markdown table cells, while point is on a table row (`markdown_table` is set by the markdown

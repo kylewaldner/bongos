@@ -49,6 +49,8 @@ pub struct RunRow {
     pub cap_reason: Option<String>,
     /// One chip per outcome the run reported, such as `pr`.
     pub outcomes: Vec<String>,
+    /// The problems, one per line, that the start preflight refused the run with.
+    pub refusal: Option<String>,
 }
 
 impl RunRow {
@@ -101,14 +103,24 @@ impl RunRow {
             cost_usd: state.cost_usd,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             outcomes,
+            refusal: crate::start_preflight::refused_problems(&state),
         })
+    }
+
+    /// What the row says of its status: the status, or for a run the start preflight refused,
+    /// the refusal.
+    pub fn status_text(&self) -> String {
+        match &self.refusal {
+            Some(problems) => crate::start_preflight::cancelled_text(problems),
+            None => self.status.label().to_string(),
+        }
     }
 
     /// The row as one line, for the dump and the tests.
     pub fn text(&self) -> String {
         let mut line = format!(
             "{} | {} | {} | {} | {} | {}",
-            self.status.label(),
+            self.status_text(),
             self.task,
             self.todo,
             if self.nodes.is_empty() {
@@ -397,7 +409,7 @@ impl RunsPanel {
             .gap_3()
             .when(selected, |line| line.bg(colors.element_selected))
             .child(
-                Label::new(row.status.label())
+                Label::new(row.status_text())
                     .size(LabelSize::Small)
                     .color(status_color),
             )

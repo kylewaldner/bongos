@@ -68,6 +68,7 @@ use crate::runner_program::Interpreter;
 use crate::runtime::{GraphEditSubmission, Runner, Settlement};
 use crate::sandbox_switch;
 use crate::shipped::Template;
+use crate::start_preflight::StartPreflights;
 use crate::task_link::{self, Completed, Finale, Next, StoreWrites, TaskWrites, WriteCommand};
 use crate::worktrees::{Git, RunWorktree, TaskCheckout};
 
@@ -144,6 +145,8 @@ pub struct WorkflowEngine {
     holds: WorkHolds,
     /// The runs a landing check started and waits for.
     landing_waiters: LandingWaiters,
+    /// Who waits for a gated run's start preflight to answer ([`Self::started`]).
+    gate_waiters: GateWaiters,
     /// The MCP servers each agent CLI has, discovered in the background for the start checks.
     mcp: McpState,
     /// What the runner reads from the app, refreshed before every tick.
@@ -269,6 +272,16 @@ impl fmt::Debug for WorkflowEngine {
             .finish_non_exhaustive()
     }
 }
+
+/// The senders waiting on the start preflight of each gated run.
+type GateWaiters = Arc<
+    Mutex<
+        std::collections::HashMap<
+            RunId,
+            Vec<futures::channel::oneshot::Sender<Result<(), String>>>,
+        >,
+    >,
+>;
 
 impl Global for WorkflowEngine {}
 
@@ -431,6 +444,7 @@ impl WorkflowEngine {
             pinned: Arc::default(),
             holds: WorkHolds::default(),
             landing_waiters: Arc::default(),
+            gate_waiters: Arc::default(),
             mcp: McpState::default(),
             inputs: RunnerInputs::default(),
             snapshots: Arc::default(),
@@ -813,6 +827,15 @@ impl WorkflowEngine {
     pub(crate) fn with_project_lookup(mut self, lookup: ProjectLookup) -> Self {
         self.lookup = lookup;
         self
+    }
+
+    /// Records `repo` as the open project repository of `run`, as a start from it would.
+    #[cfg(test)]
+    pub(crate) fn place_run(&self, run: &str, repo: ProjectRepo) {
+        self.projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.to_string(), repo);
     }
 
     /// The same engine merging with `merger`.
@@ -1198,6 +1221,7 @@ impl WorkflowEngine {
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_gating(StartPreflights::any(cx));
             let context = StartContext {
                 tree,
                 active_run,
@@ -1250,6 +1274,7 @@ impl WorkflowEngine {
                 .insert(run.clone(), pin);
         }
         if let Ok(run) = &result {
+            self.gate_start(run, cx);
             self.link_start(run, cx);
             self.keep_mcp_fresh(cx);
             // The run's first nodes begin now, not at the loop's next pass.
@@ -1257,6 +1282,86 @@ impl WorkflowEngine {
         }
         self.publish(cx);
         result
+    }
+
+    /// Awaits the start preflights of a run the lifecycle holds for them, then lets it start (its
+    /// trees are made now) or refuses it ([`Lifecycle::refuse_gate`]).
+    fn gate_start(&self, run: &str, cx: &mut App) {
+        let subject = self.lifecycle().gate_subject(run);
+        let Some((project, record)) = subject else {
+            self.lifecycle().release_gate(run);
+            return;
+        };
+        // The checks know a project by its repository's id, the key of its state and its
+        // profiles; the work tree's slug names it only when no repository is open for the run.
+        let repository = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .map(|repo| repo.location().id.clone());
+        let project = repository.unwrap_or(project);
+        let check = StartPreflights::check(&project, &record, cx);
+        let engine = self.clone();
+        let run = run.to_string();
+        cx.spawn(async move |cx| {
+            let verdict = check.await;
+            cx.update(|cx| {
+                let answer = {
+                    let mut lifecycle = engine.lifecycle();
+                    match verdict {
+                        Ok(()) => {
+                            lifecycle.release_gate(&run);
+                            Ok(())
+                        }
+                        Err(detail) => {
+                            lifecycle.refuse_gate(
+                                &run,
+                                bongos_workflow_model::FailureReason::ProfileVerifyFailed,
+                                detail.clone(),
+                            );
+                            Err(crate::start_preflight::refusal_text(&detail))
+                        }
+                    }
+                };
+                engine.answer_start(&run, answer);
+                engine.tick_runs(cx);
+                engine.publish(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Tells whoever waits on the start of `run` how its start preflight ended.
+    fn answer_start(&self, run: &str, answer: Result<(), String>) {
+        let waiters = self
+            .gate_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run)
+            .unwrap_or_default();
+        for waiter in waiters {
+            waiter.send(answer.clone()).ok();
+        }
+    }
+
+    /// Resolves once the start of `run` is settled: `Ok` when it is not held for a start
+    /// preflight, or the preflight passed, and `Err(message)` when the preflight refused it.
+    pub fn started(&self, run: &str) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        {
+            // The check is made under the waiters' lock, so an answer cannot slip between them.
+            let mut waiters = self
+                .gate_waiters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.lifecycle().is_gated(run) {
+                waiters.entry(run.to_string()).or_default().push(sender);
+            } else {
+                sender.send(Ok(())).ok();
+            }
+        }
+        Box::pin(async move { receiver.await.unwrap_or(Ok(())) })
     }
 
     /// Marks the run's todo started and records `run started: <workflow>` on its task.

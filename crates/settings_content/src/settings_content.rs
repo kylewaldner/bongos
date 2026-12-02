@@ -292,6 +292,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for scratch notes: quick notes kept outside any project.
+    pub scratch: Option<ScratchSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -306,6 +309,10 @@ pub struct SettingsContent {
 
     /// Settings for the lane job hooks: scripts run around a lane's jobs.
     pub hooks: Option<HooksSettingsContent>,
+
+    /// Settings for project profiles: the per-machine values of a project (drives, locations,
+    /// lane sizes, timers, variables) kept in a profile of the project.
+    pub project_profile: Option<ProjectProfileSettingsContent>,
 
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
@@ -1737,6 +1744,22 @@ pub struct LinearSettingsContent {
     pub enabled: Option<bool>,
 }
 
+/// Settings for scratch notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchSettingsContent {
+    /// Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    /// say "Scratch notes are off (scratch.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Milliseconds after the last edit before a scratch note is saved. Values outside 200 to
+    /// 10000 are clamped.
+    ///
+    /// Default: 1000
+    pub autosave_delay: Option<u64>,
+}
+
 /// Settings for lanes.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1942,6 +1965,47 @@ pub struct HooksSettingsContent {
     ///
     /// Default: 16
     pub output_tail_kb: Option<u64>,
+}
+
+/// Settings for project profiles.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectProfileSettingsContent {
+    /// Whether project profiles are on. While it is off, nothing reads or applies a profile and
+    /// the app behaves as if the project had none.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether a profile that is the same as the one you confirmed asks again before it is
+    /// installed. False installs it without asking.
+    ///
+    /// Default: true
+    pub confirm_unchanged: Option<bool>,
+    /// Milliseconds the checks before a hand start may take.
+    ///
+    /// Default: 2000
+    pub preflight_budget_ms: Option<u64>,
+    /// Seconds a probe script may run.
+    ///
+    /// Default: 5
+    pub probe_timeout_seconds: Option<u64>,
+    /// Seconds a deep probe script may run.
+    ///
+    /// Default: 300
+    pub deep_probe_timeout_seconds: Option<u64>,
+    /// Seconds an install command may run.
+    ///
+    /// Default: 3600
+    pub command_timeout_seconds: Option<u64>,
+    /// Kilobytes of an install command's output kept at its end.
+    ///
+    /// Default: 16
+    pub output_tail_kb: Option<u64>,
+    /// Names whose parts (split at `_`, `-` and `.`) mark a variable as a secret, so it may not
+    /// hold a literal value in a profile.
+    ///
+    /// Default: ["token", "secret", "password", "key"]
+    pub secret_name_patterns: Option<Vec<String>>,
 }
 
 /// Settings for workflows.

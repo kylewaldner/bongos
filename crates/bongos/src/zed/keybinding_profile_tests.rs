@@ -702,6 +702,36 @@ const PANEL_KEYS: &[(&str, &[&str], &str)] = &[
     ("x", &["Workspace", "TaskDetailView"], "task::RunChecks"),
     ("enter", &["Workspace", "ProposalView"], "proposal::Descend"),
     ("^", &["Workspace", "ProposalView"], "proposal::Up"),
+    (
+        "y",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::Confirm",
+    ),
+    (
+        "q",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::Cancel",
+    ),
+    (
+        "r",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleReplace",
+    ),
+    (
+        "b",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleCreated",
+    ),
+    (
+        "l",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleLoggedOut",
+    ),
+    (
+        "enter",
+        &["Workspace", "ProjectProfileInstall", "Editor"],
+        "project_profile_install::OpenFile",
+    ),
 ];
 
 #[gpui::test]

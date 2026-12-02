@@ -65,6 +65,8 @@ mod navigation_keymap_tests;
 mod open_listener;
 mod open_url_modal;
 #[cfg(test)]
+mod project_profile_keymap_tests;
+#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
@@ -72,6 +74,8 @@ mod quick_action_bar;
 #[cfg(test)]
 mod rectangle_keymap_tests;
 pub mod remote_debug;
+#[cfg(test)]
+mod scratch_keymap_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -805,8 +809,10 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
+        bongos_scratch::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
+        bongos_project_profile::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5869,6 +5875,10 @@ mod tests {
                 "pool",
                 "project",
                 "project_panel",
+                "project_profile",
+                "project_profile_install",
+                "project_profile_problems",
+                "project_profile_status",
                 "project_search",
                 "project_symbols",
                 "projects",
@@ -5880,6 +5890,8 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "scratch",
+                "scratch_list",
                 "search",
                 "settings",
                 "settings_editor",

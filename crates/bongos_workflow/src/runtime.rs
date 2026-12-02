@@ -260,7 +260,9 @@ impl RunSetup {
             .env
             .iter()
             .filter(|edit| match edit {
-                EnvEdit::Set { name, .. } | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
+                EnvEdit::Set { name, .. }
+                | EnvEdit::SetSecret { name, .. }
+                | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
                 EnvEdit::PrependPath { .. } => true,
             })
             .cloned()
@@ -1262,6 +1264,21 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         self.stop_in_flight(&[index]);
         self.drop_landings(index);
+        self.runs[index].append(Event::Cancelled);
+        self.hold(index);
+        self.notify_drained();
+        Ok(())
+    }
+
+    /// Refuses the start of run `id`: appends a failed `Ended` with `failure`, then `Cancelled`,
+    /// which closes the run out so it never counts as active.
+    pub fn refuse_start(&mut self, id: &str, failure: Failure) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        self.runs[index].append(Event::Ended {
+            state: record::EndState::Failed,
+            failure: Some(failure),
+            note: None,
+        });
         self.runs[index].append(Event::Cancelled);
         self.hold(index);
         self.notify_drained();

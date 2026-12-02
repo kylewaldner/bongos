@@ -177,7 +177,7 @@ fn work_page(
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 4] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Cross-task dependencies",
@@ -239,6 +239,29 @@ fn work_page(
                     original_window
                         .update(cx, |_workspace, original_window, cx| {
                             if let Ok(action) = cx.build_action(WORK_ADD_REPOSITORY, None) {
+                                original_window.dispatch_action(action, cx);
+                            }
+                            original_window.activate_window();
+                        })
+                        .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Project profile".into(),
+                description: Some(
+                    "The project profile active on this machine: what is installed, the last verify, the values it sets and what changed since the install."
+                        .into(),
+                ),
+                button_text: "Show Project Profile".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            if let Ok(action) = cx.build_action(PROJECT_PROFILE_STATUS, None) {
                                 original_window.dispatch_action(action, cx);
                             }
                             original_window.activate_window();
@@ -2222,6 +2245,7 @@ fn chats_page() -> SettingsPage {
 /// The name of the `work: add repository` action. The page runs it by name, so the settings UI
 /// does not depend on the crate that defines it.
 const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
+const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
@@ -5241,8 +5265,48 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn scratch_notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Notes",
+                description: "Whether scratch notes are on. While they are off, the scratch commands are hidden and only say scratch notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.enabled"),
+                    pick: |settings_content| settings_content.scratch.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.scratch.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Autosave Delay",
+                description: "Milliseconds after the last edit before a scratch note is saved. Values outside 200 to 10000 are clamped.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.autosave_delay"),
+                    pick: |settings_content| {
+                        settings_content.scratch.as_ref()?.autosave_delay.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch
+                            .get_or_insert_default()
+                            .autosave_delay = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
+        scratch_notes_section(),
         which_key_section(),
         multibuffer_section(),
         scrolling_section(),

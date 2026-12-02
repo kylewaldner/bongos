@@ -1,0 +1,51 @@
+schema = 1
+name = "systemd-user"
+os = "linux"
+detect = [["systemctl", "--user", "show-environment"]]
+unit = "bongos-{project}-{profile}-{trigger}"
+
+[[file]]
+path = "{xdg_config_home}/systemd/user/{unit}.timer"
+template = """
+[Unit]
+Description=bongos trigger {trigger} of project {project_name}
+
+[Timer]
+{slots}
+Persistent={catch_up}
+
+[Install]
+WantedBy=timers.target
+"""
+
+[[file]]
+path = "{xdg_config_home}/systemd/user/{unit}.service"
+template = """
+[Unit]
+Description=bongos trigger {trigger} of project {project_name}
+
+[Service]
+Type=oneshot
+KillMode=process
+ExecStart={exec_quoted}
+"""
+
+[slot]
+at = "OnCalendar=*-*-* {HH}:{MM}:00"
+at_day = "OnCalendar={Dow} *-*-* {HH}:{MM}:00"
+every = "OnUnitActiveSec={seconds}s\nOnBootSec={seconds}s"
+join = "\n"
+
+[commands]
+activate = [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "{unit}.timer"]]
+deactivate = [["systemctl", "--user", "disable", "--now", "{unit}.timer"]]
+after_remove = [["systemctl", "--user", "daemon-reload"]]
+status = ["systemctl", "--user", "show", "{unit}.timer", "-p", "UnitFileState", "-p", "NextElapseUSecRealtime"]
+enabled_pattern = "UnitFileState=enabled"
+next_pattern = "NextElapseUSecRealtime=(.+)"
+
+[logged_out]
+query = ["loginctl", "show-user", "{user}", "-p", "Linger"]
+on_pattern = "Linger=yes"
+enable = ["loginctl", "enable-linger", "{user}"]
+disable = ["loginctl", "disable-linger", "{user}"]
