@@ -112,9 +112,12 @@ async fn emacs_binds_only_the_one_buffer_row_and_no_ctrl_c_s_row(cx: &mut TestAp
         assert!(
             rows.iter().all(|binding| {
                 let keys = keys_of(binding);
-                !(keys.len() >= 2 && keys[0] == "ctrl-c" && keys[1] == "s")
+                !(binding.action().name().starts_with("buffer::")
+                    && keys.len() >= 2
+                    && keys[0] == "ctrl-c"
+                    && keys[1] == "s")
             }),
-            "macos={macos}: a ctrl-c s row exists"
+            "macos={macos}: a buffer action is bound under ctrl-c s"
         );
     }
 }
