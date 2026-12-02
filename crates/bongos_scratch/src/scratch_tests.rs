@@ -13,8 +13,8 @@ use settings::{Settings as _, SettingsStore};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::{
-    MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, OFF_MESSAGE, ScratchSettings,
-    action_types, clamp_autosave_delay, scratch, scratch_list,
+    MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, OFF_MESSAGE, ScratchSettings, action_types,
+    clamp_autosave_delay, scratch, scratch_list,
 };
 
 const NAMES: &[&str] = &[
