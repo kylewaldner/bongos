@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 
 use bongos_workflow_model::unsandboxed::{Launch, Mode, Permit, decide};
-use bongos_workflow_model::{
-    Definition, Failure, FailureReason, NodeKey, Reply, VERIFY_PRE_NODE,
-};
+use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, Reply, VERIFY_PRE_NODE};
 use serde_json::{Value, json};
 
 use super::{AgentEnd, Finish, LimitStop, NodeStart, ProcessOutput, ProcessRequest, Runner};
