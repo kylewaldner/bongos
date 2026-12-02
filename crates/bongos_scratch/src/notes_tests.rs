@@ -48,7 +48,7 @@ impl Harness {
             .iter()
             .filter_map(|event| match event {
                 ScratchNotesEvent::NotSaved { message, .. } => Some(message.to_string()),
-                ScratchNotesEvent::NotesChanged => None,
+                ScratchNotesEvent::NotesChanged | ScratchNotesEvent::Moved { .. } => None,
             })
             .collect()
     }

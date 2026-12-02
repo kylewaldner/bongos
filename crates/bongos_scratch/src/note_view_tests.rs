@@ -31,10 +31,10 @@ use crate::{
     ScratchNotesEvent, UNTITLED_NOTE, init_notes, open_note, scratch,
 };
 
-const DELAY: Duration = Duration::from_millis(1000);
+pub(crate) const DELAY: Duration = Duration::from_millis(1000);
 
 /// A clock the test sets: the dates written to the index.
-struct TestClock(Mutex<DateTime<Utc>>);
+pub(crate) struct TestClock(pub(crate) Mutex<DateTime<Utc>>);
 
 impl ScratchClock for TestClock {
     fn now(&self) -> DateTime<Utc> {
@@ -42,7 +42,7 @@ impl ScratchClock for TestClock {
     }
 }
 
-fn at(hour: u32) -> DateTime<Utc> {
+pub(crate) fn at(hour: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 3, 4, hour, 0, 0).unwrap()
 }
 
@@ -62,19 +62,19 @@ fn set_scratch_settings(json: &str, cx: &mut gpui::App) {
     });
 }
 
-struct Env {
-    notes: Entity<ScratchNotes>,
-    dirs: ScratchDirs,
-    clock: Arc<TestClock>,
-    workspace: Entity<Workspace>,
-    events: Rc<RefCell<Vec<ScratchNotesEvent>>>,
-    cx: VisualTestContext,
-    _dir: TempDir,
+pub(crate) struct Env {
+    pub(crate) notes: Entity<ScratchNotes>,
+    pub(crate) dirs: ScratchDirs,
+    pub(crate) clock: Arc<TestClock>,
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) events: Rc<RefCell<Vec<ScratchNotesEvent>>>,
+    pub(crate) cx: VisualTestContext,
+    pub(crate) _dir: TempDir,
 }
 
 /// Scratch notes on over a fresh temp folder, in a workspace window with the markdown, navigation
 /// and undo tree commands, `ctrl-x ctrl-s` bound to save.
-async fn setup(cx: &mut TestAppContext) -> Env {
+pub(crate) async fn setup(cx: &mut TestAppContext) -> Env {
     let dir = tempfile::tempdir().expect("a temp dir");
     let dirs = ScratchDirs::new(dir.path().join("scratch"));
     let clock = Arc::new(TestClock(Mutex::new(at(9))));
@@ -141,13 +141,13 @@ async fn setup(cx: &mut TestAppContext) -> Env {
 
 impl Env {
     /// Runs `scratch: new` and returns the tab it opened.
-    fn new_note(&mut self) -> Entity<NoteView> {
+    pub(crate) fn new_note(&mut self) -> Entity<NoteView> {
         self.cx.dispatch_action(scratch::New);
         self.cx.run_until_parked();
         self.active_note().expect("the active item is a note tab")
     }
 
-    fn active_note(&mut self) -> Option<Entity<NoteView>> {
+    pub(crate) fn active_note(&mut self) -> Option<Entity<NoteView>> {
         self.cx.read(|cx| {
             self.workspace
                 .read(cx)
@@ -156,20 +156,20 @@ impl Env {
         })
     }
 
-    fn active_pane(&mut self) -> Entity<Pane> {
+    pub(crate) fn active_pane(&mut self) -> Entity<Pane> {
         self.cx
             .read(|cx| self.workspace.read(cx).active_pane().clone())
     }
 
-    fn id(&mut self, view: &Entity<NoteView>) -> NoteId {
+    pub(crate) fn id(&mut self, view: &Entity<NoteView>) -> NoteId {
         self.cx.read(|cx| view.read(cx).id().clone())
     }
 
-    fn editor(&mut self, view: &Entity<NoteView>) -> Entity<Editor> {
+    pub(crate) fn editor(&mut self, view: &Entity<NoteView>) -> Entity<Editor> {
         self.cx.read(|cx| view.read(cx).editor().clone())
     }
 
-    fn buffer(&mut self, view: &Entity<NoteView>) -> Entity<Buffer> {
+    pub(crate) fn buffer(&mut self, view: &Entity<NoteView>) -> Entity<Buffer> {
         let editor = self.editor(view);
         self.cx.read(|cx| {
             editor
@@ -181,7 +181,7 @@ impl Env {
         })
     }
 
-    fn type_text(&mut self, view: &Entity<NoteView>, text: &str) {
+    pub(crate) fn type_text(&mut self, view: &Entity<NoteView>, text: &str) {
         let editor = self.editor(view);
         editor.update_in(&mut self.cx, |editor, window, cx| {
             editor.handle_input(text, window, cx)
@@ -189,7 +189,7 @@ impl Env {
         self.cx.run_until_parked();
     }
 
-    fn clear(&mut self, view: &Entity<NoteView>) {
+    pub(crate) fn clear(&mut self, view: &Entity<NoteView>) {
         let buffer = self.buffer(view);
         buffer.update(&mut self.cx, |buffer, cx| {
             let end = buffer.len();
@@ -198,33 +198,33 @@ impl Env {
         self.cx.run_until_parked();
     }
 
-    fn text(&mut self, view: &Entity<NoteView>) -> String {
+    pub(crate) fn text(&mut self, view: &Entity<NoteView>) -> String {
         let buffer = self.buffer(view);
         self.cx.read(|cx| buffer.read(cx).text())
     }
 
-    fn advance(&mut self, duration: Duration) {
+    pub(crate) fn advance(&mut self, duration: Duration) {
         self.cx.executor().advance_clock(duration);
         self.cx.run_until_parked();
     }
 
-    fn tab_text(&mut self, view: &Entity<NoteView>) -> String {
+    pub(crate) fn tab_text(&mut self, view: &Entity<NoteView>) -> String {
         self.cx
             .read(|cx| view.read(cx).tab_content_text(0, cx).to_string())
     }
 
-    fn file(&self, id: &NoteId) -> Option<String> {
+    pub(crate) fn file(&self, id: &NoteId) -> Option<String> {
         std::fs::read_to_string(self.dirs.note_path(id)).ok()
     }
 
-    fn entry(&self, id: &NoteId) -> Option<IndexEntry> {
+    pub(crate) fn entry(&self, id: &NoteId) -> Option<IndexEntry> {
         let bytes = std::fs::read(self.dirs.index_path()).ok()?;
         let index = Index::parse(&bytes).expect("the index parses");
         index.notes.get(id).cloned()
     }
 
     /// The echo area's lines, newest first.
-    fn echoed(&mut self) -> Vec<String> {
+    pub(crate) fn echoed(&mut self) -> Vec<String> {
         let strip = self
             .cx
             .update(|window, cx| minibuffer_for_window(window.window_handle(), cx))
@@ -240,7 +240,7 @@ impl Env {
 
     /// Closes `view`'s tab as `C-x k` does and checks that nothing asks. The handle is given up,
     /// so the closed tab is dropped as it is in the app.
-    async fn close(&mut self, view: Entity<NoteView>) {
+    pub(crate) async fn close(&mut self, view: Entity<NoteView>) {
         let pane = self
             .cx
             .read(|cx| self.workspace.read(cx).pane_for(&view))
@@ -256,7 +256,7 @@ impl Env {
         self.cx.run_until_parked();
     }
 
-    fn is_open(&mut self, id: &NoteId) -> bool {
+    pub(crate) fn is_open(&mut self, id: &NoteId) -> bool {
         self.notes.read_with(&self.cx, |notes, _| notes.is_open(id))
     }
 }
