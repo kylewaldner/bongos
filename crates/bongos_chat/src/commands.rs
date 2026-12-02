@@ -37,7 +37,9 @@ use bongos_chat_model::{
     Agent, ChatRecord, LaunchKind, Layout, NamedBy, SHIPPED_TYPES, SKILLS_DIR, TaskFacts,
     parse_type_config, read_record, resolve, timestamp_utc,
 };
-use bongos_work::{WorkSettings, WorkStore, ask, pick, ready, with_task};
+use bongos_work::{
+    ChatStartHooks, ChatStarted, WorkSettings, WorkStore, ask, pick, ready, with_task,
+};
 use bongos_work_model::session_context;
 use bongos_work_model::store::WorkTree;
 use gpui::{
@@ -596,6 +598,11 @@ fn start_new(
 ) {
     let projects = local_projects(workspace, cx);
     let agent = plan.agent;
+    let started = ChatStarted {
+        task_id: plan.scope.task_id.clone(),
+        scope_dir: plan.scope.scope_dir.clone(),
+        resumed: false,
+    };
     let start = start_chat(plan, projects, cx);
     cx.spawn_in(window, async move |workspace, cx| match start.await {
         Ok(chat_id) => {
@@ -605,7 +612,9 @@ fn start_new(
                 }
             })
             .ok();
-            show_when_indexed(&workspace, &chat_id, cx).await;
+            if show_when_indexed(&workspace, &chat_id, cx).await {
+                notify_chat_started(&workspace, started, cx);
+            }
         }
         Err(message) => {
             workspace
@@ -832,6 +841,14 @@ pub fn open_chat(
         let record = store.find(chat_id)?.entry.record()?;
         (!record.archived).then(|| (record.name.clone(), record.cwd.clone()))
     });
+    let started = ChatRuntime::global(cx).and_then(|runtime| {
+        let indexed = runtime.read(cx).store().read(cx).find(chat_id)?.clone();
+        Some(ChatStarted {
+            task_id: indexed.task_id?,
+            scope_dir: indexed.scope_dir,
+            resumed: true,
+        })
+    });
     let chat_id = chat_id.to_string();
     cx.spawn_in(window, async move |workspace, cx| {
         if let Some((name, cwd)) = recorded {
@@ -852,7 +869,11 @@ pub fn open_chat(
             .update(|_, cx| resume_chat(&chat_id, projects, cx))
             .map_err(|error| error.to_string())?;
         resume.await?;
-        show_when_indexed(&workspace, &chat_id, cx).await;
+        if show_when_indexed(&workspace, &chat_id, cx).await
+            && let Some(started) = started
+        {
+            notify_chat_started(&workspace, started, cx);
+        }
         Ok(())
     })
 }
@@ -875,13 +896,26 @@ pub(crate) fn reveal(
     shown
 }
 
+/// Runs the registered chat start hooks for a chat that was just started or resumed and shown.
+fn notify_chat_started(
+    workspace: &WeakEntity<Workspace>,
+    started: ChatStarted,
+    cx: &mut AsyncWindowContext,
+) {
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            ChatStartHooks::notify(&started, workspace, window, cx)
+        })
+        .ok();
+}
+
 /// Waits for the index to list `chat_id` (a new record reaches it through the Work store's
-/// watcher), then shows it.
+/// watcher), then shows it. Whether it was shown.
 pub(crate) async fn show_when_indexed(
     workspace: &WeakEntity<Workspace>,
     chat_id: &str,
     cx: &mut AsyncWindowContext,
-) {
+) -> bool {
     let deadline = Instant::now() + INDEX_WAIT;
     loop {
         let indexed = cx
@@ -896,7 +930,7 @@ pub(crate) async fn show_when_indexed(
         }
         if Instant::now() >= deadline {
             log::warn!("chats: a started chat did not reach the index in time");
-            return;
+            return false;
         }
         cx.background_executor().timer(POLL).await;
     }
@@ -904,7 +938,7 @@ pub(crate) async fn show_when_indexed(
         .update_in(cx, |workspace, window, cx| {
             reveal(chat_id, workspace, window, cx)
         })
-        .ok();
+        .unwrap_or(false)
 }
 
 /// The project of `workspace`, then those of the workspaces of other windows: a launch uses the
