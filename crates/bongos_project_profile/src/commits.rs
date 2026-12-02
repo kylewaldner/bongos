@@ -75,6 +75,9 @@ pub struct CommitProfiles {
     /// The bytes of every file of each profile's folder, by slug: what a confirmation copies
     /// and what is compared with the confirmed copy.
     pub folders: HashMap<String, Arc<Files>>,
+    /// The entries of each profile's folder left out of `folders` (links, files over the size
+    /// limit), as (path inside the folder, why), by slug.
+    pub left_out: HashMap<String, Vec<(String, String)>>,
 }
 
 impl CommitProfiles {
@@ -99,10 +102,16 @@ impl CommitProfiles {
             .keys()
             .map(|slug| (slug.clone(), Arc::new(files.profile_folder(slug))))
             .collect();
+        let left_out = profiles
+            .keys()
+            .map(|slug| (slug.clone(), files.left_out(slug)))
+            .filter(|(_, left_out)| !left_out.is_empty())
+            .collect();
         Self {
             kinds,
             profiles,
             folders,
+            left_out,
         }
     }
 }

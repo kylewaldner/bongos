@@ -3067,6 +3067,7 @@ name = "bongos_project_profile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_emacs",
  "bongos_lanes",
  "bongos_lanes_model",
  "bongos_pools",
@@ -3081,8 +3082,10 @@ dependencies = [
  "chrono",
  "command_palette_hooks",
  "credentials_provider",
+ "editor",
  "futures 0.3.32",
  "gpui",
+ "language",
  "libc",
  "log",
  "paths",

@@ -5734,6 +5734,7 @@ mod tests {
                 "project",
                 "project_panel",
                 "project_profile",
+                "project_profile_install",
                 "project_search",
                 "project_symbols",
                 "projects",

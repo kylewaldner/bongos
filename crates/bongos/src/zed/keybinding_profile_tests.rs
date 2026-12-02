@@ -678,6 +678,21 @@ const PANEL_KEYS: &[(&str, &[&str], &str)] = &[
     ("x", &["Workspace", "TaskDetailView"], "task::RunChecks"),
     ("enter", &["Workspace", "ProposalView"], "proposal::Descend"),
     ("^", &["Workspace", "ProposalView"], "proposal::Up"),
+    (
+        "y",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::Confirm",
+    ),
+    (
+        "q",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::Cancel",
+    ),
+    (
+        "enter",
+        &["Workspace", "ProjectProfileInstall", "Editor"],
+        "project_profile_install::OpenFile",
+    ),
 ];
 
 #[gpui::test]
