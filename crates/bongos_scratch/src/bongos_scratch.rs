@@ -11,9 +11,7 @@ mod settings;
 
 use gpui::App;
 
-pub use actions::{
-    NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, action_types, init_palette, register, scratch, scratch_list,
-};
+pub use actions::{OFF_MESSAGE, action_types, init_palette, register, scratch, scratch_list};
 pub use bongos_scratch_model::{NoteId, ScratchClock, ScratchDirs, SystemClock};
 pub use delete::{DELETE_HOST, NO_NOTE_MESSAGE, delete_prompt};
 pub use list_view::{

@@ -13,7 +13,7 @@ use settings::{Settings as _, SettingsStore};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::{
-    MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, NOT_AVAILABLE_MESSAGE, OFF_MESSAGE, ScratchSettings,
+    MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, OFF_MESSAGE, ScratchSettings,
     action_types, clamp_autosave_delay, scratch, scratch_list,
 };
 
@@ -141,11 +141,6 @@ async fn a_command_while_off_echoes_that_notes_are_off(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(echoed(&mut cx).as_deref(), Some(OFF_MESSAGE));
     assert_eq!(OFF_MESSAGE, "Scratch notes are off (scratch.enabled)");
-
-    cx.update(|_, cx| set_user_settings(cx, r#"{ "scratch": { "enabled": true } }"#));
-    cx.dispatch_action(scratch::New);
-    cx.run_until_parked();
-    assert_eq!(echoed(&mut cx).as_deref(), Some(NOT_AVAILABLE_MESSAGE));
 }
 
 #[gpui::test]

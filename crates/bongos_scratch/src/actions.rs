@@ -52,9 +52,6 @@ pub mod scratch_list {
 /// What a scratch command says while `scratch.enabled` is false.
 pub const OFF_MESSAGE: &str = "Scratch notes are off (scratch.enabled)";
 
-/// What a scratch command says while `scratch.enabled` is true, until the notes are built.
-pub const NOT_AVAILABLE_MESSAGE: &str = "Scratch notes are not available yet.";
-
 /// The action names of the `scratch` namespace that take the prefix argument.
 fn reading_names() -> [&'static str; 4] {
     [
@@ -135,14 +132,11 @@ fn sync_palette(cx: &mut App) {
 /// `scratch: new`: a new note in the active pane, focused. While the notes are off, or before
 /// they are set up, it echoes as the other commands do.
 fn new_note(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let notes = ScratchNotes::global(cx);
-    let Some(notes) = notes.filter(|_| ScratchSettings::get_global(cx).enabled) else {
-        let message = if ScratchSettings::get_global(cx).enabled {
-            NOT_AVAILABLE_MESSAGE
-        } else {
-            OFF_MESSAGE
-        };
-        bongos_minibuffer::message(window, cx, message);
+    if !ScratchSettings::get_global(cx).enabled {
+        bongos_minibuffer::message(window, cx, OFF_MESSAGE);
+        return;
+    }
+    let Some(notes) = ScratchNotes::global(cx) else {
         return;
     };
     let opened = note_view::new_note(workspace, notes, window, cx);
@@ -195,14 +189,9 @@ pub fn register(workspace: &mut Workspace) {
 /// The registry while scratch notes are on and set up; otherwise echoes why not and gives `None`.
 fn ready_notes(window: &mut Window, cx: &mut App) -> Option<Entity<ScratchNotes>> {
     let enabled = ScratchSettings::get_global(cx).enabled;
-    let notes = ScratchNotes::global(cx).filter(|_| enabled);
-    if notes.is_none() {
-        let message = if enabled {
-            NOT_AVAILABLE_MESSAGE
-        } else {
-            OFF_MESSAGE
-        };
-        bongos_minibuffer::message(window, cx, message);
+    if !enabled {
+        bongos_minibuffer::message(window, cx, OFF_MESSAGE);
+        return None;
     }
-    notes
+    ScratchNotes::global(cx)
 }

@@ -314,7 +314,7 @@ pub fn open_note(
         return Task::ready(Ok(view));
     }
     let Some(notes) = ScratchNotes::global(cx) else {
-        return Task::ready(Err(anyhow::anyhow!(crate::NOT_AVAILABLE_MESSAGE)));
+        return Task::ready(Err(anyhow::anyhow!("scratch notes are not set up")));
     };
     notes.update(cx, |notes, cx| notes.mark_opened(&id, cx));
     add_note_tab(workspace, pane, id, notes, window, cx)
