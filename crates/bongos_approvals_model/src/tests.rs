@@ -1065,3 +1065,19 @@ fn trailer_text_round_trips_for_every_kind_of_approval() {
     );
     assert_eq!(fingerprint_of(&[]).len(), 64);
 }
+
+#[test]
+fn caveat_holds_when_agent_steps_are_not_confined() {
+    let text = caveat(false, true);
+    assert_eq!(text, Some("weaker (unconfined agents can reach the key)"));
+    assert_eq!(caveat(false, false), text);
+}
+
+#[test]
+fn caveat_holds_when_chat_agents_are_not_confined_and_only_both_confined_clears_it() {
+    assert_eq!(
+        caveat(true, false),
+        Some("weaker (unconfined agents can reach the key)")
+    );
+    assert_eq!(caveat(true, true), None);
+}

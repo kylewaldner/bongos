@@ -59,8 +59,19 @@ fn plain_line(landing: &AuditedLanding, note: &str) -> String {
 /// walk finished it says "All N approvals check out" (not for zero landings, whose summary says
 /// "checked 0 approvals"). A cancelled walk ends with a note that the result is partial.
 pub fn render(audit: &ApprovalAudit) -> String {
-    let mut text = format!("{}\n", audit.summary());
-    if audit.failing == 0 && !audit.cancelled && audit.checked > 0 {
+    render_with_caveat(audit, None)
+}
+
+/// [`render`] with the platform's `caveat` (see `bongos_approvals_model::caveat`). While it
+/// holds the buffer starts with the caveat line, prints no all-clear line, and lists the passing
+/// approvals under a separate heading made of the caveat, each noted with the caveat; every
+/// count stays as the audit made it.
+pub fn render_with_caveat(audit: &ApprovalAudit, caveat: Option<&str>) -> String {
+    let mut text = match caveat {
+        Some(caveat) => format!("{caveat}\n{}\n", audit.summary()),
+        None => format!("{}\n", audit.summary()),
+    };
+    if caveat.is_none() && audit.failing == 0 && !audit.cancelled && audit.checked > 0 {
         let _ = writeln!(
             text,
             "\nAll {} approval{} check out",
@@ -79,6 +90,21 @@ pub fn render(audit: &ApprovalAudit) -> String {
         for landing in &audit.landings {
             if let LandingState::Weaker { reason } = &landing.state {
                 let _ = writeln!(text, "{}", plain_line(landing, reason));
+            }
+        }
+    }
+    if let Some(caveat) = caveat {
+        let held_back = audit
+            .landings
+            .iter()
+            .filter(|landing| landing.state == LandingState::Ok)
+            .count();
+        if held_back > 0 {
+            let _ = writeln!(text, "\n{caveat} ({held_back})");
+            for landing in &audit.landings {
+                if landing.state == LandingState::Ok {
+                    let _ = writeln!(text, "{}", plain_line(landing, caveat));
+                }
             }
         }
     }
@@ -317,6 +343,39 @@ mod tests {
         assert!(failing_at < weaker_at && weaker_at < pre_at);
         assert!(text.contains("c2 (c2012345): claimed by ana: evidence differs"));
         assert!(!text.contains("check out"));
+    }
+
+    const CAVEAT: &str = "weaker (unconfined agents can reach the key)";
+
+    #[test]
+    fn the_buffer_starts_with_the_caveat_and_never_says_verified_while_it_holds() {
+        let audit = audit(vec![LandingState::Ok, LandingState::Ok]);
+        let text = render_with_caveat(&audit, Some(CAVEAT));
+        assert!(text.starts_with(CAVEAT));
+        assert!(text.starts_with(&format!("{CAVEAT}\n{}\n", audit.summary())));
+        assert!(text.contains(&format!("\n{CAVEAT} (2)")));
+        assert!(text.contains(&format!("c0 (c0012345): {CAVEAT}")));
+        assert!(!text.contains("Weaker ("));
+        assert!(!text.contains("verified") && !text.contains("check out"));
+        assert!(!render(&audit).contains("Weaker"));
+        assert!(!render(&audit).contains(CAVEAT));
+    }
+
+    #[test]
+    fn the_caveat_changes_no_count() {
+        let audit = audit(vec![LandingState::Ok, LandingState::PreFeature, failing()]);
+        let plain = render(&audit);
+        let caveated = render_with_caveat(&audit, Some(CAVEAT));
+        assert_eq!(
+            caveated
+                .strip_prefix(&format!("{CAVEAT}\n"))
+                .unwrap()
+                .lines()
+                .next(),
+            plain.lines().next()
+        );
+        assert!(caveated.contains("Failing (1)") && caveated.contains("Pre-feature (1)"));
+        assert_eq!((audit.checked, audit.weaker, audit.failing), (3, 0, 1));
     }
 
     #[test]

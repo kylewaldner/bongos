@@ -1320,6 +1320,10 @@ fn work_page(
         for note in bongos_confine::switch_off_notes(agent_steps, task_checks) {
             items.push(text(note, None));
         }
+        // Chat agents are never confined, so the caveat holds whatever the switch says.
+        if let Some(caveat) = bongos_approvals_model::caveat(agent_steps, false) {
+            items.push(text(caveat, None));
+        }
         items
     }
 
@@ -12799,6 +12803,20 @@ mod task_checks_tests {
         );
         assert!(notes((true, true)).is_empty());
         assert_eq!(notes((false, false)).len(), 2);
+    }
+
+    #[test]
+    fn work_page_states_the_unconfined_agents_caveat() {
+        let caveat = bongos_approvals_model::caveat(true, false).unwrap();
+        for switches in [(false, true), (true, true)] {
+            let page = work_page(false, switches, None);
+            assert!(page.items.iter().any(|item| matches!(
+                item,
+                SettingsPageItem::ActionLink(link) if link.title.as_ref() == caveat
+            )));
+            let dump = crate::confinement_dump_text(&[page], switches);
+            assert!(dump.contains(&format!("approval caveat: {caveat}\n")));
+        }
     }
 }
 

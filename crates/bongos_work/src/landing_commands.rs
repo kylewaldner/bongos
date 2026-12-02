@@ -26,7 +26,10 @@ use util::ResultExt as _;
 use workspace::{ModalView, OpenOptions, Workspace};
 
 use crate::actions::project;
-use crate::approval_rows::{ApprovalsByChange, history_label_with_approvals, read_approvals};
+use crate::approval_rows::{
+    ApprovalsByChange, agent_steps_confined, approval_caveat, history_label_with_caveat,
+    read_approvals,
+};
 use crate::commands::{keyboard_author, keyboard_context, show_toast};
 use crate::landing_view::{LandingCommand, LandingView};
 use crate::modals;
@@ -518,6 +521,7 @@ fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         let stale_days = ProjectRepositorySettings::get_global(cx).stale_after_days;
         let reading = repo.clone();
         let read_at = now();
+        let agent_steps = agent_steps_confined(cx);
         let listing = cx.background_spawn(async move {
             let listing = reading.change_listing().await?;
             let ids = listing
@@ -530,12 +534,13 @@ fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                 paths::data_dir(),
                 &reading.location().id,
             );
-            anyhow::Ok((listing, approvals, warning))
+            let caveat = approval_caveat(&reading, agent_steps);
+            anyhow::Ok((listing, approvals, warning, caveat))
         });
         cx.spawn_in(window, async move |workspace, cx| match listing.await {
-            Ok((listing, approvals, warning)) => {
+            Ok((listing, approvals, warning, caveat)) => {
                 let view = LandingView::build(&listing, now(), stale_days)
-                    .with_approvals(&approvals)
+                    .with_approvals_and_caveat(&approvals, caveat)
                     .with_verify_warning(warning);
                 let opened = workspace.update_in(cx, |workspace, window, cx| {
                     let weak = cx.entity().downgrade();
@@ -734,15 +739,21 @@ pub(crate) fn history_label(entry: &HistoryEntry) -> String {
     )
 }
 
-/// The labels of `entries`, each with its approvers as the landing view shows them.
-pub(crate) fn history_labels(
+/// The labels of `entries`, each with its approvers as the landing view shows them, with the
+/// caveat of `approval_rows::approval_caveat`.
+pub(crate) fn history_labels_with_caveat(
     entries: &[HistoryEntry],
     approvals: &ApprovalsByChange,
+    caveat: Option<&str>,
 ) -> Vec<String> {
     entries
         .iter()
         .map(|entry| {
-            history_label_with_approvals(&history_label(entry), approvals.get(&entry.change_id))
+            history_label_with_caveat(
+                &history_label(entry),
+                approvals.get(&entry.change_id),
+                caveat,
+            )
         })
         .collect()
 }
@@ -842,6 +853,7 @@ fn pick_entry(
     + 'static,
 ) {
     let reading = repo.clone();
+    let agent_steps = agent_steps_confined(cx);
     let history = cx.background_spawn(async move {
         let at = Utc::now();
         let entries = reading.change_history(&filter, at).await?;
@@ -850,14 +862,15 @@ fn pick_entry(
             .map(|entry| entry.change_id.clone())
             .collect::<Vec<_>>();
         let approvals = read_approvals(&reading, ids, at).await;
-        anyhow::Ok((entries, approvals))
+        let caveat = approval_caveat(&reading, agent_steps);
+        anyhow::Ok((entries, approvals, caveat))
     });
     cx.spawn_in(window, async move |workspace, cx| match history.await {
-        Ok((entries, _)) if entries.is_empty() => {
+        Ok((entries, _, _)) if entries.is_empty() => {
             toast_error(&workspace, "No change matches".to_string(), cx)
         }
-        Ok((entries, approvals)) => {
-            let labels = history_labels(&entries, &approvals);
+        Ok((entries, approvals, caveat)) => {
+            let labels = history_labels_with_caveat(&entries, &approvals, caveat);
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     modals::pick(
