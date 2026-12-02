@@ -9,10 +9,12 @@ use serde_json::Value;
 use settings::Settings as _;
 use std::rc::Rc;
 
+use crate::SummaryChoices;
 use crate::WorkflowsSettings;
 use crate::actions::OFF_MESSAGE;
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{BY_PERSON, Refusal, RunId, StartRequest};
+use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 
 /// The commands of the workflow engine a window (or the command line) sends to the writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +60,27 @@ pub struct WorkflowPayload {
     pub edit: Option<(String, Value)>,
     /// What `Revise` asks to change.
     pub comment: Option<String>,
+    /// `Start` runs unattended (`on`) or attended (`off`) by the starter's choice: the
+    /// `--unattended` flag of `bongos run`. `None` is the project's setting.
+    pub unattended: Option<OnOff>,
 }
+
+/// A yes or no flag as the command line writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnOff {
+    On,
+    Off,
+}
+
+impl OnOff {
+    pub fn value(self) -> bool {
+        self == Self::On
+    }
+}
+
+/// The name of the pre-run summary's unattended choice ([`crate::SummaryChoices`]).
+pub const UNATTENDED_CHOICE: &str = "unattended";
 
 /// How this process reaches the writer of the projects it does not hold.
 pub trait WorkflowRemote {
@@ -114,20 +136,50 @@ fn refused(refusal: Refusal) -> String {
     refusal.to_string()
 }
 
+/// Starts the run a `Start` asks for. The `unattended` flag is the starter's choice (source
+/// `Start`); with none the engine records the project's. Returns the run and the pre-run summary's
+/// choice lines (`unattended: on (your choice)`), which a headless start prints before the run id.
 fn start_run(
     engine: &WorkflowEngine,
     payload: WorkflowPayload,
     cx: &mut App,
-) -> Result<crate::RunId, String> {
+) -> Result<(crate::RunId, Vec<String>), String> {
     let task = payload
         .task_id
         .clone()
         .ok_or_else(|| crate::commands::NO_TASK.to_string())?;
-    let request = StartRequest {
+    let mut request = StartRequest {
         workflow: payload.workflow,
         ..StartRequest::new(task)
     };
-    engine.start(request, cx).map_err(refused)
+    let mut toggled = std::collections::BTreeMap::new();
+    if let Some(flag) = payload.unattended {
+        request.unattended = Some(UnattendedChoice {
+            value: flag.value(),
+            source: UnattendedSource::Start,
+        });
+        toggled.insert(UNATTENDED_CHOICE.to_string(), flag.value());
+    }
+    let run = engine.start(request, cx).map_err(refused)?;
+    let project = engine
+        .live_run_index()
+        .project_of(&run)
+        .map(|repo| repo.location().id.clone());
+    let lines = SummaryChoices::read(project.as_deref(), &toggled, cx)
+        .into_iter()
+        .map(|(_, choice)| choice.line())
+        .collect();
+    Ok((run, lines))
+}
+
+/// The answer to a start: the summary's choice lines, then `text`.
+fn start_answer(lines: &[String], text: String) -> String {
+    lines
+        .iter()
+        .cloned()
+        .chain(std::iter::once(text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// [`execute`] for a command that waits for the engine's answer: a start resolves only once the
@@ -146,15 +198,15 @@ pub fn execute_awaited(
     let Some(engine) = WorkflowEngine::ensure(cx) else {
         return gpui::Task::ready(Err(OFF_MESSAGE.to_string()));
     };
-    let run = match start_run(&engine, payload, cx) {
-        Ok(run) => run,
+    let (run, lines) = match start_run(&engine, payload, cx) {
+        Ok(started) => started,
         Err(message) => return gpui::Task::ready(Err(message)),
     };
     let started = engine.started(&run);
     cx.spawn(async move |_| match started.await? {
-        crate::StartOutcome::Started => Ok(format!("Started the run {run}")),
+        crate::StartOutcome::Started => Ok(start_answer(&lines, format!("Started the run {run}"))),
         // The run exists and goes on by itself once the environment is fixed: not a refusal.
-        crate::StartOutcome::Waiting(text) => Ok(text),
+        crate::StartOutcome::Waiting(text) => Ok(start_answer(&lines, text)),
     })
 }
 
@@ -177,7 +229,8 @@ pub fn execute(
     }
     let engine = WorkflowEngine::ensure(cx).ok_or_else(|| OFF_MESSAGE.to_string())?;
     if verb == WorkflowVerb::Start {
-        return start_run(&engine, payload, cx).map(|run| format!("Started the run {run}"));
+        return start_run(&engine, payload, cx)
+            .map(|(run, lines)| start_answer(&lines, format!("Started the run {run}")));
     }
     if verb == WorkflowVerb::ClearFinished {
         let outcome = engine.clear_finished(cx);

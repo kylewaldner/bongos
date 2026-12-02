@@ -672,7 +672,7 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("lanes")));
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
-    for word in ["trigger", "queue", "pool", "profile", "wait"] {
+    for word in ["trigger", "queue", "pool", "profile", "wait", "decision"] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
     assert!(!is_lanes_word(Some("./lanes")));
@@ -1663,6 +1663,51 @@ fn wait_probe_takes_exactly_one_target() {
         "wait probe --lane build-1 --trigger nightly",
         "wait probe --lane build",
     ] {
+        assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
+    }
+    assert!(fake.sent().is_empty());
+}
+
+// `bongos wait answer` and `bongos decision accept|overturn` reach a live writer as the extension
+// commands `wait` and `decision`, never naming a person, and print the writer's answer.
+#[test]
+fn wait_answer_and_decision_reach_the_writer_with_no_person() {
+    for writer in [host_writer(), window_writer()] {
+        let fake = Fake::new()
+            .with_writer(writer)
+            .replying(|_| Ok(json!({ "message": "Answered" })));
+        let outcome = fake.run("wait answer r1 use the second store");
+        assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+        assert_eq!(outcome.stdout, "Answered\n");
+        assert_eq!(fake.run("decision accept d-1").code, EXIT_DONE);
+        assert_eq!(fake.run("decision overturn d-2 postgres").code, EXIT_DONE);
+        assert_eq!(
+            fake.sent(),
+            [
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "answer", "run": "r1", "text": "use the second store" } } }),
+                json!({ "extension": { "namespace": "decision", "payload": { "verb": "accept", "id": "d-1" } } }),
+                json!({ "extension": { "namespace": "decision", "payload": { "verb": "overturn", "id": "d-2", "option": "postgres" } } }),
+            ]
+        );
+        assert!(!fake.log().iter().any(|line| line.starts_with("start_host")));
+    }
+}
+
+// With no writer they start a host as `bongos run` does; a missing answer or option is a usage
+// error that sends nothing.
+#[test]
+fn wait_answer_and_decision_start_a_host_with_no_writer() {
+    let fake = Fake::new().replying(|_| Ok(json!({ "message": "Accepted" })));
+    assert_eq!(fake.run("decision accept d-1").code, EXIT_DONE);
+    assert_eq!(
+        fake.log(),
+        [
+            "start_host p1 bongos decision accept hand_over=false".to_string(),
+            "connect /hosts/p1.sock".to_string(),
+        ]
+    );
+    let fake = Fake::new().with_writer(host_writer());
+    for words in ["wait answer r1", "decision overturn d-1", "decision accept"] {
         assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
     }
     assert!(fake.sent().is_empty());

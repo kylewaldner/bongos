@@ -1677,6 +1677,22 @@ impl WorkflowEngine {
         })
     }
 
+    /// The keys of `run` holding a question, in key order.
+    pub fn held_questions(&self, run: &str) -> Vec<NodeKey> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.questions.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The blocked steps of `run`, in key order.
+    pub fn blocked_steps(&self, run: &str) -> Vec<NodeKey> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.blocked.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// The worktrees a halted run is edited in.
     pub fn halt_worktrees(&self, run: &RunId) -> Option<HaltWorktrees> {
         self.lifecycle().halt_worktrees(run)

@@ -22,7 +22,7 @@ use bongos_engine_host::WriterParticipant;
 use bongos_project_repo::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, HostBoundary, LandMode,
     LandRequest, LandingResult, PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateExporter,
-    StateExporters, StateRead, StateTx, StateWriter,
+    StateExporters, StateHandle, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::layout::TASKS_DIR;
 use bongos_project_repo_model::{Author, ChangeMeta, DefinitionTree};
@@ -63,6 +63,18 @@ fn read_all(read: &StateRead) -> Result<Vec<Decision>> {
         .into_iter()
         .map(|(_, value)| read_decision(value))
         .collect()
+}
+
+/// The decisions of a project's state a person can still accept or overturn, newest first: a
+/// client window reads them through its reader.
+pub fn open_decisions(state: &StateHandle) -> Result<Vec<Decision>> {
+    let mut decisions: Vec<Decision> = state
+        .read(read_all)?
+        .into_iter()
+        .filter(|decision| decision.status.is_open())
+        .collect();
+    bongos_unattended_model::decisions::newest_first(&mut decisions);
+    Ok(decisions)
 }
 
 fn put_decision(tx: &mut StateTx, decision: &Decision) -> Result<()> {

@@ -27,13 +27,13 @@ use crate::decisions::{
     DecisionStore, DecisionsExporter, OverturnedDecisionHook, Overturner, land_overturn, overturn,
 };
 
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-03-01T10:00:00Z")
         .unwrap()
         .with_timezone(&Utc)
 }
 
-fn later() -> DateTime<Utc> {
+pub(crate) fn later() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-03-02T09:30:00Z")
         .unwrap()
         .with_timezone(&Utc)
@@ -78,9 +78,9 @@ fn store(temp: &TempDir) -> DecisionStore {
     DecisionStore::new(writer(&location), location.state.join(DECISIONS_FILE))
 }
 
-struct Project {
-    repo: ProjectRepo,
-    store: DecisionStore,
+pub(crate) struct Project {
+    pub(crate) repo: ProjectRepo,
+    pub(crate) store: DecisionStore,
     _temp: TempDir,
 }
 
@@ -103,7 +103,7 @@ impl ApprovalHook for ApproveRule {
 
 /// A project repository with the task `backfill` (l1) under the top group (g1), every automatic
 /// rule approving and the `overturned-decision` hook over its decisions.
-fn project() -> Project {
+pub(crate) fn project() -> Project {
     let temp = TempDir::new().unwrap();
     let location = location(&temp);
     let definitions = location.repository.join("definitions");
@@ -144,7 +144,7 @@ fn project() -> Project {
     }
 }
 
-fn decision(id: &str, at: DateTime<Utc>) -> Decision {
+pub(crate) fn decision(id: &str, at: DateTime<Utc>) -> Decision {
     Decision {
         id: id.to_string(),
         question: "Which store should the ledger use?".to_string(),

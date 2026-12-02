@@ -2,6 +2,8 @@
 //! on without a person.
 
 #[cfg(test)]
+mod decision_command_tests;
+#[cfg(test)]
 mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
@@ -33,6 +35,7 @@ use bongos_work::OpenProjectRepos;
 use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
+pub mod decision_command;
 pub mod decisions;
 pub mod engine_waits;
 pub mod env;
@@ -46,6 +49,7 @@ pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
 
+pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
     DecisionStore, DecisionsExporter, OverturnChange, OverturnedDecisionHook, Overturner,
     land_overturn, overturn,
@@ -96,6 +100,7 @@ pub fn init(cx: &mut App) {
     lane_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
     wait_command::register_host_command(cx);
+    decision_command::register_host_command(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
