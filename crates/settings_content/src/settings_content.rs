@@ -2147,6 +2147,34 @@ pub struct UnattendedLimitsSettingsContent {
     ///
     /// Default: []
     pub secret_patterns: Option<Vec<String>>,
+    /// What a run never decides alone, beyond the baked-in items.
+    pub stop_list: Option<UnattendedStopListSettingsContent>,
+}
+
+/// A project's own stop list: items it adds and shipped items it drops.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedStopListSettingsContent {
+    /// Items added to the list, by id and text. An item with the id of a shipped editable item
+    /// replaces its text.
+    ///
+    /// Default: []
+    pub items: Option<Vec<UnattendedStopItemContent>>,
+    /// Ids of shipped editable items to drop (`merge-unresolved`, `permission-no-route`). The
+    /// baked-in items (`secret`, `fix-rounds`, `deletions`) are never dropped.
+    ///
+    /// Default: []
+    pub drop: Option<Vec<String>>,
+}
+
+/// One item of a project's stop list.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct UnattendedStopItemContent {
+    /// The item's id, such as `schema-change`.
+    pub id: String,
+    /// What the item stops, in plain words.
+    pub text: String,
 }
 
 /// Settings for the ledger of unattended runs.
