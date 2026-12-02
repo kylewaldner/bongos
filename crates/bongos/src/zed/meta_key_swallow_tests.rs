@@ -75,3 +75,45 @@ fn drop_swallowed_drops_printable_command_chords_only() {
     assert_eq!(settings::SWALLOWED_NAMED_KEYS, ["space"]);
     assert_eq!(settings::MACOS_KEPT_COMMAND_CHORDS, ["cmd-h", "cmd-`"]);
 }
+
+fn flat_dump(sections: &[Value]) -> Vec<(String, String, Value)> {
+    let mut out = Vec::new();
+    for section in sections {
+        let context = section.get("context").and_then(Value::as_str).unwrap_or_default().to_string();
+        if let Some(bindings) = section.get("bindings").and_then(Value::as_object) {
+            for (keys, action) in bindings {
+                out.push((context.clone(), keys.clone(), action.clone()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn dump_swallowed() {
+    use settings::{BaseKeymap, KeymapFile, KeymapPart, MetaModifier, PartTransform};
+    let parts = settings::profile_keymap_for_platform(BaseKeymap::Emacs, false, true, MetaModifier::Command);
+    let mut taken = HashSet::new();
+    for part in &parts {
+        taken.extend(part.translated_first_keystrokes().unwrap());
+    }
+    let mut out = String::new();
+    for part in parts {
+        let KeymapPart::Asset { path, transform, .. } = part else { continue; };
+        let before = match transform {
+            PartTransform::DropMetaTaken => settings::drop_taken(&KeymapFile::asset_sections(path).unwrap(), &taken),
+            PartTransform::AltToCmdDropTaken => {
+                let (_, others) = settings::split_translated(&KeymapFile::asset_sections(path).unwrap());
+                settings::drop_taken(&others, &taken)
+            }
+            _ => continue,
+        };
+        let after = flat_dump(&settings::drop_swallowed(&before, &taken));
+        for row in flat_dump(&before) {
+            if !after.contains(&row) {
+                out.push_str(&format!("DROPPED {path} | {} | {} | {}\n", row.0, row.1, row.2));
+            }
+        }
+    }
+    std::fs::write(std::env::var("SWALLOW_DUMP").unwrap(), out).unwrap();
+}
