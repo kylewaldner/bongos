@@ -1102,8 +1102,7 @@ fn the_emacs_keymaps_bind_no_null() {
 /// the count of an entry changes (a new focus path regressing a listed action and key, or one
 /// fixed), so the table cannot go stale.
 const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
-    ("linux", "emacs::GotoLine", "alt-g", 58, PREFIX_KEPT),
-    ("linux", "emacs::KillLine", "ctrl-k", 54, PREFIX_KEPT),
+    ("linux", "emacs::KillLine", "ctrl-k", 55, PREFIX_KEPT),
     (
         "linux",
         "keymap_editor::CopyAction",
