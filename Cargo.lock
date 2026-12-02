@@ -2195,6 +2195,7 @@ dependencies = [
  "telemetry",
  "telemetry_events",
  "tempfile",
+ "terminal",
  "terminal_view",
  "theme",
  "theme_extension",
@@ -2495,6 +2496,7 @@ dependencies = [
  "tree-sitter-rust",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

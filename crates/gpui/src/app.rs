@@ -259,6 +259,8 @@ type Handler = Box<dyn FnMut(&mut App) -> bool + 'static>;
 type Listener = Box<dyn FnMut(&dyn Any, &mut App) -> bool + 'static>;
 pub(crate) type KeystrokeObserver =
     Box<dyn FnMut(&KeystrokeEvent, &mut Window, &mut App) -> bool + 'static>;
+pub(crate) type UndefinedKeySequenceHandler =
+    Box<dyn FnMut(&[Keystroke], &mut Window, &mut App) -> bool + 'static>;
 type QuitHandler = Box<dyn FnOnce(&mut App) -> LocalBoxFuture<'static, ()> + 'static>;
 type WindowClosedHandler = Box<dyn FnMut(&mut App, WindowId)>;
 type ReleaseListener = Box<dyn FnOnce(&mut dyn Any, &mut App) + 'static>;
@@ -637,6 +639,7 @@ pub struct App {
     pub(crate) event_listeners: SubscriberSet<EntityId, (TypeId, Listener)>,
     pub(crate) keystroke_observers: SubscriberSet<(), KeystrokeObserver>,
     pub(crate) keystroke_interceptors: SubscriberSet<(), KeystrokeObserver>,
+    pub(crate) undefined_key_sequence_handlers: SubscriberSet<(), UndefinedKeySequenceHandler>,
     pub(crate) keyboard_layout_observers: SubscriberSet<(), Handler>,
     pub(crate) thermal_state_observers: SubscriberSet<(), Handler>,
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
@@ -760,6 +763,7 @@ impl App {
                 release_listeners: SubscriberSet::new(),
                 keystroke_observers: SubscriberSet::new(),
                 keystroke_interceptors: SubscriberSet::new(),
+                undefined_key_sequence_handlers: SubscriberSet::new(),
                 keyboard_layout_observers: SubscriberSet::new(),
                 thermal_state_observers: SubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
@@ -2005,6 +2009,26 @@ impl App {
                 true
             }),
         )
+    }
+
+    /// Register a callback invoked when a multi-keystroke sequence dead-ends: the pending
+    /// keystrokes plus the new one are neither a binding nor a prefix of one, and no earlier
+    /// prefix of the pending keystrokes has a binding of its own. The callback receives every
+    /// keystroke of the sequence. Handlers run in registration order and the first one that
+    /// returns `true` wins: the sequence is consumed and nothing is replayed. If no handler
+    /// returns `true`, the keystrokes are dispatched as usual. Keystroke observers are not
+    /// notified when a handler returns `true`, and a lone modifier tap can appear as a
+    /// keystroke in the reported sequence.
+    pub fn on_undefined_key_sequence(
+        &mut self,
+        f: impl Fn(&[Keystroke], &mut Window, &mut App) -> bool + 'static,
+    ) -> Subscription {
+        let (subscription, activate) = self.undefined_key_sequence_handlers.insert(
+            (),
+            Box::new(move |keystrokes, window, cx| f(keystrokes, window, cx)),
+        );
+        activate();
+        subscription
     }
 
     /// Register key bindings.
