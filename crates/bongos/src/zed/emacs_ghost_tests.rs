@@ -1104,6 +1104,13 @@ fn the_emacs_keymaps_bind_no_null() {
 const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
     (
         "linux",
+        "keymap_editor::OpenCreateKeybindingModal",
+        "ctrl-k",
+        2,
+        PREFIX_KEPT,
+    ),
+    (
+        "linux",
         "keymap_editor::CopyAction",
         "ctrl-c",
         2,
