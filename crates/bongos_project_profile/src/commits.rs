@@ -62,6 +62,15 @@ pub trait ProfileRepos: Send + Sync + 'static {
 
     /// Whether the process a dispatcher record of `project` names as its host is alive.
     fn host_live(&self, project: &str, host: &str) -> bool;
+
+    /// The value of `key` in the project's `project-profile` state, read through the writer
+    /// when this process holds it; `None` when there is none or it cannot be read.
+    fn state_value(&self, project: &str, key: &str) -> Option<toml::Value> {
+        self.writer(project)?
+            .read(|read| read.kv(crate::exporter::KV_NAMESPACE).get(key))
+            .ok()
+            .flatten()
+    }
 }
 
 /// The profiles and the declared lane kinds of one commit.
@@ -464,6 +473,14 @@ impl ProfileRepos for OpenRepos {
 
     fn writer(&self, project: &str) -> Option<Arc<StateWriter>> {
         self.repo(project)?.state()?.writer().cloned()
+    }
+
+    fn state_value(&self, project: &str, key: &str) -> Option<toml::Value> {
+        self.repo(project)?
+            .state()?
+            .read(|read| read.kv(crate::exporter::KV_NAMESPACE).get(key))
+            .ok()
+            .flatten()
     }
 
     /// A project that is not open answers alive, so nothing moves on a guess.

@@ -77,6 +77,9 @@ pub const NOT_REVIEWED: &str = "not reviewed: run project profile: install to re
 /// The id of the advisory line that says master's profile differs from the confirmed copy.
 pub const CONFIRMATION: &str = "confirmation";
 
+/// The id of the advisory result that says actions of the profile differ from what is installed.
+pub const CHANGES_SINCE_INSTALL: &str = "changes-since-install";
+
 /// How long a tool version command may run.
 pub const TOOL_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// The probe timeouts when the settings are not registered: `probe_timeout_seconds` and
@@ -201,14 +204,15 @@ impl ProfileLaneSource {
                 let folder = this
                     .master_values(&project)
                     .and_then(|(active, at)| at.folders.get(&active.slug).cloned());
-                Some((inputs, folder, cx.background_executor().clone()))
+                let plan = crate::changes::PlanInputs::of(&this, &project);
+                Some((inputs, folder, plan, cx.background_executor().clone()))
             });
-            let Some((inputs, folder, executor)) = inputs else {
+            let Some((inputs, folder, plan, executor)) = inputs else {
                 let report = VerifyReport::no_profile(scope);
                 return finish(this.profiles().clone(), project, report, cx).await;
             };
-            let (scripts, recorded, comparison, unanswered) =
-                read_store(&this, &project, &inputs.slug, folder, &executor).await;
+            let (scripts, recorded, comparison, differing, unanswered) =
+                read_store(&this, &project, &inputs.slug, folder, plan, &executor).await;
             let mut requirements = trusted_requirements(&inputs, &scripts);
             requirements.extend(recorded);
             let requirements = select(requirements, &scope);
@@ -240,6 +244,22 @@ impl ProfileLaneSource {
                         hint: Some(
                             "the confirmed copy keeps running; project profile: install shows \
                              the changes for review"
+                                .to_string(),
+                        ),
+                    },
+                });
+            }
+            if !matches!(scope, VerifyScope::Lane(_))
+                && let Some(differing) = differing.filter(|differing| *differing > 0)
+            {
+                results.push(RequirementResult {
+                    id: CHANGES_SINCE_INSTALL.to_string(),
+                    advisory: true,
+                    status: Status::Failed {
+                        message: crate::install::drift_text(differing),
+                        hint: Some(
+                            "project profile: show changes lists them and project profile: \
+                             install applies them"
                                 .to_string(),
                         ),
                     },
@@ -328,16 +348,19 @@ async fn read_store(
     project: &str,
     slug: &str,
     folder: Option<Arc<bongos_project_profile_model::confirmation::Files>>,
+    plan: Option<crate::changes::PlanInputs>,
     executor: &BackgroundExecutor,
 ) -> (
     Scripts,
     Vec<Requirement>,
     Option<Comparison>,
+    Option<usize>,
     Option<String>,
 ) {
     let store = source.profiles().store().clone();
     let facts = source.facts();
     let (project, slug) = (project.to_string(), slug.to_string());
+    let slug_for_log = slug.clone();
     let root = store.root().to_path_buf();
     let answer = within(&facts, executor, STORE_DEADLINE, &root, move |_| {
         let scripts = Scripts::read(&store, &project, &slug);
@@ -350,7 +373,26 @@ async fn read_store(
     .await;
     let unanswered = match answer {
         Answer::Given((scripts, recorded, comparison)) => {
-            return (scripts, recorded, comparison, None);
+            // The drift stats and hashes files: it has its own deadline, so a failure there
+            // only drops the drift line.
+            let differing = match plan {
+                Some(plan) => {
+                    let drift = within(&facts, executor, STORE_DEADLINE, &root, move |_| {
+                        let changes = plan.changes();
+                        changes.installed.then_some(changes.differing.len())
+                    })
+                    .await;
+                    match drift {
+                        Answer::Given(differing) => differing,
+                        Answer::NoAnswer | Answer::Stopped => {
+                            log::warn!("project profile: the drift of {slug_for_log} was not read");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
+            return (scripts, recorded, comparison, differing, None);
         }
         Answer::NoAnswer => format!(
             "no answer from the project profile store within {}",
@@ -361,6 +403,7 @@ async fn read_store(
     (
         Scripts::Untrusted(format!("{unanswered}: nothing of the confirmed copy runs")),
         Vec::new(),
+        None,
         None,
         Some(unanswered),
     )

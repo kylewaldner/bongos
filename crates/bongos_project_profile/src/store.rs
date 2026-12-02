@@ -260,6 +260,23 @@ impl Store {
         Ok(self.profile_dir(project, slug)?.join(MANIFEST_FILE))
     }
 
+    /// The slugs of the profiles of `project` that have a manifest here, in order.
+    pub fn installed_slugs(&self, project: &str) -> Result<Vec<String>> {
+        let dir = self.project_dir(project)?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut slugs: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| is_slug(name) && dir.join(name).join(MANIFEST_FILE).is_file())
+            .collect();
+        slugs.sort();
+        Ok(slugs)
+    }
+
     /// Deletes the manifest of profile `slug` of `project`; one that is already gone is no
     /// error. Only an uninstall that ran every line calls this.
     pub fn remove_manifest(&self, project: &str, slug: &str) -> Result<()> {

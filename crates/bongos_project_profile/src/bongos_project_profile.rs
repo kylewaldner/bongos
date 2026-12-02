@@ -11,6 +11,8 @@
 pub mod actions;
 pub mod applied;
 pub mod approval;
+pub mod authoring;
+pub mod changes;
 pub mod cli_path;
 pub mod command_line;
 pub mod commits;
@@ -28,6 +30,7 @@ pub mod lane_values;
 pub mod machine_facts;
 pub mod pool_source;
 pub mod preflight;
+pub mod problems_view;
 pub mod profile_settings;
 pub mod profiles;
 pub mod report;
@@ -113,12 +116,10 @@ pub fn is_registered(cx: &App) -> bool {
         .is_some_and(|registration| registration.registered)
 }
 
-fn sync(cx: &mut App) {
-    let settings = ProjectProfileSettings::get_global(cx).clone();
-    if let Some(profiles) = ProjectProfiles::try_global(cx) {
-        profiles.set_enabled(settings.enabled);
-    }
-    let rules = Rules {
+/// The validation rules the settings give: the keys a project profile may override and the
+/// secret patterns.
+pub fn current_rules(cx: &App) -> Rules {
+    Rules {
         overridable_keys: OVERRIDABLE_PROJECT_KEYS
             .iter()
             .map(|key| key.to_string())
@@ -126,8 +127,18 @@ fn sync(cx: &mut App) {
         secret_patterns: ProjectRepositorySettings::get_global(cx)
             .secret_patterns
             .clone(),
-        secret_name_patterns: settings.secret_name_patterns,
-    };
+        secret_name_patterns: ProjectProfileSettings::get_global(cx)
+            .secret_name_patterns
+            .clone(),
+    }
+}
+
+fn sync(cx: &mut App) {
+    let settings = ProjectProfileSettings::get_global(cx).clone();
+    if let Some(profiles) = ProjectProfiles::try_global(cx) {
+        profiles.set_enabled(settings.enabled);
+    }
+    let rules = current_rules(cx);
     let shared = cx.global::<Registration>().rules.clone();
     *shared.write().unwrap_or_else(|error| error.into_inner()) = rules;
     if !settings.enabled || is_registered(cx) {
@@ -147,6 +158,8 @@ fn sync(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod actions_tests;
+#[cfg(test)]
 mod applied_tests;
 #[cfg(test)]
 mod approval_tests;
@@ -164,3 +177,5 @@ mod lane_source_tests;
 mod profiles_tests;
 #[cfg(test)]
 mod verify_tests;
+#[cfg(test)]
+mod view_tests;

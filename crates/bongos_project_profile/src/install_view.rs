@@ -443,24 +443,15 @@ impl ReviewInputs {
             .cloned()
             .unwrap_or_default();
         let source = &target.source;
-        let tokens = source.machine_tokens();
-        let at = ProfileAt {
-            profile: &profile,
-            slug: &target.slug,
-            kinds: target.at.kinds.as_ref(),
-        };
-        let scope = at.scope(&target.project, tokens, None);
         let store = source.profiles().store().clone();
-        let env_dir = crate::install::env_dir(&store, &target.project, &target.slug)
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let machine = PlanMachine {
-            scope,
-            os: source.facts().os(),
-            lane_dirs: lane_dirs(target, at),
-            env_dir,
-            paths: BTreeMap::new(),
-        };
+        let machine = plan_machine(
+            source,
+            &target.project,
+            &target.slug,
+            &target.commit,
+            &target.at,
+            &profile,
+        );
         Ok(Self {
             store,
             project: target.project.clone(),
@@ -483,6 +474,36 @@ impl ReviewInputs {
     }
 }
 
+/// The machine `profile` (slug `slug` of `at`, read at `commit`) is planned for, with no path
+/// looked at.
+pub(crate) fn plan_machine(
+    source: &ProfileLaneSource,
+    project: &str,
+    slug: &str,
+    commit: &str,
+    at: &CommitProfiles,
+    profile: &Profile,
+) -> PlanMachine {
+    let tokens = source.machine_tokens();
+    let values = ProfileAt {
+        profile,
+        slug,
+        kinds: at.kinds.as_ref(),
+    };
+    let scope = values.scope(project, tokens, None);
+    let store = source.profiles().store();
+    let env_dir = crate::install::env_dir(store, project, slug)
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    PlanMachine {
+        scope,
+        os: source.facts().os(),
+        lane_dirs: lane_dirs(source, project, slug, commit, values),
+        env_dir,
+        paths: BTreeMap::new(),
+    }
+}
+
 /// The paths installing `target`'s profile names, as they expand on this machine: what an
 /// uninstall with no install record lists. Empty when master at the pinned commit lacks it.
 pub(crate) fn install_paths(target: &Target) -> BTreeSet<String> {
@@ -494,22 +515,27 @@ pub(crate) fn install_paths(target: &Target) -> BTreeSet<String> {
 
 /// The directories `{loc.lanes.<kind>.*.<dir>}` stands for: each lane's applied row when the
 /// profile is the active one and the writer keeps the row, else what the profile gives it.
-fn lane_dirs(target: &Target, at: ProfileAt<'_>) -> BTreeMap<String, Vec<String>> {
-    let source = &target.source;
+fn lane_dirs(
+    source: &ProfileLaneSource,
+    project: &str,
+    slug: &str,
+    commit: &str,
+    at: ProfileAt<'_>,
+) -> BTreeMap<String, Vec<String>> {
     let active = source
         .profiles()
-        .active(&target.project)
-        .is_some_and(|active| active.slug == target.slug);
+        .active(project)
+        .is_some_and(|active| active.slug == slug);
     let master = Master {
-        project: &target.project,
-        commit: &target.commit,
+        project,
+        commit,
         at,
         machine: source.machine_tokens(),
     };
     let mut dirs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for lane in master.lanes() {
         let row = active
-            .then(|| source.applied_lane(&target.project, &lane))
+            .then(|| source.applied_lane(project, &lane))
             .flatten()
             .unwrap_or_else(|| master.lane(&lane));
         for (name, path) in row.locations {
@@ -714,7 +740,11 @@ fn plan_replacing(
 }
 
 /// The unified diff of every file of `changed`, from the confirmed copy to master.
-fn diff_text(files: &Files, confirmed: Option<&Confirmed>, changed: &[String]) -> String {
+pub(crate) fn diff_text(
+    files: &Files,
+    confirmed: Option<&Confirmed>,
+    changed: &[String],
+) -> String {
     let mut out = String::new();
     for path in changed {
         let old = confirmed.and_then(|confirmed| confirmed.files.get(path));
@@ -2012,7 +2042,7 @@ impl Item for ProfileInstallView {
 }
 
 /// The profiles of `at` for the picker, best match for this machine first: (slug, label).
-fn profile_choices(
+pub(crate) fn profile_choices(
     at: &CommitProfiles,
     facts: &dyn MachineFacts,
     host: &str,
