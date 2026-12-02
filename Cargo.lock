@@ -2070,6 +2070,7 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_navigation",
  "bongos_net",
+ "bongos_notes",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -3043,6 +3044,24 @@ dependencies = [
  "http_client",
  "log",
  "smol",
+]
+
+[[package]]
+name = "bongos_notes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_emacs",
+ "bongos_emacs_model",
+ "bongos_minibuffer",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "gpui",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "workspace",
 ]
 
 [[package]]
