@@ -5,7 +5,7 @@ use bongos_workflow_model::unsandboxed::{Launch, Mode, Permit, decide};
 use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey};
 use serde_json::{Value, json};
 
-use super::{Finish, NodeStart, Runner};
+use super::{AgentEnd, Finish, LimitStop, NodeStart, Runner};
 use crate::dispatch_program::program_permit;
 
 /// What the fake's probe says when a `no_sandbox` node starts.
@@ -19,6 +19,8 @@ struct Try {
     try_number: u32,
     process: Option<NodeProcess>,
     released: bool,
+    /// The session the try resumed.
+    resumed: Option<String>,
 }
 
 /// A scripted [`Runner`] for tests. Each start takes the node's scripted result (or the default
@@ -54,6 +56,14 @@ pub struct FakeRunner {
     pub permits: Vec<(NodeKey, Permit)>,
     /// The mode the run's built-ins start under ([`Runner::unsandboxed_mode`]).
     pub unsandboxed_mode: Mode,
+    /// Whether its nodes can resume their sessions ([`Runner::can_resume`]).
+    pub resumable: bool,
+    /// The session every start resumed (`None` for a new session), in order.
+    pub resumes: Vec<(NodeKey, Option<String>)>,
+    /// The reset time a node's scripted `UsageLimit` failures report.
+    resets: BTreeMap<String, Option<String>>,
+    /// Resumed tries of each node still to find their session lost.
+    lost: BTreeMap<String, u32>,
     results: BTreeMap<String, Value>,
     /// The cost each node's tries report.
     costs: BTreeMap<String, f64>,
@@ -99,6 +109,19 @@ impl FakeRunner {
     pub fn fail_as(&mut self, node: &str, times: u32, reason: FailureReason) -> &mut Self {
         self.failure_reasons.insert(node.to_string(), reason);
         self.fail(node, times)
+    }
+
+    /// The next `times` tries of `node` stop at the usage limit, which resets at `resets_at`.
+    pub fn limit(&mut self, node: &str, times: u32, resets_at: Option<&str>) -> &mut Self {
+        self.resets
+            .insert(node.to_string(), resets_at.map(str::to_string));
+        self.fail_as(node, times, FailureReason::UsageLimit)
+    }
+
+    /// The next `times` resumed tries of `node` find their session lost.
+    pub fn lose_sessions(&mut self, node: &str, times: u32) -> &mut Self {
+        self.lost.insert(node.to_string(), times);
+        self
     }
 
     /// The tries in flight, as `(run, key)`.
@@ -170,6 +193,7 @@ impl Runner for FakeRunner {
             try_number,
             process,
             released: false,
+            resumed: None,
         });
         self.max_in_flight = self.max_in_flight.max(self.running.len());
         Ok(record)
@@ -197,7 +221,16 @@ impl Runner for FakeRunner {
                 Launch::Refuse { message } => return fail(FailureReason::SandboxRefused, message),
             }
         }
-        self.start(node.run, node.definition, node.key, node.try_number)
+        self.resumes.push((node.key.clone(), node.resume.clone()));
+        let record = self.start(node.run, node.definition, node.key, node.try_number)?;
+        if let Some(last) = self.running.last_mut() {
+            last.resumed = node.resume.clone();
+        }
+        Ok(record)
+    }
+
+    fn can_resume(&self, _definition: &Definition, _key: &NodeKey) -> bool {
+        self.resumable
     }
 
     fn poll(&mut self) -> Vec<Finish> {
@@ -212,6 +245,32 @@ impl Runner for FakeRunner {
                     process.stop();
                 }
                 let cost_usd = self.costs.get(&done.key.node).copied().unwrap_or(0.0);
+                let session_id = done
+                    .resumed
+                    .clone()
+                    .or_else(|| self.sessions.get(&done.key.node).cloned());
+                if let Some(resumed) = done.resumed.clone()
+                    && let Some(left) = self.lost.get_mut(&done.key.node)
+                    && *left > 0
+                {
+                    *left -= 1;
+                    let why = format!("No conversation found with session ID: {resumed}");
+                    let failure = Failure::new(
+                        FailureReason::AgentExitedNonzero,
+                        Some(done.key.clone()),
+                        why.clone(),
+                    );
+                    return Finish {
+                        outcome: Err(failure),
+                        cost_usd,
+                        session_id,
+                        agent: AgentEnd {
+                            session_lost: Some(why),
+                            ..AgentEnd::default()
+                        },
+                        ..Finish::ok(done.run, done.key, done.try_number, Value::Null)
+                    };
+                }
                 if let Some(left) = self.failures.get_mut(&done.key.node)
                     && *left > 0
                 {
@@ -222,9 +281,18 @@ impl Runner for FakeRunner {
                         .copied()
                         .unwrap_or(FailureReason::AgentExitedNonzero);
                     let failure = Failure::new(reason, Some(done.key.clone()), "scripted failure");
+                    let limit = (reason == FailureReason::UsageLimit).then(|| LimitStop {
+                        runner: "claude".to_string(),
+                        resets_at: self.resets.get(&done.key.node).cloned().flatten(),
+                    });
                     return Finish {
                         outcome: Err(failure),
                         cost_usd,
+                        session_id,
+                        agent: AgentEnd {
+                            limit,
+                            ..AgentEnd::default()
+                        },
                         ..Finish::ok(done.run, done.key, done.try_number, Value::Null)
                     };
                 }
@@ -233,7 +301,6 @@ impl Runner for FakeRunner {
                     .get(&done.key.node)
                     .cloned()
                     .unwrap_or_else(|| json!({ "summary": "ok" }));
-                let session_id = self.sessions.get(&done.key.node).cloned();
                 Finish {
                     session_id,
                     cost_usd,

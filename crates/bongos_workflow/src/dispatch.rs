@@ -46,6 +46,8 @@ pub struct RunnerSnapshot {
     pub refusing_runs: BTreeSet<String>,
     /// `confinement.agent_steps` and `confinement.agent_state_paths`.
     pub agent_confinement: AgentConfinementSettings,
+    /// `unattended_runs.usage_limit_patterns`.
+    pub usage_limit_patterns: Vec<String>,
 }
 
 impl RunnerSnapshot {
@@ -244,6 +246,20 @@ impl Runner for AppRunner {
                 None => Self::run_in(&mut self.kinds.program, &node, &self.bindings, &self.inputs),
             },
         }
+    }
+
+    /// A Claude node can resume its session when the checked CLI offers `--resume`.
+    fn can_resume(&self, definition: &bongos_workflow_model::Definition, key: &NodeKey) -> bool {
+        let Some(node) = definition.node(&key.node) else {
+            return false;
+        };
+        node.kind.value == DefinitionKind::Agent
+            && agent_of(definition, node) == AgentKind::Claude
+            && self.kinds.agent.is_some()
+            && matches!(
+                &self.inputs.snapshot().claude,
+                Some(Ok(cli)) if cli.has_flag("--resume")
+            )
     }
 
     fn poll(&mut self) -> Vec<Finish> {

@@ -68,7 +68,7 @@ pub use engine::{
     WorkflowEngine, live_run_index,
 };
 pub use env_waits::{
-    EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck,
+    EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck, WaitDue,
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
@@ -161,6 +161,8 @@ mod merge_repos_tests;
 mod program_tests;
 #[cfg(test)]
 mod runner_claude_tests;
+#[cfg(test)]
+mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runner_codex_tests;
 #[cfg(test)]

@@ -41,6 +41,9 @@ pub struct WorkflowsSettings {
     /// `unattended_runs.enabled`, read here for the engine's environment waits: while on, a
     /// node's environment failure waits instead of failing or being retried. Off by default.
     pub env_waits: bool,
+    /// `unattended_runs.usage_limit_patterns`: the wording of an agent's error result that marks
+    /// a usage limit.
+    pub usage_limit_patterns: Vec<String>,
 }
 
 impl WorkflowsSettings {
@@ -78,6 +81,10 @@ impl Default for WorkflowsSettings {
                 codex_state_paths: vec!["~/.codex".to_string()],
             },
             env_waits: false,
+            usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
+                .iter()
+                .map(|pattern| pattern.to_string())
+                .collect(),
         }
     }
 }
@@ -103,6 +110,11 @@ impl Settings for WorkflowsSettings {
                 .as_ref()
                 .and_then(|unattended| unattended.enabled)
                 .unwrap_or(false),
+            usage_limit_patterns: content
+                .unattended_runs
+                .as_ref()
+                .and_then(|unattended| unattended.usage_limit_patterns.clone())
+                .unwrap_or_default(),
             agent_confinement: AgentConfinementSettings {
                 agent_steps: confinement.agent_steps.unwrap_or(false),
                 claude_state_paths: state_paths.claude.unwrap_or_default(),

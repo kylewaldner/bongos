@@ -68,7 +68,8 @@ use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason,
-    LaneRef, Limits, NodeKey, RunState, WaitAction, WaitKey, record, replay, scheduler,
+    LaneRef, Limits, NodeKey, ResumeWhy, RunState, Tokens, WaitAction, WaitKey, record, replay,
+    scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -77,7 +78,7 @@ use crate::WorkflowsSettings;
 use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
-use crate::env_waits::{NodeGo, StartGateQueue};
+use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
     run_end_batches,
@@ -136,6 +137,27 @@ pub struct Finish {
     /// The writes the confinement refused, each as the annotation naming the rule; empty for an
     /// unconfined try.
     pub confinement_refusals: Vec<String>,
+    /// What an agent's try said beyond its outcome; empty for any other try.
+    pub agent: AgentEnd,
+}
+
+/// What an agent's try said beyond its outcome.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentEnd {
+    /// The tokens it used, from the agent's `usage`.
+    pub tokens: Option<Tokens>,
+    /// It stopped at its runner's usage limit; its failure is `UsageLimit`.
+    pub limit: Option<LimitStop>,
+    /// The session it resumed could not be found or loaded, with what the agent said: the key
+    /// reruns from its start.
+    pub session_lost: Option<String>,
+}
+
+/// The usage limit a try stopped at: whose, and when it resets (RFC 3339) when the agent said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LimitStop {
+    pub runner: String,
+    pub resets_at: Option<String>,
 }
 
 impl Finish {
@@ -151,6 +173,7 @@ impl Finish {
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            agent: AgentEnd::default(),
         }
     }
 }
@@ -306,6 +329,9 @@ pub struct NodeStart<'a> {
     /// A person's grant to run this run's programs without the OS sandbox, from the runtime's
     /// consent store; `None` when there is none.
     pub grant: Option<Grant>,
+    /// The agent session this try resumes instead of starting a new one; set only when the
+    /// runner said it can resume the key ([`Runner::can_resume`]).
+    pub resume: Option<String>,
 }
 
 /// What runs node tries: the agent runners, the program runner and the built-ins, or a fake in
@@ -335,6 +361,12 @@ pub trait Runner {
     /// [`Runner::start`] with the run's state and binding; the runtime calls this one.
     fn start_node(&mut self, node: NodeStart<'_>) -> Result<ProcessRecord, Failure> {
         self.start(node.run, node.definition, node.key, node.try_number)
+    }
+
+    /// Whether a try of `key` can resume an agent session ([`NodeStart::resume`]): the node runs
+    /// on an agent whose CLI offers resuming. A key that cannot reruns from its start instead.
+    fn can_resume(&self, _definition: &Definition, _key: &NodeKey) -> bool {
+        false
     }
 
     /// The tries that ended since the last call.
@@ -374,6 +406,10 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
 
     fn start_node(&mut self, node: NodeStart<'_>) -> Result<ProcessRecord, Failure> {
         (**self).start_node(node)
+    }
+
+    fn can_resume(&self, definition: &Definition, key: &NodeKey) -> bool {
+        (**self).can_resume(definition, key)
     }
 
     fn poll(&mut self) -> Vec<Finish> {
@@ -1344,6 +1380,7 @@ impl<R: Runner> Runtime<R> {
             self.runs[index].append(Event::EnvWaitCleared {
                 key: key.clone(),
                 by: ClearedBy::Person,
+                at: None,
             });
         }
         if state.paused || state.halted || !state.held.is_empty() {
@@ -1650,22 +1687,7 @@ impl<R: Runner> Runtime<R> {
                     GRAPH_EDITS_OFF,
                 ));
             }
-            let run = &mut self.runs[index];
-            let (result, failure) = match finish.outcome {
-                Ok(value) => (Some(value), None),
-                Err(failure) => (None, Some(failure)),
-            };
-            run.append(Event::NodeFinished {
-                key: finish.key,
-                try_number: finish.try_number,
-                result,
-                failure,
-                cost_usd: finish.cost_usd,
-                turns: finish.turns,
-                elapsed_ms: finish.elapsed_ms,
-                session_id: finish.session_id,
-                confinement_refusals: finish.confinement_refusals,
-            });
+            self.append_finish(index, finish);
             changed = true;
         }
         changed
@@ -2027,6 +2049,7 @@ impl<R: Runner> Runtime<R> {
                             elapsed_ms: 0,
                             session_id: None,
                             confinement_refusals: Vec::new(),
+                            tokens: None,
                         });
                         return (false, true);
                     }
@@ -2134,6 +2157,7 @@ impl<R: Runner> Runtime<R> {
                     elapsed_ms: 0,
                     session_id: None,
                     confinement_refusals: Vec::new(),
+                    tokens: None,
                 });
                 let id = run.id.clone();
                 self.admission_finished(&id, &key);
@@ -2144,6 +2168,9 @@ impl<R: Runner> Runtime<R> {
         let run = &mut self.runs[index];
         let try_number = run.next_try(&key);
         let builtin = self.builtins.for_key(&run.definition, &key);
+        // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
+        // else it reruns from its start in a new one.
+        let mut resumed: Option<(String, ResumeWhy, u32)> = None;
         let started = match &builtin {
             Some(builtin) => {
                 let state = run.state();
@@ -2178,6 +2205,13 @@ impl<R: Runner> Runtime<R> {
                     .limits
                     .run_max_cost_usd
                     .map(|cap| (cap - state.cost_usd).max(0.0));
+                resumed = state
+                    .resume_due(&key)
+                    .filter(|_| self.runner.can_resume(&run.definition, &key))
+                    .map(|(session, why)| {
+                        let n = state.resumes.get(&key).copied().unwrap_or(0) + 1;
+                        (session, why, n)
+                    });
                 self.runner.start_node(NodeStart {
                     run: &run.id,
                     definition: &run.definition,
@@ -2187,6 +2221,7 @@ impl<R: Runner> Runtime<R> {
                     budget_left_usd,
                     binding: run.binding.as_ref(),
                     grant,
+                    resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                 })
             }
         };
@@ -2228,6 +2263,14 @@ impl<R: Runner> Runtime<R> {
                 if let Some(builtin) = builtin {
                     run.builtins.insert(key.clone(), builtin);
                 }
+                if let Some((session_id, why, n)) = resumed {
+                    run.append(Event::SessionResumed {
+                        key: key.clone(),
+                        session_id,
+                        n,
+                        why,
+                    });
+                }
                 run.append(Event::NodeStarted {
                     key: key.clone(),
                     try_number,
@@ -2260,6 +2303,7 @@ impl<R: Runner> Runtime<R> {
                     elapsed_ms: 0,
                     session_id: None,
                     confinement_refusals: Vec::new(),
+                    tokens: None,
                 });
             }
         }
@@ -2311,6 +2355,7 @@ impl<R: Runner> Runtime<R> {
                 elapsed_ms: 0,
                 session_id: None,
                 confinement_refusals: Vec::new(),
+                tokens: None,
             });
         }
     }
@@ -2548,23 +2593,49 @@ impl<R: Runner> Runtime<R> {
         }
     }
 
-    /// Appends `NodeFinished` for `finish` of run `index`.
+    /// Appends `NodeFinished` for `finish` of run `index`; then, for a try that stopped at its
+    /// runner's usage limit, `UsageLimited` with the session it stopped in, and for a try whose
+    /// resumed session was lost, `SessionLost`.
     fn append_finish(&mut self, index: usize, finish: Finish) {
         let (result, failure) = match finish.outcome {
             Ok(value) => (Some(value), None),
             Err(failure) => (None, Some(failure)),
         };
-        self.runs[index].append(Event::NodeFinished {
-            key: finish.key,
+        let limited = failure
+            .as_ref()
+            .is_some_and(|failure| failure.reason == FailureReason::UsageLimit);
+        let key = finish.key;
+        let session_id = finish.session_id;
+        let AgentEnd {
+            tokens,
+            limit,
+            session_lost,
+        } = finish.agent;
+        let run = &mut self.runs[index];
+        run.append(Event::NodeFinished {
+            key: key.clone(),
             try_number: finish.try_number,
             result,
             failure,
             cost_usd: finish.cost_usd,
             turns: finish.turns,
             elapsed_ms: finish.elapsed_ms,
-            session_id: finish.session_id,
+            session_id: session_id.clone(),
             confinement_refusals: finish.confinement_refusals,
+            tokens,
         });
+        if limited {
+            let limit = limit.unwrap_or_default();
+            run.append(Event::UsageLimited {
+                key: key.clone(),
+                runner: limit.runner,
+                resets_at: limit.resets_at,
+                session_id,
+            });
+        }
+        if let Some(why) = session_lost {
+            run.append(Event::SessionLost { key, why });
+        }
     }
 
     /// Forgets the held keys of run `index` (a cancel, an interruption): a receipt that comes
@@ -2687,12 +2758,12 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Appends the environment wait each run calls for ([`Runtime::env_waits_due`]): action
-    /// `Ask` for a check held with no verdict, else `action_for(failure)`, since `now`. Each such
-    /// run stays held. The ids of the runs that got a wait. Nothing while environment waits are
-    /// off.
+    /// `Ask` for a check held with no verdict, else the wait `wait_for` makes of it, since `now`.
+    /// Each such run stays held. The ids of the runs that got a wait. Nothing while environment
+    /// waits are off.
     pub fn record_env_waits(
         &mut self,
-        action_for: &dyn Fn(&Failure) -> WaitAction,
+        wait_for: &dyn Fn(&WaitDue<'_>) -> EnvWait,
         now: &str,
     ) -> Vec<String> {
         let mut changed = Vec::new();
@@ -2717,10 +2788,16 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             for (key, failure) in due {
-                let action = if failure.reason == FailureReason::CheckNoVerdict {
-                    WaitAction::Ask
+                let wait = if failure.reason == FailureReason::CheckNoVerdict {
+                    EnvWait::for_failure(&failure, WaitAction::Ask, now)
                 } else {
-                    action_for(&failure)
+                    wait_for(&WaitDue {
+                        run: &id,
+                        state: &state,
+                        key: &key,
+                        failure: &failure,
+                        now,
+                    })
                 };
                 log::info!(
                     "workflows: run {id} waits on the environment at {key}: {}",
@@ -2728,7 +2805,7 @@ impl<R: Runner> Runtime<R> {
                 );
                 self.runs[index].append(Event::EnvWaitStarted {
                     key: Some(key),
-                    wait: EnvWait::for_failure(&failure, action, now),
+                    wait,
                 });
             }
             self.hold(index);
@@ -2758,6 +2835,19 @@ impl<R: Runner> Runtime<R> {
         by: ClearedBy,
         count: Option<u32>,
     ) -> Result<(), RuntimeError> {
+        self.clear_wait_at(id, key, by, count, None)
+    }
+
+    /// [`Self::clear_wait`], recording that it cleared `at` (RFC 3339), from which replay counts
+    /// how long a usage wait lasted.
+    pub fn clear_wait_at(
+        &mut self,
+        id: &str,
+        key: &WaitKey,
+        by: ClearedBy,
+        count: Option<u32>,
+        at: Option<String>,
+    ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         let not_waiting = || {
             RuntimeError::NotWaiting(
@@ -2777,6 +2867,7 @@ impl<R: Runner> Runtime<R> {
             .try_append(Event::EnvWaitCleared {
                 key: key.clone(),
                 by,
+                at,
             })
             .map_err(|error| {
                 RuntimeError::Io(format!("could not record the clear for run {id}: {error}"))
@@ -2811,6 +2902,48 @@ impl<R: Runner> Runtime<R> {
             .try_append(Event::EnvWaitStarted { key: None, wait })
             .map_err(io)?;
         self.hold(index);
+        Ok(())
+    }
+
+    /// Makes run `id`'s wait at `key` one only a person clears: appends a new `EnvWaitStarted` of
+    /// the same wait with action `Ask`, saying why in `waits_for`. A recheck of the wait before
+    /// it then clears nothing. Refused when the run has no such wait.
+    pub fn ask_wait(
+        &mut self,
+        id: &str,
+        key: &WaitKey,
+        waits_for: String,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let state = self.runs[index].state();
+        let Some(wait) = state.env_waits.get(key) else {
+            return Err(RuntimeError::NotWaiting(
+                id.to_string(),
+                key.as_ref()
+                    .map_or("of the run".to_string(), |key| format!("at {key}")),
+            ));
+        };
+        let mut wait = wait.clone();
+        wait.action = WaitAction::Ask;
+        wait.waits_for = waits_for;
+        wait.next_check = None;
+        wait.reading = None;
+        self.runs[index].append(Event::EnvWaitStarted {
+            key: key.clone(),
+            wait,
+        });
+        Ok(())
+    }
+
+    /// Records a probe of whether a usage limit reset (`UsageProbe`) in run `id`'s log.
+    pub fn record_usage_probe(
+        &mut self,
+        id: &str,
+        ok: bool,
+        cost_usd: f64,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        self.runs[index].append(Event::UsageProbe { ok, cost_usd });
         Ok(())
     }
 

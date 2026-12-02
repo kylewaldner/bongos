@@ -40,15 +40,16 @@ use std::time::{Duration, Instant};
 
 use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
+use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
-use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey, schema};
+use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey, Tokens, schema};
 use serde_json::Value;
 
 use crate::agent_confinement::{self, AgentJob, Running};
 use crate::mcp;
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
-use crate::runtime::Finish;
+use crate::runtime::{AgentEnd, Finish, LimitStop};
 
 /// The variables taken from the base environment; everything else in it is dropped.
 pub const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
@@ -214,12 +215,33 @@ pub struct ClaudeNode {
     pub task_dir: PathBuf,
     /// `BONGOS_NODE_RESULT`.
     pub node_result: PathBuf,
-    /// The session id passed with `--session-id` (a UUID).
-    pub session_id: String,
+    /// The session the try runs in: a new one (`--session-id`) or one it resumes (`--resume`).
+    pub session: Session,
+    /// `unattended_runs.usage_limit_patterns`: the wording of an error result that marks a
+    /// usage limit ([`usage::limit_from_stream`]).
+    pub usage_limit_patterns: Vec<String>,
     /// What the step may write while `confinement.agent_steps` is on; `None` while it is off.
     pub confinement: Option<AgentJob>,
     /// The run's edits to the environment ([`crate::runtime::RunSetup::env_edits`]).
     pub env: Vec<EnvEdit>,
+}
+
+/// The session one try runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Session {
+    /// A new session with this id (a UUID), passed with `--session-id`.
+    New(String),
+    /// The session with this id, resumed with `--resume` (never `--fork-session`, which would
+    /// make a new id).
+    Resume(String),
+}
+
+impl Session {
+    pub fn id(&self) -> &str {
+        match self {
+            Session::New(id) | Session::Resume(id) => id,
+        }
+    }
 }
 
 /// The Claude CLI as the runner uses it: the configured command (04's `chats.agents.claude`), the
@@ -283,7 +305,7 @@ impl ClaudeCli {
 
     /// The arguments of one try (D7), after the program: `-p --output-format stream-json
     /// --verbose --model --permission-mode [--allowedTools] [--disallowedTools] --max-turns
-    /// [--max-budget-usd] --json-schema --append-system-prompt-file --session-id
+    /// [--max-budget-usd] --json-schema --append-system-prompt-file (--session-id | --resume)
     /// [--permission-prompts none]`, then the configured extra arguments.
     pub fn args(&self, node: &ClaudeNode, system_file: &Path) -> Vec<String> {
         let caps = &node.caps;
@@ -325,8 +347,16 @@ impl ClaudeCli {
         args.push(node.schema_text.clone());
         args.push("--append-system-prompt-file".to_string());
         args.push(system_file.to_string_lossy().into_owned());
-        args.push("--session-id".to_string());
-        args.push(node.session_id.clone());
+        match &node.session {
+            Session::New(id) => {
+                args.push("--session-id".to_string());
+                args.push(id.clone());
+            }
+            Session::Resume(id) => {
+                args.push("--resume".to_string());
+                args.push(id.clone());
+            }
+        }
         if self.has_flag("--permission-prompts") {
             args.push("--permission-prompts".to_string());
             args.push("none".to_string());
@@ -475,7 +505,25 @@ pub struct Outcome {
     pub cost_usd: f64,
     pub turns: Option<u32>,
     pub session_id: Option<String>,
+    /// The tokens of the result's `usage`.
+    pub tokens: Option<Tokens>,
+    /// The usage limit the try stopped at; its failure is then `UsageLimit`.
+    pub limit: Option<LimitStop>,
+    /// The session the try resumed could not be found or loaded, with what the CLI said.
+    pub session_lost: Option<String>,
 }
+
+/// The runner name a Claude usage limit is recorded under.
+pub const RUNNER_NAME: &str = "claude";
+
+/// What the CLI says when the session it was asked to resume cannot be found or loaded.
+const LOST_SESSION_WORDS: &[&str] = &[
+    "no conversation found",
+    "session not found",
+    "could not find session",
+    "failed to resume",
+    "could not load session",
+];
 
 /// What [`classify`] needs to know about how the process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,15 +574,60 @@ pub fn classify(
         .and_then(|result| result.get("num_turns"))
         .and_then(Value::as_u64)
         .map(|turns| turns as u32);
+    let tokens = result
+        .and_then(|result| result.get("usage"))
+        .and_then(usage::tokens_of)
+        .map(|(input, output, cache_read, cache_write)| Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        });
     let done = |outcome: Result<Value, Failure>| Outcome {
         outcome,
         cost_usd,
         turns,
         session_id: session_id.clone(),
+        tokens,
+        limit: None,
+        session_lost: None,
     };
     let fail = |reason: FailureReason, detail: String| {
         done(Err(Failure::new(reason, Some(key.clone()), detail)))
     };
+
+    // A usage limit first: the try waits for the reset instead of failing (D7).
+    let exit_code = match exit {
+        Exit::Code(code) => Some(code),
+        Exit::Abnormal | Exit::TimedOut => None,
+    };
+    if let Some(limit) =
+        usage::limit_from_stream(&events, stderr, exit_code, &node.usage_limit_patterns)
+    {
+        let resets_at = limit.resets_at.map(usage::rfc3339);
+        let detail = match &resets_at {
+            Some(reset) => format!("resets at {reset}"),
+            None => "no reset time given".to_string(),
+        };
+        return Outcome {
+            limit: Some(LimitStop {
+                runner: RUNNER_NAME.to_string(),
+                resets_at,
+            }),
+            ..fail(FailureReason::UsageLimit, detail)
+        };
+    }
+    if let Session::Resume(id) = &node.session
+        && let Some(said) = lost_session(result, stderr)
+    {
+        return Outcome {
+            session_lost: Some(said.clone()),
+            ..fail(
+                FailureReason::AgentExitedNonzero,
+                format!("session {id} could not be resumed: {said}"),
+            )
+        };
+    }
 
     if exit == Exit::TimedOut {
         return fail(
@@ -662,6 +755,33 @@ fn unavailable_server(init: &Value, caps: &NodeCaps) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What the CLI said when the session it was asked to resume could not be found or loaded:
+/// the line of an error result or of stderr naming it; `None` for any other end.
+fn lost_session(result: Option<&Value>, stderr: &str) -> Option<String> {
+    if let Some(result) = result {
+        let is_error = result
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let subtype = result.get("subtype").and_then(Value::as_str).unwrap_or("");
+        if !is_error && subtype == "success" {
+            return None;
+        }
+    }
+    let text = result
+        .and_then(|result| result.get("result"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    text.lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| {
+            let line = line.to_lowercase();
+            LOST_SESSION_WORDS.iter().any(|words| line.contains(words))
+        })
+        .map(str::to_string)
+}
+
 pub(crate) fn says_logged_out(text: &str) -> bool {
     let text = text.to_lowercase();
     text.contains("not logged in")
@@ -684,13 +804,15 @@ fn exit_detail(exit: Exit, stderr: &str) -> String {
 pub(crate) const STDERR_TAIL: u64 = 64 * 1024;
 
 /// Reads a stream file line by line and keeps only what [`classify`] looks at: the first init
-/// event and the last result event, so a long stream is never held in memory.
-fn read_stream(path: &Path) -> String {
+/// event, the last rate limit event and the last one that was not allowed, and the last result
+/// event, so a long stream is never held in memory.
+pub(crate) fn read_stream(path: &Path) -> String {
     let Ok(file) = File::open(path) else {
         return String::new();
     };
     let mut reader = std::io::BufReader::new(file);
     let (mut init, mut result): (Option<String>, Option<String>) = (None, None);
+    let (mut limit, mut refused): (Option<String>, Option<String>) = (None, None);
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -705,6 +827,17 @@ fn read_stream(path: &Path) -> String {
         };
         match event.get("type").and_then(Value::as_str) {
             Some("result") => result = Some(line.to_string()),
+            Some("rate_limit_event") => {
+                let allowed = event
+                    .get("rate_limit_info")
+                    .and_then(|info| info.get("status"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| usage::ALLOWED_STATUSES.contains(&status));
+                if !allowed {
+                    refused = Some(line.to_string());
+                }
+                limit = Some(line.to_string());
+            }
             Some("system")
                 if init.is_none()
                     && event.get("subtype").and_then(Value::as_str) == Some("init") =>
@@ -714,7 +847,12 @@ fn read_stream(path: &Path) -> String {
             _ => {}
         }
     }
+    let limits = match (refused, limit) {
+        (Some(refused), Some(limit)) if refused != limit => vec![refused, limit],
+        (refused, limit) => limit.or(refused).into_iter().collect(),
+    };
     init.into_iter()
+        .chain(limits)
         .chain(result)
         .collect::<Vec<_>>()
         .join("\n")
@@ -1020,8 +1158,15 @@ impl ClaudeRunner {
             cost_usd: classified.cost_usd,
             turns: classified.turns,
             elapsed_ms: entry.started.elapsed().as_millis() as u64,
-            session_id: classified.session_id.or(Some(entry.node.session_id)),
+            session_id: classified
+                .session_id
+                .or_else(|| Some(entry.node.session.id().to_string())),
             confinement_refusals: settled.refusals,
+            agent: AgentEnd {
+                tokens: classified.tokens,
+                limit: classified.limit,
+                session_lost: classified.session_lost,
+            },
         }
     }
 }
