@@ -42,6 +42,8 @@ mod meanings_tests;
 #[cfg(test)]
 mod meta_key_docs_tests;
 #[cfg(test)]
+mod meta_key_gaps_keymap_tests;
+#[cfg(test)]
 mod meta_key_keymap_tests;
 #[cfg(test)]
 mod meta_key_notice_tests;

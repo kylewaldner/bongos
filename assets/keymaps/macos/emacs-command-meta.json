@@ -53,4 +53,13 @@
       "ctrl-c k": "pane::SplitUp",
     },
   },
+  {
+    // `M-C-v` (scroll the other window) takes `ctrl-cmd-v` from the default keymap in every
+    // context; terminals have no other window to scroll and keep pasting text on it.
+    "context": "Terminal",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-cmd-v": "terminal::PasteText",
+    },
+  },
 ]

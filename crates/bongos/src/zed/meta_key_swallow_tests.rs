@@ -147,6 +147,11 @@ fn flat(sections: &[Value]) -> Vec<(String, String, Value)> {
 /// The `(context, keys, action)` rows the swallow rule drops from the macOS Emacs profile under
 /// Command: the parts loaded with and without `drop_swallowed`.
 fn swallowed_rows() -> Vec<(String, String, Value)> {
+    dropped_rows(false)
+}
+
+/// The rows the swallow rule drops and, with `taken`, also the rows a Meta chord takes.
+fn dropped_rows(include_taken: bool) -> Vec<(String, String, Value)> {
     let taken = taken();
     let mut dropped = Vec::new();
     for part in command(BaseKeymap::Emacs, true, MetaModifier::Command) {
@@ -166,7 +171,15 @@ fn swallowed_rows() -> Vec<(String, String, Value)> {
             PartTransform::None | PartTransform::AltToCmd => continue,
         };
         let with = flat(&settings::drop_swallowed(&without, &taken));
-        dropped.extend(flat(&without).into_iter().filter(|row| !with.contains(row)));
+        let before = if include_taken {
+            match transform {
+                PartTransform::AltToCmdDropTaken => flat(&settings::split_translated(&sections).1),
+                _ => flat(&sections),
+            }
+        } else {
+            flat(&without)
+        };
+        dropped.extend(before.into_iter().filter(|row| !with.contains(row)));
     }
     dropped
 }
@@ -356,7 +369,8 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
     let menus = menu_actions(cx);
     let dropped = swallowed_rows();
-    assert!(dropped.len() > 50, "only {} rows dropped", dropped.len());
+    // Rows a Meta chord takes leave this set for `drop_taken`, so it shrinks as Meta rows are added.
+    assert!(dropped.len() > 40, "only {} rows dropped", dropped.len());
     // The examples of the design: each is bound only on its swallowed chord.
     for (context, keys, action) in [
         (
@@ -375,7 +389,69 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
             "{keys} {action}"
         );
     }
+    let (failures, checked_in_menu) = unreachable(dropped, &keymap, &menus, cx);
+    assert!(
+        checked_in_menu > 0,
+        "no binding was checked in a menu stack"
+    );
+    assert!(
+        failures.is_empty(),
+        "dropped and unreachable under Command as Meta:\n{}",
+        failures.join("\n")
+    );
+}
 
+/// The Command chords the sentence, expression, mark, dabbrev, go-back, newline, indent and
+/// other-window Meta rows take.
+const TAKEN_BY_SENTENCE_AND_SEXP_ROWS: &[&str] = &[
+    "cmd-a",
+    "cmd-e",
+    "cmd-k",
+    "cmd-j",
+    "cmd-@",
+    "cmd-\\",
+    "cmd-/",
+    "cmd-,",
+    "ctrl-cmd-f",
+    "ctrl-cmd-b",
+    "ctrl-cmd-j",
+    "ctrl-cmd-@",
+    "ctrl-cmd-\\",
+    "ctrl-cmd-v",
+    "ctrl-cmd-shift-v",
+];
+
+#[gpui::test]
+async fn every_surface_the_sentence_and_sexp_rows_take_stays_reachable(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
+    let menus = menu_actions(cx);
+    let chords: Vec<_> = TAKEN_BY_SENTENCE_AND_SEXP_ROWS
+        .iter()
+        .map(|chord| parse(chord))
+        .collect();
+    let dropped: Vec<_> = dropped_rows(true)
+        .into_iter()
+        .filter(|(_, keys, _)| chords.contains(&parse(keys.split(' ').next().unwrap())))
+        .collect();
+    // Select all, settings, the bottom dock, comments and full screen among them.
+    assert!(dropped.len() > 10, "only {} rows taken", dropped.len());
+    let (failures, _) = unreachable(dropped, &keymap, &menus, cx);
+    assert!(
+        failures.is_empty(),
+        "taken or dropped and unreachable under Command as Meta:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// The dropped rows whose action no key, menu item or `M-x` reaches in the stack their context
+/// is checked in, and how many rows were also checked in a finder's actions menu.
+fn unreachable(
+    dropped: Vec<(String, String, Value)>,
+    keymap: &Keymap,
+    menus: &[Box<dyn Action>],
+    cx: &mut TestAppContext,
+) -> (Vec<String>, usize) {
     let mut failures = Vec::new();
     let mut checked_in_menu = 0;
     for (context, keys, action) in dropped {
@@ -443,15 +519,7 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
             }
         }
     }
-    assert!(
-        checked_in_menu > 0,
-        "no binding was checked in a menu stack"
-    );
-    assert!(
-        failures.is_empty(),
-        "dropped and unreachable under Command as Meta:\n{}",
-        failures.join("\n")
-    );
+    (failures, checked_in_menu)
 }
 
 /// Whether some key bound to `action` resolves to it first in the stack `contexts`.
@@ -472,12 +540,19 @@ fn by_key_in(keymap: &Keymap, action: &dyn Action, contexts: &[&str]) -> bool {
 }
 
 #[gpui::test]
-async fn command_a_is_unbound_and_c_x_h_selects_all(cx: &mut TestAppContext) {
+async fn command_a_is_meta_a_and_c_x_h_selects_all(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
-    for contexts in [&WORKSPACE[..], &EDITOR[..], &PANE_TERMINAL[..], &PICKER[..]] {
+    // Command-A is M-a (backward-sentence) in editors and inert in a picker; select all is
+    // unbound from it everywhere.
+    for contexts in [&WORKSPACE[..], &PANE_TERMINAL[..]] {
         assert_eq!(first(&keymap, "cmd-a", contexts), None, "{contexts:?}");
     }
+    assert_eq!(
+        first(&keymap, "cmd-a", &EDITOR),
+        Some("emacs::BackwardSentence")
+    );
+    assert_eq!(first(&keymap, "cmd-a", &PICKER), Some("emacs::Ignore"));
     assert_eq!(
         first(&keymap, "ctrl-x h", &EDITOR),
         Some("editor::SelectAll")

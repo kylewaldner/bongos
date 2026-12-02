@@ -19,7 +19,10 @@ use gpui::{
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
-use crate::actions::{BackwardWord, ForwardWord, SetMarkCommand};
+use crate::actions::{
+    BackwardSentence, BackwardSexp, BackwardWord, ForwardSentence, ForwardSexp, ForwardWord,
+    SetMarkCommand,
+};
 use crate::{mark, quit, rectangle};
 
 /// The key context set while the mode is on.
@@ -79,6 +82,10 @@ motions!(
     SelectToEndOfLine,
     ForwardWord,
     BackwardWord,
+    ForwardSentence,
+    BackwardSentence,
+    ForwardSexp,
+    BackwardSexp,
     SelectToStartOfParagraph,
     SelectToEndOfParagraph,
     SelectToBeginning,
