@@ -1791,7 +1791,7 @@ pub struct NotesSettingsContent {
     /// Whether task notes are on. While it is off, the notes commands are hidden and only say
     /// "Notes are off (notes.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// Whether opening a task's default note also opens the chat beside it.
     ///

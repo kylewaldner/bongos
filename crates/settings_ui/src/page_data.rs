@@ -1343,6 +1343,49 @@ fn work_page(
         items
     }
 
+    fn notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Notes",
+                description: "Whether task notes are on: durable markdown files kept per task and per project. While they are off, the notes commands are hidden and only say notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("notes.enabled"),
+                    pick: |settings_content| settings_content.notes.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.notes.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Default Note With Chat",
+                description: "Whether opening a task's default note also opens the chat beside it.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("notes.open_default_with_chat"),
+                    pick: |settings_content| {
+                        settings_content
+                            .notes
+                            .as_ref()?
+                            .open_default_with_chat
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .notes
+                            .get_or_insert_default()
+                            .open_default_with_chat = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Work",
         items: concat_sections![@vec,
@@ -1356,7 +1399,8 @@ fn work_page(
             lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
-            triggers_section(effective.as_ref())
+            triggers_section(effective.as_ref()),
+            notes_section()
         ]
         .into_boxed_slice(),
     }
@@ -12762,6 +12806,26 @@ mod tests {
             item,
             SettingsPageItem::SettingItem(item) if item.title == "Repositories"
         )));
+    }
+
+    #[test]
+    fn test_work_page_lists_the_notes_settings() {
+        let page = work_page(false, (false, true), None);
+        assert!(
+            page.items
+                .iter()
+                .any(|item| matches!(item, SettingsPageItem::SectionHeader("Notes")))
+        );
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("notes."))
+            .collect();
+        assert_eq!(paths, ["notes.enabled", "notes.open_default_with_chat"]);
     }
 
     #[test]
