@@ -14,8 +14,8 @@ use project::Project;
 use workspace::{AppState, MultiWorkspace};
 
 use crate::list::{
-    choice_for, list_actions, list_rows, open_entry_recording, window_workspace, preselect_index, read_last_opened,
-    register_notion_actions, scan_scopes, set_docs_home_probe, write_last_opened,
+    choice_for, list_actions, list_rows, open_entry_recording, preselect_index, read_last_opened,
+    register_notion_actions, scan_scopes, set_docs_home_probe, window_workspace, write_last_opened,
 };
 use crate::notion::{FakeNotionBridge, set_notion_bridge};
 use crate::scope::{Scope, ScopeKind, Scopes};

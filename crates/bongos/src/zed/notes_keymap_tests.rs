@@ -222,9 +222,7 @@ async fn the_binding_page_is_current_and_lists_the_notes_commands(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn the_notes_commands_show_in_the_palette_with_the_default_settings(
-    cx: &mut TestAppContext,
-) {
+async fn the_notes_commands_show_in_the_palette_with_the_default_settings(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     cx.update(|cx| {
         command_palette::init(cx);
@@ -278,10 +276,7 @@ async fn the_toolchain_picker_keeps_ctrl_c_n_under_command_as_meta(cx: &mut Test
     // Outside the picker the same keys are the notes prefix.
     let (names, pending) = resolve(&keymap, "ctrl-c n", &WORKSPACE);
     assert!(names.is_empty() && pending, "{names:?} pending={pending}");
-    assert_eq!(
-        first(&keymap, "ctrl-c n n", &WORKSPACE),
-        Some("notes::New")
-    );
+    assert_eq!(first(&keymap, "ctrl-c n n", &WORKSPACE), Some("notes::New"));
     // Under Option as Meta the picker has no such row, so `ctrl-c n` is the notes prefix there too.
     let option = Keymap::new(mac_emacs(MetaModifier::Alt, cx));
     let (names, pending) = resolve(&option, "ctrl-c n", &TOOLCHAIN_PICKER);
