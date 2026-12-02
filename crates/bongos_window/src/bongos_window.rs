@@ -7,6 +7,7 @@ mod layout;
 mod orientation;
 pub mod picker;
 mod split;
+mod scroll_other;
 pub mod targets;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -20,6 +21,8 @@ mod layout_tests;
 mod orientation_tests;
 #[cfg(test)]
 mod picker_tests;
+#[cfg(test)]
+mod scroll_other_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
@@ -52,6 +55,8 @@ pub fn init(cx: &mut App) {
         workspace.register_action(layout::balance_panes);
         workspace.register_action(layout::swap_panes);
         workspace.register_action(layout::move_buffer_to_pane);
+        workspace.register_action(scroll_other::scroll_other_window);
+        workspace.register_action(scroll_other::scroll_other_window_down);
     })
     .detach();
 }
