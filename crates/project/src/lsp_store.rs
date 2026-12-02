@@ -1662,6 +1662,14 @@ impl LocalLspStore {
         logger: zlog::Logger,
         cx: &mut AsyncApp,
     ) -> Result<()> {
+        // A fundamental buffer is saved exactly as typed: no formatter, no
+        // whitespace trim, no final newline. An explicit format still runs.
+        if trigger == FormatTrigger::Save
+            && buffer.handle.read_with(cx, |buffer, _| buffer.is_fundamental())
+        {
+            zlog::trace!(logger => "skipping save-time formatting for a fundamental buffer");
+            return Ok(());
+        }
         let (adapters_and_servers, settings, request_timeout, policy_formatter) = lsp_store
             .update(cx, |lsp_store, cx| {
                 buffer.handle.update(cx, |buffer, cx| {
@@ -2877,6 +2885,10 @@ impl LocalLspStore {
         cx: &mut Context<LspStore>,
     ) {
         if self.all_language_servers_stopped {
+            return;
+        }
+        // A fundamental buffer is never opened in a language server.
+        if buffer_handle.read(cx).is_fundamental() {
             return;
         }
         // During a policy switch the buffer is still opened in servers that are already running,
@@ -5083,6 +5095,10 @@ impl LspStore {
     ) -> Option<language::AvailableLanguage> {
         // If the buffer has a language, set it and start the language server if we haven't already.
         let buffer = buffer_handle.read(cx);
+        // A fundamental buffer keeps plain text until the mode is turned off.
+        if buffer.is_fundamental() {
+            return None;
+        }
         let file = buffer.file()?;
         let content = buffer.as_rope();
         let modeline_settings = buffer.modeline().map(Arc::as_ref);
@@ -5113,6 +5129,36 @@ impl LspStore {
         }
 
         available_language
+    }
+
+    /// Turns fundamental mode on or off for a buffer. On, the buffer becomes
+    /// plain text and leaves every language server; while it stays on,
+    /// language detection, server registration and save-time formatting skip
+    /// it. Off, the buffer's language is detected again and it rejoins its
+    /// servers.
+    pub fn set_fundamental(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if buffer.read(cx).is_fundamental() == on {
+            return;
+        }
+        buffer.update(cx, |buffer, cx| buffer.set_fundamental(on, cx));
+        if on {
+            self.set_language_for_buffer(buffer, language::PLAIN_TEXT.clone(), cx);
+        } else {
+            self.detect_language_for_buffer(buffer, cx);
+        }
+    }
+
+    /// Clears fundamental mode without detecting a language, for a caller
+    /// that sets the language itself.
+    pub(crate) fn clear_fundamental(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        if buffer.read(cx).is_fundamental() {
+            buffer.update(cx, |buffer, cx| buffer.set_fundamental(false, cx));
+        }
     }
 
     pub(crate) fn set_language_for_buffer(

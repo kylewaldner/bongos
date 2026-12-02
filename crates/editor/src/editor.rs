@@ -2682,7 +2682,11 @@ impl Editor {
         }
 
         if let Some(singleton_buffer) = self.buffer.read(cx).as_singleton() {
-            if let Some(extension) = singleton_buffer.read(cx).file().and_then(|file| {
+            // A fundamental buffer is plain text, so bindings keyed on its
+            // file extension do not apply.
+            if singleton_buffer.read(cx).is_fundamental() {
+                key_context.add("fundamental");
+            } else if let Some(extension) = singleton_buffer.read(cx).file().and_then(|file| {
                 Some(
                     file.full_path(cx)
                         .extension()?

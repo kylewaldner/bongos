@@ -3639,8 +3639,18 @@ impl Project {
         new_language: Arc<Language>,
         cx: &mut Context<Self>,
     ) {
+        // An explicit language choice ends fundamental mode.
         self.lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.clear_fundamental(buffer, cx);
             lsp_store.set_language_for_buffer(buffer, new_language, cx)
+        })
+    }
+
+    /// Turns fundamental mode on or off for `buffer`; see
+    /// [`LspStore::set_fundamental`].
+    pub fn set_fundamental(&mut self, buffer: &Entity<Buffer>, on: bool, cx: &mut Context<Self>) {
+        self.lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.set_fundamental(buffer, on, cx)
         })
     }
 
