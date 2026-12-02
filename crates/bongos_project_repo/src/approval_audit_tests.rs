@@ -585,23 +585,79 @@ fn a_splits_merge_commit_passes_and_one_with_other_parents_fails() {
 }
 
 #[test]
-fn a_commit_from_before_since_groups_apart_as_pre_feature() {
+fn with_no_landing_that_started_evidence_a_commit_from_before_since_is_pre_feature() {
     let root = TempDir::new().unwrap();
     let repo = enforced_project(&root);
-    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    // The landing set `since`; with its evidence gone no landing started evidence, so only the
+    // commits' own times can tell what came before.
+    let change_id = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    set_evidence(&repo, &change_id, None);
     let older = plain_git_commit(&repo, "old edit", start() - Duration::days(1), &[], true);
     let newer = plain_git_commit(&repo, "new edit", start() + Duration::days(1), &[], true);
 
     let audit = audit(&repo);
-    assert_eq!(
-        main_entries(&audit),
-        vec![(older, LandingState::PreFeature), (newer, unrecorded())]
-    );
-    assert_eq!(
-        (audit.checked, audit.pre_feature, audit.failing),
-        (3, 1, 1),
+    let entries = main_entries(&audit);
+    assert!(
+        entries.contains(&(older, LandingState::PreFeature)),
         "{audit:?}"
     );
+    assert!(entries.contains(&(newer, unrecorded())), "{audit:?}");
+}
+
+#[test]
+fn a_backdated_commit_above_the_first_landing_fails_and_older_history_is_not_walked() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    // Committed on top of the landing, with a committer date from before it.
+    let backdated = plain_git_commit(
+        &repo,
+        "backdated edit",
+        start() - Duration::days(30),
+        &[],
+        true,
+    );
+
+    let audit = audit(&repo);
+    // The project's own history below the first landing is not reported at all.
+    assert_eq!(main_entries(&audit), vec![(backdated, unrecorded())]);
+    assert_eq!(
+        (audit.checked, audit.pre_feature, audit.failing),
+        (2, 0, 1),
+        "{audit:?}"
+    );
+}
+
+#[test]
+fn a_merge_commit_inside_an_adopted_outside_range_passes() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let side = plain_git_commit(&repo, "side edit", start() + Duration::hours(1), &[], false);
+    let merge = plain_git_commit(
+        &repo,
+        "merge with git",
+        start() + Duration::hours(2),
+        &[&side],
+        true,
+    );
+    let tip = outside_document(&repo, "two.md", "an edit made with git");
+    let MasterStatus::Outside(seen) = block_on(repo.check_master()).unwrap() else {
+        panic!("expected an outside change");
+    };
+    assert_eq!(seen.commit, tip);
+    block_on(repo.approve_outside(
+        bongos_project_repo_model::PersonAtKeyboard::for_test(),
+        start(),
+    ))
+    .unwrap();
+
+    let audit = audit(&repo);
+    assert_eq!(
+        main_entries(&audit),
+        vec![(merge, LandingState::Ok), (tip, LandingState::Ok)]
+    );
+    assert_eq!(audit.failing, 0, "{audit:?}");
 }
 
 #[test]
@@ -641,20 +697,34 @@ fn a_changed_approvers_root_fails() {
         );
     }));
 
-    let audit = audit(&repo);
-    let root_failures: Vec<&LandingState> = audit
-        .landings
-        .iter()
-        .filter(|landing| landing.change_id.is_empty())
-        .map(|landing| &landing.state)
-        .collect();
+    let root_failures = |audit: &ApprovalAudit| -> Vec<LandingState> {
+        audit
+            .landings
+            .iter()
+            .filter(|landing| landing.change_id.is_empty())
+            .map(|landing| landing.state.clone())
+            .collect()
+    };
     assert_eq!(
-        root_failures,
-        vec![&LandingState::Failing {
+        root_failures(&audit(&repo)),
+        vec![LandingState::Failing {
             claimed: String::new(),
             reason: ROOT_CHANGED_SINCE_FIRST_LANDING.to_string(),
         }]
     );
+
+    // The person re-enrolled the new root and the project pinned it: the root is the pinned one.
+    let pinned = repo
+        .read_state(|read| read.meta(crate::integrity::APPROVAL_ROOT_KEY_ID_KEY))
+        .unwrap()
+        .expect("the first landing pinned the root");
+    let new_root = repo
+        .approval_verifiers()
+        .and_then(|trusted| trusted.root_key_id())
+        .expect("the trusted approvers have a root");
+    assert_ne!(pinned, new_root);
+    assert!(repo.repin_approval_root(&pinned, &new_root).unwrap());
+    assert_eq!(root_failures(&audit(&repo)), Vec::new());
 }
 
 #[test]
@@ -733,10 +803,14 @@ fn cancel_during_the_walk_of_main_returns_a_partial_result() {
 }
 
 #[test]
-fn re_pinning_the_approvers_root_changes_only_a_project_that_pinned_one() {
+fn re_pinning_the_approvers_root_changes_only_a_project_pinned_to_the_previous_root() {
     let root = TempDir::new().unwrap();
     let unpinned = enforced_project(&root);
-    assert!(!unpinned.repin_approval_root("new-root").unwrap());
+    assert!(
+        !unpinned
+            .repin_approval_root("old-root", "new-root")
+            .unwrap()
+    );
     let pin = |repo: &ProjectRepo| {
         repo.read_state(|read| read.meta(crate::integrity::APPROVAL_ROOT_KEY_ID_KEY))
             .unwrap()
@@ -745,7 +819,14 @@ fn re_pinning_the_approvers_root_changes_only_a_project_that_pinned_one() {
 
     approved_and_landed(&unpinned, "amber-otter-0001", "alpha", start());
     let first = pin(&unpinned).expect("the first landing pinned the root");
-    assert!(!unpinned.repin_approval_root(&first).unwrap());
-    assert!(unpinned.repin_approval_root("new-root").unwrap());
+    assert!(!unpinned.repin_approval_root(&first, &first).unwrap());
+    // Pinned to another root than the one re-enrolled from: kept.
+    assert!(
+        !unpinned
+            .repin_approval_root("other-root", "new-root")
+            .unwrap()
+    );
+    assert_eq!(pin(&unpinned).as_deref(), Some(first.as_str()));
+    assert!(unpinned.repin_approval_root(&first, "new-root").unwrap());
     assert_eq!(pin(&unpinned).as_deref(), Some("new-root"));
 }

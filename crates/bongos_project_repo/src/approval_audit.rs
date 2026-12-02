@@ -28,7 +28,7 @@ use crate::adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 use crate::approval::ApprovalRecord;
 use crate::changes::{ChangeRow, ChangeState};
 use crate::create::{MAIN_BRANCH, ProjectRepo};
-use crate::git::ListedCommit;
+use crate::git::{GitError, ListedCommit};
 use crate::grants::{APPROVAL_GRANTS_NAMESPACE, grant_kind, key_retired_by, read_grants};
 use crate::integrity::{
     APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY, root_changed, row_state,
@@ -143,6 +143,18 @@ struct AuditSnapshot {
     landed_commits: HashMap<String, LandedCommit>,
     /// The adoption approvals by commit; `None` for one that does not read.
     adopted: HashMap<String, Option<AdoptionRow>>,
+    /// The landing record (current or older) with the lowest generation whose evidence reads
+    /// and names a root: the landing that started evidence.
+    first_landing: Option<FirstLanding>,
+}
+
+/// The landing that started evidence, from its record.
+struct FirstLanding {
+    commit: String,
+    /// The commit `main` was at before it.
+    old: String,
+    root_key_id: String,
+    generation: u64,
 }
 
 /// What a landing record says of the commit it landed.
@@ -174,8 +186,27 @@ fn read_snapshot(read: &StateRead) -> Result<AuditSnapshot> {
     // Newest first: the first record of a change is its current one.
     let mut records = HashMap::new();
     let mut landed_commits = HashMap::new();
+    let mut first_landing: Option<FirstLanding> = None;
     for (change_id, text) in read.landings()? {
         if let Ok(record) = toml::from_str::<LandingRecord>(&text) {
+            let root_key_id = record
+                .evidence
+                .as_deref()
+                .and_then(|text| from_trailer(&parse_trailer_text(text)).ok())
+                .map(|evidence| evidence.root_key_id)
+                .filter(|root| !root.is_empty());
+            if let Some(root_key_id) = root_key_id
+                && first_landing
+                    .as_ref()
+                    .is_none_or(|first| record.generation < first.generation)
+            {
+                first_landing = Some(FirstLanding {
+                    commit: record.commit.clone(),
+                    old: record.old.clone(),
+                    root_key_id,
+                    generation: record.generation,
+                });
+            }
             landed_commits.entry(record.commit).or_insert(LandedCommit {
                 old: record.old,
                 squash: record.squash,
@@ -246,6 +277,7 @@ fn read_snapshot(read: &StateRead) -> Result<AuditSnapshot> {
         .collect();
     let (grants, revocations) = read_grants(read.kv(APPROVAL_GRANTS_NAMESPACE).scan("")?);
     Ok(AuditSnapshot {
+        first_landing,
         landed_commits,
         adopted,
         landings,
@@ -298,6 +330,12 @@ impl ProjectRepo {
         mut progress: impl FnMut(usize, usize),
         cancel: &AtomicBool,
     ) -> Result<ApprovalAudit> {
+        // `main` is read before the store: a landing that finishes between the two reads is in
+        // the store's read but not on the `main` read, never the other way round.
+        let main = self
+            .git
+            .rev_parse(&self.location.repository, MAIN_BRANCH)
+            .await;
         let reader = StateStore::open_reader(&self.location)?;
         let snapshot = reader.read(read_snapshot)?;
         drop(reader);
@@ -338,22 +376,26 @@ impl ProjectRepo {
             }
         }
         if !audit.cancelled {
-            self.audit_main(&snapshot, trusted.as_deref(), cancel, &mut audit)
+            self.audit_main(&snapshot, main, trusted.as_deref(), cancel, &mut audit)
                 .await;
         }
         Ok(audit)
     }
 
-    /// The walk of `main` after the landings. With no `since` nothing is checked. The root of
-    /// the trusted approvers is compared with the first landing's; then `main`, read once, is
-    /// listed along first parents in one `git rev-list` down to the first landing with evidence
-    /// (excluded, with everything before it), and each commit is judged: a landing's commit (and,
-    /// for a landing that did not squash, the commits it brought down to its `old`) is the
-    /// landing pass's; an adopted one is judged by its adoption row; any other one committed at
-    /// or before `since` is pre-feature, and the rest fail. `cancel` is read between commits.
+    /// The walk of `main` (`main`, read once before the store) after the landings. With no
+    /// `since` nothing is checked. The root of the trusted approvers is compared with the
+    /// project's pinned root (or, with no pin, the first landing's); then `main` is listed along
+    /// first parents in one `git rev-list` down to the first landing with evidence (excluded, with
+    /// everything before it, or down to the commit `main` was at before it when `main` was read
+    /// before that landing), and each commit is judged: a landing's commit (and, for a landing
+    /// that did not squash, the commits it brought down to its `old`) is the landing pass's; an
+    /// adopted one is judged by its adoption row; every other one fails. Only when no landing
+    /// started evidence is a commit's own time used: one committed at or before `since` is then
+    /// pre-feature. `cancel` is read between commits.
     async fn audit_main(
         &self,
         snapshot: &AuditSnapshot,
+        main: Result<String, GitError>,
         trusted: Option<&dyn TrustedApprovers>,
         cancel: &AtomicBool,
         audit: &mut ApprovalAudit,
@@ -361,15 +403,7 @@ impl ProjectRepo {
         let Some(since) = snapshot.since else {
             return;
         };
-        // The landing that started evidence: the oldest with evidence from `since` on.
-        let first = snapshot
-            .landings
-            .iter()
-            .filter(|landing| landing.row.updated >= since)
-            .find_map(|landing| match &landing.evidence {
-                Ok(Some(evidence)) => Some((landing, evidence)),
-                _ => None,
-            });
+        let first = snapshot.first_landing.as_ref();
         let failing = |commit: String, at: DateTime<Utc>, reason: &str| AuditedLanding {
             change_id: String::new(),
             commit,
@@ -380,17 +414,22 @@ impl ProjectRepo {
             },
             approvers: Vec::new(),
         };
-        let first_root = first
-            .map(|(_, evidence)| evidence.root_key_id.as_str())
-            .or(snapshot.pinned_root.as_deref());
-        if root_changed(trusted, first_root) {
-            let (commit, at) = first.map_or((String::new(), since), |(landing, _)| {
-                (landing.commit.clone(), landing.row.updated)
-            });
+        // A re-enrolled root that the project pinned again is the root from then on.
+        let expected_root = snapshot
+            .pinned_root
+            .as_deref()
+            .or(first.map(|first| first.root_key_id.as_str()));
+        if root_changed(trusted, expected_root) {
+            let commit = first.map_or_else(String::new, |first| first.commit.clone());
+            let at = snapshot
+                .landings
+                .iter()
+                .find(|landing| !commit.is_empty() && landing.commit == commit)
+                .map_or(since, |landing| landing.row.updated);
             audit.push(failing(commit, at, ROOT_CHANGED_SINCE_FIRST_LANDING));
         }
         let repository = &self.location.repository;
-        let listed = match self.git.rev_parse(repository, MAIN_BRANCH).await {
+        let listed = match main {
             Ok(main) => self.git.rev_list_first_parent(repository, &main).await,
             Err(error) => Err(error),
         };
@@ -403,10 +442,15 @@ impl ProjectRepo {
             }
         };
         // Newest first, down to the first landing with evidence: what lies below it is older.
-        let stop = first.map(|(landing, _)| landing.commit.as_str());
+        // Its `old` stops the walk too, for a `main` read before that landing moved it.
+        let is_stop = |id: &str| {
+            first.is_some_and(|first| {
+                id == first.commit || (!first.old.is_empty() && id == first.old)
+            })
+        };
         let walked: Vec<&ListedCommit> = listed
             .iter()
-            .take_while(|commit| Some(commit.id.as_str()) != stop)
+            .take_while(|commit| !is_stop(&commit.id))
             .collect();
         let mut covered = HashSet::new();
         // The commit `main` was at before the landing last met, while its own commits are met.
@@ -439,7 +483,9 @@ impl ProjectRepo {
                 DateTime::from_timestamp(commit.committed_at, 0).unwrap_or(DateTime::UNIX_EPOCH);
             let state = match snapshot.adopted.get(&commit.id) {
                 Some(Some(row)) => self.adopted_state(snapshot, commit, row, committed_at, trusted),
-                _ if committed_at <= since => LandingState::PreFeature,
+                // A commit's time is its author's to choose: once a landing started evidence,
+                // every commit walked lies above it and none is pre-feature.
+                _ if first.is_none() && committed_at <= since => LandingState::PreFeature,
                 _ => LandingState::Failing {
                     claimed: String::new(),
                     reason: NO_LANDING_RECORD.to_string(),
@@ -472,8 +518,20 @@ impl ProjectRepo {
             claimed: row.name.clone(),
             reason: reason.to_string(),
         };
-        let merge = commit.parents.len() > 1;
-        if merge && commit.parents != [row.base.clone(), row.tip.clone()] {
+        let signed = row
+            .signed
+            .as_deref()
+            .and_then(|line| SignedApproval::from_line(line).ok());
+        // The split's own merge is a merge outside the adopted range: not the tip and not one of
+        // the commits the approval names (an unsigned row names none, so there it is a merge with
+        // the tip as a parent). A merge inside an outside range is judged as any adopted commit.
+        let split_merge = commit.parents.len() > 1
+            && commit.id != row.tip
+            && match &signed {
+                Some(signed) => !signed.statement.adopted.contains(&commit.id),
+                None => commit.parents.contains(&row.tip),
+            };
+        if split_merge && commit.parents != [row.base.clone(), row.tip.clone()] {
             return failing(ADOPTED_MERGE_DIFFERS);
         }
         let Some(line) = row.signed.as_deref() else {
@@ -495,11 +553,11 @@ impl ProjectRepo {
             snapshot.pinned_root.as_deref(),
             &expected,
         );
-        let states_this = SignedApproval::from_line(line).is_ok_and(|signed| {
+        let states_this = signed.is_some_and(|signed| {
             let statement = &signed.statement;
             statement.commit == row.tip
                 && statement.base.as_deref() == Some(row.base.as_str())
-                && (merge || statement.adopted.contains(&commit.id))
+                && (split_merge || statement.adopted.contains(&commit.id))
         });
         match state {
             RowState::Unverified { reason, .. } => failing(reason.text()),
