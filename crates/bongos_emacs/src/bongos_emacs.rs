@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod apply;
 mod browse_kill_ring;
+mod buffer_edges;
 mod comments;
 mod count_adapters;
 mod cursor;
@@ -133,6 +134,7 @@ pub fn init(cx: &mut App) {
     kill_ring_store::init(cx);
     kill_ring_sink::init(cx);
     quit::init(cx);
+    buffer_edges::init(cx);
     prefix_arg::init(cx);
     count_adapters::init(cx);
     cursor::init(cx);

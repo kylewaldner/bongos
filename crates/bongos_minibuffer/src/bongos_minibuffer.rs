@@ -52,6 +52,7 @@ mod session_view;
 mod settings;
 mod strip;
 mod style_command;
+mod undefined_key;
 
 use ::settings::{Settings as _, SettingsStore};
 use command_palette_hooks::CommandPaletteFilter;
@@ -71,6 +72,7 @@ pub use session::{
 pub use session_view::SessionView;
 pub use settings::MinibufferSettings;
 pub use strip::{Minibuffer, minibuffer_for_window};
+pub use undefined_key::init_undefined_keys;
 
 /// The namespace of the minibuffer actions, hidden while `minibuffer.enabled_for` is empty.
 pub const NAMESPACE: &str = "minibuffer";
@@ -88,6 +90,7 @@ pub fn init(cx: &mut App) {
     strip::init(cx);
     echo::init(cx);
     hint::init(cx);
+    undefined_key::init_undefined_keys(cx);
     sync(cx);
     cx.observe_global::<SettingsStore>(sync).detach();
     register_actions(cx);
