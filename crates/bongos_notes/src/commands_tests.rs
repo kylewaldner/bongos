@@ -245,18 +245,6 @@ impl Scene {
         self.cx.update(|_, cx| cx.write_to_clipboard(item));
     }
 
-    fn active_path(&mut self) -> Option<PathBuf> {
-        self.workspace.read_with(&self.cx, |workspace, cx| {
-            let item = workspace.active_item(cx)?;
-            item.downcast::<Editor>()?;
-            let project_path = item.project_path(cx)?;
-            workspace
-                .project()
-                .read(cx)
-                .absolute_path(&project_path, cx)
-        })
-    }
-
     async fn wait_open(&mut self, path: &Path) {
         let workspace = self.workspace.clone();
         let path = path.to_path_buf();

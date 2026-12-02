@@ -644,14 +644,15 @@ fn save_link(state: &SharedLink, title: String, kind: LinkKind, window: &mut Win
     };
     let title = title.trim();
     let pending = title.is_empty();
+    let title = if pending {
+        url.clone()
+    } else {
+        title.to_string()
+    };
     let mut link = NoteLink {
         schema: 1,
-        url: url.clone(),
-        title: if pending {
-            url.clone()
-        } else {
-            title.to_string()
-        },
+        url,
+        title,
         kind: Some(kind),
         added: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         extra: Default::default(),
