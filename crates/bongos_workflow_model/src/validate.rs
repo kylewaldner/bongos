@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Component, Path};
 
-use crate::failure::{FailureClass, FailureReason};
 use crate::definition::{
     AgentKind, CHECKS_PROGRAM, Definition, EndKind, FieldType, NO_VERDICT, Node, NodeKind, Outcome,
     OutputField, Route, Scope, Target, checks_output,
 };
+use crate::failure::{FailureClass, FailureReason};
 
 /// The program nodes bongos ships, named by `use`.
 pub const SHIPPED_PROGRAMS: &[&str] = &[

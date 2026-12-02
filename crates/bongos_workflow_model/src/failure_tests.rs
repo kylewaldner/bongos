@@ -71,16 +71,47 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 41] = [
 #[allow(dead_code)]
 fn every_variant_is_named(reason: FailureReason) {
     match reason {
-        NodeOutputInvalid | AgentExitedNonzero | ProgramExitedNonzero | ProgramResultInvalid
-        | TurnCapHit | CostCapHit | TimeCapHit | OutputCapHit | PermissionDenied
-        | AgentNotInstalledOrLoggedOut | ProgramInterpreterMissing | McpServerUnavailable
-        | WorktreeUnavailable | MergeConflict | NoRouteForResult | LoopBoundReached
-        | BranchLimitExceeded | WaitTimedOut | GateCancelled | OutcomePromisedNotDelivered
-        | InterruptedNotResumed | FailureEndReached | CheckNoVerdict | SandboxRequired
-        | SandboxRefused | GraphEditRefused | PartlyMerged | PoolRefused | ProfileVerifyFailed
-        | UsageLimit | DiskBelowFloor | MountMissing | NetworkUnavailable | PoolUnavailable
-        | ClaimNotVerified | NoProgress | ChecksNotSatisfied | UnfinishedWork
-        | VerificationFailed | PolicyUnenforced | ProgramDeclared => {}
+        NodeOutputInvalid
+        | AgentExitedNonzero
+        | ProgramExitedNonzero
+        | ProgramResultInvalid
+        | TurnCapHit
+        | CostCapHit
+        | TimeCapHit
+        | OutputCapHit
+        | PermissionDenied
+        | AgentNotInstalledOrLoggedOut
+        | ProgramInterpreterMissing
+        | McpServerUnavailable
+        | WorktreeUnavailable
+        | MergeConflict
+        | NoRouteForResult
+        | LoopBoundReached
+        | BranchLimitExceeded
+        | WaitTimedOut
+        | GateCancelled
+        | OutcomePromisedNotDelivered
+        | InterruptedNotResumed
+        | FailureEndReached
+        | CheckNoVerdict
+        | SandboxRequired
+        | SandboxRefused
+        | GraphEditRefused
+        | PartlyMerged
+        | PoolRefused
+        | ProfileVerifyFailed
+        | UsageLimit
+        | DiskBelowFloor
+        | MountMissing
+        | NetworkUnavailable
+        | PoolUnavailable
+        | ClaimNotVerified
+        | NoProgress
+        | ChecksNotSatisfied
+        | UnfinishedWork
+        | VerificationFailed
+        | PolicyUnenforced
+        | ProgramDeclared => {}
     }
 }
 
@@ -176,7 +207,10 @@ fn failures_differing_only_in_digits_and_paths_share_a_key() {
     let second = Failure::new(DiskBelowFloor, Some(NodeKey::new("build", 12)), "/var/x");
     assert_eq!(first.key, second.key);
     assert_eq!(first.key, "environment:disk below floor:build##");
-    assert_ne!(first.key, Failure::new(NoProgress, first.node.clone(), "").key);
+    assert_ne!(
+        first.key,
+        Failure::new(NoProgress, first.node.clone(), "").key
+    );
     assert_eq!(
         crate::failure::same_failure_key(NoProgress, Task, None),
         "task:no progress:"

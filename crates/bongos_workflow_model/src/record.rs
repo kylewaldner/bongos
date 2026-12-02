@@ -1180,7 +1180,9 @@ fn apply(state: &mut RunState, event: &Event) {
             prune_consent(state);
         }
         Event::Held { key, failure } => {
-            state.held.insert(key.clone(), with_key(&Some(failure.clone())).unwrap());
+            state
+                .held
+                .insert(key.clone(), with_key(&Some(failure.clone())).unwrap());
             prune_consent(state);
         }
         Event::Interrupted { keys } => {

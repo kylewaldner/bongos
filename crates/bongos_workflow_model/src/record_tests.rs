@@ -1538,10 +1538,7 @@ fn an_old_record_without_a_key_replays_with_one() {
     let event: Event = serde_json::from_str(old).unwrap();
     let state = replay(&[event]);
     let (_, failure) = state.ended.unwrap();
-    assert_eq!(
-        failure.unwrap().key,
-        "environment:disk below floor:plan##"
-    );
+    assert_eq!(failure.unwrap().key, "environment:disk below floor:plan##");
 }
 
 #[test]

@@ -916,15 +916,10 @@ impl RunView {
                     .as_ref()
                     .map(|reason| Label::new(reason.clone()).color(Color::Warning)),
             )
-            .children(
-                snapshot
-                    .failure
-                    .as_ref()
-                    .map(|failure| {
-                        let class = snapshot.failure_class.map_or("", |class| class.label());
-                        Label::new(format!("Failed ({class}): {failure}")).color(Color::Error)
-                    }),
-            )
+            .children(snapshot.failure.as_ref().map(|failure| {
+                let class = snapshot.failure_class.map_or("", |class| class.label());
+                Label::new(format!("Failed ({class}): {failure}")).color(Color::Error)
+            }))
             .children(snapshot.refusal.as_ref().map(|problems| {
                 v_flex()
                     .child(

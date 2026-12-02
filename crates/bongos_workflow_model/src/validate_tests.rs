@@ -1379,7 +1379,11 @@ fn declared_failure_reasons_parse_and_validate() {
         definition.failure_reasons[0].wait,
         Some(crate::failure::FailureWait::Wait)
     );
-    assert!(!has_errors(&diagnostics(&text)), "{}", render(&diagnostics(&text)));
+    assert!(
+        !has_errors(&diagnostics(&text)),
+        "{}",
+        render(&diagnostics(&text))
+    );
 }
 
 #[test]
@@ -1398,5 +1402,10 @@ fn reclassifying_a_built_in_failure_reason_is_an_error() {
 #[test]
 fn a_wait_needs_the_environment_class() {
     let text = with_failure_reasons("bad_data = { class = \"task\", wait = \"ask\" }");
-    assert_error(&text, None, "bad_data", "only valid for the environment class");
+    assert_error(
+        &text,
+        None,
+        "bad_data",
+        "only valid for the environment class",
+    );
 }
