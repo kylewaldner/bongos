@@ -248,7 +248,10 @@ fn a_cleared_gate_wait_after_a_task_failure_still_counts_that_failure_against_re
         },
     ];
     let state = replay(&events);
-    assert!(state.env_waited_finishes.is_empty(), "a task failure counts");
+    assert!(
+        state.env_waited_finishes.is_empty(),
+        "a task failure counts"
+    );
     assert_eq!(
         step(&definition, &state, &limits, 6),
         [Command::Start(key("work"))]

@@ -1257,8 +1257,8 @@ pub fn replay(events: &[Event]) -> RunState {
             retry_pending = true;
         }
         if retry_pending
-            && let Event::NodeStarted { key, .. }
-            | Event::EnvWaitStarted { key: Some(key), .. } = event
+            && let Event::NodeStarted { key, .. } | Event::EnvWaitStarted { key: Some(key), .. } =
+                event
         {
             let failed = state
                 .finished
@@ -1553,10 +1553,13 @@ fn apply(state: &mut RunState, event: &Event) {
                         .finished
                         .iter()
                         .rposition(|finished| &finished.key == key)
-                    && state.finished[index].failure.as_ref().is_some_and(|failure| {
-                        failure.class == FailureClass::Environment
-                            || failure.reason == FailureReason::CheckNoVerdict
-                    })
+                    && state.finished[index]
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| {
+                            failure.class == FailureClass::Environment
+                                || failure.reason == FailureReason::CheckNoVerdict
+                        })
                 {
                     state.env_waited_finishes.insert(index);
                 }
