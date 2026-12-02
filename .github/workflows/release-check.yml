@@ -8,8 +8,17 @@
 #   2. preinstalled software removed, a 16 GB swap file
 #   3. the release tarball (script/bongos/bundle-linux, CARGO_BUILD_JOBS=2), uploaded as an artifact
 #   4. smoke on that binary
-#   5. the whole suite in one build, incremental off, with the software Vulkan driver
-#   6. the perf tests
+#   5. headless-verify: the commit's own script/bongos/headless-verify on the unpacked release directory, run only when
+#      the commit has that executable script (else the step passes as not-configured)
+#   6. the whole suite in one build, incremental off, with the software Vulkan driver
+#   7. the perf tests
+# Then, only when the verdict is a pass and the runner switch release_publish is on, a separate `publish` job (the only
+# one with contents: write) tags the commit with the next vMAJOR.MINOR.PATCH and publishes the tarball this run built
+# and tested as the latest GitHub release. The version comes from the existing v* tags and the release notes of the
+# pull requests since the last one (an `- Added` note bumps the minor number, anything else the patch number; the
+# first release is v0.1.0; only the owner changes the major number, by making a tag). The tag is made with this
+# workflow's GITHUB_TOKEN, whose events start no workflow run, so release.yml (on v* tags) does not run for it. A
+# failed or no-verdict check publishes nothing; its tarball stays a 14-day artifact.
 # The decisions and the records are the coordination repository's autopilot/runner/release_job.py (cloned to
 # $RUNNER_TEMP/coord, outside the workspace). With the runner switch release_is_authority off (its default) the job
 # only writes one outcome row: it files nothing and writes no shared record.
@@ -72,6 +81,11 @@ jobs:
     name: release check
     runs-on: ubuntu-22.04
     timeout-minutes: 345
+    # the final step's decision; empty when an older release_job.py wrote none (then nothing is published)
+    outputs:
+      publish: ${{ steps.final.outputs.publish }}
+      version: ${{ steps.final.outputs.version }}
+      notes_b64: ${{ steps.final.outputs.notes_b64 }}
     env:
       # the pipeline tools act as this run (never as the runner's host)
       BONGOS_RUNNER_MODE: '1'
@@ -357,6 +371,14 @@ jobs:
         timeout-minutes: 70
         run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" step smoke
 
+      # The verdict is in the step's record (the final step reads it); continue-on-error only keeps an older
+      # release_job.py without this step name from failing the job (its final step then counts the step as absent).
+      - name: Headless verify of the release
+        if: steps.notes.outputs.run == 'true'
+        timeout-minutes: 25
+        continue-on-error: true
+        run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" step headless-verify
+
       - name: Run the whole suite
         if: steps.notes.outputs.run == 'true'
         timeout-minutes: 240
@@ -410,6 +432,7 @@ jobs:
           retention-days: 14
 
       - name: Final step
+        id: final
         if: always() && github.run_attempt == '1'
         env:
           GH_TOKEN: ${{ secrets.COORD_TOKEN }}
@@ -427,3 +450,69 @@ jobs:
           swapon --show || true
           df -h /
           exit "$rc"
+
+  # A GitHub release of the build that passed: the tarball of this run (never rebuilt), tagged with the version the
+  # check computed. Only this job can write to the repository; it runs nothing from the checked commit.
+  publish:
+    name: publish the release
+    needs: release
+    if: needs.release.outputs.publish == 'true' && github.run_attempt == 1 && (inputs.state_prefix || '') == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      BONGOS_RUNNER_MODE: '1'
+      AUTOPILOT_RUNNER_ACTOR: run ${{ github.run_id }}
+    steps:
+      - name: Refuse a re-run and export the settings
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_ATTEMPT" != 1 ]; then
+            echo "::error::run attempt $RUN_ATTEMPT: re-runs are refused; start a new run instead"
+            exit 1
+          fi
+          if [ -n "${ANTHROPIC_API_KEY+set}" ]; then
+            echo "::error::ANTHROPIC_API_KEY is set; no pipeline job ever has it"
+            exit 1
+          fi
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          {
+            echo "AUTOPILOT_COORD_REF=$IN_COORD_REF"
+            echo "AUTOPILOT_APP_BASE=$IN_APP_BASE"
+            echo "AUTOPILOT_STATE_PREFIX=$IN_STATE_PREFIX"
+            echo "AUTOPILOT_PRIVATE=$RUNNER_TEMP/coord"
+            echo "RELEASE_SHA=$IN_SHA"
+            echo "PUBLISH_DIR=$RUNNER_TEMP/publish-artifact"
+            echo "PUBLISH_STAGE=$RUNNER_TEMP/publish-stage"
+          } >> "$GITHUB_ENV"
+
+      # The same commands as the release job's step of the same name.
+      - name: Clone the coordination repository
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: |
+          set -euo pipefail
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          rm -rf "$AUTOPILOT_PRIVATE"
+          git clone --quiet --branch "$AUTOPILOT_COORD_REF" "https://github.com/$COORD_REPO.git" "$AUTOPILOT_PRIVATE"
+          test -f "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py"
+          git -C "$AUTOPILOT_PRIVATE" log -1 --format='pipeline code at %h'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bongos-linux-x86_64-${{ env.IN_SHA }}
+          path: ${{ runner.temp }}/publish-artifact
+
+      # Refuses an existing tag of the version (a tag is never moved) and a higher version made meanwhile.
+      - name: Tag and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+          PUBLISH_VERSION: ${{ needs.release.outputs.version }}
+          PUBLISH_NOTES_B64: ${{ needs.release.outputs.notes_b64 }}
+        run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" publish
