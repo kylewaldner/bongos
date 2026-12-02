@@ -902,7 +902,7 @@ Chords that macOS or the app swallow are different under Command as Meta: a Comm
 | M-g n, M-g p | next-error, previous-error (the next and previous diagnostic) |
 | M-a, M-e | backward-sentence, forward-sentence (with the region active they extend it) |
 | C-M-f, C-M-b | forward-sexp, backward-sexp |
-| M-,  | xref-go-back |
+| M-, | xref-go-back |
 | C-M-v, C-M-S-v | scroll-other-window, scroll-other-window-down |
 | C-l, M-r | recenter, reposition |
 | C-s, C-r | isearch |
@@ -919,7 +919,7 @@ Chords that macOS or the app swallow are different under Command as Meta: a Comm
 | M-Y | browse-kill-ring: pick an entry from the kill ring in the minibuffer strip |
 | M-k | kill-sentence |
 | M-/ | dabbrev-expand: complete the word before the cursor from words in the buffer |
-| M-h, M-@, C-M-@ | mark-paragraph (`C-c h` is the stand-in), mark-word, mark-sexp |
+| M-h, M-@, C-M-@ | mark-paragraph (on macOS, `C-c h` is the stand-in), mark-word, mark-sexp |
 | M-\ | delete-horizontal-space |
 | M-j, C-M-j | default-indent-new-line (continues a comment) |
 | C-M-\ | indent-region |

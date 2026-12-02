@@ -73,10 +73,15 @@ save_and_expect 'base\n// One two.\n// fooBar fooBar\n'
 closed=$(bottom_hash)
 act keys alt+g g
 type_text 1
+wait_for_settled
 open=$(bottom_hash)
 [ "$open" != "$closed" ] || fail "M-g g changed nothing at the bottom of the window"
 act keys Return
+wait_for_settled
 [ "$(bottom_hash)" != "$open" ] || fail "Enter did not close the goto-line prompt"
+# The prompt is closed and the cursor moved to line 1: a typed character lands at the start of it.
+type_text x
+save_and_expect 'xbase\n// One two.\n// fooBar fooBar\n'
 
 quit_app
 
