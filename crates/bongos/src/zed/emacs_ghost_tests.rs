@@ -1104,8 +1104,18 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, &str)] = &[
     ("macos", "emacs::KeyboardQuit", "ctrl-g", PREFIX_KEPT),
     ("linux", "emacs::KillLine", "ctrl-k", PREFIX_KEPT),
     ("linux", "keymap_editor::CopyAction", "ctrl-c", PREFIX_KEPT),
-    ("linux", "keymap_editor::OpenCreateKeybindingModal", "ctrl-k", PREFIX_KEPT),
-    ("macos", "keymap_editor::OpenCreateKeybindingModal", "super-k", PREFIX_KEPT),
+    (
+        "linux",
+        "keymap_editor::OpenCreateKeybindingModal",
+        "ctrl-k",
+        PREFIX_KEPT,
+    ),
+    (
+        "macos",
+        "keymap_editor::OpenCreateKeybindingModal",
+        "super-k",
+        PREFIX_KEPT,
+    ),
     ("linux", "markdown::Copy", "ctrl-c", PREFIX_KEPT),
     ("linux", "markdown::CopyAsMarkdown", "ctrl-c", PREFIX_KEPT),
     ("both", "menu::Cancel", "ctrl-c", PREFIX_KEPT),
@@ -1116,10 +1126,20 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, &str)] = &[
     ("macos", "pane::SplitUp", "super-k", PREFIX_KEPT),
     ("linux", "project_panel::Copy", "ctrl-c", PREFIX_KEPT),
     ("both", "query_replace::Help", "ctrl-h", PREFIX_KEPT),
-    ("macos", "recent_projects::ToggleActionsMenu", "super-k", PREFIX_KEPT),
+    (
+        "macos",
+        "recent_projects::ToggleActionsMenu",
+        "super-k",
+        PREFIX_KEPT,
+    ),
     ("macos", "terminal::Clear", "super-k", PREFIX_KEPT),
     ("both", "terminal::SendKeystroke", "ctrl-c", PREFIX_KEPT),
-    ("linux", "variable_list::CopyVariableValue", "ctrl-c", PREFIX_KEPT),
+    (
+        "linux",
+        "variable_list::CopyVariableValue",
+        "ctrl-c",
+        PREFIX_KEPT,
+    ),
 ];
 
 /// The reason for the entries above: the key also starts an inherited chord that the drops
@@ -1161,22 +1181,19 @@ fn hint_for(
                 .predicate()
                 .is_none_or(|predicate| predicate.depth_of(contexts).is_some())
         })
-        .filter(|binding| {
-            let (bindings, _) = resolver.0.bindings_for_input(&strokes_of(binding), contexts);
+        .rfind(|binding| {
+            let (bindings, _) = resolver
+                .0
+                .bindings_for_input(&strokes_of(binding), contexts);
             bindings
                 .first()
                 .is_some_and(|first| first.action().partial_eq(action))
         })
-        .next_back()
         .cloned()
 }
 
 /// Whether the action has any binding enabled in the path.
-fn has_binding_in(
-    resolver: &Resolver,
-    action: &dyn gpui::Action,
-    contexts: &[KeyContext],
-) -> bool {
+fn has_binding_in(resolver: &Resolver, action: &dyn gpui::Action, contexts: &[KeyContext]) -> bool {
     resolver.0.bindings_for_action(action).any(|binding| {
         binding
             .predicate()
@@ -1267,9 +1284,9 @@ fn covers_platform(entry: &str, platform: &str) -> bool {
 }
 
 fn known_mismatch(platform: &str, action: &str, keys: &str) -> bool {
-    KNOWN_HINT_MISMATCHES.iter().any(|known| {
-        covers_platform(known.0, platform) && known.1 == action && known.2 == keys
-    })
+    KNOWN_HINT_MISMATCHES
+        .iter()
+        .any(|known| covers_platform(known.0, platform) && known.1 == action && known.2 == keys)
 }
 
 fn assert_hints_resolve(macos: bool, meta: MetaModifier, cx: &mut TestAppContext) {
@@ -1279,7 +1296,7 @@ fn assert_hints_resolve(macos: bool, meta: MetaModifier, cx: &mut TestAppContext
     assert!(checked > 100, "only {checked} hints were checked");
     let unknown: Vec<String> = mismatches
         .iter()
-        .filter(|(action, stack, keys, _)| !known_mismatch(platform, action, keys))
+        .filter(|(action, _, keys, _)| !known_mismatch(platform, action, keys))
         .map(|(action, stack, keys, runs)| {
             format!("{platform} {action} shows {keys:?} in {stack}, which runs: {runs}")
         })
@@ -1319,7 +1336,14 @@ async fn the_hint_check_reports_a_ghost(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     // Unfiltered, the inherited rows return, and some hint runs another action first.
     let parts = cx.update(|cx| {
-        load_parts(BaseKeymap::Emacs, false, false, MetaModifier::Alt, false, cx)
+        load_parts(
+            BaseKeymap::Emacs,
+            false,
+            false,
+            MetaModifier::Alt,
+            false,
+            cx,
+        )
     });
     let resolver = Resolver::new(&parts);
     let contexts: Vec<KeyContext> = ["Workspace", "Pane", "Terminal"]
