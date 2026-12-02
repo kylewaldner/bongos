@@ -3,7 +3,7 @@ use std::path::Path;
 
 use bongos_work_model::notes::default_note;
 
-use crate::{LinkKind, NoteLink, add_link, create_note, rename_title, scan};
+use crate::{LinkKind, NoteLink, add_link, create_note, rename_title, scan, set_default};
 
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -85,6 +85,14 @@ fn rename_changes_heading_and_keeps_body_and_path() {
         .map(|entry| file_name(&entry.expect("entry").path()))
         .collect();
     assert_eq!(names, vec!["n.md".to_string()]);
+
+    let long = temp.path().join("long.md");
+    fs::write(&long, format!("# {}\r\nrest\n", "x".repeat(70 * 1024))).expect("write");
+    rename_title(&long, "Short").expect("rename long");
+    assert_eq!(
+        fs::read_to_string(&long).expect("read"),
+        "# Short\r\nrest\n"
+    );
 }
 
 #[test]
@@ -122,6 +130,20 @@ fn add_link_writes_a_cat_readable_record() {
     let again = add_link(dir, &link, &[]).expect("again");
     assert_eq!(file_name(&again), "spec-2.link.toml");
     assert_eq!(scan(dir).entries.len(), 2);
+}
+
+#[test]
+fn set_default_keeps_unparsable_manifest() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    fs::create_dir_all(dir.join("notes")).expect("notes dir");
+    let manifest = dir.join("notes/.notes.toml");
+    let original = b"default = [not toml\nkeep = \"me\"\n";
+    fs::write(&manifest, original).expect("write");
+    assert!(set_default(dir, Some("a.md")).is_err());
+    assert_eq!(fs::read(&manifest).expect("read"), original);
+    assert!(create_note(dir, "First", &[], false).is_err());
+    assert_eq!(fs::read(&manifest).expect("read"), original);
 }
 
 #[test]

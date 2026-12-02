@@ -34,6 +34,10 @@ pub fn create_note(
         .entries
         .iter()
         .any(|entry| entry.path.ends_with(".md"));
+    if is_first {
+        // Fail before publishing anything when the manifest cannot be updated afterwards.
+        read_manifest(dir)?;
+    }
     let title = clean_title(title);
     let name = if is_first {
         let base = if is_project { "project" } else { "task" };
@@ -78,13 +82,26 @@ pub fn rename_title(path: &Path, title: &str) -> io::Result<()> {
     let mut output = Vec::with_capacity(bytes.len() + title.len() + 4);
     match find_heading(valid) {
         Some((start, end, hashes_start, hashes_end)) => {
-            let line = &valid[start..end];
-            let ending = &line[line.trim_end_matches(['\n', '\r']).len()..];
+            // A heading line cut by the end of the window runs on to the next newline.
+            let end = if end == valid.len() && !valid.ends_with('\n') {
+                bytes[end..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(bytes.len(), |offset| end + offset + 1)
+            } else {
+                end
+            };
+            let line = &bytes[start..end];
+            let content_len = line
+                .iter()
+                .rposition(|&byte| byte != b'\n' && byte != b'\r')
+                .map_or(0, |index| index + 1);
+            let ending = &line[content_len..];
             output.extend_from_slice(&bytes[..start]);
             output.extend_from_slice(&bytes[hashes_start..hashes_end]);
             output.push(b' ');
             output.extend_from_slice(title.as_bytes());
-            output.extend_from_slice(ending.as_bytes());
+            output.extend_from_slice(ending);
             output.extend_from_slice(&bytes[end..]);
         }
         None => {
@@ -100,12 +117,23 @@ pub fn rename_title(path: &Path, title: &str) -> io::Result<()> {
 pub fn set_default(dir: &Path, relative: Option<&str>) -> io::Result<()> {
     let notes = dir.join(NOTES_DIR);
     fs::create_dir_all(&notes)?;
-    let mut manifest = NotesManifest::read(dir).unwrap_or_default();
+    let mut manifest = read_manifest(dir)?;
     manifest.default = Some(relative.unwrap_or("").to_string());
     let text = manifest
         .to_toml_string()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     write_atomic(&notes.join(NOTES_MANIFEST), text.as_bytes())
+}
+
+/// Reads the manifest of `dir`: defaults when the file does not exist, an error when it cannot be
+/// read or parsed, so a file the user wrote is never replaced by defaults.
+fn read_manifest(dir: &Path) -> io::Result<NotesManifest> {
+    match fs::read_to_string(dir.join(NOTES_DIR).join(NOTES_MANIFEST)) {
+        Ok(text) => NotesManifest::parse(&text)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(NotesManifest::default()),
+        Err(error) => Err(error),
+    }
 }
 
 /// The byte range of the first ATX heading line of `text` (start, end including its line ending)
