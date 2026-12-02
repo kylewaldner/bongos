@@ -1728,6 +1728,8 @@ mod run_view_tests;
 mod runs_panel_tests;
 #[path = "start_preflight_tests.rs"]
 mod start_preflight_tests;
+#[path = "start_refusal_tests.rs"]
+mod start_refusal_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
 

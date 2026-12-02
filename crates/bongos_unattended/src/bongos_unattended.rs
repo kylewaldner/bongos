@@ -4,11 +4,17 @@
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod start_refusal_tests;
+#[cfg(test)]
 mod wait_command_tests;
 #[cfg(test)]
 mod wait_participant_tests;
 
 use std::rc::Rc;
+
+use bongos_workflow::{OnRefusal, StartRefusalPolicy};
+use bongos_workflow_model::Failure;
+use bongos_workflow_model::record::RunToml;
 
 use bongos_engine_host::{WriterParticipant as _, WriterParticipants};
 use bongos_work::OpenProjectRepos;
@@ -47,10 +53,12 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
         .and_then(|registration| registration.participant.clone())
 }
 
-/// Registers the unattended runs settings and the `wait` host command (which refuses while the
-/// setting is off), and the writer participant once `unattended_runs.enabled` is on.
+/// Registers the unattended runs settings, the choice of what a refused start becomes and the
+/// `wait` host command (which refuses while the setting is off), and the writer participant once
+/// `unattended_runs.enabled` is on.
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
+    StartRefusalPolicy::set(start_refusal, cx);
     wait_command::register_host_command(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
@@ -80,5 +88,15 @@ pub fn register_participant(participant: UnattendedParticipant, cx: &mut App) {
         .collect();
     for project in writers {
         participant.started(&project, cx);
+    }
+}
+
+/// A run the start preflight refused waits on the environment while unattended runs are on, so
+/// it goes on by itself once the environment is fixed; off, it ends as before.
+fn start_refusal(_run: &RunToml, _failure: &Failure, cx: &App) -> OnRefusal {
+    if UnattendedRunsSettings::get_global(cx).enabled {
+        OnRefusal::Wait
+    } else {
+        OnRefusal::End
     }
 }

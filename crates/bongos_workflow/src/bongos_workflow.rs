@@ -45,6 +45,7 @@ mod settings;
 pub mod shipped;
 pub mod sources;
 mod start_preflight;
+pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
 pub mod task_link;
@@ -63,8 +64,8 @@ pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
-    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, WorkflowEngine,
-    live_run_index,
+    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,
+    WorkflowEngine, live_run_index,
 };
 pub use env_waits::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck,
@@ -84,6 +85,7 @@ pub use start_preflight::{
     ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
     refused_problems, summary as refusal_summary,
 };
+pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
 pub use status_item::WorkflowStatus;
 pub use summary::{SummaryFacts, SummaryLine, SummaryLines};
 

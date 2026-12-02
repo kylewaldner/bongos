@@ -535,9 +535,30 @@ fn start(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) {
-    let message = match engine.start(request, cx) {
-        Ok(_) => "Workflow run started".to_string(),
-        Err(refusal) => refusal.to_string(),
+    let run = match engine.start(request, cx) {
+        Ok(run) => run,
+        Err(refusal) => {
+            show_toast(workspace, refusal.to_string(), cx);
+            return;
+        }
     };
-    show_toast(workspace, message, cx);
+    // The toast says how the start settled: a start held for its preflight answers once the
+    // preflight did.
+    let started = engine.started(&run);
+    cx.spawn(async move |workspace, cx| {
+        let message = start_toast(started.await);
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .ok();
+    })
+    .detach();
+}
+
+/// The start toast's text for how a start settled.
+pub(crate) fn start_toast(outcome: Result<crate::StartOutcome, String>) -> String {
+    match outcome {
+        Ok(crate::StartOutcome::Started) => "Workflow run started".to_string(),
+        Ok(crate::StartOutcome::Waiting(text)) => text,
+        Err(refusal) => refusal,
+    }
 }
