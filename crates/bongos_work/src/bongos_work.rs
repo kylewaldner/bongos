@@ -81,7 +81,7 @@ pub use project_repos::{
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
-    ActiveRun, DoneHoldRefresher, DoneHoldSource, DoneHolds, LiveModes, LiveModesRegistry,
+    ActiveRun, ChatStartHook, ChatStarted, ChatStartHooks, DoneHoldRefresher, DoneHoldSource, DoneHolds, LiveModes, LiveModesRegistry,
     LiveModesSource, NeedsYou, NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource,
     RunStart, observe_view_opened,
 };

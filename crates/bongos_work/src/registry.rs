@@ -20,11 +20,13 @@
 //! update of the store.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_work_model::rollup::{self, Rollup};
-use gpui::{App, Context, Global, SharedString};
+use gpui::{App, Context, Global, SharedString, Window};
+use workspace::Workspace;
 
 use crate::{WorkStore, WorkStoreEvent};
 
@@ -177,6 +179,60 @@ impl RowChipsRegistry {
             .into_iter()
             .flat_map(|source| source.chips(task_id, cx))
             .collect()
+    }
+}
+
+/// A chat that was just shown in the workspace, as the chat hooks see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatStarted {
+    pub task_id: String,
+    /// The directory of the task or project the chat belongs to.
+    pub scope_dir: PathBuf,
+    /// Whether the chat was resumed rather than newly started.
+    pub resumed: bool,
+}
+
+/// What runs when a chat is shown after it was started or resumed.
+pub type ChatStartHook = Rc<dyn Fn(&ChatStarted, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+#[derive(Default)]
+struct ChatStartHookList(Vec<(String, ChatStartHook)>);
+
+impl Global for ChatStartHookList {}
+
+/// The hooks run when a chat is started or resumed and shown. Revealing a chat that already runs
+/// does not run them. A namespace for the global registry.
+pub struct ChatStartHooks;
+
+impl ChatStartHooks {
+    /// Adds the hook `name`, replacing one of the same name.
+    pub fn add(name: &str, hook: ChatStartHook, cx: &mut App) {
+        let hooks = cx.default_global::<ChatStartHookList>();
+        hooks.0.retain(|(existing, _)| existing != name);
+        hooks.0.push((name.to_string(), hook));
+    }
+
+    /// Removes the hook `name`.
+    pub fn remove(name: &str, cx: &mut App) {
+        cx.default_global::<ChatStartHookList>()
+            .0
+            .retain(|(existing, _)| existing != name);
+    }
+
+    /// Runs every hook, in the order they were added.
+    pub fn notify(
+        started: &ChatStarted,
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let hooks: Vec<_> = cx
+            .try_global::<ChatStartHookList>()
+            .map(|hooks| hooks.0.iter().map(|(_, hook)| hook.clone()).collect())
+            .unwrap_or_default();
+        for hook in hooks {
+            hook(started, workspace, window, cx);
+        }
     }
 }
 
