@@ -259,6 +259,23 @@ impl Store {
     pub fn manifest_path(&self, project: &str, slug: &str) -> Result<PathBuf> {
         Ok(self.profile_dir(project, slug)?.join(MANIFEST_FILE))
     }
+
+    /// The slugs of the profiles of `project` that have a manifest here, in order.
+    pub fn installed_slugs(&self, project: &str) -> Result<Vec<String>> {
+        let dir = self.project_dir(project)?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut slugs: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| is_slug(name) && dir.join(name).join(MANIFEST_FILE).is_file())
+            .collect();
+        slugs.sort();
+        Ok(slugs)
+    }
 }
 
 /// Whether `text` is a profile slug: `[a-z0-9][a-z0-9-]*`.

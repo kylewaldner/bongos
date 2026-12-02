@@ -9,21 +9,42 @@
 //!   profile, the environment facts and the last verify, with no secret value.
 //! - `project profile: install` picks a profile of master and opens its confirmation view
 //!   (see [`crate::install_view`]); a prefix argument opens it to show only.
+//! - `project profile: status` opens the view of the active project profile
+//!   ([`crate::view::ProjectProfileView`]); `project profile: show changes` lists what a landed
+//!   change left undone on this machine ([`crate::changes`]).
+//! - `project profile: new` makes a working copy holding a copy of the active project profile
+//!   (or a skeleton) and opens its `profile.toml`; `project profile: show` opens a project
+//!   profile of master read-only; `project profile: validate` lists the problems of the working
+//!   copy of the focused editor, else of master ([`crate::authoring`]).
+//!
+//! The handlers that change something take the person from the window's action: `new` builds its
+//! context with `Context::at_keyboard(PersonAtKeyboard::from_action(window, cx))`.
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bongos_lanes::open_text_buffer;
+use bongos_project_repo::{ChangeFilter, ProjectRepositorySettings, clean_name};
+use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_work_model::PersonAtKeyboard;
+use bongos_work_model::commands::Context as WorkContext;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action as _, App, Context, Window};
+use editor::Editor;
+use gpui::{Action as _, App, AppContext as _, AsyncWindowContext, Context, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::ProjectProfileSettings;
-use crate::install_view::project_profile_install;
+use crate::authoring::{self, Folders};
+use crate::commits::CommitProfiles;
+use crate::install_view::{profile_choices, project_profile_install};
+use crate::lane_source::ProfileLaneSource;
+use crate::problems_view::{ProblemsView, project_profile_problems};
 use crate::profiles::ProjectProfiles;
 use crate::verify::VerifyScope;
+use crate::view::project_profile_status;
 
 pub mod project_profile {
     use gpui::actions;
@@ -40,6 +61,20 @@ pub mod project_profile {
             /// Picks a project profile of master and shows what installing it does, for review
             /// and confirmation; with a prefix argument it only shows it.
             Install,
+            /// Shows the status of the active project profile: what is installed, the last
+            /// verify, the effective values and what a landed change left undone.
+            Status,
+            /// Lists the differences between master's active project profile and what is
+            /// installed on this machine.
+            ShowChanges,
+            /// Makes a working copy holding a copy of the active project profile, or a
+            /// skeleton, and opens its profile.toml.
+            New,
+            /// Opens a project profile of master, read-only.
+            Show,
+            /// Lists the problems of the project profiles of the working copy of the focused
+            /// editor, else of master.
+            Validate,
         ]
     );
 }
@@ -101,6 +136,13 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project_profile::DeepVerify>(),
         TypeId::of::<project_profile::Dump>(),
         TypeId::of::<project_profile::Install>(),
+        TypeId::of::<project_profile::Status>(),
+        TypeId::of::<project_profile::ShowChanges>(),
+        TypeId::of::<project_profile::New>(),
+        TypeId::of::<project_profile::Show>(),
+        TypeId::of::<project_profile::Validate>(),
+        TypeId::of::<project_profile_status::VerifyNow>(),
+        TypeId::of::<project_profile_problems::OpenProblem>(),
         TypeId::of::<project_profile_install::OpenFile>(),
         TypeId::of::<project_profile_install::Confirm>(),
         TypeId::of::<project_profile_install::InstallAnyway>(),
@@ -274,8 +316,349 @@ fn install_action(
     crate::install_view::install_command(source, project, repository, show_only, window, cx);
 }
 
+fn status_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Status,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    crate::view::open(project, workspace, window, cx);
+}
+
+/// The text of `project profile: show changes`; reads the store and the machine's paths, so it
+/// runs off the main thread.
+fn show_changes_action(
+    workspace: &mut Workspace,
+    _: &project_profile::ShowChanges,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(inputs) = crate::lane_source::global_source(cx)
+        .and_then(|source| crate::changes::PlanInputs::of(&source, &project))
+    else {
+        show_toast(workspace, crate::view::NO_ACTIVE, cx);
+        return;
+    };
+    let changes = cx.background_spawn(async move { inputs.changes() });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let text = changes.await.text();
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                open_text_buffer(
+                    "Project profile changes".to_string(),
+                    text,
+                    workspace,
+                    window,
+                    cx,
+                )
+            })
+            .ok();
+    })
+    .detach();
+}
+
+/// Master's verified commit and its project profiles, read for `project`.
+async fn read_master(
+    source: &ProfileLaneSource,
+    project: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<(String, Arc<CommitProfiles>), String> {
+    let repos = source.repos().clone();
+    let pinned = {
+        let project = project.to_string();
+        cx.background_spawn(async move { repos.verified_commit(&project) })
+            .await
+    };
+    let Some(commit) = pinned else {
+        return Err("The project has no verified master commit yet".to_string());
+    };
+    let loading = cx
+        .update(|_, cx| source.load_commit(project, &commit, cx))
+        .map_err(|error| format!("{error:#}"))?;
+    match loading.await {
+        Some(at) => Ok((commit, at)),
+        None => Err(format!("Master commit {commit} cannot be read")),
+    }
+}
+
+/// The project's repository open in the window, with the id `project`.
+fn repo_of(project: &str, cx: &App) -> Option<bongos_project_repo::ProjectRepo> {
+    bongos_work::OpenProjectRepos::listed(cx)
+        .iter()
+        .find(|loaded| loaded.repo().location().id == project)
+        .map(|loaded| loaded.repo().clone())
+}
+
+fn show_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Show,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(source) = crate::lane_source::global_source(cx) else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    cx.spawn_in(window, async move |workspace, cx| {
+        let read = read_master(&source, &project, cx).await;
+        let (commit, at) = match read {
+            Ok(read) => read,
+            Err(message) => {
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
+                    .ok();
+                return;
+            }
+        };
+        let facts = source.facts();
+        let host = source.machine_tokens().host.clone();
+        let listed = at.clone();
+        let choices = cx
+            .background_spawn(async move { profile_choices(&listed, &*facts, &host) })
+            .await;
+        if choices.is_empty() {
+            let message = format!("Master has no project profile at {commit}");
+            workspace
+                .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
+                .ok();
+            return;
+        }
+        let (slugs, labels): (Vec<String>, Vec<String>) = choices.into_iter().unzip();
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                bongos_work::pick(
+                    workspace,
+                    "Show which project profile",
+                    labels,
+                    0,
+                    Box::new(move |index, workspace, window, cx| {
+                        let Some(slug) = slugs.get(index) else {
+                            return;
+                        };
+                        match authoring::master_profile_text(&at, slug) {
+                            Some(text) => open_text_buffer(
+                                format!("Project profile {slug} (master)"),
+                                text,
+                                workspace,
+                                window,
+                                cx,
+                            ),
+                            None => show_toast(
+                                workspace,
+                                &format!("Project profile {slug} has no profile.toml on master"),
+                                cx,
+                            ),
+                        }
+                    }),
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+    })
+    .detach();
+}
+
+fn new_action(
+    workspace: &mut Workspace,
+    _: &project_profile::New,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((profiles, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(source) = crate::lane_source::global_source(cx) else {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    };
+    let Some(repo) = repo_of(&project, cx) else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let author = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx)).author;
+    let active = profiles.active(&project);
+    let host = source.machine_tokens().host.clone();
+    let prefix = ProjectRepositorySettings::get_global(cx)
+        .branch_prefix
+        .clone();
+    bongos_work::ask(
+        workspace,
+        "Name of the new project profile",
+        "",
+        false,
+        Box::new(move |name, workspace, window, cx| {
+            let start = move |copy_of: Option<String>,
+                              workspace: &mut Workspace,
+                              window: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                make_new(
+                    repo, author, prefix, name, copy_of, host, workspace, window, cx,
+                )
+            };
+            match active {
+                None => start(None, workspace, window, cx),
+                Some(active) => {
+                    let labels = vec![
+                        format!("a copy of {} ({})", active.name, active.slug),
+                        "an empty skeleton".to_string(),
+                    ];
+                    bongos_work::pick(
+                        workspace,
+                        "Start the new project profile from",
+                        labels,
+                        0,
+                        Box::new(move |index, workspace, window, cx| {
+                            let copy_of = (index == 0).then(|| active.slug.clone());
+                            start(copy_of, workspace, window, cx)
+                        }),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }),
+        window,
+        cx,
+    );
+}
+
+/// Makes the working copy and the project profile folder in it, then opens its `profile.toml`.
+#[allow(clippy::too_many_arguments)]
+fn make_new(
+    repo: bongos_project_repo::ProjectRepo,
+    author: bongos_work_model::Author,
+    prefix: String,
+    name: String,
+    copy_of: Option<String>,
+    host: String,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let slug = match clean_name(&name) {
+        Ok(slug) => slug,
+        Err(error) => {
+            show_toast(workspace, &format!("{error:#}"), cx);
+            return;
+        }
+    };
+    let creating = bongos_work::working_copy_to_edit(repo, slug.clone(), None, author, prefix, cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let made = match creating.await {
+            Ok(definitions) => {
+                cx.background_spawn(async move {
+                    authoring::make_profile_folder(
+                        &definitions,
+                        copy_of.as_deref(),
+                        &slug,
+                        &name,
+                        &host,
+                    )
+                })
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        workspace
+            .update_in(cx, |workspace, window, cx| match made {
+                Ok(file) => bongos_work::open_file_at_line(file, 0, workspace, window, cx),
+                Err(error) => show_toast(
+                    workspace,
+                    &format!("Could not make the project profile: {error:#}"),
+                    cx,
+                ),
+            })
+            .ok();
+    })
+    .detach();
+}
+
+/// The file of the focused editor's buffer.
+fn focused_path(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let buffer = buffer.read(cx);
+    let file = ::project::File::from_dyn(buffer.file())?;
+    Some(file.worktree.read(cx).absolutize(&file.path))
+}
+
+fn validate_action(
+    workspace: &mut Workspace,
+    _: &project_profile::Validate,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(repo) = repo_of(&project, cx) else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let folders = Folders {
+        repository: repo.location().repository.clone(),
+        working_copies: repo
+            .changes(&ChangeFilter::default())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                let path = repo.working_copy_path(&row.name);
+                (row.name, path)
+            })
+            .collect(),
+    };
+    let focused = focused_path(workspace, cx);
+    let (checked, definitions) =
+        authoring::checked_folder(focused.as_deref(), &folders, DEFINITIONS_DIR);
+    let what = match &checked {
+        authoring::Checked::WorkingCopy { name } => format!("working copy {name}"),
+        authoring::Checked::Master => "master".to_string(),
+    };
+    let rules = crate::current_rules(cx);
+    let weak = cx.entity().downgrade();
+    let validating = {
+        let definitions = definitions.clone();
+        cx.background_spawn(async move { authoring::validate_definitions(&definitions, &rules) })
+    };
+    cx.spawn_in(window, async move |workspace, cx| {
+        let found = validating.await;
+        let (text, rows) = authoring::problems_text(&what, &definitions, &found);
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let view = cx.new(|cx| {
+                    ProblemsView::new(
+                        format!("Project profile problems of {what}"),
+                        text,
+                        rows,
+                        weak,
+                        window,
+                        cx,
+                    )
+                });
+                workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+            })
+            .ok();
+    })
+    .detach();
+}
+
 /// Registers the handlers of the actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(status_action);
+    workspace.register_action(show_changes_action);
+    workspace.register_action(show_action);
+    workspace.register_action(new_action);
+    workspace.register_action(validate_action);
     workspace.register_action(verify_action);
     workspace.register_action(deep_verify_action);
     workspace.register_action(dump_action);
