@@ -470,6 +470,14 @@
       "ctrl-c s n": "scratch::New",
       "ctrl-c s l": "scratch::List",
       "ctrl-c s s": "scratch::Sort",
+      // Notes (C-c n): the durable markdown notes of the focused task or project. The unbound
+      // commands are in the command palette.
+      "ctrl-c n n": "notes::New",
+      "ctrl-c n l": "notes::List",
+      "ctrl-c n a": "notes::AddLink",
+      "ctrl-c n o": "notes::OpenDefault",
+      "ctrl-c n d": "notes::SetDefault",
+      "ctrl-c n i": "notes::InsertReference",
     },
   },
   {
