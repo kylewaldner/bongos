@@ -1,15 +1,16 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
-//! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool` and
-//! `bongos profile`.
+//! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
+//! `bongos profile` and `bongos wait`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
-//! `run`, `trigger fire` and `queue push` start an engine host; `status`, `dry-run`, `pick`,
+//! `run`, `trigger fire`, `queue push` and `wait probe` start an engine host; `status`, `dry-run`, `pick`,
 //! `profile`, `trigger list`, `queue list` and `pool status` run the app binary once in its read
 //! mode and start nothing; the other commands say no lanes are running (or, for `queue requeue`
-//! and `queue close`, that nothing was changed). `trigger`, `queue` and `pool` carry their
-//! subcommands to the writer as an extension command of the same name (`HostCommands::register`
-//! in the writer serves it). `profile` needs only `work.enabled` and
+//! and `queue close`, that nothing was changed). `trigger`, `queue`, `pool` and `wait` carry
+//! their subcommands to the writer as an extension command of the same name
+//! (`HostCommands::register` in the writer serves it; `wait` is refused there while
+//! `unattended_runs.enabled` is off). `profile` needs only `work.enabled` and
 //! `project_repository.enabled`; `trigger`, `queue` and `pool` need `lanes.enabled` and
 //! `pools.enabled`; every other word needs `lanes.enabled`. Everything that touches the machine
 //! (settings, project list, `host.json`, the socket, the app binary) goes through [`Env`], so the
@@ -26,8 +27,8 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 7] = [
-    "lanes", "run", "host", "trigger", "queue", "pool", "profile",
+pub const WORDS: [&str; 8] = [
+    "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -128,6 +129,27 @@ enum Word {
         /// What the profile reads are told, as they are written.
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Waits on the environment of unattended runs.
+    Wait {
+        #[command(subcommand)]
+        verb: WaitWord,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum WaitWord {
+    /// Recheck now what a run, a lane or a trigger waits on.
+    #[command(group(clap::ArgGroup::new("target").required(true).args(["run", "lane", "trigger"])))]
+    Probe {
+        /// The run, by id.
+        run: Option<String>,
+        /// A lane waiting on the environment, like build-2.
+        #[arg(long)]
+        lane: Option<String>,
+        /// A trigger that did not fire because of the environment.
+        #[arg(long)]
+        trigger: Option<String>,
     },
 }
 
@@ -528,6 +550,9 @@ fn check_lanes(word: &Word) -> Result<(), String> {
             LanesWord::DryRun { lane, .. } => lane.iter().collect(),
             LanesWord::Start { .. } | LanesWord::Status { .. } => Vec::new(),
         },
+        Word::Wait {
+            verb: WaitWord::Probe { lane, .. },
+        } => lane.iter().collect(),
         _ => Vec::new(),
     };
     for lane in lanes {
@@ -738,6 +763,22 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
+        Word::Wait {
+            verb: WaitWord::Probe { run, lane, trigger },
+        } => {
+            // Exactly one is given: clap's group requires it.
+            let target = match (run, lane, trigger) {
+                (Some(run), _, _) => json!({ "run": run }),
+                (_, Some(lane), _) => json!({ "lane": lane }),
+                (_, _, trigger) => json!({ "trigger": trigger }),
+            };
+            // Named `wait probe` on the command line; the writer's verb is `probe_now`.
+            let mut command = extension("wait", "probe", json!({ "target": target }));
+            if let Command::Extension { payload, .. } = &mut command {
+                payload["verb"] = json!("probe_now");
+            }
+            command
+        }
     }
 }
 

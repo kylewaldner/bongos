@@ -672,7 +672,7 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("lanes")));
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
-    for word in ["trigger", "queue", "pool", "profile"] {
+    for word in ["trigger", "queue", "pool", "profile", "wait"] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
     assert!(!is_lanes_word(Some("./lanes")));
@@ -1599,4 +1599,71 @@ fn profile_takes_project_after_the_verb() {
     let outcome = fake.run("profile verify --project=p1");
     assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
     assert_eq!(fake.log(), vec!["read_mode p1 profile verify".to_string()]);
+}
+
+// `bongos wait probe` reaches a live writer (a host or a window) as the extension command `wait`
+// with the run, `--lane` or `--trigger` as its target, and prints the writer's answer.
+#[test]
+fn wait_probe_reaches_the_writer_with_its_target() {
+    for writer in [host_writer(), window_writer()] {
+        let fake = Fake::new()
+            .with_writer(writer)
+            .replying(|_| Ok(json!({ "message": "Run r1 no longer waits on the environment." })));
+        let outcome = fake.run("wait probe r1");
+        assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+        assert_eq!(
+            outcome.stdout,
+            "Run r1 no longer waits on the environment.\n"
+        );
+        fake.run("wait probe --lane build-2");
+        fake.run("wait probe --trigger nightly");
+        assert_eq!(
+            fake.sent(),
+            [
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "probe_now", "target": { "run": "r1" } } } }),
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "probe_now", "target": { "lane": "build-2" } } } }),
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "probe_now", "target": { "trigger": "nightly" } } } }),
+            ]
+        );
+        assert!(!fake.log().iter().any(|line| line.starts_with("start_host")));
+    }
+}
+
+// With no writer, `bongos wait probe` starts a host as `bongos run` does and sends to it; the
+// writer's refusal is printed with exit 1.
+#[test]
+fn wait_probe_with_no_writer_starts_a_host_and_passes_a_refusal_on() {
+    let fake = Fake::new().replying(|_| {
+        Err(RequestError::Refused(
+            "Run r1 is not waiting on the environment.".to_string(),
+        ))
+    });
+    let outcome = fake.run("wait probe r1");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(
+        outcome.stderr,
+        "Run r1 is not waiting on the environment.\n"
+    );
+    assert_eq!(
+        fake.log(),
+        [
+            "start_host p1 bongos wait probe hand_over=false".to_string(),
+            "connect /hosts/p1.sock".to_string(),
+        ]
+    );
+}
+
+// The target is one of a run, `--lane` and `--trigger`, and a lane must look like one.
+#[test]
+fn wait_probe_takes_exactly_one_target() {
+    let fake = Fake::new().with_writer(host_writer());
+    for words in [
+        "wait probe",
+        "wait probe r1 --lane build-1",
+        "wait probe --lane build-1 --trigger nightly",
+        "wait probe --lane build",
+    ] {
+        assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
+    }
+    assert!(fake.sent().is_empty());
 }
