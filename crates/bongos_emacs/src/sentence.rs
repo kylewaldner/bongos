@@ -55,19 +55,29 @@ pub(crate) fn window_around(snapshot: &MultiBufferSnapshot, offset: usize) -> Ra
 /// The comment and string regions of the buffer's language inside `window`, as sorted,
 /// disjoint byte ranges of the buffer. A region runs from the first to the last non-blank
 /// character whose scope override is `comment` or `string`; a buffer with no syntax has none.
+///
+/// The scope lookup excludes an override's first byte (an offset counts only strictly inside
+/// the captured node), so the first character of a region reads as outside it. The character
+/// after it reads as inside, and since the character before that one read as outside, the
+/// region must start exactly there: a region that opens right after a non-blank character
+/// that read as outside takes that character in.
 pub(crate) fn collect_regions(
     snapshot: &MultiBufferSnapshot,
     window: Range<usize>,
 ) -> Vec<(Range<usize>, RegionKind)> {
     let mut regions = Vec::new();
     let mut open: Option<(Range<usize>, RegionKind)> = None;
+    // The start of the previous character when it was non-blank and outside every region.
+    let mut previous_outside: Option<usize> = None;
     let mut offset = window.start;
     for chunk in
         snapshot.text_for_range(MultiBufferOffset(window.start)..MultiBufferOffset(window.end))
     {
         for c in chunk.chars() {
             let width = c.len_utf8();
-            if !c.is_whitespace() {
+            if c.is_whitespace() {
+                previous_outside = None;
+            } else {
                 let kind = snapshot
                     .language_scope_at(MultiBufferOffset(offset))
                     .and_then(|scope| match scope.override_name() {
@@ -81,9 +91,11 @@ pub(crate) fn collect_regions(
                     }
                     (_, kind) => {
                         regions.extend(open.take());
-                        open = kind.map(|kind| (offset..offset + width, kind));
+                        let start = previous_outside.unwrap_or(offset);
+                        open = kind.map(|kind| (start..offset + width, kind));
                     }
                 }
+                previous_outside = kind.is_none().then_some(offset);
             }
             offset += width;
         }
@@ -107,8 +119,67 @@ fn text_kind(snapshot: &MultiBufferSnapshot, offset: usize) -> TextKind {
     }
 }
 
+/// The bodies of the `{ }` blocks that enclose `offset` in `text`, innermost first, as the
+/// ranges between their braces. Braces inside `regions` do not count; a block whose `}` is
+/// missing runs to the end of `text`.
+fn enclosing_bodies(
+    text: &str,
+    offset: usize,
+    regions: &[(Range<usize>, RegionKind)],
+) -> Vec<Range<usize>> {
+    let in_region = |ix: usize| {
+        let next = regions.partition_point(|(range, _)| range.end <= ix);
+        regions
+            .get(next)
+            .is_some_and(|(range, _)| range.start <= ix)
+    };
+    let mut opens = Vec::new();
+    let mut depth = 0usize;
+    for (ix, c) in text[..offset].char_indices().rev() {
+        match c {
+            '}' if !in_region(ix) => depth += 1,
+            '{' if !in_region(ix) => {
+                if depth == 0 {
+                    opens.push(ix);
+                } else {
+                    depth -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut closes = Vec::new();
+    depth = 0;
+    for (ix, c) in text[offset..].char_indices() {
+        if closes.len() == opens.len() {
+            break;
+        }
+        let ix = offset + ix;
+        match c {
+            '{' if !in_region(ix) => depth += 1,
+            '}' if !in_region(ix) => {
+                if depth == 0 {
+                    closes.push(ix);
+                } else {
+                    depth -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    opens
+        .iter()
+        .enumerate()
+        .map(|(level, open)| open + 1..closes.get(level).copied().unwrap_or(text.len()))
+        .collect()
+}
+
 /// One step from `offset`: the end of the sentence at or after it, or the start of the one
 /// before it.
+///
+/// In code the model treats a block as one sentence, so the step first looks inside the
+/// innermost `{ }` body around the caret, where the statements are, and widens to the next
+/// enclosing body (and at last the whole window) while there is no sentence left that way.
 fn step(snapshot: &MultiBufferSnapshot, offset: usize, forward: bool) -> usize {
     let window = window_around(snapshot, offset);
     let text: String = snapshot
@@ -118,17 +189,40 @@ fn step(snapshot: &MultiBufferSnapshot, offset: usize, forward: bool) -> usize {
         .into_iter()
         .map(|(range, kind)| (range.start - window.start..range.end - window.start, kind))
         .collect();
-    let ctx = SentenceContext {
-        kind: text_kind(snapshot, offset),
-        regions: &regions,
-    };
+    let kind = text_kind(snapshot, offset);
     let local = offset.clamp(window.start, window.end) - window.start;
-    window.start
-        + if forward {
-            sentence_end(&text, local, &ctx)
+    let mut scopes = if kind == TextKind::Code {
+        enclosing_bodies(&text, local, &regions)
+    } else {
+        Vec::new()
+    };
+    scopes.push(0..text.len());
+
+    let last = scopes.len() - 1;
+    for (level, scope) in scopes.into_iter().enumerate() {
+        let scope_text = &text[scope.clone()];
+        let scope_regions: Vec<(Range<usize>, RegionKind)> = regions
+            .iter()
+            .filter(|(range, _)| scope.start <= range.start && range.end <= scope.end)
+            .map(|(range, kind)| (range.start - scope.start..range.end - scope.start, *kind))
+            .collect();
+        let ctx = SentenceContext {
+            kind,
+            regions: &scope_regions,
+        };
+        let at = local - scope.start;
+        let found = if forward {
+            sentence_end(scope_text, at, &ctx)
         } else {
-            sentence_start(&text, local, &ctx)
+            sentence_start(scope_text, at, &ctx)
+        };
+        // A move over blanks only means the scope has no sentence left in that direction.
+        let passed = &scope_text[at.min(found)..at.max(found)];
+        if level == last || passed.chars().any(|c| !c.is_whitespace()) {
+            return window.start + scope.start + found;
         }
+    }
+    offset
 }
 
 /// The offset after moving `count` sentences from `offset`; negative counts move the other way

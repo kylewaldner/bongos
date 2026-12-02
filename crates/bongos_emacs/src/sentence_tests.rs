@@ -93,6 +93,27 @@ async fn moves_over_statements_in_a_code_body(cx: &mut TestAppContext) {
     cx.assert_editor_state("fn a() {\n    let x = 1;\n    let y = \"p; q\";ˇ\n}\n");
     cx.dispatch_action(backward(None));
     cx.assert_editor_state("fn a() {\n    let x = 1;\n    ˇlet y = \"p; q\";\n}\n");
+    cx.dispatch_action(backward(None));
+    cx.assert_editor_state("fn a() {\n    ˇlet x = 1;\n    let y = \"p; q\";\n}\n");
+    // Past the first statement the step leaves the body for the block around it.
+    cx.dispatch_action(backward(None));
+    cx.assert_editor_state("ˇfn a() {\n    let x = 1;\n    let y = \"p; q\";\n}\n");
+}
+
+#[gpui::test]
+async fn leaves_a_nested_body_after_its_last_statement(cx: &mut TestAppContext) {
+    let mut cx = test_context(Some(code_language()), cx).await;
+    cx.set_state("fn a() {\n    if b { ˇc(); }\n    d();\n}\n");
+    cx.run_until_parked();
+
+    cx.dispatch_action(forward(None));
+    cx.assert_editor_state("fn a() {\n    if b { c();ˇ }\n    d();\n}\n");
+    cx.dispatch_action(forward(None));
+    cx.assert_editor_state("fn a() {\n    if b { c(); }ˇ\n    d();\n}\n");
+    cx.dispatch_action(forward(None));
+    cx.assert_editor_state("fn a() {\n    if b { c(); }\n    d();ˇ\n}\n");
+    cx.dispatch_action(forward(None));
+    cx.assert_editor_state("fn a() {\n    if b { c(); }\n    d();\n}ˇ\n");
 }
 
 #[gpui::test]
@@ -101,7 +122,8 @@ async fn moves_over_markdown_list_items(cx: &mut TestAppContext) {
     cx.set_state("# Title\n\n- one é. two.\n- three.\n\nˇ");
 
     cx.dispatch_action(backward(None));
-    cx.assert_editor_state("# Title\n\n- one é. two.\n- ˇthree.\n\n");
+    // A list item's sentence starts at its marker.
+    cx.assert_editor_state("# Title\n\n- one é. two.\nˇ- three.\n\n");
     cx.dispatch_action(backward(None));
     cx.assert_editor_state("# Title\n\n- one é. ˇtwo.\n- three.\n\n");
 }
