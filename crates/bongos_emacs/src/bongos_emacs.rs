@@ -32,6 +32,7 @@ mod rectangle_mode;
 pub mod region;
 mod region_commands;
 mod repeat;
+mod sentence;
 pub mod snapshot_text;
 mod space;
 mod string_rectangle;
@@ -98,6 +99,8 @@ mod region_tests;
 #[cfg(test)]
 mod repeat_tests;
 #[cfg(test)]
+mod sentence_tests;
+#[cfg(test)]
 mod space_tests;
 #[cfg(test)]
 mod string_rectangle_tests;
@@ -161,6 +164,9 @@ pub fn init(cx: &mut App) {
         register(editor, &weak, cx, words::upcase_previous_word_command);
         register(editor, &weak, cx, words::downcase_previous_word_command);
         register(editor, &weak, cx, words::capitalize_previous_word_command);
+        register(editor, &weak, cx, sentence::forward_sentence);
+        register(editor, &weak, cx, sentence::backward_sentence);
+        register(editor, &weak, cx, sentence::kill_sentence_command);
         register(editor, &weak, cx, kill::kill_line_command);
         register(editor, &weak, cx, kill::kill_region_or_line_command);
         register(editor, &weak, cx, kill::copy_region_or_line_command);
