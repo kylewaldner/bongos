@@ -1,9 +1,12 @@
 //! Scratch buffers: buffers that belong to no file. This crate holds the `buffer` scratch
 //! actions and their commands, their settings, their palette visibility, the registry of live
-//! scratch buffers, their rows in the buffer switcher, saving one to a file and the notice that
-//! quitting discards their text.
+//! scratch buffers, their rows in the buffer switcher, saving one to a file, the notice that
+//! quitting discards their text, and the interface ([`api`]) other features use to put output in
+//! a named scratch buffer.
 
 pub mod actions;
+pub mod api;
+pub mod append;
 pub mod commands;
 pub mod quit;
 pub mod registry;
