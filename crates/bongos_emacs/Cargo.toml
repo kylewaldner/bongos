@@ -33,6 +33,7 @@ text.workspace = true
 theme.workspace = true
 util.workspace = true
 workspace.workspace = true
+zed_actions.workspace = true
 
 [dev-dependencies]
 db = { workspace = true, features = ["test-support"] }
