@@ -114,7 +114,12 @@ impl ApprovalSigner for KeyringSigner {
 }
 
 /// Enrolls `key` as the root when the trusted approvers have none; logs what could not be done.
-async fn enroll_on_approve(dir: &Path, key: &KeyPair, approver: &str, at: DateTime<Utc>) {
+pub(crate) async fn enroll_on_approve(
+    dir: &Path,
+    key: &KeyPair,
+    approver: &str,
+    at: DateTime<Utc>,
+) {
     let dir = dir.to_path_buf();
     let key = key.clone();
     let approver = approver.to_string();

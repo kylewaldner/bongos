@@ -55,7 +55,9 @@ pub use approval::{
     OwnSubtreeHook, PresignedRefused,
 };
 pub use approval_audit::{
-    AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding, COULD_NOT_READ_COMMIT,
+    ADOPTED_MERGE_DIFFERS, AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding,
+    COULD_NOT_READ_COMMIT, COULD_NOT_READ_MAIN, NO_LANDING_RECORD,
+    ROOT_CHANGED_SINCE_FIRST_LANDING,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
@@ -88,7 +90,7 @@ pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::DeclaredCheck;
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use git::{
-    CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity,
+    CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     RebaseOutcome, TreeEntry, TreeId, TreeRef,
 };
 pub use grants::{APPROVAL_GRANTS_NAMESPACE, GRANTS_NEED_ENFORCEMENT};

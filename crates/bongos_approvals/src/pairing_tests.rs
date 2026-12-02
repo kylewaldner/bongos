@@ -593,3 +593,22 @@ impl KeyMachine {
         self.trusted(&keyboard().author.name)
     }
 }
+
+#[test]
+fn confirming_on_a_machine_with_no_root_enrolls_its_key_as_the_root() {
+    let root = TempDir::new().unwrap();
+    let side = requesting(&root, "");
+    let keys = KeyMachine::new();
+    let approvals = keys.root.path().join("approvals");
+    assert!(!crate::approvers::root_pin_path(&approvals).exists());
+
+    let request = side.request();
+    keys.confirm(request.line());
+
+    assert!(crate::approvers::root_pin_path(&approvals).exists());
+    let entries = std::fs::read_to_string(crate::approvers::approvers_path(&approvals)).unwrap();
+    let key = block_on(keys.store.load(&keyboard().author.name))
+        .unwrap()
+        .expect("a key");
+    assert!(entries.contains(key.key_id()), "{entries}");
+}
