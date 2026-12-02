@@ -87,6 +87,14 @@ fn printed_context(context: &str) -> String {
         .to_string()
 }
 
+/// Whether a `cmd` sequence starts on a chord macOS keeps, so no Meta row is translated onto it.
+pub(super) fn lands_on_kept(translated: &str) -> bool {
+    let first = translated.split(' ').next().unwrap_or_default();
+    settings::MACOS_KEPT_COMMAND_CHORDS
+        .iter()
+        .any(|kept| normalize_keys(kept) == normalize_keys(first))
+}
+
 pub(super) fn normalize_keys(keys: &str) -> String {
     keys.split(' ')
         .map(|keystroke| gpui::Keystroke::parse(keystroke).unwrap().unparse())
@@ -103,7 +111,7 @@ async fn every_alt_binding_moves_to_cmd_under_command(cx: &mut TestAppContext) {
     for path in [MAC_EMACS, MAC_OVERRIDES] {
         for (context, keys, action) in asset_rows(path) {
             let translated = alt_to_cmd(&keys);
-            if translated == keys {
+            if translated == keys || lands_on_kept(&translated) {
                 continue;
             }
             let context = printed_context(&context);
@@ -204,7 +212,7 @@ async fn m_f_is_forward_word_in_every_editor_context(cx: &mut TestAppContext) {
     // overrides' cmd-h/j/k/l split rows are dropped.
     let mut checked = 0;
     for (context, keys, action) in asset_rows(MAC_EMACS) {
-        if context != "Editor" || alt_to_cmd(&keys) == keys {
+        if context != "Editor" || alt_to_cmd(&keys) == keys || lands_on_kept(&alt_to_cmd(&keys)) {
             continue;
         }
         for field in [&FILE_FINDER_FIELD, &TEXT_FINDER_FIELD] {

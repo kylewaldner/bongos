@@ -314,13 +314,13 @@ async fn the_universal_argument_with_set_mark_pops_one_mark_entry(cx: &mut TestA
 #[gpui::test]
 async fn goto_line_with_a_universal_argument_jumps_to_that_line(cx: &mut TestAppContext) {
     let mut cx = editor_with(cx, &numbered(100, 0)).await;
-    cx.simulate_keystrokes("ctrl-u 4 2 alt-g");
+    cx.simulate_keystrokes("ctrl-u 4 2 alt-g g");
     cx.run_until_parked();
     cx.assert_editor_state(&numbered(100, 41));
     assert!(!argument_pending(&mut cx));
 
     cx.set_state(&numbered(100, 0));
-    cx.simulate_keystrokes("alt-7 alt-g");
+    cx.simulate_keystrokes("alt-7 alt-g g");
     cx.run_until_parked();
     cx.assert_editor_state(&numbered(100, 6));
 }
