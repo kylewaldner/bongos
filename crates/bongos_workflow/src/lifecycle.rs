@@ -973,9 +973,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
                     &definitions.join(task.definition.as_ref()?),
                 ),
                 file: task.file.clone()?,
-                parent_goal: tree
-                    .parent_of(id)
-                    .map(|parent| parent.goal().to_string()),
+                parent_goal: tree.parent_of(id).map(|parent| parent.goal().to_string()),
             })
         }),
         _ => None,
@@ -2133,10 +2131,7 @@ impl<R: Runner> Lifecycle<R> {
             tree: tree_record,
             // A task of a new-format project keeps its `task.toml` under the definitions, the
             // path its agents are told.
-            definitions: task
-                .definition
-                .as_ref()
-                .and(context.definitions.clone()),
+            definitions: task.definition.as_ref().and(context.definitions.clone()),
             env: request.env.clone(),
             lane_dirs: request.lane_dirs,
             todo: Some(TodoRef {
