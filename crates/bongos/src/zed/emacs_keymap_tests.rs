@@ -431,8 +431,12 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
         // The goto stack's arrows (center pane editors only) and `xref-history-list` (a workspace
         // key) are tested in `symbol_keymap_tests`.
         // `emacs::ToggleMetaKey` is a palette-only settings toggle, hidden off macOS.
-        const UNBOUND: [&str; 8] = [
+        // The sentence commands are palette-only until a later step binds them.
+        const UNBOUND: [&str; 11] = [
             "emacs::ToggleMetaKey",
+            "emacs::ForwardSentence",
+            "emacs::BackwardSentence",
+            "emacs::KillSentence",
             "emacs::GotoStackBack",
             "emacs::GotoStackForward",
             "emacs::GotoStackPush",

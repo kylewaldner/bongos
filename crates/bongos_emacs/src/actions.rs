@@ -202,6 +202,18 @@ motion_action!(
     /// Moves backward over N words.
     BackwardWord
 );
+motion_action!(
+    /// Moves forward over N sentences.
+    ForwardSentence
+);
+motion_action!(
+    /// Moves backward over N sentences.
+    BackwardSentence
+);
+count_action!(
+    /// Kills to the end of the Nth sentence after the cursor.
+    KillSentence
+);
 count_action!(
     /// Kills to the end of the Nth word after the cursor.
     KillWord
