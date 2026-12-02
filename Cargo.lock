@@ -2253,16 +2253,20 @@ dependencies = [
  "fs",
  "futures 0.3.32",
  "gpui",
+ "libc",
  "log",
  "paths",
  "ring",
  "sandbox",
  "serde",
+ "serde_json",
  "settings",
  "smol",
+ "sqlez",
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
+ "util",
 ]
 
 [[package]]
