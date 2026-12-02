@@ -18,9 +18,9 @@ use zed_actions::minibuffer;
 use crate::note_view_tests::{DELAY, Env, TestClock, at};
 use crate::notes::Saved;
 use crate::{
-    BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, DELETE_HOST, NO_NOTE_MESSAGE, NOT_DELETED_PREFIX,
-    NoteId, NoteView, ScratchClock, ScratchListView, ScratchNotesEvent, UNTITLED_NOTE,
-    delete_prompt, note_tab, scratch, scratch_list,
+    BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, DELETE_HOST, DELETED_MESSAGE, NO_NOTE_MESSAGE,
+    NOT_DELETED_PREFIX, NoteId, NoteView, ScratchClock, ScratchListView, ScratchNotesEvent,
+    UNTITLED_NOTE, delete_prompt, note_tab, scratch, scratch_list,
 };
 
 /// The note tab setup, with the delete question routed to the minibuffer strip.
@@ -616,4 +616,98 @@ fn an_entry_left_without_its_file_is_dropped_at_the_next_open() {
     let (store, _) = NoteStore::open(dirs, clock).expect("it opens again");
     assert!(store.fingerprint(&id).is_none());
     assert!(store.notes().is_empty());
+}
+
+#[gpui::test]
+async fn a_second_delete_of_a_note_being_deleted_does_nothing(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let (view, id) = written_note(&mut env, "keep me");
+    drop(view);
+    env.notes
+        .read_with(&env.cx, |notes, _| notes.fail_deletes(Some("disk is full")));
+
+    yes_lands(&mut env, &id);
+    let again = env
+        .notes
+        .update(&mut env.cx, |notes, _| notes.mark_deleted_only(&id));
+    assert!(!again, "a deletion that is running is not started again");
+    yes_lands(&mut env, &id);
+    env.cx.run_until_parked();
+
+    let expected = format!("{NOT_DELETED_PREFIX}disk is full");
+    let failures = env
+        .echoed()
+        .iter()
+        .filter(|line| **line == expected)
+        .count();
+    assert_eq!(failures, 1, "{:?}", env.echoed());
+    assert_eq!(env.file(&id).as_deref(), Some("keep me"));
+    assert!(env.entry(&id).is_some());
+    assert!(
+        !is_deleted(&mut env, &id),
+        "the failed deletion left no mark"
+    );
+}
+
+#[gpui::test]
+async fn a_stale_view_of_a_deleted_note_is_refused_as_deleted_not_as_being_deleted(
+    cx: &mut TestAppContext,
+) {
+    let mut env = setup(cx).await;
+    let (view, id) = written_note(&mut env, "gone soon");
+    drop(view);
+    // A view the deletion cannot close, as a note in a dock pane is.
+    let opening = env
+        .notes
+        .update(&mut env.cx, |notes, cx| notes.open_buffer(id.clone(), cx));
+    env.cx.run_until_parked();
+    let stale = opening.await.expect("the note opens");
+
+    yes_lands(&mut env, &id);
+    env.cx.run_until_parked();
+    env.advance(DELAY * 3);
+    assert_eq!(env.file(&id), None);
+    assert_eq!(env.entry(&id), None);
+
+    let reopening = env
+        .notes
+        .update(&mut env.cx, |notes, cx| notes.open_buffer(id.clone(), cx));
+    env.cx.run_until_parked();
+    let error = reopening.await.expect_err("the deleted note is refused");
+    assert_eq!(error.to_string(), DELETED_MESSAGE);
+    assert_ne!(DELETED_MESSAGE, BEING_DELETED_MESSAGE);
+
+    // Typing into the stale view writes nothing, at quit either.
+    stale.update(&mut env.cx, |buffer, cx| {
+        buffer.edit([(0..0, "back ")], None, cx)
+    });
+    env.cx.run_until_parked();
+    env.cx.cx.update(|cx| cx.shutdown());
+    assert_eq!(env.file(&id), None, "a deleted note is not written again");
+    assert!(note_files(&env).is_empty(), "{:?}", note_files(&env));
+
+    // Once the last view is gone, the id opens again as an empty note.
+    env.notes
+        .update(&mut env.cx, |notes, cx| notes.release(&id, cx));
+    assert!(!env.is_open(&id));
+}
+
+#[gpui::test]
+async fn quitting_during_a_deletion_saves_the_edits_not_saved_yet(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let (view, id) = written_note(&mut env, "first");
+    env.type_text(&view, " unsaved");
+    assert!(env.notes.read_with(&env.cx, |notes, _| notes.pending(&id)));
+
+    // The deletion is running and has not finished, as it may fail and keep the note.
+    let started = env
+        .notes
+        .update(&mut env.cx, |notes, _| notes.mark_deleted_only(&id));
+    assert!(started);
+    env.type_text(&view, " and more");
+    assert_eq!(env.file(&id).as_deref(), Some("first"));
+    env.cx.cx.update(|cx| cx.shutdown());
+
+    assert_eq!(env.file(&id).as_deref(), Some("first unsaved and more"));
+    assert!(env.entry(&id).is_some());
 }

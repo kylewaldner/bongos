@@ -69,6 +69,8 @@ mod quick_action_bar;
 mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
+mod scratch_keymap_tests;
+#[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
 mod undo_tree_keymap_tests;
