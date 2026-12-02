@@ -129,6 +129,12 @@ pub struct Buffer {
     deferred_ops: OperationQueue<Operation>,
     capability: Capability,
     has_conflict: bool,
+    /// When set, the buffer never reports itself dirty, so closing or quitting
+    /// never prompts to save it and session restore keeps none of its text.
+    discardable: bool,
+    /// When set, the buffer is in fundamental mode: plain text, no language
+    /// detection, no language servers and no formatting on save.
+    fundamental: bool,
     /// Memoize calls to has_changes_since(saved_version).
     /// The contents of a cell are (self.version, has_changes) at the time of a last call.
     has_unsaved_edits: Cell<(clock::Global, bool)>,
@@ -1179,6 +1185,8 @@ impl Buffer {
             completion_triggers_timestamp: Lamport::MIN,
             deferred_ops: OperationQueue::new(),
             has_conflict: false,
+            discardable: false,
+            fundamental: false,
             change_bits: Default::default(),
             modeline: None,
             _subscriptions: Vec::new(),
@@ -2423,6 +2431,9 @@ impl Buffer {
         if self.capability == Capability::ReadOnly {
             return false;
         }
+        if self.is_discardable() {
+            return false;
+        }
         if self.has_conflict {
             return true;
         }
@@ -2432,6 +2443,42 @@ impl Buffer {
             }
             _ => self.has_unsaved_edits(),
         }
+    }
+
+    /// Marks the buffer as discardable (or not). A discardable buffer is never
+    /// dirty: closing it never prompts to save, and its text is not kept
+    /// across restarts.
+    pub fn set_discardable(&mut self, discardable: bool, cx: &mut Context<Self>) {
+        if self.discardable != discardable {
+            self.discardable = discardable;
+            // Views that cache the dirty state (such as a multibuffer) resync it.
+            self.was_changed();
+            cx.emit(BufferEvent::DirtyChanged);
+            cx.notify();
+        }
+    }
+
+    /// Whether the buffer is discardable; see [`Buffer::set_discardable`]. A
+    /// buffer that has a file (for example after Save As) is never discardable,
+    /// so its edits are not lost.
+    pub fn is_discardable(&self) -> bool {
+        self.discardable && self.file.is_none()
+    }
+
+    /// Marks the buffer as being in fundamental mode (or not). Only the lsp
+    /// store calls this, through `Project::set_fundamental`, which also sets
+    /// the buffer's language and its language servers.
+    pub fn set_fundamental(&mut self, fundamental: bool, cx: &mut Context<Self>) {
+        if self.fundamental != fundamental {
+            self.fundamental = fundamental;
+            cx.notify();
+        }
+    }
+
+    /// Whether the buffer is in fundamental mode: plain text, with no language
+    /// detection, no language servers and no formatting on save.
+    pub fn is_fundamental(&self) -> bool {
+        self.fundamental
     }
 
     /// Marks the buffer as having a conflict regardless of current buffer state.

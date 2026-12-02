@@ -2510,7 +2510,13 @@ impl Pane {
                         } else {
                             DirectoryLister::Project(workspace.project().clone())
                         };
-                        workspace.prompt_for_new_path(lister, Some(suggested_name), window, cx)
+                        workspace.prompt_for_new_path(
+                            lister,
+                            Some(suggested_name),
+                            Some(item.boxed_clone()),
+                            window,
+                            cx,
+                        )
                     })
                 })??;
                 let Some(new_path) = new_path.await.ok().flatten().into_iter().flatten().next()

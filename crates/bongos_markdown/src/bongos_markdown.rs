@@ -52,6 +52,8 @@ mod commands_tests;
 #[cfg(test)]
 mod conceal_tests;
 #[cfg(test)]
+mod fundamental_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod live_tests;
