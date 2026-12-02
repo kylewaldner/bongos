@@ -8,6 +8,7 @@ mod browse_kill_ring;
 mod comments;
 mod count_adapters;
 mod cursor;
+mod dabbrev;
 mod global_mark;
 mod goto_line;
 mod goto_stack;
@@ -20,6 +21,7 @@ pub mod kill_sink;
 pub mod last_command;
 mod lines;
 pub mod mark;
+mod mark_unit;
 pub mod meanings;
 mod meta_key;
 mod motion;
@@ -33,6 +35,7 @@ pub mod region;
 mod region_commands;
 mod repeat;
 mod sentence;
+mod sexp;
 pub mod snapshot_text;
 mod space;
 mod string_rectangle;
@@ -54,6 +57,8 @@ mod comments_tests;
 mod count_adapters_tests;
 #[cfg(test)]
 mod cursor_tests;
+#[cfg(test)]
+mod expression_tests;
 #[cfg(test)]
 mod global_mark_tests;
 #[cfg(test)]
@@ -167,6 +172,13 @@ pub fn init(cx: &mut App) {
         register(editor, &weak, cx, sentence::forward_sentence);
         register(editor, &weak, cx, sentence::backward_sentence);
         register(editor, &weak, cx, sentence::kill_sentence_command);
+        register(editor, &weak, cx, sexp::forward_sexp);
+        register(editor, &weak, cx, sexp::backward_sexp);
+        register(editor, &weak, cx, mark_unit::mark_paragraph);
+        register(editor, &weak, cx, mark_unit::mark_word);
+        register(editor, &weak, cx, mark_unit::mark_sexp);
+        register(editor, &weak, cx, dabbrev::dabbrev_expand_command);
+        register(editor, &weak, cx, |_: &actions::Ignore, _, _, _| {});
         register(editor, &weak, cx, kill::kill_line_command);
         register(editor, &weak, cx, kill::kill_region_or_line_command);
         register(editor, &weak, cx, kill::copy_region_or_line_command);

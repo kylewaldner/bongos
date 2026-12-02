@@ -432,8 +432,16 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
         // key) are tested in `symbol_keymap_tests`.
         // `emacs::ToggleMetaKey` is a palette-only settings toggle, hidden off macOS.
         // The sentence commands are palette-only until a later step binds them.
-        const UNBOUND: [&str; 11] = [
+        // The expression, mark, dabbrev and ignore commands are palette-only too.
+        const UNBOUND: [&str; 18] = [
             "emacs::ToggleMetaKey",
+            "emacs::ForwardSexp",
+            "emacs::BackwardSexp",
+            "emacs::MarkParagraph",
+            "emacs::MarkWord",
+            "emacs::MarkSexp",
+            "emacs::DabbrevExpand",
+            "emacs::Ignore",
             "emacs::ForwardSentence",
             "emacs::BackwardSentence",
             "emacs::KillSentence",
