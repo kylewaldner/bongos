@@ -24,11 +24,13 @@ futures.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
+menu.workspace = true
 parking_lot.workspace = true
 project.workspace = true
 rand.workspace = true
 settings.workspace = true
 text.workspace = true
+ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
