@@ -94,9 +94,9 @@ const ACTIONS_MENU_ITEMS: &[&str] = &[
 /// Actions a finder forwards to another one: reachable where the other one is.
 const FORWARDED: &[(&str, &str)] = &[("file_finder::SelectPrevious", "menu::SelectPrevious")];
 
-/// Contexts where `M-x` cannot reach an action: opening the palette takes focus from a picker
-/// or a menu, and a picker-only action cannot run from it.
-const NO_PALETTE: &[&str] = &["Picker", "FileFinder", "TextFinder", "menu"];
+/// `M-x` counts as an alternative key only for stacks made entirely of these contexts; pickers,
+/// finders, menus and other panels need another key or a menu item.
+const PALETTE_REACHABLE: &[&str] = &["Workspace", "Pane", "Editor"];
 
 fn command(base: BaseKeymap, macos: bool, meta: MetaModifier) -> Vec<KeymapPart> {
     settings::profile_keymap_for_platform(base, false, macos, meta)
@@ -483,12 +483,11 @@ fn unreachable(
         };
         let by_menu = menus.iter().any(|item| item.partial_eq(action.as_ref()));
         let by_key = by_key_in(&keymap, action.as_ref(), contexts);
-        let by_palette = contexts.first() == Some(&"Workspace")
-            && !contexts.iter().any(|context| {
-                NO_PALETTE
-                    .iter()
-                    .any(|name| context.split(' ').next() == Some(*name))
-            })
+        let by_palette = contexts.iter().all(|context| {
+            PALETTE_REACHABLE
+                .iter()
+                .any(|name| context.split(' ').next() == Some(*name))
+        })
             && first(&keymap, "cmd-x", contexts) == Some("command_palette::Toggle");
         if !(by_menu || by_key || by_palette) {
             failures.push(format!("`{context}` {keys} {name} in {contexts:?}"));

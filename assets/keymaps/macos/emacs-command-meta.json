@@ -62,4 +62,54 @@
       "ctrl-cmd-v": "terminal::PasteText",
     },
   },
+  {
+    "context": "AcpThread",
+    "bindings": {
+      "ctrl-c g": "agent::SelectPreviousThreadMatch",
+      "ctrl-c v": "agent::PasteRaw",
+    },
+  },
+  {
+    "context": "ProjectSearchBar",
+    "bindings": {
+      "ctrl-c l": "project_search::ToggleFilters",
+      "ctrl-c d": "search::FocusSearch",
+      "ctrl-c r": "search::ToggleReplace",
+    },
+  },
+  {
+    "context": "ProjectSearchView",
+    "bindings": {
+      "ctrl-c l": "project_search::ToggleFilters",
+      "ctrl-c r": "search::ToggleReplace",
+    },
+  },
+  {
+    "context": "ImageViewer",
+    "bindings": {
+      "ctrl-c =": "image_viewer::ZoomIn",
+      "ctrl-c 0": "image_viewer::FitToView",
+      "ctrl-c r": "editor::RevealInFileManager",
+    },
+  },
+  {
+    "context": "NotebookEditor",
+    "bindings": {
+      "ctrl-c m": "notebook::AddMarkdownBlock",
+      "ctrl-c r": "notebook::RestartKernel",
+    },
+  },
+  {
+    // `ctrl-c` is the interrupt key in a terminal, so this chord has no `ctrl-c` prefix.
+    "context": "Terminal",
+    "bindings": {
+      "ctrl-shift-k": "terminal::Clear",
+    },
+  },
+  {
+    "context": "KeymapEditor",
+    "bindings": {
+      "ctrl-c k": "keymap_editor::OpenCreateKeybindingModal",
+    },
+  },
 ]
