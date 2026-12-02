@@ -197,6 +197,10 @@ pub trait LanesSource {
     fn run_lifecycle(&self, _run: &str, _cx: &App) -> Option<String> {
         None
     }
+    /// The line of an area-order exemption, for the lane rows.
+    fn exemption_text(&self, _exemption: &bongos_lanes_model::AreaExemption, _cx: &App) -> String {
+        String::new()
+    }
     /// A stream that yields whenever the lanes' state changed, so the view reads again. `None`
     /// for a source that cannot tell.
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -226,6 +230,22 @@ impl LanesSource for StoreLanes {
             &crate::host::live_facts(&tree, cx),
         )?;
         graph.task(task).map(|task| task.name.clone())
+    }
+
+    fn exemption_text(&self, exemption: &bongos_lanes_model::AreaExemption, cx: &App) -> String {
+        let graph = bongos_work::WorkStore::global(cx)
+            .and_then(|store| store.read(cx).snapshot())
+            .and_then(|tree| {
+                bongos_lanes_model::from_work_tree(
+                    &tree,
+                    &self.repo.location().id,
+                    &crate::host::live_facts(&tree, cx),
+                )
+            });
+        match graph {
+            Some(graph) => exemption.text(&graph),
+            None => format!("allowed in area `{}`", exemption.tag),
+        }
     }
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
@@ -404,6 +424,7 @@ impl LanesView {
                 &RowFacts {
                     goal: &|task| source.goal(task, cx),
                     run_lifecycle: &|run| source.run_lifecycle(run, cx),
+                    exemption: &|exemption| source.exemption_text(exemption, cx),
                 },
                 self.dry.as_ref(),
                 &WaitTextFormatters::global(cx),
@@ -608,6 +629,11 @@ impl Render for LanesView {
                             cx.listener(move |this, _, window, cx| this.set_point(at, window, cx)),
                         )
                         .child(Label::new(text))
+                        .children(
+                            lane.allowed
+                                .iter()
+                                .map(|line| Label::new(line.clone()).color(Color::Muted)),
+                        )
                         .into_any_element(),
                 );
                 index += 1;

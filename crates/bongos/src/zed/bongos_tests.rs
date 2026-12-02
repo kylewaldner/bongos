@@ -290,7 +290,7 @@ async fn cursor_toggle_style_dispatches_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `task` and `todo` actions that name a task or todo, with the palette text of each.
-const WORK_ACTIONS: [(&str, &str); 17] = [
+const WORK_ACTIONS: [(&str, &str); 18] = [
     ("task::New", "task: new"),
     ("task::NewChild", "task: new child"),
     ("task::Advance", "task: advance"),
@@ -307,6 +307,7 @@ const WORK_ACTIONS: [(&str, &str); 17] = [
     ("todo::Move", "todo: move"),
     ("todo::SetWorkflow", "todo: set workflow"),
     ("todo::SetRole", "todo: set role"),
+    ("todo::MarkNotADependency", "todo: mark not A dependency"),
     ("todo::Start", "todo: start"),
 ];
 
@@ -648,7 +649,7 @@ async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `emacs` commands, with the palette text of each.
-const EMACS_ACTIONS: [(&str, &str); 70] = [
+const EMACS_ACTIONS: [(&str, &str); 71] = [
     ("emacs::KeyboardQuit", "emacs: keyboard quit"),
     ("emacs::ForwardWord", "emacs: forward word"),
     ("emacs::BackwardWord", "emacs: backward word"),
@@ -743,6 +744,7 @@ const EMACS_ACTIONS: [(&str, &str); 70] = [
     ("emacs::StringRectangle", "emacs: string rectangle"),
     ("emacs::YankRectangle", "emacs: yank rectangle"),
     ("emacs::KeepRectangle", "emacs: keep rectangle"),
+    ("emacs::ToggleMetaKey", "emacs: toggle meta key"),
 ];
 
 #[gpui::test]

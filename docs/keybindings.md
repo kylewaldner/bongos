@@ -139,6 +139,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `prompts::UseDefault` (`ctrl-d`, in `Editor && prompts`) | `ctrl-c ctrl-d` / `ctrl-c ctrl-d` | `ctrl-k b ctrl-d`, `space ctrl-d` / `cmd-k b ctrl-d`, `space ctrl-d` | `ctrl-k b ctrl-d` / `cmd-k b ctrl-d` |
 | `prompts::UseFile` (`ctrl-u`, in `Editor && prompts`) | `ctrl-c ctrl-u` / `ctrl-c ctrl-u` | `ctrl-k b ctrl-u`, `space ctrl-u` / `cmd-k b ctrl-u`, `space ctrl-u` | `ctrl-k b ctrl-u` / `cmd-k b ctrl-u` |
 
+## query_replace
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `query_replace::QueryReplace` (`%`, in `Editor`) | `ctrl-c %` / `ctrl-c %` | `ctrl-k b %`, `space %` / `cmd-k b %`, `space %` | `ctrl-k b %` / `cmd-k b %` |
+
 ## queue
 
 | Command | Emacs | Vim | VS Code |
@@ -151,6 +157,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
+
+## scratch
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `scratch::List` (`s l`) | `ctrl-c s l` / `ctrl-c s l` | `ctrl-k b s l`, `space s l` / `cmd-k b s l`, `space s l` | `ctrl-k b s l` / `cmd-k b s l` |
+| `scratch::New` (`s n`) | `ctrl-c s n` / `ctrl-c s n` | `ctrl-k b s n`, `space s n` / `cmd-k b s n`, `space s n` | `ctrl-k b s n` / `cmd-k b s n` |
+| `scratch::Sort` (`s s`) | `ctrl-c s s` / `ctrl-c s s` | `ctrl-k b s s`, `space s s` / `cmd-k b s s`, `space s s` | `ctrl-k b s s` / `cmd-k b s s` |
 
 ## task
 
@@ -180,6 +194,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::RemoveEdge` (`w shift-e`) | `ctrl-c w shift-e` / `ctrl-c w shift-e` | `ctrl-k b w shift-e`, `space w shift-e` / `cmd-k b w shift-e`, `space w shift-e` | `ctrl-k b w shift-e` / `cmd-k b w shift-e` |
 | `task::RunCheck` (`w x r`) | `ctrl-c w x r` / `ctrl-c w x r` | `ctrl-k b w x r`, `space w x r` / `cmd-k b w x r`, `space w x r` | `ctrl-k b w x r` / `cmd-k b w x r` |
 | `task::RunChecks` (`w x x`) | `ctrl-c w x x` / `ctrl-c w x x` | `ctrl-k b w x x`, `space w x x` / `cmd-k b w x x`, `space w x x` | `ctrl-k b w x x` / `cmd-k b w x x` |
+| `task::ShowBlockers` (`w shift-w`) | `ctrl-c w shift-w` / `ctrl-c w shift-w` | `ctrl-k b w shift-w`, `space w shift-w` / `cmd-k b w shift-w`, `space w shift-w` | `ctrl-k b w shift-w` / `cmd-k b w shift-w` |
 | `task::ShowCheckOutput` (`w x o`) | `ctrl-c w x o` / `ctrl-c w x o` | `ctrl-k b w x o`, `space w x o` / `cmd-k b w x o`, `space w x o` | `ctrl-k b w x o` / `cmd-k b w x o` |
 | `task::ShowChecks` (`w x s`) | `ctrl-c w x s` / `ctrl-c w x s` | `ctrl-k b w x s`, `space w x s` / `cmd-k b w x s`, `space w x s` | `ctrl-k b w x s` / `cmd-k b w x s` |
 | `task::ShowDetails` (`w i`) | `ctrl-c w i` / `ctrl-c w i` | `ctrl-k b w i`, `space w i` / `cmd-k b w i`, `space w i` | `ctrl-k b w i` / `cmd-k b w i` |
@@ -307,6 +322,19 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `RunsPanel` | `enter` | `workflow::OpenLogs` |
 | `RunsPanel` | `l` | `workflow::OpenLogs` |
 | `RunsPanel` | `v` | `workflow::Revise` |
+| `ScratchList` | `d` | `scratch::Delete` |
+| `ScratchList` | `down` | `menu::SelectNext` |
+| `ScratchList` | `end` | `menu::SelectLast` |
+| `ScratchList` | `enter` | `scratch_list::Open` |
+| `ScratchList` | `g` | `scratch_list::Refresh` |
+| `ScratchList` | `home` | `menu::SelectFirst` |
+| `ScratchList` | `j` | `menu::SelectNext` |
+| `ScratchList` | `k` | `menu::SelectPrevious` |
+| `ScratchList` | `n` | `menu::SelectNext` |
+| `ScratchList` | `p` | `menu::SelectPrevious` |
+| `ScratchList` | `q` | `scratch_list::Close` |
+| `ScratchList` | `s` | `scratch::Sort` |
+| `ScratchList` | `up` | `menu::SelectPrevious` |
 | `TaskDetailView` | `c` | `task::Complete` |
 | `TaskDetailView` | `g` | `task_detail::Refresh` |
 | `TaskDetailView` | `k` | `task::CancelChecks` |

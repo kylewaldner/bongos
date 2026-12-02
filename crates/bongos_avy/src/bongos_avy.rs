@@ -28,7 +28,7 @@ use workspace::Workspace;
 
 use crate::actions::{GotoCharTimer, GotoLine, GotoWord1};
 use crate::session::Outcome;
-use crate::visible::Mode;
+use crate::visible::{Mode, item_editor};
 
 /// Declares that the `avy` actions ignore a prefix argument, lets C-g cancel a running jump, and
 /// registers the actions' handlers in every workspace.
@@ -54,7 +54,7 @@ pub fn init(cx: &mut App) {
 /// The full editor in a pane of `workspace` that holds the focus, if any.
 fn focused_editor(workspace: &Workspace, window: &Window, cx: &App) -> Option<Entity<Editor>> {
     workspace.panes().iter().find_map(|pane| {
-        let editor = pane.read(cx).active_item()?.downcast::<Editor>()?;
+        let editor = item_editor(pane.read(cx).active_item()?.as_ref(), cx)?;
         let focused = editor.focus_handle(cx).is_focused(window);
         (focused && editor.read(cx).mode().is_full()).then_some(editor)
     })

@@ -420,9 +420,45 @@ pub fn live_facts(tree: &WorkTree, cx: &App) -> LiveFacts {
             LiveFacts {
                 active_runs,
                 held: Default::default(),
+                parked: ParkedJobs::parked(tree, cx),
             }
         }
-        None => live_facts_on_disk(tree),
+        None => LiveFacts {
+            parked: ParkedJobs::parked(tree, cx),
+            ..live_facts_on_disk(tree)
+        },
+    }
+}
+
+/// A source of parked leaves: the leaves of `tree` whose run waits on a prerequisite with no
+/// process, which the picker does not count as live.
+pub type ParkedSource = fn(&WorkTree) -> BTreeSet<TaskId>;
+
+/// The registered sources of parked leaves. The feature that parks runs registers one; with none
+/// registered no leaf is parked. A read mode has no registry and sees none parked.
+#[derive(Clone, Default)]
+pub struct ParkedJobs {
+    sources: Vec<ParkedSource>,
+}
+
+impl Global for ParkedJobs {}
+
+impl ParkedJobs {
+    /// Registers `source` as a global.
+    pub fn register(source: ParkedSource, cx: &mut App) {
+        cx.default_global::<Self>().sources.push(source);
+    }
+
+    /// The leaves of `tree` any registered source calls parked.
+    pub fn parked(tree: &WorkTree, cx: &App) -> BTreeSet<TaskId> {
+        cx.try_global::<Self>()
+            .map(|jobs| {
+                jobs.sources
+                    .iter()
+                    .flat_map(|source| source(tree))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -434,6 +470,7 @@ pub fn live_facts_on_disk(tree: &WorkTree) -> LiveFacts {
             .map(|(task, run)| (TaskId::new(task), run))
             .collect(),
         held: Default::default(),
+        parked: Default::default(),
     }
 }
 

@@ -8,6 +8,7 @@
 //! and centers it. M-o opens the buffer's file at the line in a chosen pane and leaves the cursor
 //! of the editor that asked where it is.
 
+use bongos_emacs::item_editor::item_editor;
 use bongos_minibuffer::{
     Candidate, Outcome, Preview as SessionPreview, Session, SessionHandle, Source,
 };
@@ -76,7 +77,7 @@ pub(crate) fn symbol_in(line: &str, column: usize) -> Option<&str> {
 
 /// The editor a picker may search: a full editor over a single buffer.
 fn searchable(workspace: &Workspace, cx: &App) -> Option<(Entity<Editor>, Entity<Buffer>)> {
-    let editor = workspace.active_item_as::<Editor>(cx)?;
+    let editor = item_editor(workspace.active_item(cx)?.as_ref(), cx)?;
     let ed = editor.read(cx);
     if !ed.mode().is_full() {
         return None;

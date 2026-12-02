@@ -170,7 +170,11 @@ fn check_product(
     if b.planned_result.is_some() {
         return Err(format!("{file}: planned_result"));
     }
-    if let Some(key) = b.extra.keys().find(|key| key.as_str() != "checks") {
+    if let Some(key) = b
+        .extra
+        .keys()
+        .find(|key| !matches!(key.as_str(), "checks" | "depends_on"))
+    {
         return Err(format!("{file}: {key}"));
     }
     let names = node.definition.todos.iter().map(|todo| todo.name.as_str());
@@ -179,12 +183,17 @@ fn check_product(
     }
     let sibling_of_source = parent_folder(&node.folder) == parent_folder(&source.folder);
     for edge in edges_of(node) {
+        // A `depends_on` edge names a task by id and may be retargeted; check 4 judges the id.
+        if edge.kind == EdgeKind::DependsOn {
+            continue;
+        }
         let to_split = slugs.contains(edge.target.as_str()) && edge.target != node.slug;
         let to_source = sibling_of_source && edge.target == source.slug;
         if !to_split && !to_source {
             let field = match edge.kind {
                 EdgeKind::After => "after",
                 EdgeKind::StackedOn => "stacked_on",
+                EdgeKind::DependsOn => "depends_on",
             };
             return Err(format!("{file}: {field}"));
         }

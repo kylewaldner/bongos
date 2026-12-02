@@ -71,6 +71,8 @@
       "ctrl-c y": "emacs::DuplicateLine", // duplicate-line
       "ctrl-c Y": "emacs::DuplicateAndComment", // duplicate-and-comment
       "ctrl-c a": "emacs::CopyFromAbove", // copy-from-above
+      "ctrl-c space": "emacs::JustOneSpace", // just-one-space, where Command is Meta and cmd-space is Spotlight
+      "ctrl-c %": "query_replace::QueryReplace", // query-replace, where Command is Meta and cmd-% is the screenshot key
       "ctrl-backspace": "emacs::DeleteHorizontalSpace", // delete-horizontal-space
       "alt-space": "emacs::JustOneSpace", // just-one-space
       "ctrl-x ctrl-o": "emacs::DeleteBlankLines", // delete-blank-lines
@@ -304,6 +306,7 @@
       "ctrl-c w f": "task::Focus",
       "ctrl-c w e": "task::AddEdge",
       "ctrl-c w E": "task::RemoveEdge",
+      "ctrl-c w W": "task::ShowBlockers",
       "ctrl-c w d a": "todo::Add",
       "ctrl-c w d k": "todo::Remove",
       "ctrl-c w d s": "todo::Skip",
@@ -421,6 +424,10 @@
       "ctrl-c f L z": "pool::Release",
       "ctrl-c f L h": "hook::Show",
       "ctrl-c i": "inbox::Open",
+      // Scratch notes (C-c s): a new note, the list of notes, and the list's sort choice.
+      "ctrl-c s n": "scratch::New",
+      "ctrl-c s l": "scratch::List",
+      "ctrl-c s s": "scratch::Sort",
     },
   },
   {
@@ -456,7 +463,7 @@
     "context": "Terminal",
     "bindings": {
       // If you want to perfect your emacs-in-zed setup, also consider the following.
-      // You may need to enable "option_as_meta" from the bongos settings for "alt-x" to work.
+      // With the Command key as Meta (the default), "alt-x" is bound for Option users only.
       // "alt-x": ["terminal::SendKeystroke", "alt-x"],
       // "ctrl-x": ["terminal::SendKeystroke", "ctrl-x"],
       // "ctrl-n": ["terminal::SendKeystroke", "ctrl-n"],
@@ -472,6 +479,9 @@
       "ctrl-c": ["terminal::SendKeystroke", "ctrl-c"],
       // Same for ctrl-g, which the Workspace block binds to keyboard-quit.
       "ctrl-g": ["terminal::SendKeystroke", "ctrl-g"],
+      // Copy and paste, since ctrl-c and ctrl-y belong to the terminal program.
+      "ctrl-shift-c": "terminal::Copy",
+      "ctrl-shift-v": "terminal::Paste",
     },
   },
   {

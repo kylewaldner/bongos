@@ -95,6 +95,7 @@ async fn plan(target: &OpenProject, proposal: &Proposal) -> Result<Plan, String>
         change: &loaded.summary,
         live: &loaded.facts,
         new_id: &new_task_id,
+        edge_scope: crate::edge_scope::edge_scope(),
     };
     let applied = apply_proposal(&loaded.definitions, proposal, &ctx).map_err(|refusal| {
         format!(

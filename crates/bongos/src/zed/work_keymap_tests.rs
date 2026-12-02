@@ -24,6 +24,7 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w f", "task::Focus"),
     ("ctrl-c w e", "task::AddEdge"),
     ("ctrl-c w E", "task::RemoveEdge"),
+    ("ctrl-c w W", "task::ShowBlockers"),
     ("ctrl-c w d a", "todo::Add"),
     ("ctrl-c w d k", "todo::Remove"),
     ("ctrl-c w d s", "todo::Skip"),
@@ -86,7 +87,6 @@ const UNBOUND: &[&str] = &[
     "task::SetResult",
     "task::ClearResult",
     "task::Retarget",
-    "task::ShowBlockers",
     "task::SetUnblockPoint",
     "task::SetMergeShip",
     "task::ClearRebase",
@@ -190,6 +190,32 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
             Some(&"task::New"),
             "{emacs}"
         );
+    }
+}
+
+#[gpui::test]
+async fn show_blockers_has_its_own_key_under_ctrl_c_w(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, bindings) = load(&[default, emacs], cx);
+        let (names, pending) = resolve(&keymap, "ctrl-c w W", &["Workspace", "Pane"]);
+        assert_eq!(names.first(), Some(&"task::ShowBlockers"), "{emacs}");
+        assert!(!pending, "{emacs}");
+        // No other binding takes the same key sequence, and none sits below it.
+        let on_key = bindings
+            .iter()
+            .filter(|binding| {
+                let strokes: Vec<String> =
+                    binding.keystrokes().iter().map(|k| k.unparse()).collect();
+                strokes.starts_with(&["ctrl-c".to_string(), "w".to_string(), "shift-w".to_string()])
+            })
+            .count();
+        assert_eq!(on_key, 1, "{emacs}");
+        let count = bindings
+            .iter()
+            .filter(|binding| binding.action().name() == "task::ShowBlockers")
+            .count();
+        assert_eq!(count, 1, "{emacs}");
     }
 }
 
@@ -329,7 +355,13 @@ async fn vscode_binds_the_work_keys_only_under_its_leader(cx: &mut TestAppContex
     init_keymap_test(cx);
     for (macos, leader) in [(false, "ctrl-k b"), (true, "cmd-k b")] {
         let bindings = cx.update(|cx| {
-            super::profile_key_bindings(settings::BaseKeymap::VSCode, false, macos, cx)
+            super::profile_key_bindings(
+                settings::BaseKeymap::VSCode,
+                false,
+                macos,
+                settings::MetaModifier::Alt,
+                cx,
+            )
         });
         let keymap = Keymap::new(bindings.clone());
         let unparse = |keystrokes: Vec<String>| keystrokes.join(" ");

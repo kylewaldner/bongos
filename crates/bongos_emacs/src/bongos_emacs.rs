@@ -12,6 +12,7 @@ mod global_mark;
 mod goto_line;
 mod goto_stack;
 mod intercept;
+pub mod item_editor;
 mod jumps;
 mod kill;
 pub mod kill_ring_sink;
@@ -21,6 +22,7 @@ pub mod last_command;
 mod lines;
 pub mod mark;
 pub mod meanings;
+mod meta_key;
 mod motion;
 pub mod prefix_arg;
 mod prefix_commands;
@@ -77,6 +79,8 @@ mod lines_tests;
 #[cfg(test)]
 mod mark_tests;
 #[cfg(test)]
+mod meta_key_tests;
+#[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
 mod prefix_arg_tests;
@@ -120,6 +124,7 @@ use crate::prefix_arg::CountArg;
 
 pub use kill_sink::{Kill, KillDirection, KillKind, set_kill_sink};
 pub use last_command::last_command;
+pub use meta_key::{init_palette, sync_palette};
 
 /// Registers the implemented `emacs` commands on every editor and starts the last-command
 /// tracker. Actions without a handler stay undispatchable, so only working commands reach M-x.
@@ -134,6 +139,7 @@ pub fn init(cx: &mut App) {
     global_mark::init(cx);
     xref_history::init(cx);
     goto_stack::init(cx);
+    meta_key::init(cx);
     for name in [
         actions::SymbolJumpNext::name_for_type(),
         actions::SymbolJumpPrev::name_for_type(),

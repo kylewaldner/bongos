@@ -10,6 +10,7 @@ use bongos_work_model::rules::{EdgeKind, Place, check_role_free, file_stackable}
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{Extra, Kind, TaskFile, TodoRole, TodoState};
 
+use crate::cross;
 use crate::grammar::{Edge, Node, Parsed, Problem, Severity};
 
 /// What the file is, as known from where it lives: `<task dir>/proposals/<number>.proposal.txt`.
@@ -35,6 +36,10 @@ pub struct Checks {
     /// The file's own number and task, for the `proposal N`, `for` and root `id` rules. Without
     /// it those rules are not checked, except that the root needs an id and `for` must equal it.
     pub file: Option<ProposalFile>,
+    /// `work.cross_task_edges`: an `after` whose target is a path of more than one label names a
+    /// task anywhere in the project and becomes a `depends_on` edge. While false such a target is
+    /// refused as cross-level.
+    pub cross_task_edges: bool,
 }
 
 impl Default for Checks {
@@ -44,6 +49,7 @@ impl Default for Checks {
             check_sets: None,
             todo_warning: 8,
             file: None,
+            cross_task_edges: false,
         }
     }
 }
@@ -198,6 +204,9 @@ impl<'a> Validator<'a> {
             }
         }
         self.visit(root, None, root_task, repository);
+        if self.checks.cross_task_edges {
+            self.problems.extend(cross::problems(parsed, self.tree));
+        }
     }
 
     /// Checks one task line and everything under it. `parent` is the proposal's parent node and
@@ -615,6 +624,10 @@ impl<'a> Validator<'a> {
         members: &[Member],
     ) -> Option<&'e str> {
         let text = edge_text(child, edge);
+        if cross::is_cross(edge) && self.checks.cross_task_edges {
+            // Checked over the whole proposal by `cross::problems`.
+            return None;
+        }
         if edge.target.len() > 1 {
             self.problems.push(error(
                 edge.line,

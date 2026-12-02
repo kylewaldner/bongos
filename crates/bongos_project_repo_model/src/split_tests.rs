@@ -328,3 +328,53 @@ fn a_new_task_file_splits_and_joins() {
     assert_eq!(state.status, Status::Open);
     assert_eq!(join(definition, state), file);
 }
+
+#[test]
+fn cross_task_dependency_keys_survive_split_and_join() {
+    let text = r#"
+schema = 1
+id = "0196f1c2-aaaa-7bbb-8ccc-ddddeeeeffff"
+goal = "Ship it"
+kind = "pr-ship"
+status = "open"
+created = 2026-11-08T10:00:00Z
+not_a_dependency = ["t1"]
+depends_on = [
+    { id = "d1", unblock = "review" },
+    { id = "d2", extra_key = "kept" },
+]
+
+[[todos]]
+id = "0196f1c2-1111-7000-8000-000000000001"
+name = "implement"
+state = "open"
+not_a_dependency = ["t2"]
+"#;
+    let file = parse_task(text).unwrap();
+    let (definition, state) = split(&file);
+    assert_eq!(definition.depends_on(), file.depends_on());
+    assert_eq!(definition.depends_on().len(), 2);
+    assert_eq!(definition.depends_on()[1].extra.len(), 1);
+    assert_eq!(definition.not_a_dependency(), vec!["t1".to_string()]);
+    assert_eq!(
+        definition.todos[0].not_a_dependency(),
+        vec!["t2".to_string()]
+    );
+
+    let joined = join(definition, state);
+    assert_eq!(joined, file);
+    assert_eq!(joined.depends_on(), file.depends_on());
+    assert_eq!(joined.todos[0].not_a_dependency(), vec!["t2".to_string()]);
+}
+
+#[test]
+fn definition_setters_replace_and_remove_the_keys() {
+    let file = TaskFile::new("new", Kind::Document);
+    let (mut definition, _) = split(&file);
+    definition.set_not_a_dependency(&["x".to_string()]);
+    assert_eq!(definition.not_a_dependency(), vec!["x".to_string()]);
+    definition.set_not_a_dependency(&[]);
+    assert!(!definition.extra.contains_key("not_a_dependency"));
+    definition.set_depends_on(&[]);
+    assert!(definition.depends_on().is_empty());
+}

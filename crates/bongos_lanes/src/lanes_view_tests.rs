@@ -262,6 +262,7 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
         &RowFacts {
             goal: &|_| Some("Usage events".to_string()),
             run_lifecycle: &|_| None,
+            exemption: &|_| String::new(),
         },
         None,
         &formatters,
@@ -321,6 +322,7 @@ fn the_rows_have_a_header_idle_reason_and_a_needs_you_listing() {
         &RowFacts {
             goal: &|task| Some(format!("goal {task}")),
             run_lifecycle: &|_| None,
+            exemption: &|_| String::new(),
         },
         Some(&dry),
         &formatters,

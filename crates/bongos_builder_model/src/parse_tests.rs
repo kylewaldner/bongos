@@ -268,14 +268,14 @@ fn header_out_of_order() {
         single("proposal 1\nby kyle\nfor x\ntask a: g\n"),
         error(
             3,
-            "header line 'for' is out of order: the order is format, proposal, for, by, why"
+            "header line 'for' is out of order: the order is format, proposal, for, by, why, edges"
         )
     );
     assert_eq!(
         single("for x\nproposal 1\ntask a: g\n"),
         error(
             2,
-            "header line 'proposal' is out of order: the order is format, proposal, for, by, why"
+            "header line 'proposal' is out of order: the order is format, proposal, for, by, why, edges"
         )
     );
     assert_eq!(
@@ -371,7 +371,26 @@ fn format_versions() {
         single("proposal 1\nformat 1\ntask a: g\n"),
         error(
             2,
-            "header line 'format' is out of order: the order is format, proposal, for, by, why"
+            "header line 'format' is out of order: the order is format, proposal, for, by, why, edges"
+        )
+    );
+}
+
+#[test]
+fn edges_header() {
+    let parsed = parse("proposal 1\nwhy\nedges across\ntask a: g\n");
+    assert_eq!(parsed.problems, vec![]);
+    assert_eq!(parsed.header.edges_across, Some(3));
+    assert_eq!(parse("proposal 1\ntask a: g\n").header.edges_across, None);
+    assert_eq!(
+        single("proposal 1\nedges sideways\ntask a: g\n"),
+        error(2, "bad 'edges' line 'sideways': write 'edges across'")
+    );
+    assert_eq!(
+        single("edges across\nproposal 1\ntask a: g\n"),
+        error(
+            2,
+            "header line 'proposal' is out of order: the order is format, proposal, for, by, why, edges"
         )
     );
 }

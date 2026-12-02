@@ -213,7 +213,10 @@ fn set_settings(cx: &mut TestAppContext, builder: bool) {
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
-                content.work.get_or_insert_default().enabled = Some(true);
+                let work = content.work.get_or_insert_default();
+                work.enabled = Some(true);
+                // These tests read the same-level format; the cross-level format has its own.
+                work.cross_task_edges = Some(false);
                 content.project_repository.get_or_insert_default().enabled = Some(false);
                 content.task_builder.get_or_insert_default().enabled = Some(builder);
             });

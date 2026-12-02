@@ -2315,3 +2315,126 @@ fn two_lanes_in_either_order_never_take_conflicting_work() {
     assert!(area_checked > 20, "{area_checked}");
     assert!(ahead_started > 20, "{ahead_started}");
 }
+
+fn depends(mut task: PickTask, target: &str, reached: bool, progress: &str) -> PickTask {
+    task.depends_on.push(PickEdge {
+        kind: EdgeKind::DependsOn,
+        target: id(target),
+        unblock: "merged".to_string(),
+        reached,
+        progress: progress.to_string(),
+    });
+    task
+}
+
+/// A leaf that is running, so only the dependent can be picked.
+fn running(name: &str) -> PickTask {
+    let mut task = w(name);
+    task.state = TaskState::InProgress;
+    task.active_run = Some("run-1".to_string());
+    task
+}
+
+#[test]
+fn a_depends_on_edge_waits_until_the_target_is_merged() {
+    let waiting = depends(w("a3"), "b1", false, "in-progress; needs merged");
+    let blocked = graph(&["a3", "b1"], vec![waiting, running("b1")]);
+    let found = reasons(&pick_on(
+        &blocked,
+        &LanesState::default(),
+        &builds(1),
+        &lane("build", 1),
+    ));
+    let dependency = WaitReason::Dependency {
+        on: id("b1"),
+        progress: "in-progress; needs merged".to_string(),
+    };
+    assert!(found.contains(&("a3".to_string(), dependency.clone())));
+    assert_eq!(
+        dependency.to_string(),
+        "waits on b1: in-progress; needs merged"
+    );
+
+    let mut merged = w("b1");
+    merged.state = TaskState::Merged;
+    let open = graph(
+        &["a3", "b1"],
+        vec![depends(w("a3"), "b1", true, ""), merged],
+    );
+    assert_eq!(
+        picked(&pick_on(
+            &open,
+            &LanesState::default(),
+            &builds(1),
+            &lane("build", 1)
+        )),
+        pair("a3", "w")
+    );
+}
+
+#[test]
+fn a_cancelled_depends_on_target_keeps_the_task_waiting() {
+    let mut cancelled = w("b1");
+    cancelled.state = TaskState::Cancelled;
+    let graph = graph(
+        &["a3", "b1"],
+        vec![
+            depends(w("a3"), "b1", false, "cancelled; needs merged"),
+            cancelled,
+        ],
+    );
+    let found = reasons(&pick_on(
+        &graph,
+        &LanesState::default(),
+        &builds(1),
+        &lane("build", 1),
+    ));
+    assert_eq!(
+        found,
+        vec![(
+            "a3".to_string(),
+            WaitReason::Dependency {
+                on: id("b1"),
+                progress: "cancelled; needs merged".to_string(),
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_depends_on_edge_does_not_change_rank_chains() {
+    let plain = graph(&["a", "b"], vec![w("a"), w("b")]);
+    let linked = graph(&["a", "b"], vec![w("a"), depends(w("b"), "a", false, "x")]);
+    assert_eq!(critical_path(&linked), critical_path(&plain));
+    assert!(linked.dependents(&id("a")).is_empty());
+    let chains = crate::rank::Chains::compute(&linked);
+    let plain_chains = crate::rank::Chains::compute(&plain);
+    for task in ["a", "b"] {
+        assert_eq!(chains.chain(&id(task)), plain_chains.chain(&id(task)));
+    }
+}
+
+#[test]
+fn a_new_depends_on_edge_makes_a_recorded_stamp_stale() {
+    let table = builds(1);
+    let recorded = StampFile::from_stamp(&stamp::compute(&graph_two(), &table));
+    let opts = PickOptions {
+        stamp: Some(recorded),
+        ..PickOptions::default()
+    };
+    let linked = graph(&["a", "b"], vec![w("a"), depends(w("b"), "a", true, "")]);
+    let found = reasons(&pick(
+        &linked,
+        &LanesState::default(),
+        &table,
+        &lane("build", 1),
+        &opts,
+    ));
+    assert!(
+        found
+            .iter()
+            .all(|(_, reason)| matches!(reason, WaitReason::StaleGraph { .. })),
+        "{found:?}"
+    );
+    assert_eq!(found.len(), 1);
+}

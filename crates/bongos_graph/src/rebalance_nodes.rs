@@ -566,6 +566,7 @@ fn run_verify(job: &Job, text: Option<String>, key: &NodeKey) -> Result<Value, F
         change: &loaded.summary,
         live: &loaded.facts,
         new_id: &new_id,
+        edge_scope: crate::edge_scope::edge_scope(),
     };
     let problems = verify(&loaded.definitions, &proposal, &ctx);
     if !problems.is_empty() {

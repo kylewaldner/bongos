@@ -67,7 +67,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     vec![
         general_page(cx),
         appearance_page(),
-        keymap_page(),
+        keymap_page(cfg!(target_os = "macos")),
         editor_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
@@ -179,6 +179,25 @@ fn work_page(
 
     fn thresholds_and_repositories_section() -> [SettingsPageItem; 4] {
         [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cross-task dependencies",
+                description: "Allow a task to depend on a task elsewhere in the tree.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("work.cross_task_edges"),
+                    pick: |settings_content| {
+                        settings_content.work.as_ref()?.cross_task_edges.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .work
+                            .get_or_insert_default()
+                            .cross_task_edges = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stale After Days",
                 description: "Days without activity after which an open project or one-off is stale.",
@@ -3555,7 +3574,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
-fn keymap_page() -> SettingsPage {
+fn keymap_page(macos: bool) -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Keybindings"),
@@ -3639,9 +3658,39 @@ fn keymap_page() -> SettingsPage {
         ]
     }
 
+    // Only macOS has a choice of Meta key, so the section is left out elsewhere.
+    fn meta_key_section(macos: bool) -> Vec<SettingsPageItem> {
+        if !macos {
+            return Vec::new();
+        }
+        vec![
+            SettingsPageItem::SectionHeader("Meta Key"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Meta key on macOS",
+                description: "Which key acts as Meta on macOS: Option keeps its special characters, Command frees Option to type them. Applies to the Emacs keymap.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("emacs.macos_meta_key"),
+                    pick: |settings_content| {
+                        settings_content.emacs.as_ref()?.macos_meta_key.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .emacs
+                            .get_or_insert_default()
+                            .macos_meta_key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items: Box<[SettingsPageItem]> = concat_sections!(
         keybindings_section(),
         base_keymap_section(),
+        meta_key_section(macos),
         minibuffer_section(),
     );
 
@@ -5216,8 +5265,48 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn scratch_notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Notes",
+                description: "Whether scratch notes are on. While they are off, the scratch commands are hidden and only say scratch notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.enabled"),
+                    pick: |settings_content| settings_content.scratch.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.scratch.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Autosave Delay",
+                description: "Milliseconds after the last edit before a scratch note is saved. Values outside 200 to 10000 are clamped.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.autosave_delay"),
+                    pick: |settings_content| {
+                        settings_content.scratch.as_ref()?.autosave_delay.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch
+                            .get_or_insert_default()
+                            .autosave_delay = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
+        scratch_notes_section(),
         which_key_section(),
         multibuffer_section(),
         scrolling_section(),
@@ -9160,7 +9249,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
-                description: "Whether the option key behaves as the meta key.",
+                description: "Whether the option key behaves as the meta key. When unset, it follows the Meta key setting on macOS.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.option_as_meta"),
@@ -12398,7 +12487,7 @@ mod tests {
     /// Vim and Helix are chosen through the Base Keymap, never through their own toggles.
     #[test]
     fn test_keymap_page_has_no_vim_or_helix_mode_item() {
-        let page = keymap_page();
+        let page = keymap_page(false);
         for item in page.items.iter() {
             match item {
                 SettingsPageItem::SettingItem(item) => {
@@ -12411,6 +12500,23 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// The Meta key choice exists on the Keymap page only when built for macOS.
+    #[test]
+    fn test_keymap_page_meta_key_item_is_macos_only() {
+        let has_item = |macos: bool| {
+            keymap_page(macos).items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("emacs.macos_meta_key")
+                        && item.title == "Meta key on macOS"
+                        && item.description.contains("Applies to the Emacs keymap")
+                }
+                _ => false,
+            })
+        };
+        assert!(has_item(true));
+        assert!(!has_item(false));
     }
 
     /// Every key of the `work` block of `default.json` has an item on the Work page.

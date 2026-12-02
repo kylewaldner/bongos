@@ -33,6 +33,7 @@ const NAMES: &[&str] = &[
     "task::ToggleAutoApply",
     "proposal::Descend",
     "proposal::Up",
+    "builder::AcceptEdgeOffer",
 ];
 
 fn names() -> Vec<&'static str> {

@@ -292,6 +292,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for scratch notes: quick notes kept outside any project.
+    pub scratch: Option<ScratchSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -1586,6 +1589,10 @@ pub struct WorkSettingsContent {
     ///
     /// Default: null, the central directory
     pub default_worktree_root: Option<String>,
+    /// Whether dependency edges between tasks that are not siblings are read and written.
+    ///
+    /// Default: true
+    pub cross_task_edges: Option<bool>,
 }
 
 /// Where each part of a project folder goes. `{folder}` is the project folder.
@@ -1735,6 +1742,22 @@ pub struct LinearSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+}
+
+/// Settings for scratch notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchSettingsContent {
+    /// Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    /// say "Scratch notes are off (scratch.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Milliseconds after the last edit before a scratch note is saved. Values outside 200 to
+    /// 10000 are clamped.
+    ///
+    /// Default: 1000
+    pub autosave_delay: Option<u64>,
 }
 
 /// Settings for lanes.

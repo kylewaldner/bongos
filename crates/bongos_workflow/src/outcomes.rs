@@ -377,7 +377,7 @@ pub fn next_proposal_number(task: &Task) -> u32 {
     recorded.chain(on_disk).max().unwrap_or(0) + 1
 }
 
-const HEADER_WORDS: [&str; 5] = ["format", "proposal", "for", "by", "why"];
+const HEADER_WORDS: [&str; 6] = ["format", "proposal", "for", "by", "why", "edges"];
 
 /// `text` with its header naming proposal `number` of task `task_id`, written by the workflow
 /// `workflow`: the `proposal`, `for` and `by` lines are replaced, or added after the header's

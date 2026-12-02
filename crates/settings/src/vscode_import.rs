@@ -236,6 +236,7 @@ impl VsCodeSettings {
             linear: None,
             workflows: None,
             lanes: None,
+            scratch: None,
             graph_edits: None,
             pools: None,
             queues: None,

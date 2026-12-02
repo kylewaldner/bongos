@@ -8,6 +8,7 @@ pub mod activity;
 pub mod artifacts;
 pub mod author;
 pub mod commands;
+pub mod deps;
 pub mod derive;
 mod error;
 pub mod files;
@@ -17,6 +18,7 @@ pub mod graph;
 pub mod io;
 pub mod journal;
 pub mod layout;
+pub mod mentions;
 pub mod rollup;
 pub mod rules;
 pub mod slug;
@@ -53,6 +55,18 @@ mod author_tests;
 mod commands_tests;
 
 #[cfg(test)]
+mod cross_edge_commands_tests;
+
+#[cfg(test)]
+mod cross_edge_tests;
+
+#[cfg(test)]
+mod deps_tests;
+
+#[cfg(test)]
+mod derive_depends_tests;
+
+#[cfg(test)]
 mod derive_tests;
 
 #[cfg(test)]
@@ -60,6 +74,9 @@ mod done_hold_tests;
 
 #[cfg(test)]
 mod graph_tests;
+
+#[cfg(test)]
+mod mentions_tests;
 
 #[cfg(test)]
 mod rollup_tests;

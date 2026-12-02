@@ -760,6 +760,21 @@ false in user settings to turn it off.
   lists pending and landed edits, newest first (`enter` opens the run, `g` refreshes, `l` the landing
   view); `C-c f L r` `repository: show trees`. `graph: dump` is a debug command with no key.
 
+## Dependencies across tasks
+
+A task can wait on a leaf or a step of another task, not only on a sibling.
+
+- **Adding an edge.** `task: add edge` (`C-c w e`) picks the task to wait on, and a step of it if
+  you want one. The waiting task shows `needs <task> / step N`. `task: remove edge` (`C-c w E`)
+  takes it away.
+- **Blockers.** `task: show blockers` (`C-c w W`) lists what a task is waiting on.
+- **Lanes.** The lane picker holds a leaf behind its blockers and reports the reason, a
+  dependency or a shared area, so you can see why it has not started.
+- **Landings.** A landing that would remove a blocker is refused.
+- **Cycles.** An edge that would close a cycle is refused, and the message names the chain.
+- **Setting.** `work.cross_task_edges` is on by default. Set it to `false` to allow edges between
+  siblings only.
+
 ## Pools, queues and triggers
 
 Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues
@@ -942,7 +957,7 @@ repository holds the profiles; nothing about a machine is in the app. A project 
 
 Emacs is the default base keymap, so a fresh install has these keys with no setting. They work in
 editors; terminals keep their own keys except C-c, C-g and the C-x chords C-x C-c, C-x C-f,
-C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS Command keys stay as they are in Zed.
+C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS, Command is Meta by default; see [Command or Option as Meta on macOS](docs/macos-meta-key.md).
 
 | Key | Command |
 |---|---|
@@ -1418,7 +1433,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1429,6 +1444,52 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Scratch notes
+
+Scratch notes are quick Markdown notes that live outside any project, for a thought you want to keep
+without making a file for it. They are on by default; `scratch.enabled` turns them off, and while it
+is off the scratch commands are hidden from the command palette and only say `Scratch notes are off
+(scratch.enabled)`. The settings page has a "Scratch Notes" section under Editor.
+
+| Command | What it does |
+|---|---|
+| `scratch: new` | start a new note in a tab |
+| `scratch: list` | open the list of notes in a tab: a preview, the created and modified dates, and the last opened date when the list is sorted by it |
+| `scratch: sort` | ask by which field to sort the list |
+| `scratch: sort by created`, `scratch: sort by modified`, `scratch: sort by last opened` | sort by that field at once, without asking |
+| `scratch: delete` | delete the note on the list's row, or the note of the active tab |
+
+Keys under each profile (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
+
+| Profile | New | List | Sort |
+|---|---|---|---|
+| Emacs | C-c s n | C-c s l | C-c s s |
+| VS Code | `ctrl-k b s n` | `ctrl-k b s l` | `ctrl-k b s s` |
+| Vim | `space s n` | `space s l` | `space s s` |
+
+`ctrl-k b` is `cmd-k b` on macOS and also works under Vim. In the Helix keymap `space s` is the
+outline toggle; the scratch leader chords shadow it, so Helix users open the outline by command
+(`outline: toggle` in M-x).
+
+Keys inside the list (under every profile): RET opens the note on the row, `s` sorts, `d` deletes, `g`
+reads the folder again (refresh) and `q` closes the list. `j`, `k`, `n`, `p`, the arrow keys, C-n and
+C-p move the cursor, and home and end (alt-< and alt->) go to the first and last row.
+
+- **Where the notes live.** In the `scratch` folder of the bongos data directory: one Markdown file
+  per note (`<id>.md`, the id being the creation time and six random letters) and an `index.json` that
+  holds each note's dates, preview and the sort. The first non-blank line of a note, without its
+  leading `#`s, is its preview. Files you copy into the folder by hand become notes.
+- **Autosave.** A note is saved when you stop typing for `scratch.autosave_delay` milliseconds
+  (1000 by default, held between 200 and 10000), and again when bongos quits.
+- **Sorting.** The list shows the newest first, by modified date until you choose otherwise. The
+  choice is kept in `index.json`. A prefix argument (C-u) before a sort command reverses the order.
+- **Delete.** `scratch: delete` asks `Delete note "<title>"? (yes or no)` and deletes only on `yes`.
+  The file is removed, not moved to a trash.
+- **Index rebuild.** `index.json` is a cache of the files. If it is missing, or does not parse, it is
+  rebuilt from the note files; a damaged one is first kept as `index.json.damaged`.
+- **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
+  `scratch_sort` and `scratch_delete`.
 
 ## Rich markdown
 

@@ -148,7 +148,7 @@ fn counts(diff: &Diff) -> Counts {
                 counts.tasks += 1;
                 counts.todos += task.todos.len();
             }
-            Op::AddEdge { from, .. } => {
+            Op::AddEdge { from, .. } | Op::AddDependency { from, .. } => {
                 counts.edges += 1;
                 if let TaskRef::Existing { id, .. } = from {
                     changed.insert(id.as_str());
@@ -158,7 +158,8 @@ fn counts(diff: &Diff) -> Counts {
             | Op::SetKind { id, .. }
             | Op::SetPlannedResult { id, .. }
             | Op::Todos { id, .. }
-            | Op::RemoveEdge { id, .. } => {
+            | Op::RemoveEdge { id, .. }
+            | Op::RemoveDependency { id, .. } => {
                 changed.insert(id.as_str());
             }
             Op::Move { .. } => counts.moved += 1,
@@ -345,6 +346,12 @@ fn create_lines(diff: &Diff) -> Vec<String> {
                     }
                     Some(text)
                 }
+                Op::AddDependency {
+                    from: TaskRef::New { line: from, .. },
+                    path,
+                    unblock,
+                    ..
+                } if from == line => Some(edge_phrase(EdgeKind::After, path, *unblock)),
                 _ => None,
             })
             .collect();
@@ -434,6 +441,22 @@ fn change_lines(diff: &Diff, names: &Names) -> Vec<String> {
                 "  {}: remove {}",
                 names.slug(id),
                 edge_phrase(*kind, target, *unblock)
+            )),
+            Op::AddDependency {
+                from: TaskRef::Existing { slug, .. },
+                path,
+                unblock,
+                ..
+            } => lines.push(format!(
+                "  {slug}: {}",
+                edge_phrase(EdgeKind::After, path, *unblock)
+            )),
+            Op::RemoveDependency {
+                id, path, unblock, ..
+            } => lines.push(format!(
+                "  {}: remove {}",
+                names.slug(id),
+                edge_phrase(EdgeKind::After, path, *unblock)
             )),
             Op::Move {
                 id,

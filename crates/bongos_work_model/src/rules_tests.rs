@@ -131,7 +131,8 @@ fn cross_level_edge_is_refused() {
             &id_of(&t, "c"),
             &id_of(&t, "b"),
             EdgeKind::After,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "edges join siblings only: c and b have different parents"
     );
@@ -143,7 +144,8 @@ fn cross_level_edge_is_refused() {
             &id_of(&t, "c"),
             &id_of(&t, "g"),
             EdgeKind::After,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "edges join siblings only: c and g have different parents"
     );
@@ -157,11 +159,27 @@ fn edge_to_itself_and_a_duplicate_edge_are_refused() {
     ]);
     let (a, b) = (id_of(&t, "a"), id_of(&t, "b"));
     assert_eq!(
-        refusal(add_edge(&t, &ctx(), &a, &a, EdgeKind::After, None)),
+        refusal(add_edge(
+            &t,
+            &ctx(),
+            &a,
+            &a,
+            EdgeKind::After,
+            None,
+            EdgeScope::Siblings
+        )),
         "a cannot have an edge to itself"
     );
     assert_eq!(
-        refusal(add_edge(&t, &ctx(), &b, &a, EdgeKind::StackedOn, None)),
+        refusal(add_edge(
+            &t,
+            &ctx(),
+            &b,
+            &a,
+            EdgeKind::StackedOn,
+            None,
+            EdgeScope::Siblings
+        )),
         "b already has an edge to a"
     );
 }
@@ -180,7 +198,8 @@ fn second_stacked_on_is_refused() {
             &id_of(&t, "b"),
             &id_of(&t, "c"),
             EdgeKind::StackedOn,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "b is already stacked on a; a task has at most one stacked on"
     );
@@ -192,7 +211,8 @@ fn second_stacked_on_is_refused() {
             &id_of(&t, "b"),
             &id_of(&t, "c"),
             EdgeKind::After,
-            None
+            None,
+            EdgeScope::Siblings
         )
         .is_ok()
     );
@@ -212,7 +232,8 @@ fn cycle_is_refused_naming_the_chain() {
             &id_of(&t, "a"),
             &id_of(&t, "b"),
             EdgeKind::After,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "cycle: a -> b -> c -> a"
     );
@@ -228,7 +249,8 @@ fn unstackable_stack_is_refused() {
             &id_of(&t, "a"),
             &id_of(&t, "d"),
             EdgeKind::StackedOn,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "stacked on needs both tasks stackable; d needs a produces-branch todo and a ships todo"
     );
@@ -239,7 +261,8 @@ fn unstackable_stack_is_refused() {
             &id_of(&t, "d"),
             &id_of(&t, "a"),
             EdgeKind::StackedOn,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "stacked on needs both tasks stackable; d needs a produces-branch todo and a ships todo"
     );
@@ -255,7 +278,8 @@ fn unstackable_stack_is_refused() {
             &id_of(&t, "r"),
             &id_of(&t, "a"),
             EdgeKind::StackedOn,
-            None
+            None,
+            EdgeScope::Siblings
         )
         .is_ok()
     );
@@ -274,7 +298,8 @@ fn stack_across_repositories_is_refused() {
             &id_of(&t, "b"),
             &id_of(&t, "a"),
             EdgeKind::StackedOn,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "stacked on needs both tasks in one repository; b is in invoicing, a in billing"
     );
@@ -354,6 +379,7 @@ fn parent_with_two_stacked_children_each_with_a_child_is_accepted() {
                 &id_of(t, to),
                 EdgeKind::StackedOn,
                 None,
+                EdgeScope::Siblings,
             )
         });
     }
@@ -369,7 +395,8 @@ fn parent_with_two_stacked_children_each_with_a_child_is_accepted() {
             &id_of(&t, "a"),
             &id_of(&t, "e"),
             EdgeKind::After,
-            None
+            None,
+            EdgeScope::Siblings
         )),
         "cycle: a -> e -> c -> a"
     );

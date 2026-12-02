@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 24] = [
+const DEFAULT_ROUTES: [&str; 26] = [
     "command_palette",
     "file_finder",
     "tab_switcher",
@@ -40,6 +40,8 @@ const DEFAULT_ROUTES: [&str; 24] = [
     "find_directory",
     "markdown_block",
     "set_style",
+    "scratch_sort",
+    "scratch_delete",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {

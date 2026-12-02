@@ -79,6 +79,7 @@
       "ctrl-c ctrl-o": "navigation::ExportToMultibuffer",
       "ctrl-c ctrl-r": "navigation::ReplaceAll",
       "alt-%": "navigation::ToggleReplace",
+      "ctrl-c %": "navigation::ToggleReplace", // stand-in for M-% where Command is Meta
       "alt-r": "navigation::ToggleRegex",
       "alt-c": "navigation::ToggleCaseSensitive",
       "alt-w": "navigation::ToggleWholeWord",
@@ -115,6 +116,7 @@
       "ctrl-l": "isearch::Recenter",
       "ctrl-c ctrl-o": "isearch::Occur",
       "alt-%": "isearch::QueryReplace",
+      "ctrl-c %": "isearch::QueryReplace", // stand-in for M-% where Command is Meta
       "ctrl-alt-%": "isearch::QueryReplaceRegexp",
     },
   },
@@ -328,6 +330,30 @@
       "g": "lanes_view::Refresh",
       "t": "lanes_view::OpenTask",
       "n": "menu::SelectNext",
+    },
+  },
+  // The scratch notes list, on the row at point. `s` and `d` act through the same prompts as
+  // `scratch: sort` and `scratch: delete`.
+  {
+    "context": "ScratchList",
+    "bindings": {
+      "enter": "scratch_list::Open",
+      "s": "scratch::Sort",
+      "d": "scratch::Delete",
+      "g": "scratch_list::Refresh",
+      "q": "scratch_list::Close",
+      "j": "menu::SelectNext",
+      "n": "menu::SelectNext",
+      "ctrl-n": "menu::SelectNext",
+      "down": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+      "p": "menu::SelectPrevious",
+      "ctrl-p": "menu::SelectPrevious",
+      "up": "menu::SelectPrevious",
+      "home": "menu::SelectFirst",
+      "alt-<": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "alt->": "menu::SelectLast",
     },
   },
   // Markdown table cells, while point is on a table row (`markdown_table` is set by the markdown
