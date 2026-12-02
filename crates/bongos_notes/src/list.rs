@@ -196,7 +196,7 @@ fn is_link(kind: &NoteKind) -> bool {
     )
 }
 
-fn scope_dir(scope: &Scope) -> PathBuf {
+pub(crate) fn scope_dir(scope: &Scope) -> PathBuf {
     scope
         .directory
         .parent()
@@ -204,12 +204,12 @@ fn scope_dir(scope: &Scope) -> PathBuf {
         .unwrap_or_else(|| scope.directory.clone())
 }
 
-fn entry_path(scope: &Scope, entry: &Entry) -> PathBuf {
+pub(crate) fn entry_path(scope: &Scope, entry: &Entry) -> PathBuf {
     scope_dir(scope).join(&entry.path)
 }
 
 /// The workspace of `window`: its root, or the active workspace of a multi-workspace root.
-fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+pub(crate) fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
     window.root::<Workspace>().flatten().or_else(|| {
         window
             .root::<MultiWorkspace>()
@@ -423,6 +423,26 @@ pub(crate) fn list(
         return;
     }
     let prefix = prefix_arg::take(window, cx);
+    pick(
+        workspace,
+        window,
+        cx,
+        prefix,
+        Rc::new(|scope, entry, window, cx| open_entry(scope, entry, window, cx)),
+    );
+}
+
+/// What a command does with the note chosen in the list.
+pub(crate) type Chosen = Rc<dyn Fn(&Scope, &Entry, &mut Window, &mut App)>;
+
+/// Opens the list of notes for `prefix` and runs `chosen` on the note picked with RET.
+pub(crate) fn pick(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+    prefix: Option<PrefixArg>,
+    chosen: Chosen,
+) {
     let choice = choice_for(prefix);
     let Some(tree) = bongos_work::ready(workspace, cx) else {
         return;
@@ -464,10 +484,10 @@ pub(crate) fn list(
                 .ok();
             receiver
         })))
-        .on_confirm(|outcome, window, cx| {
+        .on_confirm(move |outcome, window, cx| {
             if let Outcome::Candidate(value) = outcome {
                 if let Some(target) = value.downcast_ref::<ListTarget>() {
-                    open_entry(&target.scope, &target.entry, window, cx);
+                    chosen(&target.scope, &target.entry, window, cx);
                 }
             }
         });

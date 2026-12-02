@@ -9,6 +9,7 @@ pub mod notion;
 pub mod rewriters;
 pub mod scope;
 mod settings;
+pub mod small_commands;
 pub mod work_sources;
 
 use gpui::App;
@@ -36,6 +37,7 @@ pub fn init(cx: &mut App) {
     NotesSettings::register(cx);
     actions::declare_prefix_meanings(cx);
     list::register_notion_actions(cx);
+    small_commands::init(cx);
     counts::init(cx);
     work_sources::init(cx);
 }
@@ -52,5 +54,7 @@ mod notion_tests;
 mod rewriters_tests;
 #[cfg(test)]
 mod scope_tests;
+#[cfg(test)]
+mod small_commands_tests;
 #[cfg(test)]
 mod work_sources_tests;
