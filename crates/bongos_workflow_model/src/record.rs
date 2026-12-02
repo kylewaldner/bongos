@@ -509,6 +509,9 @@ impl EnvWait {
 /// The key of an environment wait: a node key, or `None` for a wait of the whole run.
 pub type WaitKey = Option<NodeKey>;
 
+/// The outcome of an `EnvCleanupRan` whose cleanup a handover stopped: a try not counted.
+pub const CLEANUP_CANCELLED: &str = "cancelled";
+
 /// What a run waits on a person or the environment for, with the text to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attention {
@@ -1185,6 +1188,9 @@ pub struct RunState {
     /// How many waits each key has started in the attempt: what tells a late recheck of an
     /// earlier wait from one of the wait open now.
     pub env_wait_count: BTreeMap<WaitKey, u32>,
+    /// How many cleanups ran for each open wait (`EnvCleanupRan`, a cancelled one not counted);
+    /// gone once the wait clears.
+    pub env_cleanups: BTreeMap<WaitKey, u32>,
     /// Node keys whose wait cleared and that have not started since: the scheduler offers each
     /// to start again, whatever its last finish says.
     pub env_cleared: BTreeSet<NodeKey>,
@@ -1694,14 +1700,20 @@ fn apply(state: &mut RunState, event: &Event) {
                 wait.reading = Some(reading.clone());
             }
         }
-        // Informational: what a cleanup did shows in the log; the wait goes on until cleared.
-        Event::EnvCleanupRan { .. } => {}
+        // What a cleanup did shows in the log; the wait goes on until cleared. The tries are
+        // counted, so a restarted writer knows how many ran.
+        Event::EnvCleanupRan { key, outcome, .. } => {
+            if outcome != CLEANUP_CANCELLED && state.env_waits.contains_key(key) {
+                *state.env_cleanups.entry(key.clone()).or_insert(0) += 1;
+            }
+        }
         Event::StartDeferred { trees } => {
             state.deferred_start = Some(trees.clone());
         }
         Event::EnvWaitCleared { key, by: _, at } => {
             // A second clear of the same wait finds nothing and changes nothing.
             let removed = state.env_waits.remove(key);
+            state.env_cleanups.remove(key);
             if let (Some(wait), Some(at)) = (&removed, at)
                 && wait.reason == FailureReason::UsageLimit
             {

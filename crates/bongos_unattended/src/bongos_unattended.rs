@@ -2,6 +2,8 @@
 //! on without a person.
 
 #[cfg(test)]
+mod env_tests;
+#[cfg(test)]
 mod lane_waits_tests;
 #[cfg(test)]
 mod settings_tests;
@@ -26,13 +28,16 @@ use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
 pub mod engine_waits;
+pub mod env;
 pub mod lane_waits;
+pub mod mounts;
 pub mod participant;
 pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
 
 pub use engine_waits::EngineWaits;
+pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use unattended_settings::UnattendedRunsSettings;
@@ -64,12 +69,14 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 }
 
 /// Registers the unattended runs settings, the choice of what a refused start becomes, the
-/// handler of lane waits and the `wait` host command (which refuses while the setting is off), and the writer participant once
+/// handler of lane waits, the `cleanup` hook point and the `wait` host command (which refuses
+/// while the setting is off), and the environment handler and the writer participant once
 /// `unattended_runs.enabled` is on.
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
     lane_waits::register(cx);
+    bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
     wait_command::register_host_command(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
@@ -80,7 +87,8 @@ fn sync_registration(cx: &mut App) {
     if !is_enabled(cx) {
         return;
     }
-    let schedule = UnattendedRunsSettings::get_global(cx).usage;
+    let settings = UnattendedRunsSettings::get_global(cx).clone();
+    let schedule = settings.usage;
     match usage_waits::coordinator(cx) {
         Some(coordinator) => coordinator.set_schedule(schedule),
         None => {
@@ -93,11 +101,16 @@ fn sync_registration(cx: &mut App) {
             usage_waits::install(coordinator, cx);
         }
     }
-    if participant(cx).is_some() {
+    match env::handler(cx) {
+        Some(handler) => handler.refresh(cx),
+        None => env::install(EnvironmentHandler::system(), cx),
+    }
+    if let Some(participant) = participant(cx) {
+        participant.set_interval(settings.recheck);
         return;
     }
     register_participant(
-        UnattendedParticipant::new(Rc::new(EngineWaits), RECHECK_INTERVAL),
+        UnattendedParticipant::new(Rc::new(EngineWaits), settings.recheck),
         cx,
     );
 }

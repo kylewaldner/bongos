@@ -10,7 +10,9 @@ use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
 use tempfile::TempDir;
 
-use crate::lane_waits::{EnvironmentWaits, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
+use crate::lane_waits::{
+    EnvironmentWaits, LaneWaitRow, RowPlace, UNATTENDED_NAMESPACE, lane_wait_key,
+};
 
 /// The wait the lanes give a lane whose drive is missing.
 const UNMOUNTED: &str = "/mnt/fast is not mounted";
@@ -59,7 +61,11 @@ fn handler(writer: &Arc<StateWriter>) -> EnvironmentWaits {
     let ticks = Rc::new(Cell::new(0));
     EnvironmentWaits::new(Box::new(move |_| {
         ticks.set(ticks.get() + 1);
-        Some((writer.clone(), format!("t{}", ticks.get())))
+        Some(RowPlace {
+            writer: writer.clone(),
+            now: format!("t{}", ticks.get()),
+            project: "project-1".to_string(),
+        })
     }))
 }
 
@@ -103,6 +109,9 @@ async fn an_environment_wait_is_rechecked_and_never_asked(cx: &mut TestAppContex
         reason: UNMOUNTED.to_string(),
         since: "t1".to_string(),
         tries: 1,
+        reading: None,
+        ask: None,
+        next_check: None,
     };
     assert_eq!(row(&writer, &build(1)), Some(first.clone()));
 

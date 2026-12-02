@@ -6,6 +6,13 @@
 //! Each environment wait keeps a row `unattended/lane-wait/<lane id>` (`reason`, `since`, `tries`)
 //! in the project's state store. The row goes once the lane no longer waits on its environment,
 //! so a later wait starts afresh.
+//!
+//! At each check (`tries` counts them) the environment handler reads the lane's places: a disk
+//! below its floor runs the lane's `cleanup` hook before the lanes check again, up to
+//! `wait.cleanup_tries` times, and the row then says what a person must do (`ask`); a lane with no
+//! `cleanup` hook, or a drive not mounted, says so at once. The lane is still rechecked, so it
+//! goes on by itself once the environment is fixed. A lane probe (`wait: probe now`) writes what
+//! it found and when the lane is checked next (`reading`, `next_check`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,8 +46,18 @@ pub struct LaneWaitRow {
     pub reason: String,
     /// When the lane started waiting with this reason.
     pub since: String,
-    /// How many times the wait was checked.
+    /// How many times the wait was checked; for a disk below its floor, how many cleanups ran.
     pub tries: u32,
+    /// What the last check or probe read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+    /// Set when a run in the same state would be asked: the lane needs a person, though it is
+    /// still rechecked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+    /// When the lane is checked next, after a probe that did not pass (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check: Option<String>,
 }
 
 /// The key of `lane`'s row in [`UNATTENDED_NAMESPACE`].
@@ -48,14 +65,24 @@ pub fn lane_wait_key(lane: &LaneId) -> String {
     format!("{LANE_WAIT_PREFIX}{lane}")
 }
 
-/// Where the rows go: the writer of the project whose lanes wait and the time now, as the lanes
-/// write it.
-pub(crate) type RowTarget = Box<dyn Fn(&App) -> Option<(Arc<StateWriter>, String)>>;
+/// Where the rows go: the writer of the project whose lanes wait, the time now as the lanes
+/// write it, and the project.
+pub(crate) struct RowPlace {
+    pub writer: Arc<StateWriter>,
+    pub now: String,
+    pub project: String,
+}
+
+pub(crate) type RowTarget = Box<dyn Fn(&App) -> Option<RowPlace>>;
 
 /// The lanes this window runs, when it runs them.
-fn window_lanes(cx: &App) -> Option<(Arc<StateWriter>, String)> {
+fn window_lanes(cx: &App) -> Option<RowPlace> {
     let lanes = cx.try_global::<WindowLanes>()?.0.clone()?;
-    Some((lanes.parts.writer.clone(), lanes.parts.host.now()))
+    Some(RowPlace {
+        writer: lanes.parts.writer.clone(),
+        now: lanes.parts.host.now(),
+        project: lanes.parts.host.project_id(),
+    })
 }
 
 /// Registers the handler of environment waits with the lanes, following the state of the lanes
@@ -94,8 +121,8 @@ impl EnvironmentWaits {
     }
 
     fn follow_target(&self, cx: &App) {
-        if let Some((writer, _)) = (self.target)(cx) {
-            self.follow(&writer, cx);
+        if let Some(place) = (self.target)(cx) {
+            self.follow(&place.writer, cx);
         }
     }
 
@@ -139,8 +166,14 @@ impl EnvironmentWaits {
     }
 
     /// Writes the row of `lane` waiting with `reason`: a new one at a new reason, else one more
-    /// try of the one there.
-    fn record(&self, lane: &LaneId, reason: &str, recheck: Duration, cx: &App) {
+    /// try of the one there. The place and the row written, when one was.
+    fn record(
+        &self,
+        lane: &LaneId,
+        reason: &str,
+        recheck: Duration,
+        cx: &App,
+    ) -> Option<(RowPlace, LaneWaitRow)> {
         let now = cx.background_executor().now();
         let recent = self
             .written
@@ -150,19 +183,24 @@ impl EnvironmentWaits {
                 written == reason && now.saturating_duration_since(*at) < recheck
             });
         if recent {
-            return;
+            return None;
         }
-        let Some((writer, since)) = (self.target)(cx) else {
-            return;
-        };
-        self.follow(&writer, cx);
-        match writer.transact(|tx| bump_row(tx, lane, reason, since)) {
-            Ok(()) => {
+        let place = (self.target)(cx)?;
+        self.follow(&place.writer, cx);
+        match place
+            .writer
+            .transact(|tx| bump_row(tx, lane, reason, place.now.clone()))
+        {
+            Ok(row) => {
                 self.written
                     .borrow_mut()
                     .insert(lane.clone(), (reason.to_string(), now));
+                Some((place, row))
             }
-            Err(error) => log::error!("unattended: recording the wait of {lane}: {error:#}"),
+            Err(error) => {
+                log::error!("unattended: recording the wait of {lane}: {error:#}");
+                None
+            }
         }
     }
 }
@@ -228,7 +266,7 @@ fn bump_row(
     lane: &LaneId,
     reason: &str,
     since: String,
-) -> Result<()> {
+) -> Result<LaneWaitRow> {
     let key = lane_wait_key(lane);
     let mut kv = tx.kv(UNATTENDED_NAMESPACE);
     let existing: Option<LaneWaitRow> = kv
@@ -239,16 +277,54 @@ fn bump_row(
     let row = match existing {
         Some(row) if row.reason == reason => LaneWaitRow {
             tries: row.tries.saturating_add(1),
+            next_check: None,
             ..row
         },
         _ => LaneWaitRow {
             reason: reason.to_string(),
             since,
             tries: 1,
+            reading: None,
+            ask: None,
+            next_check: None,
         },
     };
     let value = toml::Value::try_from(&row).context("serializing a lane wait row")?;
-    kv.put(&key, value)
+    kv.put(&key, value)?;
+    Ok(row)
+}
+
+/// Changes `lane`'s row with `change`, when there is one.
+fn update_row(writer: &StateWriter, lane: &LaneId, change: impl FnOnce(&mut LaneWaitRow)) {
+    let key = lane_wait_key(lane);
+    let updated = writer.transact(|tx| {
+        let mut kv = tx.kv(UNATTENDED_NAMESPACE);
+        let Some(value) = kv.get(&key)? else {
+            return Ok(());
+        };
+        let mut row: LaneWaitRow = value
+            .try_into()
+            .with_context(|| format!("reading the wait row of {lane}"))?;
+        change(&mut row);
+        let value = toml::Value::try_from(&row).context("serializing a lane wait row")?;
+        kv.put(&key, value)
+    });
+    if let Err(error) = updated {
+        log::error!("unattended: updating the wait row of {lane}: {error:#}");
+    }
+}
+
+/// Notes on `lane`'s row what a probe that did not pass found, and when it is checked next.
+pub(crate) fn note_probe(writer: &StateWriter, lane: &LaneId, found: &str, next_check: &str) {
+    update_row(writer, lane, |row| {
+        row.reading = Some(found.to_string());
+        row.next_check = Some(next_check.to_string());
+    });
+}
+
+/// Takes back the last try of `lane`'s row: its cleanup was stopped by a handover.
+pub(crate) fn uncount_try(writer: &StateWriter, lane: &LaneId) {
+    update_row(writer, lane, |row| row.tries = row.tries.saturating_sub(1));
 }
 
 impl LaneWaitHandler for EnvironmentWaits {
@@ -261,7 +337,23 @@ impl LaneWaitHandler for EnvironmentWaits {
             return Task::ready(LaneWaitAction::Keep);
         }
         let recheck = settings.recheck;
-        self.record(lane, text, recheck, cx);
-        Task::ready(LaneWaitAction::RecheckAfter(recheck))
+        let after = LaneWaitAction::RecheckAfter(recheck);
+        let (Some((place, row)), Some(handler)) = (
+            self.record(lane, text, recheck, cx),
+            crate::env::handler(cx),
+        ) else {
+            return Task::ready(after);
+        };
+        // The cleanup, if any, runs before the lanes check again.
+        let checking = handler.lane_wait_checked(&place.project, lane, row.tries, cx);
+        let lane = lane.clone();
+        cx.spawn(async move |_| {
+            let checked = checking.await;
+            update_row(&place.writer, &lane, |row| {
+                row.reading = checked.reading;
+                row.ask = checked.ask;
+            });
+            after
+        })
     }
 }
