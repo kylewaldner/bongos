@@ -58,6 +58,8 @@ pub struct Scratch {
     pub origin: Origin,
     /// Whether some pane has shown the buffer; only a shown buffer is dropped when closed.
     shown: bool,
+    /// When the entry was made, relative to the others.
+    created: u64,
     _buffer_events: Subscription,
 }
 
@@ -73,6 +75,7 @@ pub struct ScratchBuffers {
     entries: BTreeMap<String, Scratch>,
     workspaces: Vec<TrackedWorkspace>,
     hook_installed: bool,
+    next_created: u64,
 }
 
 struct GlobalScratchBuffers(Entity<ScratchBuffers>);
@@ -91,6 +94,7 @@ pub fn init(cx: &mut App) {
         entries: BTreeMap::new(),
         workspaces: Vec::new(),
         hook_installed: false,
+        next_created: 0,
     });
     cx.set_global(GlobalScratchBuffers(registry));
     cx.observe_new(
@@ -206,6 +210,8 @@ fn adopt(
                 this.became_file(&buffer, cx);
             }
         });
+        let created = this.next_created;
+        this.next_created += 1;
         this.entries.insert(
             name,
             Scratch {
@@ -215,6 +221,7 @@ fn adopt(
                 project,
                 origin,
                 shown,
+                created,
                 _buffer_events: buffer_events,
             },
         );
@@ -266,6 +273,17 @@ impl ScratchBuffers {
             .iter()
             .find(|(_, entry)| entry.buffer == *buffer)
             .map(|(name, _)| name.as_str())
+    }
+
+    /// Every live scratch buffer with its name, oldest first.
+    pub fn in_creation_order(&self) -> Vec<(&str, &Scratch)> {
+        let mut entries = self
+            .entries
+            .iter()
+            .map(|(name, entry)| (name.as_str(), entry))
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|(_, entry)| entry.created);
+        entries
     }
 
     fn taken(&self) -> Vec<&str> {
