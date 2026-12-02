@@ -1534,7 +1534,7 @@ fn an_ended_note_round_trips_and_is_kept_by_replay() {
 
 #[test]
 fn an_old_record_without_a_key_replays_with_one() {
-    let old = r#"{"event":"ended","state":"failed","failure":{"reason":"disk_below_floor","node":"plan#1","detail":"","class":"environment"}}"#;
+    let old = r#"{"event":"Ended","state":"failed","failure":{"reason":"disk_below_floor","node":{"node": "plan", "branch": [], "pass": 1},"detail":"","class":"environment"}}"#;
     let event: Event = serde_json::from_str(old).unwrap();
     let state = replay(&[event]);
     let (_, failure) = state.ended.unwrap();

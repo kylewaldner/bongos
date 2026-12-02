@@ -452,7 +452,8 @@ fn history_rows_show_the_time_of_the_fake_clock(cx: &mut TestAppContext) {
 
 #[test]
 fn a_failed_run_shows_its_class_after_a_reload() {
-    use bongos_workflow_model::{EndState, Event, Failure, FailureReason, NodeKey, parse, replay};
+    use bongos_workflow_model::record::EndState;
+    use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, parse, replay};
     let definition = parse(
         r#"
 schema = 1

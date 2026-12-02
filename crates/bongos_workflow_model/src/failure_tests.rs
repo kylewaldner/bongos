@@ -197,7 +197,7 @@ fn a_declared_reason_takes_its_class() {
 #[test]
 fn an_old_record_without_a_key_gets_one() {
     let mut failure: Failure = serde_json::from_str(
-        r#"{"reason":"disk_below_floor","node":"build#3","detail":"x","class":"environment"}"#,
+        r#"{"reason":"disk_below_floor","node":{"node": "build", "branch": [], "pass": 3},"detail":"x","class":"environment"}"#,
     )
     .unwrap();
     assert_eq!(failure.key, "");
