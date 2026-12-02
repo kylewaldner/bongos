@@ -203,7 +203,7 @@ fn adopt(
     registry.update(cx, |this, cx| {
         let buffer_events = cx.subscribe(&buffer, |this, buffer, event, cx| {
             if matches!(event, BufferEvent::FileHandleChanged) && buffer.read(cx).file().is_some() {
-                this.remove_buffer(buffer.entity_id());
+                this.became_file(&buffer, cx);
             }
         });
         this.entries.insert(
@@ -407,6 +407,48 @@ impl ScratchBuffers {
                 || held.contains(&entry.buffer.entity_id())
                 || entry.buffer.read(cx).len() > 0
         });
+    }
+
+    /// Turns the scratch buffer `buffer`, which now has a file, into a file buffer: it is no
+    /// longer discardable nor in fundamental mode (so its language follows the file), every
+    /// editor of it drops the scratch addon and its title, and the entry is dropped, which frees
+    /// the name.
+    fn became_file(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        let buffer_id = buffer.entity_id();
+        let Some(name) = self
+            .entries
+            .iter()
+            .find(|(_, entry)| entry.buffer.entity_id() == buffer_id)
+            .map(|(name, _)| name.clone())
+        else {
+            return;
+        };
+        let Some(entry) = self.entries.remove(&name) else {
+            return;
+        };
+        buffer.update(cx, |buffer, cx| buffer.set_discardable(false, cx));
+        if let Some(project) = entry.project.upgrade() {
+            project.update(cx, |project, cx| project.set_fundamental(buffer, false, cx));
+        }
+        let mut editors = vec![entry.editor.clone()];
+        for pane in self.all_panes(None, cx) {
+            for item in pane.read(cx).items() {
+                if let Some(editor) = editor_of(item.as_ref(), buffer_id, cx)
+                    && !editors.contains(&editor)
+                {
+                    editors.push(editor);
+                }
+            }
+        }
+        for editor in editors {
+            editor.update(cx, |editor, cx| {
+                editor.unregister_addon::<ScratchAddon>();
+                editor
+                    .buffer()
+                    .update(cx, |multibuffer, cx| multibuffer.clear_title(cx));
+                cx.notify();
+            });
+        }
     }
 
     fn remove_buffer(&mut self, buffer_id: EntityId) {
