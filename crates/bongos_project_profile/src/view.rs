@@ -491,6 +491,10 @@ impl LanesViewSection for ProfileSection {
         TITLE.to_string()
     }
 
+    fn shown(&self, cx: &App) -> bool {
+        global_source(cx).is_some()
+    }
+
     fn rows(&self, cx: &App) -> Vec<String> {
         let Some(source) = global_source(cx) else {
             return Vec::new();

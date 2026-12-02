@@ -1,4 +1,4 @@
-//! The changes after install, the status view and the Lanes view section (D11, D14).
+//! The changes after install, the status view and the Lanes view section.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -289,6 +289,23 @@ fn show_changes_lists_the_diff_and_the_differing_actions(cx: &mut TestAppContext
     assert!(!text.contains("dirs:"), "{text}");
     assert!(text.contains("-mode = a"), "{text}");
     assert!(text.contains("+mode = b"), "{text}");
+    assert!(text.contains("Run project profile: install"), "{text}");
+}
+
+#[test]
+fn nothing_to_apply_does_not_suggest_installing() {
+    let changes = crate::changes::Changes {
+        slug: "desk".to_string(),
+        name: "Desk".to_string(),
+        commit: "c1".to_string(),
+        installed: true,
+        differing: Vec::new(),
+        comparison: Comparison::Same,
+        diff: String::new(),
+    };
+    let text = changes.text();
+    assert!(text.contains("Every action matches"), "{text}");
+    assert!(!text.contains("Run project profile: install"), "{text}");
 }
 
 #[test]

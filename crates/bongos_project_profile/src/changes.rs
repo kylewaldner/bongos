@@ -1,4 +1,4 @@
-//! What a landed change to the active project profile leaves undone on this machine (D11).
+//! What differs between the active project profile and this machine's install of it.
 //!
 //! A landed change never touches the machine: the installed things stay as the last install
 //! made them. This module plans master's active profile against the install manifest and says
@@ -135,7 +135,7 @@ impl Changes {
         match self.summary() {
             Some(summary) => {
                 out.push_str(&summary);
-                out.push_str("\n\nActions that differ (nothing was changed on this machine):\n");
+                out.push_str("\n\nActions that differ from what was installed:\n");
                 for line in &self.differing {
                     out.push_str(&format!("  {}: {}\n", line.action_id, line.text));
                 }
@@ -149,7 +149,9 @@ impl Changes {
                 out.push('\n');
             }
         }
-        out.push_str("\nRun project profile: install to review and apply them.\n");
+        if self.summary().is_some() || !self.diff.is_empty() {
+            out.push_str("\nRun project profile: install to review and apply them.\n");
+        }
         out
     }
 }

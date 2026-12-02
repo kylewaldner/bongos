@@ -258,8 +258,8 @@ impl ProfileLaneSource {
                     status: Status::Failed {
                         message: crate::install::drift_text(differing),
                         hint: Some(
-                            "nothing was changed on this machine; project profile: show changes \
-                             lists them and project profile: install applies them"
+                            "project profile: show changes lists them and project profile: \
+                             install applies them"
                                 .to_string(),
                         ),
                     },
@@ -360,22 +360,38 @@ async fn read_store(
     let store = source.profiles().store().clone();
     let facts = source.facts();
     let (project, slug) = (project.to_string(), slug.to_string());
+    let slug_for_log = slug.clone();
     let root = store.root().to_path_buf();
     let answer = within(&facts, executor, STORE_DEADLINE, &root, move |_| {
-        let differing = plan.map(|plan| {
-            let changes = plan.changes();
-            changes.installed.then_some(changes.differing.len())
-        });
         let scripts = Scripts::read(&store, &project, &slug);
         let recorded = recorded_requirements(&store, &project, &slug);
         let comparison = folder.map(|folder| {
             crate::confirmation::compare_with_store(&store, &project, &slug, &folder)
         });
-        (scripts, recorded, comparison, differing.flatten())
+        (scripts, recorded, comparison)
     })
     .await;
     let unanswered = match answer {
-        Answer::Given((scripts, recorded, comparison, differing)) => {
+        Answer::Given((scripts, recorded, comparison)) => {
+            // The drift stats and hashes files: it has its own deadline, so a failure there
+            // only drops the drift line.
+            let differing = match plan {
+                Some(plan) => {
+                    let drift = within(&facts, executor, STORE_DEADLINE, &root, move |_| {
+                        let changes = plan.changes();
+                        changes.installed.then_some(changes.differing.len())
+                    })
+                    .await;
+                    match drift {
+                        Answer::Given(differing) => differing,
+                        Answer::NoAnswer | Answer::Stopped => {
+                            log::warn!("project profile: the drift of {slug_for_log} was not read");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
             return (scripts, recorded, comparison, differing, None);
         }
         Answer::NoAnswer => format!(
