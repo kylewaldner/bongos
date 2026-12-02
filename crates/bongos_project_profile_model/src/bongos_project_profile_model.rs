@@ -36,3 +36,5 @@ mod plan_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod scheduler_tests;
+#[cfg(test)]
+mod uninstall_tests;

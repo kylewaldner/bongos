@@ -107,7 +107,7 @@ impl InstallContext {
     }
 }
 
-fn stamp(at: DateTime<Utc>) -> String {
+pub(crate) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -267,7 +267,7 @@ pub fn settle_started(
     Ok(false)
 }
 
-fn settle_in(manifest: &mut Manifest, now: &str) -> bool {
+pub(crate) fn settle_in(manifest: &mut Manifest, now: &str) -> bool {
     let look = |path: &str| path_state(Path::new(path));
     let names = |path: &str| {
         std::fs::read_to_string(path)
@@ -754,12 +754,12 @@ fn keep_original(
 }
 
 #[cfg(unix)]
-fn symlink(target: &Path, path: &Path) -> std::io::Result<()> {
+pub(crate) fn symlink(target: &Path, path: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, path)
 }
 
 #[cfg(not(unix))]
-fn symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
+pub(crate) fn symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("links are not available here"))
 }
 
@@ -1386,6 +1386,14 @@ fn install_timer(
         status: plan.rendered.status.clone(),
         enabled_pattern: plan.adapter.commands.enabled_pattern.clone(),
         next_pattern: plan.adapter.commands.next_pattern.clone(),
+        deactivate: plan.rendered.deactivate.clone(),
+        after_remove: plan.rendered.after_remove.clone(),
+        logged_out_disable: plan
+            .rendered
+            .logged_out
+            .as_ref()
+            .map(|logged_out| logged_out.disable.clone())
+            .unwrap_or_default(),
     };
     for file in &mut record.files {
         let name = Path::new(&file.path)

@@ -263,6 +263,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ProjectProfileInstall` | `A` | `project_profile_install::InstallAnyway` |
 | `ProjectProfileInstall` | `enter` | `project_profile_install::OpenFile` |
 | `ProjectProfileInstall` | `q` | `project_profile_install::Cancel` |
+| `ProjectProfileInstall` | `u` | `project_profile_install::UninstallRow` |
 | `ProjectProfileInstall` | `y` | `project_profile_install::Confirm` |
 | `ProposalView` | `^` | `proposal::Up` |
 | `ProposalView` | `enter` | `proposal::Descend` |
