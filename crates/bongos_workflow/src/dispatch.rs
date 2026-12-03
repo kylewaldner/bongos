@@ -315,6 +315,13 @@ impl Runner for AppRunner {
         deletions_in(&self.git, binding, key)
     }
 
+    fn policy_stop(&mut self, run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
+        let binding = self.bindings.get(run)?;
+        let log = crate::run_view::try_dir(&binding.attempt_dir, key, try_number)
+            .join(bongos_unattended_model::hook::LOG_FILE);
+        bongos_unattended_model::hook::stop_in_log(&log).map(|stop| stop.detail())
+    }
+
     /// Runs the process in its own session, in `request.dir` or the run's worktree, its
     /// standard output and error going to `verify-pre-<try>.log` in the attempt directory.
     fn start_process(

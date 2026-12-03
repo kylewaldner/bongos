@@ -422,6 +422,13 @@ pub trait Runner {
         None
     }
 
+    /// The stop the tool-call policy hook made in try `try_number` of `key` of `run` (a secret
+    /// pattern or a `stop` rule), as the detail of the stop list's `secret` item; `None` when it
+    /// made none.
+    fn policy_stop(&mut self, _run: &str, _key: &NodeKey, _try_number: u32) -> Option<String> {
+        None
+    }
+
     /// Starts try `try_number` of the verification process `request` of run `run` under the
     /// pseudo key `key` ([`NodeKey::verify_pre`]); it is reported by [`Runner::poll`] with a
     /// [`ProcessOutput`] as its result and stopped by [`Runner::stop`] like a node's try. The
@@ -485,6 +492,10 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
 
     fn deletions(&mut self, run: &str, key: &NodeKey) -> Option<Deletions> {
         (**self).deletions(run, key)
+    }
+
+    fn policy_stop(&mut self, run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
+        (**self).policy_stop(run, key, try_number)
     }
 
     fn start_process(
@@ -2885,6 +2896,12 @@ impl<R: Runner> Runtime<R> {
         } else {
             None
         };
+        let policy_stop = if is_agent {
+            let id = self.runs[index].id.clone();
+            self.runner.policy_stop(&id, key, finished.try_number)
+        } else {
+            None
+        };
         let run = &self.runs[index];
         let events = reports::finish_events(
             &reports::FinishFacts {
@@ -2893,6 +2910,7 @@ impl<R: Runner> Runtime<R> {
                 unattended,
                 rules: &self.rules,
                 deletions,
+                policy_stop,
             },
             &finished,
             &mut || bongos_work_model::new_id(),
