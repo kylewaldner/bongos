@@ -516,3 +516,20 @@ async fn a_refused_manifest_write_aborts_rename_file_with_the_file_untouched(
     assert!(notes(&env).join(".plan.md.notion.toml").exists());
     assert!(!notes(&env).join("roadmap.md").exists());
 }
+
+#[gpui::test]
+async fn the_rename_action_runs_outside_the_workspace_update(cx: &mut TestAppContext) {
+    let mut env = env(cx, &[("plan.md", "# Plan\n\nThe body.\n")]).await;
+    let path = notes(&env).join("plan.md");
+    let _editor = open_note(&mut env, &path).await;
+
+    env.workspace.update(&mut env.cx, |workspace, _| {
+        crate::actions::register(workspace)
+    });
+    env.cx.run_until_parked();
+    env.cx.dispatch_action(crate::actions::notes::Rename);
+    env.cx.run_until_parked();
+
+    let said = echoed(&mut env);
+    assert_eq!(prompt(&mut env).as_deref(), Some(TITLE_PROMPT), "{said:?}");
+}
