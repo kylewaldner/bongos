@@ -53,39 +53,81 @@ pub trait RunEndCheck: 'static {
     /// Checks `run`, whose state is `state`. A check is a re-read: it may run again from its
     /// start after a crash, a drain or a wait.
     fn check(&self, run: &RunRef, state: &RunState, cx: &mut App) -> Task<VerifyStep>;
+
+    /// What an attempt of `run` starts from, recorded as its `StartFingerprint` when it starts
+    /// (the first check that answers gives it); `None` (the default) records nothing.
+    fn start_fingerprint(&self, _run: &RunRef, _cx: &mut App) -> Option<String> {
+        None
+    }
 }
 
-/// The registered [`RunEndCheck`]s, in registration order.
+/// Told of each run whose success end passed every check, once `Verified { Post, Passed }` is
+/// recorded.
+pub type PassObserver = Rc<dyn Fn(&RunRef, &mut App)>;
+
+/// The registered [`RunEndCheck`]s, in registration order, and the observers of passes.
 #[derive(Default)]
-pub struct RunEndChecks(Vec<Rc<dyn RunEndCheck>>);
+pub struct RunEndChecks {
+    checks: Vec<Rc<dyn RunEndCheck>>,
+    passed: Vec<PassObserver>,
+}
 
 impl Global for RunEndChecks {}
 
 impl RunEndChecks {
     /// Adds `check` for the life of the app.
     pub fn register(check: Rc<dyn RunEndCheck>, cx: &mut App) {
-        cx.default_global::<Self>().0.push(check);
+        cx.default_global::<Self>().checks.push(check);
+    }
+
+    /// Adds `observer`, told of every run whose success end passed its checks.
+    pub fn observe_passed(observer: PassObserver, cx: &mut App) {
+        cx.default_global::<Self>().passed.push(observer);
     }
 
     /// Whether any check is registered.
     pub fn any(cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|checks| !checks.0.is_empty())
+            .is_some_and(|checks| !checks.checks.is_empty())
+    }
+
+    /// Every check, in registration order.
+    pub fn all(cx: &App) -> Vec<Rc<dyn RunEndCheck>> {
+        cx.try_global::<Self>()
+            .map(|checks| checks.checks.clone())
+            .unwrap_or_default()
     }
 
     /// The checks of `phase`, in registration order.
     pub fn of_phase(phase: VerifyPhase, cx: &App) -> Vec<Rc<dyn RunEndCheck>> {
+        Self::all(cx)
+            .into_iter()
+            .filter(|check| check.phase() == phase)
+            .collect()
+    }
+
+    fn observers(cx: &App) -> Vec<PassObserver> {
         cx.try_global::<Self>()
-            .map(|checks| {
-                checks
-                    .0
-                    .iter()
-                    .filter(|check| check.phase() == phase)
-                    .cloned()
-                    .collect()
-            })
+            .map(|checks| checks.passed.clone())
             .unwrap_or_default()
     }
+}
+
+/// A document the run's results promise, and where it must be in the run's final tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentClaim {
+    /// As the result gave it.
+    pub path: String,
+    pub at: PathBuf,
+}
+
+/// What the run's results claim, from their fields marked `outcome`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunClaims {
+    /// Each value of a `merged_pr` outcome: a pull request said to be merged.
+    pub merged_prs: Vec<String>,
+    /// Each `document` outcome.
+    pub documents: Vec<DocumentClaim>,
 }
 
 /// The run a check looks at, and the way it runs a process.
@@ -99,6 +141,20 @@ pub struct RunRef {
     /// The run's worktree, when it has one.
     pub worktree: Option<PathBuf>,
     pub phase: VerifyPhase,
+    /// The lane the run belongs to, by id.
+    pub lane: Option<String>,
+    /// The commit the attempt's definition was read from.
+    pub definition_commit: Option<String>,
+    /// The directory of the current attempt.
+    pub attempt_dir: Option<PathBuf>,
+    /// The run's tree in each repository, the primary first (only the worktree for a run in one
+    /// repository); trees not made yet are left out.
+    pub trees: Vec<PathBuf>,
+    pub claims: RunClaims,
+    /// The stream of the last try of each agent step that finished, in log order.
+    pub sessions: Vec<PathBuf>,
+    /// The workflow's `[verify] program`, in the attempt's copy of its definition.
+    pub verify_program: Option<PathBuf>,
     engine: WorkflowEngine,
 }
 
@@ -147,22 +203,86 @@ impl WorkflowEngine {
 
     /// The run a check of `phase` looks at, with its state now; `None` once attempt `attempt`
     /// of `run` is gone.
-    fn run_ref(&self, run: &str, attempt: u32, phase: VerifyPhase) -> Option<(RunRef, RunState)> {
+    pub(crate) fn run_ref(
+        &self,
+        run: &str,
+        attempt: u32,
+        phase: VerifyPhase,
+    ) -> Option<(RunRef, RunState)> {
         let lifecycle = self.lifecycle();
         let record = lifecycle.record(run)?;
         let state = lifecycle.state(run)?;
+        let worktree = lifecycle.worktree(run);
+        let current = record.current_attempt();
+        let attempt_dir = lifecycle.current_attempt_dir(run);
+        let made = |path: &PathBuf| !path.as_os_str().is_empty();
+        let trees: Vec<PathBuf> = match current.map(|attempt| attempt.trees.as_slice()) {
+            Some(trees) if !trees.is_empty() => {
+                trees.iter().map(|tree| tree.path.clone()).collect()
+            }
+            _ => worktree.map(|tree| tree.path.clone()).into_iter().collect(),
+        };
+        let definition = lifecycle.runtime().definition(run);
+        let claims = match (definition, worktree) {
+            (Some(definition), Some(worktree)) => claims(definition, &state, worktree),
+            _ => RunClaims::default(),
+        };
+        let sessions = attempt_dir
+            .as_deref()
+            .map(|attempt_dir| sessions(&state, attempt_dir))
+            .unwrap_or_default();
+        let verify_program = definition
+            .and_then(|definition| definition.verify.as_ref()?.program.clone())
+            .zip(attempt_dir.as_deref())
+            .map(|(program, attempt_dir)| {
+                crate::lifecycle::definition_copy_dir(
+                    attempt_dir,
+                    state.definition_rev.unwrap_or(0),
+                )
+                .join(program)
+            });
         let run_ref = RunRef {
             id: run.to_string(),
             attempt,
             task_id: record.subject.task_id().map(str::to_string),
             workflow: record.workflow.clone(),
-            worktree: lifecycle
-                .worktree(run)
-                .map(|worktree| worktree.path.clone()),
+            worktree: worktree.map(|worktree| worktree.path.clone()).filter(made),
             phase,
+            lane: record.lane.as_ref().map(|lane| lane.id.clone()),
+            definition_commit: current.and_then(|attempt| attempt.definition_commit.clone()),
+            attempt_dir,
+            trees: trees.into_iter().filter(made).collect(),
+            claims,
+            sessions,
+            verify_program,
             engine: self.clone(),
         };
         Some((run_ref, state))
+    }
+
+    /// Records what the current attempt of `run` starts from, from the first check that gives
+    /// it, while success ends are verified; nothing when the attempt has it already.
+    pub(crate) fn record_start_fingerprint(&self, run: &str, cx: &mut App) {
+        if !self.verifies_ends(cx) {
+            return;
+        }
+        let Some(attempt) = self.attempt_of(run) else {
+            return;
+        };
+        let Some((run_ref, state)) = self.run_ref(run, attempt, VerifyPhase::Pre) else {
+            return;
+        };
+        if state.start_fingerprint.is_some() {
+            return;
+        }
+        let digest = RunEndChecks::all(cx)
+            .into_iter()
+            .find_map(|check| check.start_fingerprint(&run_ref, cx));
+        if let Some(digest) = digest
+            && let Err(refusal) = self.lifecycle().record_start_fingerprint(run, digest)
+        {
+            log::warn!("workflows: run {run} could not record what it started from: {refusal}");
+        }
     }
 
     /// Whether attempt `attempt` of `run` still waits at its success end for checks that began
@@ -340,8 +460,57 @@ impl WorkflowEngine {
                     },
                 )
             });
+            if passed {
+                cx.update(|cx| {
+                    if let Some((run_ref, _)) = self.run_ref(run, attempt, VerifyPhase::Post) {
+                        for observer in RunEndChecks::observers(cx) {
+                            observer(&run_ref, cx);
+                        }
+                    }
+                });
+            }
             return passed.then_some(Settlement::Succeed);
         }
         Some(cx.update(|cx| self.not_passed(run, VerifyPhase::Post, step, cx)))
     }
+}
+
+/// What the results of `state` claim ([`crate::outcomes::collect`]), each document where it must
+/// be in the run's final tree.
+fn claims(
+    definition: &bongos_workflow_model::Definition,
+    state: &RunState,
+    worktree: &crate::worktrees::RunWorktree,
+) -> RunClaims {
+    use crate::outcomes::{self, RunOutcome};
+    let mut claims = RunClaims::default();
+    for reported in outcomes::collect(definition, state) {
+        match reported.outcome {
+            RunOutcome::MergedPr { url } => claims.merged_prs.push(url),
+            RunOutcome::Document { path } => {
+                let at = outcomes::source_root(worktree, &reported.key, &path).join(&path);
+                claims.documents.push(DocumentClaim { path, at });
+            }
+            RunOutcome::Pr { .. } | RunOutcome::Tasks { .. } => {}
+        }
+    }
+    claims
+}
+
+/// The stream of the last try of each step that finished in `state`, where it exists.
+fn sessions(state: &RunState, attempt_dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut keys: Vec<&NodeKey> = Vec::new();
+    for finished in &state.finished {
+        if !keys.contains(&&finished.key) {
+            keys.push(&finished.key);
+        }
+    }
+    keys.into_iter()
+        .filter_map(|key| {
+            let last = state.last_finish(key)?;
+            let stream = crate::run_view::try_dir(attempt_dir, key, last.try_number)
+                .join(crate::runner_claude::STREAM_FILE);
+            stream.is_file().then_some(stream)
+        })
+        .collect()
 }

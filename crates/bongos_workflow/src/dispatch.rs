@@ -167,7 +167,7 @@ struct ProcessTry {
 }
 
 /// The most of a verification process's output its result keeps: the end of it.
-const PROCESS_OUTPUT_CAP: usize = 64 * 1024;
+pub(crate) const PROCESS_OUTPUT_CAP: usize = 64 * 1024;
 
 impl Default for AppRunner {
     fn default() -> Self {
@@ -182,10 +182,24 @@ impl Default for AppRunner {
 }
 
 /// The end of the file at `path`, at most [`PROCESS_OUTPUT_CAP`] bytes, as text.
-fn output_tail(path: &Path) -> String {
-    let bytes = std::fs::read(path).unwrap_or_default();
-    let start = bytes.len().saturating_sub(PROCESS_OUTPUT_CAP);
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
+/// Only the tail is read, however long the output grew.
+pub(crate) fn output_tail(path: &Path) -> String {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let start = len.saturating_sub(PROCESS_OUTPUT_CAP as u64);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file
+            .take(PROCESS_OUTPUT_CAP as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+    {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl AppRunner {
@@ -210,6 +224,15 @@ impl AppRunner {
     #[cfg(test)]
     pub(crate) fn set_git(&mut self, git: Git) {
         self.git = git;
+    }
+
+    /// Blocks until every verification process running has exited, so a test sees its finish
+    /// at the next poll without waiting on time.
+    #[cfg(test)]
+    pub(crate) fn wait_processes(&mut self) {
+        for process in &mut self.processes {
+            futures::executor::block_on(process.process.child().status()).ok();
+        }
     }
 
     pub fn inputs(&self) -> &RunnerInputs {

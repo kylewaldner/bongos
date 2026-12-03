@@ -55,6 +55,9 @@ pub enum RunOutcome {
     Document { path: String },
     /// Relative to the node's worktree: a proposal-format file.
     Tasks { path: String },
+    /// A pull request the run claims is merged: checked at an unattended success end, and
+    /// recorded with the run's outcomes but written to no task.
+    MergedPr { url: String },
 }
 
 impl RunOutcome {
@@ -63,6 +66,7 @@ impl RunOutcome {
             Self::Pr { .. } => Outcome::Pr,
             Self::Document { .. } => Outcome::Document,
             Self::Tasks { .. } => Outcome::Tasks,
+            Self::MergedPr { .. } => Outcome::MergedPr,
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn collect(definition: &Definition, state: &RunState) -> Vec<Reported> {
                     },
                     Outcome::Document => RunOutcome::Document { path: value },
                     Outcome::Tasks => RunOutcome::Tasks { path: value },
+                    Outcome::MergedPr => RunOutcome::MergedPr { url: value },
                 };
                 found.push(Reported {
                     key: key.clone(),

@@ -492,6 +492,7 @@ fn outcome_text(outcome: &RunOutcome) -> String {
         RunOutcome::Pr { url, .. } => format!("pr {url}"),
         RunOutcome::Document { path } => format!("document {path}"),
         RunOutcome::Tasks { path } => format!("tasks {path}"),
+        RunOutcome::MergedPr { url } => format!("merged pr {url}"),
     }
 }
 

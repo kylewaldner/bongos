@@ -2040,6 +2040,14 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Records what `run`'s attempt started from ([`Runtime::record_start_fingerprint`]).
+    pub fn record_start_fingerprint(&mut self, run: &str, digest: String) -> Result<bool, Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_start_fingerprint(run, digest)
+            .map_err(Refusal::runtime)
+    }
+
     /// Asks for a verification process of `run` ([`Runtime::request_process`]).
     pub fn request_process(
         &mut self,
