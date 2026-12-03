@@ -60,9 +60,20 @@ pub trait UsageProber {
 }
 
 /// The files of the usage-limit records and prober locks, in one directory.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LimitFiles {
     dir: PathBuf,
+    /// Called with the runner just before each write of its record (tests look at the locks).
+    #[cfg(test)]
+    pub(crate) before_write: Option<Rc<dyn Fn(&str)>>,
+}
+
+impl std::fmt::Debug for LimitFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LimitFiles")
+            .field("dir", &self.dir)
+            .finish()
+    }
 }
 
 /// The prober lock of a runner, held while this value lives (the file is closed on drop, and by
@@ -74,7 +85,11 @@ pub struct ProberLock {
 
 impl LimitFiles {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            #[cfg(test)]
+            before_write: None,
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -115,6 +130,10 @@ impl LimitFiles {
     /// Writes the record of `runner` atomically: a temporary file in the same directory, synced,
     /// then renamed over the record, so a reader sees the old record or the new one, whole.
     pub fn write(&self, runner: &str, record: &LimitRecord) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(before_write) = &self.before_write {
+            before_write(runner);
+        }
         fs::create_dir_all(&self.dir)?;
         let path = self.record_path(runner);
         let temporary = self.dir.join(format!(
@@ -134,14 +153,29 @@ impl LimitFiles {
     /// process or another) never lose each other's write; held while the value lives. It is
     /// apart from the prober lock, which a probe holds for its whole call.
     pub fn lock_writes(&self, runner: &str) -> io::Result<ProberLock> {
+        let file = self.write_lock_file(runner)?;
+        lock_exclusive(&file)?;
+        Ok(ProberLock { _file: file })
+    }
+
+    /// Takes the write lock of `runner`'s record without waiting: `None` when another holder (in
+    /// this process or another) has it.
+    pub fn try_lock_writes(&self, runner: &str) -> io::Result<Option<ProberLock>> {
+        let file = self.write_lock_file(runner)?;
+        if lock_exclusive_now(&file)? {
+            Ok(Some(ProberLock { _file: file }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn write_lock_file(&self, runner: &str) -> io::Result<File> {
         fs::create_dir_all(&self.dir)?;
-        let file = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.dir.join(format!("limited-until-{runner}.write.lock")))?;
-        lock_exclusive(&file)?;
-        Ok(ProberLock { _file: file })
+            .open(self.dir.join(format!("limited-until-{runner}.write.lock")))
     }
 
     /// Takes the prober lock of `runner` without waiting: `None` when another holder (in this
@@ -470,7 +504,7 @@ pub fn coordinator(cx: &App) -> Option<UsageCoordinator> {
 pub fn install(coordinator: UsageCoordinator, cx: &mut App) {
     let first = cx.try_global::<Installed>().is_none();
     cx.set_global(Installed(coordinator.clone()));
-    EnvironmentProbes::set(Rc::new(UsageWaits(coordinator)), cx);
+    EnvironmentProbes::set(Rc::new(UsageWaits::new(coordinator)), cx);
     if first {
         bongos_workflow::NodeStartGates::register(Rc::new(UsageGate), cx);
     }
@@ -478,8 +512,23 @@ pub fn install(coordinator: UsageCoordinator, cx: &mut App) {
 
 /// The engine's environment probe while unattended runs are on: usage-limit waits wait by
 /// themselves and are rechecked by the coordinator; every other reason asks a person, and is
-/// left to them.
-pub struct UsageWaits(pub UsageCoordinator);
+/// left to them. It reads the runs from, and records the probes in, its run log (the engine's).
+pub struct UsageWaits {
+    coordinator: UsageCoordinator,
+    log: Rc<dyn crate::env::RunLog>,
+}
+
+impl UsageWaits {
+    /// The probe over `coordinator` and the engine's runs.
+    pub fn new(coordinator: UsageCoordinator) -> Self {
+        Self::with_log(coordinator, Rc::new(crate::env::EngineRunLog))
+    }
+
+    /// The probe over `coordinator` and the runs of `log`.
+    pub fn with_log(coordinator: UsageCoordinator, log: Rc<dyn crate::env::RunLog>) -> Self {
+        Self { coordinator, log }
+    }
+}
 
 impl EnvironmentProbe for UsageWaits {
     fn action_for(&self, failure: &Failure) -> WaitAction {
@@ -492,7 +541,7 @@ impl EnvironmentProbe for UsageWaits {
 
     fn wait_for(&self, due: &WaitDue<'_>) -> EnvWait {
         if due.failure.reason == FailureReason::UsageLimit {
-            self.0.wait_for(due)
+            self.coordinator.wait_for(due)
         } else {
             EnvWait::for_failure(due.failure, self.action_for(due.failure), due.now)
         }
@@ -503,21 +552,11 @@ impl EnvironmentProbe for UsageWaits {
     }
 
     fn recheck(&self, run: &str, key: &WaitKey, wait: &EnvWait, cx: &mut App) -> Task<Recheck> {
-        let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-            return Task::ready(Recheck::Still("no workflow engine runs here".to_string()));
+        let Some(facts) = self.log.usage_facts(run, key, cx) else {
+            return Task::ready(Recheck::Still(format!("run {run} is not loaded here")));
         };
-        let coordinator = self.0.clone();
+        let coordinator = self.coordinator.clone();
         let schedule = coordinator.schedule();
-        let (waited_before, runner) = {
-            let lifecycle = engine.lifecycle();
-            let state = lifecycle.state(run);
-            let waited = state.as_ref().map_or(0, |state| state.usage_wait_seconds);
-            let runner = key
-                .as_ref()
-                .and_then(|key| state.as_ref()?.usage_limits.get(key))
-                .map_or(RUNNER_NAME.to_string(), |stop| stop.runner.clone());
-            (waited, runner)
-        };
         let since = usage::parse_time(&wait.since).unwrap_or_else(|| coordinator.now());
         let due = wait
             .next_check
@@ -525,22 +564,31 @@ impl EnvironmentProbe for UsageWaits {
             .and_then(usage::parse_time)
             .unwrap_or_else(|| schedule.due(None, since));
         let checking = coordinator.check(
-            &runner,
+            &facts.runner,
             run,
             UsageWait {
                 since,
                 due,
-                waited_before,
+                waited_before: facts.waited_before,
             },
             cx,
         );
         let run = run.to_string();
         let key = key.clone();
+        let log = self.log.clone();
         cx.spawn(async move |cx| {
             let outcome = checking.await;
-            cx.update(|cx| apply_outcome(&crate::env::EngineRunLog, &run, &key, outcome, cx))
+            cx.update(|cx| apply_outcome(log.as_ref(), &run, &key, outcome, cx))
         })
     }
+}
+
+/// What a usage recheck reads of a run: the seconds it waited on usage limits before this wait,
+/// and the runner whose limit stopped the waiting key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageFacts {
+    pub waited_before: u64,
+    pub runner: String,
 }
 
 /// What a recheck of `run`'s usage wait at `key` comes to: the probe it made, if any, is

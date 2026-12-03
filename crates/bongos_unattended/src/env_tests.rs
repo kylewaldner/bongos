@@ -40,13 +40,14 @@ use crate::lane_waits::{
 };
 use crate::mounts::{MountCheck, MountTable, expected_present, recorded_device};
 use crate::participant::{Asked, ProbeTarget, UnattendedParticipant, WaitProbes as _};
+use crate::usage_waits::UsageFacts;
 
-const PROJECT: &str = "project-1";
+pub(crate) const PROJECT: &str = "project-1";
 const GB: u64 = 1_000_000_000;
 /// The device of every path not on a mount of the fake table.
 const ROOT_DEVICE: u64 = 1;
 
-const PROGRAM: &str = r#"
+pub(crate) const PROGRAM: &str = r#"
 schema = 1
 name = "program"
 start = "build"
@@ -62,7 +63,7 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-const AGENT: &str = r#"
+pub(crate) const AGENT: &str = r#"
 schema = 1
 name = "single"
 start = "work"
@@ -78,25 +79,25 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-fn base() -> DateTime<Utc> {
+pub(crate) fn base() -> DateTime<Utc> {
     DateTime::from_timestamp(2_000_000_000, 0).unwrap()
 }
 
-fn run_id(n: u32) -> String {
+pub(crate) fn run_id(n: u32) -> String {
     format!("01890a5d-ac96-774b-bcce-b302{n:08x}")
 }
 
-fn build() -> WaitKey {
+pub(crate) fn build() -> WaitKey {
     Some(NodeKey::new("build", 1))
 }
 
-fn work() -> WaitKey {
+pub(crate) fn work() -> WaitKey {
     Some(NodeKey::new("work", 1))
 }
 
 /// A mount table the test writes, and the devices of paths on its mounts.
 #[derive(Default)]
-struct FakeMounts {
+pub(crate) struct FakeMounts {
     entries: RefCell<Vec<MountEntry>>,
     /// Paths whose device is not the device of the mount holding them.
     devices: RefCell<BTreeMap<PathBuf, u64>>,
@@ -147,30 +148,30 @@ impl MountTable for FakeMounts {
 }
 
 /// What the handler reads, written by the test, and what it asked for, recorded.
-struct FakeSources {
-    now: Cell<DateTime<Utc>>,
-    free: Cell<Option<u64>>,
+pub(crate) struct FakeSources {
+    pub(crate) now: Cell<DateTime<Utc>>,
+    pub(crate) free: Cell<Option<u64>>,
     /// The free space a cleanup leaves, when it frees any.
-    free_after_cleanup: Cell<Option<u64>>,
-    mounts: FakeMounts,
-    drives: RefCell<Vec<ProfileDrive>>,
-    floors: RefCell<Vec<ProfileFloor>>,
-    lane_locations: RefCell<Vec<(String, PathBuf)>>,
-    run_floor: Cell<Option<u64>>,
-    preflight: RefCell<Result<(), Vec<Problem>>>,
-    preflights: RefCell<Vec<PreflightScope>>,
-    writer: RefCell<Option<Arc<StateWriter>>>,
+    pub(crate) free_after_cleanup: Cell<Option<u64>>,
+    pub(crate) mounts: FakeMounts,
+    pub(crate) drives: RefCell<Vec<ProfileDrive>>,
+    pub(crate) floors: RefCell<Vec<ProfileFloor>>,
+    pub(crate) lane_locations: RefCell<Vec<(String, PathBuf)>>,
+    pub(crate) run_floor: Cell<Option<u64>>,
+    pub(crate) preflight: RefCell<Result<(), Vec<Problem>>>,
+    pub(crate) preflights: RefCell<Vec<PreflightScope>>,
+    pub(crate) writer: RefCell<Option<Arc<StateWriter>>>,
     /// What a cleanup hook answers; `None` for one that never ends.
-    cleanup: RefCell<Option<HookOutcome>>,
-    cleanups: RefCell<Vec<String>>,
-    reevaluated: RefCell<Vec<String>>,
-    agent: RefCell<Result<(), String>>,
-    network: RefCell<Vec<bool>>,
-    network_probes: Cell<u32>,
+    pub(crate) cleanup: RefCell<Option<HookOutcome>>,
+    pub(crate) cleanups: RefCell<Vec<String>>,
+    pub(crate) reevaluated: RefCell<Vec<String>>,
+    pub(crate) agent: RefCell<Result<(), String>>,
+    pub(crate) network: RefCell<Vec<bool>>,
+    pub(crate) network_probes: Cell<u32>,
 }
 
 impl FakeSources {
-    fn new() -> Rc<Self> {
+    pub(crate) fn new() -> Rc<Self> {
         Rc::new(Self {
             now: Cell::new(base()),
             free: Cell::new(Some(500 * GB)),
@@ -192,7 +193,7 @@ impl FakeSources {
         })
     }
 
-    fn advance(&self, by: Duration) {
+    pub(crate) fn advance(&self, by: Duration) {
         self.now.set(self.now.get() + by);
     }
 }
@@ -278,14 +279,14 @@ impl EnvSources for FakeSources {
 }
 
 /// The runtime of one writer with environment waits on, as the run log.
-struct Bench {
-    temp: TempDir,
-    runtime: Rc<RefCell<Runtime<FakeRunner>>>,
+pub(crate) struct Bench {
+    pub(crate) temp: TempDir,
+    pub(crate) runtime: Rc<RefCell<Runtime<FakeRunner>>>,
     /// The lane and places each run has.
-    facts: RefCell<RunFacts>,
+    pub(crate) facts: RefCell<RunFacts>,
 }
 
-struct BenchLog(Rc<Bench>);
+pub(crate) struct BenchLog(pub(crate) Rc<Bench>);
 
 impl RunLog for BenchLog {
     fn facts(&self, run: &str, key: &WaitKey, _cx: &App) -> Option<RunFacts> {
@@ -327,10 +328,22 @@ impl RunLog for BenchLog {
             .record_usage_probe(run, ok, cost_usd)
             .unwrap();
     }
+
+    fn usage_facts(&self, run: &str, key: &WaitKey, _cx: &App) -> Option<UsageFacts> {
+        let state = self.0.runtime.borrow().state(run)?;
+        let runner = key
+            .as_ref()
+            .and_then(|key| state.usage_limits.get(key))
+            .map_or("claude".to_string(), |stop| stop.runner.clone());
+        Some(UsageFacts {
+            waited_before: state.usage_wait_seconds,
+            runner,
+        })
+    }
 }
 
 impl Bench {
-    fn new() -> Rc<Self> {
+    pub(crate) fn new() -> Rc<Self> {
         let temp = TempDir::new().unwrap();
         let mut runner = FakeRunner::new();
         runner.auto_finish = true;
@@ -350,11 +363,11 @@ impl Bench {
         })
     }
 
-    fn log(self: &Rc<Self>) -> Rc<BenchLog> {
+    pub(crate) fn log(self: &Rc<Self>) -> Rc<BenchLog> {
         Rc::new(BenchLog(self.clone()))
     }
 
-    fn add(&self, n: u32, text: &str) {
+    pub(crate) fn add(&self, n: u32, text: &str) {
         self.runtime
             .borrow_mut()
             .add(RunSpec {
@@ -367,7 +380,7 @@ impl Bench {
     }
 
     /// Ticks the runtime and appends the waits it calls for, as the engine does at a publish.
-    fn settle(&self, handler: &EnvironmentHandler, now: DateTime<Utc>) {
+    pub(crate) fn settle(&self, handler: &EnvironmentHandler, now: DateTime<Utc>) {
         let now = rfc3339(now);
         for _ in 0..4 {
             let mut runtime = self.runtime.borrow_mut();
@@ -376,19 +389,19 @@ impl Bench {
         }
     }
 
-    fn state(&self, n: u32) -> RunState {
+    pub(crate) fn state(&self, n: u32) -> RunState {
         self.runtime.borrow().state(&run_id(n)).unwrap()
     }
 
-    fn wait(&self, n: u32, key: &WaitKey) -> EnvWait {
+    pub(crate) fn wait(&self, n: u32, key: &WaitKey) -> EnvWait {
         self.state(n).env_waits.get(key).cloned().expect("a wait")
     }
 
-    fn events(&self, n: u32) -> Vec<Event> {
+    pub(crate) fn events(&self, n: u32) -> Vec<Event> {
         self.runtime.borrow().events(&run_id(n)).unwrap().to_vec()
     }
 
-    fn cleanup_events(&self, n: u32) -> Vec<(u32, String)> {
+    pub(crate) fn cleanup_events(&self, n: u32) -> Vec<(u32, String)> {
         self.events(n)
             .into_iter()
             .filter_map(|event| match event {
@@ -400,7 +413,7 @@ impl Bench {
 }
 
 /// Default settings with unattended runs on, a recheck every 30 seconds and three cleanups.
-fn setup(cx: &mut TestAppContext) {
+pub(crate) fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
@@ -418,7 +431,7 @@ fn setup(cx: &mut TestAppContext) {
     });
 }
 
-fn handler(
+pub(crate) fn handler(
     sources: &Rc<FakeSources>,
     log: Rc<dyn RunLog>,
     cx: &mut TestAppContext,
@@ -428,7 +441,7 @@ fn handler(
     handler
 }
 
-async fn recheck(
+pub(crate) async fn recheck(
     handler: &EnvironmentHandler,
     bench: &Bench,
     n: u32,
@@ -440,7 +453,7 @@ async fn recheck(
     checking.await
 }
 
-fn writer(root: &TempDir) -> Arc<StateWriter> {
+pub(crate) fn writer(root: &TempDir) -> Arc<StateWriter> {
     let folder = root.path().join("project");
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -641,6 +654,33 @@ async fn a_cleanup_stopped_by_a_drain_is_not_counted(cx: &mut TestAppContext) {
     // A drained writer runs no recheck: `probe now` is refused.
     let refused = cx.update(|cx| participant.probe_now(PROJECT, ProbeTarget::Run(run_id(1)), cx));
     assert!(refused.await.is_err());
+}
+
+// A cleanup the participant refuses (its timers are not started here) never runs: it resolves to
+// `None` and takes its try back through `on_cancel`, once.
+#[gpui::test]
+async fn a_cleanup_the_participant_refuses_is_not_counted_and_resolves_to_none(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    let bench = Bench::new();
+    let sources = FakeSources::new();
+    let handler = handler(&sources, bench.log(), cx);
+    let participant = UnattendedParticipant::new(Rc::new(EngineWaits), StdDuration::from_secs(30));
+    cx.update(|cx| crate::register_participant(participant.clone(), cx));
+    let cancelled = Rc::new(Cell::new(0));
+    let seen = cancelled.clone();
+    let lane = LaneId::new("disk", 1);
+    let cleaning = cx.update(|cx| {
+        handler.cleanup(
+            PROJECT,
+            &lane,
+            Box::new(move |_| seen.set(seen.get() + 1)),
+            cx,
+        )
+    });
+    assert_eq!(cleaning.await, None);
+    assert_eq!(cancelled.get(), 1);
 }
 
 // An unmounted drive whose mount point is an empty directory is missing: the mount table
@@ -855,7 +895,7 @@ async fn the_network_probe_runs_at_most_every_retry_interval(cx: &mut TestAppCon
     assert_eq!(sources.network_probes.get(), 2);
 }
 
-fn lane_row(writer: &StateWriter, lane: &LaneId) -> Option<LaneWaitRow> {
+pub(crate) fn lane_row(writer: &StateWriter, lane: &LaneId) -> Option<LaneWaitRow> {
     writer
         .read(|read| read.kv(UNATTENDED_NAMESPACE).get(&lane_wait_key(lane)))
         .unwrap()
@@ -950,7 +990,7 @@ async fn a_lane_probe_reevaluates_the_lane_only_once_its_drive_is_mounted(cx: &m
 }
 
 /// Records `lane` in the lanes' state as waiting with `reason`.
-fn waiting(writer: &StateWriter, lane: &LaneId, reason: &WaitReason) {
+pub(crate) fn waiting(writer: &StateWriter, lane: &LaneId, reason: &WaitReason) {
     let mut record =
         bongos_lanes_model::LaneRecord::new(lane, bongos_lanes_model::LaneState::Waiting);
     record.reason = Some(reason.clone());
@@ -960,7 +1000,7 @@ fn waiting(writer: &StateWriter, lane: &LaneId, reason: &WaitReason) {
 }
 
 /// The lanes' wait handler over `state`, whose clock gives `t1`, `t2`, ...
-fn lane_waits(state: &Arc<StateWriter>) -> EnvironmentWaits {
+pub(crate) fn lane_waits(state: &Arc<StateWriter>) -> EnvironmentWaits {
     let writer = state.clone();
     let ticks = Rc::new(Cell::new(0));
     EnvironmentWaits::new(Box::new(move |_| {
@@ -1079,31 +1119,57 @@ async fn a_lane_with_no_cleanup_hook_asks_after_one_check(cx: &mut TestAppContex
     );
 }
 
-// A recheck of a usage wait that probed records the probe (`UsageProbe`) in the run's log, and
-// the probe's call is one turn of JSON on the runner's model with the CLI's extra arguments.
+// A recheck of a usage wait that probed, through the engine's probe (`UsageWaits::recheck`),
+// records the probe (`UsageProbe`) in the run's log and clears the wait; the probe's call is one
+// turn of JSON on the runner's model with the CLI's extra arguments.
 #[gpui::test]
 async fn a_usage_recheck_that_probed_records_the_probe(cx: &mut TestAppContext) {
-    use crate::usage_waits::{CheckOutcome, Checked, ProbeResult, apply_outcome, probe_args};
+    use crate::usage_waits::{
+        LimitFiles, ProbeResult, UsageCoordinator, UsageProber, UsageWaits, probe_args,
+    };
+    struct PassingProber(Cell<u32>);
+    impl UsageProber for PassingProber {
+        fn probe(&self, _runner: &str, _cx: &mut App) -> Task<ProbeResult> {
+            self.0.set(self.0.get() + 1);
+            Task::ready(ProbeResult {
+                ok: true,
+                cost_usd: 0.02,
+            })
+        }
+    }
     setup(cx);
     let bench = Bench::new();
-    let log = bench.log();
+    let clock = Rc::new(Cell::new(base()));
+    let now = clock.clone();
+    let prober = Rc::new(PassingProber(Cell::new(0)));
+    let coordinator = UsageCoordinator::new(
+        LimitFiles::new(bench.temp.path().join("data/unattended")),
+        prober.clone(),
+        Rc::new(move || now.get()),
+    );
+    let reset = base() + Duration::minutes(20);
+    bench
+        .runtime
+        .borrow_mut()
+        .runner_mut()
+        .limit("work", 1, Some(&rfc3339(reset)));
     bench.add(1, AGENT);
-    let found = cx.update(|cx| {
-        apply_outcome(
-            log.as_ref(),
-            &run_id(1),
-            &work(),
-            CheckOutcome {
-                checked: Checked::Clear,
-                probe: Some(ProbeResult {
-                    ok: true,
-                    cost_usd: 0.02,
-                }),
-            },
-            cx,
-        )
-    });
-    assert_eq!(found, Recheck::Clear);
+    for _ in 0..4 {
+        let mut runtime = bench.runtime.borrow_mut();
+        runtime.tick();
+        runtime.record_env_waits(
+            &|due: &WaitDue<'_>| coordinator.wait_for(due),
+            &rfc3339(base()),
+        );
+    }
+    let wait = bench.wait(1, &work());
+    assert_eq!(wait.reason, FailureReason::UsageLimit);
+
+    let waits = UsageWaits::with_log(coordinator.clone(), bench.log());
+    clock.set(base() + Duration::hours(1));
+    let checking = cx.update(|cx| waits.recheck(&run_id(1), &work(), &wait, cx));
+    assert_eq!(checking.await, Recheck::Clear);
+    assert_eq!(prober.0.get(), 1);
     assert!(bench.events(1).iter().any(|event| matches!(
         event,
         Event::UsageProbe { ok: true, cost_usd } if (*cost_usd - 0.02).abs() < f64::EPSILON
@@ -1139,4 +1205,135 @@ fn mountinfo_lines_read_as_their_mount_device_and_label(_cx: &mut TestAppContext
     assert_eq!(entries[0].label.as_deref(), Some("BUILD"));
     assert_eq!(entries[1].label, None);
     assert_eq!(device_number(8, 17), 8 * 256 + 17);
+}
+
+// A process whose participant does not run the project's timers (not its writer, or drained)
+// runs no cleanup: a run's recheck says so and records no try, and a lane's check takes its try
+// back and never says a cleanup ran.
+#[gpui::test]
+async fn no_cleanup_runs_where_the_timers_of_the_project_do_not(cx: &mut TestAppContext) {
+    setup(cx);
+    let root = TempDir::new().unwrap();
+    let place = root.path().join("disk-1");
+    std::fs::create_dir_all(&place).unwrap();
+    let state = writer(&root);
+    let bench = Bench::new();
+    let sources = FakeSources::new();
+    sources.free.set(Some(500));
+    sources
+        .lane_locations
+        .borrow_mut()
+        .push(("target".to_string(), place.clone()));
+    sources.floors.borrow_mut().push(ProfileFloor {
+        name: "disk-1:target".to_string(),
+        path: place,
+        floor_bytes: GB,
+        from: "project profile Desk: lane disk-1 target".to_string(),
+    });
+    *sources.writer.borrow_mut() = Some(state.clone());
+    let handler = handler(&sources, bench.log(), cx);
+    cx.update(|cx| crate::env::install(handler.clone(), cx));
+    // Registered, but this process never started the project's timers.
+    let participant = UnattendedParticipant::new(Rc::new(EngineWaits), StdDuration::from_secs(30));
+    cx.update(|cx| crate::register_participant(participant.clone(), cx));
+
+    bench
+        .runtime
+        .borrow_mut()
+        .runner_mut()
+        .fail_as("build", 1, FailureReason::DiskBelowFloor);
+    bench.add(1, PROGRAM);
+    bench.settle(&handler, base());
+    let found = recheck(&handler, &bench, 1, &build(), cx).await;
+    assert!(
+        matches!(&found, Recheck::Still(text) if text.contains("no cleanup ran")),
+        "{found:?}"
+    );
+    assert!(sources.cleanups.borrow().is_empty());
+    assert!(bench.cleanup_events(1).is_empty());
+
+    let lane = LaneId::new("disk", 1);
+    let reason = WaitReason::Environment("lane disk-1 target is below its floor".into());
+    waiting(&state, &lane, &reason);
+    let waits = lane_waits(&state);
+    for _ in 0..4 {
+        let answer = cx.update(|cx| waits.on_wait(&lane, &reason, cx));
+        answer.await;
+        let row = lane_row(&state, &lane).unwrap();
+        assert_eq!((row.tries, row.ask.as_ref()), (0, None), "{row:?}");
+        assert!(
+            row.reading
+                .as_deref()
+                .is_some_and(|text| text.contains("no cleanup ran")),
+            "{row:?}"
+        );
+        cx.executor().advance_clock(StdDuration::from_secs(30));
+    }
+    assert!(sources.cleanups.borrow().is_empty());
+}
+
+// An environment alert about a location reads its mounts and floor now; one about a lane or a
+// run is rechecked through the participant, as `wait: probe now` is, and with none running here
+// it is refused.
+#[gpui::test]
+async fn an_environment_alert_reads_a_location_and_rechecks_a_lane_or_run(cx: &mut TestAppContext) {
+    use crate::env::{AlertTarget, EnvAlert};
+    setup(cx);
+    let root = TempDir::new().unwrap();
+    let place = root.path().join("cache");
+    std::fs::create_dir_all(&place).unwrap();
+    let state = writer(&root);
+    let sources = FakeSources::new();
+    sources.floors.borrow_mut().push(ProfileFloor {
+        name: "cache".to_string(),
+        path: place.clone(),
+        floor_bytes: GB,
+        from: "project profile Desk: cache".to_string(),
+    });
+    *sources.writer.borrow_mut() = Some(state.clone());
+    let bench = Bench::new();
+    let handler = handler(&sources, bench.log(), cx);
+    let alert = |target: AlertTarget| EnvAlert {
+        target,
+        reason: FailureReason::DiskBelowFloor,
+    };
+
+    let fine =
+        cx.update(|cx| handler.alert(PROJECT, alert(AlertTarget::Location(place.clone())), cx));
+    assert_eq!(
+        fine.await.unwrap(),
+        format!("{} is fine (disk below floor)", place.display())
+    );
+    sources.free.set(Some(500));
+    let low =
+        cx.update(|cx| handler.alert(PROJECT, alert(AlertTarget::Location(place.clone())), cx));
+    assert_eq!(
+        low.await.unwrap(),
+        format!(
+            "disk below floor on {}: 500 B free, floor 1 GB",
+            place.display()
+        )
+    );
+
+    let refused = cx.update(|cx| handler.alert(PROJECT, alert(AlertTarget::Run(run_id(1))), cx));
+    assert!(refused.await.is_err(), "no participant runs here");
+
+    cx.update(|cx| crate::env::install(handler.clone(), cx));
+    let participant = UnattendedParticipant::new(Rc::new(EngineWaits), StdDuration::from_secs(30));
+    cx.update(|cx| {
+        crate::register_participant(participant.clone(), cx);
+        participant.started(PROJECT, cx);
+    });
+    let lane = LaneId::new("disk", 1);
+    let probed =
+        cx.update(|cx| handler.alert(PROJECT, alert(AlertTarget::Lane(lane.to_string())), cx));
+    assert_eq!(
+        probed.await.unwrap(),
+        "Lane disk-1 passed its probe; the lanes evaluate it again."
+    );
+    assert_eq!(*sources.reevaluated.borrow(), vec!["disk-1".to_string()]);
+    assert_eq!(
+        *sources.preflights.borrow(),
+        vec![PreflightScope::Lane(lane)]
+    );
 }

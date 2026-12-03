@@ -476,6 +476,8 @@ struct State {
     clashes: BTreeMap<String, KindClash>,
     /// The declared pools with `hold_while_waiting`.
     hold_while_waiting: BTreeSet<String>,
+    /// The declared pools with `releasable`.
+    releasable: BTreeSet<String>,
     /// The declared pools with a `max_hold` of their own, which wins over the setting's.
     max_holds: BTreeMap<String, Duration>,
     /// The pools the last declaration named.
@@ -645,6 +647,11 @@ impl PoolBroker {
                     } else {
                         state.hold_while_waiting.remove(&config.name);
                     }
+                    if config.releasable {
+                        state.releasable.insert(config.name.clone());
+                    } else {
+                        state.releasable.remove(&config.name);
+                    }
                     match config.max_hold {
                         Some(limit) => {
                             state.max_holds.insert(config.name.clone(), limit);
@@ -690,6 +697,11 @@ impl PoolBroker {
     /// Whether pool `pool` was declared with `hold_while_waiting`.
     pub fn holds_while_waiting(&self, pool: &str) -> bool {
         self.shared.state.borrow().hold_while_waiting.contains(pool)
+    }
+
+    /// Whether pool `pool` was declared `releasable`.
+    pub fn is_releasable(&self, pool: &str) -> bool {
+        self.shared.state.borrow().releasable.contains(pool)
     }
 
     /// Queues the request; the wait resolves to the lease or to why it is never granted.
@@ -1032,6 +1044,11 @@ impl Lease {
     /// The holds of this lease (none in a pool an enclosing holder covers, or in a guard pool).
     pub fn hold_ids(&self) -> Vec<HoldId> {
         self.inner.holds.borrow().clone()
+    }
+
+    /// The label of its holder.
+    pub fn label(&self) -> &HolderLabel {
+        &self.inner.request.holder.label
     }
 
     /// The pools an enclosing holder's hold covers.

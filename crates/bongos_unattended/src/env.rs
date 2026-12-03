@@ -58,7 +58,7 @@ use settings::Settings as _;
 use crate::UnattendedRunsSettings;
 use crate::mounts::{MountTable, SystemMounts, check_drive};
 use crate::participant::ProbeTarget;
-use crate::usage_waits::{self, UsageWaits};
+use crate::usage_waits::{self, UsageFacts, UsageWaits};
 
 /// The hook point a cleanup runs.
 pub const CLEANUP_POINT: &str = "cleanup";
@@ -109,6 +109,8 @@ pub trait RunLog {
     fn ask(&self, run: &str, key: &WaitKey, text: String, cx: &mut App);
     /// Appends `UsageProbe`: a probe of whether a usage limit reset.
     fn record_usage_probe(&self, run: &str, ok: bool, cost_usd: f64, cx: &mut App);
+    /// What a usage recheck reads of `run`'s wait at `key`.
+    fn usage_facts(&self, run: &str, key: &WaitKey, cx: &App) -> Option<UsageFacts>;
 }
 
 /// What a recheck knows of a run.
@@ -346,9 +348,16 @@ impl EnvironmentHandler {
         PlaceReading { mounts, floor }
     }
 
+    /// Whether a cleanup of `project` may run in this process: where the participant runs its
+    /// timers (the writer), or with no participant at all.
+    fn may_clean(project: &str, cx: &App) -> bool {
+        crate::participant(cx).is_none_or(|participant| participant.is_running(project))
+    }
+
     /// Runs `lane`'s cleanup hook, tracked by the participant so that a handover stops it
-    /// (`on_cancel` then records it). Resolves to `None` when it was stopped.
-    fn cleanup(
+    /// (`on_cancel` then records it). Resolves to `None` when it was stopped. Callers check
+    /// [`Self::may_clean`] first.
+    pub(crate) fn cleanup(
         &self,
         project: &str,
         lane: &LaneId,
@@ -362,8 +371,21 @@ impl EnvironmentHandler {
         });
         match crate::participant(cx) {
             Some(participant) => {
-                if let Err(error) = participant.run_cleanup(project, tracked, on_cancel, cx) {
-                    log::debug!("unattended: the cleanup of {lane} runs untracked: {error:#}");
+                // The participant takes `on_cancel` and drops it with the task when it refuses
+                // (its timers are not started here): the cleanup then never ran, so the try is
+                // taken back through `on_cancel`, kept in a shared slot to get it back.
+                let slot = Rc::new(RefCell::new(Some(on_cancel)));
+                let handed = slot.clone();
+                let tracked_cancel: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| {
+                    if let Some(on_cancel) = handed.borrow_mut().take() {
+                        on_cancel(cx);
+                    }
+                });
+                if let Err(error) = participant.run_cleanup(project, tracked, tracked_cancel, cx) {
+                    log::error!("unattended: the cleanup of {lane} did not run: {error:#}");
+                    if let Some(on_cancel) = slot.borrow_mut().take() {
+                        on_cancel(cx);
+                    }
                 }
             }
             None => tracked.detach(),
@@ -494,6 +516,14 @@ impl EnvironmentHandler {
                 return Task::ready(Recheck::Still(reading.text()));
             }
         };
+        if !Self::may_clean(&facts.project, cx) {
+            // No cleanup runs and no try is counted: the writer's timers do not run here.
+            return Task::ready(Recheck::Still(format!(
+                "{}; no cleanup ran: this process does not run the timers of {}",
+                reading.text(),
+                facts.project
+            )));
+        }
         let try_n = facts.cleanups + 1;
         let on_cancel: Box<dyn FnOnce(&mut App)> = {
             let runs = self.0.runs.clone();
@@ -513,7 +543,7 @@ impl EnvironmentHandler {
         let (run, key) = (run.to_string(), key.clone());
         cx.spawn(async move |cx| {
             let Some(outcome) = cleaning.await else {
-                return Recheck::Still("the cleanup was stopped by a handover".to_string());
+                return Recheck::Still("the cleanup did not run to its end: a handover stopped it, or this process does not run the timers".to_string());
             };
             cx.update(|cx| this.after_run_cleanup(&run, &key, view, facts, outcome, cx))
         })
@@ -646,6 +676,19 @@ impl EnvironmentHandler {
                 )),
             });
         }
+        if !Self::may_clean(project, cx) {
+            // No cleanup runs here, so this check is no try: the row's count goes back down.
+            if let Some(writer) = self.0.sources.writer(project, cx) {
+                crate::lane_waits::uncount_try(&writer, lane);
+            }
+            return Task::ready(LaneCheck {
+                reading: Some(format!(
+                    "{}; no cleanup ran: this process does not run the timers of {project}",
+                    reading.text()
+                )),
+                ask: None,
+            });
+        }
         // A cancelled cleanup is no try: the row's count goes back down.
         let on_cancel: Box<dyn FnOnce(&mut App)> = {
             let this = self.clone();
@@ -672,6 +715,8 @@ impl EnvironmentHandler {
                     Some(HookOutcome::NotDeclared) => {
                         Some(floor_text(&miss, "no cleanup hook to run"))
                     }
+                    // Stopped by a handover: no try was counted.
+                    None => None,
                     _ if tries >= tries_allowed => Some(floor_text(
                         &miss,
                         &format!(
@@ -804,15 +849,47 @@ impl EnvironmentProbe for EnvironmentHandler {
     fn recheck(&self, run: &str, key: &WaitKey, wait: &EnvWait, cx: &mut App) -> Task<Recheck> {
         if wait.reason == FailureReason::UsageLimit {
             return match self.usage() {
-                Some(coordinator) => UsageWaits(coordinator).recheck(run, key, wait, cx),
+                Some(coordinator) => {
+                    let waits = UsageWaits::with_log(coordinator, self.0.runs.clone());
+                    let checking = waits.recheck(run, key, wait, cx);
+                    self.held_for_pools(run, key, checking, cx)
+                }
                 None => Task::ready(Recheck::Still("no usage coordinator here".to_string())),
             };
         }
-        self.recheck_run(run, key, wait, cx)
+        let checking = self.recheck_run(run, key, wait, cx);
+        self.held_for_pools(run, key, checking, cx)
     }
 }
 
 impl EnvironmentHandler {
+    /// A recheck that found the environment fine clears the wait only once the pools the run
+    /// let go while it waited are held again; meanwhile it reads "waiting for pool <name>".
+    fn held_for_pools(
+        &self,
+        run: &str,
+        key: &WaitKey,
+        checking: Task<Recheck>,
+        cx: &mut App,
+    ) -> Task<Recheck> {
+        let project = self.0.runs.facts(run, key, cx).map(|facts| facts.project);
+        let (Some(project), Some(keeper)) = (project, crate::wait_keeping::keeper(cx)) else {
+            return checking;
+        };
+        let run = run.to_string();
+        let key = key.clone();
+        cx.spawn(async move |cx| match checking.await {
+            Recheck::Clear => cx.update(|cx| match keeper.before_clear(&project, &run, &key, cx) {
+                Some(waiting) => Recheck::Still(waiting),
+                None => Recheck::Clear,
+            }),
+            still => {
+                keeper.not_clear(&run, &key);
+                still
+            }
+        })
+    }
+
     /// The settings as last read: the engine asks for a wait with itself locked and no app at
     /// hand, so the handler keeps a copy, refreshed at each install.
     fn wait_settings(&self) -> EnvSettings {
@@ -944,6 +1021,20 @@ impl RunLog for EngineRunLog {
         }
     }
 
+    fn usage_facts(&self, run: &str, key: &WaitKey, cx: &App) -> Option<UsageFacts> {
+        let engine = cx.try_global::<WorkflowEngine>()?;
+        let lifecycle = engine.lifecycle();
+        let state = lifecycle.state(run)?;
+        let runner = key
+            .as_ref()
+            .and_then(|key| state.usage_limits.get(key))
+            .map_or(RUNNER_NAME.to_string(), |stop| stop.runner.clone());
+        Some(UsageFacts {
+            waited_before: state.usage_wait_seconds,
+            runner,
+        })
+    }
+
     fn record_usage_probe(&self, run: &str, ok: bool, cost_usd: f64, cx: &mut App) {
         let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
             return;
@@ -973,7 +1064,7 @@ pub fn node_agent(run: &str, node: &Node, cx: &App) -> AgentKind {
 /// The system, the active project profile, the lanes and the hooks of this process.
 pub struct SystemSources;
 
-fn repo_writer(project: &str, cx: &App) -> Option<Arc<StateWriter>> {
+pub(crate) fn repo_writer(project: &str, cx: &App) -> Option<Arc<StateWriter>> {
     OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())

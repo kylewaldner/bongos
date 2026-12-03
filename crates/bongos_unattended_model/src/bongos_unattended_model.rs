@@ -5,6 +5,7 @@ pub mod decisions;
 pub mod env;
 pub mod stop_list;
 pub mod usage;
+pub mod waits;
 
 #[cfg(test)]
 mod decisions_tests;
@@ -14,3 +15,5 @@ mod env_tests;
 mod stop_list_tests;
 #[cfg(test)]
 mod usage_tests;
+#[cfg(test)]
+mod waits_tests;

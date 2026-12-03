@@ -18,9 +18,13 @@ mod summary_choice_tests;
 #[cfg(test)]
 mod texts_tests;
 #[cfg(test)]
+mod trigger_waits_tests;
+#[cfg(test)]
 mod usage_waits_tests;
 #[cfg(test)]
 mod wait_command_tests;
+#[cfg(test)]
+mod wait_keeping_tests;
 #[cfg(test)]
 mod wait_participant_tests;
 
@@ -45,9 +49,11 @@ pub mod participant;
 pub mod project_default;
 pub mod summary_choice;
 pub mod texts;
+pub mod trigger_waits;
 pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
+pub mod wait_keeping;
 
 pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
@@ -58,6 +64,7 @@ pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
+pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
 pub use unattended_settings::UnattendedRunsSettings;
 pub use usage_waits::{
     CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
@@ -65,12 +72,15 @@ pub use usage_waits::{
 pub use wait_command::{
     ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
 };
+pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
 
 /// What this process set up.
 #[derive(Default)]
 struct Registration {
     /// The writer participant, once `unattended_runs.enabled` turned on.
     participant: Option<UnattendedParticipant>,
+    /// Whether the waits of runs are followed as they start.
+    observing: bool,
     /// Whether the decisions store, its exporter and its approval hook are registered.
     decisions: bool,
 }
@@ -132,6 +142,13 @@ fn sync_registration(cx: &mut App) {
         Some(handler) => handler.refresh(cx),
         None => env::install(EnvironmentHandler::system(), cx),
     }
+    if wait_keeping::keeper(cx).is_none() {
+        wait_keeping::install(WaitKeeper::system(), cx);
+    }
+    if trigger_waits::trigger_waits(cx).is_none() {
+        trigger_waits::install(TriggerWaits::system(), cx);
+    }
+    observe_run_waits(cx);
     if let Some(participant) = participant(cx) {
         participant.set_interval(settings.recheck);
         return;
@@ -140,6 +157,26 @@ fn sync_registration(cx: &mut App) {
         UnattendedParticipant::new(Rc::new(EngineWaits), settings.recheck),
         cx,
     );
+}
+
+/// Keeps each run's environment waits as they start (their releasable pools go at once and the
+/// first notice is sent), once per process.
+fn observe_run_waits(cx: &mut App) {
+    let registration = cx.default_global::<Registration>();
+    if registration.observing {
+        return;
+    }
+    registration.observing = true;
+    bongos_workflow::WorkflowEngine::observe(cx, |event, cx| {
+        let bongos_workflow::WorkflowEvent::Changed { run, .. } = event;
+        let run = run.clone();
+        // After the engine's publish: the pools see the finished node's holds first.
+        cx.defer(move |cx| {
+            if is_enabled(cx) {
+                engine_waits::keep_run(&run, cx);
+            }
+        });
+    });
 }
 
 /// Registers `participant` as this process's writer participant of unattended runs, and starts

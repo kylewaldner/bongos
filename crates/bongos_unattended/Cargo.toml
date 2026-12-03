@@ -18,6 +18,7 @@ bongos_engine_host.workspace = true
 bongos_lanes.workspace = true
 bongos_lanes_model.workspace = true
 bongos_pools.workspace = true
+bongos_pools_model.workspace = true
 bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true

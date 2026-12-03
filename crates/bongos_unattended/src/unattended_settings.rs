@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use bongos_unattended_model::usage::UsageSchedule;
+use bongos_unattended_model::waits::WaitSettings;
 use settings::{RegisterSetting, Settings, SettingsContent};
 
 const DEFINED: &str = "default.json defines every `unattended_runs` setting";
@@ -20,6 +21,9 @@ pub struct UnattendedRunsSettings {
     pub cleanup_tries: u32,
     /// How a run waits on a usage limit (`wait.usage_*` and `wait.max_resumes`).
     pub usage: UsageSchedule,
+    /// When a waiting run lets all its pools go, and when a wait is long
+    /// (`wait.hold_limit_minutes`, `wait.long_hours`).
+    pub waits: WaitSettings,
 }
 
 /// `seconds` as a duration of the usage schedule.
@@ -47,6 +51,10 @@ impl Settings for UnattendedRunsSettings {
                         .expect(DEFINED)
                         .saturating_mul(3600),
                 ),
+            },
+            waits: WaitSettings {
+                hold_limit: minutes(wait.hold_limit_minutes.expect(DEFINED)),
+                long: seconds(wait.long_hours.expect(DEFINED).saturating_mul(3600)),
             },
         }
     }
