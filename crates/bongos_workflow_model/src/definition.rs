@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::failure::{FailureClass, FailureWait};
@@ -56,6 +56,9 @@ const NODE_KEYS: &[&str] = &[
     "max_minutes",
     "retries",
     "needs",
+    "tier",
+    "step_kind",
+    "risk",
 ];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
@@ -304,6 +307,50 @@ pub enum AgentKind {
     Codex,
 }
 
+/// What a step does, which model routing reads (`step_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Triage,
+    EditDocs,
+    EditCode,
+    Review,
+    Judge,
+    Heal,
+}
+
+impl StepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepKind::Triage => "triage",
+            StepKind::EditDocs => "edit_docs",
+            StepKind::EditCode => "edit_code",
+            StepKind::Review => "review",
+            StepKind::Judge => "judge",
+            StepKind::Heal => "heal",
+        }
+    }
+}
+
+/// How much a step's mistakes cost, which model routing reads (`risk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    Normal,
+    High,
+}
+
+impl Risk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Normal => "normal",
+            Risk::High => "high",
+        }
+    }
+}
+
 /// The keys a node may set and `[defaults]` supplies to every node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -366,6 +413,12 @@ pub struct Node {
     /// `{ pool, mode, count }` table, or an array of them). The pools feature reads it; without
     /// it, validation refuses a node that has it, so it is never silently ignored.
     pub needs: Option<Located<toml::Value>>,
+    /// `tier`: a tier name of the routing table, or `auto` to let the rules choose.
+    pub tier: Option<Located<String>>,
+    /// `step_kind`: what the step does, for model routing.
+    pub step_kind: Option<Located<StepKind>>,
+    /// `risk`: how much the step's mistakes cost, for model routing.
+    pub risk: Option<Located<Risk>>,
     pub settings: Settings,
 }
 
@@ -658,6 +711,9 @@ struct RawNode {
     gate: Option<Spanned<RawGate>>,
     polls: Option<Polls>,
     needs: Option<Spanned<toml::Value>>,
+    tier: Option<Spanned<String>>,
+    step_kind: Option<Spanned<StepKind>>,
+    risk: Option<Spanned<Risk>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -1095,6 +1151,9 @@ fn convert_node(
         }),
         polls: raw.polls,
         needs: raw.needs.map(|needs| located(needs, lines)),
+        tier: raw.tier.map(|tier| located(tier, lines)),
+        step_kind: raw.step_kind.map(|kind| located(kind, lines)),
+        risk: raw.risk.map(|risk| located(risk, lines)),
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,

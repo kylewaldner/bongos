@@ -11,7 +11,7 @@ use bongos_chat::model::{Agent, Capabilities};
 use bongos_chat::{AgentCommand, Health, HealthState};
 use bongos_confine::RULE;
 use bongos_workflow_model::definition::AgentKind;
-use bongos_workflow_model::record::ClosedGate;
+use bongos_workflow_model::record::{ClosedGate, Route, RoutedTry};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState, parse};
 use serde_json::json;
 use tempfile::TempDir;
@@ -144,6 +144,16 @@ fn run_flow(
     budget_left_usd: Option<f64>,
     flow: &str,
 ) -> Result<(Vec<String>, String), Failure> {
+    run_routed(world, state, budget_left_usd, flow, None)
+}
+
+fn run_routed(
+    world: &World,
+    state: &RunState,
+    budget_left_usd: Option<f64>,
+    flow: &str,
+    routed: Option<RoutedTry>,
+) -> Result<(Vec<String>, String), Failure> {
     let definition = parse(flow).unwrap();
     let key = NodeKey::new("triage", 1);
     let mut kind = AgentNodes::default();
@@ -159,6 +169,7 @@ fn run_flow(
             grant: None,
             resume: None,
             reply: None,
+            routed,
         },
         &world.binding,
         &world.snapshot,
@@ -302,6 +313,7 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
                 grant: None,
                 resume: None,
                 reply: None,
+                routed: None,
             },
             &world.binding,
             &world.snapshot,
@@ -412,4 +424,58 @@ fn a_fenced_result_workflow_drops_the_flag_and_ends_the_prompt_with_the_schema()
         "{stdin}"
     );
     assert!(stdin.contains("end with one fenced json block"), "{stdin}");
+}
+
+fn routed(model: Option<&str>, effort: Option<&str>, effort_dropped: bool) -> RoutedTry {
+    RoutedTry {
+        route: Route {
+            tier: "light".to_string(),
+            runner: "claude".to_string(),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+            rule: "cheap work".to_string(),
+            escalated_from: None,
+        },
+        commit: "c1".to_string(),
+        effort_dropped,
+    }
+}
+
+#[test]
+fn a_routed_model_replaces_the_nodes_and_a_new_one_changes_the_next_try() {
+    let world = world();
+    let state = RunState::default();
+    let argv = |routed| run_routed(&world, &state, None, FLOW, routed).unwrap().0;
+    // No route, and a route with the runner's default model, keep the node's model.
+    assert_eq!(after(&argv(None), "--model"), "haiku");
+    assert_eq!(
+        after(&argv(Some(routed(None, None, false))), "--model"),
+        "haiku"
+    );
+    assert_eq!(
+        after(&argv(Some(routed(Some(""), None, false))), "--model"),
+        "haiku"
+    );
+    // A landed model string reaches the next try with nothing restarted.
+    assert_eq!(
+        after(&argv(Some(routed(Some("m-light"), None, false))), "--model"),
+        "m-light"
+    );
+    assert_eq!(
+        after(
+            &argv(Some(routed(Some("m-light-2"), None, false))),
+            "--model"
+        ),
+        "m-light-2"
+    );
+}
+
+#[test]
+fn an_effort_goes_on_the_command_line_only_when_the_cli_lists_it() {
+    let world = world();
+    let state = RunState::default();
+    let asked = Some(routed(None, Some("high"), false));
+    // The fake CLI's help lists no `--effort`: nothing is passed, whatever the record says.
+    let (argv, _) = run_routed(&world, &state, None, FLOW, asked).unwrap();
+    assert!(!argv.iter().any(|arg| arg == "--effort"), "{argv:?}");
 }

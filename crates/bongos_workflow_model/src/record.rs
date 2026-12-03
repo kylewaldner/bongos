@@ -375,6 +375,17 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
     },
+    /// The try of `key` that follows runs on `route`, which model routing chose; `commit` is the
+    /// commit the try starts from and `effort_dropped` when the runner cannot take the route's
+    /// effort. Appended just before that try's `NodeStarted`.
+    NodeRouted {
+        key: NodeKey,
+        route: Route,
+        #[serde(default)]
+        commit: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        effort_dropped: bool,
+    },
     /// A probe of whether a usage limit has reset: the smallest call the runner allows. `ok`
     /// when it went through; it cost `cost_usd`. Informational: the probe is no try of a node.
     UsageProbe {
@@ -545,6 +556,33 @@ pub enum ResumeWhy {
     Decision,
     /// The prerequisite it waited on arrived.
     Prerequisite,
+}
+
+/// Where model routing sent one try of a step: the tier, what the tier runs on and the rule that
+/// chose it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Route {
+    /// The tier name, empty when no routing table applied.
+    pub tier: String,
+    pub runner: String,
+    /// The model; absent means the runner's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The id of the rule that matched, or the reason no rule did.
+    pub rule: String,
+    /// The tier the rule named, when a failed fix round moved the try up from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalated_from: Option<String>,
+}
+
+/// One routed try of a key (`NodeRouted`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutedTry {
+    pub route: Route,
+    pub commit: String,
+    pub effort_dropped: bool,
 }
 
 /// The last usage limit a key's try stopped at (`UsageLimited`).
@@ -1422,6 +1460,8 @@ pub struct RunState {
     pub usage_wait_seconds: u64,
     /// The last usage limit each key's try stopped at (`UsageLimited`).
     pub usage_limits: BTreeMap<NodeKey, UsageLimitStop>,
+    /// Where each key's tries were routed, in log order (`NodeRouted`).
+    pub routed: BTreeMap<NodeKey, Vec<RoutedTry>>,
     /// The questions held for a person, by key (`QuestionHeld`, removed by `QuestionAnswered`).
     pub questions: BTreeMap<NodeKey, Question>,
     /// The blocked steps, with the stop-list item each stopped on (`Blocked`, removed by
@@ -2105,6 +2145,22 @@ fn apply(state: &mut RunState, event: &Event) {
                     session_id: session_id.clone(),
                 },
             );
+        }
+        Event::NodeRouted {
+            key,
+            route,
+            commit,
+            effort_dropped,
+        } => {
+            state
+                .routed
+                .entry(key.clone())
+                .or_default()
+                .push(RoutedTry {
+                    route: route.clone(),
+                    commit: commit.clone(),
+                    effort_dropped: *effort_dropped,
+                });
         }
         // Informational: the probe is no try; its cost is the ledger's to show.
         Event::UsageProbe { .. } => {}

@@ -24,6 +24,19 @@ pub struct UnattendedRunsSettings {
     /// When a waiting run lets all its pools go, and when a wait is long
     /// (`wait.hold_limit_minutes`, `wait.long_hours`).
     pub waits: WaitSettings,
+    /// Which model tier a step runs on (`routing.*`).
+    pub routing: RoutingSettings,
+}
+
+/// The `unattended_runs.routing` settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutingSettings {
+    /// The routing table's path in the project (`routing.table`).
+    pub table: String,
+    /// The heaviest tier a step may use (`routing.ceiling`); `None` is the heaviest declared.
+    pub ceiling: Option<String>,
+    /// Whether a failed round moves the next try up a tier (`routing.escalate`).
+    pub escalate: Option<bool>,
 }
 
 /// `seconds` as a duration of the usage schedule.
@@ -55,6 +68,14 @@ impl Settings for UnattendedRunsSettings {
             waits: WaitSettings {
                 hold_limit: minutes(wait.hold_limit_minutes.expect(DEFINED)),
                 long: seconds(wait.long_hours.expect(DEFINED).saturating_mul(3600)),
+            },
+            routing: {
+                let routing = unattended.routing.expect(DEFINED);
+                RoutingSettings {
+                    table: routing.table.expect(DEFINED),
+                    ceiling: routing.ceiling,
+                    escalate: routing.escalate,
+                }
             },
         }
     }

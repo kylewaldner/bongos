@@ -3,6 +3,7 @@
 
 pub mod decisions;
 pub mod env;
+pub mod routing;
 pub mod stop_list;
 pub mod usage;
 pub mod waits;
@@ -11,6 +12,8 @@ pub mod waits;
 mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
+#[cfg(test)]
+mod routing_tests;
 #[cfg(test)]
 mod stop_list_tests;
 #[cfg(test)]

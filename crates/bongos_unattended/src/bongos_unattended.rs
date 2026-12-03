@@ -10,6 +10,8 @@ mod env_tests;
 #[cfg(test)]
 mod lane_waits_tests;
 #[cfg(test)]
+mod routing_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
@@ -47,6 +49,7 @@ pub mod lane_waits;
 pub mod mounts;
 pub mod participant;
 pub mod project_default;
+pub mod routing;
 pub mod summary_choice;
 pub mod texts;
 pub mod trigger_waits;
@@ -64,8 +67,9 @@ pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
+pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
-pub use unattended_settings::UnattendedRunsSettings;
+pub use unattended_settings::{RoutingSettings, UnattendedRunsSettings};
 pub use usage_waits::{
     CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
 };
@@ -106,6 +110,7 @@ pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
     project_default::register(cx);
+    routing::register(cx);
     summary_choice::register(cx);
     lane_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);

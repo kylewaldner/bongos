@@ -55,6 +55,9 @@ pub struct RunnerSnapshot {
     /// The texts appended to an agent's system file by whether the run is unattended; empty until
     /// the app fills them.
     pub unattended_texts: UnattendedTexts,
+    /// The routing table landed for each run's project, by run id, while a routing source is set
+    /// ([`crate::model_routing::RoutingSeam`]); a run with no entry is not routed.
+    pub routing: BTreeMap<String, crate::model_routing::LandedRouting>,
 }
 
 /// The two texts that explain the engine-owned result fields to an agent, one for an unattended
@@ -268,6 +271,35 @@ impl Runner for AppRunner {
         self.inputs.snapshot().unsandboxed_mode(run)
     }
 
+    /// Routes an agent node's try by the table landed for the run's project; `None` while no
+    /// routing source is set.
+    fn route(
+        &mut self,
+        run: &str,
+        definition: &bongos_workflow_model::Definition,
+        key: &NodeKey,
+        state: &bongos_workflow_model::RunState,
+    ) -> Option<bongos_workflow_model::RoutedTry> {
+        let node = definition.node(&key.node)?;
+        if node.kind.value != DefinitionKind::Agent {
+            return None;
+        }
+        let snapshot = self.inputs.snapshot();
+        let landed = snapshot.routing.get(run)?;
+        let effort_supported = |runner: &str| {
+            runner == crate::model_routing::CLAUDE_RUNNER
+                && matches!(&snapshot.claude, Some(Ok(cli)) if cli.has_flag("--effort"))
+        };
+        Some(crate::model_routing::route_try(
+            landed,
+            definition,
+            node,
+            key,
+            state,
+            &effort_supported,
+        ))
+    }
+
     fn start_node(&mut self, node: NodeStart<'_>) -> Result<ProcessRecord, Failure> {
         let fail = |reason, detail: String| Failure::new(reason, Some(node.key.clone()), detail);
         let Some(definition_node) = node.definition.node(&node.key.node) else {
@@ -277,7 +309,7 @@ impl Runner for AppRunner {
             ));
         };
         match definition_node.kind.value {
-            DefinitionKind::Agent => match agent_of(node.definition, definition_node) {
+            DefinitionKind::Agent => match routed_agent(&node, definition_node) {
                 AgentKind::Claude => {
                     Self::run_in(&mut self.kinds.agent, &node, &self.bindings, &self.inputs)
                 }
@@ -527,4 +559,15 @@ fn merge_into_run(git: &Git, run: &RunWorktree, fan: &str, index: u32) -> Result
         }
     }
     futures::executor::block_on(git.run_at(run.at(), &["rev-parse", "HEAD"])).map_err(git_failure)
+}
+
+/// The agent a try runs on: the runner its route names, else the node's own agent.
+fn routed_agent(
+    node: &NodeStart<'_>,
+    definition_node: &bongos_workflow_model::definition::Node,
+) -> AgentKind {
+    node.routed
+        .as_ref()
+        .and_then(|routed| crate::model_routing::agent_named(&routed.route.runner))
+        .unwrap_or_else(|| agent_of(node.definition, definition_node))
 }

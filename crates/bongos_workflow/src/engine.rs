@@ -511,9 +511,29 @@ impl WorkflowEngine {
         if let Some(source) = cx.try_global::<UnattendedTextsSource>() {
             next.unattended_texts = (source.0)(cx);
         }
+        next.routing = self.routing_of_runs(cx);
         if next != previous {
             self.inputs.set(next);
         }
+    }
+
+    /// The routing table landed for the project of each run, read at every refresh through the
+    /// app's [`crate::model_routing::RoutingSeam`]; empty while none is set.
+    fn routing_of_runs(&self, cx: &App) -> BTreeMap<RunId, crate::model_routing::LandedRouting> {
+        if !cx.has_global::<crate::model_routing::RoutingSeam>() {
+            return BTreeMap::new();
+        }
+        let projects = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        projects
+            .into_iter()
+            .filter_map(|(run, repo)| {
+                crate::model_routing::RoutingSeam::read(&repo, cx).map(|landed| (run, landed))
+            })
+            .collect()
     }
 
     /// The runs whose project's `runs.unsandboxed` refuses unsandboxed starts, read at every
