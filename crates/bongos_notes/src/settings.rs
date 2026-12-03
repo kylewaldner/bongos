@@ -3,7 +3,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 /// The `notes` settings (user level only).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct NotesSettings {
-    /// Whether task notes are on (off by default). While false, every notes command is hidden
+    /// Whether task notes are on (on by default). While false, every notes command is hidden
     /// and only says "Notes are off (notes.enabled)".
     pub enabled: bool,
     /// Whether opening a task's default note also opens the chat beside it.

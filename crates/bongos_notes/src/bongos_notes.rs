@@ -1,6 +1,6 @@
 //! Task notes for bongos: the `notes` settings, the `notes` actions and the scopes a note
-//! command can work on. Everything is behind `notes.enabled`, which is off by default; while it
-//! is off the commands are hidden from the palette and only echo that notes are off.
+//! command can work on. Everything is behind `notes.enabled`, which is on by default; while
+//! it is off the commands are hidden from the palette and only echo that notes are off.
 
 mod actions;
 pub mod chat_hook;

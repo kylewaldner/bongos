@@ -18,7 +18,7 @@ use db::kvp::KeyValueStore;
 use futures::channel::mpsc;
 use gpui::{App, Entity, Global, TaskExt as _, Window};
 use settings::Settings as _;
-use workspace::{MultiWorkspace, OpenOptions, Workspace};
+use workspace::{OpenOptions, Workspace};
 
 use crate::NotesSettings;
 use crate::actions::OFF_MESSAGE;
@@ -208,14 +208,10 @@ pub(crate) fn entry_path(scope: &Scope, entry: &Entry) -> PathBuf {
     scope_dir(scope).join(&entry.path)
 }
 
-/// The workspace of `window`: its root, or the active workspace of a multi-workspace root.
+/// The workspace of `window`: the active workspace of its multi-workspace root, or the window's
+/// root when that is a workspace itself (as in some tests).
 pub(crate) fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
-    window.root::<Workspace>().flatten().or_else(|| {
-        window
-            .root::<MultiWorkspace>()
-            .flatten()
-            .map(|multi| multi.read(cx).workspace().clone())
-    })
+    Workspace::for_window(window, cx).or_else(|| window.root::<Workspace>().flatten())
 }
 
 /// Whether `entry` of `scope` is human-only, by the artifacts of the scope's task in `tree`.

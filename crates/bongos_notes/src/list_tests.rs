@@ -2,18 +2,20 @@
 //! link, the secondary actions and the preselected note.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use bongos_emacs_model::prefix_arg::PrefixArg;
 use bongos_notes_model::PrefixChoice;
 use db::kvp::KeyValueStore;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
+use project::Project;
+use workspace::{AppState, MultiWorkspace};
 
 use crate::list::{
     choice_for, list_actions, list_rows, open_entry_recording, preselect_index, read_last_opened,
-    register_notion_actions, scan_scopes, set_docs_home_probe, write_last_opened,
+    register_notion_actions, scan_scopes, set_docs_home_probe, window_workspace, write_last_opened,
 };
 use crate::notion::{FakeNotionBridge, set_notion_bridge};
 use crate::scope::{Scope, ScopeKind, Scopes};
@@ -186,6 +188,66 @@ fn return_on_a_link_opens_the_url_and_no_pane(cx: &mut TestAppContext) {
     window.update(|window, cx| open_entry_recording(&scope, &entry, None, window, cx));
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/page"));
     assert_eq!(cx.update(|cx| cx.windows().len()), windows_before + 1);
+}
+
+#[gpui::test]
+async fn opening_a_text_note_finds_the_workspace_under_a_multi_workspace_root(
+    cx: &mut TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = fs::canonicalize(root.path()).unwrap();
+    let task = make_scope(&root_path, "task-a", ScopeKind::Task, false);
+    write_note(&task, "plain.md", "# Plain\n");
+    let scopes = Scopes {
+        task: Some(task.clone()),
+        chosen: Vec::new(),
+        projects: Vec::new(),
+        error: None,
+    };
+    let listed = scan_scopes(&scopes, true, |_, _| false);
+    let rows = list_rows(&listed, PrefixChoice::All, "", now(), 0);
+    assert_eq!(rows.len(), 1);
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        app_state
+    });
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            &root_path,
+            serde_json::json!({ "task-a": { "notes": { "plain.md": "# Plain\n" } } }),
+        )
+        .await;
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    // The root of the window is the multi-workspace, not a workspace.
+    let found = cx.update(|window, cx| window_workspace(window, cx));
+    assert_eq!(found, Some(workspace.clone()));
+
+    let scope = rows[0].scope.clone();
+    let entry = rows[0].entry.clone();
+    cx.update(|window, cx| open_entry_recording(&scope, &entry, None, window, cx));
+    cx.run_until_parked();
+    let opened: Vec<PathBuf> = cx.update(|_, cx| {
+        let workspace = workspace.read(cx);
+        workspace
+            .active_pane()
+            .read(cx)
+            .items()
+            .filter_map(|item| {
+                let path = item.project_path(cx)?;
+                project.read(cx).absolute_path(&path, cx)
+            })
+            .collect()
+    });
+    assert_eq!(opened, vec![root_path.join("task-a/notes/plain.md")]);
 }
 
 #[gpui::test]
