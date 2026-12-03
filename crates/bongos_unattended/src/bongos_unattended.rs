@@ -12,6 +12,8 @@ mod lane_waits_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]
+mod run_checks_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
@@ -50,6 +52,7 @@ pub mod mounts;
 pub mod participant;
 pub mod project_default;
 pub mod routing;
+pub mod run_checks;
 pub mod summary_choice;
 pub mod texts;
 pub mod trigger_waits;
@@ -68,6 +71,7 @@ pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
+pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
 pub use unattended_settings::{RoutingSettings, UnattendedRunsSettings};
 pub use usage_waits::{
@@ -87,6 +91,8 @@ struct Registration {
     observing: bool,
     /// Whether the decisions store, its exporter and its approval hook are registered.
     decisions: bool,
+    /// Whether the checks of a success end are registered.
+    checks: bool,
 }
 
 impl Global for Registration {}
@@ -129,6 +135,10 @@ fn sync_registration(cx: &mut App) {
     if !cx.default_global::<Registration>().decisions {
         cx.default_global::<Registration>().decisions = true;
         decisions::register(cx);
+    }
+    if !cx.default_global::<Registration>().checks {
+        cx.default_global::<Registration>().checks = true;
+        run_checks::register(CheckSources::system(), cx);
     }
     let schedule = settings.usage;
     match usage_waits::coordinator(cx) {
