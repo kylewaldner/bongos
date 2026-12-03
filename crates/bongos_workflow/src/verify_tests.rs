@@ -1045,7 +1045,12 @@ fn verify_a_check_sees_the_claims_the_program_and_what_the_attempt_started_from(
     assert_eq!(run_ref.claims.merged_prs, ["https://example.com/pull/7"]);
     assert_eq!(run_ref.claims.documents.len(), 1);
     assert_eq!(run_ref.claims.documents[0].path, "notes.md");
-    assert!(run_ref.claims.documents[0].at.ends_with("notes.md"));
+    assert!(
+        run_ref.claims.documents[0]
+            .root
+            .join("notes.md")
+            .ends_with("notes.md")
+    );
     let program = run_ref.verify_program.clone().expect("a verify program");
     assert!(program.ends_with("verify.py"), "{}", program.display());
     assert!(program.starts_with(run_ref.attempt_dir.clone().unwrap()));
