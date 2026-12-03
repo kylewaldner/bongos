@@ -10,6 +10,8 @@ mod env_tests;
 #[cfg(test)]
 mod lane_waits_tests;
 #[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
@@ -46,6 +48,7 @@ pub mod env;
 pub mod lane_waits;
 pub mod mounts;
 pub mod participant;
+pub mod policy;
 pub mod project_default;
 pub mod summary_choice;
 pub mod texts;
@@ -83,6 +86,8 @@ struct Registration {
     observing: bool,
     /// Whether the decisions store, its exporter and its approval hook are registered.
     decisions: bool,
+    /// Whether the `policy` definition folder and the `[policy]` check are registered.
+    policy: bool,
 }
 
 impl Global for Registration {}
@@ -124,6 +129,10 @@ fn sync_registration(cx: &mut App) {
     if !cx.default_global::<Registration>().decisions {
         cx.default_global::<Registration>().decisions = true;
         decisions::register(cx);
+    }
+    if !cx.default_global::<Registration>().policy {
+        cx.default_global::<Registration>().policy = true;
+        policy::register(cx);
     }
     let schedule = settings.usage;
     match usage_waits::coordinator(cx) {
