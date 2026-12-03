@@ -365,3 +365,104 @@ async fn with_notes_off_nothing_is_watched_or_recounted(cx: &mut TestAppContext)
         started
     );
 }
+
+#[test]
+fn an_event_under_the_canonical_folder_touches_the_notes() {
+    let event = |path: &str| fs::PathEvent {
+        path: PathBuf::from(path),
+        kind: Some(fs::PathEventKind::Created),
+    };
+    let dir = Path::new("/link/work/l");
+    let canonical = Path::new("/real/work/l");
+    let batch = [event("/real/work/l/notes/a.md")];
+    assert!(crate::counts::touches_notes(dir, Some(canonical), &batch));
+    assert!(!crate::counts::touches_notes(dir, None, &batch));
+    assert!(!crate::counts::touches_notes(
+        dir,
+        Some(canonical),
+        &[event("/real/work/l/task.toml")]
+    ));
+}
+
+#[gpui::test]
+async fn the_canonical_folder_resolves_a_symlink_above_a_folder_not_made_yet(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/real/work", serde_json::json!({})).await;
+    fs.insert_symlink("/link", PathBuf::from("/real")).await;
+    let resolved = crate::counts::canonical_dir(fs.as_ref(), Path::new("/link/work/l1")).await;
+    assert_eq!(resolved, Some(PathBuf::from("/real/work/l1")));
+}
+
+#[gpui::test]
+async fn a_tree_whose_notes_changed_recounts_the_scope_without_a_watcher_event(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    seed_dirs(&fs).await;
+    let counts = counts_on(&fs, tree(), cx);
+    let started = counts.read_with(cx, |counts, _| counts.recounts_started());
+
+    let leaf_with = |files: &[(&str, u64)]| {
+        let mut leaf = task("l1", LEAF, Vec::new());
+        for (path, secs) in files {
+            leaf.files.insert(
+                PathBuf::from(path),
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(*secs),
+            );
+        }
+        tree_with(leaf, Vec::new())
+    };
+    // Files outside notes/ do not count.
+    counts.update(cx, |counts, cx| {
+        counts.set_tree(Some(leaf_with(&[("chats/a.jsonl", 1)])), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        counts.read_with(cx, |counts, _| counts.recounts_started()),
+        started
+    );
+
+    counts.update(cx, |counts, cx| {
+        counts.set_tree(
+            Some(leaf_with(&[("chats/a.jsonl", 1), ("notes/a.md", 2)])),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        counts.read_with(cx, |counts, _| counts.recounts_started()),
+        started + 1
+    );
+}
+
+#[gpui::test]
+async fn a_scope_behind_a_symlink_is_watched_and_counted_by_its_resolved_path(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/real/work/l1/notes",
+        serde_json::json!({ "a.md": "# A\n" }),
+    )
+    .await;
+    fs.insert_symlink("/link", PathBuf::from("/real")).await;
+    let tree = tree_with(task("l1", "/link/work/l1", Vec::new()), Vec::new());
+    let counts = counts_on(&fs, tree, cx);
+
+    assert_eq!(count(&counts, "l1", cx), notes(1));
+    let watched = fs.watched_paths();
+    assert!(
+        watched.contains(&PathBuf::from("/real/work/l1")),
+        "{watched:?}"
+    );
+    assert!(
+        !watched.contains(&PathBuf::from("/link/work/l1")),
+        "{watched:?}"
+    );
+
+    write(&fs, "/real/work/l1/notes/b.md", "# B\n").await;
+    cx.run_until_parked();
+    assert_eq!(count(&counts, "l1", cx), notes(2));
+}
