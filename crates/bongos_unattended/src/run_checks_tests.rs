@@ -168,7 +168,7 @@ fn run_checks_a_promised_document_missing_from_the_tree_fails() {
     std::fs::write(temp.path().join("notes.md"), "notes").unwrap();
     let claim = |path: &str| DocumentClaim {
         path: path.to_string(),
-        at: temp.path().join(path),
+        root: temp.path().to_path_buf(),
     };
     assert_eq!(check_documents(&[claim("notes.md")]), VerifyStep::Pass);
     assert_eq!(check_documents(&[]), VerifyStep::Pass);
@@ -177,6 +177,46 @@ fn run_checks_a_promised_document_missing_from_the_tree_fails() {
         (
             FailureReason::OutcomePromisedNotDelivered,
             "document report.md is not in the run's tree".to_string()
+        )
+    );
+}
+
+#[test]
+fn run_checks_a_promised_absolute_document_path_is_not_delivered() {
+    let temp = TempDir::new().unwrap();
+    let outside = temp.path().join("outside.md");
+    std::fs::write(&outside, "x").unwrap();
+    let tree = temp.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let path = outside.display().to_string();
+    let step = check_documents(&[DocumentClaim {
+        path: path.clone(),
+        root: tree,
+    }]);
+    assert_eq!(
+        failed(&step),
+        (
+            FailureReason::OutcomePromisedNotDelivered,
+            format!("document {path} is not in the run's tree")
+        )
+    );
+}
+
+#[test]
+fn run_checks_a_promised_parent_dir_document_path_is_not_delivered() {
+    let temp = TempDir::new().unwrap();
+    std::fs::write(temp.path().join("outside.md"), "x").unwrap();
+    let tree = temp.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let step = check_documents(&[DocumentClaim {
+        path: "../outside.md".to_string(),
+        root: tree,
+    }]);
+    assert_eq!(
+        failed(&step),
+        (
+            FailureReason::OutcomePromisedNotDelivered,
+            "document ../outside.md is not in the run's tree".to_string()
         )
     );
 }

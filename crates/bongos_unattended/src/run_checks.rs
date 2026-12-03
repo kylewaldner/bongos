@@ -165,7 +165,10 @@ pub fn check_merged_prs(
 
 /// Check 2: every promised document is in the run's final tree.
 pub fn check_documents(documents: &[DocumentClaim]) -> VerifyStep {
-    match documents.iter().find(|document| !document.at.exists()) {
+    let missing = documents.iter().find(|document| {
+        bongos_workflow::outcomes::source_file(&document.root, &document.path).is_err()
+    });
+    match missing {
         Some(missing) => VerifyStep::Fail(Failure::new(
             FailureReason::OutcomePromisedNotDelivered,
             None,

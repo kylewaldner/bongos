@@ -118,7 +118,9 @@ impl RunEndChecks {
 pub struct DocumentClaim {
     /// As the result gave it.
     pub path: String,
-    pub at: PathBuf,
+    /// The tree the path is relative to; resolved with `outcomes::source_file`, which refuses a
+    /// path that is absolute or leaves it.
+    pub root: PathBuf,
 }
 
 /// What the run's results claim, from their fields marked `outcome`.
@@ -502,8 +504,8 @@ fn claims(
         match reported.outcome {
             RunOutcome::MergedPr { url } => claims.merged_prs.push(url),
             RunOutcome::Document { path } => {
-                let at = outcomes::source_root(worktree, &reported.key, &path).join(&path);
-                claims.documents.push(DocumentClaim { path, at });
+                let root = outcomes::source_root(worktree, &reported.key, &path);
+                claims.documents.push(DocumentClaim { path, root });
             }
             RunOutcome::Pr { .. } | RunOutcome::Tasks { .. } => {}
         }
