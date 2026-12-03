@@ -240,3 +240,54 @@ fn verify_markers_an_old_log_without_them_reads_as_before() {
     assert_eq!(state.advancing, None);
     assert_eq!(state.verify_running, None);
 }
+
+#[test]
+fn verify_start_fingerprint_round_trips_and_replays_into_the_state() {
+    let fingerprint = Event::StartFingerprint {
+        digest: "sha256:abc".to_string(),
+    };
+    let line = fingerprint.to_line();
+    assert!(line.contains("\"StartFingerprint\""), "{line}");
+    let events = parse_log(line.as_bytes()).unwrap().events;
+    assert_eq!(events, std::slice::from_ref(&fingerprint));
+
+    // A node starting later (a retry) keeps what the attempt started from.
+    let state = replay(&[
+        Event::Created,
+        fingerprint,
+        started(&work(), 1),
+        started(&work(), 2),
+    ]);
+    assert_eq!(state.start_fingerprint.as_deref(), Some("sha256:abc"));
+    assert_eq!(replay(&[Event::Created]).start_fingerprint, None);
+}
+
+#[test]
+fn verify_parses_the_verify_table_and_the_merged_pr_outcome() {
+    let text = r#"
+schema = 1
+name = "claims"
+start = "work"
+
+[verify]
+program = "verify.py"
+
+[nodes.work]
+kind = "agent"
+output = { pr = { type = "text", outcome = "merged_pr" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+outcomes = ["merged_pr"]
+"#;
+    let definition = parse(text).unwrap();
+    assert!(definition.unknown_keys.is_empty());
+    let verify = definition.verify.expect("a [verify] table");
+    assert_eq!(verify.program.as_deref(), Some("verify.py"));
+    assert_eq!(
+        definition.ends[0].outcomes,
+        [crate::definition::Outcome::MergedPr]
+    );
+    assert_eq!(parse(SINGLE).unwrap().verify, None);
+}

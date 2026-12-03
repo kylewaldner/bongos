@@ -31,6 +31,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "graph_edits",
     "failure_reasons",
     "result",
+    "verify",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -131,6 +132,26 @@ pub struct Definition {
     pub failure_reasons: Vec<FailureReasonDecl>,
     /// How a Claude agent node hands its result back (`result`).
     pub result: ResultMode,
+    /// The `[verify]` table: what checks an unattended run's success end besides the engine's
+    /// own checks; `None` when absent.
+    pub verify: Option<VerifyDecl>,
+}
+
+/// The `[verify]` table of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyDecl {
+    /// `program = "<script>"`: a Python script, relative to the workflow's directory, run at a
+    /// success end as a program step whose result names its `verdict` (`pass`, `fail` or
+    /// `no_verdict`) and may give a `summary`.
+    pub program: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawVerify {
+    #[serde(default)]
+    program: Option<String>,
 }
 
 /// How an agent's result reaches the engine (`result`).
@@ -520,6 +541,9 @@ pub enum Outcome {
     Pr,
     Document,
     Tasks,
+    /// A pull request the run claims is merged: a success end checks it is (`gh pr view`).
+    #[serde(rename = "merged_pr")]
+    MergedPr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -595,6 +619,8 @@ struct RawDefinition {
     failure_reasons: HashMap<String, Spanned<RawFailureReason>>,
     #[serde(default)]
     result: Option<Spanned<String>>,
+    #[serde(default)]
+    verify: Option<Spanned<RawVerify>>,
 }
 
 #[derive(Deserialize)]
@@ -905,6 +931,17 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         }
     };
 
+    let verify = raw.verify.map(|decl| {
+        let line = lines.line_of(&decl);
+        VerifyDecl {
+            program: decl
+                .into_inner()
+                .program
+                .filter(|program| !program.trim().is_empty()),
+            line,
+        }
+    });
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -921,6 +958,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         graph_edits,
         failure_reasons,
         result,
+        verify,
     })
 }
 

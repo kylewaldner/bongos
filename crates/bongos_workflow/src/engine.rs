@@ -160,6 +160,9 @@ pub struct WorkflowEngine {
     /// run-end graph edits are never landed by two, and a new attempt is never held up by the
     /// settlement of an earlier one.
     settling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    /// The attempts offered for settling again while a settlement of theirs ran (a verification
+    /// process stopped by an interrupt, say): settled again once that settlement is over.
+    resettle: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
     /// The attempts cancelled while their run-end graph edits land: the cancel waits for the
     /// landing's end, since a change holding the landing lock cannot be abandoned. A change that
     /// lands ends the run Succeeded with [`crate::graph_edits::RUN_END_CANCEL_NOTE`]; any other end
@@ -481,6 +484,7 @@ impl WorkflowEngine {
             snapshots: Arc::default(),
             ticker: Arc::default(),
             settling: Arc::default(),
+            resettle: Arc::default(),
             cancelling: Arc::default(),
             landing_ends: Arc::default(),
         }
@@ -1462,18 +1466,31 @@ impl WorkflowEngine {
     }
 
     /// Marks the run's todo started and records `run started: <workflow>` on its task.
+    /// Once the start is on the task, what the attempt starts from is recorded
+    /// ([`Self::record_start_fingerprint`]), so a run that did nothing ends where it began.
     fn link_start(&self, run: &str, cx: &mut App) {
         let Some((task_id, todo, workflow)) = self.run_task(run) else {
+            self.record_start_fingerprint(run, cx);
             return;
         };
         let name = workflow.clone();
-        self.write_detached(
-            &workflow,
+        let ctx = WorkContext::new(task_link::by(&workflow), now());
+        let write = self.writes.write(
+            ctx,
             Box::new(move |tree, ctx| {
                 task_link::start_change(tree, ctx, &task_id, todo.index, &name)
             }),
             cx,
         );
+        let engine = self.clone();
+        let run = run.to_string();
+        cx.spawn(async move |cx| {
+            if let Err(error) = write.await {
+                log::warn!("workflows: could not record the run on its task: {error}");
+            }
+            cx.update(|cx| engine.record_start_fingerprint(&run, cx));
+        })
+        .detach();
     }
 
     /// The task id, todo and workflow of `run`.
@@ -1623,6 +1640,7 @@ impl WorkflowEngine {
             None => (&self.dirs, None),
         };
         let restarted = self.act(cx, |lifecycle, _| lifecycle.restart(run, dirs, commit))?;
+        self.record_start_fingerprint(&restarted, cx);
         // The earlier attempt's changes (a run-end landing waiting for approval) are its own.
         Self::graph_edits_stopped(run, cx);
         Ok(restarted)
@@ -2598,6 +2616,10 @@ impl WorkflowEngine {
             .insert((run.clone(), attempt))
         {
             log::info!("workflows: run {run}, attempt {attempt} is being settled already");
+            self.resettle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((run, attempt));
             return;
         }
         // The verification of the success end (`crate::run_end_checks`), from its markers: a
@@ -2615,11 +2637,7 @@ impl WorkflowEngine {
                         .settle_after_landing(&run, attempt, landing, cx)
                         .await;
                 }
-                engine
-                    .settling
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&(run, attempt));
+                engine.settled(run, attempt, cx);
             })
             .detach();
             return;
@@ -2633,13 +2651,32 @@ impl WorkflowEngine {
             engine
                 .settle_after_landing(&run, attempt, landing, cx)
                 .await;
-            engine
-                .settling
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&(run, attempt));
+            engine.settled(run, attempt, cx);
         })
         .detach();
+    }
+
+    /// The settlement of attempt `attempt` of `run` is over: a request to settle it that came
+    /// meanwhile is taken now, while the runtime still offers the run for settling.
+    fn settled(&self, run: RunId, attempt: u32, cx: &mut AsyncApp) {
+        let key = (run, attempt);
+        self.settling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        let again = self
+            .resettle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        if again {
+            let (run, _) = key;
+            cx.update(|cx| {
+                if self.lifecycle().runtime().wants_settling(&run) {
+                    self.settle_run(run, cx);
+                }
+            });
+        }
     }
 
     /// [`Self::run_end_landing`], marking a landing that began in flight, so a cancel from now
@@ -2742,7 +2779,23 @@ impl WorkflowEngine {
                 return;
             }
             // It has no todo to advance: the checks after the advance run once its merge and
-            // documents are in, before it ends.
+            // documents are in, before it ends. Its merge is recorded before them, so a crash
+            // after they passed never leaves a merge unrecorded.
+            if settled.settlement == Settlement::Succeed && cx.update(|cx| self.verifies_ends(cx)) {
+                if let Some(head) = settled.merged_head.take() {
+                    let recorded = cx.update(|_| {
+                        self.lifecycle()
+                            .record_merge(run, task_link::MERGE_GATE, head)
+                    });
+                    if let Err(refusal) = recorded {
+                        settled.settlement = Settlement::Fail(Failure::new(
+                            FailureReason::WorktreeUnavailable,
+                            None,
+                            refusal.to_string(),
+                        ));
+                    }
+                }
+            }
             if settled.settlement == Settlement::Succeed && cx.update(|cx| self.verifies_ends(cx)) {
                 match self.verify_after_advance(run, attempt, cx).await {
                     Some(settlement) => settled.settlement = settlement,
@@ -2956,13 +3009,7 @@ impl WorkflowEngine {
                         // The advance may have happened before a crash or a wait: exactly the
                         // todo `Advancing` named, and only while it is still open.
                         Some(todo_id) => Box::new(move |tree, ctx| {
-                            task_link::advance_if_open(
-                                tree,
-                                ctx,
-                                &task_id,
-                                todo_id.as_deref(),
-                                &todo,
-                            )
+                            task_link::advance_if_open(tree, ctx, &task_id, todo_id.as_deref())
                         }),
                         None => Box::new(move |tree, ctx| {
                             task_link::complete_change(tree, ctx, &task_id, &todo)
@@ -3138,6 +3185,9 @@ impl WorkflowEngine {
                 let written = outcomes::copy_proposal(task, &source, &context.workflow)?;
                 Ok(Delivered::Proposal { path: written })
             }
+            // A claim, checked before the advance when success ends are verified: nothing of
+            // it is written to the task.
+            RunOutcome::MergedPr { url } => Ok(Delivered::Pr { url: url.clone() }),
         }
     }
 }

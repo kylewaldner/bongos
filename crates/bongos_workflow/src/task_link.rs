@@ -236,15 +236,17 @@ pub fn todo_id(task: Option<&Task>, todo: &TodoRef) -> Option<String> {
 }
 
 /// The advance of exactly the todo an earlier `Advancing` named, after a crash that may have
-/// come before or after its write: that todo (by `todo_id`, or with no id the todo still at
-/// `todo.index` with `todo.name`) is advanced when it is still open, and the change is refused
-/// with [`ALREADY_ADVANCED`] when it is not. Never another todo, even one of the same name.
+/// come before or after its write: that todo (by `todo_id`) is advanced when it is still open,
+/// and the change is refused with [`ALREADY_ADVANCED`] when it is not. Never another todo, even
+/// one of the same name: with no id nothing tells the run's todo from one put at its place
+/// since (after a person let a moved todo go, say), so it is refused as advanced: a todo left
+/// open by a crash right after `Advancing` stays open for a person rather than the run advancing
+/// the wrong one.
 pub fn advance_if_open(
     tree: &WorkTree,
     ctx: &Context,
     task_id: &str,
     todo_id: Option<&str>,
-    todo: &TodoRef,
 ) -> Outcome {
     let task = tree
         .task_by_id(task_id)
@@ -254,15 +256,11 @@ pub fn advance_if_open(
         .as_ref()
         .map(|file| file.todos.as_slice())
         .unwrap_or_default();
-    let index = match todo_id {
-        Some(id) => todos
+    let index = todo_id.and_then(|id| {
+        todos
             .iter()
-            .position(|found| found.id.as_deref() == Some(id)),
-        None => todos
-            .get(todo.index)
-            .is_some_and(|found| found.name == todo.name)
-            .then_some(todo.index),
-    };
+            .position(|found| found.id.as_deref() == Some(id))
+    });
     match index {
         Some(index) if todos[index].state == TodoState::Open => {
             commands::complete_run_todo(tree, ctx, task_id, index)

@@ -878,3 +878,300 @@ fn verify_a_check_runs_its_process_through_the_runtime_holding_a_run_slot(cx: &m
     assert!(state.pre_passed);
     assert!(state.verify_running.is_none());
 }
+
+#[gpui::test]
+fn verify_crash_during_a_wait_raised_after_the_advance_reloads_in_the_wait_and_reruns_only_post(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let checks = Checks::register(cx);
+    checks.post.answer(VerifyStep::Wait(wait_failure()));
+    let first = first(&world, auto_runner(), cx);
+    let run = first.start(StartRequest::new(LEAF), cx);
+    first.drive(cx);
+    first.approve(&run, MERGE_GATE, cx);
+    assert_eq!(
+        markers(&logged(&world, &run)),
+        [
+            "verifying Pre",
+            "verified Pre",
+            "gate @merge",
+            "advancing",
+            "verifying Post",
+            "wait",
+        ]
+    );
+    assert_eq!(first.writes.todo_states()[1].1, TodoState::Done);
+
+    // A crash while the run waits: a new engine loads it parked in the wait.
+    let writes = MemoryWrites::new(first.writes.tree.lock().unwrap().clone());
+    let reloaded = reload(&world, writes.clone(), cx);
+    let none: WaitKey = None;
+    let state = reloaded.engine.lifecycle().state(&run).unwrap();
+    assert!(state.env_waits.contains_key(&none));
+    assert_eq!(state.verifying, Some(VerifyPhase::Post));
+    assert_eq!(reloaded.status(&run), RunStatus::WaitingOnYou);
+    assert!(!reloaded.engine.lifecycle().runtime().is_queued(&run));
+    reloaded.drive(cx);
+    assert_eq!(checks.journal(), ["pre", "hook", "post"], "nothing re-runs");
+
+    cx.update(|cx| {
+        reloaded
+            .engine
+            .clear_wait(&run, &none, ClearedBy::Person, cx)
+    })
+    .unwrap();
+    reloaded.drive(cx);
+    assert_eq!(reloaded.status(&run), RunStatus::Succeeded);
+    assert_eq!(checks.calls("pre"), 1, "Pre never runs again");
+    assert_eq!(checks.calls("post"), 2, "only Post runs again");
+    assert!(
+        writes.changes.lock().unwrap().is_empty(),
+        "the todo is not advanced again"
+    );
+    assert!(reloaded.merges.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn verify_a_post_failure_comes_after_the_advance_which_stands(cx: &mut TestAppContext) {
+    let world = World::new();
+    let checks = Checks::register(cx);
+    let failure = Failure::new(FailureReason::ChecksNotSatisfied, None, "missing: tests");
+    checks.post.answer(VerifyStep::Fail(failure.clone()));
+    let linked = first(&world, auto_runner(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    linked.approve(&run, MERGE_GATE, cx);
+
+    assert_eq!(linked.status(&run), RunStatus::Failed);
+    let ended = linked.engine.lifecycle().state(&run).unwrap().ended;
+    assert_eq!(ended.unwrap().1, Some(failure));
+    assert_eq!(
+        linked.writes.todo_states()[1].1,
+        TodoState::Done,
+        "the advance stands"
+    );
+    let markers = markers(&logged(&world, &run));
+    assert_eq!(
+        markers[markers.len() - 4..],
+        ["advancing", "verifying Post", "failed Post", "ended Failed"]
+    );
+}
+
+/// What a check saw of the run each time it ran, and the digest it gives as the start.
+#[derive(Default)]
+struct Seen {
+    refs: RefCell<Vec<(RunRef, Option<String>)>>,
+    fingerprints: Cell<u32>,
+}
+
+/// A `Pre` check that records what it sees and gives `start` as what an attempt starts from.
+struct SeeingCheck {
+    seen: Rc<Seen>,
+    start: Option<String>,
+}
+
+impl RunEndCheck for SeeingCheck {
+    fn phase(&self) -> VerifyPhase {
+        VerifyPhase::Pre
+    }
+
+    fn check(&self, run: &RunRef, state: &RunState, _cx: &mut App) -> GpuiTask<VerifyStep> {
+        self.seen
+            .refs
+            .borrow_mut()
+            .push((run.clone(), state.start_fingerprint.clone()));
+        GpuiTask::ready(VerifyStep::Pass)
+    }
+
+    fn start_fingerprint(&self, _run: &RunRef, _cx: &mut App) -> GpuiTask<Option<String>> {
+        self.seen.fingerprints.set(self.seen.fingerprints.get() + 1);
+        GpuiTask::ready(self.start.clone())
+    }
+}
+
+const CLAIMS: &str = r#"
+schema = 1
+name = "claims"
+start = "work"
+
+[verify]
+program = "verify.py"
+
+[nodes.work]
+kind = "agent"
+prompt = "work.md"
+output = { pr = { type = "text", outcome = "merged_pr" }, doc = { type = "text", outcome = "document" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[gpui::test]
+fn verify_a_check_sees_the_claims_the_program_and_what_the_attempt_started_from(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    write_definition(world.profile(), "claims", CLAIMS);
+    let seen = Rc::new(Seen::default());
+    cx.update(|cx| {
+        RunEndChecks::register(
+            Rc::new(SeeingCheck {
+                seen: seen.clone(),
+                start: Some("sha256:start".to_string()),
+            }),
+            cx,
+        )
+    });
+    let mut runner = auto_runner();
+    runner.script(
+        "work",
+        serde_json::json!({ "pr": "https://example.com/pull/7", "doc": "notes.md" }),
+    );
+    let linked = first(&world, runner, cx);
+    let run = linked.start(with_workflow("claims"), cx);
+    linked.drive(cx);
+
+    let starts = logged(&world, &run)
+        .into_iter()
+        .filter(|event| matches!(event, Event::StartFingerprint { .. }))
+        .count();
+    assert_eq!(starts, 1, "recorded once, at the start");
+    assert_eq!(seen.fingerprints.get(), 1);
+    let refs = seen.refs.borrow();
+    let (run_ref, start) = refs.last().expect("the check ran");
+    assert_eq!(start.as_deref(), Some("sha256:start"));
+    assert_eq!(run_ref.claims.merged_prs, ["https://example.com/pull/7"]);
+    assert_eq!(run_ref.claims.documents.len(), 1);
+    assert_eq!(run_ref.claims.documents[0].path, "notes.md");
+    assert!(
+        run_ref.claims.documents[0]
+            .root
+            .join("notes.md")
+            .ends_with("notes.md")
+    );
+    let program = run_ref.verify_program.clone().expect("a verify program");
+    assert!(program.ends_with("verify.py"), "{}", program.display());
+    assert!(program.starts_with(run_ref.attempt_dir.clone().unwrap()));
+    assert_eq!(run_ref.trees.len(), 1);
+}
+
+#[gpui::test]
+fn verify_a_workflow_with_no_verify_table_names_no_program_and_no_claims(cx: &mut TestAppContext) {
+    let world = World::new();
+    let seen = Rc::new(Seen::default());
+    cx.update(|cx| {
+        RunEndChecks::register(
+            Rc::new(SeeingCheck {
+                seen: seen.clone(),
+                start: None,
+            }),
+            cx,
+        )
+    });
+    let linked = first(&world, auto_runner(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    let refs = seen.refs.borrow();
+    let (run_ref, start) = refs.last().expect("the check ran");
+    assert_eq!(run_ref.verify_program, None);
+    assert_eq!(run_ref.claims, Default::default());
+    assert_eq!(*start, None, "no check gave a start");
+    assert!(
+        !logged(&world, &run)
+            .iter()
+            .any(|event| matches!(event, Event::StartFingerprint { .. }))
+    );
+}
+
+#[gpui::test]
+fn verify_a_pass_is_told_to_the_observers_once(cx: &mut TestAppContext) {
+    let world = World::new();
+    let told: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = told.clone();
+    cx.update(|cx| {
+        RunEndChecks::observe_passed(
+            Rc::new(move |run: &RunRef, _cx: &mut App| seen.borrow_mut().push(run.id.clone())),
+            cx,
+        )
+    });
+    let (_linked, run, _checks) = verified_run(&world, cx);
+    assert_eq!(*told.borrow(), [run]);
+}
+
+#[gpui::test]
+fn verify_a_failed_end_is_told_to_no_observer(cx: &mut TestAppContext) {
+    let world = World::new();
+    let told: Rc<Cell<u32>> = Rc::default();
+    let seen = told.clone();
+    cx.update(|cx| {
+        RunEndChecks::observe_passed(
+            Rc::new(move |_run: &RunRef, _cx: &mut App| seen.set(seen.get() + 1)),
+            cx,
+        )
+    });
+    let checks = Checks::register(cx);
+    checks.post.answer(VerifyStep::Fail(wait_failure()));
+    let linked = first(&world, auto_runner(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    linked.approve(&run, MERGE_GATE, cx);
+    assert_eq!(linked.status(&run), RunStatus::Failed);
+    assert_eq!(told.get(), 0);
+}
+
+#[gpui::test]
+fn verify_a_process_stopped_by_an_interrupt_runs_its_phase_again_with_no_reload(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let outputs: Rc<RefCell<Vec<_>>> = Rc::default();
+    cx.update(|cx| {
+        RunEndChecks::register(
+            Rc::new(ProcessCheck {
+                outputs: outputs.clone(),
+            }),
+            cx,
+        )
+    });
+    let mut runner = auto_runner();
+    runner.hold_processes = true;
+    let linked = first(&world, runner, cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    assert_eq!(linked.runner.lock().unwrap().processes_started.len(), 1);
+
+    cx.update(|cx| linked.engine.interrupt_runs(std::slice::from_ref(&run), cx));
+    linked.drive(cx);
+    assert_eq!(
+        linked.runner.lock().unwrap().processes_started.len(),
+        2,
+        "the check runs again and starts its process again"
+    );
+    linked.runner.lock().unwrap().release(&run);
+    linked.drive(cx);
+    assert_eq!(linked.open_gates(&run).len(), 1, "on to the merge gate");
+    assert!(linked.engine.lifecycle().state(&run).unwrap().pre_passed);
+}
+
+#[gpui::test]
+fn verify_a_reload_after_advancing_a_todo_with_no_id_advances_nothing(cx: &mut TestAppContext) {
+    let world = World::new();
+    let (first, run, checks) = verified_run(&world, cx);
+    let advancing = logged(&world, &run)
+        .into_iter()
+        .find(|event| matches!(event, Event::Advancing { .. }));
+    assert_eq!(advancing, Some(Event::Advancing { todo_id: None }));
+    cut_after(&world, &run, is_marker("advancing"));
+    drop(first);
+
+    // The todo is still open at the reload: with no id nothing tells it from another todo put
+    // at its place, so nothing is advanced.
+    let writes = MemoryWrites::new(world.tree.clone());
+    let reloaded = reload(&world, writes.clone(), cx);
+    assert_eq!(reloaded.status(&run), RunStatus::Succeeded);
+    assert!(writes.changes.lock().unwrap().is_empty());
+    assert_eq!(writes.todo_states()[1].1, TodoState::Open);
+    assert_eq!(checks.calls("post"), 2);
+}

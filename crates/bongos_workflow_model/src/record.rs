@@ -475,6 +475,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         todo_id: Option<String>,
     },
+    /// What the attempt started from: a digest over the task's state record, the head of each
+    /// repository's tree of the run and the task's definition. A success end whose digest is
+    /// the same made no progress. Written once per attempt, at its start.
+    StartFingerprint {
+        digest: String,
+    },
 }
 
 /// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
@@ -1490,6 +1496,8 @@ pub struct RunState {
     /// The verification process running now under [`NodeKey::verify_pre`], never among
     /// `running`: no node of the run.
     pub verify_running: Option<RunningNode>,
+    /// The digest of `StartFingerprint`: what the attempt started from.
+    pub start_fingerprint: Option<String>,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -1970,6 +1978,7 @@ fn apply(state: &mut RunState, event: &Event) {
             }
         }
         Event::Advancing { todo_id } => state.advancing = Some(todo_id.clone()),
+        Event::StartFingerprint { digest } => state.start_fingerprint = Some(digest.clone()),
         Event::GraphEditsStaged {
             key,
             try_number,
