@@ -662,11 +662,26 @@ impl NodeStartGate for UsageGate {
 }
 
 /// The usage probe through the checked Claude CLI: `claude -p --max-turns 1 --output-format
-/// json --model <the runner's default model> "Reply with ok"`, in the record's directory, with
+/// json --model <the lightest tier's model, else the runner's default model> "Reply with ok"`, in the record's directory, with
 /// only the variables an agent try gets from the base environment, stopped after
 /// [`PROBE_TIMEOUT`].
 pub struct CliProber {
     pub dir: PathBuf,
+}
+
+/// The model the usage probe asks: the model of the lightest tier of a landed routing table that
+/// runs on Claude and names one, else the runner's default `fallback`.
+pub fn probe_model(
+    routing: &std::collections::BTreeMap<String, bongos_workflow::LandedRouting>,
+    fallback: &str,
+) -> String {
+    routing
+        .values()
+        .filter_map(|landed| landed.table.as_deref())
+        .filter_map(|table| table.tiers.first())
+        .filter(|tier| tier.runner == bongos_workflow::model_routing::CLAUDE_RUNNER)
+        .find_map(|tier| tier.model.clone().filter(|model| !model.is_empty()))
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 /// The arguments of the usage probe's call: one turn of JSON output on `model`, the CLI's own
@@ -709,7 +724,10 @@ impl UsageProber for CliProber {
         let patterns = snapshot.usage_limit_patterns.clone();
         let mut command = new_command(&cli.program);
         command
-            .args(probe_args(&snapshot.agents.model, &cli.extra_args))
+            .args(probe_args(
+                &probe_model(&snapshot.routing, &snapshot.agents.model),
+                &cli.extra_args,
+            ))
             .env_clear()
             .envs(
                 snapshot

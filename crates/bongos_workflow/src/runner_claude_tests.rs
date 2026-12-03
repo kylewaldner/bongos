@@ -1248,3 +1248,27 @@ fn a_fenced_result_node_gets_no_json_schema_flag() {
     assert!(!args.contains(&"--json-schema".to_string()));
     assert!(args.contains(&"--append-system-prompt-file".to_string()));
 }
+
+#[test]
+fn a_routed_effort_is_passed_only_when_the_cli_lists_it() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.caps.effort = Some("high".to_string());
+    let system = Path::new("/record/system.md");
+    let mut cli = cli(&["--fake-scenario", "success"], root.path());
+    let value_after = |args: &[String]| {
+        args.iter()
+            .position(|arg| arg == "--effort")
+            .map(|at| args[at + 1].clone())
+    };
+    // The fake's help lists no `--effort`.
+    assert_eq!(value_after(&cli.args(&claude_node, system)), None);
+    cli.caps = Capabilities::from_names(cli.caps.version(), &["--effort"], &[]);
+    assert_eq!(
+        value_after(&cli.args(&claude_node, system)).as_deref(),
+        Some("high")
+    );
+    claude_node.caps.effort = None;
+    assert_eq!(value_after(&cli.args(&claude_node, system)), None);
+}

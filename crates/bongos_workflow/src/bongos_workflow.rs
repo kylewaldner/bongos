@@ -27,6 +27,7 @@ pub mod landing;
 pub mod lifecycle;
 pub mod mcp;
 pub mod merge_repos;
+pub mod model_routing;
 pub mod node_status;
 pub mod outcomes;
 pub mod picker;
@@ -78,6 +79,7 @@ pub use lifecycle::{
     NewDecision, Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject,
     WorkflowEvent,
 };
+pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use project_unattended::ProjectUnattended;
 pub use remote::{
@@ -168,6 +170,8 @@ mod lifecycle_tests;
 mod mcp_tests;
 #[cfg(test)]
 mod merge_repos_tests;
+#[cfg(test)]
+mod model_routing_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]

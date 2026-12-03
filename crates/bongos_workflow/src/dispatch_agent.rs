@@ -80,6 +80,24 @@ impl NodeKind for AgentNodes {
         if let Some(left) = node.budget_left_usd {
             caps.max_cost_usd = caps.max_cost_usd.min(left.max(0.0));
         }
+        // A routed try runs on its tier's model and effort; an empty model is the node's own.
+        if let Some(routed) = &node.routed {
+            if let Some(model) = routed
+                .route
+                .model
+                .as_deref()
+                .filter(|model| !model.is_empty())
+            {
+                caps.model = model.to_string();
+            }
+            if !routed.effort_dropped {
+                caps.effort = routed
+                    .route
+                    .effort
+                    .clone()
+                    .filter(|effort| !effort.is_empty());
+            }
+        }
         // A try that resumes its session after a usage limit is told only to go on; one whose
         // CLI cannot resume starts a new session with the whole prompt.
         let session = session_for(node.resume.as_deref(), &cli);

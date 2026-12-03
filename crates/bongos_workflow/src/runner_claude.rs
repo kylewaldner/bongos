@@ -137,6 +137,8 @@ pub struct NodeCaps {
     pub max_minutes: u32,
     /// The engine's timer. `max_minutes` unless a test shortens it.
     pub max_time: Duration,
+    /// The effort a routed try asks for (`--effort`); `None` passes none.
+    pub effort: Option<String>,
 }
 
 impl NodeCaps {
@@ -173,6 +175,7 @@ impl NodeCaps {
                 .unwrap_or(defaults.max_cost_usd),
             max_minutes,
             max_time: Duration::from_secs(u64::from(max_minutes) * 60),
+            effort: None,
         }
     }
 
@@ -341,6 +344,10 @@ impl ClaudeCli {
                     .iter()
                     .map(|server| format!("mcp__{server}__*")),
             );
+        }
+        if let Some(effort) = caps.effort.as_ref().filter(|_| self.has_flag("--effort")) {
+            args.push("--effort".to_string());
+            args.push(effort.clone());
         }
         args.push("--max-turns".to_string());
         args.push(caps.max_turns.to_string());

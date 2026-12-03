@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
-use bongos_workflow_model::record::{RunningNode, StartedBy};
+use bongos_workflow_model::record::{RoutedTry, RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
@@ -351,6 +351,8 @@ pub struct NodeStart<'a> {
     /// `text` when it resumes its session, else its `answered` appended to its prompt under
     /// "Answered:". `None` for any other try.
     pub reply: Option<Reply>,
+    /// Where model routing sent this try ([`Runner::route`]); `None` when it is not routed.
+    pub routed: Option<RoutedTry>,
 }
 
 /// A process a check of a run's success end asks the runtime to run
@@ -403,6 +405,19 @@ pub trait Runner {
     /// under; the default reads no setting.
     fn unsandboxed_mode(&self, _run: &str) -> Mode {
         Mode::default()
+    }
+
+    /// Where model routing sends the next try of the agent node `key`; `None` when nothing is
+    /// routed (no routing source, or not an agent node). The runtime records it before the try's
+    /// `NodeStarted` and hands it to [`Runner::start_node`] as [`NodeStart::routed`].
+    fn route(
+        &mut self,
+        _run: &str,
+        _definition: &Definition,
+        _key: &NodeKey,
+        _state: &RunState,
+    ) -> Option<RoutedTry> {
+        None
     }
 
     /// [`Runner::start`] with the run's state and binding; the runtime calls this one.
@@ -2391,6 +2406,7 @@ impl<R: Runner> Runtime<R> {
         // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
         // else it reruns from its start in a new one.
         let mut resumed: Option<(String, ResumeWhy, u32)> = None;
+        let mut routed: Option<RoutedTry> = None;
         let started = match &builtin {
             Some(builtin) => {
                 let state = run.state();
@@ -2432,6 +2448,7 @@ impl<R: Runner> Runtime<R> {
                         let n = state.resumes.get(&key).copied().unwrap_or(0) + 1;
                         (session, why, n)
                     });
+                routed = self.runner.route(&run.id, &run.definition, &key, &state);
                 self.runner.start_node(NodeStart {
                     run: &run.id,
                     definition: &run.definition,
@@ -2443,6 +2460,7 @@ impl<R: Runner> Runtime<R> {
                     grant,
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                     reply: state.replies.get(&key).cloned(),
+                    routed: routed.clone(),
                 })
             }
         };
@@ -2492,6 +2510,14 @@ impl<R: Runner> Runtime<R> {
                         why,
                     });
                 }
+                if let Some(routed) = routed {
+                    run.append(Event::NodeRouted {
+                        key: key.clone(),
+                        route: routed.route,
+                        commit: routed.commit,
+                        effort_dropped: routed.effort_dropped,
+                    });
+                }
                 run.append(Event::NodeStarted {
                     key: key.clone(),
                     try_number,
@@ -2507,6 +2533,14 @@ impl<R: Runner> Runtime<R> {
                 // The start failed after the admission let it go: what it holds goes now.
                 if let Some(admission) = self.admission.as_mut() {
                     admission.finished(&run.id, &key);
+                }
+                if let Some(routed) = routed {
+                    run.append(Event::NodeRouted {
+                        key: key.clone(),
+                        route: routed.route,
+                        commit: routed.commit,
+                        effort_dropped: routed.effort_dropped,
+                    });
                 }
                 run.append(Event::NodeStarted {
                     key: key.clone(),
