@@ -1038,7 +1038,7 @@ pub fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
         return None;
     }
     let mut out = Vec::new();
-    for words in shell_command_parser::extract_command_words(command)? {
+    for words in shell_command_parser::extract_command_words_strict(command)? {
         if is_redirect(&words) {
             continue;
         }

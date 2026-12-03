@@ -233,6 +233,87 @@ fn simple_commands_keep_words_and_leave_out_assignments_and_redirects() {
     assert_eq!(simple_commands("rg 'open"), None);
 }
 
+#[test]
+fn nested_subshells_and_arithmetic_commands_are_seen_or_refused() {
+    // The parser reads `( ( cmd ) )` as an arithmetic command, so these are refused as
+    // unparseable rather than returned with no commands.
+    for command in [
+        "( ( claude ) )",
+        "( (claude) )",
+        "(( (claude) ))",
+        "( ( rg pat ) )",
+        "$( ( claude ) )",
+        "(( claude ))",
+        "((claude))",
+        "(( x = $(claude) ))",
+        "ls && (( 1 ))",
+    ] {
+        assert_eq!(simple_commands(command), None, "{command}");
+    }
+    let claude = vec![vec!["claude".to_string()]];
+    for command in [
+        "( claude )",
+        "{ ( claude ); }",
+        "{ { claude; }; }",
+        "( ( claude ); )",
+    ] {
+        assert_eq!(
+            simple_commands(command).as_ref(),
+            Some(&claude),
+            "{command}"
+        );
+    }
+    // Inside a substitution the word parser keeps the inner parens apart, so it is seen.
+    assert_eq!(
+        simple_commands("echo $( ( claude ) )").unwrap()[1],
+        vec!["claude".to_string()]
+    );
+    // A command in an arithmetic for header is seen.
+    assert_eq!(
+        simple_commands("for ((i=$(claude); i<3; i++)); do true; done").unwrap(),
+        vec![vec!["claude".to_string()], vec!["true".to_string()]]
+    );
+    assert_eq!(
+        simple_commands("for ((i=0; i<3; i++)); do rg pat src/a.rs; done").unwrap(),
+        vec![vec![
+            "rg".to_string(),
+            "pat".to_string(),
+            "src/a.rs".to_string()
+        ]]
+    );
+
+    // Under the nested-agent rule and a declared command rule, every form is refused.
+    let rules = agent_rules();
+    for command in [
+        "( ( claude ) )",
+        "( (claude) )",
+        "(( (claude) ))",
+        "{ ( claude ); }",
+        "$( ( claude ) )",
+    ] {
+        assert_eq!(
+            refused_by(&decide(&rules, &ToolCall::bash(command))),
+            Some(NESTED_AGENT),
+            "{command}"
+        );
+    }
+    let tree = tree();
+    for command in ["( ( rg pat ) )", "( (rg pat) )", "{ ( rg pat ); }"] {
+        assert_eq!(
+            refused_by(&decide_bash(&search_rules(), command, &tree)),
+            Some("no-recursive-grep"),
+            "{command}"
+        );
+    }
+    for command in ["( rg pat src/a.rs )", "{ ( git status ); }"] {
+        assert_eq!(
+            decide_bash(&search_rules(), command, &tree),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
 impl Match {
     fn tool(name: &str) -> Self {
         Match {
