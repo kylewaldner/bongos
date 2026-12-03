@@ -40,8 +40,8 @@ use bongos_chat_model::{
 use bongos_work::{
     ChatStartHooks, ChatStarted, WorkSettings, WorkStore, ask, pick, ready, with_task,
 };
-use bongos_work_model::session_context;
 use bongos_work_model::store::WorkTree;
+use bongos_work_model::{SessionContext, session_context, session_context_in_tree};
 use gpui::{
     App, AppContext as _, AsyncApp, AsyncWindowContext, Context, Entity, Task, WeakEntity, Window,
 };
@@ -625,6 +625,20 @@ fn start_new(
     .detach();
 }
 
+/// What the task `task_id` shares with chats: from the tree for a task of a new-format project,
+/// which has no `task.toml` in its files folder, else read from `scope_dir`.
+fn context_of(
+    tree: Option<&WorkTree>,
+    task_id: &str,
+    scope_dir: &Path,
+) -> Result<SessionContext, String> {
+    if let Some(context) = tree.and_then(|tree| session_context_in_tree(tree, task_id)) {
+        return Ok(context);
+    }
+    session_context(scope_dir)
+        .map_err(|error| format!("Could not read what the task shares with chats: {error}"))
+}
+
 /// Creates the record of `plan` and launches it in the first local project of `projects`.
 /// Resolves to the chat id. When the launch is refused the record, which never ran, is removed
 /// again.
@@ -644,10 +658,12 @@ pub(crate) fn start_chat(
         .map(|health| health.read(cx).env().clone())
         .unwrap_or_default();
     let runtime_root = store.read(cx).dirs().runtime.clone();
-    let facts = snapshot(cx)
-        .ok()
-        .and_then(|tree| task_facts(&tree, &plan.scope.task_id))
+    let tree = snapshot(cx).ok();
+    let facts = tree
+        .as_ref()
+        .and_then(|tree| task_facts(tree, &plan.scope.task_id))
         .unwrap_or_default();
+    let task_id = plan.scope.task_id.clone();
     let extra_context = extension_section(&plan.chat_type, Some(&plan.scope.task_id), cx);
     cx.spawn(async move |cx| {
         let chat_type = plan.chat_type.clone();
@@ -657,9 +673,7 @@ pub(crate) fn start_chat(
             .background_spawn(async move {
                 let resolved = resolve(&chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{chat_type}`: {error}"))?;
-                let context = session_context(&scope_dir).map_err(|error| {
-                    format!("Could not read what the task shares with chats: {error}")
-                })?;
+                let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;
                 Ok::<_, String>((resolved, context))
             })
             .await?;
@@ -753,6 +767,8 @@ pub(crate) fn resume_chat(
         .as_deref()
         .and_then(|task_id| task_facts(&*snapshot(cx).ok()?, task_id))
         .unwrap_or_else(TaskFacts::default);
+    let tree = snapshot(cx).ok();
+    let task_id = indexed.task_id.clone().unwrap_or_default();
     let record_path = indexed.entry.path.clone();
     let chat_id = chat_id.to_string();
     cx.spawn(async move |cx| {
@@ -780,9 +796,7 @@ pub(crate) fn resume_chat(
                     .ok_or_else(|| format!("Unknown agent `{}`", record.agent))?;
                 let resolved = resolve(&record.chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{}`: {error}", record.chat_type))?;
-                let context = session_context(&scope_dir).map_err(|error| {
-                    format!("Could not read what the task shares with chats: {error}")
-                })?;
+                let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;
                 Ok((record, resolved, context))
             })
             .await?;
