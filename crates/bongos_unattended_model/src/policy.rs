@@ -19,8 +19,10 @@
 //!
 //! A command rule applies to every simple command of the Bash tool's command line (pipelines,
 //! lists, subshells, command substitutions), split with the shell parser. A command line that
-//! does not parse, or a simple command whose program is not a plain word (`$cmd`, `r*`), is
-//! refused under any command rule.
+//! does not parse, is too long or nests too deep ([`MAX_COMMAND_BYTES`],
+//! [`MAX_COMMAND_NESTING`]), or a simple command whose program is not a plain word (`$cmd`,
+//! `r*`), is refused under any command rule. The built-in `nested-agent` reads wider than the
+//! others: see `agent_hit`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,8 +33,8 @@ use serde_json::Value;
 
 use crate::secrets::{PatternList, SecretPatterns};
 
-/// Refuses a shell command whose program is the runner's own command: a nested CLI session
-/// would escape the hook.
+/// Refuses a shell command that names the runner's own command as a word (its program, after a
+/// wrapper, or inside a `-c` line): a nested CLI session would escape the hook.
 pub const NESTED_AGENT: &str = "nested-agent";
 /// Stops a Bash command or a written file that matches a secret pattern.
 pub const SECRET_PATTERN: &str = "secret-pattern";
@@ -1000,9 +1002,41 @@ fn is_dynamic(program: &str) -> bool {
     program != "[" && program.contains(['$', '`', '*', '?', '[', '{'])
 }
 
+/// The longest Bash command line a command rule reads; a longer one is refused as unparseable,
+/// so a huge input never reaches the shell parser.
+pub const MAX_COMMAND_BYTES: usize = 256 * 1024;
+/// The deepest nesting of `(` and `{` (subshells, groups, `$(..)`, `${..}`) a command rule
+/// reads; a deeper line is refused as unparseable, so the recursive shell parser never runs out
+/// of stack on it.
+pub const MAX_COMMAND_NESTING: usize = 32;
+/// How many `-c` (or `eval`) command lines `nested-agent` opens inside one another; one nested
+/// deeper is refused as unparseable.
+pub const MAX_NESTED_SHELLS: usize = 4;
+
+/// The deepest nesting of `(` and `{` in `command`, quotes ignored (a bracket inside quotes
+/// only ever makes the count larger).
+fn nesting_depth(command: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for byte in command.bytes() {
+        match byte {
+            b'(' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b')' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// The simple commands of a Bash command line as argument lists (program first), assignments
-/// and redirects left out; `None` when it does not parse or a program is not a plain word.
+/// and redirects left out; `None` when it does not parse, is longer than [`MAX_COMMAND_BYTES`],
+/// nests deeper than [`MAX_COMMAND_NESTING`], or a program is not a plain word.
 pub fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
+    if command.len() > MAX_COMMAND_BYTES || nesting_depth(command) > MAX_COMMAND_NESTING {
+        return None;
+    }
     let mut out = Vec::new();
     for words in shell_command_parser::extract_command_words(command)? {
         if is_redirect(&words) {
@@ -1132,6 +1166,77 @@ fn command_fires(rule: &CompiledRule, argv: &[String], cwd: Option<&Path>) -> bo
     }
 }
 
+/// Where `nested-agent` found the agent CLI's name in a command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentHit {
+    Absent,
+    /// As the program of a top-level simple command.
+    Program,
+    /// Anywhere else: an argument (`env claude`, `timeout 600 claude`, `xargs claude`,
+    /// `rg claude src/`) or inside a `-c` or `eval` line (`bash -c 'claude -p x'`).
+    Word,
+}
+
+/// The line a simple command runs as a nested shell command line: the word after a `-c` flag
+/// (alone or in a short cluster such as `-lc`), or the arguments of `eval`.
+fn nested_lines(argv: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if argv.first().is_some_and(|program| basename(program) == "eval") && argv.len() > 1 {
+        lines.push(argv[1..].join(" "));
+    }
+    for (index, word) in argv.iter().enumerate().skip(1) {
+        let is_c_flag = word
+            .strip_prefix('-')
+            .is_some_and(|flags| {
+                !flags.is_empty()
+                    && flags.chars().all(|c| c.is_ascii_alphabetic())
+                    && flags.contains('c')
+            });
+        if is_c_flag && let Some(line) = argv.get(index + 1) {
+            lines.push(line.clone());
+        }
+    }
+    lines
+}
+
+/// How `nested-agent` reads a command line, which is wider than other command rules: a word
+/// whose path basename is one of `names` fires in any position of a simple command, not just
+/// as its program, so wrappers (`env`, `command`, `exec`, `nohup`, `timeout 600`, `xargs`) do
+/// not hide it, and the line after a `-c` flag or of `eval` is split and read the same way, at
+/// most [`MAX_NESTED_SHELLS`] deep. The cost is that a plain argument naming the CLI
+/// (`rg claude src/`, `echo claude`) is refused too; the refusal says so. `None` when a nested
+/// line does not parse or nests too deep (refused, fail closed).
+///
+/// Out of reach: a command line a shell reads from standard input (a here-document or a pipe
+/// into `bash`), a script file it runs, and a word the shell expands at run time (`env $AGENT`).
+fn agent_hit(names: &[String], commands: &[Vec<String>], depth: usize) -> Option<AgentHit> {
+    let named = |word: &String| names.iter().any(|name| name == basename(word));
+    let mut hit = AgentHit::Absent;
+    for argv in commands {
+        if depth == 0 && argv.first().is_some_and(named) {
+            return Some(AgentHit::Program);
+        }
+        if argv.iter().any(named) {
+            hit = AgentHit::Word;
+            continue;
+        }
+        for line in nested_lines(argv) {
+            if depth >= MAX_NESTED_SHELLS {
+                return None;
+            }
+            let inner = simple_commands(&line)?;
+            if agent_hit(names, &inner, depth + 1)? != AgentHit::Absent {
+                hit = AgentHit::Word;
+            }
+        }
+    }
+    Some(hit)
+}
+
+/// What a `nested-agent` refusal adds when the CLI's name was found as a word other than a
+/// command's program.
+pub const NESTED_AGENT_WORD_NOTE: &str = "; a word naming the agent CLI is refused anywhere in a command line (after a wrapper such as `env` or `timeout`, in a `-c` line, or as a plain argument): if this is not a nested session, rewrite the command so no word is the CLI's name";
+
 /// Whether `operand` is an existing regular file (read against `cwd` when relative).
 fn is_named_file(operand: &str, cwd: Option<&Path>) -> bool {
     let path = Path::new(operand);
@@ -1180,6 +1285,7 @@ pub fn decide(rules: &Rules, call: &ToolCall) -> Decision {
     };
     for compiled in &rules.rules {
         let rule = &compiled.rule;
+        let mut message = rule.message.clone();
         let fires = if let Some(tool) = &rule.matcher.tool {
             glob_matches(tool, &call.tool_name)
         } else if rule.matcher.is_command() {
@@ -1196,6 +1302,26 @@ pub fn decide(rules: &Rules, call: &ToolCall) -> Decision {
                             &mut best,
                         );
                         continue;
+                    }
+                    Some(commands) if rule.id == NESTED_AGENT => {
+                        match agent_hit(&rule.matcher.command, commands, 0) {
+                            None => {
+                                consider(
+                                    Decision::Refuse {
+                                        rule: rule.id.clone(),
+                                        message: unparseable_message(&rule.id),
+                                    },
+                                    &mut best,
+                                );
+                                continue;
+                            }
+                            Some(AgentHit::Absent) => false,
+                            Some(AgentHit::Program) => true,
+                            Some(AgentHit::Word) => {
+                                message.push_str(NESTED_AGENT_WORD_NOTE);
+                                true
+                            }
+                        }
                     }
                     Some(commands) => commands
                         .iter()
@@ -1214,16 +1340,16 @@ pub fn decide(rules: &Rules, call: &ToolCall) -> Decision {
             },
             Action::Refuse => Decision::Refuse {
                 rule: rule.id.clone(),
-                message: rule.message.clone(),
+                message,
             },
             Action::Stop => Decision::Stop {
                 rule: rule.id.clone(),
-                item: format!("policy `{}`: {}", rule.id, rule.message),
+                item: format!("policy `{}`: {}", rule.id, message),
             },
             Action::AskOnce if rules.consent.contains(&rule.id) => continue,
             Action::AskOnce if rules.unattended => Decision::Refuse {
                 rule: rule.id.clone(),
-                message: rule.message.clone(),
+                message,
             },
             Action::AskOnce => Decision::AskOnce {
                 rule: rule.id.clone(),
