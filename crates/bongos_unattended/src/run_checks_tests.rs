@@ -20,7 +20,8 @@ use crate::run_checks::*;
 
 /// Runs each request at once as a process of this test, its standard output then its error as
 /// its output; a program that cannot start is a missing interpreter, as the runtime's runner
-/// reports it.
+/// reports it. The fake programs answer at once, so blocking on them is fine in a test.
+#[allow(clippy::disallowed_methods)]
 fn direct() -> RunProcess {
     Rc::new(|request, _cx: &mut App| {
         let mut command = std::process::Command::new(&request.program);
@@ -283,7 +284,7 @@ fn run_checks_a_final_todo_whose_check_has_no_pass_is_checks_not_satisfied_after
     );
     let unreadable = DoneEvidence {
         satisfaction: None,
-        ..owed.clone()
+        ..owed
     };
     assert_eq!(
         failed(&judge_done(Some(&unreadable))).0,
@@ -316,7 +317,7 @@ fn run_checks_no_owed_marker_or_a_done_record_gets_no_done_record_check() {
     let done = DoneEvidence {
         owed: true,
         done: true,
-        satisfaction: unsatisfied.clone(),
+        satisfaction: unsatisfied,
     };
     assert_eq!(judge_done(Some(&done)), VerifyStep::Pass);
     assert_eq!(judge_done(None), VerifyStep::Pass, "no project state");
@@ -364,7 +365,10 @@ fn run_checks_a_task_tool_child_with_no_result_is_unfinished_work() {
             result.clone(),
         ],
     );
-    assert_eq!(check_unfinished(&[finished.clone()]), VerifyStep::Pass);
+    assert_eq!(
+        check_unfinished(std::slice::from_ref(&finished)),
+        VerifyStep::Pass
+    );
 
     let unfinished = stream(
         temp.path(),

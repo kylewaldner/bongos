@@ -984,9 +984,9 @@ impl RunEndCheck for SeeingCheck {
         GpuiTask::ready(VerifyStep::Pass)
     }
 
-    fn start_fingerprint(&self, _run: &RunRef, _cx: &mut App) -> Option<String> {
+    fn start_fingerprint(&self, _run: &RunRef, _cx: &mut App) -> GpuiTask<Option<String>> {
         self.seen.fingerprints.set(self.seen.fingerprints.get() + 1);
-        self.start.clone()
+        GpuiTask::ready(self.start.clone())
     }
 }
 

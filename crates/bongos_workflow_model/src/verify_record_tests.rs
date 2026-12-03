@@ -249,7 +249,7 @@ fn verify_start_fingerprint_round_trips_and_replays_into_the_state() {
     let line = fingerprint.to_line();
     assert!(line.contains("\"StartFingerprint\""), "{line}");
     let events = parse_log(line.as_bytes()).unwrap().events;
-    assert_eq!(events, [fingerprint.clone()]);
+    assert_eq!(events, std::slice::from_ref(&fingerprint));
 
     // A node starting later (a retry) keeps what the attempt started from.
     let state = replay(&[

@@ -56,8 +56,8 @@ pub trait RunEndCheck: 'static {
 
     /// What an attempt of `run` starts from, recorded as its `StartFingerprint` when it starts
     /// (the first check that answers gives it); `None` (the default) records nothing.
-    fn start_fingerprint(&self, _run: &RunRef, _cx: &mut App) -> Option<String> {
-        None
+    fn start_fingerprint(&self, _run: &RunRef, _cx: &mut App) -> Task<Option<String>> {
+        Task::ready(None)
     }
 }
 
@@ -261,7 +261,8 @@ impl WorkflowEngine {
     }
 
     /// Records what the current attempt of `run` starts from, from the first check that gives
-    /// it, while success ends are verified; nothing when the attempt has it already.
+    /// it, while success ends are verified; nothing when the attempt has it already or was
+    /// replaced meanwhile.
     pub(crate) fn record_start_fingerprint(&self, run: &str, cx: &mut App) {
         if !self.verifies_ends(cx) {
             return;
@@ -275,14 +276,27 @@ impl WorkflowEngine {
         if state.start_fingerprint.is_some() {
             return;
         }
-        let digest = RunEndChecks::all(cx)
-            .into_iter()
-            .find_map(|check| check.start_fingerprint(&run_ref, cx));
-        if let Some(digest) = digest
-            && let Err(refusal) = self.lifecycle().record_start_fingerprint(run, digest)
-        {
-            log::warn!("workflows: run {run} could not record what it started from: {refusal}");
-        }
+        let checks = RunEndChecks::all(cx);
+        let engine = self.clone();
+        let run = run.to_string();
+        cx.spawn(async move |cx| {
+            for check in checks {
+                let digest = cx.update(|cx| check.start_fingerprint(&run_ref, cx)).await;
+                let Some(digest) = digest else {
+                    continue;
+                };
+                if engine.attempt_of(&run) != Some(attempt) {
+                    return;
+                }
+                if let Err(refusal) = engine.lifecycle().record_start_fingerprint(&run, digest) {
+                    log::warn!(
+                        "workflows: run {run} could not record what it started from: {refusal}"
+                    );
+                }
+                return;
+            }
+        })
+        .detach();
     }
 
     /// Whether attempt `attempt` of `run` still waits at its success end for checks that began

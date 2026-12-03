@@ -30,6 +30,7 @@ use std::rc::Rc;
 
 use bongos_checks_model::evidence::Satisfaction;
 use bongos_workflow::run_end_checks::DocumentClaim;
+use bongos_workflow::worktrees::Git;
 use bongos_workflow::{
     ProcessOutput, ProcessRequest, RunEndCheck, RunEndChecks, RunRef, VerifyStep,
 };
@@ -212,7 +213,7 @@ impl FingerprintParts {
 /// Reads what an attempt's progress is read from.
 pub trait Fingerprints {
     /// The parts for `run` now; `None` for a run with no task, or a task that cannot be read.
-    fn parts(&self, run: &RunRef, cx: &App) -> Option<FingerprintParts>;
+    fn parts(&self, run: &RunRef, cx: &mut App) -> Task<Option<FingerprintParts>>;
 }
 
 /// Check 3: `end` equal to what the attempt started from is no progress. With either missing
@@ -478,15 +479,17 @@ impl RunEndCheck for ProgressCheck {
     }
 
     fn check(&self, run: &RunRef, state: &RunState, cx: &mut App) -> Task<VerifyStep> {
-        let end = self.fingerprints.parts(run, cx).map(|parts| parts.digest());
-        Task::ready(judge_progress(
-            state.start_fingerprint.as_deref(),
-            end.as_deref(),
-        ))
+        let start = state.start_fingerprint.clone();
+        let end = self.fingerprints.parts(run, cx);
+        cx.background_spawn(async move {
+            let end = end.await.map(|parts| parts.digest());
+            judge_progress(start.as_deref(), end.as_deref())
+        })
     }
 
-    fn start_fingerprint(&self, run: &RunRef, cx: &mut App) -> Option<String> {
-        self.fingerprints.parts(run, cx).map(|parts| parts.digest())
+    fn start_fingerprint(&self, run: &RunRef, cx: &mut App) -> Task<Option<String>> {
+        let parts = self.fingerprints.parts(run, cx);
+        cx.background_spawn(async move { parts.await.map(|parts| parts.digest()) })
     }
 }
 
@@ -642,51 +645,50 @@ pub fn register(sources: CheckSources, cx: &mut App) {
     );
 }
 
-/// The head of the git tree at `path`, if it has one.
-fn head_of(path: &Path) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--verify", "HEAD"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
 /// The app's fingerprint parts: the task's state record from its project's state store, the
 /// head of each of the run's trees and the task's `task.toml`.
 struct SystemFingerprints;
 
 impl Fingerprints for SystemFingerprints {
-    fn parts(&self, run: &RunRef, cx: &App) -> Option<FingerprintParts> {
-        let task_id = run.task_id.as_deref()?;
-        let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
-        let task = tree.task_by_id(task_id)?;
-        let repo = bongos_work::project_repo_of(task, cx)?;
+    fn parts(&self, run: &RunRef, cx: &mut App) -> Task<Option<FingerprintParts>> {
+        let Some(task_id) = run.task_id.as_deref() else {
+            return Task::ready(None);
+        };
+        let Some(tree) =
+            bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
+        else {
+            return Task::ready(None);
+        };
+        let Some(task) = tree.task_by_id(task_id) else {
+            return Task::ready(None);
+        };
+        let Some(repo) = bongos_work::project_repo_of(task, cx) else {
+            return Task::ready(None);
+        };
         let state_record = repo
             .state()
             .and_then(|state| state.read(|read| read.task(task_id)).ok())
             .flatten()
             .and_then(|record| serde_json::to_string(&record).ok());
-        let definition = task.definition.as_ref().and_then(|definition| {
+        let task_toml = task.definition.as_ref().map(|definition| {
             let definitions = repo
                 .location()
                 .repository
                 .join(bongos_project_repo_model::layout::DEFINITIONS_DIR);
-            std::fs::read(bongos_work_model::layout::task_file(
-                &definitions.join(definition),
-            ))
-            .ok()
+            bongos_work_model::layout::task_file(&definitions.join(definition))
         });
-        Some(FingerprintParts {
-            state_record,
-            heads: run.trees.iter().map(|tree| head_of(tree)).collect(),
-            definition,
+        let trees = run.trees.clone();
+        cx.background_spawn(async move {
+            let git = Git::new("git");
+            let mut heads = Vec::new();
+            for tree in &trees {
+                heads.push(git.run(tree, &["rev-parse", "--verify", "HEAD"]).await.ok());
+            }
+            Some(FingerprintParts {
+                state_record,
+                heads,
+                definition: task_toml.and_then(|path| std::fs::read(path).ok()),
+            })
         })
     }
 }
