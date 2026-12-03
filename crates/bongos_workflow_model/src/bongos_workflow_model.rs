@@ -26,7 +26,7 @@ pub mod template;
 pub mod unsandboxed;
 pub mod validate;
 
-pub use definition::{Definition, ParseError, ResultMode, Warning, parse};
+pub use definition::{Definition, ParseError, ResultMode, Risk, StepKind, Warning, parse};
 pub use env::{EnvEdit, SecretEnvValue};
 pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
 pub use inputs::{InputValue, resolve};
@@ -34,10 +34,11 @@ pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
-    Event, LaneRef, NodeKey, ParsedLog, Question, RecordedDecision, Reply, ResumeWhy, RunOrigin,
-    RunState, RunSubject, RunToml, RunTreeRecord, StopItem, Tokens, UnattendedChoice,
-    UnattendedSource, UsageLimitStop, VERIFY_PRE_NODE, VerifyOutcome, VerifyPhase, WaitAction,
-    WaitKey, append, decision_resume_text, parse_log, repair, replay, seconds_between,
+    Event, LaneRef, NodeKey, ParsedLog, Question, RecordedDecision, Reply, ResumeWhy, Route,
+    RoutedTry, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, StopItem, Tokens,
+    UnattendedChoice, UnattendedSource, UsageLimitStop, VERIFY_PRE_NODE, VerifyOutcome,
+    VerifyPhase, WaitAction, WaitKey, append, decision_resume_text, parse_log, repair, replay,
+    seconds_between,
 };
 pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,
@@ -71,6 +72,8 @@ mod questions_tests;
 mod record_tests;
 #[cfg(test)]
 mod result_tests;
+#[cfg(test)]
+mod routing_record_tests;
 #[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]
