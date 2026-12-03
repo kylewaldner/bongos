@@ -23,7 +23,7 @@ use crate::layout::{
     self, DOCUMENTS_DIR, NOTES_DIR, NOTES_MANIFEST, OP_FILE, TASKS_DIR, is_temp_file,
 };
 use crate::notes::{NotesManifest, default_note, is_notes_private, note_title};
-use crate::store::{Project, Task, collect_files};
+use crate::store::{Project, Task, WorkTree, collect_files};
 use crate::types::{Artifact, ArtifactsFile, Extra, Visibility};
 
 /// The line the UI shows above a task's artifacts.
@@ -198,6 +198,12 @@ fn keys_on_disk(task_dir: &Path) -> Vec<String> {
 pub fn read_task_artifacts(task_dir: &Path) -> Result<ArtifactsFile> {
     let default = read_task(&layout::task_file(task_dir))
         .map_or(Visibility::HumanOnly, |file| file.default_visibility);
+    read_task_artifacts_with(task_dir, default)
+}
+
+/// [`read_task_artifacts`] with the default visibility of new files given, for a task whose
+/// `task.toml` is not in `task_dir`.
+fn read_task_artifacts_with(task_dir: &Path, default: Visibility) -> Result<ArtifactsFile> {
     let manifest_path = layout::artifacts_file(task_dir);
     let manifest = match read_artifacts(&manifest_path) {
         Ok(manifest) => Some(manifest),
@@ -239,7 +245,11 @@ fn is_note_key(key: &str) -> bool {
 /// a description gets its title (computed now, never written). When `artifacts.toml` does not
 /// parse, the list is empty.
 pub fn shared_artifacts(task_dir: &Path) -> Vec<SharedArtifact> {
-    let Ok(list) = read_task_artifacts(task_dir) else {
+    shared_from(task_dir, read_task_artifacts(task_dir))
+}
+
+fn shared_from(task_dir: &Path, list: Result<ArtifactsFile>) -> Vec<SharedArtifact> {
+    let Ok(list) = list else {
         return Vec::new();
     };
     list.artifacts
@@ -288,6 +298,31 @@ pub fn session_context(task_dir: &Path) -> Result<SessionContext> {
         worktree: file.worktree.map(PathBuf::from),
         parent_goal,
         default_note: shared_default_note(task_dir, &artifacts),
+        artifacts,
+    })
+}
+
+/// The context of a chat session on the task `id` of a new-format project, built from `tree`
+/// (whose goal and group come from the definitions) and the shared artifacts read from the task's
+/// files folder now. Such a task has no `task.toml` there, so [`session_context`] cannot read it;
+/// `task_toml` names where that file would be. `None` for an unknown or old-format task, or one
+/// whose definition never parsed.
+pub fn session_context_in_tree(tree: &WorkTree, id: &str) -> Option<SessionContext> {
+    let task = tree.task_by_id(id)?;
+    task.definition.as_ref()?;
+    let file = task.file.as_ref()?;
+    let parent_goal = tree.parent_of(id).map(|parent| parent.goal().to_string());
+    let artifacts = shared_from(
+        &task.dir,
+        read_task_artifacts_with(&task.dir, file.default_visibility),
+    );
+    Some(SessionContext {
+        goal: file.goal.clone(),
+        task_toml: layout::task_file(&task.dir),
+        task_dir: task.dir.clone(),
+        worktree: file.worktree.clone().map(PathBuf::from),
+        parent_goal,
+        default_note: shared_default_note(&task.dir, &artifacts),
         artifacts,
     })
 }

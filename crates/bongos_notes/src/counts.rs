@@ -13,10 +13,10 @@
 //! Everything runs only while `notes.enabled` is true: turning it off drops every watch, recount
 //! and timer.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use bongos_notes_model::scan::TITLE_BYTES;
@@ -76,6 +76,18 @@ struct ScopeState {
     /// The watch's event loop, or the rescan timer of the fallback.
     watch: Option<Task<()>>,
     fallback: bool,
+    /// The scope directory with its symlinks resolved: the path its watcher reports events under.
+    canonical: Option<PathBuf>,
+}
+
+impl ScopeState {
+    /// `folder`, a folder of the scope directory `dir`, as the watcher must be given it.
+    fn watch_path(&self, dir: &Path, folder: &Path) -> PathBuf {
+        match (&self.canonical, folder.strip_prefix(dir)) {
+            (Some(canonical), Ok(rest)) => canonical.join(rest),
+            _ => folder.to_path_buf(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -182,8 +194,9 @@ impl NoteCounts {
     /// Replaces the tree the scopes come from. Scopes no longer in it stop being watched; new
     /// ones are watched and counted. Kept but unused while notes are off.
     pub fn set_tree(&mut self, tree: Option<Arc<WorkTree>>, cx: &mut Context<Self>) {
-        self.tree = tree;
+        let before = std::mem::replace(&mut self.tree, tree);
         self.sync_scopes(cx);
+        self.recount_changed_notes(before.as_deref(), cx);
         cx.notify();
         notify_sources(cx);
     }
@@ -214,6 +227,39 @@ impl NoteCounts {
         notify_sources(cx);
     }
 
+    /// Recounts the scopes whose notes the store saw change between `before` and the tree now: a
+    /// watch that missed an event (the folder was made after the watch began, say) still ends up
+    /// right when the store notices the files.
+    fn recount_changed_notes(&mut self, before: Option<&WorkTree>, cx: &mut Context<Self>) {
+        let (Some(before), Some(tree)) = (before, self.tree.clone()) else {
+            return;
+        };
+        let notes_of = |tree: &WorkTree| -> HashMap<PathBuf, BTreeMap<PathBuf, SystemTime>> {
+            tree.tasks()
+                .into_iter()
+                .map(|task| {
+                    let notes = task
+                        .files
+                        .iter()
+                        .filter(|(path, _)| path.starts_with(NOTES_DIR))
+                        .map(|(path, time)| (path.clone(), *time))
+                        .collect();
+                    (task.dir.clone(), notes)
+                })
+                .collect()
+        };
+        let (old, new) = (notes_of(before), notes_of(&tree));
+        let changed: Vec<PathBuf> = self
+            .scopes
+            .keys()
+            .filter(|dir| old.get(*dir) != new.get(*dir))
+            .cloned()
+            .collect();
+        for dir in changed {
+            self.request_recount(&dir, cx);
+        }
+    }
+
     fn sync_scopes(&mut self, cx: &mut Context<Self>) {
         let wanted: BTreeSet<PathBuf> = match (&self.tree, self.enabled) {
             (Some(tree), true) => tree
@@ -236,15 +282,25 @@ impl NoteCounts {
         let fs = self.fs.clone();
         let watched = dir.clone();
         let task = cx.spawn(async move |this, cx| {
-            let (mut events, watcher) = fs.watch(&watched, WATCH_LATENCY).await;
+            // The watcher reports events under one path per directory, whichever alias of it was
+            // watched last, so the directory is watched by its resolved path.
+            let canonical = canonical_dir(fs.as_ref(), &watched).await;
+            let (mut events, watcher) = fs
+                .watch(canonical.as_deref().unwrap_or(&watched), WATCH_LATENCY)
+                .await;
             let started = this
-                .update(cx, |this, cx| this.watch_started(&watched, watcher, cx))
+                .update(cx, |this, cx| {
+                    if let Some(state) = this.scopes.get_mut(&watched) {
+                        state.canonical = canonical.clone();
+                    }
+                    this.watch_started(&watched, watcher, cx)
+                })
                 .unwrap_or(false);
             if !started {
                 return;
             }
             while let Some(batch) = events.next().await {
-                if !touches_notes(&watched, &batch) {
+                if !touches_notes(&watched, canonical.as_deref(), &batch) {
                     continue;
                 }
                 let asked = this.update(cx, |this, cx| this.request_recount(&watched, cx));
@@ -279,7 +335,7 @@ impl NoteCounts {
         let added = state
             .watched
             .iter()
-            .try_for_each(|folder| watcher.add(folder));
+            .try_for_each(|folder| watcher.add(&state.watch_path(dir, folder)));
         state.watcher = Some(watcher);
         if let Err(error) = added {
             log::warn!("notes: cannot watch {}: {error:#}", dir.display());
@@ -383,11 +439,11 @@ impl NoteCounts {
         let mut added_folder = false;
         if let Some(watcher) = state.watcher.clone() {
             for gone in state.watched.difference(&scanned.dirs) {
-                watcher.remove(gone).ok();
+                watcher.remove(&state.watch_path(dir, gone)).ok();
             }
             for new in scanned.dirs.difference(&state.watched) {
                 added_folder = true;
-                if let Err(error) = watcher.add(new) {
+                if let Err(error) = watcher.add(&state.watch_path(dir, new)) {
                     failed = Some(error);
                     break;
                 }
@@ -425,12 +481,37 @@ fn notify_sources(cx: &mut App) {
     });
 }
 
+/// `dir` with its symlinks resolved: through the deepest ancestor that exists, so a folder not
+/// made yet still has the path its events will carry.
+pub(crate) async fn canonical_dir(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut ancestor = dir;
+    loop {
+        if let Ok(resolved) = fs.canonicalize(ancestor).await {
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(resolved, |path, part| path.join(part)),
+            );
+        }
+        missing.push(ancestor.file_name()?);
+        ancestor = ancestor.parent()?;
+    }
+}
+
 /// Whether a batch of events from the watch of the scope `dir` can change its notes.
-fn touches_notes(dir: &Path, batch: &[PathEvent]) -> bool {
+/// `canonical` is `dir` with its symlinks resolved, when that is known.
+pub(crate) fn touches_notes(dir: &Path, canonical: Option<&Path>, batch: &[PathEvent]) -> bool {
     let notes = dir.join(NOTES_DIR);
-    batch
-        .iter()
-        .any(|event| event.kind == Some(PathEventKind::Rescan) || event.path.starts_with(&notes))
+    let canonical_notes = canonical.map(|canonical| canonical.join(NOTES_DIR));
+    batch.iter().any(|event| {
+        event.kind == Some(PathEventKind::Rescan)
+            || event.path.starts_with(&notes)
+            || canonical_notes
+                .as_ref()
+                .is_some_and(|notes| event.path.starts_with(notes))
+    })
 }
 
 /// The paths among `paths` (each `notes/...`) that are human-only in `task`: by its artifacts

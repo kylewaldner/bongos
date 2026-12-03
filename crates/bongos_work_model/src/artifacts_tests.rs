@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use crate::artifacts::{
-    artifact_key, merge, note_description, read_task_artifacts, session_context, shared_artifacts,
+    artifact_key, merge, note_description, read_task_artifacts, session_context,
+    session_context_in_tree, shared_artifacts,
 };
 use crate::commands::{
     self, Context, NewProject, NewTask, Outcome, artifact_hide, artifact_hide_all, artifact_link,
@@ -784,4 +785,41 @@ fn a_broken_notes_manifest_gives_no_default_note() {
     );
     write(&backfill.join("notes/.notes.toml"), "default = [\n");
     assert_eq!(session_context(&backfill).unwrap().default_note, None);
+}
+
+/// A task of a new-format project has its definition in the repository, so its files folder holds
+/// no `task.toml`; its context comes from the tree and still leaves out a hidden note.
+#[test]
+fn a_new_format_task_gets_its_context_from_the_tree_without_a_task_toml() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    write(&backfill.join("notes/open.md"), "# Open\n");
+    write(&backfill.join("notes/secret.md"), "# Secret\n");
+    run(&root, |tree| {
+        artifact_set_entry(tree, &ctx(), "l1", "notes/open.md", Visibility::Shared, "")
+    });
+    run(&root, |tree| {
+        artifact_set_entry(
+            tree,
+            &ctx(),
+            "l1",
+            "notes/secret.md",
+            Visibility::HumanOnly,
+            "",
+        )
+    });
+    let mut tree = load(&root);
+    let leaf = &mut tree.projects[0].task.children[0];
+    leaf.definition = Some(PathBuf::from("backfill"));
+    fs::remove_file(layout::task_file(&backfill)).unwrap();
+
+    assert!(session_context(&backfill).is_err());
+    assert!(session_context_in_tree(&tree, "nope").is_none());
+    let context = session_context_in_tree(&tree, "l1").unwrap();
+    assert_eq!(context.goal, "Backfill usage events");
+    assert_eq!(context.parent_goal.as_deref(), Some("Invoicing"));
+    assert_eq!(context.task_dir, backfill);
+    let text = serde_json::to_string(&context).unwrap();
+    assert!(text.contains("open.md"), "{text}");
+    assert!(!text.contains("secret.md"), "{text}");
 }

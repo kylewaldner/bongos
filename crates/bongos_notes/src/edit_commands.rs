@@ -742,7 +742,10 @@ fn on_active_note(
         return;
     }
     match active_note(workspace, cx) {
-        Some((scope, entry)) => command(&scope, &entry, window, cx),
+        // The commands read the workspace, which is being updated now: run them once it is not.
+        Some((scope, entry)) => {
+            window.defer(cx, move |window, cx| command(&scope, &entry, window, cx))
+        }
         None => bongos_minibuffer::message(window, cx, NO_NOTE_MESSAGE),
     }
 }
