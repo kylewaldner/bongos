@@ -12,7 +12,8 @@
 //!   for a stop, so the call is refused and the session ends. The step then ends blocked on the
 //!   stop list's `secret` item, read back from the log ([`stop_in_log`]).
 //!
-//! A policy file or a call that cannot be read is refused (fail closed).
+//! A policy file or a call that cannot be read is refused (fail closed; an unreadable call is
+//! allowed in audit mode), and so is a call whose decision panics ([`run_guarded`]).
 
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
@@ -89,12 +90,15 @@ pub fn run_if_invoked() {
     if args.next().as_deref() != Some(OsStr::new(HOOK_FLAG)) {
         return;
     }
+    // A panic is turned into a refusal below; its default report would only add noise to the
+    // refusal the agent reads. The process exits right after, so the global hook is harmless.
+    std::panic::set_hook(Box::new(|_| {}));
     let output = match args.next() {
         Some(path) => {
             let mut input = String::new();
             // An unreadable input stays empty, and an empty call is refused.
             let _ = std::io::stdin().read_to_string(&mut input);
-            run(Path::new(&path), &input, Utc::now())
+            run_guarded(Path::new(&path), &input, Utc::now(), run)
         }
         None => refusal_without_rule("no policy file was named"),
     };
@@ -105,6 +109,81 @@ pub fn run_if_invoked() {
     let _ = stderr.write_all(output.stderr.as_bytes());
     let _ = stderr.flush();
     std::process::exit(output.code);
+}
+
+/// The stack of the thread that decides a call: far more than any command line within
+/// [`policy::MAX_COMMAND_NESTING`] needs, so the recursive shell parser never overflows it.
+pub const DECIDE_STACK_BYTES: usize = 64 * 1024 * 1024;
+/// The rule a refusal names when the hook itself failed.
+pub const HOOK_FAILURE: &str = "hook-failure";
+
+/// The signature of [`run`], which [`run_guarded`] calls; a test passes one that panics.
+pub type Decide = fn(&Path, &str, DateTime<Utc>) -> HookOutput;
+
+/// Runs `decide` on a thread with a [`DECIDE_STACK_BYTES`] stack and turns a panic or a thread
+/// that cannot start into a refusal: the CLI treats any exit code other than 0 and 2 as
+/// non-blocking, so a crash must never reach it. In audit mode (when the policy file says so)
+/// the failure is only logged and the call allowed. A stack overflow still aborts the process;
+/// the command length and nesting caps of [`policy::simple_commands`] keep the parser far from
+/// that.
+pub fn run_guarded(
+    policy_path: &Path,
+    input: &str,
+    now: DateTime<Utc>,
+    decide: Decide,
+) -> HookOutput {
+    let (owned_path, owned_input) = (policy_path.to_path_buf(), input.to_string());
+    let joined = std::thread::Builder::new()
+        .name("policy-hook".to_string())
+        .stack_size(DECIDE_STACK_BYTES)
+        .spawn(move || decide(&owned_path, &owned_input, now))
+        .map(|handle| handle.join());
+    match joined {
+        Ok(Ok(output)) => output,
+        _ => std::panic::catch_unwind(|| hook_failure(policy_path, input, now))
+            .unwrap_or_else(|_| failure_refusal()),
+    }
+}
+
+fn failure_refusal() -> HookOutput {
+    HookOutput {
+        code: 2,
+        stdout: String::new(),
+        stderr: refusal_text(HOOK_FAILURE, "the policy hook failed; the call is refused"),
+    }
+}
+
+/// Logs a failed decision and refuses the call, or allows it in audit mode.
+fn hook_failure(policy_path: &Path, input: &str, now: DateTime<Utc>) -> HookOutput {
+    let file: Option<PolicyFile> = std::fs::read_to_string(policy_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    let audit = file.as_ref().is_some_and(|file| file.mode == Mode::Audit);
+    let tool = serde_json::from_str::<HookInput>(input)
+        .map(|input| input.tool_name)
+        .unwrap_or_default();
+    let refuse = Decision::Refuse {
+        rule: HOOK_FAILURE.to_string(),
+        message: String::new(),
+    };
+    let mut line = LogLine {
+        at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+        tool,
+        rule: Some(HOOK_FAILURE.to_string()),
+        decision: refuse.word().to_string(),
+        ..LogLine::default()
+    };
+    if audit {
+        line.mode = Some(Mode::Audit.word().to_string());
+        line.would = Some(refuse.word().to_string());
+        line.decision = Decision::Allow.word().to_string();
+    }
+    append(&log_path(policy_path, file.as_ref()), &line);
+    if audit {
+        HookOutput::default()
+    } else {
+        failure_refusal()
+    }
 }
 
 /// The refusal text the agent reads.
@@ -161,6 +240,20 @@ pub fn run(policy_path: &Path, input: &str, now: DateTime<Utc>) -> HookOutput {
         return refusal_without_rule("the policy file could not be read");
     };
     let Some(input) = parsed else {
+        // Fail closed, except in audit mode, which allows everything.
+        if file.mode == Mode::Audit {
+            append(
+                &log,
+                &LogLine {
+                    at,
+                    decision: Decision::Allow.word().to_string(),
+                    would: Some("refuse".to_string()),
+                    mode: Some(Mode::Audit.word().to_string()),
+                    ..LogLine::default()
+                },
+            );
+            return HookOutput::default();
+        }
         append(
             &log,
             &LogLine {

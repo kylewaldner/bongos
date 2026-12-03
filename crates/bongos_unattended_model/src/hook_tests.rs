@@ -5,7 +5,9 @@ use chrono::{DateTime, TimeZone as _, Utc};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::hook::{self, HookOutput, LOG_FILE, LogLine, POLICY_FILE, read_log, stop_in_log};
+use crate::hook::{
+    self, HOOK_FAILURE, HookOutput, LOG_FILE, LogLine, POLICY_FILE, read_log, stop_in_log,
+};
 use crate::policy::{Builtins, Mode, PolicyFile, effective, parse_policy_file};
 use crate::secrets::{PROJECT_LIST, PatternList, UNATTENDED_LIST};
 
@@ -284,4 +286,68 @@ fn the_policy_file_can_name_where_the_log_goes() {
     attempt.bash("ls");
     assert_eq!(read_log(&elsewhere).len(), 1);
     assert!(attempt.log().is_empty());
+}
+
+fn panicking_decide(_: &std::path::Path, _: &str, _: DateTime<Utc>) -> HookOutput {
+    panic!("injected policy hook failure")
+}
+
+#[test]
+fn a_decision_that_panics_is_refused_with_exit_2_and_logged() {
+    let attempt = Try::new(Mode::Enforce);
+    let input = attempt.input("Bash", json!({ "command": "ls" }));
+    let output = hook::run_guarded(&attempt.policy(), &input, now(), panicking_decide);
+    assert_eq!(
+        output,
+        HookOutput {
+            code: 2,
+            stdout: String::new(),
+            stderr: "Refused by workflow policy `hook-failure`: the policy hook failed; the call is refused"
+                .to_string(),
+        }
+    );
+    let log = attempt.log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].decision, "refuse");
+    assert_eq!(log[0].rule.as_deref(), Some(HOOK_FAILURE));
+    assert_eq!(log[0].tool, "Bash");
+    // The real decision runs through the same guard.
+    assert_eq!(
+        hook::run_guarded(&attempt.policy(), &input, now(), hook::run),
+        HookOutput::default()
+    );
+}
+
+#[test]
+fn audit_mode_allows_a_call_whose_decision_panics_or_that_cannot_be_read() {
+    let attempt = Try::new(Mode::Audit);
+    let input = attempt.input("Bash", json!({ "command": "ls" }));
+    assert_eq!(
+        hook::run_guarded(&attempt.policy(), &input, now(), panicking_decide),
+        HookOutput::default()
+    );
+    assert_eq!(
+        hook::run(&attempt.policy(), "not json", now()),
+        HookOutput::default()
+    );
+    let log = attempt.log();
+    assert_eq!(log.len(), 2);
+    for line in &log {
+        assert_eq!(line.decision, "allow");
+        assert_eq!(line.would.as_deref(), Some("refuse"));
+        assert_eq!(line.mode.as_deref(), Some("audit"));
+    }
+}
+
+#[test]
+fn a_deeply_nested_command_is_refused_rather_than_crashing_the_hook() {
+    let attempt = Try::new(Mode::Enforce);
+    for command in [
+        format!("{}claude{}", "(".repeat(20_000), ")".repeat(20_000)),
+        format!("echo {}x{}", "$(".repeat(20_000), ")".repeat(20_000)),
+    ] {
+        let output = attempt.bash(&command);
+        assert_eq!(output.code, 2);
+        assert!(output.stderr.contains("split it into simple commands"));
+    }
 }

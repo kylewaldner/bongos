@@ -4,7 +4,8 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::policy::{
-    ASK_TOOL, Action, Builtins, Decision, Match, Mode, NESTED_AGENT, NO_ASK_TOOL, Operands,
+    ASK_TOOL, Action, Builtins, Decision, MAX_COMMAND_BYTES, MAX_COMMAND_NESTING,
+    MAX_NESTED_SHELLS, Match, Mode, NESTED_AGENT, NESTED_AGENT_WORD_NOTE, NO_ASK_TOOL, Operands,
     PolicyFolder, PolicySet, Rule, Rules, SECRET_PATTERN, TASK_TOOL, TASK_UNHOOKED, ToolCall,
     decide, effective, loosening, parse_layer, parse_policy_file, simple_commands, summary_line,
     unparseable_message,
@@ -744,4 +745,133 @@ fn a_secret_in_a_command_or_a_written_file_stops_with_the_pattern_name() {
     };
     assert_eq!(decide(&rules, &read), Decision::Allow);
     assert!(!format!("{stop:?}").contains(&token));
+}
+
+fn agent_rules() -> Rules {
+    let builtins = Builtins {
+        runner_command: Some("/usr/local/bin/claude".to_string()),
+        unattended: true,
+        ..Builtins::default()
+    };
+    Rules::plain(&effective(&[], &[], &[], &builtins))
+}
+
+const AGENT_MESSAGE: &str = "use the Task tool for child agents";
+
+#[test]
+fn nested_agent_sees_the_cli_behind_wrappers_and_inside_c_lines() {
+    let rules = agent_rules();
+    let behind_a_word = Decision::Refuse {
+        rule: NESTED_AGENT.to_string(),
+        message: format!("{AGENT_MESSAGE}{NESTED_AGENT_WORD_NOTE}"),
+    };
+    for command in [
+        "bash -c 'claude -p x'",
+        "sh -lc \"cd sub && claude -p x\"",
+        "bash -c \"bash -c 'claude -p x'\"",
+        "env claude -p x",
+        "env FOO=1 /usr/bin/claude -p x",
+        "command claude -p x",
+        "exec claude -p x",
+        "nohup claude -p x &",
+        "timeout 600 claude -p x",
+        "echo task | xargs claude -p",
+        "eval 'claude -p x'",
+        "ls && sudo -u me claude",
+    ] {
+        assert_eq!(
+            decide(&rules, &ToolCall::bash(command)),
+            behind_a_word,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        decide(&rules, &ToolCall::bash("/opt/bin/claude -p x")),
+        Decision::Refuse {
+            rule: NESTED_AGENT.to_string(),
+            message: AGENT_MESSAGE.to_string(),
+        }
+    );
+}
+
+#[test]
+fn nested_agent_refuses_a_plain_argument_naming_the_cli_and_allows_other_mentions() {
+    let rules = agent_rules();
+    // The safe choice: a word that is the CLI's name is refused even as a plain argument, and
+    // the refusal says how to rephrase.
+    for command in ["rg claude src/", "echo claude", "grep -n claude notes.txt"] {
+        let decision = decide(&rules, &ToolCall::bash(command));
+        assert_eq!(refused_by(&decision), Some(NESTED_AGENT), "{command}");
+        assert!(format!("{decision:?}").contains("no word is the CLI's name"));
+    }
+    for command in [
+        "git commit -m 'fix the claude hook'",
+        "cat .claude/settings.json",
+        "rg 'claude -p' src/a.rs",
+        "bash -c 'cargo test'",
+        "gcc -c main.c",
+        "tar -czf out.tgz src",
+        "ls claude-notes",
+    ] {
+        assert_eq!(
+            decide(&rules, &ToolCall::bash(command)),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn nested_agent_refuses_a_c_line_it_cannot_parse_or_that_nests_too_deep() {
+    let rules = agent_rules();
+    let unparseable = Decision::Refuse {
+        rule: NESTED_AGENT.to_string(),
+        message: unparseable_message(NESTED_AGENT),
+    };
+    assert_eq!(
+        decide(&rules, &ToolCall::bash("bash -c 'echo ('")),
+        unparseable
+    );
+    let mut line = "true".to_string();
+    for _ in 0..=MAX_NESTED_SHELLS {
+        line = format!("bash -c {}", shlex::try_quote(&line).unwrap());
+    }
+    assert_eq!(decide(&rules, &ToolCall::bash(&line)), unparseable);
+}
+
+#[test]
+fn a_command_too_long_or_nested_too_deep_is_refused_rather_than_parsed() {
+    let rules = agent_rules();
+    let unparseable = Decision::Refuse {
+        rule: NESTED_AGENT.to_string(),
+        message: unparseable_message(NESTED_AGENT),
+    };
+    let subshells = format!("{}true{}", "(".repeat(5000), ")".repeat(5000));
+    let substitutions = format!("echo {}x{}", "$(echo ".repeat(5000), ")".repeat(5000));
+    let groups = format!("{}true;{}", "{ ".repeat(5000), " }".repeat(5000));
+    let long = format!("echo {}", "a".repeat(MAX_COMMAND_BYTES));
+    for command in [&subshells, &substitutions, &groups, &long] {
+        assert_eq!(decide(&rules, &ToolCall::bash(command)), unparseable);
+    }
+    assert_eq!(simple_commands(&subshells), None);
+    // A declared command rule refuses it the same way.
+    let declared = vec![rule("no-git", Match::command(&["git"]), Action::Refuse)];
+    assert_eq!(
+        refused_by(&decide(
+            &Rules::plain(&declared),
+            &ToolCall::bash(&subshells)
+        )),
+        Some("no-git")
+    );
+    // Nesting up to the cap still parses.
+    let deepest = format!(
+        "echo {}x{}",
+        "$(echo ".repeat(MAX_COMMAND_NESTING),
+        ")".repeat(MAX_COMMAND_NESTING)
+    );
+    assert_eq!(
+        simple_commands(&deepest).map(|commands| commands.len()),
+        Some(MAX_COMMAND_NESTING + 1)
+    );
+    assert_eq!(decide(&rules, &ToolCall::bash(&deepest)), Decision::Allow);
 }
