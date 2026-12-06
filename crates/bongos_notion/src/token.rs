@@ -175,6 +175,36 @@ fn set_has_token(has_token: bool, cx: &mut App) {
     }
 }
 
+/// Reads the token as every command does and tells the sync whether one exists. Never the
+/// network: the credential store, then `NOTION_TOKEN`.
+pub(crate) async fn read_command_token(cx: &AsyncApp) -> Option<Token> {
+    let (provider, env) = cx.update(|cx| (credentials(cx), env_reader(cx)));
+    let token = read_token(&*provider, &*env, cx).await;
+    cx.update(|cx| set_has_token(token.is_some(), cx));
+    token
+}
+
+/// The API a command talks to with `token`: a client from the installed factory, else the one
+/// the sync was created with (tests create it around a fake).
+pub(crate) fn client_for(token: &Token, cx: &App) -> Option<Arc<dyn NotionApi>> {
+    match installed_factory(cx) {
+        Some(factory) => Some(factory(token)),
+        None => NotionSync::try_global(cx).map(|sync| sync.read(cx).api()),
+    }
+}
+
+/// Learns once whether a token exists, so the add link prompt knows whether to fetch a title.
+/// Does nothing while the sync is off or before a client factory exists.
+pub(crate) fn prime_token(cx: &mut App) {
+    if !crate::settings::notion_enabled(cx) || installed_factory(cx).is_none() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        read_command_token(cx).await;
+    })
+    .detach();
+}
+
 /// Reads the token and hands it to `then`, or toasts [`NO_TOKEN_MESSAGE`] and sends nothing.
 /// Every Notion command that sends a request goes through this; it also tells the sync whether a
 /// token exists.

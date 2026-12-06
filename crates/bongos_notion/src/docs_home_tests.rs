@@ -117,6 +117,9 @@ fn the_home_of_a_directory_is_its_projects() {
 #[gpui::test]
 fn the_probe_answers_notion_only_while_enabled(cx: &mut TestAppContext) {
     use_default_settings(cx);
+    // The first time the setting is on the real probe is installed; replace it afterwards.
+    set_enabled(cx, true);
+    set_enabled(cx, false);
     cx.update(|cx| install_probe_with(|_, _| DocsHomeKind::Notion { root: None }, cx));
     cx.update(|cx| assert!(docs_home_is_git(&scope(), cx), "notion.enabled is off"));
     set_enabled(cx, true);
