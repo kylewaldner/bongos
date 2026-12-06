@@ -134,6 +134,9 @@ struct Counts {
 enum Out {
     Block {
         markdown: String,
+        /// The columns `children` are indented by: two under remote markdown, as
+        /// `RenderedBlock::full_markdown` writes, and the item's content column under local source.
+        indent: usize,
         children: Vec<Out>,
     },
     Conflict {
@@ -143,17 +146,16 @@ enum Out {
 }
 
 impl Out {
-    /// The block with its children indented two spaces, as `RenderedBlock::full_markdown` writes.
+    /// The block with its children indented by `indent` spaces.
     fn to_markdown(&self) -> String {
         match self {
-            Out::Block { markdown, children } => {
+            Out::Block {
+                markdown,
+                indent,
+                children,
+            } => {
                 let mut out = markdown.clone();
-                for child in children {
-                    for line in child.to_markdown().split('\n') {
-                        out.push_str("\n  ");
-                        out.push_str(line);
-                    }
-                }
+                indent_children(&mut out, *indent, children.iter().map(Out::to_markdown));
                 out
             }
             Out::Conflict { local, remote } => conflict_text(local, remote),
@@ -215,10 +217,16 @@ fn is_list_item(kind: &BlockKind) -> bool {
     )
 }
 
-fn indent_children(out: &mut String, children: impl Iterator<Item = String>) {
+/// The indent of remote markdown's children, as `RenderedBlock::full_markdown` writes them.
+const REMOTE_INDENT: usize = 2;
+
+/// Appends each child's lines to `out`, indented `indent` spaces.
+fn indent_children(out: &mut String, indent: usize, children: impl Iterator<Item = String>) {
+    let pad = " ".repeat(indent);
     for child in children {
         for line in child.split('\n') {
-            out.push_str("\n  ");
+            out.push('\n');
+            out.push_str(&pad);
             out.push_str(line);
         }
     }
@@ -228,7 +236,11 @@ fn indent_children(out: &mut String, children: impl Iterator<Item = String>) {
 fn base_full(block: &BaseBlock) -> String {
     let mut out = block.markdown.clone();
     if is_list_item(&block.kind) {
-        indent_children(&mut out, block.children.iter().map(base_full));
+        indent_children(
+            &mut out,
+            REMOTE_INDENT,
+            block.children.iter().map(base_full),
+        );
     }
     out
 }
@@ -237,16 +249,26 @@ fn base_full(block: &BaseBlock) -> String {
 fn local_full_key(block: &LocalBlock) -> String {
     let mut out = block.text_key.clone();
     if is_list_item(&block.kind) {
-        indent_children(&mut out, block.children.iter().map(local_full_key));
+        indent_children(
+            &mut out,
+            REMOTE_INDENT,
+            block.children.iter().map(local_full_key),
+        );
     }
     out
 }
 
-/// A local block with its list children, as the file spells it, for writing.
+/// A local block with its list children, as the file spells it, for writing. The children are
+/// indented to the item's content column so they stay inside it (`-   x` or `10. x` puts its
+/// content past the second column).
 fn local_full(block: &LocalBlock) -> String {
     let mut out = block.source.clone();
     if is_list_item(&block.kind) {
-        indent_children(&mut out, block.children.iter().map(local_full));
+        indent_children(
+            &mut out,
+            parse::list_content_column(&block.source),
+            block.children.iter().map(local_full),
+        );
     }
     out
 }
@@ -270,6 +292,7 @@ fn local_children(block: &LocalBlock) -> Vec<String> {
 fn remote_out(block: &RenderedBlock) -> Out {
     Out::Block {
         markdown: block.markdown.clone(),
+        indent: REMOTE_INDENT,
         children: block.children.iter().map(remote_out).collect(),
     }
 }
@@ -282,6 +305,7 @@ fn local_out(block: &LocalBlock) -> Out {
     };
     Out::Block {
         markdown: block.source.clone(),
+        indent: parse::list_content_column(&block.source),
         children,
     }
 }
@@ -465,10 +489,13 @@ impl Lists<'_> {
         let local_changed = local.kind != base.kind || local.text_key != base.markdown;
         let remote_changed = remote.kind != base.kind || remote.markdown != base.markdown;
         let same_change = local.kind == remote.kind && local.text_key == remote.markdown;
-        let markdown = if !local_changed {
-            remote.markdown.clone()
+        let (markdown, indent) = if !local_changed {
+            (remote.markdown.clone(), REMOTE_INDENT)
         } else if !remote_changed || same_change {
-            local.source.clone()
+            (
+                local.source.clone(),
+                parse::list_content_column(&local.source),
+            )
         } else {
             return conflict(local_full(local), remote.full_markdown(), counts);
         };
@@ -486,7 +513,11 @@ impl Lists<'_> {
         if moved || local_changed {
             counts.merged += 1;
         }
-        Out::Block { markdown, children }
+        Out::Block {
+            markdown,
+            indent,
+            children,
+        }
     }
 
     /// One gap: remote additions `adds` and the local entries placed there. A local addition equal
@@ -548,6 +579,7 @@ impl Lists<'_> {
         };
         Out::Block {
             markdown: remote.markdown.clone(),
+            indent: REMOTE_INDENT,
             children,
         }
     }

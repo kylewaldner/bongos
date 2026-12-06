@@ -1,5 +1,6 @@
 use crate::id::BlockId;
 use crate::merge::{self, MergeOutcome, has_conflict_markers};
+use crate::parse;
 use crate::placeholder::placeholder_link;
 use crate::render::{Rendered, RenderedBlock};
 use crate::snapshot::{Snapshot, SnapshotBlock, local_hash};
@@ -530,6 +531,46 @@ fn an_unchanged_title_with_extra_spaces_is_not_a_local_edit() {
         merge::three_way(&snapshot(&base), &local, &remote),
         clean(local.clone(), 1)
     );
+}
+
+#[test]
+fn local_items_with_a_wide_marker_keep_their_children_nested() {
+    let children = || vec![bullet(11, "child alpha beta", Vec::new())];
+    let base = page("Page", vec![bullet(1, "parent one two", children())]);
+    let remote = page("Page", vec![bullet(1, "parent one two", children())]);
+    let local = edit(
+        &base.markdown,
+        "- parent one two\n  - child",
+        "-   parent one two *y*\n    - child",
+    );
+    let outcome = merge::three_way(&snapshot(&base), &local, &remote);
+    assert_eq!(
+        outcome,
+        clean(
+            "# Page\n\n-   parent one two *y*\n    - child alpha beta\n".to_string(),
+            1
+        )
+    );
+    let merged = parse::document(&outcome.markdown).blocks;
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].children.len(), 1);
+
+    let local = format!("{}\n10. parent ten\n    - kid one\n", base.markdown);
+    let outcome = merge::three_way(&snapshot(&base), &local, &remote);
+    assert_eq!(outcome, clean(local, 1));
+    let merged = parse::document(&outcome.markdown).blocks;
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[1].children.len(), 1);
+}
+
+#[test]
+fn a_local_indented_code_block_stays_code() {
+    let base = page("Page", three());
+    let local = format!("{}\n    a\n    *b*\n", base.markdown);
+    let outcome = merge::three_way(&snapshot(&base), &local, &page("Page", three()));
+    assert_eq!(outcome, clean(local, 1));
+    let merged = parse::document(&outcome.markdown).blocks;
+    assert_eq!(merged[3].kind, BlockKind::Code);
 }
 
 #[test]
