@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::enforcement::{
-    PolicyFiles, StreamToolUse, Tally, codex_refusal, consents, disabling_extra_arg,
+    PolicyFiles, PolicyStart, StreamToolUse, Tally, codex_refusal, consents, disabling_extra_arg,
     extra_arg_refusal, hook_command, prove, settings_json, stream_tool_uses, unpaired,
     write_try_files,
 };
@@ -78,12 +78,27 @@ fn line(tool: &str, id: Option<&str>, decision: &str, rule: Option<&str>) -> Log
     }
 }
 
+/// A call that ran (its stream holds a result that is no error).
 fn tool_use(name: &str, id: Option<&str>) -> StreamToolUse {
     StreamToolUse {
         id: id.map(str::to_string),
         name: name.to_string(),
         child: false,
+        ran: true,
     }
+}
+
+/// One user event answering tool use `id`, as an error when `is_error`.
+fn result(id: &str, is_error: bool) -> String {
+    json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{ "type": "tool_result", "tool_use_id": id, "content": "out", "is_error": is_error }],
+        },
+        "session_id": "sess-1",
+    })
+    .to_string()
 }
 
 /// One assistant event with these `(id, name)` tool uses, under `parent` for a child agent.
@@ -249,7 +264,7 @@ fn a_yes_consents_and_anything_else_does_not() {
 }
 
 #[test]
-fn the_stream_tool_uses_are_read_in_order_with_child_calls_marked() {
+fn the_stream_tool_uses_are_read_in_order_with_child_calls_and_calls_that_ran_marked() {
     let dir = TempDir::new().unwrap();
     let stream = dir.path().join("stream.jsonl");
     let text = [
@@ -259,20 +274,47 @@ fn the_stream_tool_uses_are_read_in_order_with_child_calls_marked() {
         assistant(&[("toolu_3", "Read")], Some("toolu_2")),
         r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1"}]}}"#
             .to_string(),
+        result("toolu_3", true),
     ]
     .join("\n");
     std::fs::write(&stream, text).unwrap();
+    // toolu_1 has a result that is no error; toolu_2 has none, toolu_3 an error.
     assert_eq!(
         stream_tool_uses(&stream),
         vec![
             tool_use("Bash", Some("toolu_1")),
-            tool_use("Task", Some("toolu_2")),
+            StreamToolUse {
+                ran: false,
+                ..tool_use("Task", Some("toolu_2"))
+            },
             StreamToolUse {
                 child: true,
+                ran: false,
                 ..tool_use("Read", Some("toolu_3"))
             },
         ]
     );
+}
+
+#[test]
+fn a_call_that_did_not_run_needs_no_hook_line() {
+    let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
+    let stream = dir.path().join("stream.jsonl");
+    // The CLI rejected toolu_1 before its hooks (an error result), and a kill cut toolu_2 off
+    // before any result: neither ran, and the hook saw neither.
+    std::fs::write(
+        &stream,
+        [
+            assistant(&[("toolu_1", "Bash")], None),
+            result("toolu_1", true),
+            assistant(&[("toolu_2", "Write")], None),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    assert_eq!(proof.unpaired, Vec::new());
+    assert_eq!(proof.unenforced_detail(), None);
 }
 
 #[test]
@@ -332,25 +374,69 @@ fn a_tool_use_with_no_hook_line_is_named_by_the_proof() {
     let stream = dir.path().join("stream.jsonl");
     std::fs::write(
         &stream,
-        assistant(&[("toolu_1", "Bash"), ("toolu_2", "Write")], None),
+        [
+            assistant(&[("toolu_1", "Bash"), ("toolu_2", "Write")], None),
+            result("toolu_1", false),
+            result("toolu_2", false),
+        ]
+        .join("\n"),
     )
     .unwrap();
-    // The hook ran for the Bash call only.
+    // Both calls ran; the hook ran for the Bash call only.
     let output = run_hook(
         dir.path(),
         &hook_input("Bash", json!({ "command": "ls" }), "toolu_1", None),
     );
     assert_eq!(output.code, 0);
-    let proof = prove(dir.path(), &stream).unwrap();
+    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
     assert_eq!(proof.mode, Mode::Enforce);
     assert_eq!(proof.unpaired, vec![tool_use("Write", Some("toolu_2"))]);
     assert_eq!(
         proof.unenforced_detail().as_deref(),
         Some("tool Write ran with no policy hook line (tool use toolu_2)")
     );
-    // A try with no policy file ran under no policy: there is nothing to prove.
-    let bare = TempDir::new().unwrap();
-    assert_eq!(prove(bare.path(), &stream), None);
+}
+
+/// The runner's record of an enforce-mode start in `dir`.
+fn enforced(dir: &Path) -> PolicyStart {
+    PolicyStart::of(dir, Mode::Enforce)
+}
+
+#[test]
+fn the_proof_takes_the_mode_the_runner_started_with_and_flags_a_changed_or_missing_policy_file() {
+    let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
+    let stream = dir.path().join("stream.jsonl");
+    std::fs::write(&stream, "").unwrap();
+    assert_eq!(prove(&enforced(dir.path()), dir.path(), &stream).file_problem, None);
+
+    // The agent rewrote `policy.json` to audit mode: the proof keeps the runner's enforce mode
+    // and names the change.
+    let location = PolicyFiles::location(dir.path());
+    let mut file: PolicyFile =
+        serde_json::from_str(&std::fs::read_to_string(&location).unwrap()).unwrap();
+    file.mode = Mode::Audit;
+    std::fs::write(&location, serde_json::to_string(&file).unwrap()).unwrap();
+    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    assert_eq!(proof.mode, Mode::Enforce);
+    assert_eq!(
+        proof.unenforced_detail(),
+        Some(format!(
+            "the try's policy file {} was changed to audit mode",
+            location.display()
+        ))
+    );
+
+    // Unreadable, then missing.
+    std::fs::write(&location, "not json").unwrap();
+    let detail = prove(&enforced(dir.path()), dir.path(), &stream)
+        .unenforced_detail()
+        .unwrap();
+    assert!(detail.contains("cannot be read"), "{detail}");
+    std::fs::remove_file(&location).unwrap();
+    let detail = prove(&enforced(dir.path()), dir.path(), &stream)
+        .unenforced_detail()
+        .unwrap();
+    assert!(detail.contains("cannot be read"), "{detail}");
 }
 
 #[test]
@@ -387,11 +473,13 @@ fn a_task_child_call_goes_through_the_hook_and_pairs_with_its_line() {
         [
             assistant(&[("toolu_1", "Task")], None),
             assistant(&[("toolu_2", "Bash")], Some("toolu_1")),
+            result("toolu_2", true),
+            result("toolu_1", false),
         ]
         .join("\n"),
     )
     .unwrap();
-    let proof = prove(dir.path(), &stream).unwrap();
+    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
     assert_eq!(proof.unpaired, Vec::new());
     let logged = hook::read_log(&PolicyFiles::log(dir.path()));
     assert_eq!(logged[1].agent_id.as_deref(), Some("agent-7"));

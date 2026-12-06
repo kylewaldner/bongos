@@ -96,6 +96,7 @@ fn proof(mode: Mode, unpaired: Vec<StreamToolUse>, tally: Tally) -> Proof {
         mode,
         tally,
         unpaired,
+        file_problem: None,
     }
 }
 
@@ -104,7 +105,77 @@ fn bash_without_line() -> Vec<StreamToolUse> {
         id: Some("toolu_7".to_string()),
         name: "Bash".to_string(),
         child: false,
+        ran: true,
     }]
+}
+
+#[test]
+fn a_usage_limited_try_with_a_call_without_a_hook_line_keeps_its_usage_limit() {
+    let mut bench = Bench::new();
+    bench
+        .runtime
+        .runner_mut()
+        .limit("work", 1, Some("2026-03-04T06:00:00Z"))
+        .script("work", json!({ "summary": "done" }));
+    bench.proof(
+        1,
+        proof(Mode::Enforce, bash_without_line(), Tally::default()),
+    );
+    bench.add(true);
+    bench.settle();
+    let events = bench.events();
+    let first = events
+        .iter()
+        .find_map(|event| match event {
+            Event::NodeFinished {
+                try_number: 1,
+                failure,
+                ..
+            } => Some(failure.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(first.unwrap().reason, FailureReason::UsageLimit);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::UsageLimited { resets_at: Some(at), .. } if at == "2026-03-04T06:00:00Z"
+        )),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_try_the_policy_stopped_is_not_failed_for_a_call_without_a_hook_line() {
+    let mut bench = Bench::new();
+    bench
+        .runtime
+        .runner_mut()
+        .script("work", json!({ "summary": "done" }));
+    let stopped = Tally {
+        stopped: 1,
+        ..Tally::default()
+    };
+    bench.proof(1, proof(Mode::Enforce, bash_without_line(), stopped));
+    bench.runtime.runner_mut().policy_stops.insert(
+        ("work".to_string(), 1),
+        "secret pattern 1 matched".to_string(),
+    );
+    bench.add(true);
+    bench.settle();
+    let state = bench.state();
+    let finished = state
+        .finished
+        .iter()
+        .find(|finished| finished.key == work() && finished.try_number == 1)
+        .unwrap();
+    assert!(
+        finished
+            .failure
+            .as_ref()
+            .is_none_or(|failure| failure.reason != FailureReason::PolicyUnenforced),
+        "{finished:?}"
+    );
 }
 
 #[test]

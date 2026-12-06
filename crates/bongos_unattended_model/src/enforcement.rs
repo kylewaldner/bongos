@@ -5,9 +5,10 @@
 //! - What refuses a start (fail closed): an extra argument that turns hooks off
 //!   ([`disabling_extra_arg`]) under any rule, and a runner that cannot run the hook under a rule
 //!   that refuses, asks or stops ([`codex_blocker`]); built-in rules count for both.
-//! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` pairs with a
-//!   line of `policy.jsonl`, by `tool_use_id` when the line has one, else by order and tool name.
-//!   A call with no line ran without the hook. The lines are summed into a [`Tally`].
+//! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` that ran (a
+//!   `tool_result` that is no error answers it) pairs with a line of `policy.jsonl`, by
+//!   `tool_use_id` when the line has one, else by order and tool name. A call that ran with no
+//!   line ran without the hook. The lines are summed into a [`Tally`].
 //!
 //! A rule "is declared" when a project, workflow or node states it; a refusal names a declared
 //! rule when one applies, else a built-in one.
@@ -194,15 +195,20 @@ pub struct StreamToolUse {
     pub name: String,
     /// A call of a Task-tool child agent (its event names a parent tool use).
     pub child: bool,
+    /// The stream holds a `tool_result` for it that is no error: the call ran. A call the CLI
+    /// rejected before its hooks (an error result) or one cut off by a kill (no result) did not.
+    pub ran: bool,
 }
 
-/// The `tool_use` blocks of the assistant events of a stream, in order; lines that are not JSON
-/// are skipped. Read line by line, so a long stream is never held whole.
+/// The `tool_use` blocks of the assistant events of a stream, in order, each marked `ran` when a
+/// later `tool_result` that is no error answers it; lines that are not JSON are skipped. Read
+/// line by line, so a long stream is never held whole.
 pub fn stream_tool_uses(stream: &Path) -> Vec<StreamToolUse> {
     let Ok(file) = File::open(stream) else {
         return Vec::new();
     };
     let mut uses = Vec::new();
+    let mut ran = std::collections::BTreeSet::new();
     let mut reader = std::io::BufReader::new(file);
     let mut buffer = Vec::new();
     loop {
@@ -212,16 +218,46 @@ pub fn stream_tool_uses(stream: &Path) -> Vec<StreamToolUse> {
             Ok(_) => {}
         }
         let line = String::from_utf8_lossy(&buffer);
-        uses.extend(tool_uses_of_line(line.trim_end()));
+        let Ok(event) = serde_json::from_str::<Value>(line.trim_end()) else {
+            continue;
+        };
+        uses.extend(tool_uses_of_event(&event));
+        ran.extend(ran_results_of_event(&event));
+    }
+    for tool_use in &mut uses {
+        tool_use.ran = tool_use.id.as_ref().is_some_and(|id| ran.contains(id));
     }
     uses
 }
 
-/// The `tool_use` blocks of one stream line.
-pub fn tool_uses_of_line(line: &str) -> Vec<StreamToolUse> {
-    let Ok(event) = serde_json::from_str::<Value>(line) else {
+/// The `tool_use_id`s of the `tool_result` blocks of a user event that are no error.
+fn ran_results_of_event(event: &Value) -> Vec<String> {
+    if event.get("type").and_then(Value::as_str) != Some("user") {
         return Vec::new();
-    };
+    }
+    event
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .map(|content| {
+            content
+                .iter()
+                .filter(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_result")
+                        && !block
+                            .get("is_error")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                })
+                .filter_map(|block| block.get("tool_use_id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `tool_use` blocks of one assistant event, none marked `ran` yet.
+fn tool_uses_of_event(event: &Value) -> Vec<StreamToolUse> {
     if event.get("type").and_then(Value::as_str) != Some("assistant") {
         return Vec::new();
     }
@@ -244,15 +280,17 @@ pub fn tool_uses_of_line(line: &str) -> Vec<StreamToolUse> {
                         .unwrap_or_default()
                         .to_string(),
                     child,
+                    ran: false,
                 })
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// The stream's tool uses that pair with no line of the hook's log: first by `tool_use_id`, then
-/// the rest in order, each with the first later unused line naming the same tool. Exempt tools
-/// ([`EXEMPT_TOOLS`]) need no line.
+/// The stream's tool uses that ran ([`StreamToolUse::ran`]) and pair with no line of the hook's
+/// log: first by `tool_use_id`, then the rest in order, each with the first later unused line
+/// naming the same tool. Exempt tools ([`EXEMPT_TOOLS`]) need no line, and neither does a call
+/// that did not run (the CLI rejected it before its hooks, or a kill cut it off).
 pub fn unpaired(uses: &[StreamToolUse], lines: &[LogLine]) -> Vec<StreamToolUse> {
     let mut used = vec![false; lines.len()];
     let mut pending = Vec::new();
@@ -283,7 +321,8 @@ pub fn unpaired(uses: &[StreamToolUse], lines: &[LogLine]) -> Vec<StreamToolUse>
                 used[index] = true;
                 cursor = index + 1;
             }
-            None => missing.push(tool_use.clone()),
+            None if tool_use.ran => missing.push(tool_use.clone()),
+            None => {}
         }
     }
     missing
@@ -344,6 +383,26 @@ impl Tally {
     }
 }
 
+/// What the runner itself recorded when it started a try under a policy: the mode it wrote and
+/// the hook's log. The proof takes these from the runner, never from the `policy.json` the
+/// agent could have rewritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyStart {
+    pub mode: Mode,
+    pub log: PathBuf,
+}
+
+impl PolicyStart {
+    /// The start of a try in `mode` whose record directory is `try_dir`, as
+    /// [`write_try_files`] writes it.
+    pub fn of(try_dir: &Path, mode: Mode) -> Self {
+        Self {
+            mode,
+            log: PolicyFiles::log(try_dir),
+        }
+    }
+}
+
 /// The proof of one try that ran under a policy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proof {
@@ -351,11 +410,18 @@ pub struct Proof {
     pub tally: Tally,
     /// The tool uses of the stream with no hook line.
     pub unpaired: Vec<StreamToolUse>,
+    /// Why the try's `policy.json` cannot be trusted at its end (missing, unreadable, or in
+    /// another mode than the runner wrote); the hook it ran was not the runner's.
+    pub file_problem: Option<String>,
 }
 
 impl Proof {
-    /// The failure detail naming the first call that ran without the hook.
+    /// The failure detail naming what ran without the hook: a policy file that is not the one
+    /// the runner wrote, else the first call with no hook line.
     pub fn unenforced_detail(&self) -> Option<String> {
+        if let Some(problem) = &self.file_problem {
+            return Some(problem.clone());
+        }
         let first = self.unpaired.first()?;
         let child = if first.child { " of a child agent" } else { "" };
         Some(match &first.id {
@@ -368,20 +434,34 @@ impl Proof {
     }
 }
 
-/// The proof of the try whose record directory is `try_dir` and whose stream is `stream`; `None`
-/// when the try ran under no policy (no `policy.json` was written for it).
-pub fn prove(try_dir: &Path, stream: &Path) -> Option<Proof> {
-    let text = std::fs::read_to_string(PolicyFiles::location(try_dir)).ok()?;
-    // A policy file that cannot be read back is proof of nothing: every call is unpaired.
-    let file: Option<PolicyFile> = serde_json::from_str(&text).ok();
-    let mode = file.as_ref().map_or(Mode::Enforce, |file| file.mode);
-    let log = file
-        .and_then(|file| file.log)
-        .unwrap_or_else(|| PolicyFiles::log(try_dir));
-    let lines = read_log(&log);
-    Some(Proof {
-        mode,
+/// The proof of the try the runner started as `start`, whose record directory is `try_dir` and
+/// whose stream is `stream`. The mode and the log are the runner's own; `policy.json` is only
+/// checked: missing, unreadable or in another mode, it is a [`Proof::file_problem`].
+pub fn prove(start: &PolicyStart, try_dir: &Path, stream: &Path) -> Proof {
+    let location = PolicyFiles::location(try_dir);
+    let file_problem = match std::fs::read_to_string(&location) {
+        Err(error) => Some(format!(
+            "the try's policy file {} cannot be read: {error}",
+            location.display()
+        )),
+        Ok(text) => match serde_json::from_str::<PolicyFile>(&text) {
+            Err(error) => Some(format!(
+                "the try's policy file {} cannot be read: {error}",
+                location.display()
+            )),
+            Ok(file) if file.mode != start.mode => Some(format!(
+                "the try's policy file {} was changed to {} mode",
+                location.display(),
+                file.mode.word()
+            )),
+            Ok(_) => None,
+        },
+    };
+    let lines = read_log(&start.log);
+    Proof {
+        mode: start.mode,
         tally: Tally::of(&lines),
         unpaired: unpaired(&stream_tool_uses(stream), &lines),
-    })
+        file_problem,
+    }
 }

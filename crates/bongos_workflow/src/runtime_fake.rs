@@ -328,6 +328,7 @@ impl Runner for FakeRunner {
         _run: &str,
         key: &NodeKey,
         try_number: u32,
+        _start: Option<&bongos_unattended_model::enforcement::PolicyStart>,
     ) -> Option<bongos_unattended_model::enforcement::Proof> {
         self.policy_proofs
             .get(&(key.node.clone(), try_number))

@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
-use bongos_unattended_model::enforcement::{self, SETTINGS_FLAG};
+use bongos_unattended_model::enforcement::{self, PolicyStart, SETTINGS_FLAG};
 use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
@@ -987,6 +987,8 @@ struct Try {
     started: Instant,
     /// The confinement of a confined try, settled once its process group is gone.
     confined: Option<Running>,
+    /// The policy it started under with the hook, for the proof at its end.
+    policy: Option<PolicyStart>,
 }
 
 /// Runs Claude node tries: [`ClaudeRunner::start`], [`ClaudeRunner::poll`] and
@@ -1056,7 +1058,7 @@ impl ClaudeRunner {
             )
         };
         fs::create_dir_all(&node.try_dir).map_err(io)?;
-        match &node.policy {
+        let policy_start = match &node.policy {
             Some(policy) if self.cli.runs_hook(&node) => {
                 let Some(program) = &policy.hook_program else {
                     return Err(refuse(
@@ -1071,13 +1073,17 @@ impl ClaudeRunner {
                     &settings_file(&node.try_dir),
                 )
                 .map_err(io)?;
+                Some(PolicyStart::of(&node.try_dir, policy.mode()))
             }
-            Some(_) => log::warn!(
-                "workflows: {key} runs without its audit-mode policy hook: {}",
-                lacks(&self.cli.caps, SETTINGS_FLAG)
-            ),
-            None => {}
-        }
+            Some(_) => {
+                log::warn!(
+                    "workflows: {key} runs without its audit-mode policy hook: {}",
+                    lacks(&self.cli.caps, SETTINGS_FLAG)
+                );
+                None
+            }
+            None => None,
+        };
         let prompt_file = node.try_dir.join(PROMPT_FILE);
         let system_file = node.try_dir.join(SYSTEM_FILE);
         fs::write(&prompt_file, &node.prompt).map_err(io)?;
@@ -1156,6 +1162,7 @@ impl ClaudeRunner {
                 node,
                 started: Instant::now(),
                 confined,
+                policy: policy_start,
             },
             process,
         ));
@@ -1284,6 +1291,7 @@ impl ClaudeRunner {
                 tokens: classified.tokens,
                 limit: classified.limit,
                 session_lost: classified.session_lost,
+                policy: entry.policy,
             },
         }
     }

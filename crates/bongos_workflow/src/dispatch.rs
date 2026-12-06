@@ -419,13 +419,17 @@ impl Runner for AppRunner {
         run: &str,
         key: &NodeKey,
         try_number: u32,
+        start: Option<&bongos_unattended_model::enforcement::PolicyStart>,
     ) -> Option<bongos_unattended_model::enforcement::Proof> {
+        // Only a try the runner started with the hook has a proof to give.
+        let start = start?;
         let binding = self.bindings.get(run)?;
         let try_dir = crate::run_view::try_dir(&binding.attempt_dir, key, try_number);
-        bongos_unattended_model::enforcement::prove(
+        Some(bongos_unattended_model::enforcement::prove(
+            start,
             &try_dir,
             &try_dir.join(crate::runner_claude::STREAM_FILE),
-        )
+        ))
     }
 
     /// Runs the process in its own session, in `request.dir` or the run's worktree, its

@@ -61,7 +61,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_unattended_model::enforcement::Proof;
+use bongos_unattended_model::enforcement::{PolicyStart, Proof};
 use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
@@ -154,6 +154,9 @@ pub struct AgentEnd {
     /// The session it resumed could not be found or loaded, with what the agent said: the key
     /// reruns from its start.
     pub session_lost: Option<String>,
+    /// The policy the runner started it under with the hook, as the runner recorded the start;
+    /// `None` when it ran with no hook.
+    pub policy: Option<PolicyStart>,
 }
 
 /// The usage limit a try stopped at: whose, and when it resets (RFC 3339) when the agent said.
@@ -451,10 +454,16 @@ pub trait Runner {
         None
     }
 
-    /// The proof that try `try_number` of `key` of `run` ran under its tool-call policy: every
-    /// `tool_use` of its stream paired with a hook line, and the hook's lines summed. `None` when
-    /// the try ran under no policy.
-    fn policy_proof(&mut self, _run: &str, _key: &NodeKey, _try_number: u32) -> Option<Proof> {
+    /// The proof that try `try_number` of `key` of `run`, which the runner started as `start`,
+    /// ran under its tool-call policy: every `tool_use` of its stream that ran paired with a
+    /// hook line, and the hook's lines summed. `None` when the try ran under no policy.
+    fn policy_proof(
+        &mut self,
+        _run: &str,
+        _key: &NodeKey,
+        _try_number: u32,
+        _start: Option<&PolicyStart>,
+    ) -> Option<Proof> {
         None
     }
 
@@ -527,8 +536,14 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
         (**self).policy_stop(run, key, try_number)
     }
 
-    fn policy_proof(&mut self, run: &str, key: &NodeKey, try_number: u32) -> Option<Proof> {
-        (**self).policy_proof(run, key, try_number)
+    fn policy_proof(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        start: Option<&PolicyStart>,
+    ) -> Option<Proof> {
+        (**self).policy_proof(run, key, try_number, start)
     }
 
     fn start_process(
@@ -2933,13 +2948,25 @@ impl<R: Runner> Runtime<R> {
                 node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
             });
         let proof = if is_agent {
-            self.runner
-                .policy_proof(&id, &finish.key, finish.try_number)
+            self.runner.policy_proof(
+                &id,
+                &finish.key,
+                finish.try_number,
+                finish.agent.policy.as_ref(),
+            )
         } else {
             None
         };
         if let Some(detail) = proof.as_ref().and_then(Proof::unenforced_detail) {
-            if proof
+            // A try that stopped at its usage limit or at a policy stop keeps that outcome: the
+            // limit's wait and the stop list's `secret` item come from it.
+            let kept = matches!(
+                &finish.outcome,
+                Err(failure) if failure.reason == FailureReason::UsageLimit
+            ) || proof.as_ref().is_some_and(|proof| proof.tally.stopped > 0);
+            if kept {
+                log::warn!("workflows: run {id} step {}: {detail}", finish.key);
+            } else if proof
                 .as_ref()
                 .is_some_and(|proof| proof.mode == PolicyMode::Enforce)
             {
@@ -2983,6 +3010,7 @@ impl<R: Runner> Runtime<R> {
             tokens,
             limit,
             session_lost,
+            policy: _,
         } = finish.agent;
         let run = &mut self.runs[index];
         run.append(Event::NodeFinished {
