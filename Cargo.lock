@@ -3319,6 +3319,8 @@ name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_checks",
+ "bongos_checks_model",
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
@@ -3342,6 +3344,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "tempfile",
  "toml 0.8.23",
  "util",
@@ -3361,6 +3364,7 @@ dependencies = [
  "shlex",
  "tempfile",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]

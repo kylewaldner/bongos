@@ -21,6 +21,7 @@ serde_json.workspace = true
 shell_command_parser.workspace = true
 shlex.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

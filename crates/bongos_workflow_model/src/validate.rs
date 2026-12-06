@@ -219,6 +219,7 @@ pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Pr => "pr",
         Outcome::Document => "document",
         Outcome::Tasks => "tasks",
+        Outcome::MergedPr => "merged_pr",
     }
 }
 

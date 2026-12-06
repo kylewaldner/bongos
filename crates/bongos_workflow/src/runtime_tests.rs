@@ -1075,3 +1075,57 @@ fn two_runtimes_on_one_log_append_after_each_other_without_overwriting() {
         ]
     );
 }
+
+#[test]
+fn a_routed_try_records_its_route_just_before_it_starts() {
+    use bongos_workflow_model::record::{Route, RoutedTry};
+    let temp = TempDir::new().unwrap();
+    let routed = RoutedTry {
+        route: Route {
+            tier: "light".to_string(),
+            runner: "claude".to_string(),
+            model: Some("m-light".to_string()),
+            effort: None,
+            rule: "cheap work".to_string(),
+            escalated_from: None,
+        },
+        commit: "c1".to_string(),
+        effort_dropped: false,
+    };
+    let mut fake = FakeRunner::new();
+    fake.routes.insert("work".to_string(), routed.clone());
+    let mut runtime = runtime(fake);
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    runtime.tick();
+
+    let events = runtime.events(&run_id(1)).unwrap();
+    let routed_at = events
+        .iter()
+        .position(|event| matches!(event, Event::NodeRouted { .. }))
+        .expect("a NodeRouted event");
+    assert!(matches!(events[routed_at + 1], Event::NodeStarted { .. }));
+    assert_eq!(
+        events[routed_at],
+        Event::NodeRouted {
+            key: key("work"),
+            route: routed.route.clone(),
+            commit: "c1".to_string(),
+            effort_dropped: false,
+        }
+    );
+    assert_eq!(runtime.runner().routed_starts[0].1, Some(routed));
+}
+
+#[test]
+fn an_unrouted_try_records_no_route() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    runtime.tick();
+    let events = runtime.events(&run_id(1)).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::NodeRouted { .. }))
+    );
+}

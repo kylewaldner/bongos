@@ -181,6 +181,7 @@ fn chip(outcome: &RunOutcome) -> &'static str {
         RunOutcome::Pr { .. } => "pr",
         RunOutcome::Document { .. } => "document",
         RunOutcome::Tasks { .. } => "tasks",
+        RunOutcome::MergedPr { .. } => "merged pr",
     }
 }
 

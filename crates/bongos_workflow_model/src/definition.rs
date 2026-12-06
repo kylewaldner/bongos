@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::failure::{FailureClass, FailureWait};
@@ -31,6 +31,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "graph_edits",
     "failure_reasons",
     "result",
+    "verify",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -56,6 +57,9 @@ const NODE_KEYS: &[&str] = &[
     "max_minutes",
     "retries",
     "needs",
+    "tier",
+    "step_kind",
+    "risk",
 ];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
@@ -128,6 +132,26 @@ pub struct Definition {
     pub failure_reasons: Vec<FailureReasonDecl>,
     /// How a Claude agent node hands its result back (`result`).
     pub result: ResultMode,
+    /// The `[verify]` table: what checks an unattended run's success end besides the engine's
+    /// own checks; `None` when absent.
+    pub verify: Option<VerifyDecl>,
+}
+
+/// The `[verify]` table of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyDecl {
+    /// `program = "<script>"`: a Python script, relative to the workflow's directory, run at a
+    /// success end as a program step whose result names its `verdict` (`pass`, `fail` or
+    /// `no_verdict`) and may give a `summary`.
+    pub program: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawVerify {
+    #[serde(default)]
+    program: Option<String>,
 }
 
 /// How an agent's result reaches the engine (`result`).
@@ -304,6 +328,50 @@ pub enum AgentKind {
     Codex,
 }
 
+/// What a step does, which model routing reads (`step_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Triage,
+    EditDocs,
+    EditCode,
+    Review,
+    Judge,
+    Heal,
+}
+
+impl StepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepKind::Triage => "triage",
+            StepKind::EditDocs => "edit_docs",
+            StepKind::EditCode => "edit_code",
+            StepKind::Review => "review",
+            StepKind::Judge => "judge",
+            StepKind::Heal => "heal",
+        }
+    }
+}
+
+/// How much a step's mistakes cost, which model routing reads (`risk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    Normal,
+    High,
+}
+
+impl Risk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Normal => "normal",
+            Risk::High => "high",
+        }
+    }
+}
+
 /// The keys a node may set and `[defaults]` supplies to every node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -366,6 +434,12 @@ pub struct Node {
     /// `{ pool, mode, count }` table, or an array of them). The pools feature reads it; without
     /// it, validation refuses a node that has it, so it is never silently ignored.
     pub needs: Option<Located<toml::Value>>,
+    /// `tier`: a tier name of the routing table, or `auto` to let the rules choose.
+    pub tier: Option<Located<String>>,
+    /// `step_kind`: what the step does, for model routing.
+    pub step_kind: Option<Located<StepKind>>,
+    /// `risk`: how much the step's mistakes cost, for model routing.
+    pub risk: Option<Located<Risk>>,
     pub settings: Settings,
 }
 
@@ -467,6 +541,9 @@ pub enum Outcome {
     Pr,
     Document,
     Tasks,
+    /// A pull request the run claims is merged: a success end checks it is (`gh pr view`).
+    #[serde(rename = "merged_pr")]
+    MergedPr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -542,6 +619,8 @@ struct RawDefinition {
     failure_reasons: HashMap<String, Spanned<RawFailureReason>>,
     #[serde(default)]
     result: Option<Spanned<String>>,
+    #[serde(default)]
+    verify: Option<Spanned<RawVerify>>,
 }
 
 #[derive(Deserialize)]
@@ -658,6 +737,9 @@ struct RawNode {
     gate: Option<Spanned<RawGate>>,
     polls: Option<Polls>,
     needs: Option<Spanned<toml::Value>>,
+    tier: Option<Spanned<String>>,
+    step_kind: Option<Spanned<StepKind>>,
+    risk: Option<Spanned<Risk>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -849,6 +931,17 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         }
     };
 
+    let verify = raw.verify.map(|decl| {
+        let line = lines.line_of(&decl);
+        VerifyDecl {
+            program: decl
+                .into_inner()
+                .program
+                .filter(|program| !program.trim().is_empty()),
+            line,
+        }
+    });
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -865,6 +958,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         graph_edits,
         failure_reasons,
         result,
+        verify,
     })
 }
 
@@ -1095,6 +1189,9 @@ fn convert_node(
         }),
         polls: raw.polls,
         needs: raw.needs.map(|needs| located(needs, lines)),
+        tier: raw.tier.map(|tier| located(tier, lines)),
+        step_kind: raw.step_kind.map(|kind| located(kind, lines)),
+        risk: raw.risk.map(|risk| located(risk, lines)),
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,

@@ -299,3 +299,88 @@ fn verify_wait_of_the_whole_run_wins_at_load_and_its_clear_reenters_settling() {
     );
     assert!(!reloaded.is_queued(&run_id(1)));
 }
+
+/// A runtime like [`one_slot`] with `runs` run slots and one session slot.
+fn one_session(runs: u32) -> Runtime<FakeRunner> {
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner.hold_processes = true;
+    let limits = Limits {
+        max_concurrent_runs: runs,
+        max_concurrent_sessions: Some(1),
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner);
+    runtime.hold_success(true);
+    runtime
+}
+
+#[test]
+fn verify_process_takes_a_run_slot_but_no_session_slot() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = one_session(2);
+    at_end(&mut runtime, temp.path());
+    let _receiver = runtime.request_process(&run_id(1), request()).unwrap();
+    runtime.tick();
+    assert_eq!(runtime.in_flight(&run_id(1)), [NodeKey::verify_pre()]);
+
+    // The one session slot is free while the process runs: run 2's agent starts.
+    runtime.add(spec(temp.path(), 2)).unwrap();
+    runtime.tick();
+    assert!(!runtime.is_queued(&run_id(2)));
+    assert_eq!(runtime.runner().started.len(), 2, "run 2's work started");
+}
+
+#[test]
+fn verify_wait_at_pre_with_no_process_holds_no_run_slot_and_no_session_slot() {
+    let temp = TempDir::new().unwrap();
+    // One run slot and one session slot.
+    let mut runtime = one_session(1);
+    at_end(&mut runtime, temp.path());
+    let failure = Failure::new(FailureReason::NetworkUnavailable, None, "github.com");
+    let wait = EnvWait::for_failure(&failure, WaitAction::Wait, "2026-01-02T03:04:05Z");
+    runtime
+        .settle(&run_id(1), Settlement::EnvWait(wait))
+        .unwrap();
+    assert!(runtime.in_flight(&run_id(1)).is_empty());
+
+    runtime.add(spec(temp.path(), 2)).unwrap();
+    runtime.tick();
+    assert!(
+        !runtime.is_queued(&run_id(2)),
+        "the waiting run holds no run slot"
+    );
+    assert_eq!(
+        runtime.runner().started.len(),
+        2,
+        "and no session slot: run 2's agent started"
+    );
+    assert!(
+        runtime
+            .state(&run_id(1))
+            .unwrap()
+            .env_waits
+            .contains_key(&None),
+        "run 1 still waits"
+    );
+}
+
+#[test]
+fn verify_process_stopped_by_an_interrupt_offers_the_run_for_settling_again() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = one_slot();
+    at_end(&mut runtime, temp.path());
+    let mut receiver = runtime.request_process(&run_id(1), request()).unwrap();
+    runtime.tick();
+    assert!(runtime.take_settling().is_empty());
+
+    runtime.interrupt_runs(&[run_id(1)]);
+    assert_eq!(runtime.process_stops(&run_id(1)), 1);
+    assert!(matches!(receiver.try_recv(), Err(oneshot::Canceled)));
+    assert_eq!(
+        runtime.take_settling(),
+        [run_id(1)],
+        "its phase runs again, with no reload"
+    );
+    assert!(runtime.in_flight(&run_id(1)).is_empty());
+}

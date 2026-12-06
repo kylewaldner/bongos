@@ -74,6 +74,10 @@ pub struct FakeRunner {
     pub processes_started: Vec<(String, ProcessRequest)>,
     /// Verification processes finish only when released, even with `auto_finish`.
     pub hold_processes: bool,
+    /// Where each node's tries are routed ([`Runner::route`]); a node with no entry is not.
+    pub routes: BTreeMap<String, bongos_workflow_model::RoutedTry>,
+    /// The route every start was handed (`None` for none), in order.
+    pub routed_starts: Vec<(NodeKey, Option<bongos_workflow_model::RoutedTry>)>,
     /// The reset time a node's scripted `UsageLimit` failures report.
     resets: BTreeMap<String, Option<String>>,
     /// Resumed tries of each node still to find their session lost.
@@ -282,6 +286,8 @@ impl Runner for FakeRunner {
                 Launch::Refuse { message } => return fail(FailureReason::SandboxRefused, message),
             }
         }
+        self.routed_starts
+            .push((node.key.clone(), node.routed.clone()));
         self.resumes.push((node.key.clone(), node.resume.clone()));
         self.replies.push((node.key.clone(), node.reply.clone()));
         let record = self.start(node.run, node.definition, node.key, node.try_number)?;
@@ -289,6 +295,16 @@ impl Runner for FakeRunner {
             last.resumed = node.resume.clone();
         }
         Ok(record)
+    }
+
+    fn route(
+        &mut self,
+        _run: &str,
+        _definition: &Definition,
+        key: &NodeKey,
+        _state: &bongos_workflow_model::RunState,
+    ) -> Option<bongos_workflow_model::RoutedTry> {
+        self.routes.get(&key.node).cloned()
     }
 
     fn can_resume(&self, _definition: &Definition, _key: &NodeKey) -> bool {

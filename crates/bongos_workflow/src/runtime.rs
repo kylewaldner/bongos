@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
-use bongos_workflow_model::record::{RunningNode, StartedBy};
+use bongos_workflow_model::record::{RoutedTry, RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
@@ -351,6 +351,8 @@ pub struct NodeStart<'a> {
     /// `text` when it resumes its session, else its `answered` appended to its prompt under
     /// "Answered:". `None` for any other try.
     pub reply: Option<Reply>,
+    /// Where model routing sent this try ([`Runner::route`]); `None` when it is not routed.
+    pub routed: Option<RoutedTry>,
 }
 
 /// A process a check of a run's success end asks the runtime to run
@@ -403,6 +405,19 @@ pub trait Runner {
     /// under; the default reads no setting.
     fn unsandboxed_mode(&self, _run: &str) -> Mode {
         Mode::default()
+    }
+
+    /// Where model routing sends the next try of the agent node `key`; `None` when nothing is
+    /// routed (no routing source, or not an agent node). The runtime records it before the try's
+    /// `NodeStarted` and hands it to [`Runner::start_node`] as [`NodeStart::routed`].
+    fn route(
+        &mut self,
+        _run: &str,
+        _definition: &Definition,
+        _key: &NodeKey,
+        _state: &RunState,
+    ) -> Option<RoutedTry> {
+        None
     }
 
     /// [`Runner::start`] with the run's state and binding; the runtime calls this one.
@@ -656,7 +671,8 @@ impl LiveRun {
             + 1
     }
 
-    /// The tries in flight that hold a session slot: every one but a checks node's.
+    /// The tries in flight that hold a session slot: every one but a checks node's and the
+    /// verification process's.
     fn sessions(&self) -> usize {
         self.in_flight
             .iter()
@@ -1948,9 +1964,41 @@ impl<R: Runner> Runtime<R> {
 
     /// [`Self::interrupt_all`] for the runs `ids` only: their processes stop and each with a
     /// key in flight gets `Interrupted` and is held. The others keep running.
+    ///
+    /// A run whose verification process this stops for good is offered for settling again (its
+    /// phase runs again from its start), unless the app quits.
     pub fn interrupt_runs(&mut self, ids: &[String]) -> bool {
         let indices: Vec<usize> = ids.iter().filter_map(|id| self.find(id)).collect();
-        self.interrupt_indices(indices)
+        let verifying: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| {
+                let run = &self.runs[*index];
+                run.in_flight.contains(&NodeKey::verify_pre()) || run.process_pending.is_some()
+            })
+            .collect();
+        let changed = self.interrupt_indices(indices);
+        if !self.quitting {
+            for index in verifying {
+                if self.wants_settling(&self.runs[index].id.clone()) {
+                    self.requeue(index);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Whether run `id` is held at its success end for the engine's settlement: its end's
+    /// landing or verification is under way, and nothing else holds it (no gate, wait, halt or
+    /// end).
+    pub fn wants_settling(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|index| {
+            let state = self.runs[index].state();
+            self.hold_success
+                && (state.ending.is_some() || verifying_end(&state))
+                && state.open_gates.is_empty()
+                && !LiveRun::is_held(&state)
+        })
     }
 
     fn interrupt_indices(&mut self, indices: Vec<usize>) -> bool {
@@ -2402,6 +2450,7 @@ impl<R: Runner> Runtime<R> {
         // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
         // else it reruns from its start in a new one.
         let mut resumed: Option<(String, ResumeWhy, u32)> = None;
+        let mut routed: Option<RoutedTry> = None;
         let started = match &builtin {
             Some(builtin) => {
                 let state = run.state();
@@ -2443,6 +2492,7 @@ impl<R: Runner> Runtime<R> {
                         let n = state.resumes.get(&key).copied().unwrap_or(0) + 1;
                         (session, why, n)
                     });
+                routed = self.runner.route(&run.id, &run.definition, &key, &state);
                 self.runner.start_node(NodeStart {
                     run: &run.id,
                     definition: &run.definition,
@@ -2454,6 +2504,7 @@ impl<R: Runner> Runtime<R> {
                     grant,
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                     reply: state.replies.get(&key).cloned(),
+                    routed: routed.clone(),
                 })
             }
         };
@@ -2503,6 +2554,14 @@ impl<R: Runner> Runtime<R> {
                         why,
                     });
                 }
+                if let Some(routed) = routed {
+                    run.append(Event::NodeRouted {
+                        key: key.clone(),
+                        route: routed.route,
+                        commit: routed.commit,
+                        effort_dropped: routed.effort_dropped,
+                    });
+                }
                 run.append(Event::NodeStarted {
                     key: key.clone(),
                     try_number,
@@ -2518,6 +2577,14 @@ impl<R: Runner> Runtime<R> {
                 // The start failed after the admission let it go: what it holds goes now.
                 if let Some(admission) = self.admission.as_mut() {
                     admission.finished(&run.id, &key);
+                }
+                if let Some(routed) = routed {
+                    run.append(Event::NodeRouted {
+                        key: key.clone(),
+                        route: routed.route,
+                        commit: routed.commit,
+                        effort_dropped: routed.effort_dropped,
+                    });
                 }
                 run.append(Event::NodeStarted {
                     key: key.clone(),
@@ -3547,6 +3614,25 @@ impl<R: Runner> Runtime<R> {
             RuntimeError::Io(format!("could not record the end of run {id}: {error}"))
         })
     }
+
+    /// Appends `StartFingerprint { digest }` to run `id`, once per attempt: what its success end
+    /// is compared with. Whether it was written now (not when the attempt has one already).
+    pub fn record_start_fingerprint(
+        &mut self,
+        id: &str,
+        digest: String,
+    ) -> Result<bool, RuntimeError> {
+        let index = self.live(id)?;
+        if self.runs[index].state().start_fingerprint.is_some() {
+            return Ok(false);
+        }
+        self.runs[index]
+            .try_append(Event::StartFingerprint { digest })
+            .map_err(|error| {
+                RuntimeError::Io(format!("could not record the start of run {id}: {error}"))
+            })?;
+        Ok(true)
+    }
 }
 
 /// Whether a run whose state is `state` is held at its success end by its verification
@@ -3620,11 +3706,12 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
 }
 
 /// Whether a try of `key` holds a session slot: every node's but a checks node's, which pools
-/// govern instead.
+/// govern instead, and never the verification process of a success end (no agent session).
 pub fn holds_session(definition: &Definition, key: &NodeKey) -> bool {
-    !definition
-        .node(&key.node)
-        .is_some_and(bongos_workflow_model::definition::Node::is_checks)
+    !key.is_verify()
+        && !definition
+            .node(&key.node)
+            .is_some_and(bongos_workflow_model::definition::Node::is_checks)
 }
 
 /// The scripted runner of the tests, for other crates' tests too with the `test-support` feature.
