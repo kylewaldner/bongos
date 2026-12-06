@@ -128,6 +128,7 @@ fn a_node_gets_the_union_of_the_project_default_the_workflow_and_its_own_rules()
             "count-ls",
             "no-web",
             TASK_UNHOOKED,
+            TASK_UNHOOKED,
         ]
     );
     assert_eq!(policy.rules[3].source, "project policy/default.toml");
@@ -143,7 +144,10 @@ fn with_no_policy_anywhere_a_node_gets_only_the_built_in_rules() {
     let empty = TempDir::new().unwrap();
     let definition = bongos_workflow_model::parse(PLAIN_WORKFLOW).unwrap();
     let policy = node_policy(empty.path(), &definition, "work", &Builtins::default()).unwrap();
-    assert_eq!(ids(&policy.rules), vec![SECRET_PATTERN, TASK_UNHOOKED]);
+    assert_eq!(
+        ids(&policy.rules),
+        vec![SECRET_PATTERN, TASK_UNHOOKED, TASK_UNHOOKED]
+    );
     assert_eq!(policy.mode(None), Mode::Enforce);
 }
 

@@ -21,7 +21,8 @@
 //! lists, subshells, command substitutions), split with the shell parser. A command line that
 //! does not parse, is too long or nests too deep ([`MAX_COMMAND_BYTES`],
 //! [`MAX_COMMAND_NESTING`]), or a simple command whose program is not a plain word (`$cmd`,
-//! `r*`), is refused under any command rule. The built-in `nested-agent` reads wider than the
+//! `r*`), is refused under any command rule. A user command rule checks only the program of each
+//! simple command: it does not look inside wrappers (`env`, `xargs`, `sudo`, `bash -c`). The built-in `nested-agent` reads wider than the
 //! others: see `agent_hit`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +59,8 @@ pub const WRITE_TOOL: &str = "Write";
 pub const EDIT_TOOL: &str = "Edit";
 /// The Claude tool that starts a child agent.
 pub const TASK_TOOL: &str = "Task";
+/// Every name the child-agent tool goes by: `Task`, and `Agent` in newer Claude CLIs.
+pub const CHILD_AGENT_TOOLS: [&str; 2] = [TASK_TOOL, "Agent"];
 /// The Claude tool that asks the person a question.
 pub const ASK_TOOL: &str = "AskUserQuestion";
 
@@ -689,7 +692,7 @@ pub fn effective(
                 ..Match::default()
             },
             Action::Refuse,
-            "use the Task tool for child agents",
+            "use the Task or Agent tool for child agents",
         ));
     }
     rules.push(built_in(
@@ -725,15 +728,17 @@ pub fn effective(
     }
     let strict = rules.iter().any(|rule| rule.action != Action::Count);
     if !builtins.hooks_reach_task_children && strict {
-        rules.push(built_in(
-            TASK_UNHOOKED,
-            Match {
-                tool: Some(TASK_TOOL.to_string()),
-                ..Match::default()
-            },
-            Action::Refuse,
-            "child agents are not covered by this policy on this runner",
-        ));
+        for tool in CHILD_AGENT_TOOLS {
+            rules.push(built_in(
+                TASK_UNHOOKED,
+                Match {
+                    tool: Some(tool.to_string()),
+                    ..Match::default()
+                },
+                Action::Refuse,
+                "child agents are not covered by this policy on this runner",
+            ));
+        }
     }
     rules
 }

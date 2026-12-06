@@ -234,7 +234,7 @@ pub fn judge_progress(start: Option<&str>, end: Option<&str>) -> VerifyStep {
 }
 
 /// The tool names of a Task-tool child (the subagent tool has had both).
-const CHILD_TOOLS: [&str; 2] = ["Task", "Agent"];
+use bongos_unattended_model::policy::CHILD_AGENT_TOOLS as CHILD_TOOLS;
 
 /// Check 5 for one session's stream (`stream.jsonl`): the ids of the Task-tool children it
 /// started (`tool_use`) with no `tool_result`, in the order they started.

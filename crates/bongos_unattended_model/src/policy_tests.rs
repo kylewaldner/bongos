@@ -465,7 +465,13 @@ fn with_no_declared_rules_a_node_gets_only_the_built_in_rules() {
     };
     assert_eq!(
         ids(&effective(&[], &[], &[], &unattended)),
-        vec![NESTED_AGENT, SECRET_PATTERN, NO_ASK_TOOL, TASK_UNHOOKED]
+        vec![
+            NESTED_AGENT,
+            SECRET_PATTERN,
+            NO_ASK_TOOL,
+            TASK_UNHOOKED,
+            TASK_UNHOOKED
+        ]
     );
     let attended = Builtins {
         unattended: false,
@@ -473,7 +479,7 @@ fn with_no_declared_rules_a_node_gets_only_the_built_in_rules() {
     };
     assert_eq!(
         ids(&effective(&[], &[], &[], &attended)),
-        vec![NESTED_AGENT, SECRET_PATTERN, TASK_UNHOOKED]
+        vec![NESTED_AGENT, SECRET_PATTERN, TASK_UNHOOKED, TASK_UNHOOKED]
     );
     let reached = Builtins {
         hooks_reach_task_children: true,
@@ -497,7 +503,7 @@ fn the_built_in_rules_refuse_a_nested_cli_the_question_tool_and_the_task_tool() 
         decide(&rules, &ToolCall::bash("cd sub && claude -p 'do it'")),
         Decision::Refuse {
             rule: NESTED_AGENT.to_string(),
-            message: "use the Task tool for child agents".to_string(),
+            message: "use the Task or Agent tool for child agents".to_string(),
         }
     );
     assert_eq!(
@@ -522,6 +528,25 @@ fn the_built_in_rules_refuse_a_nested_cli_the_question_tool_and_the_task_tool() 
 }
 
 #[test]
+fn the_agent_tool_is_refused_by_task_unhooked_like_the_task_tool() {
+    let builtins = Builtins {
+        runner_command: Some("claude".to_string()),
+        unattended: true,
+        ..Builtins::default()
+    };
+    let rules = Rules::plain(&effective(&[], &[], &[], &builtins));
+    for tool in ["Task", "Agent"] {
+        assert_eq!(
+            decide(&rules, &call(tool)),
+            Decision::Refuse {
+                rule: TASK_UNHOOKED.to_string(),
+                message: "child agents are not covered by this policy on this runner".to_string(),
+            }
+        );
+    }
+}
+
+#[test]
 fn the_effective_set_is_the_union_and_nothing_below_removes_a_rule_above() {
     let tree = tree();
     let project = vec![rule("no-git", Match::command(&["git"]), Action::Refuse)];
@@ -539,6 +564,7 @@ fn the_effective_set_is_the_union_and_nothing_below_removes_a_rule_above() {
             "no-git",
             "no-git",
             "count-ls",
+            TASK_UNHOOKED,
             TASK_UNHOOKED
         ]
     );
@@ -837,7 +863,7 @@ fn agent_rules() -> Rules {
     Rules::plain(&effective(&[], &[], &[], &builtins))
 }
 
-const AGENT_MESSAGE: &str = "use the Task tool for child agents";
+const AGENT_MESSAGE: &str = "use the Task or Agent tool for child agents";
 
 #[test]
 fn nested_agent_sees_the_cli_behind_wrappers_and_inside_c_lines() {
