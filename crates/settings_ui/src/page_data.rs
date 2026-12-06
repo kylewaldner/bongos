@@ -12647,9 +12647,9 @@ mod tests {
             })
         };
         let has_header = |page: &SettingsPage, header: &str| {
-            page.items
-                .iter()
-                .any(|item| matches!(item, SettingsPageItem::SectionHeader(title) if *title == header))
+            page.items.iter().any(
+                |item| matches!(item, SettingsPageItem::SectionHeader(title) if *title == header),
+            )
         };
         let appearance = appearance_page();
         assert!(has_style(&appearance));
