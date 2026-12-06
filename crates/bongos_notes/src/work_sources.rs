@@ -99,6 +99,9 @@ impl TaskSectionSource for NotesSection {
             .iter()
             .map(|entry| {
                 let mut text = format!("{}  {}", entry.kind.word(), entry.title);
+                if entry.is_default {
+                    text.push_str("  default");
+                }
                 if entry.locked {
                     text.push_str("  locked");
                 }

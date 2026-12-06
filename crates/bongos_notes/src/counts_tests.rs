@@ -218,7 +218,7 @@ async fn trash_and_hidden_files_never_count(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_recount_finishing_after_a_newer_one_is_dropped(cx: &mut TestAppContext) {
+async fn a_request_during_a_recount_waits_and_runs_once_when_it_ends(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     seed_dirs(&fs).await;
     write(&fs, format!("{LEAF}/notes/a.md"), "# A\n").await;
@@ -245,9 +245,9 @@ async fn a_recount_finishing_after_a_newer_one_is_dropped(cx: &mut TestAppContex
     write(&fs, format!("{LEAF}/notes/c.md"), "# C\n").await;
     cx.run_until_parked();
     assert_eq!(
-        count(&counts, "l1", cx),
-        notes(3),
-        "the newer recount lands"
+        counts.read_with(cx, |counts, _| counts.recounts_started()),
+        started + 1,
+        "no second recount starts while one is running"
     );
 
     release.send(()).unwrap();
@@ -255,7 +255,7 @@ async fn a_recount_finishing_after_a_newer_one_is_dropped(cx: &mut TestAppContex
     assert_eq!(
         count(&counts, "l1", cx),
         notes(3),
-        "the held recount read two notes and is dropped"
+        "one more recount ran after the first ended"
     );
     assert_eq!(
         counts.read_with(cx, |counts, _| counts.recounts_started()),
@@ -465,4 +465,30 @@ async fn a_scope_behind_a_symlink_is_watched_and_counted_by_its_resolved_path(
     write(&fs, "/real/work/l1/notes/b.md", "# B\n").await;
     cx.run_until_parked();
     assert_eq!(count(&counts, "l1", cx), notes(2));
+}
+
+#[gpui::test]
+async fn the_default_note_is_marked_in_the_counted_entries(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    seed_dirs(&fs).await;
+    write(&fs, format!("{LEAF}/notes/a.md"), "# A\n").await;
+    write(&fs, format!("{LEAF}/notes/b.md"), "# B\n").await;
+    write(&fs, format!("{LEAF}/notes/.notes.toml"), "default = \"b.md\"\n").await;
+    let counts = counts_on(&fs, tree(), cx);
+    let defaults: Vec<(String, bool)> = counts.read_with(cx, |counts, _| {
+        counts
+            .notes(Path::new(LEAF))
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.is_default))
+            .collect()
+    });
+    assert_eq!(
+        defaults,
+        vec![
+            ("notes/a.md".to_string(), false),
+            ("notes/b.md".to_string(), true)
+        ]
+    );
 }

@@ -25,6 +25,7 @@ use bongos_work::{RowChipsRegistry, TaskSectionsRegistry, WorkStore, WorkStoreEv
 use bongos_work_model::Visibility;
 use bongos_work_model::artifacts::merge;
 use bongos_work_model::layout::{LINK_SUFFIX, NOTES_DIR};
+use bongos_work_model::notes::default_note;
 use bongos_work_model::store::{Task as WorkTask, WorkTree};
 use fs::{Fs, PathEvent, PathEventKind, Watcher};
 use futures::StreamExt as _;
@@ -76,6 +77,8 @@ struct ScopeState {
     /// The watch's event loop, or the rescan timer of the fallback.
     watch: Option<Task<()>>,
     fallback: bool,
+    /// A recount was asked for while one was running: run one more when it ends.
+    rerun: bool,
     /// The scope directory with its symlinks resolved: the path its watcher reports events under.
     canonical: Option<PathBuf>,
 }
@@ -342,6 +345,7 @@ impl NoteCounts {
             self.fall_back(dir, cx);
             return false;
         }
+        state.fallback = false;
         self.request_recount(dir, cx);
         true
     }
@@ -362,6 +366,16 @@ impl NoteCounts {
                     return;
                 }
                 cx.background_executor().timer(RESCAN_INTERVAL).await;
+                // Try the watcher again; on success this timer is replaced by the watch, and on
+                // failure `fall_back` starts a new timer.
+                let retried = this.update(cx, |this, cx| {
+                    if this.scopes.get(&timed).is_some_and(|state| state.fallback) {
+                        this.start_watch(timed.clone(), cx);
+                    }
+                });
+                if retried.is_err() {
+                    return;
+                }
             }
         }));
     }
@@ -381,6 +395,11 @@ impl NoteCounts {
     /// Recounts the scope `dir` on the background executor, as the next generation.
     fn request_recount(&mut self, dir: &Path, cx: &mut Context<Self>) {
         if !self.enabled || !self.scopes.contains_key(dir) {
+            return;
+        }
+        if !self.scopes[dir].recounts.is_empty() {
+            // One recount at a time per scope: ask for one more when this one ends.
+            self.scopes.get_mut(dir).expect("checked above").rerun = true;
             return;
         }
         let generation = self.scopes[dir].generation + 1;
@@ -410,6 +429,23 @@ impl NoteCounts {
     }
 
     fn apply(
+        &mut self,
+        dir: &Path,
+        generation: u64,
+        result: Result<Scanned>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_result(dir, generation, result, cx);
+        let asked_again = self
+            .scopes
+            .get_mut(dir)
+            .is_some_and(|state| state.recounts.is_empty() && std::mem::take(&mut state.rerun));
+        if asked_again {
+            self.request_recount(dir, cx);
+        }
+    }
+
+    fn apply_result(
         &mut self,
         dir: &Path,
         generation: u64,
@@ -571,6 +607,12 @@ async fn scan_notes(fs: &dyn Fs, dir: &Path) -> Result<Scanned> {
                 scanned.entries.push(entry);
             }
         }
+    }
+    let default = default_note(dir);
+    for entry in &mut scanned.entries {
+        entry.is_default = default
+            .as_ref()
+            .is_some_and(|path| path == &dir.join(&entry.path));
     }
     scanned.entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(scanned)
