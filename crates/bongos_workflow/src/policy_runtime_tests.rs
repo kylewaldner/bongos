@@ -146,7 +146,7 @@ fn a_usage_limited_try_with_a_call_without_a_hook_line_keeps_its_usage_limit() {
 }
 
 #[test]
-fn a_try_the_policy_stopped_is_not_failed_for_a_call_without_a_hook_line() {
+fn a_try_the_policy_stopped_still_fails_for_a_call_without_a_hook_line_and_is_blocked() {
     let mut bench = Bench::new();
     bench
         .runtime
@@ -169,12 +169,21 @@ fn a_try_the_policy_stopped_is_not_failed_for_a_call_without_a_hook_line() {
         .iter()
         .find(|finished| finished.key == work() && finished.try_number == 1)
         .unwrap();
+    // The stop count comes from the agent-writable log: it never hides the unenforced call.
+    let failure = finished.failure.as_ref().unwrap();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    assert_eq!(
+        failure.detail,
+        "tool Bash ran with no policy hook line (tool use toolu_7)"
+    );
+    // And the stop still blocks the try.
     assert!(
-        finished
-            .failure
-            .as_ref()
-            .is_none_or(|failure| failure.reason != FailureReason::PolicyUnenforced),
-        "{finished:?}"
+        bench
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Blocked { key, .. } if *key == work())),
+        "{:?}",
+        bench.events()
     );
 }
 
