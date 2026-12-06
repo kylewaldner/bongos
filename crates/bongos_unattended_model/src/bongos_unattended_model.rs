@@ -5,6 +5,7 @@ pub mod decisions;
 pub mod enforcement;
 pub mod env;
 pub mod hook;
+pub mod ledger;
 pub mod node_policy;
 pub mod policy;
 pub mod prereq;
@@ -22,6 +23,8 @@ mod enforcement_tests;
 mod env_tests;
 #[cfg(test)]
 mod hook_tests;
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]

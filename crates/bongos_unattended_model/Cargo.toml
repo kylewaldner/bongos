@@ -13,6 +13,7 @@ path = "src/bongos_unattended_model.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
 bongos_work_model.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
