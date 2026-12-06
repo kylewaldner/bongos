@@ -3,8 +3,9 @@
 # ends with the ticket as its last word: triage ties a run to its ticket by it.
 #
 # Each shard job checks out the gated commit, builds and tests only its crate set, and pushes one result ref under
-# refs/gate-shards/. The `done` job pushes a last ref when every shard job has ended (also when one was cancelled or
-# lost), so the finish run learns that the run is over. The setup steps below are copies of the pipeline-job action's
+# the request's own directory of refs/gate-shards/ (one directory per finish run, `driver-<run id>-<attempt>`, so a
+# later finish never reads an earlier one's results). The `done` job pushes a last ref when every shard job has
+# ended (also when one was cancelled or lost), so the finish run learns that the run is over. The setup steps below are copies of the pipeline-job action's
 # (the cache key depends on the environment they build), with the same pinned actions.
 name: gate-shards
 run-name: gate-shards ${{ inputs.tree12 }} ${{ inputs.ticket }}
@@ -17,7 +18,7 @@ on:
         required: true
         type: string
       request:
-        description: "Ref holding the request: refs/gate-shards/<prefix><tree>/<plan>/request-<attempt>"
+        description: "Ref holding the request: refs/gate-shards/<prefix>driver-<finish run id>-<run attempt>/<tree>/<plan>/request-<attempt>"
         required: true
         type: string
       head:
@@ -105,7 +106,7 @@ jobs:
           check state_prefix "$IN_STATE_PREFIX" '^([A-Za-z0-9._-]+/)*$'
           check ticket "$IN_TICKET" '^[A-Za-z0-9._-]+$'
           check coord_ref "$IN_COORD_REF" '^[A-Za-z0-9._/-]+$'
-          check request "$IN_REQUEST" '^refs/gate-shards/([A-Za-z0-9._-]+/)*[0-9a-f]{40}/[0-9a-f]{12}/request-[0-9]+$'
+          check request "$IN_REQUEST" '^refs/gate-shards/([A-Za-z0-9._-]+/)*driver-[0-9]+-[0-9]+/[0-9a-f]{40}/[0-9a-f]{12}/request-[0-9]+$'
 
       - name: Start removing preinstalled software
         shell: bash
@@ -285,7 +286,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          printf '%s' "$IN_REQUEST" | grep -Eq '^refs/gate-shards/([A-Za-z0-9._-]+/)*[0-9a-f]{40}/[0-9a-f]{12}/request-[0-9]+$'
+          printf '%s' "$IN_REQUEST" | grep -Eq '^refs/gate-shards/([A-Za-z0-9._-]+/)*driver-[0-9]+-[0-9]+/[0-9a-f]{40}/[0-9a-f]{12}/request-[0-9]+$'
           root="${IN_REQUEST%/request-*}"
           git config --global credential.https://github.com.helper ''
           git config --global --add credential.https://github.com.helper '!gh auth git-credential'
