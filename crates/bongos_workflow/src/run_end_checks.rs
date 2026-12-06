@@ -5,8 +5,10 @@
 //!
 //! The engine settles a run held at its succeeded end in three steps, each bracketed by markers
 //! in the run log so a crash at any point neither verifies nor advances twice:
-//! - A: `Verifying { Pre }`, then the `Pre` checks (and, from a later step, the judge); on a pass
-//!   `Verified { Pre, Passed }`, which no reload undoes, so `Pre` never runs twice for one end.
+//! - A: `Verifying { Pre }`, then the `Pre` checks, then (once every one passed) the judge when
+//!   one reads the run, recorded as `Judged`; on a pass `Verified { Pre, Passed }`, which no
+//!   reload undoes, so neither `Pre` nor its judge runs twice for one end. A judge's `halt`
+//!   halts the run instead, and the run stays halted across reloads.
 //! - B: what a success end always did (the run-end landing with its `Ending`, the final merge,
 //!   the outcomes), then `Advancing { todo_id }` immediately before the write that advances the
 //!   run's todo.
@@ -24,7 +26,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use bongos_workflow_model::{
-    Event, Failure, FailureReason, NodeKey, RunState, VerifyOutcome, VerifyPhase,
+    Event, Failure, FailureReason, JudgeVerdict, NodeKey, RunState, VerifyOutcome, VerifyPhase,
 };
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 
@@ -61,14 +63,36 @@ pub trait RunEndCheck: 'static {
     }
 }
 
+/// What the judge of a success end answered.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JudgeStep {
+    /// A finished judge call: recorded as `Judged`. `Halt` halts the run for a person.
+    Verdict { verdict: JudgeVerdict, why: String },
+    /// No verdict could be read from the call: nothing is recorded, and the whole run waits on
+    /// the environment as a check's [`VerifyStep::Wait`] makes it; step A runs again from its
+    /// start once the wait clears.
+    Wait(Failure),
+}
+
+/// The judge of a run's success end: it reads the run after every check before the advance
+/// passed, and can turn that pass into a halt and nothing else.
+pub trait RunJudge: 'static {
+    /// Judges `run`, whose state is `state`; `None` when no judge reads this run (`judge` is off
+    /// for it), so its checks alone decide. Like a check it may run again from its start after
+    /// a crash, a drain or a wait.
+    fn judge(&self, run: &RunRef, state: &RunState, cx: &mut App) -> Option<Task<JudgeStep>>;
+}
+
 /// Told of each run whose success end passed every check, once `Verified { Post, Passed }` is
 /// recorded.
 pub type PassObserver = Rc<dyn Fn(&RunRef, &mut App)>;
 
-/// The registered [`RunEndCheck`]s, in registration order, and the observers of passes.
+/// The registered [`RunEndCheck`]s, in registration order, the judge and the observers of
+/// passes.
 #[derive(Default)]
 pub struct RunEndChecks {
     checks: Vec<Rc<dyn RunEndCheck>>,
+    judge: Option<Rc<dyn RunJudge>>,
     passed: Vec<PassObserver>,
 }
 
@@ -85,10 +109,22 @@ impl RunEndChecks {
         cx.default_global::<Self>().passed.push(observer);
     }
 
-    /// Whether any check is registered.
+    /// Sets the judge, which runs after every check before the advance passed, for the life of
+    /// the app.
+    pub fn set_judge(judge: Rc<dyn RunJudge>, cx: &mut App) {
+        cx.default_global::<Self>().judge = Some(judge);
+    }
+
+    /// The judge, when one is set.
+    pub fn judge(cx: &App) -> Option<Rc<dyn RunJudge>> {
+        cx.try_global::<Self>()
+            .and_then(|checks| checks.judge.clone())
+    }
+
+    /// Whether any check or a judge is registered.
     pub fn any(cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|checks| !checks.checks.is_empty())
+            .is_some_and(|checks| !checks.checks.is_empty() || checks.judge.is_some())
     }
 
     /// Every check, in registration order.
@@ -157,6 +193,8 @@ pub struct RunRef {
     pub sessions: Vec<PathBuf>,
     /// The workflow's `[verify] program`, in the attempt's copy of its definition.
     pub verify_program: Option<PathBuf>,
+    /// The workflow's `judge`; `None` when it does not say.
+    pub judge: Option<bool>,
     engine: WorkflowEngine,
 }
 
@@ -257,6 +295,7 @@ impl WorkflowEngine {
             claims,
             sessions,
             verify_program,
+            judge: definition.and_then(|definition| definition.judge),
             engine: self.clone(),
         };
         Some((run_ref, state))
@@ -264,9 +303,10 @@ impl WorkflowEngine {
 
     /// Records what the current attempt of `run` starts from, from the first check that gives
     /// it, while success ends are verified; nothing when the attempt has it already or was
-    /// replaced meanwhile.
+    /// replaced meanwhile, and nothing yet while its start waits for its preflight (its trees
+    /// are not made, so their heads cannot be read): the release of the gate records it then.
     pub(crate) fn record_start_fingerprint(&self, run: &str, cx: &mut App) {
-        if !self.verifies_ends(cx) {
+        if !self.verifies_ends(cx) || self.lifecycle().is_gated(run) {
             return;
         }
         let Some(attempt) = self.attempt_of(run) else {
@@ -287,7 +327,7 @@ impl WorkflowEngine {
                 let Some(digest) = digest else {
                     continue;
                 };
-                if engine.attempt_of(&run) != Some(attempt) {
+                if engine.attempt_of(&run) != Some(attempt) || engine.lifecycle().is_gated(&run) {
                     return;
                 }
                 if let Err(refusal) = engine.lifecycle().record_start_fingerprint(&run, digest) {
@@ -299,6 +339,22 @@ impl WorkflowEngine {
             }
         })
         .detach();
+    }
+
+    /// `then` on the lifecycle, then, when `run` had not begun before it (a start that waited on
+    /// the environment goes on, its trees made now), records what it starts from.
+    pub(crate) fn act_on_start(
+        &self,
+        run: &str,
+        cx: &mut App,
+        then: impl FnOnce(&Self, &mut App) -> Result<(), crate::Refusal>,
+    ) -> Result<(), crate::Refusal> {
+        let begun = self.lifecycle().runtime().has_begun(run);
+        then(self, cx)?;
+        if !begun {
+            self.record_start_fingerprint(run, cx);
+        }
+        Ok(())
     }
 
     /// Whether attempt `attempt` of `run` still waits at its success end for checks that began
@@ -418,10 +474,16 @@ impl WorkflowEngine {
         if !begun {
             return false;
         }
-        // The judge (a later step) runs here, after every check passed.
-        let Some(step) = self.run_phase(run, attempt, VerifyPhase::Pre, cx).await else {
+        let Some(mut step) = self.run_phase(run, attempt, VerifyPhase::Pre, cx).await else {
             return false;
         };
+        // The judge runs only after every check passed, so it never clears a failure.
+        if step == VerifyStep::Pass {
+            match self.judge_end(run, attempt, cx).await {
+                Some(judged) => step = judged,
+                None => return false,
+            }
+        }
         if step == VerifyStep::Pass {
             return cx.update(|_| {
                 self.mark_end(
@@ -442,6 +504,51 @@ impl WorkflowEngine {
             }
         });
         false
+    }
+
+    /// The judge of step A, once every `Pre` check passed: `Pass` when no judge reads the run
+    /// or it said `pass` (`Judged { pass }` recorded), `Wait` when it gave no verdict. `None`
+    /// when the end goes no further: the judge said `halt` (`Judged { halt }` recorded, the run
+    /// halted), the attempt stopped waiting at its end while the judge ran (a drain, a crash,
+    /// a halt: nothing is recorded, and step A runs again from its start), or the verdict could
+    /// not be written.
+    async fn judge_end(&self, run: &str, attempt: u32, cx: &mut AsyncApp) -> Option<VerifyStep> {
+        let stops = cx.update(|_| self.lifecycle().runtime().process_stops(run));
+        let Some(judge) = cx.update(|cx| RunEndChecks::judge(cx)) else {
+            return Some(VerifyStep::Pass);
+        };
+        let judging = cx.update(|cx| {
+            let (run_ref, state) = self.run_ref(run, attempt, VerifyPhase::Pre)?;
+            Some(judge.judge(&run_ref, &state, cx))
+        })?;
+        let Some(task) = judging else {
+            return Some(VerifyStep::Pass);
+        };
+        let answer = task.await;
+        if !cx.update(|_| self.still_verifying(run, attempt, stops)) {
+            log::info!(
+                "workflows: run {run}, attempt {attempt} stopped waiting at its end while its \
+                 judge ran; its answer is not recorded"
+            );
+            return None;
+        }
+        let (verdict, why) = match answer {
+            JudgeStep::Verdict { verdict, why } => (verdict, why),
+            JudgeStep::Wait(failure) => return Some(VerifyStep::Wait(failure)),
+        };
+        cx.update(|cx| {
+            let recorded = self.lifecycle().record_judged(run, verdict, why);
+            if verdict == JudgeVerdict::Halt {
+                self.publish(cx);
+            }
+            match recorded {
+                Ok(()) => (verdict == JudgeVerdict::Pass).then_some(VerifyStep::Pass),
+                Err(refusal) => {
+                    log::warn!("workflows: run {run} could not record its judge: {refusal}");
+                    None
+                }
+            }
+        })
     }
 
     /// Step C's checks for attempt `attempt` of `run`, once its todo is advanced and the

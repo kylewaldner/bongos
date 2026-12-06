@@ -1452,7 +1452,12 @@ impl WorkflowEngine {
                         }
                     }
                 };
+                let started = matches!(answer, Ok(StartOutcome::Started));
                 engine.answer_start(&run, answer);
+                // Its trees are made now: what it starts from can be read.
+                if started {
+                    engine.record_start_fingerprint(&run, cx);
+                }
                 engine.tick_runs(cx);
                 engine.publish(cx);
             });
@@ -1582,7 +1587,10 @@ impl WorkflowEngine {
 
     pub fn resume(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
         self.refuse_held_run(run)?;
-        self.act(cx, |lifecycle, _| lifecycle.resume(run))
+        // A resume may let a start that waited on the environment go on.
+        self.act_on_start(run, cx, |engine, cx| {
+            engine.act(cx, |lifecycle, _| lifecycle.resume(run))
+        })
     }
 
     /// Cancels `run`; its task records `run cancelled` and the todo stays open.

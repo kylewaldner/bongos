@@ -2085,6 +2085,21 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Records what the judge of `run`'s success end said ([`Runtime::record_judged`]).
+    pub fn record_judged(
+        &mut self,
+        run: &str,
+        verdict: bongos_workflow_model::JudgeVerdict,
+        why: String,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_judged(run, verdict, why)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
     /// Records what `run`'s attempt started from ([`Runtime::record_start_fingerprint`]).
     pub fn record_start_fingerprint(&mut self, run: &str, digest: String) -> Result<bool, Refusal> {
         self.entry(run)?;

@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
-use bongos_workflow_model::record::{RoutedTry, RunningNode, StartedBy};
+use bongos_workflow_model::record::{JudgeVerdict, RoutedTry, RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
@@ -364,6 +364,11 @@ pub struct ProcessRequest {
     /// The directory it runs in; the run's worktree when `None`.
     pub dir: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// A file its standard input reads; nothing when `None`.
+    pub stdin: Option<PathBuf>,
+    /// Whether it holds a session slot while it runs, as an agent node's try does (the judge of
+    /// a success end); it then starts only once a session slot is free too.
+    pub session: bool,
 }
 
 /// How a process of [`ProcessRequest`] ended: its exit code (`None` when a signal ended it) and
@@ -672,12 +677,18 @@ impl LiveRun {
     }
 
     /// The tries in flight that hold a session slot: every one but a checks node's and the
-    /// verification process's.
+    /// verification process's, unless that process is an agent's (the judge).
     fn sessions(&self) -> usize {
+        let judging = self.in_flight.contains(&NodeKey::verify_pre())
+            && self
+                .process_running
+                .as_ref()
+                .is_some_and(|running| running.request.session);
         self.in_flight
             .iter()
             .filter(|key| holds_session(&self.definition, key))
             .count()
+            + usize::from(judging)
     }
 
     /// Whether the run has started anything: a try or a gate.
@@ -3538,7 +3549,8 @@ impl<R: Runner> Runtime<R> {
 /// succeeded end record their markers here (`Verifying`, `Verified`, `Advancing`), and a check
 /// runs its processes through the runner under [`NodeKey::verify_pre`]. While such a process
 /// runs, the run is `Executing` and counts against `max_concurrent_runs` (it holds no session
-/// slot and gets no command); a drain stops it and starts it again afterwards, a halt, cancel or
+/// slot, unless it is the judge's agent, and gets no command); a drain stops it and starts it
+/// again afterwards, a halt, cancel or
 /// quit stops it for good, and a crash leaves it to the orphan kill at the next load. A run that
 /// waits on its checks with no process holds no slot.
 impl<R: Runner> Runtime<R> {
@@ -3593,11 +3605,19 @@ impl<R: Runner> Runtime<R> {
             .count();
         let mut changed = false;
         for index in 0..self.runs.len() {
-            if self.runs[index].process_pending.is_none() {
+            let Some(session) = self.runs[index]
+                .process_pending
+                .as_ref()
+                .map(|pending| pending.request.session)
+            else {
                 continue;
-            }
+            };
             let counted = self.runs[index].started_by.counts_toward_run_limit();
             if counted && !self.limits.admits_run(executing) {
+                continue;
+            }
+            // An agent's process (the judge) takes a session slot like an agent node's try.
+            if session && self.limits.free_sessions(self.sessions_in_flight()) == 0 {
                 continue;
             }
             let Some(pending) = self.runs[index].process_pending.take() else {
@@ -3695,6 +3715,35 @@ impl<R: Runner> Runtime<R> {
         self.runs[index].try_append(event).map_err(|error| {
             RuntimeError::Io(format!("could not record the end of run {id}: {error}"))
         })
+    }
+
+    /// Appends what the judge of run `id`'s success end said (`Judged`), refused like
+    /// [`Self::record_end_marker`]. A `halt` halts the run: it is held for a person, and the
+    /// event alone keeps it halted at a reload, so nothing of its end runs again.
+    pub fn record_judged(
+        &mut self,
+        id: &str,
+        verdict: JudgeVerdict,
+        why: String,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let state = self.runs[index].state();
+        if LiveRun::is_held(&state) {
+            return Err(RuntimeError::Io(format!(
+                "run {id} is not waiting at its success end"
+            )));
+        }
+        self.runs[index]
+            .try_append(Event::Judged { verdict, why })
+            .map_err(|error| {
+                RuntimeError::Io(format!("could not record the judge of run {id}: {error}"))
+            })?;
+        if verdict == JudgeVerdict::Halt {
+            self.stop_in_flight(&[index]);
+            self.hold(index);
+            self.notify_drained();
+        }
+        Ok(())
     }
 
     /// Appends `StartFingerprint { digest }` to run `id`, once per attempt: what its success end

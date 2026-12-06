@@ -89,7 +89,7 @@ pub use remote::{
     execute_awaited,
 };
 pub use reports::{Deletions, UnattendedRules};
-pub use run_end_checks::{RunEndCheck, RunEndChecks, RunRef, VerifyStep};
+pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 pub use runs_panel::{RunsPanel, init_panel};
 pub use runtime::{ProcessOutput, ProcessRequest};
 pub use settings::WorkflowsSettings;

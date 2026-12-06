@@ -413,6 +413,12 @@ impl WorkflowEngine {
         by: ClearedBy,
         cx: &mut App,
     ) -> Result<(), Refusal> {
-        self.act(cx, |lifecycle, _| lifecycle.clear_wait(run, key, by, None))
+        if key.is_some() {
+            return self.act(cx, |lifecycle, _| lifecycle.clear_wait(run, key, by, None));
+        }
+        // The wait of the whole run may be its start's: it goes on with its trees made now.
+        self.act_on_start(run, cx, |engine, cx| {
+            engine.act(cx, |lifecycle, _| lifecycle.clear_wait(run, key, by, None))
+        })
     }
 }
