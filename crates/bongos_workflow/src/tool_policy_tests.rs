@@ -1,8 +1,8 @@
 //! The tool-call policy of agent steps as the runner applies it: the policy files of a Claude try,
 //! the fail-closed refusals (a CLI with no settings file, extra arguments that turn the hook off,
-//! a Codex step, declared or routed, under a rule it cannot enforce) and the run's consents. Each test works in a fresh temporary
-//! directory; the Claude CLI is `test-fixtures/fake-claude-headless`, stopped right after it
-//! starts. No test sleeps.
+//! a Codex step, declared or routed, under a rule it cannot enforce) and the run's consents.
+//! Each test works in a fresh temporary directory; the Claude CLI is
+//! `test-fixtures/fake-claude-headless`, stopped right after it starts. No test sleeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -496,6 +496,48 @@ fn app_runner_under(world: &World, policy: PolicyInputs) -> AppRunner {
     }));
     runner.bind(RUN, world.binding.clone());
     runner
+}
+
+#[test]
+fn the_app_runner_proves_a_try_only_from_the_record_of_its_start_with_the_hook() {
+    // An enforce-mode try never starts without the hook (a CLI with no settings file is refused,
+    // as `a_cli_without_settings_refuses_the_step` shows), so a try with no start record ran
+    // under no hook the runner wrote: there is nothing to prove of it, whatever its directory
+    // holds. With the record, a call that ran without a hook line is named.
+    let world = world(SEARCH_POLICY);
+    let dir = world.try_dir();
+    let file = PolicyFile {
+        mode: Mode::Enforce,
+        ..PolicyFile::default()
+    };
+    let start = bongos_unattended_model::enforcement::write_try_files(
+        &dir,
+        &file,
+        Path::new("/opt/bongos/bongos"),
+        &crate::runner_claude::settings_file(&dir),
+    )
+    .unwrap();
+    let stream = [
+        json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {} }] },
+        }),
+        json!({
+            "type": "user",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_1", "content": "ok" }] },
+        }),
+    ]
+    .map(|event| event.to_string())
+    .join("\n");
+    fs::write(dir.join(crate::runner_claude::STREAM_FILE), stream).unwrap();
+    let mut runner = app_runner(&world);
+    assert_eq!(runner.policy_proof(RUN, &key(), 1, None), None);
+    let proof = runner.policy_proof(RUN, &key(), 1, Some(&start)).unwrap();
+    assert_eq!(proof.mode, Mode::Enforce);
+    assert_eq!(
+        proof.unenforced_detail().as_deref(),
+        Some("tool Bash ran with no policy hook line (tool use toolu_1)")
+    );
 }
 
 fn codex_flow() -> Definition {
