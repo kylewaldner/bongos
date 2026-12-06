@@ -134,8 +134,20 @@ fn assistant(uses: &[(&str, &str)], parent: Option<&str>) -> String {
     .to_string()
 }
 
+/// A try directory with its policy files, and the runner's record of the start.
+struct Try {
+    temp: TempDir,
+    start: PolicyStart,
+}
+
+impl Try {
+    fn path(&self) -> &Path {
+        self.temp.path()
+    }
+}
+
 /// A try directory with the policy files the runner writes for `rules` in `mode`.
-fn try_dir(rules: Vec<Rule>, mode: Mode, unattended: bool, consent: &[&str]) -> TempDir {
+fn try_dir(rules: Vec<Rule>, mode: Mode, unattended: bool, consent: &[&str]) -> Try {
     let temp = TempDir::new().unwrap();
     let file = PolicyFile {
         mode,
@@ -144,14 +156,14 @@ fn try_dir(rules: Vec<Rule>, mode: Mode, unattended: bool, consent: &[&str]) -> 
         consent: consent.iter().map(|id| id.to_string()).collect(),
         ..PolicyFile::default()
     };
-    write_try_files(
+    let start = write_try_files(
         temp.path(),
         &file,
         Path::new("/opt/bongos dir/bongos"),
         &temp.path().join(SETTINGS),
     )
     .unwrap();
-    temp
+    Try { temp, start }
 }
 
 fn hook_input(tool: &str, tool_input: Value, id: &str, agent: Option<&str>) -> String {
@@ -342,7 +354,7 @@ fn a_call_that_did_not_run_needs_no_hook_line() {
         .join("\n"),
     )
     .unwrap();
-    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    let proof = prove(&dir.start, dir.path(), &stream);
     assert_eq!(proof.unpaired, Vec::new());
     assert_eq!(proof.unenforced_detail(), None);
 }
@@ -361,7 +373,7 @@ fn a_command_that_exited_nonzero_ran_and_needs_a_hook_line() {
         .join("\n"),
     )
     .unwrap();
-    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    let proof = prove(&dir.start, dir.path(), &stream);
     assert_eq!(proof.unpaired, vec![tool_use("Bash", Some("toolu_1"))]);
     assert_eq!(
         proof.unenforced_detail().as_deref(),
@@ -378,7 +390,7 @@ fn a_call_with_no_id_counts_as_ran_and_pairs_by_order_and_tool_name() {
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#,
     )
     .unwrap();
-    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    let proof = prove(&dir.start, dir.path(), &stream);
     assert_eq!(proof.unpaired, vec![tool_use("Bash", None)]);
     assert_eq!(
         proof.unenforced_detail().as_deref(),
@@ -463,7 +475,7 @@ fn a_tool_use_with_no_hook_line_is_named_by_the_proof() {
         &hook_input("Bash", json!({ "command": "ls" }), "toolu_1", None),
     );
     assert_eq!(output.code, 0);
-    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    let proof = prove(&dir.start, dir.path(), &stream);
     assert_eq!(proof.mode, Mode::Enforce);
     assert_eq!(proof.unpaired, vec![tool_use("Write", Some("toolu_2"))]);
     assert_eq!(
@@ -472,9 +484,25 @@ fn a_tool_use_with_no_hook_line_is_named_by_the_proof() {
     );
 }
 
-/// The runner's record of an enforce-mode start in `dir`.
-fn enforced(dir: &Path) -> PolicyStart {
-    PolicyStart::of(dir, Mode::Enforce)
+#[test]
+fn a_policy_file_in_the_same_mode_with_its_rules_emptied_is_flagged() {
+    let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
+    let stream = dir.path().join("stream.jsonl");
+    std::fs::write(&stream, "").unwrap();
+    let location = PolicyFiles::location(dir.path());
+    let mut file: PolicyFile =
+        serde_json::from_str(&std::fs::read_to_string(&location).unwrap()).unwrap();
+    file.rules.clear();
+    std::fs::write(&location, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    let proof = prove(&dir.start, dir.path(), &stream);
+    assert_eq!(proof.mode, Mode::Enforce);
+    assert_eq!(
+        proof.unenforced_detail(),
+        Some(format!(
+            "the try's policy file {} was changed from what the runner wrote",
+            location.display()
+        ))
+    );
 }
 
 #[test]
@@ -482,10 +510,7 @@ fn the_proof_takes_the_mode_the_runner_started_with_and_flags_a_changed_or_missi
     let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
     let stream = dir.path().join("stream.jsonl");
     std::fs::write(&stream, "").unwrap();
-    assert_eq!(
-        prove(&enforced(dir.path()), dir.path(), &stream).file_problem,
-        None
-    );
+    assert_eq!(prove(&dir.start, dir.path(), &stream).file_problem, None);
 
     // The agent rewrote `policy.json` to audit mode: the proof keeps the runner's enforce mode
     // and names the change.
@@ -494,7 +519,7 @@ fn the_proof_takes_the_mode_the_runner_started_with_and_flags_a_changed_or_missi
         serde_json::from_str(&std::fs::read_to_string(&location).unwrap()).unwrap();
     file.mode = Mode::Audit;
     std::fs::write(&location, serde_json::to_string(&file).unwrap()).unwrap();
-    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    let proof = prove(&dir.start, dir.path(), &stream);
     assert_eq!(proof.mode, Mode::Enforce);
     assert_eq!(
         proof.unenforced_detail(),
@@ -506,12 +531,12 @@ fn the_proof_takes_the_mode_the_runner_started_with_and_flags_a_changed_or_missi
 
     // Unreadable, then missing.
     std::fs::write(&location, "not json").unwrap();
-    let detail = prove(&enforced(dir.path()), dir.path(), &stream)
+    let detail = prove(&dir.start, dir.path(), &stream)
         .unenforced_detail()
         .unwrap();
     assert!(detail.contains("cannot be read"), "{detail}");
     std::fs::remove_file(&location).unwrap();
-    let detail = prove(&enforced(dir.path()), dir.path(), &stream)
+    let detail = prove(&dir.start, dir.path(), &stream)
         .unenforced_detail()
         .unwrap();
     assert!(detail.contains("cannot be read"), "{detail}");
@@ -557,7 +582,7 @@ fn a_task_child_call_goes_through_the_hook_and_pairs_with_its_line() {
         .join("\n"),
     )
     .unwrap();
-    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    let proof = prove(&dir.start, dir.path(), &stream);
     assert_eq!(proof.unpaired, Vec::new());
     let logged = hook::read_log(&PolicyFiles::log(dir.path()));
     assert_eq!(logged[1].agent_id.as_deref(), Some("agent-7"));

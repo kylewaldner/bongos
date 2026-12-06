@@ -1066,14 +1066,15 @@ impl ClaudeRunner {
                         "the program of the policy hook is unknown".to_string(),
                     ));
                 };
-                enforcement::write_try_files(
-                    &node.try_dir,
-                    &policy.file,
-                    program,
-                    &settings_file(&node.try_dir),
+                Some(
+                    enforcement::write_try_files(
+                        &node.try_dir,
+                        &policy.file,
+                        program,
+                        &settings_file(&node.try_dir),
+                    )
+                    .map_err(io)?,
                 )
-                .map_err(io)?;
-                Some(PolicyStart::of(&node.try_dir, policy.mode()))
             }
             Some(_) => {
                 log::warn!(

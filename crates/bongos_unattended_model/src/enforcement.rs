@@ -80,24 +80,31 @@ pub fn settings_json(command: &str) -> Value {
 
 /// Writes the policy files of a try: `file` at [`PolicyFiles::location`] (its log set to the try
 /// directory's `policy.jsonl`) and, at `settings`, the CLI settings file whose hook runs
-/// `program` (the file the runner passes with `--settings`).
+/// `program` (the file the runner passes with `--settings`). Returns the runner's record of the
+/// start, which the proof at node end checks the files against.
 pub fn write_try_files(
     try_dir: &Path,
     file: &PolicyFile,
     program: &Path,
     settings: &Path,
-) -> std::io::Result<()> {
+) -> std::io::Result<PolicyStart> {
     let location = PolicyFiles::location(try_dir);
     if let Some(parent) = location.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut file = file.clone();
-    file.log = Some(PolicyFiles::log(try_dir));
-    let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
-    std::fs::write(&location, text)?;
+    let log = PolicyFiles::log(try_dir);
+    file.log = Some(log.clone());
+    let policy = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
+    std::fs::write(&location, &policy)?;
     let text = serde_json::to_string_pretty(&settings_json(&hook_command(program, &location)))
         .map_err(std::io::Error::other)?;
-    std::fs::write(settings, text)
+    std::fs::write(settings, text)?;
+    Ok(PolicyStart {
+        mode: file.mode,
+        log,
+        policy,
+    })
 }
 
 /// The rules a project, workflow or node declared, in order.
@@ -411,24 +418,14 @@ impl Tally {
     }
 }
 
-/// What the runner itself recorded when it started a try under a policy: the mode it wrote and
-/// the hook's log. The proof takes these from the runner, never from the `policy.json` the
-/// agent could have rewritten.
+/// What the runner itself recorded when it started a try under a policy ([`write_try_files`]):
+/// the mode it wrote, the hook's log and the full text of the `policy.json` it wrote. The proof
+/// takes these from the runner, never from the `policy.json` the agent could have rewritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyStart {
     pub mode: Mode,
     pub log: PathBuf,
-}
-
-impl PolicyStart {
-    /// The start of a try in `mode` whose record directory is `try_dir`, as
-    /// [`write_try_files`] writes it.
-    pub fn of(try_dir: &Path, mode: Mode) -> Self {
-        Self {
-            mode,
-            log: PolicyFiles::log(try_dir),
-        }
-    }
+    pub policy: String,
 }
 
 /// The proof of one try that ran under a policy.
@@ -438,8 +435,8 @@ pub struct Proof {
     pub tally: Tally,
     /// The tool uses of the stream with no hook line.
     pub unpaired: Vec<StreamToolUse>,
-    /// Why the try's `policy.json` cannot be trusted at its end (missing, unreadable, or in
-    /// another mode than the runner wrote); the hook it ran was not the runner's.
+    /// Why the try's `policy.json` cannot be trusted at its end (missing, unreadable, or not
+    /// the text the runner wrote); the hook it ran was not the runner's.
     pub file_problem: Option<String>,
 }
 
@@ -464,7 +461,8 @@ impl Proof {
 
 /// The proof of the try the runner started as `start`, whose record directory is `try_dir` and
 /// whose stream is `stream`. The mode and the log are the runner's own; `policy.json` is only
-/// checked: missing, unreadable or in another mode, it is a [`Proof::file_problem`].
+/// checked: missing, unreadable or any other text than the runner wrote (rules emptied, another
+/// mode), it is a [`Proof::file_problem`].
 pub fn prove(start: &PolicyStart, try_dir: &Path, stream: &Path) -> Proof {
     let location = PolicyFiles::location(try_dir);
     let file_problem = match std::fs::read_to_string(&location) {
@@ -472,6 +470,7 @@ pub fn prove(start: &PolicyStart, try_dir: &Path, stream: &Path) -> Proof {
             "the try's policy file {} cannot be read: {error}",
             location.display()
         )),
+        Ok(text) if text == start.policy => None,
         Ok(text) => match serde_json::from_str::<PolicyFile>(&text) {
             Err(error) => Some(format!(
                 "the try's policy file {} cannot be read: {error}",
@@ -482,7 +481,10 @@ pub fn prove(start: &PolicyStart, try_dir: &Path, stream: &Path) -> Proof {
                 location.display(),
                 file.mode.word()
             )),
-            Ok(_) => None,
+            Ok(_) => Some(format!(
+                "the try's policy file {} was changed from what the runner wrote",
+                location.display()
+            )),
         },
     };
     let lines = read_log(&start.log);
