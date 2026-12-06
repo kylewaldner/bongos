@@ -802,6 +802,15 @@ impl KeeperSources for SystemKeeperSources {
 }
 
 /// A toast in the first window with a workspace, else a desktop notification.
+/// Tells a person through this process's keeper (so a test sees what was told), else through
+/// [`notify`].
+pub(crate) fn tell(title: &str, body: &str, cx: &mut App) {
+    match keeper(cx) {
+        Some(keeper) => keeper.0.sources.notify(title, body, cx),
+        None => notify(title, body, cx),
+    }
+}
+
 pub fn notify(title: &str, body: &str, cx: &mut App) {
     struct WaitNotice;
     let message = format!("{title}: {body}");

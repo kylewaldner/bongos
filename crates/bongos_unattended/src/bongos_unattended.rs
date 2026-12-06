@@ -8,6 +8,8 @@ mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+mod inbox_bridge_tests;
+#[cfg(test)]
 mod judge_tests;
 #[cfg(test)]
 mod lane_waits_tests;
@@ -20,9 +22,9 @@ mod prereq_waits_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]
-mod run_checks_tests;
-#[cfg(test)]
 mod run_checks_project_tests;
+#[cfg(test)]
+mod run_checks_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
@@ -59,6 +61,7 @@ pub mod decision_command;
 pub mod decisions;
 pub mod engine_waits;
 pub mod env;
+pub mod inbox_bridge;
 pub mod judge;
 pub mod lane_waits;
 pub mod ledger;
@@ -152,6 +155,7 @@ pub fn init(cx: &mut App) {
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
     wait_command::register_host_command(cx);
     decision_command::register_host_command(cx);
+    inbox_bridge::register_actions(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();

@@ -206,6 +206,66 @@ pub fn send(
     })
 }
 
+/// The person at the keyboard of `window`, as the context of a command.
+pub(crate) fn keyboard_context(window: &Window, cx: &App) -> WorkContext {
+    WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx))
+}
+
+/// Accepts decision `id` as the person of `ctx`: in this process when it holds the writer of
+/// `repo`, else by sending the command to the writer through `access`.
+pub(crate) fn accept_decision(
+    repo: &ProjectRepo,
+    access: &EngineAccess,
+    id: &str,
+    ctx: &WorkContext,
+    cx: &mut App,
+) -> Task<Result<String>> {
+    match (access, DecisionStore::for_repo(repo)) {
+        // This window holds the writer: the person at its keyboard accepts here.
+        (EngineAccess::Local(_), Some(store)) => Task::ready(accept(&store, id, &ctx.author.name)),
+        _ => send(
+            access,
+            &DecisionCommand::Accept {
+                id: id.to_string(),
+                person: Some(ctx.author.name.clone()),
+            },
+            cx,
+        ),
+    }
+}
+
+/// Overturns decision `id` with `option` as the person of `ctx`: in this process when it holds the
+/// writer of `repo` (their own landing approves the change), else by sending the command to the
+/// writer through `access`.
+pub(crate) fn overturn_decision(
+    repo: &ProjectRepo,
+    access: &EngineAccess,
+    id: &str,
+    option: String,
+    ctx: WorkContext,
+    cx: &mut App,
+) -> Task<Result<String>> {
+    match (access, DecisionStore::for_repo(repo)) {
+        (EngineAccess::Local(_), Some(store)) => start_overturn(
+            repo.clone(),
+            store,
+            id.to_string(),
+            option,
+            Overturner::AtKeyboard(ctx),
+            cx,
+        ),
+        _ => send(
+            access,
+            &DecisionCommand::Overturn {
+                id: id.to_string(),
+                option,
+                person: Some(ctx.author.name),
+            },
+            cx,
+        ),
+    }
+}
+
 /// Registers the actions on a workspace.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(accept_action);
@@ -307,21 +367,8 @@ fn accept_action(
             let Some(decision) = pending.get(index) else {
                 return;
             };
-            let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
-            let answering = match (&access, DecisionStore::for_repo(&repo)) {
-                // This window holds the writer: the person at its keyboard accepts here.
-                (EngineAccess::Local(_), Some(store)) => {
-                    Task::ready(accept(&store, &decision.id, &ctx.author.name))
-                }
-                _ => send(
-                    &access,
-                    &DecisionCommand::Accept {
-                        id: decision.id.clone(),
-                        person: Some(ctx.author.name),
-                    },
-                    cx,
-                ),
-            };
+            let ctx = keyboard_context(window, cx);
+            let answering = accept_decision(&repo, &access, &decision.id, &ctx, cx);
             say(answering, window, cx);
         }),
         window,
@@ -371,28 +418,9 @@ fn overturn_action(
                     let Some(option) = options.get(index).cloned() else {
                         return;
                     };
-                    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
-                    let answering = match (&access, DecisionStore::for_repo(&repo)) {
-                        // This window holds the writer: the person at its keyboard overturns,
-                        // and their own landing approves the change.
-                        (EngineAccess::Local(_), Some(store)) => start_overturn(
-                            repo.clone(),
-                            store,
-                            decision.id.clone(),
-                            option,
-                            Overturner::AtKeyboard(ctx),
-                            cx,
-                        ),
-                        _ => send(
-                            &access,
-                            &DecisionCommand::Overturn {
-                                id: decision.id.clone(),
-                                option,
-                                person: Some(ctx.author.name),
-                            },
-                            cx,
-                        ),
-                    };
+                    let ctx = keyboard_context(window, cx);
+                    let answering =
+                        overturn_decision(&repo, &access, &decision.id, option, ctx, cx);
                     say(answering, window, cx);
                 }),
                 window,

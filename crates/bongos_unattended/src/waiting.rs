@@ -479,6 +479,7 @@ pub(crate) fn refresh_waiting(project: &str, cx: &mut App) {
         return;
     }
     notify_items(&writer, &rows, cx);
+    crate::inbox_bridge::post_waiting(project, &writer, &rows, cx);
 }
 
 /// One notice for each item whose wait keeps no notice of its own: a run's attention and a
@@ -527,7 +528,7 @@ fn notify_items(writer: &Arc<StateWriter>, rows: &[WaitingRow], cx: &mut App) {
         };
         debug_assert!(row.in_group(GROUP_YOU));
         match notice_once(writer, &notice, &since, true) {
-            Ok(Some(title)) => crate::wait_keeping::notify(title, &body, cx),
+            Ok(Some(title)) => crate::wait_keeping::tell(title, &body, cx),
             Ok(None) => {}
             Err(error) => log::error!("unattended: recording a notice: {error:#}"),
         }
