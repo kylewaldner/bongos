@@ -5,8 +5,9 @@
 //! - What refuses a start (fail closed): an extra argument that turns hooks off
 //!   ([`disabling_extra_arg`]) under any rule, and a runner that cannot run the hook under a rule
 //!   that refuses, asks or stops ([`codex_blocker`]); built-in rules count for both.
-//! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` that ran (a
-//!   `tool_result` that is no error answers it) pairs with a line of `policy.jsonl`, by
+//! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` that ran
+//!   (any `tool_result` but the CLI's pre-hook rejection answers it, or it has no id to tell)
+//!   pairs with a line of `policy.jsonl`, by
 //!   `tool_use_id` when the line has one, else by order and tool name. A call that ran with no
 //!   line ran without the hook. The lines are summed into a [`Tally`].
 //!
@@ -195,13 +196,14 @@ pub struct StreamToolUse {
     pub name: String,
     /// A call of a Task-tool child agent (its event names a parent tool use).
     pub child: bool,
-    /// The stream holds a `tool_result` for it that is no error: the call ran. A call the CLI
-    /// rejected before its hooks (an error result) or one cut off by a kill (no result) did not.
+    /// The call ran: the stream answers it with a result, an error result among them (a command
+    /// that exits nonzero ran), or it has no id to tell. A call the CLI rejected before its hooks
+    /// (an error result holding `<tool_use_error>`) or one cut off by a kill (no result) did not.
     pub ran: bool,
 }
 
-/// The `tool_use` blocks of the assistant events of a stream, in order, each marked `ran` when a
-/// later `tool_result` that is no error answers it; lines that are not JSON are skipped. Read
+/// The `tool_use` blocks of the assistant events of a stream, in order, each marked `ran` as
+/// [`StreamToolUse::ran`] says; lines that are not JSON are skipped. Read
 /// line by line, so a long stream is never held whole.
 pub fn stream_tool_uses(stream: &Path) -> Vec<StreamToolUse> {
     let Ok(file) = File::open(stream) else {
@@ -225,12 +227,40 @@ pub fn stream_tool_uses(stream: &Path) -> Vec<StreamToolUse> {
         ran.extend(ran_results_of_event(&event));
     }
     for tool_use in &mut uses {
-        tool_use.ran = tool_use.id.as_ref().is_some_and(|id| ran.contains(id));
+        // A call with no id cannot be matched to its result: it counts as ran (fail closed).
+        tool_use.ran = tool_use.id.as_ref().is_none_or(|id| ran.contains(id));
     }
     uses
 }
 
-/// The `tool_use_id`s of the `tool_result` blocks of a user event that are no error.
+/// The marker of the CLI's own rejection of a call before its hooks run (an unknown tool,
+/// invalid input, an edit of a file not read first): the error result's content holds it.
+const PRE_HOOK_REJECTION: &str = "<tool_use_error>";
+
+/// Whether a `tool_result` block says its call ran: any result but an error in the CLI's
+/// pre-hook rejection form ([`PRE_HOOK_REJECTION`]). A command that exits nonzero ran.
+fn result_ran(block: &Value) -> bool {
+    let is_error = block
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !is_error {
+        return true;
+    }
+    let rejected = match block.get("content") {
+        Some(Value::String(text)) => text.contains(PRE_HOOK_REJECTION),
+        Some(Value::Array(parts)) => parts.iter().any(|part| {
+            part.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(PRE_HOOK_REJECTION))
+        }),
+        _ => false,
+    };
+    !rejected
+}
+
+/// The `tool_use_id`s of the `tool_result` blocks of a user event whose calls ran
+/// ([`result_ran`]).
 fn ran_results_of_event(event: &Value) -> Vec<String> {
     if event.get("type").and_then(Value::as_str) != Some("user") {
         return Vec::new();
@@ -244,10 +274,7 @@ fn ran_results_of_event(event: &Value) -> Vec<String> {
                 .iter()
                 .filter(|block| {
                     block.get("type").and_then(Value::as_str) == Some("tool_result")
-                        && !block
-                            .get("is_error")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
+                        && result_ran(block)
                 })
                 .filter_map(|block| block.get("tool_use_id").and_then(Value::as_str))
                 .map(str::to_string)
@@ -290,7 +317,8 @@ fn tool_uses_of_event(event: &Value) -> Vec<StreamToolUse> {
 /// The stream's tool uses that ran ([`StreamToolUse::ran`]) and pair with no line of the hook's
 /// log: first by `tool_use_id`, then the rest in order, each with the first later unused line
 /// naming the same tool. Exempt tools ([`EXEMPT_TOOLS`]) need no line, and neither does a call
-/// that did not run (the CLI rejected it before its hooks, or a kill cut it off).
+/// that did not run (the CLI rejected it before its hooks, or a kill cut it off). A call with
+/// no id pairs only by order and tool name.
 pub fn unpaired(uses: &[StreamToolUse], lines: &[LogLine]) -> Vec<StreamToolUse> {
     let mut used = vec![false; lines.len()];
     let mut pending = Vec::new();

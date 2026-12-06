@@ -101,6 +101,24 @@ fn result(id: &str, is_error: bool) -> String {
     .to_string()
 }
 
+/// One user event answering tool use `id` with the CLI's rejection before its hooks.
+fn rejected(id: &str) -> String {
+    json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>",
+                "is_error": true,
+            }],
+        },
+        "session_id": "sess-1",
+    })
+    .to_string()
+}
+
 /// One assistant event with these `(id, name)` tool uses, under `parent` for a child agent.
 fn assistant(uses: &[(&str, &str)], parent: Option<&str>) -> String {
     let content: Vec<Value> = uses
@@ -278,11 +296,17 @@ fn the_stream_tool_uses_are_read_in_order_with_child_calls_and_calls_that_ran_ma
         assistant(&[("toolu_3", "Read")], Some("toolu_2")),
         r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1"}]}}"#
             .to_string(),
-        result("toolu_3", true),
+        rejected("toolu_3"),
+        assistant(&[("toolu_4", "Bash")], None),
+        result("toolu_4", true),
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{}}]}}"#
+            .to_string(),
     ]
     .join("\n");
     std::fs::write(&stream, text).unwrap();
-    // toolu_1 has a result that is no error; toolu_2 has none, toolu_3 an error.
+    // toolu_1 has a result that is no error and toolu_4 a plain error (it ran); toolu_2 has
+    // none, toolu_3 the CLI's rejection before its hooks. The Grep call has no id to tell: it
+    // counts as ran.
     assert_eq!(
         stream_tool_uses(&stream),
         vec![
@@ -296,6 +320,8 @@ fn the_stream_tool_uses_are_read_in_order_with_child_calls_and_calls_that_ran_ma
                 ran: false,
                 ..tool_use("Read", Some("toolu_3"))
             },
+            tool_use("Bash", Some("toolu_4")),
+            tool_use("Grep", None),
         ]
     );
 }
@@ -304,13 +330,13 @@ fn the_stream_tool_uses_are_read_in_order_with_child_calls_and_calls_that_ran_ma
 fn a_call_that_did_not_run_needs_no_hook_line() {
     let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
     let stream = dir.path().join("stream.jsonl");
-    // The CLI rejected toolu_1 before its hooks (an error result), and a kill cut toolu_2 off
-    // before any result: neither ran, and the hook saw neither.
+    // The CLI rejected toolu_1 before its hooks (its `<tool_use_error>` result), and a kill cut
+    // toolu_2 off before any result: neither ran, and the hook saw neither.
     std::fs::write(
         &stream,
         [
-            assistant(&[("toolu_1", "Bash")], None),
-            result("toolu_1", true),
+            assistant(&[("toolu_1", "Write")], None),
+            rejected("toolu_1"),
             assistant(&[("toolu_2", "Write")], None),
         ]
         .join("\n"),
@@ -319,6 +345,51 @@ fn a_call_that_did_not_run_needs_no_hook_line() {
     let proof = prove(&enforced(dir.path()), dir.path(), &stream);
     assert_eq!(proof.unpaired, Vec::new());
     assert_eq!(proof.unenforced_detail(), None);
+}
+
+#[test]
+fn a_command_that_exited_nonzero_ran_and_needs_a_hook_line() {
+    let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
+    let stream = dir.path().join("stream.jsonl");
+    // A plain error result (the command's nonzero exit) is no rejection before the hooks.
+    std::fs::write(
+        &stream,
+        [
+            assistant(&[("toolu_1", "Bash")], None),
+            result("toolu_1", true),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    assert_eq!(proof.unpaired, vec![tool_use("Bash", Some("toolu_1"))]);
+    assert_eq!(
+        proof.unenforced_detail().as_deref(),
+        Some("tool Bash ran with no policy hook line (tool use toolu_1)")
+    );
+}
+
+#[test]
+fn a_call_with_no_id_counts_as_ran_and_pairs_by_order_and_tool_name() {
+    let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
+    let stream = dir.path().join("stream.jsonl");
+    std::fs::write(
+        &stream,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#,
+    )
+    .unwrap();
+    let proof = prove(&enforced(dir.path()), dir.path(), &stream);
+    assert_eq!(proof.unpaired, vec![tool_use("Bash", None)]);
+    assert_eq!(
+        proof.unenforced_detail().as_deref(),
+        Some("tool Bash ran with no policy hook line")
+    );
+    // A hook line with no id for the same tool pairs with it.
+    let uses = stream_tool_uses(&stream);
+    assert_eq!(
+        unpaired(&uses, &[line("Bash", None, "allow", None)]),
+        Vec::new()
+    );
 }
 
 #[test]
