@@ -2930,6 +2930,12 @@
     // (linear.enabled)".
     "enabled": true,
   },
+  "notion": {
+    // Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    // request to Notion and every Notion command is hidden and only says "Notion sync is off
+    // (notion.enabled)".
+    "enabled": false,
+  },
   "workflows": {
     // Whether workflows are on. It is on by default, and enabling starts nothing by
     // itself: no run starts, no process starts and nothing is written under `runs/` until

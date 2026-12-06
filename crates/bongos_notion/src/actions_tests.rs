@@ -1,0 +1,153 @@
+//! Tests of the `notion` actions: hidden and toasting while `notion.enabled` is false, shown and
+//! reaching their handlers while it is true.
+
+use command_palette_hooks::CommandPaletteFilter;
+use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
+use project::Project;
+use settings::SettingsStore;
+use workspace::{AppState, MultiWorkspace, Workspace};
+
+use crate::actions::{LastHandled, LastToast, OFF_MESSAGE};
+use crate::{NotionSettings, action_types, notion_enabled};
+
+pub(crate) const NAMES: &[&str] = &[
+    "notion::SetToken",
+    "notion::ClearToken",
+    "notion::Pull",
+    "notion::Push",
+    "notion::NewPage",
+    "notion::DumpState",
+    "project::SetDocsHome",
+];
+
+pub(crate) fn use_default_settings(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        release_channel::init(semver::Version::new(0, 0, 0), cx);
+        crate::init(cx);
+    });
+}
+
+pub(crate) fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.notion.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+}
+
+fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| {
+        let action = cx
+            .build_action(name, None)
+            .unwrap_or_else(|_| panic!("{name} is registered"));
+        CommandPaletteFilter::try_global(cx)
+            .expect("the palette filter exists")
+            .is_hidden(&*action)
+    })
+}
+
+async fn workspace_with_actions(
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        crate::init(cx);
+        app_state
+    });
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::register(workspace);
+        window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx)
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+fn dispatch(name: &str, cx: &mut VisualTestContext) {
+    let action = cx.update(|_, cx| cx.build_action(name, None).unwrap());
+    cx.update(|window, cx| window.dispatch_action(action, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn default_settings_are_off(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    cx.update(|cx| {
+        assert!(!notion_enabled(cx));
+        assert!(!<NotionSettings as settings::Settings>::get_global(cx).enabled);
+    });
+}
+
+#[gpui::test]
+async fn actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppContext) {
+    cx.update(|cx| command_palette_hooks::init(cx));
+    use_default_settings(cx);
+    cx.update(crate::init_palette);
+
+    assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
+    for name in NAMES {
+        assert!(palette_hidden(name, cx), "{name} is hidden by default");
+    }
+
+    set_enabled(cx, true);
+    for name in NAMES {
+        assert!(!palette_hidden(name, cx), "{name} shows while on");
+    }
+
+    set_enabled(cx, false);
+    for name in NAMES {
+        assert!(palette_hidden(name, cx), "{name} is hidden again while off");
+    }
+}
+
+#[gpui::test]
+async fn actions_toast_while_off(cx: &mut TestAppContext) {
+    let (_workspace, cx) = workspace_with_actions(cx).await;
+    for name in NAMES {
+        dispatch(name, cx);
+        cx.update(|_, cx| {
+            assert_eq!(cx.global::<LastToast>().0, OFF_MESSAGE, "{name} toasts");
+            assert!(
+                cx.try_global::<LastHandled>().is_none(),
+                "{name} stops at the gate"
+            );
+            cx.remove_global::<LastToast>();
+        });
+    }
+}
+
+#[gpui::test]
+async fn each_action_reaches_its_handler_while_on(cx: &mut TestAppContext) {
+    let (_workspace, cx) = workspace_with_actions(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.notion.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    for name in NAMES {
+        dispatch(name, cx);
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.global::<LastHandled>().0,
+                *name,
+                "{name} reaches its handler"
+            );
+            assert!(
+                cx.try_global::<LastToast>().is_none(),
+                "{name} does not toast"
+            );
+            cx.remove_global::<LastHandled>();
+        });
+    }
+}
