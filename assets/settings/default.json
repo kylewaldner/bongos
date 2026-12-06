@@ -3163,7 +3163,7 @@
       "max_fix_rounds": 2,
       // Most questions a node may ask before the run waits for a person.
       "max_questions_per_node": 5,
-      // Most reports of a missing prerequisite per run.
+      // Most missing prerequisites one node may report; the next report cannot arrive.
       "max_prereq_reports": 3,
       // Patterns that mark text as a secret, added to the project's own.
       "secret_patterns": [],

@@ -26,7 +26,7 @@ use crate::wait_keeping::{
     key_text, row_key,
 };
 
-fn hold(pool: &str, level: HoldLevel) -> ReleasedHold {
+pub(crate) fn hold(pool: &str, level: HoldLevel) -> ReleasedHold {
     ReleasedHold {
         need: Need {
             pool: pool.to_string(),
@@ -40,23 +40,23 @@ fn hold(pool: &str, level: HoldLevel) -> ReleasedHold {
 
 /// Pools that give up what the test scripts for each filter, and an asking-again the test
 /// grants by hand, as a queue does once the request ahead of it lets go.
-struct FakePools {
-    now: Cell<DateTime<Utc>>,
+pub(crate) struct FakePools {
+    pub(crate) now: Cell<DateTime<Utc>>,
     writer: Arc<StateWriter>,
-    releasable: RefCell<Vec<ReleasedHold>>,
-    all: RefCell<Vec<ReleasedHold>>,
-    releases: RefCell<Vec<ReleaseFilter>>,
+    pub(crate) releasable: RefCell<Vec<ReleasedHold>>,
+    pub(crate) all: RefCell<Vec<ReleasedHold>>,
+    pub(crate) releases: RefCell<Vec<ReleaseFilter>>,
     /// Whether each release let the lane job's holds go too.
-    with_job: RefCell<Vec<bool>>,
-    asked: RefCell<Vec<Vec<ReleasedHold>>>,
-    grant: RefCell<Option<oneshot::Sender<Result<(), String>>>>,
-    notices: RefCell<Vec<(String, String)>>,
+    pub(crate) with_job: RefCell<Vec<bool>>,
+    pub(crate) asked: RefCell<Vec<Vec<ReleasedHold>>>,
+    pub(crate) grant: RefCell<Option<oneshot::Sender<Result<(), String>>>>,
+    pub(crate) notices: RefCell<Vec<(String, String)>>,
     /// The runs over (ended or cancelled); every other run is live.
     ended: RefCell<BTreeSet<String>>,
 }
 
 impl FakePools {
-    fn new(writer: Arc<StateWriter>) -> Rc<Self> {
+    pub(crate) fn new(writer: Arc<StateWriter>) -> Rc<Self> {
         Rc::new(Self {
             now: Cell::new(base()),
             writer,
@@ -122,7 +122,10 @@ impl KeeperSources for FakePools {
     }
 }
 
-fn row<T: for<'de> serde::Deserialize<'de>>(writer: &StateWriter, key: &str) -> Option<T> {
+pub(crate) fn row<T: for<'de> serde::Deserialize<'de>>(
+    writer: &StateWriter,
+    key: &str,
+) -> Option<T> {
     crate::wait_keeping::read_row(writer, key).unwrap()
 }
 

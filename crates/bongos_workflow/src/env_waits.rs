@@ -196,6 +196,13 @@ impl WorkflowEngine {
                 return;
             }
             lifecycle.record_env_waits(&wait_for);
+            let goal_of = crate::prereq_waits::PrereqGoals::get(cx);
+            lifecycle.record_prereq_waits(&|run, report| {
+                goal_of
+                    .as_ref()
+                    .map(|goal_of| goal_of(run, report, cx))
+                    .unwrap_or_default()
+            });
             let requests = lifecycle.runtime_mut().start_gates_mut().take_requests();
             requests
                 .into_iter()

@@ -31,6 +31,7 @@ pub mod model_routing;
 pub mod node_status;
 pub mod outcomes;
 pub mod picker;
+pub mod prereq_waits;
 pub mod process;
 pub mod project_sources;
 mod project_unattended;
@@ -81,6 +82,7 @@ pub use lifecycle::{
 };
 pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
+pub use prereq_waits::PrereqGoals;
 pub use project_unattended::ProjectUnattended;
 pub use remote::{
     InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
@@ -172,6 +174,8 @@ mod mcp_tests;
 mod merge_repos_tests;
 #[cfg(test)]
 mod model_routing_tests;
+#[cfg(test)]
+mod prereq_waits_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]

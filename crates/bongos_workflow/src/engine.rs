@@ -313,13 +313,36 @@ impl Global for EngineRoots {}
 
 /// Where the runner snapshot gets the texts that explain the engine-owned result fields; the app
 /// sets it, and with none set the texts stay empty.
-pub struct UnattendedTextsSource(Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>);
+pub struct UnattendedTextsSource {
+    shipped: Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>,
+    /// The texts of a project that replaces the shipped ones; `None` keeps them.
+    project: Option<ProjectTexts>,
+}
+
+type ProjectTexts = Rc<dyn Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts>>;
 
 impl Global for UnattendedTextsSource {}
 
 impl UnattendedTextsSource {
     pub fn set(source: impl Fn(&App) -> crate::dispatch::UnattendedTexts + 'static, cx: &mut App) {
-        cx.set_global(Self(Rc::new(source)));
+        let project = cx
+            .try_global::<Self>()
+            .and_then(|source| source.project.clone());
+        cx.set_global(Self {
+            shipped: Rc::new(source),
+            project,
+        });
+    }
+
+    /// Reads the texts of a run's project where its run starts: `Some` for a project that
+    /// replaces the shipped texts. Needs [`Self::set`] first.
+    pub fn set_for_project(
+        read: impl Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts> + 'static,
+        cx: &mut App,
+    ) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().project = Some(Rc::new(read));
+        }
     }
 }
 
@@ -505,6 +528,7 @@ impl WorkflowEngine {
     /// value ([`SnapshotBuilder::refresh`]). No lock is held while another is taken.
     fn refresh_runner_inputs(&self, cx: &App) {
         let reading = AppReading::read(&self.mcp.cache, cx);
+        let prerequisite = reading.settings.env_waits;
         let previous = self.inputs.snapshot();
         let mut next = self
             .snapshots
@@ -512,8 +536,20 @@ impl WorkflowEngine {
             .unwrap_or_else(PoisonError::into_inner)
             .refresh(&previous, reading);
         next.refusing_runs = self.refusing_runs(cx);
+        next.prerequisite = prerequisite;
         if let Some(source) = cx.try_global::<UnattendedTextsSource>() {
-            next.unattended_texts = (source.0)(cx);
+            next.unattended_texts = (source.shipped)(cx);
+            next.run_texts = match &source.project {
+                Some(read) => self
+                    .projects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                    .into_iter()
+                    .filter_map(|(run, repo)| read(&repo, cx).map(|texts| (run, texts)))
+                    .collect(),
+                None => BTreeMap::new(),
+            };
         }
         next.routing = self.routing_of_runs(cx);
         if next != previous {

@@ -26,6 +26,9 @@ pub struct UnattendedRunsSettings {
     pub waits: WaitSettings,
     /// Which model tier a step runs on (`routing.*`).
     pub routing: RoutingSettings,
+    /// How many prerequisites one node may report before its wait cannot arrive
+    /// (`unattended.max_prereq_reports`).
+    pub max_prereq_reports: u32,
 }
 
 /// The `unattended_runs.routing` settings.
@@ -77,6 +80,10 @@ impl Settings for UnattendedRunsSettings {
                     escalate: routing.escalate,
                 }
             },
+            max_prereq_reports: unattended
+                .unattended
+                .and_then(|unattended| unattended.max_prereq_reports)
+                .unwrap_or(crate::prereq_waits::DEFAULT_MAX_REPORTS),
         }
     }
 }

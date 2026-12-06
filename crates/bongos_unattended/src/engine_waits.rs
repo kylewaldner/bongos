@@ -10,7 +10,7 @@ use bongos_project_repo::ProjectRepo;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::ClearedBy;
-use gpui::{App, Task};
+use gpui::{App, AppContext as _, Task};
 
 use crate::participant::{Asked, ProbeTarget, WaitProbes};
 
@@ -33,7 +33,8 @@ pub(crate) fn repo_of(project: &str, cx: &App) -> Option<ProjectRepo> {
         .find(|repo| repo.location().id == project)
 }
 
-/// The runs of `project` live in this process's engine that wait on the environment.
+/// The runs of `project` live in this process's engine that wait on the environment or on a
+/// prerequisite.
 fn waiting_runs(project: &str, cx: &App) -> Vec<String> {
     let (Some(engine), Some(repo)) = (cx.try_global::<WorkflowEngine>(), repo_of(project, cx))
     else {
@@ -45,7 +46,7 @@ fn waiting_runs(project: &str, cx: &App) -> Vec<String> {
         .filter(|run| {
             lifecycle
                 .state(run)
-                .is_some_and(|state| !state.env_waits.is_empty())
+                .is_some_and(|state| !state.env_waits.is_empty() || !state.prereq_waits.is_empty())
         })
         .collect()
 }
@@ -99,6 +100,13 @@ impl WaitProbes for EngineWaits {
         keep_run_waits(project, cx);
     }
 
+    fn watch(&self, project: &str, cx: &mut App) -> Option<Task<()>> {
+        let waits = crate::prereq_waits::prereq_waits(cx)?;
+        // Every open prerequisite wait is resolved again before the first timer.
+        waits.reevaluate_project(project, cx).detach();
+        crate::prereq_waits::watch_state(project, cx)
+    }
+
     fn recheck(
         &self,
         project: &str,
@@ -116,9 +124,21 @@ impl WaitProbes for EngineWaits {
                     Asked::Timer => ClearedBy::Probe,
                     Asked::Command => ClearedBy::Recheck,
                 };
-                engine
-                    .recheck_waits(run, by, cx)
-                    .map_err(|refusal| refusal.to_string())
+                // A step parked on a prerequisite is resolved again with every recheck.
+                let parked = !engine.prereq_waits(run).is_empty();
+                let reevaluated = crate::prereq_waits::prereq_waits(cx)
+                    .filter(|_| parked)
+                    .map(|waits| waits.reevaluate_run(project, run, cx));
+                let rechecked = engine.recheck_waits(run, by, cx);
+                match (rechecked, reevaluated) {
+                    (Ok(rechecked), Some(reevaluated)) => Ok(cx.background_spawn(async move {
+                        rechecked.await;
+                        reevaluated.await;
+                    })),
+                    (Ok(rechecked), None) => Ok(rechecked),
+                    (Err(_), Some(reevaluated)) => Ok(reevaluated),
+                    (Err(refusal), None) => Err(refusal.to_string()),
+                }
             }
             ProbeTarget::Lane(lane) => {
                 let lane = LaneId::parse(lane).ok_or_else(|| format!("{lane} is not a lane"))?;
@@ -161,6 +181,12 @@ impl WaitProbes for EngineWaits {
             return format!("Rechecked {target}.");
         };
         let state = engine.lifecycle().state(run);
+        if let Some(state) = &state
+            && state.env_waits.is_empty()
+            && let Some(wait) = state.prereq_waits.values().next()
+        {
+            return format!("Run {run} still waits: {}", wait.text());
+        }
         match state
             .as_ref()
             .and_then(|state| state.env_waits.values().next())

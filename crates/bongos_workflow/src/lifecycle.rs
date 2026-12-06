@@ -1428,6 +1428,51 @@ impl<R: Runner> Lifecycle<R> {
         !changed.is_empty()
     }
 
+    /// Appends the prerequisite waits the runs call for ([`Runtime::record_prereq_waits`]), each
+    /// since now by the lifecycle's clock, with `goal_of` naming each target. Whether any run got
+    /// one.
+    pub fn record_prereq_waits(
+        &mut self,
+        goal_of: &dyn Fn(&str, &bongos_workflow_model::PrereqReport) -> String,
+    ) -> bool {
+        let now = consent::rfc3339((self.clock)());
+        let changed = self.runtime.record_prereq_waits(&|run, _key, report| {
+            bongos_workflow_model::PrereqWait::from_report(
+                report,
+                now.clone(),
+                goal_of(run, report),
+            )
+        });
+        for run in &changed {
+            self.note(run);
+        }
+        !changed.is_empty()
+    }
+
+    /// Ends `run`'s prerequisite wait at `key` because its target arrived
+    /// ([`Runtime::clear_prereq_wait`]): the key resumes told `text`. Refused when there is no
+    /// such wait (a second clear finds the first took it).
+    pub fn clear_prereq_wait(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        text: &str,
+    ) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .clear_prereq_wait(run, key, text)
+            .map_err(|error| match error {
+                RuntimeError::NotWaiting(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("Run {run} has no prerequisite wait at {key}."),
+                    "It may have been cleared already.",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        self.note(run);
+        Ok(())
+    }
+
     /// Ends `run`'s environment wait at `key` ([`Runtime::clear_wait`]); with `count`, only
     /// the key's `count`-th wait. Refused when there is no such wait (a second clear finds the
     /// first took it).

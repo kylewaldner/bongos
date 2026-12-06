@@ -401,6 +401,7 @@ fn the_system_file_gets_the_result_text_for_the_runs_unattended_value() {
         world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
             unattended: "TEXT-ON".to_string(),
             attended: "TEXT-OFF".to_string(),
+            prerequisite: String::new(),
         };
         world.binding.setup.facts.unattended = unattended;
         let (argv, _) = run(&world, &RunState::default(), None).unwrap();
@@ -408,6 +409,22 @@ fn the_system_file_gets_the_result_text_for_the_runs_unattended_value() {
         assert!(system.contains("Goal: Add login"), "{system}");
         assert_eq!(system.contains("TEXT-ON"), unattended, "{system}");
         assert_eq!(system.contains("TEXT-OFF"), !unattended, "{system}");
+    }
+}
+
+#[test]
+fn the_prerequisite_text_is_appended_only_while_the_setting_is_on() {
+    for enabled in [true, false] {
+        let mut world = world();
+        world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
+            unattended: "TEXT-ON".to_string(),
+            attended: "TEXT-OFF".to_string(),
+            prerequisite: "ABOUT-PREREQ".to_string(),
+        };
+        world.snapshot.prerequisite = enabled;
+        let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+        let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
+        assert_eq!(system.contains("ABOUT-PREREQ"), enabled, "{system}");
     }
 }
 
