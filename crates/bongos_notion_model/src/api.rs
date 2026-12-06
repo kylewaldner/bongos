@@ -1,6 +1,7 @@
 //! The Notion API as the rest of bongos sees it: one trait, the request data it takes and one
 //! error type. Nothing here carries a credential; whatever sends the requests owns the token.
 
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
@@ -269,4 +270,49 @@ pub trait NotionApi: Send + Sync {
         blocks: Vec<NewBlock>,
     ) -> BoxFuture<'static, Result<Page, ApiError>>;
     fn search_pages(&self, query: &str) -> BoxFuture<'static, Result<Vec<Page>, ApiError>>;
+}
+
+/// A page with its whole block tree: every block's `children` filled in, except under child pages
+/// and child databases, which are pages of their own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageTree {
+    pub page: Page,
+    pub blocks: Vec<Block>,
+}
+
+/// Fetches a page and all its blocks, following `next_cursor` through every page of children and
+/// recursing into each block that has children.
+pub async fn fetch_tree(api: &dyn NotionApi, page: &PageId) -> Result<PageTree, ApiError> {
+    let page_record = api.page(page).await?;
+    let blocks = fetch_children(api, BlockId::from(page)).await?;
+    Ok(PageTree {
+        page: page_record,
+        blocks,
+    })
+}
+
+fn fetch_children<'a>(
+    api: &'a dyn NotionApi,
+    id: BlockId,
+) -> BoxFuture<'a, Result<Vec<Block>, ApiError>> {
+    async move {
+        let mut blocks = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = api.children(&id, cursor).await?;
+            blocks.extend(page.blocks);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        for block in &mut blocks {
+            let own_page = matches!(block.kind, BlockKind::ChildPage | BlockKind::ChildDatabase);
+            if block.has_children && !own_page {
+                block.children = fetch_children(api, block.id.clone()).await?;
+            }
+        }
+        Ok(blocks)
+    }
+    .boxed()
 }

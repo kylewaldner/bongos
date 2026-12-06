@@ -6,13 +6,15 @@
 //! whatever sends the requests, never to the model.
 
 pub mod api;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake;
 pub mod id;
 pub mod parse;
 pub mod placeholder;
 pub mod render;
 pub mod types;
 
-pub use api::{ApiError, ChildrenPage, NewBlock, NotionApi};
+pub use api::{ApiError, ChildrenPage, NewBlock, NotionApi, PageTree, fetch_tree};
 pub use id::{BlockId, IdError, PageId, parse_block, parse_page};
 pub use parse::{LocalBlock, ParsedDoc};
 pub use placeholder::{PLACEHOLDER_SCHEME, parse_placeholder, placeholder_link};
