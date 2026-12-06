@@ -709,7 +709,12 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
     fs::write(PolicyFiles::location(&other_dir), "{\"sandbox\": true}").unwrap();
     state.finished.push(finished(&other, 1));
 
-    let tries = crate::tool_policy::read_tries(&definition, &state, &world.binding.attempt_dir);
+    let tries = crate::tool_policy::read_tries(
+        &definition,
+        &state,
+        &world.binding.attempt_dir,
+        &Default::default(),
+    );
     assert_eq!(tries.len(), 2);
     let text = crate::tool_policy::report(RUN, &tries);
     assert!(text.starts_with("Tool policy of run run-1\n"), "{text}");
@@ -744,13 +749,104 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
     );
 }
 
+// The refusals of the tries that finished are the ledger's rows (which outlive the try's files and
+// carry the redacted command); the counted calls stay the files'. A key that runs now has its live
+// try's refusals in its file, which the ledger's rows include too, so it is read from the files.
+#[test]
+fn the_tool_policy_buffer_reads_finished_refusals_from_the_ledger_and_live_ones_from_the_file() {
+    let world = world(&format!("{SEARCH_POLICY}\n{COUNT_POLICY}"));
+    let definition = parse(FLOW).unwrap();
+    let key = key();
+    let state = RunState::default();
+    let node = start(&definition, &key, &state, &world.binding, None);
+    let policy = step_policy(&node, &world.binding, &world.inputs(), Some("claude"))
+        .unwrap()
+        .unwrap();
+    let write_try = |try_number: u32, lines: &[hook::LogLine]| {
+        let dir = crate::run_view::try_dir(&world.binding.attempt_dir, &key, try_number);
+        bongos_unattended_model::enforcement::write_try_files(
+            &dir,
+            &policy.file,
+            Path::new("/opt/bongos/bongos"),
+            &crate::runner_claude::settings_file(&dir),
+        )
+        .unwrap();
+        let text: String = lines
+            .iter()
+            .map(|line| format!("{}\n", serde_json::to_string(line).unwrap()))
+            .collect();
+        fs::write(PolicyFiles::log(&dir), text).unwrap();
+    };
+    write_try(
+        1,
+        &[
+            log_line("Bash", "rg from-the-file", "refuse", Some("no-tree-search")),
+            log_line("mcp__search__find", "{}", "count", Some("search-tool")),
+        ],
+    );
+    let mut state = RunState::default();
+    state.finished.push(finished(&key, 1));
+    let mut ledger = crate::tool_policy::FinishedRefusals::new();
+    ledger.insert(
+        key.to_string(),
+        vec![log_line(
+            "Bash",
+            "rg from-the-ledger",
+            "refuse",
+            Some("no-tree-search"),
+        )],
+    );
+
+    let tries = crate::tool_policy::read_tries(
+        &definition,
+        &state,
+        &world.binding.attempt_dir,
+        &ledger,
+    );
+    let text = crate::tool_policy::report(RUN, &tries);
+    assert!(text.contains("rg from-the-ledger"), "{text}");
+    assert!(!text.contains("rg from-the-file"), "{text}");
+    assert!(text.contains("  no-tree-search: refused 1\n"), "{text}");
+    assert!(text.contains("  search-tool: counted 1\n"), "{text}");
+
+    // A second try of the key is running: its file is read whole, and the ledger's rows (which
+    // would repeat its refusals) are left out.
+    write_try(
+        2,
+        &[log_line("Bash", "rg live", "refuse", Some("no-tree-search"))],
+    );
+    state.running.insert(
+        key.clone(),
+        bongos_workflow_model::record::RunningNode {
+            try_number: 2,
+            pid: 0,
+            pid_start_time: 0,
+        },
+    );
+    let tries = crate::tool_policy::read_tries(
+        &definition,
+        &state,
+        &world.binding.attempt_dir,
+        &ledger,
+    );
+    let text = crate::tool_policy::report(RUN, &tries);
+    assert!(text.contains("rg from-the-file"), "{text}");
+    assert!(text.contains("rg live"), "{text}");
+    assert!(!text.contains("rg from-the-ledger"), "{text}");
+}
+
 #[test]
 fn the_tool_policy_buffer_of_a_run_with_no_policy_says_so() {
     let world = world("");
     let definition = parse(FLOW).unwrap();
     let mut state = RunState::default();
     state.finished.push(finished(&key(), 1));
-    let tries = crate::tool_policy::read_tries(&definition, &state, &world.binding.attempt_dir);
+    let tries = crate::tool_policy::read_tries(
+        &definition,
+        &state,
+        &world.binding.attempt_dir,
+        &Default::default(),
+    );
     assert!(tries.is_empty());
     assert_eq!(
         crate::tool_policy::report(RUN, &tries),

@@ -20,10 +20,11 @@ use bongos_lanes_model::LanesState;
 use bongos_project_repo::{
     StateEvent, StateExporter, StateExporters, StateHandle, StateRead, StateTx, StateWriter,
 };
+use bongos_unattended_model::history::{TryStats, try_stats};
 use bongos_unattended_model::hook::{self, LogLine};
 use bongos_unattended_model::ledger::{
     DISPATCHER_PREFIX, DispatcherEvent, DispatcherRow, JOB_PREFIX, JobRow, LANE_PREFIX,
-    LEDGER_NAMESPACE, LaneStateRow, REFUSAL_MONTH_PREFIX, REFUSAL_PREFIX, Row, RowsContext,
+    LEDGER_NAMESPACE, LaneStateRow, REFUSAL_MONTH_PREFIX, REFUSAL_PREFIX, RefusalRow, Row, RowsContext,
     STEP_PREFIX, SampleRow, StepRow, ThroughputRow, WAIT_PREFIX, WaitRow, dispatcher_key,
     export_files, import_rows, job_key, lane_key, rows_for, run_prefixes,
 };
@@ -88,6 +89,76 @@ pub fn steps_in(read: &StateRead, run: &str) -> Result<Vec<StepRow>> {
             _ => None,
         })
         .collect())
+}
+
+/// The first-try results and costs of every agent step the ledger holds ([`try_stats`]).
+pub fn try_stats_in(read: &StateRead) -> Result<TryStats> {
+    let mut jobs = Vec::new();
+    let mut steps = Vec::new();
+    for row in scan_rows(read, JOB_PREFIX)? {
+        if let Row::Job(job) = row {
+            jobs.push(job);
+        }
+    }
+    for row in scan_rows(read, STEP_PREFIX)? {
+        if let Row::Step(step) = row {
+            steps.push(step);
+        }
+    }
+    Ok(try_stats(&jobs, &steps))
+}
+
+/// The refusal rows of `run`, in key and number order.
+pub fn refusals_in(read: &StateRead, run: &str) -> Result<Vec<RefusalRow>> {
+    Ok(scan_rows(read, &format!("{REFUSAL_PREFIX}{run}/"))?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Refusal(refusal) => Some(refusal),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The refusal rows of `rows` as the lines of a `policy.jsonl`, by step key, in number order: what
+/// the tool policy buffer shows of the tries that finished.
+pub fn refusal_lines(rows: Vec<RefusalRow>) -> bongos_workflow::tool_policy::FinishedRefusals {
+    let mut rows = rows;
+    rows.sort_by(|a, b| (&a.key, a.n).cmp(&(&b.key, b.n)));
+    let mut by_key = bongos_workflow::tool_policy::FinishedRefusals::new();
+    for row in rows {
+        by_key.entry(row.key).or_default().push(LogLine {
+            at: row.at,
+            tool: row.tool,
+            command: row.command_redacted,
+            rule: Some(row.rule).filter(|rule| !rule.is_empty()),
+            decision: row.decision,
+            ..LogLine::default()
+        });
+    }
+    by_key
+}
+
+/// The refusals the ledger holds for `run`, where this process can read its project's state.
+fn finished_refusals(run: &str, cx: &App) -> bongos_workflow::tool_policy::FinishedRefusals {
+    let Some(engine) = cx.try_global::<WorkflowEngine>() else {
+        return Default::default();
+    };
+    let Some(repo) = engine
+        .run_project_id(run)
+        .and_then(|project| crate::engine_waits::repo_of(&project, cx))
+    else {
+        return Default::default();
+    };
+    let Some(state) = repo.state() else {
+        return Default::default();
+    };
+    match state.read(|read| refusals_in(read, run)) {
+        Ok(rows) => refusal_lines(rows),
+        Err(error) => {
+            log::warn!("ledger: reading the refusals of run {run}: {error:#}");
+            Default::default()
+        }
+    }
 }
 
 /// The wait rows of `run`, or of every run, oldest first.
@@ -587,6 +658,7 @@ impl StateExporter for LedgerExporter {
 /// Registers the ledger's feed from the engine's changes, its exporter and its writer
 /// participant, and starts it for every project this process already holds the writer of.
 pub(crate) fn register(cx: &mut App) {
+    bongos_workflow::tool_policy::LedgerRefusals::set(finished_refusals, cx);
     LedgerExporter::register();
     WriterParticipants::register(Rc::new(LedgerParticipant), cx);
     let writers: Vec<String> = bongos_work::OpenProjectRepos::listed(cx)

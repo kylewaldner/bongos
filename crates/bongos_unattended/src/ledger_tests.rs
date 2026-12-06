@@ -437,3 +437,90 @@ fn lane_rows_are_written_when_a_lane_changes_and_the_dispatcher_is_noted() {
     // Lane and dispatcher rows are no job's.
     assert!(ledger.jobs(None).unwrap().is_empty());
 }
+
+// The first-try pass rate and cost per tier and step kind are read from the rows the writer kept:
+// the job rows name the workflow and the step rows the node and tier.
+#[test]
+fn the_ledger_reads_the_first_try_results_of_its_agent_steps() {
+    use bongos_unattended_model::ledger::{JobRow, Row, StepRow};
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    let job: JobRow = serde_json::from_value(json!({
+        "run": RUN, "workflow": "ship", "subject": "project:p",
+        "started": "2026-12-01T10:00:00Z", "outcome": "succeeded",
+    }))
+    .unwrap();
+    let step = |try_number: u32, outcome: &str, cost: f64| -> Row {
+        Row::Step(
+            serde_json::from_value::<StepRow>(json!({
+                "run": RUN, "key": "write#1", "try": try_number, "node": "write",
+                "kind": "agent", "tier": "light", "cost_usd": cost, "outcome": outcome,
+            }))
+            .unwrap(),
+        )
+    };
+    ledger
+        .replace_run(
+            RUN,
+            &[
+                Row::Job(job),
+                step(1, "failed", 1.0),
+                step(2, "succeeded", 3.0),
+            ],
+        )
+        .unwrap();
+    let stats = ledger.writer().read(crate::ledger::try_stats_in).unwrap();
+    let nodes = [(
+        "write".to_string(),
+        bongos_workflow_model::StepKind::EditCode,
+    )];
+    let history = stats.history("ship", &nodes);
+    assert_eq!(history.pass_rate("light", "edit_code"), Some(0.0));
+    assert_eq!(history.mean_cost("light", "edit_code"), Some(2.0));
+}
+
+// The tool policy buffer's finished refusals are the ledger's refusal rows as hook lines, in order
+// within each step key, with a refusal row of a tally (no tool or rule) kept as it is.
+#[test]
+fn the_ledger_refusal_rows_read_as_the_hook_lines_of_their_step() {
+    use bongos_unattended_model::ledger::{RefusalRow, Row};
+
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    let refusal = |key: &str, n: u32, command: &str, rule: &str| RefusalRow {
+        run: RUN.to_string(),
+        key: key.to_string(),
+        n,
+        at: format!("2026-12-01T10:00:0{n}Z"),
+        tool: "Bash".to_string(),
+        command_redacted: command.to_string(),
+        rule: rule.to_string(),
+        decision: "refuse".to_string(),
+    };
+    ledger
+        .replace_run(
+            RUN,
+            &[
+                Row::Refusal(refusal("work#1", 2, "second", "no-tree-search")),
+                Row::Refusal(refusal("work#1", 1, "first", "no-tree-search")),
+                Row::Refusal(refusal("review#1", 1, "tallied", "")),
+            ],
+        )
+        .unwrap();
+    let rows = ledger
+        .writer()
+        .read(|read| crate::ledger::refusals_in(read, RUN))
+        .unwrap();
+    let lines = crate::ledger::refusal_lines(rows);
+    let work: Vec<&str> = lines["work#1"]
+        .iter()
+        .map(|line| line.command.as_str())
+        .collect();
+    assert_eq!(work, ["first", "second"]);
+    assert_eq!(lines["work#1"][0].rule.as_deref(), Some("no-tree-search"));
+    assert_eq!(lines["work#1"][0].decision, "refuse");
+    assert_eq!(lines["review#1"][0].rule, None);
+    assert_eq!(lines.len(), 2);
+}

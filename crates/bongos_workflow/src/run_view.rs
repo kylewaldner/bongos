@@ -1607,7 +1607,8 @@ pub(crate) fn register(workspace: &mut Workspace) {
 pub const TOOL_POLICY_OFF: &str = "Tool-call policies are off (unattended_runs.enabled)";
 
 /// `workflow: tool policy`: the tool-call policy of the run in a read-only buffer
-/// ([`crate::tool_policy::report`]), read from its tries' `policy.json` and `policy.jsonl`.
+/// ([`crate::tool_policy::report`]), read from its tries' `policy.json`, the refusals of finished tries from the ledger's rows and
+/// those of running tries from `policy.jsonl`.
 fn show_tool_policy(
     engine: WorkflowEngine,
     run: RunId,
@@ -1631,7 +1632,8 @@ fn show_tool_policy(
         show_toast(workspace, no_such_run(&run), cx);
         return;
     };
-    let tries = crate::tool_policy::read_tries(&definition, &state, &attempt);
+    let finished = crate::tool_policy::LedgerRefusals::read(&run, cx);
+    let tries = crate::tool_policy::read_tries(&definition, &state, &attempt, &finished);
     let text = crate::tool_policy::report(&run, &tries);
     open_report(format!("Tool policy {run}"), text, workspace, window, cx);
 }

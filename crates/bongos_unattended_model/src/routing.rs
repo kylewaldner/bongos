@@ -108,10 +108,12 @@ pub struct RoutingProblem {
     pub message: String,
 }
 
-/// The first-try pass rate per tier and step kind; empty by default.
+/// The first-try pass rate and the mean cost of a try per tier and step kind, read from the
+/// ledger; empty by default.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct History {
     rates: BTreeMap<(String, String), f64>,
+    costs: BTreeMap<(String, String), f64>,
 }
 
 impl History {
@@ -122,6 +124,18 @@ impl History {
 
     pub fn pass_rate(&self, tier: &str, step_kind: &str) -> Option<f64> {
         self.rates
+            .get(&(tier.to_string(), step_kind.to_string()))
+            .copied()
+    }
+
+    /// Sets the mean cost in dollars of one try of `step_kind` on `tier`.
+    pub fn set_cost(&mut self, tier: &str, step_kind: &str, usd: f64) {
+        self.costs
+            .insert((tier.to_string(), step_kind.to_string()), usd);
+    }
+
+    pub fn mean_cost(&self, tier: &str, step_kind: &str) -> Option<f64> {
+        self.costs
             .get(&(tier.to_string(), step_kind.to_string()))
             .copied()
     }

@@ -176,6 +176,7 @@ fn landed(text: &str) -> LandedRouting {
         table: Some(Arc::new(RoutingTable::parse(text).unwrap())),
         commit: "c1".to_string(),
         defaults: Default::default(),
+        tries: Default::default(),
     }
 }
 
