@@ -355,3 +355,56 @@ fn an_item_with_text_after_a_nested_block_keeps_its_text_key_as_source() {
     let item = only("- a\n\n  - b\n\n  after\n");
     assert_eq!(item.source, item.text_key);
 }
+
+#[test]
+fn an_item_source_gives_the_column_its_children_belong_at() {
+    let item = only("-   parent\n    - child\n");
+    assert_eq!(item.source, "-   parent");
+    assert_eq!(item.children.len(), 1);
+    assert_eq!(parse::list_content_column(&item.source), 4);
+
+    let item = only("10. parent\n    - child\n");
+    assert_eq!(item.source, "10. parent");
+    assert_eq!(item.children.len(), 1);
+    assert_eq!(parse::list_content_column(&item.source), 4);
+
+    assert_eq!(parse::list_content_column("1) x"), 3);
+    assert_eq!(parse::list_content_column("- [ ] x"), 2);
+    assert_eq!(parse::list_content_column("-      code"), 2);
+    assert_eq!(parse::list_content_column("-"), 2);
+}
+
+#[test]
+fn an_indented_code_block_keeps_its_indent_in_its_source() {
+    let block = only("    a\n    *b*\n");
+    assert_eq!(block.kind, BlockKind::Code);
+    assert_eq!(block.source, "    a\n    *b*");
+    assert_eq!(only(&block.source).kind, BlockKind::Code);
+
+    let item = only("- a\n\n      code\n      *b*\n");
+    assert_eq!(item.children[0].kind, BlockKind::Code);
+    assert_eq!(item.children[0].source, "    code\n    *b*");
+}
+
+#[test]
+fn an_item_with_more_than_blocks_after_a_nested_block_keeps_its_text_key_as_source() {
+    for markdown in [
+        "- a *x*\n\n  - b\n\n  ![](https://example.com/i.png)\n",
+        "- a *x*\n\n  - b\n\n  [r]: https://example.com\n",
+    ] {
+        let item = only(markdown);
+        assert_eq!(item.source, item.text_key, "{markdown:?}");
+    }
+    let item = only("- a *x*\n\n  - b\n\n  ---\n");
+    assert_eq!(item.source, "- a *x*");
+}
+
+#[test]
+fn tabs_and_crlf_line_endings_in_source() {
+    let item = only("-\ta *x*\n");
+    assert_eq!(item.source, item.text_key);
+    let item = only("- a\r\n  more\r\n");
+    assert_eq!(item.source, "- a\n  more");
+    let doc = parse::document("x [r]\r\n\r\n[r]: https://example.com\r\n\"t\"\r\n");
+    assert!(doc.loose_source.iter().all(|gap| !gap.contains('\r')));
+}

@@ -60,11 +60,15 @@ pub struct LocalBlock {
     pub placeholder: Option<BlockId>,
     /// The block's own markdown as `render` writes it, whatever spelling the file used.
     pub text_key: String,
-    /// The block's own markdown exactly as the file spells it, trailing whitespace trimmed, without
-    /// its list children, and with continuation lines dedented by the column the block starts at
-    /// (so a nested item reads as if it started the line). A list item whose own text continues
-    /// after a nested block cannot be cut into one span; its `source` is `text_key`. A table row's
-    /// `source` is also `text_key`.
+    /// The block's own markdown exactly as the file spells it, trailing whitespace trimmed, line
+    /// endings made `\n`, without its list children, and with continuation lines dedented by the
+    /// column the block starts at (so a nested item reads as if it started the line); an indented
+    /// code block keeps its four-space indent. Where the span cannot be trusted to keep its
+    /// meaning, `source` is `text_key`: a list item with anything but nested blocks after its first
+    /// nested block (text, an image, a link reference definition), a list item with a tab between
+    /// its marker and its text, a block with a tab before it on its line or in the indentation
+    /// dedenting strips, and an indented code block indented with a tab. A table row's `source` is
+    /// also `text_key`. A list item's children belong at `list_content_column(&source)`.
     pub source: String,
     /// To-do state.
     pub checked: Option<bool>,
@@ -287,7 +291,7 @@ fn loose_source(markdown: &str, events: &[(Event, Range<usize>)]) -> Vec<String>
             .map(str::trim)
             .filter(|gap| !gap.is_empty())
         {
-            out.push(gap.to_string());
+            out.push(gap.replace("\r\n", "\n"));
         }
     };
     for range in covered {
@@ -300,23 +304,84 @@ fn loose_source(markdown: &str, events: &[(Event, Range<usize>)]) -> Vec<String>
     out
 }
 
-/// `src[range]` with trailing whitespace trimmed and each line after the first stripped of up to
-/// as many leading spaces as the column `range` starts at.
-fn dedented(src: &str, range: Range<usize>) -> String {
-    let line_start = src[..range.start].rfind('\n').map_or(0, |index| index + 1);
-    let column = src[line_start..range.start].chars().count();
-    let text = src.get(range).unwrap_or_default().trim_end();
+/// `src[range]` with trailing whitespace trimmed, line endings made `\n`, and each line after the
+/// first stripped of up to as many leading spaces as the column `range` starts at. `None` when the
+/// span cannot be trusted to keep its meaning: the range is not on character boundaries, or a tab
+/// sits before it on its line or in the leading whitespace that dedenting would strip.
+fn dedented(src: &str, range: Range<usize>) -> Option<String> {
+    let line_start = src.get(..range.start)?.rfind('\n').map_or(0, |index| index + 1);
+    let prefix = src.get(line_start..range.start)?;
+    if prefix.contains('\t') {
+        return None;
+    }
+    let column = prefix.chars().count();
+    let text = src.get(range)?.trim_end();
     let mut out = String::with_capacity(text.len());
     for (index, line) in text.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
         if index > 0 {
             out.push('\n');
             let spaces = line.chars().take(column).take_while(|&c| c == ' ').count();
+            if spaces < column && line[spaces..].starts_with('\t') {
+                return None;
+            }
             out.push_str(&line[spaces..]);
         } else {
             out.push_str(line);
         }
     }
-    out
+    Some(out)
+}
+
+/// Where an indented code block starting its text at `start` starts its line's indentation:
+/// pulldown-cmark starts the block's range after its four-space indent, which is part of the
+/// block's meaning. `None` when the indent is not four spaces (a tab).
+fn indented_code_start(src: &str, start: usize) -> Option<usize> {
+    let line_start = src.get(..start)?.rfind('\n').map_or(0, |index| index + 1);
+    if start == line_start {
+        return Some(start);
+    }
+    let indent_start = start.checked_sub(4)?;
+    (indent_start >= line_start && src.get(indent_start..start)? == "    ").then_some(indent_start)
+}
+
+/// The column a list item's content starts at, given the item's markdown starting with its marker
+/// (`- `, `* `, `+ `, `1. `, `10) `): the column its children must be indented to so they stay
+/// inside it. 2 when `markdown` does not start with a list marker.
+pub fn list_content_column(markdown: &str) -> usize {
+    let first = markdown.split('\n').next().unwrap_or_default();
+    let Some(marker) = list_marker_len(first) else {
+        return 2;
+    };
+    let rest = &first[marker..];
+    let spaces = rest.chars().take_while(|&c| c == ' ').count();
+    if rest.trim().is_empty() || spaces > 4 {
+        marker + 1
+    } else {
+        (marker + spaces.max(1)).max(2)
+    }
+}
+
+/// The length of the list marker `line` starts with, if it starts with one.
+fn list_marker_len(line: &str) -> Option<usize> {
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        matches!(line.chars().next(), Some('-' | '*' | '+')).then_some(1)
+    } else {
+        (digits <= 9 && matches!(line[digits..].chars().next(), Some('.' | ')')))
+            .then_some(digits + 1)
+    }
+}
+
+/// Whether a list item's first line has a tab between its marker and its text, which gives its
+/// content no fixed column.
+fn tab_after_marker(line: &str) -> bool {
+    list_marker_len(line).is_some_and(|marker| {
+        line[marker..]
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .any(|c| c == '\t')
+    })
 }
 
 struct Walker<'a> {
@@ -339,7 +404,9 @@ impl<'a> Walker<'a> {
                 Event::Start(_) => self.block(&mut out),
                 Event::Rule => {
                     let mut divider = LocalBlock::new(BlockKind::Divider).keyed();
-                    divider.source = dedented(self.src, range.clone());
+                    if let Some(source) = dedented(self.src, range.clone()) {
+                        divider.source = source;
+                    }
                     self.pos += 1;
                     out.push(divider);
                 }
@@ -358,6 +425,10 @@ impl<'a> Walker<'a> {
         let first = out.len();
         // A list pushes one block per item; `item` sets each one's source.
         let one_block = !matches!(tag, Tag::List(_));
+        let source_start = match &tag {
+            Tag::CodeBlock(CodeBlockKind::Indented) => indented_code_start(self.src, range.start),
+            _ => Some(range.start),
+        };
         match tag {
             Tag::Paragraph => self.paragraph(out),
             Tag::Heading { level, .. } => {
@@ -438,8 +509,8 @@ impl<'a> Walker<'a> {
                 out.push(self.source_paragraph(&range));
             }
         }
-        if one_block {
-            let source = dedented(self.src, range);
+        let source = source_start.and_then(|start| dedented(self.src, start..range.end));
+        if let (true, Some(source)) = (one_block, source) {
             for block in &mut out[first..] {
                 block.source = source.clone();
             }
@@ -554,21 +625,12 @@ impl<'a> Walker<'a> {
         let mut paragraphs = 0;
         // Where the item's own text ends: the start of its first nested block.
         let mut own_end = None;
-        let mut text_after_child = false;
+        // The source of each nested block, to find text left after the first one.
+        let mut child_ranges: Vec<Range<usize>> = Vec::new();
         while let Some((event, event_range)) = self.events.get(self.pos).cloned() {
-            if own_end.is_none() && inline.open == 0 && is_item_child(&event) {
-                own_end = Some(event_range.start);
-            } else if own_end.is_some()
-                && matches!(
-                    event,
-                    Event::Start(Tag::Paragraph)
-                        | Event::Text(_)
-                        | Event::Code(_)
-                        | Event::InlineHtml(_)
-                        | Event::Html(_)
-                )
-            {
-                text_after_child = true;
+            if inline.open == 0 && is_item_child(&event) {
+                own_end.get_or_insert(event_range.start);
+                child_ranges.push(event_range.clone());
             }
             match event {
                 Event::End(_) if inline.open == 0 => {
@@ -598,7 +660,9 @@ impl<'a> Walker<'a> {
                 Event::Rule => {
                     self.pos += 1;
                     let mut divider = LocalBlock::new(BlockKind::Divider).keyed();
-                    divider.source = dedented(self.src, event_range);
+                    if let Some(source) = dedented(self.src, event_range) {
+                        divider.source = source;
+                    }
                     children.push(divider);
                 }
                 other => {
@@ -616,11 +680,33 @@ impl<'a> Walker<'a> {
         block.checked = checked;
         block.children = children;
         let mut block = block.keyed();
-        if !text_after_child {
-            let end = own_end.unwrap_or(range.end).max(range.start);
-            block.source = dedented(self.src, range.start..end);
+        let end = own_end.unwrap_or(range.end).max(range.start);
+        // Anything but whitespace after the first nested block and outside every nested block
+        // (text, an image, a link reference definition) is the item's own and cannot be cut into
+        // one span with the rest.
+        let text_after_child =
+            own_end.is_some() && !self.only_blanks_outside(end..range.end, &child_ranges);
+        let source = dedented(self.src, range.start..end)
+            .filter(|source| !text_after_child && !tab_after_marker(source));
+        if let Some(source) = source {
+            block.source = source;
         }
         block
+    }
+
+    /// Whether `range` of the source holds only whitespace outside `covered`.
+    fn only_blanks_outside(&self, range: Range<usize>, covered: &[Range<usize>]) -> bool {
+        let mut at = range.start;
+        let blank = |from: usize, to: usize| {
+            from >= to || self.src.get(from..to).is_some_and(|gap| gap.trim().is_empty())
+        };
+        for cover in covered {
+            if !blank(at, cover.start.min(range.end)) {
+                return false;
+            }
+            at = at.max(cover.end);
+        }
+        blank(at, range.end)
     }
 
     fn table(&mut self) -> LocalBlock {
