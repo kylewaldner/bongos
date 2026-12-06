@@ -13,6 +13,7 @@ pub mod routing;
 pub mod secrets;
 pub mod stop_list;
 pub mod usage;
+pub mod waiting;
 pub mod waits;
 
 #[cfg(test)]
@@ -39,5 +40,7 @@ mod secrets_tests;
 mod stop_list_tests;
 #[cfg(test)]
 mod usage_tests;
+#[cfg(test)]
+mod waiting_tests;
 #[cfg(test)]
 mod waits_tests;
