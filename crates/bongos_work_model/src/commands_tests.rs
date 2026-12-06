@@ -685,3 +685,113 @@ fn history_beyond_the_limit_moves_to_history_old() {
     assert_eq!(old.history[0].event, "project created");
     assert!(!layout::op_file(dir).exists());
 }
+
+fn extra_of(key: &str, value: &str) -> toml::Table {
+    let mut extra = toml::Table::new();
+    extra.insert(key.to_string(), toml::Value::String(value.to_string()));
+    extra
+}
+
+#[test]
+fn no_docs_home_reads_as_git() {
+    assert_eq!(effective_docs_home(None), DocsHomeKind::Git);
+    let file = ProjectFile::new("p");
+    assert_eq!(effective_docs_home(Some(&file)), DocsHomeKind::Git);
+    let mut file = ProjectFile::new("p");
+    file.docs_home = Some(DocsHome::Notion {
+        page: "https://www.notion.so/Docs-0123".to_string(),
+        extra: toml::Table::new(),
+    });
+    assert_eq!(
+        effective_docs_home(Some(&file)),
+        DocsHomeKind::Notion {
+            root: Some("https://www.notion.so/Docs-0123".to_string())
+        }
+    );
+    file.docs_home = Some(DocsHome::Notion {
+        page: String::new(),
+        extra: toml::Table::new(),
+    });
+    assert_eq!(
+        effective_docs_home(Some(&file)),
+        DocsHomeKind::Notion { root: None }
+    );
+}
+
+#[test]
+fn set_docs_home_keeps_extra_across_a_round_trip() {
+    let mut t = tree(vec![]);
+    t.projects[0].file.as_mut().unwrap().docs_home = Some(DocsHome::Git {
+        path: "docs".to_string(),
+        extra: extra_of("mirror", "m"),
+    });
+    let notion = DocsHome::Notion {
+        page: "root".to_string(),
+        extra: toml::Table::new(),
+    };
+    let change = set_docs_home(&t, &ctx(), "p", notion).unwrap();
+    assert_eq!(change.entry.event, "docs home: notion");
+    let file = change.project_file().unwrap().clone();
+    assert_eq!(
+        file.docs_home,
+        Some(DocsHome::Notion {
+            page: "root".to_string(),
+            extra: extra_of("mirror", "m"),
+        })
+    );
+    assert_eq!(change.file().unwrap().history.last(), Some(&change.entry));
+    t.projects[0].file = Some(file);
+    let git = DocsHome::Git {
+        path: "docs".to_string(),
+        extra: toml::Table::new(),
+    };
+    let change = set_docs_home(&t, &ctx(), "p", git).unwrap();
+    assert_eq!(change.entry.event, "docs home: git");
+    assert_eq!(
+        change.project_file().unwrap().docs_home,
+        Some(DocsHome::Git {
+            path: "docs".to_string(),
+            extra: extra_of("mirror", "m"),
+        })
+    );
+}
+
+#[test]
+fn set_docs_home_unchanged_leaves_the_project_file_byte_identical() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let tree = load(root);
+    let change = project_new(
+        &tree,
+        &ctx(),
+        NewProject {
+            title: "Invoicing".to_string(),
+            repositories: Vec::new(),
+        },
+    )
+    .unwrap();
+    apply(root, &change).unwrap();
+    let tree = reload(root, &tree);
+    let home = DocsHome::Notion {
+        page: "root".to_string(),
+        extra: extra_of("k", "v"),
+    };
+    apply(
+        root,
+        &set_docs_home(&tree, &ctx(), "invoicing", home.clone()).unwrap(),
+    )
+    .unwrap();
+    let tree = reload(root, &tree);
+    let path = layout::project_file(&layout::project_dir(root, "invoicing"));
+    let before = fs::read(&path).unwrap();
+    assert!(
+        set_docs_home(&tree, &ctx(), "invoicing", home)
+            .unwrap_err()
+            .contains("already")
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let file = tree.projects[0].file.as_ref().unwrap();
+    let text = io::serialize_project(file).unwrap();
+    let again = io::serialize_project(&io::parse_project(&text).unwrap()).unwrap();
+    assert_eq!(text, again);
+}

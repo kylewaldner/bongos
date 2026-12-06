@@ -14,6 +14,7 @@ use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
+use crate::docs_home::{self, require_notion_home};
 use crate::settings::notion_enabled;
 use crate::token;
 
@@ -145,13 +146,33 @@ fn register_direct<A: Action>(
     });
 }
 
+/// Registers the handler of `A`, a `notion:` command: the off toast while `notion.enabled` is
+/// false, the git-home toast in a project that keeps its docs in git, and nothing yet otherwise.
+fn register_notion_home<A: Action>(workspace: &mut Workspace, _name: &'static str) {
+    workspace.register_action(move |workspace, _: &A, _window: &mut Window, cx| {
+        if !notion_enabled(cx) {
+            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            return;
+        }
+        #[cfg(test)]
+        cx.set_global(LastHandled(_name));
+        if !require_notion_home(workspace, cx) {
+            return;
+        }
+    });
+}
+
 /// Registers the handlers of the sync's actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     register_direct::<notion::SetToken>(workspace, "notion::SetToken", token::set_token);
     register_direct::<notion::ClearToken>(workspace, "notion::ClearToken", token::clear_token);
-    register_gated::<notion::Pull>(workspace, "notion::Pull");
-    register_gated::<notion::Push>(workspace, "notion::Push");
-    register_gated::<notion::NewPage>(workspace, "notion::NewPage");
+    register_notion_home::<notion::Pull>(workspace, "notion::Pull");
+    register_notion_home::<notion::Push>(workspace, "notion::Push");
+    register_notion_home::<notion::NewPage>(workspace, "notion::NewPage");
     register_gated::<notion::DumpState>(workspace, "notion::DumpState");
-    register_gated::<project_actions::SetDocsHome>(workspace, "project::SetDocsHome");
+    register_direct::<project_actions::SetDocsHome>(
+        workspace,
+        "project::SetDocsHome",
+        docs_home::set_docs_home,
+    );
 }
