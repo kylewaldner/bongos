@@ -405,7 +405,7 @@ impl ClaudeCli {
     }
 
     /// Why a try of `node` may not start under its policy (fail closed, `enforce` mode only): an
-    /// extra argument that would turn the hook off while a declared rule is in force, a CLI that
+    /// extra argument that would turn the hook off while any rule is in force, a CLI that
     /// takes no settings file, or no program to run as the hook.
     pub fn policy_refusal(&self, node: &ClaudeNode) -> Option<String> {
         let policy = node.policy.as_ref()?;

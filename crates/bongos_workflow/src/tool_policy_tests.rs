@@ -1,6 +1,6 @@
 //! The tool-call policy of agent steps as the runner applies it: the policy files of a Claude try,
-//! the fail-closed refusals (a CLI with no settings file, a Codex step, declared or routed, under
-//! a rule it cannot enforce) and the run's consents. Each test works in a fresh temporary
+//! the fail-closed refusals (a CLI with no settings file, extra arguments that turn the hook off,
+//! a Codex step, declared or routed, under a rule it cannot enforce) and the run's consents. Each test works in a fresh temporary
 //! directory; the Claude CLI is `test-fixtures/fake-claude-headless`, stopped right after it
 //! starts. No test sleeps.
 
@@ -183,7 +183,7 @@ fn fake_cli(home: &Path, settings: bool, extra: &[&str]) -> ClaudeCli {
     .unwrap()
 }
 
-fn snapshot(world: &World, cli: ClaudeCli) -> RunnerSnapshot {
+fn snapshot(world: &World, cli: ClaudeCli, policy: PolicyInputs) -> RunnerSnapshot {
     RunnerSnapshot {
         claude: Some(Ok(cli)),
         mcp_installed: BTreeMap::from([(
@@ -191,7 +191,7 @@ fn snapshot(world: &World, cli: ClaudeCli) -> RunnerSnapshot {
             BTreeSet::new(),
         )]),
         base_env: env(world.home()),
-        policy: world.inputs(),
+        policy,
         ..RunnerSnapshot::default()
     }
 }
@@ -220,13 +220,23 @@ fn start<'a>(
 
 /// Starts the agent node of `world` with `cli`; the fake is stopped at once when it started.
 fn start_claude(world: &World, cli: ClaudeCli, state: &RunState) -> Result<(), Failure> {
+    start_claude_under(world, cli, state, world.inputs())
+}
+
+/// [`start_claude`] with these policy inputs.
+fn start_claude_under(
+    world: &World,
+    cli: ClaudeCli,
+    state: &RunState,
+    policy: PolicyInputs,
+) -> Result<(), Failure> {
     let definition = parse(FLOW).unwrap();
     let key = key();
     let mut kind = AgentNodes::default();
     let started = kind.start(
         &start(&definition, &key, state, &world.binding, None),
         &world.binding,
-        &snapshot(world, cli),
+        &snapshot(world, cli, policy),
     );
     kind.stop(&[(RUN.to_string(), key.clone())]);
     started.map(|_| ())
@@ -362,17 +372,37 @@ fn extra_arguments_that_disable_the_hook_refuse_a_step_with_a_declared_rule() {
 }
 
 #[test]
-fn a_step_with_no_declared_rule_is_not_refused_for_its_extra_arguments() {
+fn extra_arguments_that_disable_the_hook_refuse_a_step_with_only_built_in_rules() {
+    // No declared rule, but the built-in rules would be disabled all the same.
     let world = world("");
-    start_claude(
+    let failure = refusal(start_claude(
         &world,
         fake_cli(world.home(), true, &["--bare"]),
         &RunState::default(),
+    ));
+    assert_eq!(
+        failure.detail,
+        "extra argument --bare would disable workflow policy `nested-agent`"
+    );
+    assert!(!PolicyFiles::location(&world.try_dir()).exists());
+}
+
+#[test]
+fn with_the_policy_off_a_step_is_not_refused_for_its_extra_arguments() {
+    // No rule at all is in force: nothing would be disabled.
+    let world = world(SEARCH_POLICY);
+    let off = PolicyInputs {
+        enabled: false,
+        ..world.inputs()
+    };
+    start_claude_under(
+        &world,
+        fake_cli(world.home(), true, &["--bare"]),
+        &RunState::default(),
+        off,
     )
     .unwrap();
-    // It still runs under the built-in rules.
-    let file = policy_file(&world);
-    assert!(file.rules.iter().all(|rule| rule.is_built_in()));
+    assert!(!PolicyFiles::location(&world.try_dir()).exists());
 }
 
 #[test]
@@ -455,8 +485,13 @@ fn an_attended_run_carries_its_consents_and_an_unattended_one_none() {
 
 /// An app runner with the policy on and `world`'s run bound.
 fn app_runner(world: &World) -> AppRunner {
+    app_runner_under(world, world.inputs())
+}
+
+/// An app runner with these policy inputs and `world`'s run bound.
+fn app_runner_under(world: &World, policy: PolicyInputs) -> AppRunner {
     let mut runner = AppRunner::new(RunnerInputs::new(RunnerSnapshot {
-        policy: world.inputs(),
+        policy,
         ..RunnerSnapshot::default()
     }));
     runner.bind(RUN, world.binding.clone());
@@ -484,12 +519,34 @@ fn a_codex_step_with_a_refuse_rule_refuses_to_start_naming_it() {
 }
 
 #[test]
-fn a_codex_step_with_only_a_count_rule_is_not_refused_by_the_policy() {
+fn a_codex_step_with_only_a_count_rule_is_refused_for_the_built_in_rules() {
+    // The built-in rules refuse (`nested-agent`) and stop (`secret-pattern`), which a runner
+    // with no hook cannot do; the first is named.
     let world = world(COUNT_POLICY);
     let definition = codex_flow();
     let key = key();
     let state = RunState::default();
     let failure = app_runner(&world)
+        .start_node(start(&definition, &key, &state, &world.binding, None))
+        .unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    assert_eq!(
+        failure.detail,
+        "the codex runner cannot enforce policy `nested-agent`; run this step on claude or set policy.mode = audit"
+    );
+}
+
+#[test]
+fn a_codex_step_in_audit_mode_is_not_refused_by_the_policy() {
+    let world = world(SEARCH_POLICY);
+    let definition = codex_flow();
+    let key = key();
+    let state = RunState::default();
+    let audit = PolicyInputs {
+        mode: Some(Mode::Audit),
+        ..world.inputs()
+    };
+    let failure = app_runner_under(&world, audit)
         .start_node(start(&definition, &key, &state, &world.binding, None))
         .unwrap_err();
     // It goes on to the runner itself, which has no Codex support yet.

@@ -3,14 +3,14 @@
 //! - Where a try's policy files are ([`PolicyFiles`]): `policy.json`, which the hook reads, the
 //!   CLI settings file holding the `PreToolUse` hook, and `policy.jsonl`, the hook's log.
 //! - What refuses a start (fail closed): an extra argument that turns hooks off
-//!   ([`disabling_extra_arg`]) under a declared rule, and a runner that cannot run the hook under
-//!   a rule that refuses, asks or stops ([`codex_blocker`]).
+//!   ([`disabling_extra_arg`]) under any rule, and a runner that cannot run the hook under a rule
+//!   that refuses, asks or stops ([`codex_blocker`]); built-in rules count for both.
 //! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` pairs with a
 //!   line of `policy.jsonl`, by `tool_use_id` when the line has one, else by order and tool name.
 //!   A call with no line ran without the hook. The lines are summed into a [`Tally`].
 //!
-//! A rule "is declared" when a project, workflow or node states it; the built-in rules every
-//! agent step gets do not make a step refuse its extra arguments or a Codex start.
+//! A rule "is declared" when a project, workflow or node states it; a refusal names a declared
+//! rule when one applies, else a built-in one.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -101,6 +101,14 @@ pub fn declared_rules(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
     rules.iter().filter(|rule| !rule.is_built_in())
 }
 
+/// The rule a refusal names among those `pick` holds: the first declared one, else the first
+/// built-in one.
+fn named_rule(rules: &[Rule], pick: impl Fn(&Rule) -> bool) -> Option<&Rule> {
+    declared_rules(rules)
+        .find(|rule| pick(rule))
+        .or_else(|| rules.iter().find(|rule| pick(rule)))
+}
+
 /// The first extra argument that would turn the hook off (`--bare`, `--safe-mode`, or a
 /// `--settings`, also as `--settings=<value>`).
 pub fn disabling_extra_arg(extra_args: &[String]) -> Option<&'static str> {
@@ -114,26 +122,28 @@ pub fn disabling_extra_arg(extra_args: &[String]) -> Option<&'static str> {
     })
 }
 
-/// Why a step with declared rules in `enforce` mode refuses to start for its extra argument
-/// `flag`, naming the first declared rule `id`.
+/// Why a step under rules in `enforce` mode refuses to start for its extra argument `flag`,
+/// naming rule `id`.
 pub fn extra_arg_message(flag: &str, id: &str) -> String {
     format!("extra argument {flag} would disable workflow policy `{id}`")
 }
 
-/// The refusal of an enforce-mode step whose extra arguments turn the hook off while it has a
-/// declared rule; `None` when it may start.
+/// The refusal of an enforce-mode step whose extra arguments turn the hook off while any rule,
+/// built-in or declared, is in force (naming the first declared one, else the first built-in
+/// one); `None` when it may start. A step with no rule at all has nothing to disable.
 pub fn extra_arg_refusal(rules: &[Rule], mode: Mode, extra_args: &[String]) -> Option<String> {
     if mode != Mode::Enforce {
         return None;
     }
-    let rule = declared_rules(rules).next()?;
+    let rule = named_rule(rules, |_| true)?;
     disabling_extra_arg(extra_args).map(|flag| extra_arg_message(flag, &rule.id))
 }
 
-/// The first declared rule a runner with no hook cannot enforce: one that refuses, asks once or
-/// stops. A `count` rule is only not observable there.
+/// The rule a runner with no hook cannot enforce: one that refuses, asks once or stops, built-in
+/// rules among them (the first declared one, else the first built-in one). A `count` rule is
+/// only not observable there.
 pub fn codex_blocker(rules: &[Rule]) -> Option<&Rule> {
-    declared_rules(rules).find(|rule| rule.action != Action::Count)
+    named_rule(rules, |rule| rule.action != Action::Count)
 }
 
 /// Why a Codex step refuses to start in `enforce` mode under rule `id`.
@@ -148,8 +158,8 @@ pub fn not_observable_message(id: &str) -> String {
     format!("policy `{id}` is not observable on codex")
 }
 
-/// The refusal of a Codex step: `Some` in `enforce` mode when a declared rule refuses, asks once
-/// or stops.
+/// The refusal of a Codex step: `Some` in `enforce` mode when a rule (built-in `secret-pattern`
+/// among them) refuses, asks once or stops.
 pub fn codex_refusal(rules: &[Rule], mode: Mode) -> Option<String> {
     if mode != Mode::Enforce {
         return None;

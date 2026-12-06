@@ -179,7 +179,7 @@ fn a_flag_that_turns_hooks_off_is_found_in_the_extra_arguments() {
 }
 
 #[test]
-fn extra_arguments_refuse_only_under_a_declared_rule_in_enforce_mode() {
+fn extra_arguments_refuse_under_any_rule_in_enforce_mode() {
     let rules = rules_of(&declared());
     assert_eq!(
         extra_arg_refusal(&rules, Mode::Enforce, &args(&["--bare"])).as_deref(),
@@ -197,26 +197,44 @@ fn extra_arguments_refuse_only_under_a_declared_rule_in_enforce_mode() {
         extra_arg_refusal(&rules, Mode::Audit, &args(&["--bare"])),
         None
     );
-    // Only the built-in rules: nothing a project declared would be disabled.
-    let empty = rules_of(&[]);
-    assert!(empty.iter().all(Rule::is_built_in));
+    // Only the built-in rules: they would be disabled too, and the refusal names the first.
+    let built_in = rules_of(&[]);
+    assert!(built_in.iter().all(Rule::is_built_in));
     assert_eq!(
-        extra_arg_refusal(&empty, Mode::Enforce, &args(&["--bare"])),
+        extra_arg_refusal(&built_in, Mode::Enforce, &args(&["--bare"])).as_deref(),
+        Some("extra argument --bare would disable workflow policy `nested-agent`")
+    );
+    assert_eq!(
+        extra_arg_refusal(&built_in, Mode::Enforce, &args(&["--model", "m-light"])),
+        None
+    );
+    // No rule at all: nothing would be disabled.
+    assert_eq!(
+        extra_arg_refusal(&[], Mode::Enforce, &args(&["--bare"])),
         None
     );
 }
 
 #[test]
-fn a_codex_step_refuses_under_a_refuse_rule_naming_it_and_not_under_a_count_rule() {
+fn a_codex_step_refuses_under_a_refuse_or_stop_rule_naming_it_and_not_under_only_count_rules() {
     assert_eq!(
         codex_refusal(&rules_of(&declared()), Mode::Enforce).as_deref(),
         Some(
             "the codex runner cannot enforce policy `no-tree-search`; run this step on claude or set policy.mode = audit"
         )
     );
-    assert_eq!(codex_refusal(&rules_of(&only_count()), Mode::Enforce), None);
+    // The built-in `secret-pattern` stops, so a set with it refuses even when every declared
+    // rule only counts.
+    let builtins = Builtins::default();
+    assert_eq!(
+        codex_refusal(&effective(&only_count(), &[], &[], &builtins), Mode::Enforce).as_deref(),
+        Some(
+            "the codex runner cannot enforce policy `secret-pattern`; run this step on claude or set policy.mode = audit"
+        )
+    );
+    assert_eq!(codex_refusal(&only_count(), Mode::Enforce), None);
+    assert_eq!(codex_refusal(&[], Mode::Enforce), None);
     assert_eq!(codex_refusal(&rules_of(&declared()), Mode::Audit), None);
-    assert_eq!(codex_refusal(&rules_of(&[]), Mode::Enforce), None);
 }
 
 #[test]

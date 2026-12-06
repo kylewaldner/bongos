@@ -136,8 +136,9 @@ fn command_name(command: &str) -> String {
         .unwrap_or_else(|| first.to_string())
 }
 
-/// The refusal of a Codex try under `policy` (enforce mode and a declared rule that refuses,
-/// asks once or stops); a declared `count` rule is logged as not observable and refuses nothing.
+/// The refusal of a Codex try under `policy` (enforce mode and a rule, built-in `secret-pattern`
+/// among them, that refuses, asks once or stops); a declared `count` rule is logged as not
+/// observable and refuses nothing.
 pub fn codex_refusal(node: &NodeStart<'_>, policy: &StepPolicy) -> Option<Failure> {
     for rule in
         enforcement::declared_rules(policy.rules()).filter(|rule| rule.action == Action::Count)
