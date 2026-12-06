@@ -7,12 +7,14 @@
 
 pub mod api;
 pub mod id;
+pub mod parse;
 pub mod placeholder;
 pub mod render;
 pub mod types;
 
 pub use api::{ApiError, ChildrenPage, NewBlock, NotionApi};
 pub use id::{BlockId, IdError, PageId, parse_block, parse_page};
+pub use parse::{LocalBlock, ParsedDoc};
 pub use placeholder::{PLACEHOLDER_SCHEME, parse_placeholder, placeholder_link};
 pub use render::{Rendered, RenderedBlock};
 pub use types::{
@@ -23,6 +25,8 @@ pub use types::{
 mod api_tests;
 #[cfg(test)]
 mod id_tests;
+#[cfg(test)]
+mod parse_tests;
 #[cfg(test)]
 mod placeholder_tests;
 #[cfg(test)]
