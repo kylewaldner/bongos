@@ -107,6 +107,9 @@ pub fn judge_prompt(result: Option<&Value>, tail: &[String], patterns: &SecretPa
     } else {
         tail.join("\n")
     };
+    let result = secrets::redact(&result, patterns);
+    let tail = secrets::redact(&tail, patterns);
+    let fence = "~".repeat(fence_len(&[&result, &tail]));
     format!(
         "You judge the end of an unattended run whose deterministic checks all passed. Read its \
          final result and the end of what its agents wrote, and decide whether a person should \
@@ -115,11 +118,21 @@ pub fn judge_prompt(result: Option<&Value>, tail: &[String], patterns: &SecretPa
          otherwise answer \"pass\". Use no tools.\n\n\
          End your answer with one fenced json block: \
          {{\"verdict\": \"pass\" or \"halt\", \"why\": \"one short sentence\"}}\n\n\
-         ## Final result\n\n~~~~\n{}\n~~~~\n\n\
-         ## The end of the agents' text\n\n~~~~\n{}\n~~~~\n",
-        secrets::redact(&result, patterns),
-        secrets::redact(&tail, patterns),
+         ## Final result\n\n{fence}\n{result}\n{fence}\n\n\
+         ## The end of the agents' text\n\n{fence}\n{tail}\n{fence}\n",
     )
+}
+
+/// The length of a `~` fence that no line of `contents` can close: longer than the longest run of
+/// `~` at the start of a line, and at least 4.
+fn fence_len(contents: &[&str]) -> usize {
+    let longest = contents
+        .iter()
+        .flat_map(|text| text.lines())
+        .map(|line| line.trim_start().chars().take_while(|c| *c == '~').count())
+        .max()
+        .unwrap_or(0);
+    (longest + 1).max(4)
 }
 
 /// How the judge's agent is started: the Claude CLI and its extra arguments, the model of the
@@ -133,7 +146,7 @@ pub struct JudgeCommand {
 }
 
 /// The judge's process: `<claude> -p --max-turns 1 --output-format json --model <model>
-/// <extra args>`, reading `prompt` on its standard input, in `dir`, holding a session slot.
+/// --tools "" <extra args>`, reading `prompt` on its standard input, in `dir`, holding a session slot.
 pub fn judge_request(command: &JudgeCommand, prompt: &Path, dir: &Path) -> ProcessRequest {
     let mut args: Vec<String> = [
         "-p",
@@ -143,6 +156,9 @@ pub fn judge_request(command: &JudgeCommand, prompt: &Path, dir: &Path) -> Proce
         "json",
         "--model",
         &command.model,
+        // The prompt holds agent-written text, so the judge may use no tool at all.
+        "--tools",
+        "",
     ]
     .iter()
     .map(ToString::to_string)
