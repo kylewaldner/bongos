@@ -171,7 +171,7 @@ fn judge_never_runs_after_a_failed_or_waiting_check(cx: &mut TestAppContext) {
         None,
         "the end state equals the start",
     );
-    checks.pre.answer(VerifyStep::Fail(failure.clone()));
+    checks.pre.answer(VerifyStep::Fail(failure));
     let linked = first(&world, auto_runner(), cx);
     let run = linked.start(StartRequest::new(LEAF), cx);
     linked.drive(cx);

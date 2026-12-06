@@ -308,7 +308,10 @@ fn verify_judged_round_trips_and_a_halt_halts_the_run_until_a_new_start() {
         line.trim_end(),
         r#"{"event":"Judged","verdict":"halt","why":"the summary claims tests it never ran"}"#
     );
-    assert_eq!(parse_log(line.as_bytes()).unwrap().events, [event.clone()]);
+    assert_eq!(
+        parse_log(line.as_bytes()).unwrap().events,
+        std::slice::from_ref(&event)
+    );
 
     let mut events = at_end();
     events.push(verifying(VerifyPhase::Pre));
