@@ -915,7 +915,9 @@ impl Decision {
 
 /// The text of a refusal for a command line the shell parser cannot split.
 pub fn unparseable_message(id: &str) -> String {
-    format!("could not parse the command for policy `{id}`; split it into simple commands")
+    format!(
+        "could not parse the command for policy `{id}`; split it into simple commands (an arithmetic command `(( expr ))` is refused too: use `[ ]` or `test`, or `$(( expr ))` in a word)"
+    )
 }
 
 /// The text an `ask_once` refusal gives in an attended run.
@@ -1005,29 +1007,370 @@ fn is_dynamic(program: &str) -> bool {
 /// The longest Bash command line a command rule reads; a longer one is refused as unparseable,
 /// so a huge input never reaches the shell parser.
 pub const MAX_COMMAND_BYTES: usize = 256 * 1024;
-/// The deepest nesting of `(` and `{` (subshells, groups, `$(..)`, `${..}`) a command rule
-/// reads; a deeper line is refused as unparseable, so the recursive shell parser never runs out
-/// of stack on it.
+/// The deepest nesting a command rule reads: subshells, groups, `$(..)`, `${..}` and backticks,
+/// and the compound commands `if`, `while`, `until`, `for`, `select`, `case`, `[[`, plus `elif`
+/// chains and `!` chains. A deeper line is refused as unparseable, so the recursive shell parser
+/// never runs out of stack on it.
 pub const MAX_COMMAND_NESTING: usize = 32;
 /// How many `-c` (or `eval`) command lines `nested-agent` opens inside one another; one nested
 /// deeper is refused as unparseable.
 pub const MAX_NESTED_SHELLS: usize = 4;
 
-/// The deepest nesting of `(` and `{` in `command`, quotes ignored (a bracket inside quotes
-/// only ever makes the count larger).
-fn nesting_depth(command: &str) -> usize {
-    let (mut depth, mut deepest) = (0usize, 0usize);
-    for byte in command.bytes() {
-        match byte {
-            b'(' | b'{' => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b')' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
+/// What [`nesting_depth`] keeps open while it reads a command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Paren,
+    Brace,
+    Backtick,
+    If,
+    Elif,
+    Loop,
+    Case,
+    Test,
+    Bang,
+    /// Inside double quotes: only `$(`, `${` and backticks open anything.
+    Quote,
+    /// The body of a here-document that expands: as inside double quotes, but `"` is plain text.
+    Text,
+}
+
+impl Frame {
+    /// Whether the frame is a level of the parser's recursion (quotes and texts are not).
+    fn nests(self) -> bool {
+        !matches!(self, Frame::Quote | Frame::Text)
+    }
+}
+
+/// A here-document whose body starts after the next newline.
+struct PendingHeredoc {
+    delimiter: Vec<u8>,
+    strip_tabs: bool,
+    expands: bool,
+}
+
+/// A reader of one command line (or here-document body) for [`nesting_depth`].
+struct NestingScan<'a> {
+    bytes: &'a [u8],
+    stack: Vec<Frame>,
+    depth: usize,
+    deepest: usize,
+    /// The word being read, and whether it held a quote, an escape or a bracket (so it is no
+    /// reserved word).
+    word: Vec<u8>,
+    word_quoted: bool,
+    /// Whether the next word is where a command starts, so a reserved word counts.
+    at_command_start: bool,
+    heredocs: Vec<PendingHeredoc>,
+}
+
+impl<'a> NestingScan<'a> {
+    fn new(bytes: &'a [u8], text: bool, base: usize) -> Self {
+        Self {
+            bytes,
+            stack: if text { vec![Frame::Text] } else { Vec::new() },
+            depth: base,
+            deepest: base,
+            word: Vec::new(),
+            word_quoted: false,
+            at_command_start: true,
+            heredocs: Vec::new(),
         }
     }
-    deepest
+
+    fn push(&mut self, frame: Frame) {
+        self.stack.push(frame);
+        if frame.nests() {
+            self.depth += 1;
+            self.deepest = self.deepest.max(self.depth);
+        }
+    }
+
+    fn pop_top(&mut self) {
+        if let Some(frame) = self.stack.pop()
+            && frame.nests()
+        {
+            self.depth -= 1;
+        }
+    }
+
+    fn pop_bangs(&mut self) {
+        while self.stack.last() == Some(&Frame::Bang) {
+            self.pop_top();
+        }
+    }
+
+    /// Closes `frame` when it is the innermost one (after any `!`); a closer that does not
+    /// match leaves the count as it is, so the count never drops below the real nesting.
+    fn close(&mut self, frame: Frame) {
+        self.pop_bangs();
+        if frame == Frame::If {
+            while self.stack.last() == Some(&Frame::Elif) {
+                self.pop_top();
+            }
+        }
+        if self.stack.last() == Some(&frame) {
+            self.pop_top();
+        }
+    }
+
+    /// Whether the innermost of the frames that set how bytes are read is a quote or a text.
+    fn in_text(&self) -> bool {
+        self.stack
+            .iter()
+            .rev()
+            .find(|frame| {
+                matches!(
+                    frame,
+                    Frame::Paren | Frame::Backtick | Frame::Quote | Frame::Text
+                )
+            })
+            .is_some_and(|frame| matches!(frame, Frame::Quote | Frame::Text))
+    }
+
+    fn word_started(&self) -> bool {
+        !self.word.is_empty() || self.word_quoted
+    }
+
+    fn flush_word(&mut self) {
+        if !self.word_started() {
+            return;
+        }
+        let word = std::mem::take(&mut self.word);
+        let quoted = std::mem::replace(&mut self.word_quoted, false);
+        let keyword = !quoted && self.at_command_start;
+        self.at_command_start = false;
+        if quoted {
+            return;
+        }
+        match word.as_slice() {
+            b"]]" => self.close(Frame::Test),
+            _ if !keyword => return,
+            b"if" => self.push(Frame::If),
+            b"elif" => self.push(Frame::Elif),
+            b"while" | b"until" | b"for" | b"select" => self.push(Frame::Loop),
+            b"case" => self.push(Frame::Case),
+            b"[[" => self.push(Frame::Test),
+            b"!" => self.push(Frame::Bang),
+            b"fi" => self.close(Frame::If),
+            b"done" => self.close(Frame::Loop),
+            b"esac" => self.close(Frame::Case),
+            b"then" | b"else" | b"do" | b"time" | b"coproc" | b"function" => {}
+            _ => return,
+        }
+        self.at_command_start = true;
+    }
+
+    /// The index of the byte that ends a quote opened at `open` (`ansi`: `$'..'`, where a
+    /// backslash escapes).
+    fn single_quote_end(&self, open: usize, ansi: bool) -> usize {
+        let mut i = open + 1;
+        while i < self.bytes.len() && self.bytes[i] != b'\'' {
+            i += if ansi && self.bytes[i] == b'\\' { 2 } else { 1 };
+        }
+        i
+    }
+
+    /// Reads the delimiter of a here-document whose `<<` ends before `i`; returns where it ends.
+    fn read_heredoc(&mut self, mut i: usize) -> usize {
+        let bytes = self.bytes;
+        let strip_tabs = bytes.get(i) == Some(&b'-');
+        if strip_tabs {
+            i += 1;
+        }
+        while matches!(bytes.get(i), Some(b' ' | b'\t')) {
+            i += 1;
+        }
+        let (mut delimiter, mut quoted) = (Vec::new(), false);
+        while let Some(&byte) = bytes.get(i) {
+            match byte {
+                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' => break,
+                b'\'' | b'"' => {
+                    quoted = true;
+                    let end = bytes[i + 1..]
+                        .iter()
+                        .position(|b| *b == byte)
+                        .map_or(bytes.len(), |at| i + 1 + at);
+                    delimiter.extend_from_slice(&bytes[i + 1..end]);
+                    i = end + 1;
+                }
+                b'\\' => {
+                    quoted = true;
+                    delimiter.extend(bytes.get(i + 1));
+                    i += 2;
+                }
+                _ => {
+                    delimiter.push(byte);
+                    i += 1;
+                }
+            }
+        }
+        self.heredocs.push(PendingHeredoc {
+            delimiter,
+            strip_tabs,
+            expands: !quoted,
+        });
+        i
+    }
+
+    /// Reads the bodies of the pending here-documents, which start at `start`; returns where the
+    /// command line goes on. An expanding body is read as text at the current depth.
+    fn read_heredoc_bodies(&mut self, start: usize) -> usize {
+        let bytes = self.bytes;
+        let mut at = start;
+        for heredoc in std::mem::take(&mut self.heredocs) {
+            let body_start = at;
+            let mut body_end = bytes.len();
+            while at < bytes.len() {
+                let end = bytes[at..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map_or(bytes.len(), |offset| at + offset);
+                let mut line = &bytes[at..end];
+                if heredoc.strip_tabs {
+                    while let [b'\t', rest @ ..] = line {
+                        line = rest;
+                    }
+                }
+                let line_start = at;
+                at = end + 1;
+                if line == heredoc.delimiter.as_slice() {
+                    body_end = line_start;
+                    break;
+                }
+            }
+            if heredoc.expands && body_start < body_end {
+                let inner = NestingScan::new(&bytes[body_start..body_end], true, self.depth).run();
+                self.deepest = self.deepest.max(inner);
+            }
+        }
+        at
+    }
+
+    fn run(mut self) -> usize {
+        let bytes = self.bytes;
+        let mut i = 0;
+        while i < bytes.len() && self.deepest <= MAX_COMMAND_NESTING {
+            let byte = bytes[i];
+            let next = bytes.get(i + 1).copied();
+            if self.in_text() {
+                match byte {
+                    b'\\' => i += 1,
+                    b'"' if self.stack.last() == Some(&Frame::Quote) => self.pop_top(),
+                    b'$' if next == Some(b'(') => {
+                        self.push(Frame::Paren);
+                        self.at_command_start = true;
+                        i += 1;
+                    }
+                    b'$' if next == Some(b'{') => {
+                        self.push(Frame::Brace);
+                        i += 1;
+                    }
+                    b'`' => {
+                        self.push(Frame::Backtick);
+                        self.at_command_start = true;
+                    }
+                    b'}' if self.stack.last() == Some(&Frame::Brace) => self.pop_top(),
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+            match byte {
+                b'\'' => {
+                    let ansi = self.word.last() == Some(&b'$');
+                    self.word_quoted = true;
+                    i = self.single_quote_end(i, ansi);
+                }
+                b'"' => {
+                    self.word_quoted = true;
+                    self.push(Frame::Quote);
+                }
+                b'\\' => {
+                    self.word_quoted = true;
+                    i += 1;
+                }
+                b'#' if !self.word_started() => {
+                    while i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
+                        i += 1;
+                    }
+                }
+                b' ' | b'\t' => self.flush_word(),
+                b'\n' | b';' | b'&' | b'|' => {
+                    self.flush_word();
+                    self.pop_bangs();
+                    self.at_command_start = true;
+                    if byte == b'\n' && !self.heredocs.is_empty() {
+                        i = self.read_heredoc_bodies(i + 1);
+                        continue;
+                    }
+                }
+                b'<' if next == Some(b'<') && bytes.get(i + 2) == Some(&b'<') => {
+                    self.flush_word();
+                    i += 2;
+                }
+                b'<' if next == Some(b'<') => {
+                    self.flush_word();
+                    i = self.read_heredoc(i + 2);
+                    continue;
+                }
+                b'<' | b'>' => self.flush_word(),
+                b'(' => {
+                    self.flush_word();
+                    self.push(Frame::Paren);
+                    self.at_command_start = true;
+                }
+                b')' => {
+                    self.flush_word();
+                    self.close(Frame::Paren);
+                    self.at_command_start = true;
+                }
+                b'`' => {
+                    self.flush_word();
+                    let in_backtick = self
+                        .stack
+                        .iter()
+                        .rev()
+                        .find(|frame| matches!(frame, Frame::Paren | Frame::Backtick))
+                        == Some(&Frame::Backtick);
+                    if in_backtick {
+                        self.close(Frame::Backtick);
+                    } else {
+                        self.push(Frame::Backtick);
+                        self.at_command_start = true;
+                    }
+                }
+                b'{' => {
+                    let alone =
+                        !self.word_started() && next.is_none_or(|b| b.is_ascii_whitespace());
+                    self.push(Frame::Brace);
+                    if alone {
+                        self.at_command_start = true;
+                    } else {
+                        self.word_quoted = true;
+                    }
+                }
+                b'}' => {
+                    if self.word_started() {
+                        self.word_quoted = true;
+                    }
+                    self.close(Frame::Brace);
+                }
+                _ => self.word.push(byte),
+            }
+            i += 1;
+        }
+        self.flush_word();
+        self.deepest
+    }
+}
+
+/// An upper bound on how deep the shell parser nests on `command` (see
+/// [`MAX_COMMAND_NESTING`]). Brackets and reserved words open a level; a closer only closes the
+/// innermost level when it matches, and only outside quotes, comments and here-document bodies,
+/// so no text can lower the count below the real nesting. Reading stops once the count passes
+/// the cap.
+fn nesting_depth(command: &str) -> usize {
+    NestingScan::new(command.as_bytes(), false, 0).run()
 }
 
 /// The simple commands of a Bash command line as argument lists (program first), assignments
@@ -1177,8 +1520,47 @@ enum AgentHit {
     Word,
 }
 
-/// The line a simple command runs as a nested shell command line: the word after a `-c` flag
-/// (alone or in a short cluster such as `-lc`), or the arguments of `eval`.
+/// The programs whose `-c` flag (or `--command`) takes a shell command line: the shells, and
+/// `su`, `runuser`, `script` and `flock`, which hand it to one. Any other program's `-c`
+/// (`python3 -c`, `psql -c`, `grep -c`, `gcc -c`) is left alone.
+const LINE_RUNNERS: &[&str] = &[
+    "sh", "bash", "rbash", "zsh", "dash", "ksh", "mksh", "pdksh", "oksh", "ash", "yash", "posh",
+    "fish", "csh", "tcsh", "su", "runuser", "script", "flock",
+];
+
+/// Whether `word` is a short flag cluster holding `-c` (`-c`, `-lc`, `-xc`).
+fn is_c_cluster(word: &str) -> bool {
+    word.strip_prefix('-').is_some_and(|flags| {
+        !flags.is_empty() && flags.chars().all(|c| c.is_ascii_alphabetic()) && flags.contains('c')
+    })
+}
+
+/// The words after a `-c` cluster that may be its command line: every option word (`-x`, `+e`,
+/// `-o pipefail`, `--`) up to and including the first operand, since a shell takes the first
+/// operand after its options as the line (`bash -c -- 'claude -p x'`, `bash -c -x '..'`) while
+/// `su` and `script` take the next word. Reading them all as lines is the safe side.
+fn c_line_words(words: &[String]) -> &[String] {
+    let mut takes_value = false;
+    for (index, word) in words.iter().enumerate() {
+        if std::mem::take(&mut takes_value) {
+            continue;
+        }
+        if word == "--" {
+            return &words[..(index + 2).min(words.len())];
+        }
+        let is_option = word.len() > 1 && (word.starts_with('-') || word.starts_with('+'));
+        if !is_option {
+            return &words[..=index];
+        }
+        takes_value = !word.starts_with("--") && word.ends_with(['o', 'O']);
+    }
+    words
+}
+
+/// The lines a simple command runs as nested shell command lines: the arguments of `eval`, and,
+/// after a word naming one of [`LINE_RUNNERS`] (as the program or behind a wrapper such as
+/// `sudo`, `env` or `xargs`), the line of each `-c` flag (alone or in a short cluster such as
+/// `-lc`) or `--command`.
 fn nested_lines(argv: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     if argv
@@ -1188,14 +1570,18 @@ fn nested_lines(argv: &[String]) -> Vec<String> {
     {
         lines.push(argv[1..].join(" "));
     }
-    for (index, word) in argv.iter().enumerate().skip(1) {
-        let is_c_flag = word.strip_prefix('-').is_some_and(|flags| {
-            !flags.is_empty()
-                && flags.chars().all(|c| c.is_ascii_alphabetic())
-                && flags.contains('c')
-        });
-        if is_c_flag && let Some(line) = argv.get(index + 1) {
-            lines.push(line.clone());
+    let Some(runner) = argv
+        .iter()
+        .position(|word| LINE_RUNNERS.contains(&basename(word)))
+    else {
+        return lines;
+    };
+    let words = &argv[runner + 1..];
+    for (index, word) in words.iter().enumerate() {
+        if let Some(line) = word.strip_prefix("--command=") {
+            lines.push(line.to_string());
+        } else if word == "--command" || is_c_cluster(word) {
+            lines.extend(c_line_words(&words[index + 1..]).iter().cloned());
         }
     }
     lines
@@ -1211,6 +1597,10 @@ fn nested_lines(argv: &[String]) -> Vec<String> {
 ///
 /// Out of reach: a command line a shell reads from standard input (a here-document or a pipe
 /// into `bash`), a script file it runs, and a word the shell expands at run time (`env $AGENT`).
+/// So are wrappers that take the whole line as one string argument with no `-c` flag (`watch
+/// 'claude -p x'`, `tmux new 'claude -p x'`, `screen`, `ssh host 'claude -p x'`): that word is
+/// not the CLI's name, and it is not opened as a line. `watch claude -p x` (separate words) is
+/// still refused.
 fn agent_hit(names: &[String], commands: &[Vec<String>], depth: usize) -> Option<AgentHit> {
     let named = |word: &String| names.iter().any(|name| name == basename(word));
     let mut hit = AgentHit::Absent;

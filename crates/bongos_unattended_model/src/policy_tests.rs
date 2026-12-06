@@ -200,7 +200,7 @@ fn an_unparseable_command_is_refused_under_any_command_rule() {
     }
     assert_eq!(
         unparseable_message("no-recursive-grep"),
-        "could not parse the command for policy `no-recursive-grep`; split it into simple commands"
+        "could not parse the command for policy `no-recursive-grep`; split it into simple commands (an arithmetic command `(( expr ))` is refused too: use `[ ]` or `test`, or `$(( expr ))` in a word)"
     );
     // A Bash call with no command at all is refused the same way.
     let call = ToolCall {
@@ -955,4 +955,134 @@ fn a_command_too_long_or_nested_too_deep_is_refused_rather_than_parsed() {
         Some(MAX_COMMAND_NESTING + 1)
     );
     assert_eq!(decide(&rules, &ToolCall::bash(&deepest)), Decision::Allow);
+}
+
+#[test]
+fn nested_agent_reads_the_line_after_the_options_of_a_c_cluster() {
+    let rules = agent_rules();
+    let behind_a_word = Decision::Refuse {
+        rule: NESTED_AGENT.to_string(),
+        message: format!("{AGENT_MESSAGE}{NESTED_AGENT_WORD_NOTE}"),
+    };
+    for command in [
+        "bash -c -- 'claude -p x'",
+        "bash -c -x 'claude -p x'",
+        "bash -lc +e -- 'claude -p x'",
+        "bash -c -o pipefail 'claude -p x'",
+        "sudo -u me bash -c -- 'claude -p x'",
+        "echo task | xargs sh -c 'claude -p \"$0\"'",
+        "su -c 'claude -p x' me",
+        "script -qc 'claude -p x' /dev/null",
+        "flock /tmp/lock -c 'claude -p x'",
+        "fish --command='claude -p x'",
+    ] {
+        assert_eq!(
+            decide(&rules, &ToolCall::bash(command)),
+            behind_a_word,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn nested_agent_leaves_the_c_flag_of_other_programs_alone() {
+    let rules = agent_rules();
+    for command in [
+        "python3 -c 'print(1'",
+        "psql -c 'select (1'",
+        "grep -c 'foo(' notes.txt",
+        "node -c 'if ('",
+        "gcc -c main.c",
+    ] {
+        assert_eq!(
+            decide(&rules, &ToolCall::bash(command)),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    // A shell's line that does not parse is still refused.
+    assert_eq!(
+        refused_by(&decide(&rules, &ToolCall::bash("bash -c -- 'echo ('"))),
+        Some(NESTED_AGENT)
+    );
+}
+
+#[test]
+fn deeply_nested_compound_commands_are_refused_rather_than_parsed() {
+    let rules = agent_rules();
+    let unparseable = Decision::Refuse {
+        rule: NESTED_AGENT.to_string(),
+        message: unparseable_message(NESTED_AGENT),
+    };
+    let nested = |open: &str, inner: &str, close: &str, levels: usize| {
+        format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))
+    };
+    let ifs = |levels| nested("if true; then ", "true; ", "fi; ", levels);
+    let deep = 5000;
+    let commands = [
+        ifs(deep),
+        nested("while true; do ", "true; ", "done; ", deep),
+        nested("until false; do ", "true; ", "done; ", deep),
+        nested("for i in 1; do ", "true; ", "done; ", deep),
+        nested("case x in x) ", "true", ";; esac", deep),
+        nested("[[ ( ", "a", " ) ]]", deep),
+        format!("{}true", "! ".repeat(deep)),
+        format!(
+            "if true; then true; {}fi",
+            "elif true; then true; ".repeat(deep)
+        ),
+        nested("{ ! ", "true; ", "}; ", deep),
+        // Closers in quotes, comments or here-document bodies do not lower the count.
+        nested("if true; then echo ' fi '; ", "true; ", "fi; ", deep),
+        nested("if true; then echo \" fi \"; ", "true; ", "fi; ", deep),
+        nested("if true; then # fi\n", "true; ", "fi; ", deep),
+        nested("if true; then cat <<E\nfi\nE\n", "true; ", "fi; ", deep),
+        // An expanding here-document body is read as text; its substitutions count.
+        format!("cat <<E\n$({})\nE", ifs(deep)),
+    ];
+    for command in &commands {
+        assert_eq!(
+            decide(&rules, &ToolCall::bash(command)),
+            unparseable,
+            "{}",
+            &command[..60]
+        );
+        assert_eq!(simple_commands(command), None, "{}", &command[..60]);
+    }
+    // Up to the cap still parses.
+    assert_eq!(
+        simple_commands(&ifs(MAX_COMMAND_NESTING)).map(|commands| commands.len()),
+        Some(MAX_COMMAND_NESTING + 1)
+    );
+    assert_eq!(
+        decide(&rules, &ToolCall::bash(&ifs(MAX_COMMAND_NESTING))),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn long_flat_command_lines_are_not_refused_for_nesting() {
+    let rules = agent_rules();
+    let file_body =
+        "fn a() {\n    if x { y(\"(\") } else { for i in z { w('{') } }\n}\n".repeat(60);
+    let commands = [
+        // Many keywords one after another, not inside one another.
+        "if true; then true; fi; ".repeat(100),
+        "for i in 1; do true; done; ".repeat(100),
+        // A literal here-document holding code with many brackets and keywords.
+        format!("cat <<'EOF' > src/a.rs\n{file_body}EOF\n"),
+        format!("cat <<-EOF > src/a.rs\n{file_body}\tEOF\necho done"),
+        // `!` that is an argument, and brackets in quotes.
+        format!("find . {}-print", "! -name a ".repeat(60)),
+        format!("echo '{}' \"{}\"", "(".repeat(100), "{".repeat(100)),
+        format!("echo {}", "${x} ".repeat(100)),
+    ];
+    for command in &commands {
+        assert_eq!(
+            decide(&rules, &ToolCall::bash(command)),
+            Decision::Allow,
+            "{}",
+            &command[..40]
+        );
+    }
 }
