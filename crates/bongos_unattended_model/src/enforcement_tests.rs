@@ -243,7 +243,11 @@ fn a_codex_step_refuses_under_a_refuse_or_stop_rule_naming_it_and_not_under_only
     // rule only counts.
     let builtins = Builtins::default();
     assert_eq!(
-        codex_refusal(&effective(&only_count(), &[], &[], &builtins), Mode::Enforce).as_deref(),
+        codex_refusal(
+            &effective(&only_count(), &[], &[], &builtins),
+            Mode::Enforce
+        )
+        .as_deref(),
         Some(
             "the codex runner cannot enforce policy `secret-pattern`; run this step on claude or set policy.mode = audit"
         )
@@ -407,7 +411,10 @@ fn the_proof_takes_the_mode_the_runner_started_with_and_flags_a_changed_or_missi
     let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
     let stream = dir.path().join("stream.jsonl");
     std::fs::write(&stream, "").unwrap();
-    assert_eq!(prove(&enforced(dir.path()), dir.path(), &stream).file_problem, None);
+    assert_eq!(
+        prove(&enforced(dir.path()), dir.path(), &stream).file_problem,
+        None
+    );
 
     // The agent rewrote `policy.json` to audit mode: the proof keeps the runner's enforce mode
     // and names the change.
