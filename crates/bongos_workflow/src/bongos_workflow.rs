@@ -77,8 +77,8 @@ pub use env_waits::{
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
-    JUDGE_HALT_NEEDS_PERSON, NOT_JUDGE_HALTED, NewDecision, Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject,
-    WorkflowEvent,
+    JUDGE_HALT_NEEDS_PERSON, NOT_JUDGE_HALTED, NewDecision, Refusal, RefusalKind, RunId, RunStatus,
+    RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
 pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
