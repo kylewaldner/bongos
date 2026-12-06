@@ -5,8 +5,8 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, Global, SharedString, Window};
-use workspace::{ItemHandle, Workspace};
+use gpui::{App, Context, Entity, Global, SharedString, Window};
+use workspace::{ItemHandle, Pane, Workspace};
 
 /// A row for something that is not a pane item, listed after the open items.
 #[derive(Clone)]
@@ -28,6 +28,19 @@ pub trait SwitcherExtension {
 
     /// Kills `item` itself; true when it did, and then the switcher does nothing more.
     fn kill(&self, item: &dyn ItemHandle, window: &mut Window, cx: &mut App) -> bool;
+
+    /// Makes a buffer named `name` shown in `pane` when the typed name matches no row; true when
+    /// it took the name, and then no other extension is asked.
+    fn create_buffer(
+        &self,
+        _name: &str,
+        _pane: &Entity<Pane>,
+        _workspace: &mut Workspace,
+        _window: &mut Window,
+        _cx: &mut Context<Workspace>,
+    ) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
@@ -53,4 +66,17 @@ pub(crate) fn hidden_rows(workspace: &Workspace, cx: &App) -> Vec<HiddenRow> {
         .iter()
         .flat_map(|extension| extension.hidden_rows(workspace, cx))
         .collect()
+}
+
+/// Offers a typed name that matches no row to each extension until one creates a buffer for it.
+pub(crate) fn create_buffer(
+    name: &str,
+    pane: &Entity<Pane>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    all(cx)
+        .iter()
+        .any(|extension| extension.create_buffer(name, pane, workspace, window, cx))
 }
