@@ -120,11 +120,16 @@ impl NodeKind for AgentNodes {
         };
         let mut system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
-        let engine_text = inputs
-            .texts_for(node.run)
-            .for_run(binding.setup.facts.unattended);
-        if !engine_text.trim().is_empty() {
-            system = format!("{}\n\n{}\n", system.trim_end(), engine_text.trim_end());
+        let texts = inputs.texts_for(node.run);
+        let prerequisite = if inputs.prerequisite {
+            texts.prerequisite.as_str()
+        } else {
+            ""
+        };
+        for engine_text in [texts.for_run(binding.setup.facts.unattended), prerequisite] {
+            if !engine_text.trim().is_empty() {
+                system = format!("{}\n\n{}\n", system.trim_end(), engine_text.trim_end());
+            }
         }
         let worktree = node_worktree(key, binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;

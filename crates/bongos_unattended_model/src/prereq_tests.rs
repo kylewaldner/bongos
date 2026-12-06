@@ -251,6 +251,23 @@ fn a_cancelled_target_or_todo_is_cancelled() {
 }
 
 #[test]
+fn an_open_todo_under_a_cancelled_task_is_cancelled() {
+    let mut target = pr(TARGET, "Add the parser", false);
+    target.status = Status::Cancelled;
+    let shape = tree(Shape {
+        target,
+        ..Shape::default()
+    });
+    let todo_wait = wait(TARGET, Some(TODO), PrereqPoint::TodoDone);
+    assert_eq!(
+        resolve(&todo_wait, &shape, OWN, &facts()),
+        Resolved::CannotArrive(CannotArrive::Cancelled {
+            target: todo_wait.target_ref()
+        })
+    );
+}
+
+#[test]
 fn a_group_target_with_only_cancelled_leaves_never_resolves_reached() {
     let mut leaf_a = pr(LEAF_A, "Lexer", true);
     leaf_a.status = Status::Cancelled;

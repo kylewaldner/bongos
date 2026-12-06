@@ -1,17 +1,14 @@
-use crate::texts::{ATTENDED_TEXT, UNATTENDED_TEXT, texts};
+use crate::texts::{ATTENDED_TEXT, PREREQUISITE_TEXT, UNATTENDED_TEXT, texts};
 
 #[test]
 fn shipped_result_texts_name_the_engine_fields() {
     for text in [UNATTENDED_TEXT, ATTENDED_TEXT] {
-        for field in [
-            "bongos_decisions",
-            "bongos_question",
-            "bongos_stop",
-            "bongos_prerequisite",
-        ] {
+        for field in ["bongos_decisions", "bongos_question", "bongos_stop"] {
             assert!(text.contains(field), "{field}");
         }
+        assert!(!text.contains("bongos_prerequisite"));
     }
+    assert!(PREREQUISITE_TEXT.contains("bongos_prerequisite"));
     assert_ne!(UNATTENDED_TEXT, ATTENDED_TEXT);
 }
 

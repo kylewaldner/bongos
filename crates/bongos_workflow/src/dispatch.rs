@@ -71,6 +71,9 @@ pub struct RunnerSnapshot {
 pub struct UnattendedTexts {
     pub unattended: String,
     pub attended: String,
+    /// The text about `bongos_prerequisite`, appended after the other only while
+    /// [`RunnerSnapshot::prerequisite`] is on.
+    pub prerequisite: String,
 }
 
 impl UnattendedTexts {
