@@ -1,0 +1,272 @@
+//! The Notion API as the rest of bongos sees it: one trait, the request data it takes and one
+//! error type. Nothing here carries a credential; whatever sends the requests owns the token.
+
+use futures::future::BoxFuture;
+use serde_json::{Map, Value, json};
+use thiserror::Error;
+
+use crate::id::{BlockId, PageId};
+use crate::types::{Block, BlockKind, Page, ParseError, RichText};
+
+/// Why a request failed.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum ApiError {
+    #[error("Notion rejected the token")]
+    Unauthorized,
+    /// The page or block is not shared with the integration, or does not exist: Notion answers
+    /// both with `object_not_found` (and `restricted_resource` for a resource it will not name), so
+    /// the caller, which knows which page it asked for, words the message.
+    #[error("the page is not shared with the integration, or does not exist")]
+    NotShared,
+    /// A target that is known to be missing, as opposed to `NotShared`. Notion's error codes never
+    /// produce this one; a fake or a caller that knows better does.
+    #[error("not found")]
+    NotFound,
+    #[error("Notion is rate limiting requests{}", retry_hint(*.retry_after))]
+    RateLimited {
+        /// Seconds from the `Retry-After` header, when Notion sent one.
+        retry_after: Option<u64>,
+    },
+    #[error("Notion rejected the request: {0}")]
+    Validation(String),
+    #[error("Notion reported a conflict; try again")]
+    Conflict,
+    #[error("Notion had a server error: {0}")]
+    Server(String),
+    #[error("could not reach Notion: {0}")]
+    Network(String),
+    #[error("the request is too large for Notion")]
+    TooLarge,
+}
+
+fn retry_hint(retry_after: Option<u64>) -> String {
+    match retry_after {
+        Some(seconds) => format!("; retry in {seconds} s"),
+        None => String::new(),
+    }
+}
+
+impl ApiError {
+    /// Reads Notion's `{ "object": "error", "status", "code", "message" }` body. The `code` decides;
+    /// a body that does not parse, or a code this model does not know, falls back on the HTTP
+    /// `status`.
+    pub fn from_error_json(status: u16, body: &[u8], retry_after: Option<u64>) -> ApiError {
+        let parsed: Option<Value> = serde_json::from_slice(body).ok();
+        let field = |key: &str| {
+            parsed
+                .as_ref()
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_str)
+        };
+        let message = match field("message") {
+            Some(message) if !message.is_empty() => message.to_string(),
+            _ => format!("HTTP {status}"),
+        };
+        match field("code") {
+            Some("unauthorized") => ApiError::Unauthorized,
+            Some("object_not_found" | "restricted_resource") => ApiError::NotShared,
+            Some(
+                "validation_error" | "invalid_json" | "invalid_request_url" | "invalid_request",
+            ) => ApiError::Validation(message),
+            Some("conflict_error") => ApiError::Conflict,
+            Some("rate_limited") => ApiError::RateLimited { retry_after },
+            Some("internal_server_error" | "service_unavailable" | "gateway_timeout") => {
+                ApiError::Server(message)
+            }
+            _ => match status {
+                401 => ApiError::Unauthorized,
+                403 | 404 => ApiError::NotShared,
+                400 => ApiError::Validation(message),
+                409 => ApiError::Conflict,
+                429 => ApiError::RateLimited { retry_after },
+                _ => ApiError::Server(message),
+            },
+        }
+    }
+
+    /// Whether Notion answered and refused the request, so nothing it asked for was done. A
+    /// network failure, a server error or a rate limit may have happened or not; a retry is the
+    /// caller's call.
+    pub fn is_definite_rejection(&self) -> bool {
+        matches!(
+            self,
+            ApiError::Validation(_)
+                | ApiError::NotShared
+                | ApiError::NotFound
+                | ApiError::Unauthorized
+                | ApiError::Conflict
+        )
+    }
+}
+
+/// One page of a block's children.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildrenPage {
+    pub blocks: Vec<Block>,
+    /// Pass it back to `NotionApi::children` for the next page; `None` on the last one.
+    pub next_cursor: Option<String>,
+}
+
+impl ChildrenPage {
+    pub fn has_more(&self) -> bool {
+        self.next_cursor.is_some()
+    }
+
+    /// Reads `{ "results": [...], "has_more", "next_cursor" }`.
+    pub fn from_json(value: &Value) -> Result<ChildrenPage, ParseError> {
+        let results = value
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or(ParseError::Missing("results"))?;
+        let has_more = value
+            .get("has_more")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next_cursor = value
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .filter(|_| has_more)
+            .map(str::to_string);
+        Ok(ChildrenPage {
+            blocks: results
+                .iter()
+                .map(Block::from_json)
+                .collect::<Result<_, _>>()?,
+            next_cursor,
+        })
+    }
+}
+
+/// A block to create or to write over an existing one. Only the fields of its kind are read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewBlock {
+    pub kind: BlockKind,
+    pub rich_text: Vec<RichText>,
+    pub children: Vec<NewBlock>,
+    /// To-do state.
+    pub checked: Option<bool>,
+    /// Code language, in Notion's names.
+    pub language: Option<String>,
+    /// An image's external url.
+    pub url: Option<String>,
+    /// An image's caption.
+    pub caption: Vec<RichText>,
+    /// A table's column count.
+    pub table_width: Option<usize>,
+    pub has_column_header: bool,
+    /// A table row's cells.
+    pub cells: Vec<Vec<RichText>>,
+}
+
+impl NewBlock {
+    pub fn new(kind: BlockKind) -> NewBlock {
+        NewBlock {
+            kind,
+            rich_text: Vec::new(),
+            children: Vec::new(),
+            checked: None,
+            language: None,
+            url: None,
+            caption: Vec::new(),
+            table_width: None,
+            has_column_header: false,
+            cells: Vec::new(),
+        }
+    }
+
+    /// The request shape of a block in a `children` array. A kind bongos does not write
+    /// (`BlockKind::is_writable`) gets an empty type object; callers never send one.
+    pub fn to_json(&self) -> Value {
+        let type_str = self.kind.as_type_str();
+        let rich_text = |items: &[RichText]| -> Value {
+            Value::Array(items.iter().map(RichText::to_json).collect())
+        };
+        let mut body = Map::new();
+        match &self.kind {
+            BlockKind::Paragraph
+            | BlockKind::Heading1
+            | BlockKind::Heading2
+            | BlockKind::Heading3
+            | BlockKind::BulletedListItem
+            | BlockKind::NumberedListItem
+            | BlockKind::Quote => {
+                body.insert("rich_text".into(), rich_text(&self.rich_text));
+            }
+            BlockKind::ToDo => {
+                body.insert("rich_text".into(), rich_text(&self.rich_text));
+                body.insert("checked".into(), json!(self.checked.unwrap_or(false)));
+            }
+            BlockKind::Code => {
+                body.insert("rich_text".into(), rich_text(&self.rich_text));
+                body.insert(
+                    "language".into(),
+                    json!(self.language.as_deref().unwrap_or("plain text")),
+                );
+            }
+            BlockKind::Image => {
+                body.insert("type".into(), json!("external"));
+                body.insert(
+                    "external".into(),
+                    json!({ "url": self.url.as_deref().unwrap_or_default() }),
+                );
+                body.insert("caption".into(), rich_text(&self.caption));
+            }
+            BlockKind::Table => {
+                body.insert(
+                    "table_width".into(),
+                    json!(self.table_width.unwrap_or_default()),
+                );
+                body.insert("has_column_header".into(), json!(self.has_column_header));
+                body.insert("has_row_header".into(), json!(false));
+            }
+            BlockKind::TableRow => {
+                let cells = self.cells.iter().map(|cell| rich_text(cell)).collect();
+                body.insert("cells".into(), Value::Array(cells));
+            }
+            _ => {}
+        }
+        if !self.children.is_empty() {
+            let children = self.children.iter().map(NewBlock::to_json).collect();
+            body.insert("children".into(), Value::Array(children));
+        }
+        let mut block = Map::new();
+        block.insert("object".into(), json!("block"));
+        block.insert("type".into(), json!(type_str));
+        block.insert(type_str.to_string(), Value::Object(body));
+        Value::Object(block)
+    }
+}
+
+/// The Notion API. Every method returns a future that owns what it needs, so a caller can spawn it
+/// without holding a borrow on the client.
+pub trait NotionApi: Send + Sync {
+    /// The workspace name of the integration's bot user (`GET /v1/users/me`); also the token check.
+    fn me(&self) -> BoxFuture<'static, Result<String, ApiError>>;
+    fn page(&self, id: &PageId) -> BoxFuture<'static, Result<Page, ApiError>>;
+    /// One page of a block's children, 100 at most; pass the previous `next_cursor` for the next.
+    fn children(
+        &self,
+        id: &BlockId,
+        cursor: Option<String>,
+    ) -> BoxFuture<'static, Result<ChildrenPage, ApiError>>;
+    /// Appends blocks under `parent`, after the sibling `after` or at the end, and returns the
+    /// created blocks with their ids.
+    fn append(
+        &self,
+        parent: &BlockId,
+        after: Option<&BlockId>,
+        blocks: Vec<NewBlock>,
+    ) -> BoxFuture<'static, Result<Vec<Block>, ApiError>>;
+    /// Writes over a block's content; its type cannot change.
+    fn update(&self, id: &BlockId, block: NewBlock) -> BoxFuture<'static, Result<Block, ApiError>>;
+    /// Archives a block.
+    fn delete(&self, id: &BlockId) -> BoxFuture<'static, Result<(), ApiError>>;
+    fn set_title(&self, id: &PageId, title: &str) -> BoxFuture<'static, Result<(), ApiError>>;
+    fn create_page(
+        &self,
+        parent: &PageId,
+        title: &str,
+        blocks: Vec<NewBlock>,
+    ) -> BoxFuture<'static, Result<Page, ApiError>>;
+    fn search_pages(&self, query: &str) -> BoxFuture<'static, Result<Vec<Page>, ApiError>>;
+}

@@ -3090,6 +3090,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_notion_model"
+version = "0.1.0"
+dependencies = [
+ "futures 0.3.32",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.17",
+ "url",
+]
+
+[[package]]
 name = "bongos_pools"
 version = "0.1.0"
 dependencies = [
