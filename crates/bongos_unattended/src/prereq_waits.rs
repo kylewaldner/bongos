@@ -16,7 +16,17 @@
 //! clears: the step resumes its agent session told "The prerequisite <goal> has reached <point>;
 //! its result is <result>. Continue." (or reruns with that text, or from its start for a program
 //! node). A re-evaluation that cannot read the work tree keeps the wait for the next trigger.
-//! What is done about a wait that cannot arrive is not decided here.
+//!
+//! A wait that resolves `Wait` is put to the registered [`ArrivalClassifiers`], the first that
+//! answers deciding; with none (as this crate ships) it waits on work. A wait that cannot arrive
+//! (`resolve`'s closed set, or a classifier's `CannotArrive`) stays parked and is never failed:
+//! `PrereqCannotArrive` is appended to the run log unless its last one for the wait says the
+//! same, and a person gets one notice (the `notified/` row of the wait keeps it to one, across
+//! restarts too). A classifier's `NeedsYou` gets the notice and appends nothing. How each wait
+//! stands now is kept here, in memory: a later `Wait` shows the wait as waiting on work again with
+//! no event, and after a restart the run log's last `PrereqCannotArrive` stands until the first
+//! re-evaluation. A person ends such a wait by answering it (the host command `wait` `Unblock`,
+//! which clears it `by: Person`), by recovering the target, or by cancelling the run.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,11 +35,12 @@ use std::sync::Arc;
 
 use bongos_lanes_model::{LaneId, LanesState, OwnerState};
 use bongos_unattended_model::prereq::{
-    ArrivalFacts, Resolved, TargetRun, arrival_text, resolve, target_goal,
+    Arrival, ArrivalFacts, CannotArrive, PrereqWaitInfo, Resolved, TargetRun, arrival_text,
+    resolve, target_goal,
 };
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::{PrereqGoals, WorkflowEngine};
-use bongos_workflow_model::{NodeKey, PrereqWait, RunState};
+use bongos_workflow_model::{Attention, NodeKey, PrereqPoint, PrereqWait, RunState};
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Global, Task};
 
@@ -61,6 +72,45 @@ pub trait PrereqSources {
     fn max_reports(&self, cx: &App) -> u32;
     /// Ends the wait of `run` at `key`, the step told `text`; `Err` says why it did not.
     fn clear(&self, run: &str, key: &NodeKey, text: &str, cx: &mut App) -> Result<(), String>;
+    /// Records in `run`'s log that its prerequisite at `key` cannot arrive, for `why`, unless
+    /// the log's last record for the wait says the same: whether it appended, or why it did not.
+    fn cannot_arrive(
+        &self,
+        run: &str,
+        key: &NodeKey,
+        why: &CannotArrive,
+        cx: &mut App,
+    ) -> Result<bool, String>;
+    /// One live run, wherever its project.
+    fn run(&self, run: &str, cx: &App) -> Option<RunFacts>;
+}
+
+/// Decides how a parked step's prerequisite stands where [`resolve`] says it can still arrive:
+/// `None` leaves it to the next classifier (and with none, it waits on work).
+pub trait ArrivalClassifier {
+    fn classify(&self, wait: &PrereqWaitInfo, cx: &App) -> Option<Arrival>;
+}
+
+/// The arrival classifiers of this process, asked in the order they were registered.
+#[derive(Default, Clone)]
+pub struct ArrivalClassifiers(Vec<Rc<dyn ArrivalClassifier>>);
+
+impl Global for ArrivalClassifiers {}
+
+impl ArrivalClassifiers {
+    /// Adds `classifier`, asked after those registered before it.
+    pub fn register(classifier: Rc<dyn ArrivalClassifier>, cx: &mut App) {
+        cx.default_global::<Self>().0.push(classifier);
+    }
+
+    /// The first answer of a registered classifier about `wait`; `None` with none registered.
+    pub fn classify(wait: &PrereqWaitInfo, cx: &App) -> Option<Arrival> {
+        let classifiers = cx.try_global::<Self>()?;
+        classifiers
+            .0
+            .iter()
+            .find_map(|classifier| classifier.classify(wait, cx))
+    }
 }
 
 struct Inner {
@@ -68,6 +118,8 @@ struct Inner {
     /// The waits whose clear is under way (pools being asked for again), by run and key: a
     /// second trigger meanwhile starts no second clear.
     clearing: RefCell<BTreeSet<(String, NodeKey)>>,
+    /// How each open wait stood at its last re-evaluation, by run and key, with its project.
+    arrivals: RefCell<BTreeMap<(String, NodeKey), (String, Arrival)>>,
 }
 
 /// The writer's re-evaluation of prerequisite waits (see the module documentation).
@@ -107,7 +159,62 @@ impl PrereqWaits {
         Self(Rc::new(Inner {
             sources,
             clearing: RefCell::default(),
+            arrivals: RefCell::default(),
         }))
+    }
+
+    /// How `run`'s wait at `key` (`state` being the run's) stands: as the last re-evaluation
+    /// found, else as the run log last said (`PrereqCannotArrive`), else waiting on work.
+    pub fn arrival(&self, run: &str, key: &NodeKey, state: &RunState) -> Arrival {
+        if let Some((_, arrival)) = self
+            .0
+            .arrivals
+            .borrow()
+            .get(&(run.to_string(), key.clone()))
+        {
+            return arrival.clone();
+        }
+        state
+            .prereq_cannot_arrive
+            .get(key)
+            .map_or(Arrival::WillWait, |why| Arrival::CannotArrive(why.clone()))
+    }
+
+    /// The open waits of `facts`' run, with how each stands.
+    pub fn infos(&self, facts: &RunFacts) -> Vec<PrereqWaitInfo> {
+        facts
+            .state
+            .prereq_waits
+            .iter()
+            .map(|(key, wait)| {
+                PrereqWaitInfo::new(
+                    &facts.run,
+                    &facts.task,
+                    key,
+                    wait,
+                    self.arrival(&facts.run, key, &facts.state),
+                )
+            })
+            .collect()
+    }
+
+    /// What `facts`' run waits on: a person first (and a wait whose prerequisite cannot arrive
+    /// or that a classifier hands to a person waits on one), then the environment, then work.
+    pub fn attention(&self, facts: &RunFacts) -> Option<Attention> {
+        let base = facts.state.attention();
+        if let Some(Attention::WaitingOnYou(_)) = base {
+            return base;
+        }
+        let person = facts.state.prereq_waits.iter().find_map(|(key, wait)| {
+            let arrival = self.arrival(&facts.run, key, &facts.state);
+            arrival.needs_a_person().then(|| arrival.attention(wait))
+        });
+        person.or(base)
+    }
+
+    /// The sources this reads.
+    pub fn sources(&self) -> &Rc<dyn PrereqSources> {
+        &self.0.sources
     }
 
     /// Over the work store, the engine and the state stores of this process.
@@ -173,7 +280,9 @@ impl PrereqWaits {
         let lanes = self.0.sources.lanes(project, cx).unwrap_or_default();
         let max_reports = self.0.sources.max_reports(cx);
         let target_runs = target_runs(&runs);
+        self.forget_gone(project, &runs);
         let mut reached = Vec::new();
+        let mut decided = Vec::new();
         for facts in &runs {
             if facts.state.prereq_waits.is_empty() || !pick(facts, &tree) {
                 continue;
@@ -195,17 +304,28 @@ impl PrereqWaits {
                     reports: facts.state.prereq_reports.get(key).copied().unwrap_or(0),
                     ..base.clone()
                 };
-                match resolve(wait, &tree, &facts.task, &arrival) {
+                let arrival = match resolve(wait, &tree, &facts.task, &arrival) {
                     Resolved::Reached => {
-                        reached.push((facts.run.clone(), key.clone(), arrival_text(wait, &tree)))
+                        reached.push((facts.run.clone(), key.clone(), arrival_text(wait, &tree)));
+                        continue;
                     }
-                    Resolved::Wait(_) => {}
-                    Resolved::CannotArrive(why) => log::debug!(
-                        "unattended: the prerequisite of run {} at {key} cannot arrive: {why:?}",
-                        facts.run
-                    ),
-                }
+                    Resolved::Wait(_) => {
+                        let info = PrereqWaitInfo::new(
+                            &facts.run,
+                            &facts.task,
+                            key,
+                            wait,
+                            Arrival::WillWait,
+                        );
+                        ArrivalClassifiers::classify(&info, cx).unwrap_or(Arrival::WillWait)
+                    }
+                    Resolved::CannotArrive(why) => Arrival::CannotArrive(why),
+                };
+                decided.push((facts.run.clone(), key.clone(), wait.clone(), arrival));
             }
+        }
+        for (run, key, wait, arrival) in decided {
+            self.settle(project, &run, &key, &wait, arrival, cx);
         }
         let clears: Vec<Task<()>> = reached
             .into_iter()
@@ -216,6 +336,72 @@ impl PrereqWaits {
                 clear.await;
             }
         })
+    }
+
+    /// Forgets how the waits of `project` stood that are no longer open in `runs`.
+    fn forget_gone(&self, project: &str, runs: &[RunFacts]) {
+        let open: BTreeSet<(String, NodeKey)> = runs
+            .iter()
+            .flat_map(|facts| {
+                facts
+                    .state
+                    .prereq_waits
+                    .keys()
+                    .map(|key| (facts.run.clone(), key.clone()))
+            })
+            .collect();
+        self.0
+            .arrivals
+            .borrow_mut()
+            .retain(|id, (of, _)| of != project || open.contains(id));
+    }
+
+    /// Records how `run`'s wait at `key` stands now. One that cannot arrive is appended to the
+    /// run log (unless its last record says the same); one that needs a person gets its one
+    /// notice. A write that fails leaves both to the next trigger; the wait itself never changes
+    /// for it.
+    fn settle(
+        &self,
+        project: &str,
+        run: &str,
+        key: &NodeKey,
+        wait: &PrereqWait,
+        arrival: Arrival,
+        cx: &mut App,
+    ) {
+        if let Arrival::CannotArrive(why) = &arrival {
+            match self.0.sources.cannot_arrive(run, key, why, cx) {
+                Ok(true) => log::info!(
+                    "unattended: the prerequisite of run {run} at {key} cannot arrive: {}",
+                    why.reason(&wait.target_name())
+                ),
+                Ok(false) => {}
+                Err(refused) => {
+                    log::warn!(
+                        "unattended: recording that the prerequisite of run {run} at {key} \
+                         cannot arrive: {refused}"
+                    );
+                    return;
+                }
+            }
+        }
+        if arrival.needs_a_person()
+            && let Some(keeper) = crate::wait_keeping::keeper(cx)
+        {
+            let text = arrival.attention(wait);
+            keeper.notice_person(
+                project,
+                run,
+                &Some(key.clone()),
+                &wait.since,
+                text.text(),
+                cx,
+            );
+        }
+        self.0.arrivals.borrow_mut().insert(
+            (run.to_string(), key.clone()),
+            (project.to_string(), arrival),
+        );
     }
 
     /// Clears the wait of `run` at `key` whose target arrived: its released pools are asked for
@@ -380,6 +566,80 @@ pub fn run_changed(run: &str, cx: &mut App) {
     }
 }
 
+/// `run` as `engine` has it loaded.
+fn run_facts(engine: &WorkflowEngine, run: String) -> Option<RunFacts> {
+    let lifecycle = engine.lifecycle();
+    let record = lifecycle.record(&run)?;
+    Some(RunFacts {
+        task: record.task_id.clone(),
+        created: record.created.clone(),
+        lane: record.lane.as_ref().map(|lane| lane.id.clone()),
+        state: lifecycle.state(&run)?,
+        run,
+    })
+}
+
+/// What one run waits on, for a watcher that must not take a wait for a stall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitInfo {
+    /// A step parked on a prerequisite (the first, by key, when several are).
+    Prerequisite {
+        key: NodeKey,
+        target: String,
+        point: PrereqPoint,
+        since: String,
+        arrival: Arrival,
+    },
+    /// Any other wait: on a person or the environment.
+    Other(Attention),
+}
+
+/// What other features read of unattended runs.
+#[derive(Clone)]
+pub struct UnattendedRuns(PrereqWaits);
+
+impl UnattendedRuns {
+    /// This process's, once unattended runs turned on.
+    pub fn global(cx: &App) -> Option<Self> {
+        prereq_waits(cx).map(Self)
+    }
+
+    pub fn new(waits: PrereqWaits) -> Self {
+        Self(waits)
+    }
+
+    /// What `run` waits on, if anything: a prerequisite first, else what its attention says.
+    pub fn waiting(&self, run: &str, cx: &App) -> Option<WaitInfo> {
+        let facts = self.0.sources().run(run, cx)?;
+        if let Some((key, wait)) = facts.state.prereq_waits.iter().next() {
+            return Some(WaitInfo::Prerequisite {
+                key: key.clone(),
+                target: wait.target_ref(),
+                point: wait.point,
+                since: wait.since.clone(),
+                arrival: self.0.arrival(&facts.run, key, &facts.state),
+            });
+        }
+        facts.state.attention().map(WaitInfo::Other)
+    }
+
+    /// Every step of `project`'s live runs parked on a prerequisite, with how each stands.
+    pub fn prerequisite_waits(&self, project: &str, cx: &App) -> Vec<PrereqWaitInfo> {
+        self.0
+            .sources()
+            .runs(project, cx)
+            .iter()
+            .flat_map(|facts| self.0.infos(facts))
+            .collect()
+    }
+
+    /// What `run` waits on, with how its prerequisite waits stand now (see
+    /// [`PrereqWaits::attention`]).
+    pub fn attention(&self, run: &str, cx: &App) -> Option<Attention> {
+        self.0.attention(&self.0.sources().run(run, cx)?)
+    }
+}
+
 /// The work store, the engine and the state stores of this process.
 pub struct SystemPrereqSources;
 
@@ -396,19 +656,29 @@ impl PrereqSources for SystemPrereqSources {
             return Vec::new();
         };
         let runs = engine.live_runs_under(&repo.location().files);
-        let lifecycle = engine.lifecycle();
         runs.into_iter()
-            .filter_map(|run| {
-                let record = lifecycle.record(&run)?;
-                Some(RunFacts {
-                    task: record.task_id.clone(),
-                    created: record.created.clone(),
-                    lane: record.lane.as_ref().map(|lane| lane.id.clone()),
-                    state: lifecycle.state(&run)?,
-                    run,
-                })
-            })
+            .filter_map(|run| run_facts(engine, run))
             .collect()
+    }
+
+    fn run(&self, run: &str, cx: &App) -> Option<RunFacts> {
+        run_facts(cx.try_global::<WorkflowEngine>()?, run.to_string())
+    }
+
+    fn cannot_arrive(
+        &self,
+        run: &str,
+        key: &NodeKey,
+        why: &CannotArrive,
+        cx: &mut App,
+    ) -> Result<bool, String> {
+        let engine = cx
+            .try_global::<WorkflowEngine>()
+            .cloned()
+            .ok_or_else(|| "no workflow engine runs here".to_string())?;
+        engine
+            .record_prereq_cannot_arrive(&run.to_string(), key, why, cx)
+            .map_err(|refusal| refusal.to_string())
     }
 
     fn lanes(&self, project: &str, cx: &App) -> Option<LanesState> {

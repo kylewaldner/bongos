@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::env::EnvEdit;
 use crate::failure::{Failure, FailureClass, FailureReason};
 use crate::inputs::InputValue;
-use crate::prereq::{PrereqCleared, PrereqReport, PrereqWait, REACHED_HEADER};
+use crate::prereq::{CannotArrive, PrereqCleared, PrereqReport, PrereqWait, REACHED_HEADER};
 
 /// The `schema` of `run.toml` this crate writes.
 pub const RUN_SCHEMA: u32 = 1;
@@ -474,6 +474,14 @@ pub enum Event {
     PrereqWaitStarted {
         key: NodeKey,
         wait: PrereqWait,
+    },
+    /// The writer found that the prerequisite the step at `key` waits on cannot arrive, for
+    /// `why`: the step stays parked (never failed) and waits on a person, a recovery of the
+    /// target or a cancel. Appended once per distinct `why` in a row; a later finding that the
+    /// target can arrive again appends nothing.
+    PrereqCannotArrive {
+        key: NodeKey,
+        why: CannotArrive,
     },
     /// The prerequisite wait at `key` is over: the key resumes its session told `text`, or
     /// reruns with `text` under "Prerequisite reached:" when it cannot (a program node reruns
@@ -1561,6 +1569,10 @@ pub struct RunState {
     /// How many prerequisites each key reported (its `PrereqWaitStarted` events), cleared waits
     /// included.
     pub prereq_reports: BTreeMap<NodeKey, u32>,
+    /// The last `PrereqCannotArrive` of each open prerequisite wait: what the run log last said
+    /// of why it cannot arrive. The writer's re-evaluation decides how the wait stands now; this
+    /// is what it starts from after a restart, and what it does not append twice in a row.
+    pub prereq_cannot_arrive: BTreeMap<NodeKey, CannotArrive>,
     /// The indices in `finished` of the finishes whose prerequisite report a wait answered.
     pub prereq_finishes: BTreeSet<usize>,
 }
@@ -1943,6 +1955,7 @@ fn apply(state: &mut RunState, event: &Event) {
             state.questions.remove(key);
             state.blocked.remove(key);
             state.prereq_waits.remove(key);
+            state.prereq_cannot_arrive.remove(key);
             bump_pass(state, &key.node, key.pass);
             state.running.insert(
                 key.clone(),
@@ -2325,19 +2338,32 @@ fn apply(state: &mut RunState, event: &Event) {
             }
             state.env_cleared.remove(key);
             state.replies.remove(key);
+            state.prereq_cannot_arrive.remove(key);
             state.prereq_waits.insert(key.clone(), wait.clone());
         }
-        Event::PrereqWaitCleared { key, by: _, text } => {
+        Event::PrereqCannotArrive { key, why } => {
+            // Only of an open wait: a late one after a clear changes nothing.
+            if state.prereq_waits.contains_key(key) {
+                state.prereq_cannot_arrive.insert(key.clone(), why.clone());
+            }
+        }
+        Event::PrereqWaitCleared { key, by, text } => {
             // A second clear finds no open wait and changes nothing.
-            if state.prereq_waits.remove(key).is_some() {
-                state.replies.insert(
-                    key.clone(),
-                    Reply {
+            if let Some(wait) = state.prereq_waits.remove(key) {
+                state.prereq_cannot_arrive.remove(key);
+                let reply = match by {
+                    PrereqCleared::Reached => Reply {
                         why: ResumeWhy::Prerequisite,
                         text: text.clone(),
                         answered: text.clone(),
                     },
-                );
+                    PrereqCleared::Person { .. } => Reply {
+                        why: ResumeWhy::Answer,
+                        text: text.clone(),
+                        answered: format!("{}\n{text}", wait.text()),
+                    },
+                };
+                state.replies.insert(key.clone(), reply);
                 rerun_from_answer(state, key);
             }
         }
