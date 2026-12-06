@@ -113,6 +113,35 @@ impl InstalledWorkflowRemote {
     }
 }
 
+/// What a window that does not hold the writer sends for a `workflow: resume` of a run its judge
+/// halted: the run, the task at point and the person at its keyboard. 48's resume carries no
+/// person, so unattended runs install their own command for it ([`InstalledJudgePass`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JudgePass {
+    pub run: RunId,
+    pub task_id: Option<String>,
+    pub person: String,
+}
+
+/// Sends a [`JudgePass`] to the writer; resolves with the text to show.
+pub type JudgePassSender = Rc<dyn Fn(JudgePass, &mut App) -> gpui::Task<anyhow::Result<String>>>;
+
+/// The installed [`JudgePassSender`], if unattended runs installed one.
+#[derive(Clone)]
+pub struct InstalledJudgePass(pub JudgePassSender);
+
+impl Global for InstalledJudgePass {}
+
+impl InstalledJudgePass {
+    pub fn install(sender: JudgePassSender, cx: &mut App) {
+        cx.set_global(Self(sender));
+    }
+
+    pub(crate) fn get(cx: &App) -> Option<JudgePassSender> {
+        cx.try_global::<Self>().map(|installed| installed.0.clone())
+    }
+}
+
 /// The run `payload` asks about: the one it names, else the active run of its task, else the only
 /// active run.
 fn run_of(engine: &WorkflowEngine, payload: &WorkflowPayload) -> Result<RunId, String> {

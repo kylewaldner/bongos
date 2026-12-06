@@ -26,13 +26,14 @@ use std::time::{Duration, Instant};
 use bongos_chat::model::Agent;
 use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
-    ActivitySources, CommitId, LiveSources, PinGuard, ProjectRepo, SnapshotReason,
+    ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
 use bongos_work::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::WORKFLOWS_DIR;
 use bongos_work_model::now;
 use bongos_work_model::store::{Task, WorkTree};
+use bongos_work_model::{Author, AuthorKind};
 use bongos_workflow_model::definition::{AgentKind, Outcome};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{Attempt, RunSubject, RunToml, StartedBy, TodoRef};
@@ -1617,11 +1618,53 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.halt(run))
     }
 
+    /// Resumes `run` for someone who is not a person at a window: a run its judge halted is
+    /// refused ([`crate::lifecycle::JUDGE_HALT_NEEDS_PERSON`]).
     pub fn resume(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
+        self.resume_by(run, None, cx)
+    }
+
+    /// Resumes `run` as `author`. Past a judge's halt only an author of kind
+    /// [`AuthorKind::Person`] (a person at this process's keyboard) goes on: the pass is
+    /// recorded as theirs (`Verified { Pre, PassedByPerson }`); any other author is refused.
+    pub fn resume_as(&self, run: &RunId, author: &Author, cx: &mut App) -> Result<(), Refusal> {
+        let person = (author.kind() == AuthorKind::Person).then_some(author.name.as_str());
+        self.resume_by(run, person, cx)
+    }
+
+    /// Passes the judge's halt of `run` for the person a peer names (a client window's
+    /// `workflow: resume`): believed only when `peer` may attest a person, else refused like any
+    /// resume that is not a person's. Refused for a run its judge did not halt.
+    pub fn pass_judge_for_peer(
+        &self,
+        run: &RunId,
+        person: Option<&str>,
+        peer: &PeerIdentity,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.load_runs_once(cx);
+        let judge_halted = self
+            .lifecycle()
+            .state(run)
+            .is_some_and(|state| state.judge_halt().is_some());
+        if !judge_halted {
+            return Err(Refusal::new(
+                RefusalKind::WrongState,
+                crate::lifecycle::NOT_JUDGE_HALTED,
+                "",
+            ));
+        }
+        let person = person
+            .map(str::trim)
+            .filter(|name| peer.may_attest_person() && !name.is_empty());
+        self.resume_by(run, person, cx)
+    }
+
+    fn resume_by(&self, run: &RunId, person: Option<&str>, cx: &mut App) -> Result<(), Refusal> {
         self.refuse_held_run(run)?;
         // A resume may let a start that waited on the environment go on.
         self.act_on_start(run, cx, |engine, cx| {
-            engine.act(cx, |lifecycle, _| lifecycle.resume(run))
+            engine.act(cx, |lifecycle, _| lifecycle.resume_as(run, person))
         })
     }
 

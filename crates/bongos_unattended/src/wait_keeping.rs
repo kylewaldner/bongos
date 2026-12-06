@@ -33,7 +33,7 @@ use bongos_unattended_model::usage::parse_time;
 use bongos_unattended_model::waits::{
     HoldRelease, WaitSettings, hold_release, long_age, long_text,
 };
-use bongos_workflow_model::{EnvWait, RunState, WaitAction, WaitKey};
+use bongos_workflow_model::{EnvWait, NodeKey, RunState, WaitAction, WaitKey};
 use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Global, Task};
 use serde::{Deserialize, Serialize};
@@ -364,6 +364,10 @@ impl WaitKeeper {
             self.keep_parked(project, run, &key, &wait.since, cx);
             ids.push((run.to_string(), key_text(&key)));
         }
+        if let Some((key, since, text)) = judge_halt_notice(state) {
+            self.notice_person(project, run, &key, &since, &text, cx);
+            ids.push((run.to_string(), key_text(&key)));
+        }
         ids
     }
 
@@ -686,6 +690,19 @@ impl WaitKeeper {
             !matches!(state, Reacquire::Cleared { project: of, .. } if of == project && !live.contains(id))
         });
     }
+}
+
+/// The notice a run its judge halted is owed, while it stays halted: its row's key (the key of
+/// the checks before the advance, where the judge ran), what tells this halt from a later one of
+/// the same run (the tries it had finished when halted; a new halt comes only after more work),
+/// and its text, the run's attention.
+pub fn judge_halt_notice(state: &RunState) -> Option<(WaitKey, String, String)> {
+    let judgment = state.judge_halt()?;
+    Some((
+        Some(NodeKey::verify_pre()),
+        format!("judged after {} tries", state.finished.len()),
+        judgment.halt_text(),
+    ))
 }
 
 /// Records in the notice row `row_key` the notice a wait since `since` is due, asked of a person

@@ -679,7 +679,7 @@ pub fn register(sources: CheckSources, cx: &mut App) {
 
 /// The app's fingerprint parts: the task's state record from its project's state store, the
 /// head of each of the run's trees and the task's `task.toml`.
-struct SystemFingerprints;
+pub(crate) struct SystemFingerprints;
 
 impl Fingerprints for SystemFingerprints {
     fn parts(&self, run: &RunRef, cx: &mut App) -> Task<Option<FingerprintParts>> {
@@ -725,10 +725,36 @@ impl Fingerprints for SystemFingerprints {
     }
 }
 
+/// Whether the Work tree has task `task_id` in an open project repository.
+fn in_a_project(task_id: &str, cx: &App) -> bool {
+    let Some(tree) = bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
+    else {
+        return false;
+    };
+    tree.task_by_id(task_id)
+        .is_some_and(|task| bongos_work::project_repo_of(task, cx).is_some())
+}
+
+/// The evidence of a task the checks engine does not know: none owed when the task is in no
+/// project (nothing owes checks there); but a task of an open project the engine cannot read
+/// yet (its definitions not loaded at a reload, or not parsing) cannot be told, so the check
+/// waits instead of passing.
+pub(crate) fn unknown_task(
+    task_id: &str,
+    in_a_project: bool,
+) -> Result<Option<DoneEvidence>, String> {
+    if in_a_project {
+        Err(format!("the checks of task {task_id} are not loaded yet"))
+    } else {
+        Ok(None)
+    }
+}
+
 /// The app's evidence: the marker and done record in the task's project state, and the checks
-/// engine's satisfaction of its checks. With no checks engine, or a task it does not know, no
-/// check is owed; a task whose project state is not open or does not read cannot be told, which
-/// is an error (the check waits).
+/// engine's satisfaction of its checks. With no checks engine, or a task it does not know that
+/// is in no project, no check is owed; a task of a project that the engine does not know yet,
+/// or whose project state is not open or does not read, cannot be told, which is an error (the
+/// check waits).
 pub(crate) struct SystemEvidence;
 
 impl TaskEvidence for SystemEvidence {
@@ -738,7 +764,7 @@ impl TaskEvidence for SystemEvidence {
         };
         let engine = engine.read(cx);
         let Some(task) = engine.task(task_id, cx) else {
-            return Ok(None);
+            return unknown_task(task_id, in_a_project(task_id, cx));
         };
         let Some(state) = task.project.state() else {
             return Err(format!("the project state of task {task_id} is not open"));
