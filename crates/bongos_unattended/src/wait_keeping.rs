@@ -368,6 +368,8 @@ impl WaitKeeper {
             self.notice_person(project, run, &key, &since, &text, cx);
             ids.push((run.to_string(), key_text(&key)));
         }
+        // The notice row of the run's other attention (a question, a stop) is the waiting list's.
+        ids.push((run.to_string(), "attention".to_string()));
         ids
     }
 

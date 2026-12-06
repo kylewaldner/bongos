@@ -39,6 +39,8 @@ mod wait_command_tests;
 mod wait_keeping_tests;
 #[cfg(test)]
 mod wait_participant_tests;
+#[cfg(test)]
+mod waiting_tests;
 
 use std::rc::Rc;
 
@@ -58,6 +60,7 @@ pub mod env;
 pub mod judge;
 pub mod lane_waits;
 pub mod ledger;
+pub mod ledger_modes;
 pub mod mounts;
 pub mod participant;
 pub mod policy;
@@ -72,6 +75,7 @@ pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
 pub mod wait_keeping;
+pub mod waiting;
 
 pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
@@ -98,6 +102,7 @@ pub use wait_command::{
     ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
 };
 pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
+pub use waiting::{DecisionFilter, open_waiting, sync_environment_waits};
 
 /// What this process set up.
 #[derive(Default)]
@@ -139,6 +144,7 @@ pub fn init(cx: &mut App) {
     project_default::register(cx);
     routing::register(cx);
     summary_choice::register(cx);
+    ledger_modes::register(cx);
     lane_waits::register(cx);
     prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);

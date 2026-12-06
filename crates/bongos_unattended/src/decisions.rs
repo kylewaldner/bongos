@@ -57,7 +57,8 @@ fn read_decision(value: toml::Value) -> Result<Decision> {
     value.try_into().context("reading a decision row")
 }
 
-fn read_all(read: &StateRead) -> Result<Vec<Decision>> {
+/// Every decision row of a state read, in key order.
+pub fn read_all(read: &StateRead) -> Result<Vec<Decision>> {
     read.kv(DECISIONS_NAMESPACE)
         .scan(DECISION_PREFIX)?
         .into_iter()

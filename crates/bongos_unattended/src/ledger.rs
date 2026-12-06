@@ -421,6 +421,7 @@ pub fn run_changed(run: &str, cx: &mut App) {
     if let Err(error) = ledger.rebuild_run(&record, &state, &events, &with) {
         log::error!("ledger: rebuilding the rows of run {run}: {error:#}");
     }
+    crate::waiting::refresh_waiting(&project, cx);
 }
 
 /// Rebuilds the rows of every run of `project` this process has loaded.
@@ -453,17 +454,30 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
     }
     let mut events = ledger.writer.subscribe();
     let weak = Arc::downgrade(&ledger.writer);
-    let task = cx.spawn(async move |_| {
+    let owner = project.to_string();
+    let task = cx.spawn(async move |cx| {
         while let Some(event) = events.next().await {
             let StateEvent::Changed { namespaces, .. } = event;
-            if !namespaces.iter().any(|name| name == LANES_NAMESPACE) {
+            let changed = |wanted: &str| namespaces.iter().any(|name| name == wanted);
+            let (lanes, waits) = (
+                changed(LANES_NAMESPACE),
+                changed(crate::lane_waits::UNATTENDED_NAMESPACE)
+                    || changed(bongos_unattended_model::decisions::DECISIONS_NAMESPACE),
+            );
+            if !lanes && !waits {
                 continue;
             }
             let Some(writer) = weak.upgrade() else {
                 return;
             };
-            if let Err(error) = (Ledger { writer }).sync_lanes(Utc::now()) {
+            if lanes && let Err(error) = (Ledger { writer }).sync_lanes(Utc::now()) {
                 log::error!("ledger: recording a lane's state: {error:#}");
+            }
+            // The waiting rows and the ledger's environment waits follow the rows the waits
+            // keep. Each writes only what changed, so their own writes end the loop.
+            if waits {
+                let owner = owner.clone();
+                cx.update(|cx| crate::waiting::refresh_waiting(&owner, cx));
             }
         }
     });
@@ -486,6 +500,7 @@ impl WriterParticipant for LedgerParticipant {
             log::error!("ledger: noting the start of {project}: {error:#}");
         }
         rebuild_project(project, cx);
+        crate::waiting::refresh_waiting(project, cx);
     }
 
     fn drain(&self, project: &str, cx: &mut App) -> Task<()> {

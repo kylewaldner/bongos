@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 use crate::ledger::{Ledger, LedgerExporter, Rebuild, jobs_in, steps_in, waits_in};
 
-const RUN: &str = "0190aaaa-0000-7000-8000-000000000001";
+pub(crate) const RUN: &str = "0190aaaa-0000-7000-8000-000000000001";
 const OTHER: &str = "0190aaaa-0000-7000-8000-000000000002";
 
 fn at(text: &str) -> DateTime<Utc> {
@@ -27,11 +27,11 @@ fn at(text: &str) -> DateTime<Utc> {
         .with_timezone(&Utc)
 }
 
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     at("2026-12-01T12:00:00Z")
 }
 
-fn location(temp: &TempDir) -> Location {
+pub(crate) fn location(temp: &TempDir) -> Location {
     let folder = std::fs::canonicalize(temp.path()).unwrap().join("project");
     let location = Location {
         id: "project-1".to_string(),
@@ -48,7 +48,7 @@ fn location(temp: &TempDir) -> Location {
     location
 }
 
-fn writer(location: &Location) -> Arc<StateWriter> {
+pub(crate) fn writer(location: &Location) -> Arc<StateWriter> {
     Arc::new(StateStore::open_writer_with_hooks(location, &StateApplyHooks::new()).unwrap())
 }
 
@@ -84,7 +84,7 @@ fn key() -> NodeKey {
 }
 
 /// A run stopped at a usage limit: one try, one wait, one probe, a secret in a wait text.
-fn limited_run() -> Vec<Event> {
+pub(crate) fn limited_run() -> Vec<Event> {
     let limit = Failure::new(
         FailureReason::UsageLimit,
         Some(key()),
@@ -145,7 +145,7 @@ fn limited_run() -> Vec<Event> {
     ]
 }
 
-fn rebuild(ledger: &Ledger, id: &str, created: &str, events: &[Event]) -> bool {
+pub(crate) fn rebuild(ledger: &Ledger, id: &str, created: &str, events: &[Event]) -> bool {
     let patterns = SecretPatterns::compile(&[bongos_unattended_model::secrets::PatternList::new(
         bongos_unattended_model::secrets::PROJECT_LIST,
         &["tok_[A-Za-z0-9]{12}".to_string()],

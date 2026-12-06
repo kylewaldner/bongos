@@ -57,8 +57,9 @@ pub const DISPATCHER_WAIT_KEY: &str = "dispatcher-wait";
 pub const FIRED_BY: &str = "environment handler";
 /// The outcome of a wait whose trigger this handler fired already.
 const FIRED_ALREADY: &str = "fired once already by the environment handler";
-/// The run part of the notice rows of trigger and dispatcher waits, which have no run.
-pub const NOTICE_RUNS: [&str; 2] = ["trigger", "dispatcher"];
+/// The run part of the notice rows of trigger and dispatcher waits and of changes waiting for a
+/// person, which have no run; the waiting list keeps the rows of the changes.
+pub const NOTICE_RUNS: [&str; 3] = ["trigger", "dispatcher", "change"];
 
 /// What is kept of a trigger that did not fire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
