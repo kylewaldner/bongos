@@ -127,7 +127,10 @@ pub fn resolve(wait: &PrereqWait, tree: &WorkTree, own: &str, facts: &ArrivalFac
     }
     let leaves = live_leaves(task, tree);
     let cancelled = match todo {
-        Some(todo) => matches!(todo.state, TodoState::Skipped | TodoState::Cancelled),
+        Some(todo) => {
+            matches!(todo.state, TodoState::Skipped | TodoState::Cancelled)
+                || derive::state(task, tree) == State::Cancelled
+        }
         None => derive::state(task, tree) == State::Cancelled || leaves.is_empty(),
     };
     if cancelled {
