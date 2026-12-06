@@ -8,6 +8,8 @@
 //!   person with no process and no session.
 //! - `bongos_decisions`: in an unattended run with policy `default`, each entry is a decision.
 //! - `bongos_stop`: the step stops on the reported item (`secret` for a missing secret).
+//! - A stop of the tool-call policy hook (a secret pattern in a command or a written file, or a
+//!   `stop` rule) stops the step on `secret`, naming the pattern, never its value.
 //! - In an unattended run: more deleted files than the task allows stops the step (`deletions`),
 //!   `permission denied` stops it (`permission-no-route`, quoting the denial) while that item is on
 //!   the list, and the start of fix round `unattended.max_fix_rounds + 1` stops it
@@ -69,6 +71,9 @@ pub struct FinishFacts<'a> {
     pub unattended: bool,
     pub rules: &'a UnattendedRules,
     pub deletions: Option<Deletions>,
+    /// The stop the tool-call policy hook made in the finished try (a secret pattern or a
+    /// `stop` rule), never a matched value.
+    pub policy_stop: Option<String>,
 }
 
 /// The events that follow the finish `finished` of `key` (already in `facts.state`): a question
@@ -88,6 +93,11 @@ pub fn finish_events(
         }]
     };
     let let_go = state.unblocked.contains(key);
+    // The hook's stop belongs to this try alone (each try has its own log), and it ended the
+    // session, so the try is blocked whether it finished or failed.
+    if let Some(detail) = &facts.policy_stop {
+        return blocked(stop_list::SECRET, format!("{}: {detail}", key.node));
+    }
     if let Some(failure) = &finished.failure {
         if facts.unattended
             && !let_go

@@ -16,6 +16,13 @@ doctest = false
 bongos_work_model.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shell_command_parser.workspace = true
+shlex.workspace = true
+toml.workspace = true
 toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
