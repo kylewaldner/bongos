@@ -533,3 +533,51 @@ async fn the_rename_action_runs_outside_the_workspace_update(cx: &mut TestAppCon
     let said = echoed(&mut env);
     assert_eq!(prompt(&mut env).as_deref(), Some(TITLE_PROMPT), "{said:?}");
 }
+
+/// Opens `plan.md`, registers the actions and dispatches `action` on the active note.
+async fn dispatch_on_open_plan(env: &mut Env, action: impl gpui::Action) {
+    let path = notes(env).join("plan.md");
+    let _editor = open_note(env, &path).await;
+    env.workspace.update(&mut env.cx, |workspace, _| {
+        crate::actions::register(workspace)
+    });
+    env.cx.run_until_parked();
+    env.cx.dispatch_action(action);
+    env.cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_delete_action_runs_outside_the_workspace_update(cx: &mut TestAppContext) {
+    let mut env = env(cx, &[("plan.md", "# Plan\n")]).await;
+    dispatch_on_open_plan(&mut env, crate::actions::notes::Delete).await;
+    let said = echoed(&mut env);
+    assert_eq!(prompt(&mut env), Some(delete_prompt("Plan")), "{said:?}");
+}
+
+#[gpui::test]
+async fn the_rename_file_action_runs_outside_the_workspace_update(cx: &mut TestAppContext) {
+    let mut env = env(cx, &[("plan.md", "# Plan\n")]).await;
+    dispatch_on_open_plan(&mut env, crate::actions::notes::RenameFile).await;
+    let said = echoed(&mut env);
+    assert!(prompt(&mut env).is_some(), "{said:?}");
+}
+
+#[gpui::test]
+async fn the_set_default_action_runs_outside_the_workspace_update(cx: &mut TestAppContext) {
+    let mut env = env(
+        cx,
+        &[
+            ("task.md", "# Task\n"),
+            ("plan.md", "# Plan\n"),
+            (".notes.toml", "default = \"task.md\"\n"),
+        ],
+    )
+    .await;
+    dispatch_on_open_plan(&mut env, crate::actions::notes::SetDefault).await;
+    let plan = notes(&env).join("plan.md");
+    let leaf = env.leaf.clone();
+    until(&mut env, "the default to change", move |_| {
+        bongos_work_model::notes::default_note(&leaf).is_some_and(|path| path == plan)
+    })
+    .await;
+}
