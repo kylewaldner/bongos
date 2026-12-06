@@ -246,6 +246,32 @@ impl WaitKeeper {
         self.mark_long(&writer, run, key, since, started, now, &settings);
     }
 
+    /// Tells a person, once, that `run`'s wait at `key` since `since` needs them, saying `text`
+    /// (a prerequisite that cannot arrive). The notice row keeps it to one, across restarts too;
+    /// one that cannot be recorded now is sent at a later call.
+    pub fn notice_person(
+        &self,
+        project: &str,
+        run: &str,
+        key: &WaitKey,
+        since: &str,
+        text: &str,
+        cx: &mut App,
+    ) {
+        let Some(writer) = self.0.sources.writer(project, cx) else {
+            return;
+        };
+        let row_key = row_key(NOTIFIED_PREFIX, run, key);
+        match notice_once(&writer, &row_key, since, true) {
+            Ok(Some(title)) => {
+                let body = format!("Run {}: {text}", bongos_lanes_model::short_run(run));
+                self.0.sources.notify(title, &body, cx);
+            }
+            Ok(None) => {}
+            Err(error) => log::error!("unattended: recording the notice of run {run}: {error:#}"),
+        }
+    }
+
     /// Asks again for the holds `run` released for its wait at `key`, at once: resolves `Ok`
     /// once all are held again (or there were none) and the row is gone, else with why not, and
     /// the wait's pools then go by the rule again. Nothing is let go for the wait meanwhile, nor

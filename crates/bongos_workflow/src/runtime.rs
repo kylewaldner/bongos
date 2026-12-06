@@ -67,7 +67,8 @@ use bongos_workflow_model::record::{RoutedTry, RunningNode, StartedBy};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
-    ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason,
+    CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
+    FailureReason,
     LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait, Reply, ResumeWhy, RunState,
     Tokens, WaitAction, WaitKey, record, replay, scheduler,
 };
@@ -3220,6 +3221,52 @@ impl<R: Runner> Runtime<R> {
         key: &NodeKey,
         text: &str,
     ) -> Result<(), RuntimeError> {
+        self.clear_prereq_wait_by(id, key, PrereqCleared::Reached, text)
+    }
+
+    /// Records that the prerequisite run `id` waits on at `key` cannot arrive, for `why`:
+    /// appends `PrereqCannotArrive` unless the log's last one for this wait says the same.
+    /// Whether it appended. The run stays parked. Refused when there is no such wait.
+    pub fn record_prereq_cannot_arrive(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        why: &CannotArrive,
+    ) -> Result<bool, RuntimeError> {
+        let index = self.live(id)?;
+        let state = self.runs[index].state();
+        if !state.prereq_waits.contains_key(key) {
+            return Err(RuntimeError::NotWaiting(
+                id.to_string(),
+                format!("at {key}"),
+            ));
+        }
+        if state.prereq_cannot_arrive.get(key) == Some(why) {
+            return Ok(false);
+        }
+        self.runs[index]
+            .try_append(Event::PrereqCannotArrive {
+                key: key.clone(),
+                why: why.clone(),
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!(
+                    "could not record that the prerequisite of run {id} cannot arrive: {error}"
+                ))
+            })?;
+        Ok(true)
+    }
+
+    /// Ends the prerequisite wait of run `id` at `key`, `by` its target arriving or a person:
+    /// appends `PrereqWaitCleared` with `text`, after which the key resumes its session told
+    /// `text`, and queues the run. Refused when there is no such wait.
+    pub fn clear_prereq_wait_by(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        by: PrereqCleared,
+        text: &str,
+    ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().prereq_waits.contains_key(key) {
             return Err(RuntimeError::NotWaiting(
@@ -3230,7 +3277,7 @@ impl<R: Runner> Runtime<R> {
         self.runs[index]
             .try_append(Event::PrereqWaitCleared {
                 key: key.clone(),
-                by: PrereqCleared::Reached,
+                by,
                 text: text.to_string(),
             })
             .map_err(|error| {

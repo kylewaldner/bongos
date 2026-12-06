@@ -73,7 +73,10 @@ pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
-pub use prereq_waits::{PrereqSources, PrereqWaits, RunFacts};
+pub use prereq_waits::{
+    ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
+    WaitInfo,
+};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};

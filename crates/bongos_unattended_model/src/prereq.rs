@@ -13,35 +13,11 @@ use std::collections::BTreeMap;
 use bongos_work_model::derive::{self, State};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{Status, TodoState};
-use bongos_workflow_model::{PrereqPoint, PrereqWait};
-use serde::{Deserialize, Serialize};
+use bongos_workflow_model::{Attention, NodeKey, PrereqPoint, PrereqWait};
 
-/// Why a prerequisite cannot arrive from the state there is: a closed set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CannotArrive {
-    /// No such task, or no such todo in it (also once a landing removed it).
-    Unknown { target: String },
-    /// The target is the run's own task, one of its ancestors, or (for a lane job) a task under
-    /// the job's top-level task, which only the busy lane would pick.
-    OwnTask,
-    /// The target is cancelled, every leaf under it is, or its todo was skipped or cancelled: it
-    /// produces no output.
-    Cancelled { target: String },
-    /// The top-level task holding the target has a halted owner, or the target's latest run is
-    /// halted.
-    Halted { target: String, lane: String },
-    /// A run of the target (or of a leaf under it) has a step blocked on `item`.
-    Blocked { target: String, item: String },
-    /// The target is held back by an edge on this run's task (or an ancestor of it).
-    BehindOwnEdge { target: String },
-    /// A run of the target waits on a prerequisite that is this run's task (or an ancestor).
-    WaitsOnThis { target: String },
-    /// The node reported a prerequisite `n` times, past `unattended.max_prereq_reports`.
-    TooManyReports { n: u32 },
-    /// A classifier's reason.
-    Other { text: String },
-}
+/// Why a prerequisite cannot arrive; it lives with the run log's events
+/// (`PrereqCannotArrive`).
+pub use bongos_workflow_model::CannotArrive;
 
 /// What [`resolve`] decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,9 +33,67 @@ pub enum Resolved {
 /// How a wait's arrival stands, as the waiting list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arrival {
+    /// The target can still arrive: the step waits on work.
     WillWait,
+    /// A classifier says a person has to act, for the reason given; no run log event.
     NeedsYou(String),
+    /// It cannot arrive (`PrereqCannotArrive` in the run log).
     CannotArrive(CannotArrive),
+}
+
+impl Arrival {
+    /// What the run with `wait` waits on: "Waiting on work: …", "Waiting on you: <text>" or
+    /// "Waiting on you: cannot arrive: …".
+    pub fn attention(&self, wait: &PrereqWait) -> Attention {
+        match self {
+            Self::WillWait => Attention::WaitingOnWork(wait.text()),
+            Self::NeedsYou(text) => Attention::WaitingOnYou(format!("Waiting on you: {text}")),
+            Self::CannotArrive(why) => Attention::WaitingOnYou(wait.cannot_arrive_text(why)),
+        }
+    }
+
+    /// Whether a person has to act on it.
+    pub fn needs_a_person(&self) -> bool {
+        !matches!(self, Self::WillWait)
+    }
+}
+
+/// One parked step, as the waiting list and the classifiers read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrereqWaitInfo {
+    pub run: String,
+    pub key: NodeKey,
+    /// The run's task id; empty for a run with no task.
+    pub task: String,
+    pub target: String,
+    pub todo: Option<String>,
+    pub point: PrereqPoint,
+    pub needs: String,
+    pub why: String,
+    /// When the wait started (RFC 3339).
+    pub since: String,
+    /// The target as a person reads it: its goal, else its id.
+    pub goal: String,
+    pub arrival: Arrival,
+}
+
+impl PrereqWaitInfo {
+    /// The info of `run`'s wait at `key`, with `arrival`.
+    pub fn new(run: &str, task: &str, key: &NodeKey, wait: &PrereqWait, arrival: Arrival) -> Self {
+        Self {
+            run: run.to_string(),
+            key: key.clone(),
+            task: task.to_string(),
+            target: wait.target.clone(),
+            todo: wait.todo.clone(),
+            point: wait.point,
+            needs: wait.needs.clone(),
+            why: wait.why.clone(),
+            since: wait.since.clone(),
+            goal: wait.target_name(),
+            arrival,
+        }
+    }
 }
 
 /// One run of a target task, as the writer read it.

@@ -1458,9 +1458,49 @@ impl<R: Runner> Lifecycle<R> {
         key: &NodeKey,
         text: &str,
     ) -> Result<(), Refusal> {
+        self.clear_prereq_wait_by(run, key, bongos_workflow_model::PrereqCleared::Reached, text)
+    }
+
+    /// Records that `run`'s prerequisite at `key` cannot arrive, for `why`
+    /// ([`Runtime::record_prereq_cannot_arrive`]); whether it appended. Refused when there is no
+    /// such wait.
+    pub fn record_prereq_cannot_arrive(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        why: &bongos_workflow_model::CannotArrive,
+    ) -> Result<bool, Refusal> {
+        self.entry(run)?;
+        let appended = self
+            .runtime
+            .record_prereq_cannot_arrive(run, key, why)
+            .map_err(|error| match error {
+                RuntimeError::NotWaiting(..) => Refusal::new(
+                    RefusalKind::WrongState,
+                    format!("Run {run} has no prerequisite wait at {key}."),
+                    "It may have been cleared already.",
+                ),
+                other => Refusal::runtime(other),
+            })?;
+        if appended {
+            self.note(run);
+        }
+        Ok(appended)
+    }
+
+    /// Ends `run`'s prerequisite wait at `key`, `by` its target arriving or a person
+    /// ([`Runtime::clear_prereq_wait_by`]): the key resumes told `text`. Refused when there is
+    /// no such wait (a second clear finds the first took it).
+    pub fn clear_prereq_wait_by(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        by: bongos_workflow_model::PrereqCleared,
+        text: &str,
+    ) -> Result<(), Refusal> {
         self.entry(run)?;
         self.runtime
-            .clear_prereq_wait(run, key, text)
+            .clear_prereq_wait_by(run, key, by, text)
             .map_err(|error| match error {
                 RuntimeError::NotWaiting(..) => Refusal::new(
                     RefusalKind::WrongState,

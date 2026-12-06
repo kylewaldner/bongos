@@ -33,7 +33,7 @@ pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failur
 pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
-pub use prereq::{PrereqCleared, PrereqPoint, PrereqReport, PrereqWait};
+pub use prereq::{CannotArrive, PrereqCleared, PrereqPoint, PrereqReport, PrereqWait};
 pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
     Event, LaneRef, NodeKey, ParsedLog, Question, RecordedDecision, Reply, ResumeWhy, Route,
