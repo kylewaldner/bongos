@@ -110,7 +110,7 @@ fn bash_without_line() -> Vec<StreamToolUse> {
 }
 
 #[test]
-fn a_usage_limited_try_with_a_call_without_a_hook_line_keeps_its_usage_limit() {
+fn a_usage_limited_try_with_a_call_without_a_hook_line_fails_policy_unenforced_in_enforce_mode() {
     let mut bench = Bench::new();
     bench
         .runtime
@@ -135,7 +135,37 @@ fn a_usage_limited_try_with_a_call_without_a_hook_line_keeps_its_usage_limit() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(first.unwrap().reason, FailureReason::UsageLimit);
+    // The resumed session's proof would read only its own stream: the call is not carried
+    // behind the limit's wait, the try fails here and waits for a person.
+    let first = first.unwrap();
+    assert_eq!(first.reason, FailureReason::PolicyUnenforced);
+    assert_eq!(
+        first.detail,
+        "tool Bash ran with no policy hook line (tool use toolu_7)"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::UsageLimited { .. })),
+        "{events:?}"
+    );
+    let due = bench.runtime.env_waits_due(RUN);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.reason, FailureReason::PolicyUnenforced);
+}
+
+#[test]
+fn a_usage_limited_try_with_a_call_without_a_hook_line_keeps_its_usage_limit_in_audit_mode() {
+    let mut bench = Bench::new();
+    bench
+        .runtime
+        .runner_mut()
+        .limit("work", 1, Some("2026-03-04T06:00:00Z"))
+        .script("work", json!({ "summary": "done" }));
+    bench.proof(1, proof(Mode::Audit, bash_without_line(), Tally::default()));
+    bench.add(true);
+    bench.settle();
+    let events = bench.events();
     assert!(
         events.iter().any(|event| matches!(
             event,

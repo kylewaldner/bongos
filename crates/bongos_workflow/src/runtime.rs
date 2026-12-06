@@ -2993,21 +2993,16 @@ impl<R: Runner> Runtime<R> {
             None
         };
         if let Some(detail) = proof.as_ref().and_then(Proof::unenforced_detail) {
-            // A try that stopped at its usage limit keeps that outcome: the limit's wait comes
-            // from it. A policy stop does not: its count comes from the agent-writable log, so a
-            // forged stop line must not hide a call that ran without the hook (the stop list's
-            // `secret` item still blocks the try, failed or not).
-            let kept = matches!(
-                &finish.outcome,
-                Err(failure) if failure.reason == FailureReason::UsageLimit
-            );
-            if kept {
-                log::warn!("workflows: run {id} step {}: {detail}", finish.key);
-            } else if proof
+            // In enforce mode a call ran without the hook: the try fails whatever it produced,
+            // a usage limit among them (the resumed session's proof reads only its own stream,
+            // so the call would be lost behind the limit's wait). A policy stop does not hide it
+            // either: its count comes from the agent-writable log, so a forged stop line must not
+            // hide a call that ran without the hook (the stop list's `secret` item still blocks
+            // the try, failed or not).
+            if proof
                 .as_ref()
                 .is_some_and(|proof| proof.mode == PolicyMode::Enforce)
             {
-                // A call ran without the hook: the try fails whatever it produced.
                 finish.outcome = Err(Failure::new(
                     FailureReason::PolicyUnenforced,
                     Some(finish.key.clone()),
