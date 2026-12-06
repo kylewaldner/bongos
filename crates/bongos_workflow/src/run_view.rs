@@ -1569,6 +1569,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
             .detach_and_log_err(cx);
     });
     on_run::<workflow::ShowRunDiff>(workspace, show_diff);
+    on_run::<workflow::ToolPolicy>(workspace, show_tool_policy);
     on_run::<workflow::DumpRunView>(workspace, |engine, run, workspace, _, cx| {
         if !cfg!(debug_assertions) {
             show_toast(
@@ -1600,6 +1601,38 @@ pub(crate) fn register(workspace: &mut Workspace) {
         })
         .detach();
     });
+}
+
+/// What `workflow: tool policy` says while `unattended_runs.enabled` is false.
+pub const TOOL_POLICY_OFF: &str = "Tool-call policies are off (unattended_runs.enabled)";
+
+/// `workflow: tool policy`: the tool-call policy of the run in a read-only buffer
+/// ([`crate::tool_policy::report`]), read from its tries' `policy.json` and `policy.jsonl`.
+fn show_tool_policy(
+    engine: WorkflowEngine,
+    run: RunId,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !WorkflowsSettings::get_global(cx).env_waits {
+        show_toast(workspace, TOOL_POLICY_OFF.to_string(), cx);
+        return;
+    }
+    let (state, attempt) = {
+        let lifecycle = engine.lifecycle();
+        (
+            lifecycle.shown_state(&run),
+            lifecycle.shown_attempt_dir(&run),
+        )
+    };
+    let (Some(state), Some(attempt)) = (state, attempt) else {
+        show_toast(workspace, no_such_run(&run), cx);
+        return;
+    };
+    let tries = crate::tool_policy::read_tries(&state, &attempt);
+    let text = crate::tool_policy::report(&run, &tries);
+    open_report(format!("Tool policy {run}"), text, workspace, window, cx);
 }
 
 /// `workflow: show run diff`: `git diff <task branch>...<run branch>` in a read-only buffer.
