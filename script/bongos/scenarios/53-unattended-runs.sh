@@ -372,7 +372,7 @@ max_minutes = 5
 kind = "agent"
 purpose = "Do the work"
 prompt = "work.md"
-output = { done = { type = "text" } }
+output = { done = { type = "text" }, merged = { type = "text", optional = true, outcome = "merged_pr" } }
 routes = [{ to = "merge" }]
 
 [nodes.merge]
@@ -675,7 +675,7 @@ elif mode == "QUESTION":
         "options": ["zpl", "pdf"], "default": "pdf", "why": "the recommended default"}]})
     code = 0
 elif mode == "CLAIM":
-    success({"done": "opened a pull request", "bongos_claims": {"pr": "https://github.com/example/storefront/pull/53"}})
+    success({"done": "opened a pull request", "merged": "https://github.com/example/storefront/pull/53"})
     code = 0
 elif mode == "PREREQ" and resume is None:
     call["session"] = session = prereq_session
