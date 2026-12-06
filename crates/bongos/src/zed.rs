@@ -68,6 +68,8 @@ mod minibuffer_style_keymap_tests;
 pub(crate) mod move_to_applications;
 #[cfg(test)]
 mod navigation_keymap_tests;
+#[cfg(test)]
+mod notes_keymap_tests;
 mod open_listener;
 mod open_url_modal;
 #[cfg(test)]
@@ -818,6 +820,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
+        bongos_notes::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
@@ -5879,6 +5882,7 @@ mod tests {
                 "navigation",
                 "new_process_modal",
                 "notebook",
+                "notes",
                 "outline",
                 "outline_panel",
                 "pane",

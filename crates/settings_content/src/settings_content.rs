@@ -297,6 +297,9 @@ pub struct SettingsContent {
     /// Settings for scratch notes: quick notes kept outside any project.
     pub scratch: Option<ScratchSettingsContent>,
 
+    /// Settings for task notes: notes attached to tasks and projects.
+    pub notes: Option<NotesSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -1779,6 +1782,21 @@ pub struct ScratchSettingsContent {
     ///
     /// Default: 1000
     pub autosave_delay: Option<u64>,
+}
+
+/// Settings for task notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotesSettingsContent {
+    /// Whether task notes are on. While it is off, the notes commands are hidden and only say
+    /// "Notes are off (notes.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether opening a chat also opens the task's or project's default note beside it.
+    ///
+    /// Default: true
+    pub open_default_with_chat: Option<bool>,
 }
 
 /// Settings for lanes.

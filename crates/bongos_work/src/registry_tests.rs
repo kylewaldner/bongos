@@ -15,8 +15,8 @@ use serde_json::json;
 use crate::changes::{CHANGES_INTERVAL, ChangedCount, count_porcelain};
 use crate::command_tests::{Harness, Input, group_toml, harness, leaf_toml, wait_until};
 use crate::registry::{
-    ActiveRun, LiveModes, LiveModesRegistry, LiveModesSource, NeedsYou, NeedsYouRegistry,
-    NeedsYouSource,
+    ActiveRun, ChatStartHooks, ChatStarted, LiveModes, LiveModesRegistry, LiveModesSource,
+    NeedsYou, NeedsYouRegistry, NeedsYouSource,
 };
 use crate::store_tests::write;
 use crate::worktree_tests::git;
@@ -384,4 +384,40 @@ fn pending_marks_draw_as_landing_and_not_landed_chips() {
         crate::registry::pending_chip(&task).as_deref(),
         Some("not landed: check tests failed: 2 tests broke")
     );
+}
+
+#[gpui::test]
+async fn chat_start_hooks_run_in_order_and_a_same_named_hook_replaces_the_old_one(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    cx.update(|_, cx| {
+        for (name, label) in [("a", "first"), ("b", "second"), ("a", "replaced")] {
+            let seen = seen.clone();
+            ChatStartHooks::add(
+                name,
+                Rc::new(move |started, _, _, _| {
+                    seen.borrow_mut()
+                        .push(format!("{label} {} {}", started.task_id, started.resumed));
+                }),
+                cx,
+            );
+        }
+    });
+    let started = ChatStarted {
+        task_id: "l1".to_string(),
+        scope_dir: std::path::PathBuf::from("scope"),
+        resumed: true,
+    };
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        ChatStartHooks::notify(&started, workspace, window, cx)
+    });
+    assert_eq!(*seen.borrow(), ["second l1 true", "replaced l1 true"]);
+    cx.update(|_, cx| ChatStartHooks::remove("b", cx));
+    seen.borrow_mut().clear();
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        ChatStartHooks::notify(&started, workspace, window, cx)
+    });
+    assert_eq!(*seen.borrow(), ["replaced l1 true"]);
 }

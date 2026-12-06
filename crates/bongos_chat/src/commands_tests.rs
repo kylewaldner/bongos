@@ -16,7 +16,7 @@ use bongos_chat_model::{
     Agent, ChatRecord, LaunchKind, Layout, NamedBy, project_slug, read_record, record_path,
     write_record,
 };
-use bongos_work::Repository;
+use bongos_work::{ChatStartHooks, Repository};
 use bongos_work_model::store::{WorkTree, load};
 use fs::RealFs;
 use gpui::{Entity, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext};
@@ -675,10 +675,28 @@ async fn test_new_chats_run_in_the_worktree_the_repository_and_the_group(cx: &mu
     assert_eq!(group[0].layout, Layout::ChatOnly);
 }
 
+/// Records every chat start the hooks are told of, as (task id, resumed).
+fn record_chat_starts(cx: &mut TestAppContext) -> Rc<RefCell<Vec<(String, bool)>>> {
+    let seen: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+    cx.update(|cx| {
+        let seen = seen.clone();
+        ChatStartHooks::add(
+            "test",
+            Rc::new(move |started, _, _, _| {
+                seen.borrow_mut()
+                    .push((started.task_id.clone(), started.resumed));
+            }),
+            cx,
+        );
+    });
+    seen
+}
+
 #[gpui::test]
 async fn test_new_chat_through_its_pickers(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let (workspace, cx) = command_window(&h, cx).await;
+    let starts = record_chat_starts(cx);
     // No task is focused: the task picker comes first.
     dispatch(cx, "chat::New");
     answer(&workspace, "Backfill", cx).await;
@@ -689,6 +707,16 @@ async fn test_new_chat_through_its_pickers(cx: &mut TestAppContext) {
     })
     .await;
     let id = shown(&workspace, cx).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        starts
+            .borrow()
+            .iter()
+            .map(|(_, resumed)| *resumed)
+            .collect::<Vec<_>>(),
+        [false],
+        "a new chat tells the hooks once, as not resumed"
+    );
     let record = read_record(&record_path(&h.scope, &id)).unwrap();
     assert_eq!(record.agent, "claude");
     assert_eq!(record.chat_type, "plan");
@@ -759,6 +787,7 @@ async fn test_implement_shortcut_without_a_worktree_is_refused(cx: &mut TestAppC
 async fn test_resume_uses_the_stored_id_and_cwd(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let (workspace, cx) = command_window(&h, cx).await;
+    let hook_starts = record_chat_starts(cx);
     let id = h.start(Agent::Claude, cx).await;
     // Something was said, so the close keeps it.
     h.type_line(&id, "hello", cx);
@@ -799,6 +828,16 @@ async fn test_resume_uses_the_stored_id_and_cwd(cx: &mut TestAppContext) {
     })
     .await;
     assert_eq!(h.state(&id, cx), ChatState::Running);
+    cx.run_until_parked();
+    assert_eq!(
+        hook_starts
+            .borrow()
+            .iter()
+            .map(|(_, resumed)| *resumed)
+            .collect::<Vec<_>>(),
+        [true],
+        "a resumed chat tells the hooks once, as resumed"
+    );
 
     // Opening the running chat shows it, with no new launch.
     let launches = h
@@ -813,6 +852,31 @@ async fn test_resume_uses_the_stored_id_and_cwd(cx: &mut TestAppContext) {
             .read_with(cx, |runtime, _| runtime.stats().launches),
         launches
     );
+    cx.run_until_parked();
+    assert_eq!(
+        hook_starts.borrow().len(),
+        1,
+        "revealing told the hooks nothing"
+    );
+}
+
+#[gpui::test]
+async fn test_revealing_a_running_chat_tells_no_chat_start_hook(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    let hook_starts = record_chat_starts(cx);
+    let id = h.start(Agent::Claude, cx).await;
+    wait_for(cx, "the chat in the index", STARTUP, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        open_chat(&id, workspace, window, cx)
+    });
+    opened.await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx).as_deref(), Some(id.as_str()));
+    assert!(hook_starts.borrow().is_empty());
 }
 
 #[gpui::test]
