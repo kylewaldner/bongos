@@ -50,12 +50,17 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     })
 }
 
-async fn workspace_with_actions(
+pub(crate) async fn workspace_with_actions(
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         crate::init(cx);
+        // No test may reach the application's credential store.
+        crate::install_credentials_provider(
+            std::sync::Arc::new(crate::token_tests::FakeCredentials::default()),
+            cx,
+        );
         app_state
     });
     let project = Project::test(app_state.fs.clone(), [], cx).await;
@@ -72,7 +77,7 @@ async fn workspace_with_actions(
     (workspace, cx)
 }
 
-fn dispatch(name: &str, cx: &mut VisualTestContext) {
+pub(crate) fn dispatch(name: &str, cx: &mut VisualTestContext) {
     let action = cx.update(|_, cx| cx.build_action(name, None).unwrap());
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
@@ -143,11 +148,17 @@ async fn each_action_reaches_its_handler_while_on(cx: &mut TestAppContext) {
                 *name,
                 "{name} reaches its handler"
             );
-            assert!(
-                cx.try_global::<LastToast>().is_none(),
-                "{name} does not toast"
-            );
+            // Clearing the token says that it did; no other handler toasts yet.
+            let toast = cx.try_global::<LastToast>().map(|toast| toast.0.clone());
+            if *name == "notion::ClearToken" {
+                assert_eq!(toast.as_deref(), Some("Notion token removed"));
+            } else {
+                assert!(toast.is_none(), "{name} does not toast");
+            }
             cx.remove_global::<LastHandled>();
+            if toast.is_some() {
+                cx.remove_global::<LastToast>();
+            }
         });
     }
 }
