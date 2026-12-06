@@ -54,12 +54,15 @@ pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
 pub mod task_link;
+pub mod tool_policy;
 pub mod worktrees;
 
 use ::settings::Settings as _;
 use gpui::App;
 
-pub use actions::{WorkflowToast, action_types, init_palette, register, workflow};
+pub use actions::{
+    WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
+};
 pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
@@ -174,6 +177,8 @@ mod mcp_tests;
 mod merge_repos_tests;
 #[cfg(test)]
 mod model_routing_tests;
+#[cfg(test)]
+mod policy_runtime_tests;
 #[cfg(test)]
 mod prereq_waits_tests;
 #[cfg(test)]

@@ -69,6 +69,8 @@ pub struct FakeRunner {
     pub deletions: BTreeMap<String, Deletions>,
     /// The stops the policy hook made in a node's try, by node and try ([`Runner::policy_stop`]).
     pub policy_stops: BTreeMap<(String, u32), String>,
+    /// The policy proofs of a node's tries, by node and try ([`Runner::policy_proof`]).
+    pub policy_proofs: BTreeMap<(String, u32), bongos_unattended_model::enforcement::Proof>,
     /// Every verification process asked to start, in order, as `(run, request)`. Each finishes
     /// with the result scripted for [`VERIFY_PRE_NODE`], else exit code 0 and no output.
     pub processes_started: Vec<(String, ProcessRequest)>,
@@ -317,6 +319,18 @@ impl Runner for FakeRunner {
 
     fn policy_stop(&mut self, _run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
         self.policy_stops
+            .get(&(key.node.clone(), try_number))
+            .cloned()
+    }
+
+    fn policy_proof(
+        &mut self,
+        _run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        _start: Option<&bongos_unattended_model::enforcement::PolicyStart>,
+    ) -> Option<bongos_unattended_model::enforcement::Proof> {
+        self.policy_proofs
             .get(&(key.node.clone(), try_number))
             .cloned()
     }

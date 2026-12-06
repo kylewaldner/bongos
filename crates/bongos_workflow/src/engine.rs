@@ -553,8 +553,40 @@ impl WorkflowEngine {
             };
         }
         next.routing = self.routing_of_runs(cx);
+        next.policy = self.policy_inputs(cx);
         if next != previous {
             self.inputs.set(next);
+        }
+    }
+
+    /// What the tool-call policy of agent steps reads, at every refresh: whether it is on
+    /// (`unattended_runs.enabled`), the secret patterns and the definitions folder of each run's
+    /// project, whose `policy/` files its steps take.
+    fn policy_inputs(&self, cx: &App) -> crate::tool_policy::PolicyInputs {
+        let settings = WorkflowsSettings::get_global(cx);
+        if !settings.env_waits {
+            return crate::tool_policy::PolicyInputs::default();
+        }
+        let definitions = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(run, repo)| {
+                (
+                    run.clone(),
+                    repo.location()
+                        .repository
+                        .join(bongos_project_repo_model::layout::DEFINITIONS_DIR),
+                )
+            })
+            .collect();
+        crate::tool_policy::PolicyInputs {
+            enabled: true,
+            mode: None,
+            secret_patterns: settings.policy_secret_patterns.clone(),
+            definitions,
+            hook_program: None,
         }
     }
 

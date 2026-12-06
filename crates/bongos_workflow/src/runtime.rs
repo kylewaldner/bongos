@@ -61,6 +61,8 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bongos_unattended_model::enforcement::{PolicyStart, Proof};
+use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::record::{
@@ -154,6 +156,9 @@ pub struct AgentEnd {
     /// The session it resumed could not be found or loaded, with what the agent said: the key
     /// reruns from its start.
     pub session_lost: Option<String>,
+    /// The policy the runner started it under with the hook, as the runner recorded the start;
+    /// `None` when it ran with no hook.
+    pub policy: Option<PolicyStart>,
 }
 
 /// The usage limit a try stopped at: whose, and when it resets (RFC 3339) when the agent said.
@@ -451,6 +456,19 @@ pub trait Runner {
         None
     }
 
+    /// The proof that try `try_number` of `key` of `run`, which the runner started as `start`,
+    /// ran under its tool-call policy: every `tool_use` of its stream that ran paired with a
+    /// hook line, and the hook's lines summed. `None` when the try ran under no policy.
+    fn policy_proof(
+        &mut self,
+        _run: &str,
+        _key: &NodeKey,
+        _try_number: u32,
+        _start: Option<&PolicyStart>,
+    ) -> Option<Proof> {
+        None
+    }
+
     /// Starts try `try_number` of the verification process `request` of run `run` under the
     /// pseudo key `key` ([`NodeKey::verify_pre`]); it is reported by [`Runner::poll`] with a
     /// [`ProcessOutput`] as its result and stopped by [`Runner::stop`] like a node's try. The
@@ -518,6 +536,16 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
 
     fn policy_stop(&mut self, run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
         (**self).policy_stop(run, key, try_number)
+    }
+
+    fn policy_proof(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        start: Option<&PolicyStart>,
+    ) -> Option<Proof> {
+        (**self).policy_proof(run, key, try_number, start)
     }
 
     fn start_process(
@@ -2944,7 +2972,49 @@ impl<R: Runner> Runtime<R> {
     /// Appends `NodeFinished` for `finish` of run `index`; then, for a try that stopped at its
     /// runner's usage limit, `UsageLimited` with the session it stopped in, and for a try whose
     /// resumed session was lost, `SessionLost`.
-    fn append_finish(&mut self, index: usize, finish: Finish) {
+    fn append_finish(&mut self, index: usize, mut finish: Finish) {
+        let id = self.runs[index].id.clone();
+        // Only an agent step runs under the tool-call policy (a program's try directory has a
+        // `policy.json` of its own, the sandbox's).
+        let is_agent = self.runs[index]
+            .definition
+            .node(&finish.key.node)
+            .is_some_and(|node| {
+                node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
+            });
+        let proof = if is_agent {
+            self.runner.policy_proof(
+                &id,
+                &finish.key,
+                finish.try_number,
+                finish.agent.policy.as_ref(),
+            )
+        } else {
+            None
+        };
+        if let Some(detail) = proof.as_ref().and_then(Proof::unenforced_detail) {
+            // In enforce mode a call ran without the hook: the try fails whatever it produced,
+            // a usage limit among them (the resumed session's proof reads only its own stream,
+            // so the call would be lost behind the limit's wait). A policy stop does not hide it
+            // either: its count comes from the agent-writable log, so a forged stop line must not
+            // hide a call that ran without the hook (the stop list's `secret` item still blocks
+            // the try, failed or not).
+            if proof
+                .as_ref()
+                .is_some_and(|proof| proof.mode == PolicyMode::Enforce)
+            {
+                finish.outcome = Err(Failure::new(
+                    FailureReason::PolicyUnenforced,
+                    Some(finish.key.clone()),
+                    detail,
+                ));
+            } else {
+                log::warn!(
+                    "workflows: run {id} step {} (audit mode): {detail}",
+                    finish.key
+                );
+            }
+        }
         let (result, failure) = match finish.outcome {
             // A prerequisite reported beside a stop or a question is a definition failure.
             Ok(value)
@@ -2972,6 +3042,7 @@ impl<R: Runner> Runtime<R> {
             tokens,
             limit,
             session_lost,
+            policy: _,
         } = finish.agent;
         let run = &mut self.runs[index];
         run.append(Event::NodeFinished {
@@ -2999,6 +3070,15 @@ impl<R: Runner> Runtime<R> {
             run.append(Event::SessionLost {
                 key: key.clone(),
                 why,
+            });
+        }
+        if let Some(proof) = proof {
+            run.append(Event::PolicyTally {
+                key: key.clone(),
+                refused: proof.tally.refused,
+                counted: proof.tally.counted,
+                stopped: proof.tally.stopped,
+                asked: proof.tally.asked,
             });
         }
         if self.env_waits {
@@ -3168,8 +3248,30 @@ impl<R: Runner> Runtime<R> {
         by: &str,
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
-        if !self.runs[index].state().questions.contains_key(key) {
+        let state = self.runs[index].state();
+        if !state.questions.contains_key(key) {
             return Err(RuntimeError::NoQuestion(id.to_string(), key.to_string()));
+        }
+        // A yes to the question an `ask_once` refusal asked allows its rule for the rest of the
+        // run; the consent is written first, so the next try carries it.
+        if bongos_unattended_model::enforcement::consents(answer) {
+            let asked = state.policy_asked.get(key).cloned().unwrap_or_default();
+            for rule in asked {
+                if state.policy_consents.contains(&rule) {
+                    continue;
+                }
+                self.runs[index]
+                    .try_append(Event::PolicyConsented {
+                        key: key.clone(),
+                        rule,
+                        by: by.to_string(),
+                    })
+                    .map_err(|error| {
+                        RuntimeError::Io(format!(
+                            "could not record the consent for run {id}: {error}"
+                        ))
+                    })?;
+            }
         }
         self.runs[index]
             .try_append(Event::QuestionAnswered {

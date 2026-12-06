@@ -186,3 +186,42 @@ async fn dispatch_by_name_shows_the_off_toast_and_touches_nothing(cx: &mut TestA
 fn the_off_toast_names_the_setting() {
     assert_eq!(OFF_MESSAGE, "Workflows are off (workflows.enabled)");
 }
+
+fn set_unattended(cx: &mut TestAppContext, enabled: bool) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.unattended_runs.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn the_tool_policy_command_is_hidden_until_unattended_runs_are_on(cx: &mut TestAppContext) {
+    cx.update(|cx| command_palette_hooks::init(cx));
+    use_default_settings(cx);
+    cx.update(crate::init_palette);
+    let name = "workflow::ToolPolicy";
+    assert!(
+        !NAMES.contains(&name),
+        "it is not among the always-shown actions"
+    );
+    assert!(palette_hidden(name, cx), "hidden by default");
+    set_unattended(cx, true);
+    assert!(!palette_hidden(name, cx), "shown with unattended runs on");
+    set_enabled(cx, false);
+    assert!(palette_hidden(name, cx), "hidden with workflows off");
+}
+
+#[gpui::test]
+async fn the_tool_policy_command_says_it_is_off_and_touches_nothing(cx: &mut TestAppContext) {
+    let (workspace, app_state, cx) = workspace_with_actions(cx).await;
+    let before = app_state.fs.as_fake().paths(true);
+    let action = cx.update(|_, cx| cx.build_action("workflow::ToolPolicy", None).unwrap());
+    cx.update(|window, cx| window.dispatch_action(action, cx));
+    cx.run_until_parked();
+    assert!(toast_shown(&workspace, cx));
+    cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, OFF_MESSAGE));
+    assert_eq!(app_state.fs.as_fake().paths(true), before);
+}

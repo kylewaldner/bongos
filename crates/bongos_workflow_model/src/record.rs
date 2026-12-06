@@ -413,6 +413,28 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "is_false")]
         effort_dropped: bool,
     },
+    /// What the tool-call policy hook did in the try of `key` that just finished, summed from
+    /// its `policy.jsonl`: calls refused, counted and stopped, and the `ask_once` rules that
+    /// refused a call for want of consent. Appended right after the try's finish.
+    PolicyTally {
+        key: NodeKey,
+        #[serde(default)]
+        refused: u32,
+        #[serde(default)]
+        counted: u32,
+        #[serde(default)]
+        stopped: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        asked: Vec<String>,
+    },
+    /// `by` allowed the `ask_once` policy rule `rule` for the rest of this run, answering the
+    /// question its refusal asked at `key` with a yes. Every later try of the run carries the
+    /// consent; another run never does.
+    PolicyConsented {
+        key: NodeKey,
+        rule: String,
+        by: String,
+    },
     /// A probe of whether a usage limit has reset: the smallest call the runner allows. `ok`
     /// when it went through; it cost `cost_usd`. Informational: the probe is no try of a node.
     UsageProbe {
@@ -647,6 +669,16 @@ pub struct RoutedTry {
     pub route: Route,
     pub commit: String,
     pub effort_dropped: bool,
+}
+
+/// What the tool-call policy did in the tries of a key, summed over its `PolicyTally` events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PolicyCounts {
+    pub refused: u32,
+    pub counted: u32,
+    pub stopped: u32,
+    /// The tallied tries.
+    pub tries: u32,
 }
 
 /// The last usage limit a key's try stopped at (`UsageLimited`).
@@ -1541,6 +1573,14 @@ pub struct RunState {
     pub usage_limits: BTreeMap<NodeKey, UsageLimitStop>,
     /// Where each key's tries were routed, in log order (`NodeRouted`).
     pub routed: BTreeMap<NodeKey, Vec<RoutedTry>>,
+    /// What the tool-call policy did in each key's tries (`PolicyTally`).
+    pub policy_tallies: BTreeMap<NodeKey, PolicyCounts>,
+    /// The `ask_once` rules the last finished try of each key refused a call under for want of
+    /// consent (its `PolicyTally`); none when that try recorded no tally.
+    pub policy_asked: BTreeMap<NodeKey, Vec<String>>,
+    /// The `ask_once` rules a person allowed for this run (`PolicyConsented`): the consent rows
+    /// every later try's `policy.json` carries.
+    pub policy_consents: BTreeSet<String>,
     /// The questions held for a person, by key (`QuestionHeld`, removed by `QuestionAnswered`).
     pub questions: BTreeMap<NodeKey, Question>,
     /// The blocked steps, with the stop-list item each stopped on (`Blocked`, removed by
@@ -1997,6 +2037,9 @@ fn apply(state: &mut RunState, event: &Event) {
             // The try's landing ended with its finish (a refusal fails it).
             state.graph_edits_submitted.remove(key);
             state.graph_edits_since_finish.remove(key);
+            // What an earlier try asked is no question of this one: its `PolicyTally`, if any,
+            // follows and says what it asked.
+            state.policy_asked.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),
@@ -2312,6 +2355,23 @@ fn apply(state: &mut RunState, event: &Event) {
                     commit: commit.clone(),
                     effort_dropped: *effort_dropped,
                 });
+        }
+        Event::PolicyTally {
+            key,
+            refused,
+            counted,
+            stopped,
+            asked,
+        } => {
+            let counts = state.policy_tallies.entry(key.clone()).or_default();
+            counts.refused += refused;
+            counts.counted += counted;
+            counts.stopped += stopped;
+            counts.tries += 1;
+            state.policy_asked.insert(key.clone(), asked.clone());
+        }
+        Event::PolicyConsented { rule, .. } => {
+            state.policy_consents.insert(rule.clone());
         }
         // Informational: the probe is no try; its cost is the ledger's to show.
         Event::UsageProbe { .. } => {}

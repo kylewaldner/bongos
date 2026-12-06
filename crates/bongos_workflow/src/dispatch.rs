@@ -63,6 +63,9 @@ pub struct RunnerSnapshot {
     /// The routing table landed for each run's project, by run id, while a routing source is set
     /// ([`crate::model_routing::RoutingSeam`]); a run with no entry is not routed.
     pub routing: BTreeMap<String, crate::model_routing::LandedRouting>,
+    /// The tool-call policy of agent steps ([`crate::tool_policy`]); off until the app turns on
+    /// `unattended_runs.enabled`.
+    pub policy: crate::tool_policy::PolicyInputs,
 }
 
 /// The two texts that explain the engine-owned result fields to an agent, one for an unattended
@@ -350,10 +353,30 @@ impl Runner for AppRunner {
                 AgentKind::Claude => {
                     Self::run_in(&mut self.kinds.agent, &node, &self.bindings, &self.inputs)
                 }
-                AgentKind::Codex => Err(fail(
-                    FailureReason::AgentNotInstalledOrLoggedOut,
-                    "Codex nodes are not supported yet".to_string(),
-                )),
+                AgentKind::Codex => {
+                    // The Codex runner has no hook: a rule it cannot enforce refuses the start
+                    // first, whether the node names Codex or a route sent it there.
+                    let binding = node.binding.or_else(|| self.bindings.get(node.run));
+                    if let Some(binding) = binding {
+                        let snapshot = self.inputs.snapshot();
+                        let policy = crate::tool_policy::step_policy(
+                            &node,
+                            binding,
+                            &snapshot.policy,
+                            Some(crate::model_routing::CODEX_RUNNER),
+                        )?;
+                        if let Some(failure) = policy
+                            .as_ref()
+                            .and_then(|policy| crate::tool_policy::codex_refusal(&node, policy))
+                        {
+                            return Err(failure);
+                        }
+                    }
+                    Err(fail(
+                        FailureReason::AgentNotInstalledOrLoggedOut,
+                        "Codex nodes are not supported yet".to_string(),
+                    ))
+                }
             },
             DefinitionKind::Program => match &definition_node.use_node {
                 Some(name) => Err(fail(
@@ -389,6 +412,24 @@ impl Runner for AppRunner {
         let log = crate::run_view::try_dir(&binding.attempt_dir, key, try_number)
             .join(bongos_unattended_model::hook::LOG_FILE);
         bongos_unattended_model::hook::stop_in_log(&log).map(|stop| stop.detail())
+    }
+
+    fn policy_proof(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        start: Option<&bongos_unattended_model::enforcement::PolicyStart>,
+    ) -> Option<bongos_unattended_model::enforcement::Proof> {
+        // Only a try the runner started with the hook has a proof to give.
+        let start = start?;
+        let binding = self.bindings.get(run)?;
+        let try_dir = crate::run_view::try_dir(&binding.attempt_dir, key, try_number);
+        Some(bongos_unattended_model::enforcement::prove(
+            start,
+            &try_dir,
+            &try_dir.join(crate::runner_claude::STREAM_FILE),
+        ))
     }
 
     /// Runs the process in its own session, in `request.dir` or the run's worktree, its
