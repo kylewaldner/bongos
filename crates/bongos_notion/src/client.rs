@@ -7,8 +7,10 @@
 //! ever read.
 //!
 //! All clients built by one factory share one [`Limiter`]: requests start at least
-//! [`REQUEST_SPACING`] apart. A `429` holds every request for its `Retry-After` and is retried up to
-//! [`MAX_RATE_LIMIT_RETRIES`] times, since Notion did nothing with it. Reads and block or title
+//! [`REQUEST_SPACING`] apart. A `429` holds every request, including those already waiting for a
+//! slot, for its `Retry-After` and is retried up to [`MAX_RATE_LIMIT_RETRIES`] times, since Notion
+//! did nothing with it. A `Retry-After` over [`MAX_RETRY_AFTER`] still holds the others but fails
+//! the request as rate limited at once. Reads and block or title
 //! updates, which can be sent twice without harm, are retried [`MAX_FAILURE_RETRIES`] times on a
 //! network error or a `5xx`; appends, deletes and page creates never are, as the first one may
 //! have been done.
@@ -52,8 +54,13 @@ pub const MAX_RATE_LIMIT_RETRIES: usize = 5;
 pub const MAX_FAILURE_RETRIES: usize = 2;
 /// The wait after a `429` without a readable `Retry-After`.
 pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(1);
-/// A `Retry-After` longer than this is not waited out: the request fails as rate limited.
+/// A `Retry-After` longer than this is not waited out by the request: it fails as rate limited at
+/// once, but the limiter still holds every other request for the `Retry-After` (up to
+/// [`MAX_HOLD`]).
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+/// The longest the limiter holds requests for one `Retry-After`, so an absurd value cannot stop
+/// requests for good or overflow the clock.
+pub const MAX_HOLD: Duration = Duration::from_secs(60 * 60);
 /// The largest page of children asked for.
 const PAGE_SIZE: &str = "100";
 /// Longest message of Notion's own that is kept.
@@ -112,38 +119,68 @@ pub(crate) fn http_factory(
 /// holds them all while Notion asks to wait.
 pub struct Limiter {
     executor: BackgroundExecutor,
+    state: Mutex<LimiterState>,
+}
+
+#[derive(Default)]
+struct LimiterState {
     /// The earliest start of the next request.
-    next: Mutex<Option<Instant>>,
+    next: Option<Instant>,
+    /// No request starts before this, even one that already holds a slot.
+    hold_until: Option<Instant>,
 }
 
 impl Limiter {
     pub fn new(executor: BackgroundExecutor) -> Arc<Self> {
         Arc::new(Self {
             executor,
-            next: Mutex::new(None),
+            state: Mutex::new(LimiterState::default()),
         })
     }
 
     /// Waits for the next free slot. Slots are handed out in order, so requests made together
-    /// start one spacing apart.
+    /// start one spacing apart. A request whose slot comes during a hold gives it up, waits the
+    /// hold out and takes a new slot, so nothing starts inside a `Retry-After`.
     async fn acquire(&self) {
-        let wait = {
-            let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
-            let now = self.executor.now();
-            let slot = next.map_or(now, |next| next.max(now));
-            *next = Some(slot + REQUEST_SPACING);
-            slot - now
-        };
-        if !wait.is_zero() {
+        let mut slot: Option<Instant> = None;
+        loop {
+            let wait = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let now = self.executor.now();
+                match state.hold_until.filter(|hold| *hold > now) {
+                    Some(hold) => {
+                        slot = None;
+                        hold - now
+                    }
+                    None => {
+                        let at = match slot {
+                            Some(at) => at,
+                            None => {
+                                let at = state.next.map_or(now, |next| next.max(now));
+                                state.next = Some(at + REQUEST_SPACING);
+                                slot = Some(at);
+                                at
+                            }
+                        };
+                        if at <= now {
+                            return;
+                        }
+                        at - now
+                    }
+                }
+            };
             self.executor.timer(wait).await;
         }
     }
 
-    /// Starts no request before `delay` from now.
+    /// Starts no request before `delay` from now. A delay past what the clock can hold is cut to
+    /// [`MAX_HOLD`].
     fn hold_for(&self, delay: Duration) {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let until = self.executor.now() + delay;
-        *next = Some(next.map_or(until, |next| next.max(until)));
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.executor.now();
+        let until = now + delay.min(MAX_HOLD);
+        state.hold_until = Some(state.hold_until.map_or(until, |hold| hold.max(until)));
+        state.next = Some(state.next.map_or(until, |next| next.max(until)));
     }
 }
 
@@ -321,7 +358,7 @@ async fn exchange_unbounded(
         .await
         .map_err(|_| network("could not read the response"))?;
     if buffer.len() > MAX_RESPONSE_BYTES {
-        return Err(ApiError::TooLarge);
+        return Err(server("Notion's response was too large"));
     }
     Ok(Answer {
         status,
@@ -366,13 +403,13 @@ async fn send(inner: &Inner, call: Call) -> Result<Value, ApiError> {
         let status = answer.status;
         if status == 429 {
             let wait = answer.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
+            inner.limiter.hold_for(wait);
             if rate_limited >= MAX_RATE_LIMIT_RETRIES || wait > MAX_RETRY_AFTER {
                 return Err(ApiError::RateLimited {
                     retry_after: answer.retry_after.map(|wait| wait.as_secs()),
                 });
             }
             rate_limited += 1;
-            inner.limiter.hold_for(wait);
             continue;
         }
         if (200..300).contains(&status) {

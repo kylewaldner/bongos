@@ -5,16 +5,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bongos_notion_model::{ApiError, BlockId, BlockKind, NewBlock, NotionApi};
-use futures::future::BoxFuture;
+use futures::future::{self, BoxFuture};
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::TestAppContext;
 use http_client::http::HeaderMap;
-use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
+use http_client::{AsyncBody, FakeHttpClient, HttpClient, RedirectPolicy, Response};
 use serde_json::{Value, json};
 
 use crate::client::{
-    ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, REQUEST_SPACING,
-    resolve_endpoint,
+    ENDPOINT, HttpNotion, Limiter, MAX_HOLD, MAX_RESPONSE_BYTES, NOTION_VERSION, REQUEST_SPACING,
+    TIMEOUT, resolve_endpoint,
 };
 use crate::token::Token;
 
@@ -25,10 +25,22 @@ struct Seen {
     method: String,
     uri: String,
     headers: HeaderMap,
+    redirect: Option<RedirectPolicy>,
     at: Instant,
 }
 
+/// What the fake does with a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Answer,
+    /// The transport fails, as a dropped connection would.
+    Fail,
+    /// No answer ever comes.
+    Hang,
+}
+
 struct Reply {
+    outcome: Outcome,
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
@@ -37,9 +49,24 @@ struct Reply {
 impl Reply {
     fn json(value: Value) -> Self {
         Self {
+            outcome: Outcome::Answer,
             status: 200,
             headers: Vec::new(),
             body: value.to_string().into_bytes(),
+        }
+    }
+
+    fn fail() -> Self {
+        Self {
+            outcome: Outcome::Fail,
+            ..Self::json(json!({}))
+        }
+    }
+
+    fn hang() -> Self {
+        Self {
+            outcome: Outcome::Hang,
+            ..Self::json(json!({}))
         }
     }
 
@@ -90,11 +117,17 @@ fn server(
                     method: parts.method.to_string(),
                     uri: parts.uri.to_string(),
                     headers: parts.headers,
+                    redirect: parts.extensions.get::<RedirectPolicy>().cloned(),
                     at: executor.now(),
                 });
                 seen.len() - 1
             };
             let reply = handler(index);
+            match reply.outcome {
+                Outcome::Answer => {}
+                Outcome::Fail => anyhow::bail!("connection reset"),
+                Outcome::Hang => future::pending::<()>().await,
+            }
             let mut response = Response::builder().status(reply.status);
             for (name, value) in reply.headers {
                 response = response.header(name, value);
@@ -348,7 +381,12 @@ async fn a_redirect_is_refused_and_not_followed(cx: &mut TestAppContext) {
     });
     let error = drive(cx, client(http, cx).me()).unwrap_err();
     assert!(matches!(&error, ApiError::Server(text) if text.contains("redirect")));
-    assert!(count(&seen) == 1);
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() == 1);
+    assert!(
+        seen[0].redirect == Some(RedirectPolicy::NoFollow),
+        "the request tells the client not to follow"
+    );
 }
 
 #[gpui::test]
@@ -362,18 +400,256 @@ async fn a_body_over_eight_megabytes_is_refused(cx: &mut TestAppContext) {
 
     // Exactly the limit is read.
     let (http, _) = server(cx, move |_| Reply {
-        status: 200,
-        headers: Vec::new(),
         body: padding(MAX_RESPONSE_BYTES),
+        ..Reply::json(json!({}))
     });
     assert!(drive(cx, client(http, cx).me()) == Ok("acme".to_string()));
 
-    // One byte more is refused, and a read is not retried for it.
+    // One byte more is refused as Notion's fault, not the request's, and a read is not retried
+    // for it.
     let (http, seen) = server(cx, move |_| Reply {
-        status: 200,
-        headers: Vec::new(),
         body: padding(MAX_RESPONSE_BYTES + 1),
+        ..Reply::json(json!({}))
     });
-    assert!(drive(cx, client(http, cx).me()) == Err(ApiError::TooLarge));
+    let error = drive(cx, client(http, cx).me()).unwrap_err();
+    assert!(
+        matches!(&error, ApiError::Server(text) if text == "Notion's response was too large"),
+        "{error}"
+    );
     assert!(count(&seen) == 1);
+}
+
+/// Runs `future` to its end, moving the clock one millisecond at a time, at most `limit`.
+fn drive_fine<T: Send + Unpin + 'static>(
+    cx: &mut TestAppContext,
+    future: BoxFuture<'static, T>,
+    limit: Duration,
+) -> T {
+    let mut task = cx.executor().spawn(future);
+    let step = Duration::from_millis(1);
+    let mut elapsed = Duration::ZERO;
+    loop {
+        cx.run_until_parked();
+        if let Some(output) = (&mut task).now_or_never() {
+            return output;
+        }
+        assert!(elapsed < limit, "the request never finished");
+        cx.executor().advance_clock(step);
+        elapsed += step;
+    }
+}
+
+fn rate_limited(retry_after: &str) -> Reply {
+    Reply::json(json!({ "object": "error", "code": "rate_limited" }))
+        .status(429)
+        .header("retry-after", retry_after)
+}
+
+#[gpui::test]
+async fn a_rate_limit_holds_requests_already_waiting_for_a_slot(cx: &mut TestAppContext) {
+    let (http, seen) = server(cx, |index| {
+        if index == 0 {
+            rate_limited("2")
+        } else {
+            me_reply()
+        }
+    });
+    let notion = client(http, cx);
+    let start = cx.executor().now();
+
+    let calls: Vec<_> = (0..4).map(|_| notion.me()).collect();
+    let results = drive_fine(cx, future::join_all(calls).boxed(), Duration::from_secs(5));
+    assert!(
+        results
+            .iter()
+            .all(|result| *result == Ok("acme".to_string()))
+    );
+
+    let offsets: Vec<Duration> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|seen| seen.at - start)
+        .collect();
+    assert!(
+        offsets.len() == 5,
+        "four requests and one retry: {offsets:?}"
+    );
+    assert!(offsets[0] == Duration::ZERO, "{offsets:?}");
+    assert!(
+        offsets[1..].iter().all(|at| *at >= Duration::from_secs(2)),
+        "nothing else is sent inside the Retry-After: {offsets:?}"
+    );
+    assert!(offsets[1] == Duration::from_secs(2), "{offsets:?}");
+    assert!(
+        offsets
+            .windows(2)
+            .all(|pair| pair[1] >= pair[0] + REQUEST_SPACING),
+        "the spacing still holds: {offsets:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_retry_after_over_a_minute_fails_at_once_but_holds_other_requests(
+    cx: &mut TestAppContext,
+) {
+    let (http, seen) = server(cx, |index| {
+        if index == 0 {
+            rate_limited("120")
+        } else {
+            me_reply()
+        }
+    });
+    let notion = client(http, cx);
+    let start = cx.executor().now();
+
+    let result = drive(cx, notion.me());
+    assert!(
+        result
+            == Err(ApiError::RateLimited {
+                retry_after: Some(120)
+            })
+    );
+    assert!(count(&seen) == 1, "it is not retried");
+
+    assert!(cx.executor().now() == start);
+
+    // The next request waits out the whole Retry-After.
+    let task = cx.executor().spawn(notion.me());
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(Duration::from_secs(120) - Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(count(&seen) == 1, "nothing is sent before 120 seconds");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(task.await == Ok("acme".to_string()));
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() == 2);
+    assert!(seen[1].at - start == Duration::from_secs(120));
+}
+
+#[gpui::test]
+async fn deletes_and_page_creates_are_never_retried(cx: &mut TestAppContext) {
+    for fails in [false, true] {
+        let reply = move || {
+            if fails {
+                Reply::fail()
+            } else {
+                Reply::json(json!({})).status(500)
+            }
+        };
+        let (http, seen) = server(cx, move |_| reply());
+        let result = drive(cx, client(http, cx).delete(&block_id()));
+        assert!(result.is_err(), "delete, fails {fails}");
+        assert!(count(&seen) == 1, "a delete is sent once, fails {fails}");
+
+        let (http, seen) = server(cx, move |_| reply());
+        let result = drive(
+            cx,
+            client(http, cx).create_page(
+                &BLOCK.parse().unwrap(),
+                "title",
+                vec![NewBlock::new(BlockKind::Paragraph)],
+            ),
+        );
+        assert!(result.is_err(), "create, fails {fails}");
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() == 1, "a page create is sent once, fails {fails}");
+        assert!(seen[0].method == "POST");
+    }
+}
+
+#[gpui::test]
+async fn a_read_is_retried_on_a_network_error(cx: &mut TestAppContext) {
+    let (http, seen) = server(cx, |index| {
+        if index == 0 {
+            Reply::fail()
+        } else {
+            me_reply()
+        }
+    });
+    assert!(drive(cx, client(http, cx).me()) == Ok("acme".to_string()));
+    assert!(count(&seen) == 2);
+
+    // Every try failing ends as a network error after two retries.
+    let (http, seen) = server(cx, |_| Reply::fail());
+    let result = drive(cx, client(http, cx).me());
+    assert!(matches!(result, Err(ApiError::Network(_))));
+    assert!(count(&seen) == 3);
+}
+
+#[gpui::test]
+async fn an_exchange_times_out_after_thirty_seconds(cx: &mut TestAppContext) {
+    assert!(TIMEOUT == Duration::from_secs(30));
+    let (http, seen) = server(cx, |_| Reply::hang());
+    let mut task = cx.executor().spawn(client(http, cx).delete(&block_id()));
+    cx.run_until_parked();
+    assert!(count(&seen) == 1);
+
+    cx.executor()
+        .advance_clock(TIMEOUT - Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!((&mut task).now_or_never().is_none(), "still waiting");
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    let result = task.await;
+    assert!(
+        matches!(&result, Err(ApiError::Network(text)) if text.contains("timed out")),
+        "{result:?}"
+    );
+    assert!(count(&seen) == 1);
+}
+
+#[gpui::test]
+async fn odd_retry_after_values_fall_back_safely(cx: &mut TestAppContext) {
+    // Unreadable values wait the default second; zero retries at the next slot.
+    for (value, expected) in [
+        ("abc", Duration::from_secs(1)),
+        ("-1", Duration::from_secs(1)),
+        ("1.5", Duration::from_secs(1)),
+        ("99999999999999999999999", Duration::from_secs(1)),
+        ("0", REQUEST_SPACING),
+    ] {
+        let (http, seen) = server(cx, move |index| {
+            if index == 0 {
+                rate_limited(value)
+            } else {
+                me_reply()
+            }
+        });
+        let start = cx.executor().now();
+        let result = drive_fine(cx, client(http, cx).me(), Duration::from_secs(3));
+        assert!(result == Ok("acme".to_string()), "{value}");
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() == 2, "{value}");
+        assert!(seen[1].at - start == expected, "{value}");
+    }
+
+    // The largest number fails at once, and holds others only up to the cap, without overflow.
+    let (http, seen) = server(cx, |index| {
+        if index == 0 {
+            rate_limited(&u64::MAX.to_string())
+        } else {
+            me_reply()
+        }
+    });
+    let notion = client(http, cx);
+    let start = cx.executor().now();
+    let result = drive(cx, notion.me());
+    assert!(
+        result
+            == Err(ApiError::RateLimited {
+                retry_after: Some(u64::MAX)
+            })
+    );
+    let task = cx.executor().spawn(notion.me());
+    cx.run_until_parked();
+    cx.executor().advance_clock(MAX_HOLD);
+    cx.run_until_parked();
+    assert!(task.await == Ok("acme".to_string()));
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() == 2);
+    assert!(seen[1].at - start == MAX_HOLD);
 }
