@@ -318,6 +318,83 @@ fn argv_of_a_policy_try_carries_its_settings_file_before_the_extra_arguments() {
 }
 
 #[test]
+fn the_policy_start_of_a_hooked_try_reaches_its_finish_and_proves_its_files() {
+    use bongos_unattended_model::enforcement::{self, PolicyFiles};
+    use bongos_unattended_model::policy::{Mode, PolicyFile};
+
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    let file = PolicyFile {
+        mode: Mode::Enforce,
+        ..PolicyFile::default()
+    };
+    claude_node.policy = Some(crate::tool_policy::StepPolicy {
+        file: file.clone(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    });
+    let try_dir = claude_node.try_dir.clone();
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(
+        &command(&["--fake-scenario", "success"]),
+        &ready(caps),
+        &base_env(root.path()),
+    )
+    .unwrap();
+    assert!(cli.runs_hook(&claude_node));
+    let mut runner = ClaudeRunner::new(cli, base_env(root.path()));
+    runner
+        .start("run-1", &key("triage"), 1, claude_node)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let finish = loop {
+        if let Some(finish) = runner.poll().pop() {
+            break finish;
+        }
+        assert!(Instant::now() < deadline, "the fake did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // The start the runner recorded is the one the finish hands to the proof.
+    let start = finish
+        .agent
+        .policy
+        .expect("a hooked try hands its policy start on");
+    assert_eq!(start.mode, Mode::Enforce);
+    assert_eq!(start.log, PolicyFiles::log(&try_dir));
+    assert_eq!(
+        start.policy,
+        std::fs::read_to_string(PolicyFiles::location(&try_dir)).unwrap()
+    );
+    let proof = enforcement::prove(
+        &start,
+        &try_dir,
+        &try_dir.join(crate::runner_claude::STREAM_FILE),
+    );
+    assert_eq!(proof.mode, Mode::Enforce);
+    assert_eq!(proof.file_problem, None);
+
+    // A policy.json the agent rewrote is caught against that start.
+    std::fs::write(
+        PolicyFiles::location(&try_dir),
+        serde_json::to_string_pretty(&PolicyFile {
+            mode: Mode::Audit,
+            ..file
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let proof = enforcement::prove(
+        &start,
+        &try_dir,
+        &try_dir.join(crate::runner_claude::STREAM_FILE),
+    );
+    assert!(proof.file_problem.is_some(), "{proof:?}");
+}
+
+#[test]
 fn node_caps_take_the_node_over_defaults_over_settings() {
     let definition = parse(
         r#"
