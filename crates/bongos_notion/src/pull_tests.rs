@@ -7,7 +7,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::fs::RealFs;
@@ -26,6 +27,7 @@ use bongos_work_model::artifacts::read_task_artifacts;
 use bongos_work_model::layout;
 use editor::Editor;
 use futures::FutureExt as _;
+use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use project::Project;
@@ -92,16 +94,76 @@ fn shared_entry(key: &str, description: &str) -> String {
     )
 }
 
-/// A Notion that answers like `inner` except for the second page of any block's children.
-struct FailsSecondPage(FakeNotion);
+/// A gate a fetch waits at: the first page request waits until the gate opens, and says when it
+/// has started waiting.
+#[derive(Clone)]
+struct Gate {
+    waiting: Arc<AtomicBool>,
+    open: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+}
 
-impl NotionApi for FailsSecondPage {
+impl Gate {
+    /// A closed gate, and what opens it.
+    fn new() -> (Self, oneshot::Sender<()>) {
+        let (opener, open) = oneshot::channel();
+        let gate = Self {
+            waiting: Arc::new(AtomicBool::new(false)),
+            open: Arc::new(Mutex::new(Some(open))),
+        };
+        (gate, opener)
+    }
+
+    fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+/// A Notion that answers like the fake, except that it fails the second page of any block's
+/// children when `fail_second_page`, and holds the first page request at `gate` when there is one.
+struct Wrapped {
+    inner: FakeNotion,
+    fail_second_page: bool,
+    gate: Option<Gate>,
+}
+
+impl Wrapped {
+    fn fails_second_page(inner: FakeNotion) -> Self {
+        Self {
+            inner,
+            fail_second_page: true,
+            gate: None,
+        }
+    }
+
+    fn gated(inner: FakeNotion, gate: Gate) -> Self {
+        Self {
+            inner,
+            fail_second_page: false,
+            gate: Some(gate),
+        }
+    }
+}
+
+impl NotionApi for Wrapped {
     fn me(&self) -> BoxFuture<'static, Result<String, ApiError>> {
-        self.0.me()
+        self.inner.me()
     }
 
     fn page(&self, id: &PageId) -> BoxFuture<'static, Result<bongos_notion_model::Page, ApiError>> {
-        self.0.page(id)
+        let held = self.gate.as_ref().and_then(|gate| {
+            let open = gate.open.lock().unwrap().take()?;
+            Some((gate.waiting.clone(), open))
+        });
+        let Some((waiting, open)) = held else {
+            return self.inner.page(id);
+        };
+        let (inner, id) = (self.inner.clone(), id.clone());
+        async move {
+            waiting.store(true, Ordering::SeqCst);
+            open.await.ok();
+            inner.page(&id).await
+        }
+        .boxed()
     }
 
     fn children(
@@ -109,11 +171,11 @@ impl NotionApi for FailsSecondPage {
         id: &BlockId,
         cursor: Option<String>,
     ) -> BoxFuture<'static, Result<ChildrenPage, ApiError>> {
-        if cursor.is_some() {
+        if self.fail_second_page && cursor.is_some() {
             return futures::future::ready(Err(ApiError::Network("connection reset".into())))
                 .boxed();
         }
-        self.0.children(id, cursor)
+        self.inner.children(id, cursor)
     }
 
     fn append(
@@ -122,7 +184,7 @@ impl NotionApi for FailsSecondPage {
         after: Option<&BlockId>,
         blocks: Vec<NewBlock>,
     ) -> BoxFuture<'static, Result<Vec<bongos_notion_model::Block>, ApiError>> {
-        self.0.append(parent, after, blocks)
+        self.inner.append(parent, after, blocks)
     }
 
     fn update(
@@ -130,15 +192,15 @@ impl NotionApi for FailsSecondPage {
         id: &BlockId,
         block: NewBlock,
     ) -> BoxFuture<'static, Result<bongos_notion_model::Block, ApiError>> {
-        self.0.update(id, block)
+        self.inner.update(id, block)
     }
 
     fn delete(&self, id: &BlockId) -> BoxFuture<'static, Result<(), ApiError>> {
-        self.0.delete(id)
+        self.inner.delete(id)
     }
 
     fn set_title(&self, id: &PageId, title: &str) -> BoxFuture<'static, Result<(), ApiError>> {
-        self.0.set_title(id, title)
+        self.inner.set_title(id, title)
     }
 
     fn create_page(
@@ -147,14 +209,14 @@ impl NotionApi for FailsSecondPage {
         title: &str,
         blocks: Vec<NewBlock>,
     ) -> BoxFuture<'static, Result<bongos_notion_model::Page, ApiError>> {
-        self.0.create_page(parent, title, blocks)
+        self.inner.create_page(parent, title, blocks)
     }
 
     fn search_pages(
         &self,
         query: &str,
     ) -> BoxFuture<'static, Result<Vec<bongos_notion_model::Page>, ApiError>> {
-        self.0.search_pages(query)
+        self.inner.search_pages(query)
     }
 }
 
@@ -565,7 +627,7 @@ async fn a_failure_on_the_second_children_page_writes_nothing(cx: &mut TestAppCo
         )],
     )
     .await;
-    scene.use_api(Arc::new(FailsSecondPage(fake)));
+    scene.use_api(Arc::new(Wrapped::fails_second_page(fake)));
     let link = scene.notes().join("long.link.toml");
 
     let said = scene.pull_and_say(&link).await;
@@ -926,6 +988,171 @@ async fn notion_pull_asks_which_page_and_pulls_it(cx: &mut TestAppContext) {
     );
 }
 
+impl Scene {
+    /// Pulls `link` into `spec.md`, grows the page, and holds the next fetch at a gate.
+    async fn pull_then_hold_the_next_fetch(&mut self, link: &Path) -> oneshot::Sender<()> {
+        assert_eq!(
+            self.pull_and_say(link).await,
+            "Pulled \"Spec\" into spec.md"
+        );
+        let page = sidecar(&self.notes().join("spec.md")).page_id;
+        self.fake.add_blocks(
+            &BlockId::from(&bongos_notion_model::parse_page(&page).unwrap()),
+            vec![paragraph("More")],
+        );
+        let (gate, opener) = Gate::new();
+        self.use_api(Arc::new(Wrapped::gated(self.fake.clone(), gate.clone())));
+        let seen = self.messages.borrow().len();
+        self.pull(&self.notes().join("spec.md"));
+        wait_until(&mut self.cx, "the fetch to start", move |_| gate.waiting()).await;
+        assert_eq!(self.messages.borrow().len(), seen, "the pull is still running");
+        opener
+    }
+
+    fn active_editor(&self) -> Entity<Editor> {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.downcast::<Editor>())
+                .expect("an editor is open")
+        })
+    }
+}
+
+#[gpui::test]
+async fn a_note_saved_with_edits_during_the_fetch_is_kept_and_the_pull_refused(
+    cx: &mut TestAppContext,
+) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Hello"]);
+    let mut scene = scene(
+        cx,
+        true,
+        fake,
+        &[(
+            "notes/spec.link.toml",
+            link_text(&page.url(), "Spec", "page", false),
+        )],
+    )
+    .await;
+    let link = scene.notes().join("spec.link.toml");
+    let note = scene.notes().join("spec.md");
+    let opener = scene.pull_then_hold_the_next_fetch(&link).await;
+    let before = fs::read(sidecar_path(&note)).unwrap();
+
+    // The note is saved with edits while the page is being fetched.
+    fs::write(&note, "# Spec\n\nHello, saved meanwhile\n").unwrap();
+    let seen = scene.messages.borrow().len();
+    opener.send(()).unwrap();
+
+    assert_eq!(
+        scene.wait_message_after(seen).await,
+        "\"Spec\" has local edits; merging is not available yet."
+    );
+    assert_eq!(read(&note), "# Spec\n\nHello, saved meanwhile\n");
+    assert_eq!(fs::read(sidecar_path(&note)).unwrap(), before);
+    assert!(!pending_path(&sidecar_path(&note)).exists());
+}
+
+#[gpui::test]
+async fn a_note_edited_unsaved_during_the_fetch_refuses_the_pull(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Hello"]);
+    let mut scene = scene(
+        cx,
+        true,
+        fake,
+        &[(
+            "notes/spec.link.toml",
+            link_text(&page.url(), "Spec", "page", false),
+        )],
+    )
+    .await;
+    let link = scene.notes().join("spec.link.toml");
+    let note = scene.notes().join("spec.md");
+    let opener = scene.pull_then_hold_the_next_fetch(&link).await;
+    scene.wait_open(&note).await;
+    let before = (read(&note), fs::read(sidecar_path(&note)).unwrap());
+
+    let editor = scene.active_editor();
+    editor.update_in(&mut scene.cx, |editor, window, cx| {
+        editor.insert("unsaved ", window, cx)
+    });
+    let seen = scene.messages.borrow().len();
+    opener.send(()).unwrap();
+
+    assert_eq!(scene.wait_message_after(seen).await, "Save spec.md first.");
+    assert_eq!((read(&note), fs::read(sidecar_path(&note)).unwrap()), before);
+}
+
+#[gpui::test]
+async fn a_link_record_with_unsaved_edits_refuses_a_first_pull(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Hello"]);
+    let record = link_text(&page.url(), "Spec", "page", false);
+    let mut scene = scene(cx, true, fake, &[("notes/spec.link.toml", record.clone())]).await;
+    let link = scene.notes().join("spec.link.toml");
+    let workspace = scene.workspace.clone();
+    workspace.update_in(&mut scene.cx, |workspace, window, cx| {
+        workspace
+            .open_abs_path(link.clone(), workspace::OpenOptions::default(), window, cx)
+            .detach();
+    });
+    scene.wait_open(&link).await;
+    let editor = scene.active_editor();
+    editor.update_in(&mut scene.cx, |editor, window, cx| {
+        editor.insert("# unsaved\n", window, cx)
+    });
+
+    assert_eq!(
+        scene.pull_and_say(&link).await,
+        "Save spec.link.toml first."
+    );
+    assert!(scene.fake.calls().is_empty(), "nothing was requested");
+    assert_eq!(read(&link), record);
+    assert_eq!(scene.names(), ["spec.link.toml"]);
+    assert!(scene.trashed().is_empty());
+}
+
+#[gpui::test]
+async fn two_pulls_of_one_scope_at_once_both_land(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let spec = seed(&fake, "Spec", &["Hello"]);
+    let roadmap = seed(&fake, "Roadmap", &["Later"]);
+    let mut scene = scene(
+        cx,
+        true,
+        fake,
+        &[
+            (
+                "notes/spec.link.toml",
+                link_text(&spec.url(), "Spec", "page", false),
+            ),
+            (
+                "notes/roadmap.link.toml",
+                link_text(&roadmap.url(), "Roadmap", "page", false),
+            ),
+        ],
+    )
+    .await;
+
+    scene.pull(&scene.notes().join("spec.link.toml"));
+    scene.pull(&scene.notes().join("roadmap.link.toml"));
+    scene.wait_message("Pulled \"Spec\" into spec.md").await;
+    scene.wait_message("Pulled \"Roadmap\" into roadmap.md").await;
+
+    assert_eq!(
+        scene.names(),
+        [
+            ".roadmap.md.notion.toml",
+            ".spec.md.notion.toml",
+            "roadmap.md",
+            "spec.md"
+        ]
+    );
+    assert_eq!(scene.trashed(), ["roadmap.link.toml", "spec.link.toml"]);
+}
+
 fn new_pulled_note(dir: &Path, name: &str, page: &str) -> PathBuf {
     let note = dir.join(name);
     let mut snapshot = Snapshot::new(format!("https://www.notion.so/{page}"), page);
@@ -1012,26 +1239,58 @@ fn a_crash_after_the_markdown_is_finished_by_the_next_pull_of_the_link() {
     assert!(!pending_path(&sidecar_path(&note)).exists());
 }
 
-#[test]
-fn a_crash_before_the_markdown_leaves_a_first_pull_to_run_again() {
-    let temp = TempDir::new().unwrap();
-    let dir = temp.path();
-    let notes = dir.join("notes");
-    let link = notes.join("spec.link.toml");
-    let url = format!("https://www.notion.so/{PAGE}");
-    write(&link, &link_text(&url, "Spec", "page", false));
-    // The pending snapshot of a pull that never wrote its markdown.
-    let note = notes.join("spec.md");
-    let mut snapshot = Snapshot::new(&url, PAGE);
+#[gpui::test]
+async fn a_crash_before_the_markdown_leaves_a_first_pull_to_run_again(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Hello"]);
+    let url = page.url();
+    // The pull that crashed had written the note's manifest entry, a copy of the link's, and its
+    // pending snapshot, but never the markdown.
+    let manifest = format!(
+        "{}[[artifact]]\npath = \"notes/spec.md\"\ndescription = \"The spec page\"\n\
+         visibility = \"shared\"\n",
+        shared_entry("notes/spec.link.toml", "The spec page")
+    );
+    let mut scene = scene(
+        cx,
+        true,
+        fake,
+        &[
+            (
+                "notes/spec.link.toml",
+                link_text(&url, "Spec", "page", false),
+            ),
+            ("artifacts.toml", manifest),
+        ],
+    )
+    .await;
+    let (link, note) = (
+        scene.notes().join("spec.link.toml"),
+        scene.notes().join("spec.md"),
+    );
+    let mut snapshot = Snapshot::new(&url, page.as_str());
     snapshot.local_hash = local_hash("# Spec\n");
     bongos_notion_model::write_pending(&sidecar_path(&note), &snapshot).unwrap();
-    let plan = pull::plan(dir, &link).unwrap();
-    assert!(matches!(plan, Plan::First(_)), "{plan:?}");
-    assert!(link.exists(), "the link is untouched");
-    assert!(
-        !pending_path(&sidecar_path(&note)).exists(),
-        "the orphan pending snapshot is gone, so the name is free again"
+
+    assert_eq!(
+        scene.pull_and_say(&link).await,
+        "Pulled \"Spec\" into spec.md"
     );
+    assert_eq!(read(&note), "# Spec\n\nHello\n");
+    assert!(!pending_path(&sidecar_path(&note)).exists());
+    assert_eq!(scene.names(), [".spec.md.notion.toml", "spec.md"]);
+    assert_eq!(scene.trashed(), ["spec.link.toml"]);
+    let artifacts = read_task_artifacts(&scene.leaf).unwrap();
+    let entries: Vec<_> = artifacts
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.path.starts_with("notes/spec"))
+        .filter(|artifact| artifact.path.ends_with(".md"))
+        .collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].path, "notes/spec.md");
+    assert_eq!(entries[0].visibility, Some(Visibility::Shared));
+    assert_eq!(entries[0].description, "The spec page");
 }
 
 #[test]
