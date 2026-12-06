@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
-use bongos_unattended_model::enforcement::{self, PolicyFiles, SETTINGS_FLAG};
+use bongos_unattended_model::enforcement::{self, SETTINGS_FLAG};
 use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
@@ -104,6 +104,14 @@ pub const SYSTEM_FILE: &str = "system.md";
 pub const STREAM_FILE: &str = "stream.jsonl";
 pub const STDERR_FILE: &str = "stderr.log";
 pub const RESULT_FILE: &str = "result.json";
+/// The CLI settings file of a try under a tool-call policy: its `PreToolUse` hook, passed with
+/// `--settings`.
+pub const SETTINGS_FILE: &str = "claude-settings.json";
+
+/// The settings file of the try whose record directory is `try_dir`.
+pub fn settings_file(try_dir: &Path) -> PathBuf {
+    try_dir.join(SETTINGS_FILE)
+}
 
 /// The agent defaults a node falls back to after its own settings and the definition's
 /// `[defaults]`; the values of `workflows.agents` in the settings design (D19).
@@ -384,11 +392,7 @@ impl ClaudeCli {
         }
         if self.runs_hook(node) {
             args.push(SETTINGS_FLAG.to_string());
-            args.push(
-                PolicyFiles::settings(&node.try_dir)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            args.push(settings_file(&node.try_dir).to_string_lossy().into_owned());
         }
         args.extend(self.extra_args.iter().cloned());
         args
@@ -1060,7 +1064,13 @@ impl ClaudeRunner {
                         "the program of the policy hook is unknown".to_string(),
                     ));
                 };
-                enforcement::write_try_files(&node.try_dir, &policy.file, program).map_err(io)?;
+                enforcement::write_try_files(
+                    &node.try_dir,
+                    &policy.file,
+                    program,
+                    &settings_file(&node.try_dir),
+                )
+                .map_err(io)?;
             }
             Some(_) => log::warn!(
                 "workflows: {key} runs without its audit-mode policy hook: {}",

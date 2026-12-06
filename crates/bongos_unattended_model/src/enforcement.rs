@@ -22,9 +22,6 @@ use serde_json::{Value, json};
 use crate::hook::{HOOK_FLAG, LOG_FILE, LogLine, POLICY_FILE, read_log};
 use crate::policy::{Action, Mode, PolicyFile, Rule};
 
-/// The CLI settings file of a try: the `PreToolUse` hook, passed with `--settings`.
-pub const SETTINGS_FILE: &str = "claude-settings.json";
-
 /// The flag that hands the CLI its settings file.
 pub const SETTINGS_FLAG: &str = "--settings";
 
@@ -37,19 +34,14 @@ pub const HOOK_DISABLING_FLAGS: [&str; 3] = ["--bare", "--safe-mode", SETTINGS_F
 pub const EXEMPT_TOOLS: [&str; 1] = ["StructuredOutput"];
 
 /// Where the policy files of a try are. `policy.json` is where [`PolicyFiles::location`] says
-/// (the seam a sandbox uses to move it out of the agent's reach); the settings file and the
-/// hook's log stay in the try directory.
+/// (the seam a sandbox uses to move it out of the agent's reach); the hook's log stays in the try
+/// directory, and so does the CLI's settings file, which the runner names.
 pub struct PolicyFiles;
 
 impl PolicyFiles {
     /// The `policy.json` the runner writes for the try whose record directory is `try_dir`.
     pub fn location(try_dir: &Path) -> PathBuf {
         try_dir.join(POLICY_FILE)
-    }
-
-    /// The CLI settings file of the try.
-    pub fn settings(try_dir: &Path) -> PathBuf {
-        try_dir.join(SETTINGS_FILE)
     }
 
     /// The hook's log of the try.
@@ -83,13 +75,14 @@ pub fn settings_json(command: &str) -> Value {
 }
 
 /// Writes the policy files of a try: `file` at [`PolicyFiles::location`] (its log set to the try
-/// directory's `policy.jsonl`) and the settings file whose hook runs `program`. Returns the
-/// settings file's path, for `--settings`.
+/// directory's `policy.jsonl`) and, at `settings`, the CLI settings file whose hook runs
+/// `program` (the file the runner passes with `--settings`).
 pub fn write_try_files(
     try_dir: &Path,
     file: &PolicyFile,
     program: &Path,
-) -> std::io::Result<PathBuf> {
+    settings: &Path,
+) -> std::io::Result<()> {
     let location = PolicyFiles::location(try_dir);
     if let Some(parent) = location.parent() {
         std::fs::create_dir_all(parent)?;
@@ -98,11 +91,9 @@ pub fn write_try_files(
     file.log = Some(PolicyFiles::log(try_dir));
     let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
     std::fs::write(&location, text)?;
-    let settings = PolicyFiles::settings(try_dir);
     let text = serde_json::to_string_pretty(&settings_json(&hook_command(program, &location)))
         .map_err(std::io::Error::other)?;
-    std::fs::write(&settings, text)?;
-    Ok(settings)
+    std::fs::write(settings, text)
 }
 
 /// The rules a project, workflow or node declared, in order.

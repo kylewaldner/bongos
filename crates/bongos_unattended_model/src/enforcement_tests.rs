@@ -37,6 +37,9 @@ action = "ask_once"
 message = "deploying needs a person"
 "#;
 
+/// The settings file a test writes beside the policy files.
+const SETTINGS: &str = "cli-settings.json";
+
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).unwrap()
 }
@@ -108,7 +111,13 @@ fn try_dir(rules: Vec<Rule>, mode: Mode, unattended: bool, consent: &[&str]) -> 
         consent: consent.iter().map(|id| id.to_string()).collect(),
         ..PolicyFile::default()
     };
-    write_try_files(temp.path(), &file, Path::new("/opt/bongos dir/bongos")).unwrap();
+    write_try_files(
+        temp.path(),
+        &file,
+        Path::new("/opt/bongos dir/bongos"),
+        &temp.path().join(SETTINGS),
+    )
+    .unwrap();
     temp
 }
 
@@ -135,8 +144,7 @@ fn run_hook(dir: &Path, input: &str) -> hook::HookOutput {
 fn the_try_files_hold_the_hook_of_the_try_and_its_log() {
     let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
     let settings: Value =
-        serde_json::from_str(&std::fs::read_to_string(PolicyFiles::settings(dir.path())).unwrap())
-            .unwrap();
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join(SETTINGS)).unwrap()).unwrap();
     let location = PolicyFiles::location(dir.path());
     let command = hook_command(Path::new("/opt/bongos dir/bongos"), &location);
     assert_eq!(settings, settings_json(&command));
@@ -167,7 +175,7 @@ fn a_flag_that_turns_hooks_off_is_found_in_the_extra_arguments() {
         Some("--settings")
     );
     assert_eq!(disabling_extra_arg(&args(&["--settings-sources"])), None);
-    assert_eq!(disabling_extra_arg(&args(&["--model", "haiku"])), None);
+    assert_eq!(disabling_extra_arg(&args(&["--model", "m-light"])), None);
 }
 
 #[test]

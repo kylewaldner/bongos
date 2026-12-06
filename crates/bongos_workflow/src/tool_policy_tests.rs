@@ -279,9 +279,10 @@ fn a_claude_try_writes_its_policy_and_the_hook_refuses_a_tree_search_and_allows_
     assert_eq!(search.source, "project policy/default.toml");
     assert_eq!(file.log, Some(PolicyFiles::log(&world.try_dir())));
     // The settings file runs the hook on this try's policy before every tool call.
-    let settings: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(PolicyFiles::settings(&world.try_dir())).unwrap())
-            .unwrap();
+    let settings: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(crate::runner_claude::settings_file(&world.try_dir())).unwrap(),
+    )
+    .unwrap();
     let entry = &settings["hooks"]["PreToolUse"][0];
     assert_eq!(entry["matcher"], "*");
     let command = entry["hooks"][0]["command"].as_str().unwrap();
@@ -592,6 +593,7 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
             &dir,
             &policy.file,
             Path::new("/opt/bongos/bongos"),
+            &crate::runner_claude::settings_file(&dir),
         )
         .unwrap();
         let text: String = lines
