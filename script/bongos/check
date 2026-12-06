@@ -73,6 +73,7 @@ no_github() {
     .github/workflows/feature-implement.yml
     .github/workflows/fix-pipeline.yml
     .github/workflows/flaky-fix.yml
+    .github/workflows/gate-shards.yml
     .github/workflows/index-rebuild.yml
     .github/workflows/index-update.yml
     .github/workflows/pipeline-control.yml
