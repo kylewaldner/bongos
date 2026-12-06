@@ -430,6 +430,36 @@ fn app_runner_runs_a_verification_process_and_polls_its_output_and_exit() {
 }
 
 #[test]
+fn app_runner_feeds_a_verification_process_its_stdin_file() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = AppRunner::default();
+    let binding = binding(temp.path(), "single");
+    std::fs::create_dir_all(&binding.attempt_dir).unwrap();
+    std::fs::create_dir_all(&binding.worktree.path).unwrap();
+    runner.bind("run", binding.clone());
+    let key = NodeKey::verify_pre();
+    let prompt = binding.attempt_dir.join("judge-prompt.txt");
+    std::fs::write(&prompt, "read me\n").unwrap();
+    let request = crate::runtime::ProcessRequest {
+        stdin: Some(prompt),
+        ..shell("cat")
+    };
+    runner.start_process("run", &key, 1, &request).unwrap();
+    runner.wait_processes();
+    let finishes = runner.poll();
+    let output: crate::runtime::ProcessOutput =
+        serde_json::from_value(finishes[0].outcome.clone().unwrap()).unwrap();
+    assert_eq!(output.output, "read me\n");
+
+    let missing = crate::runtime::ProcessRequest {
+        stdin: Some(temp.path().join("no-such-prompt")),
+        ..shell("cat")
+    };
+    let failure = runner.start_process("run", &key, 2, &missing).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::WorktreeUnavailable);
+}
+
+#[test]
 fn app_runner_stops_a_verification_process_and_gives_no_finish_for_it() {
     let temp = TempDir::new().unwrap();
     let mut runner = AppRunner::default();

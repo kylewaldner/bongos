@@ -267,15 +267,23 @@ fn run_checks_equal_fingerprints_stop_no_progress() {
         definition: Some(b"b".to_vec()),
     };
     assert_ne!(shifted.digest(), split.digest());
-    // Nothing known of the start (or the end) is no verdict on progress.
+    // Nothing known of the start is no verdict on progress.
     assert_eq!(
         judge_progress(None, Some(&start.digest())),
         VerifyStep::Pass
     );
-    assert_eq!(
-        judge_progress(Some(&start.digest()), None),
-        VerifyStep::Pass
-    );
+    assert_eq!(judge_progress(None, None), VerifyStep::Pass);
+}
+
+#[test]
+fn run_checks_a_start_with_no_readable_end_waits_instead_of_passing() {
+    let start = FingerprintParts {
+        state_record: Some("{\"status\":\"active\"}".to_string()),
+        ..FingerprintParts::default()
+    };
+    let wait = waited(&judge_progress(Some(&start.digest()), None));
+    assert_eq!(wait.class, FailureClass::Environment);
+    assert!(wait.detail.starts_with(PROGRESS_UNREAD), "{}", wait.detail);
 }
 
 fn satisfaction(
@@ -297,8 +305,8 @@ fn satisfaction(
 struct FakeEvidence(RefCell<Option<DoneEvidence>>);
 
 impl TaskEvidence for FakeEvidence {
-    fn read(&self, _task_id: &str, _cx: &App) -> Option<DoneEvidence> {
-        self.0.borrow().clone()
+    fn read(&self, _task_id: &str, _cx: &App) -> Result<Option<DoneEvidence>, String> {
+        Ok(self.0.borrow().clone())
     }
 }
 
@@ -360,7 +368,7 @@ fn run_checks_no_owed_marker_or_a_done_record_gets_no_done_record_check() {
         satisfaction: unsatisfied,
     };
     assert_eq!(judge_done(Some(&done)), VerifyStep::Pass);
-    assert_eq!(judge_done(None), VerifyStep::Pass, "no project state");
+    assert_eq!(judge_done(None), VerifyStep::Pass, "no checks to owe");
     let satisfied = DoneEvidence {
         owed: true,
         done: false,
@@ -538,4 +546,38 @@ fn run_checks_a_pass_is_told_to_the_subscribers(cx: &mut TestAppContext) {
         VerificationEvents::emit(&event, cx);
     });
     assert_eq!(*told.borrow(), [event]);
+}
+
+#[test]
+fn run_checks_checks_that_do_not_read_wait_instead_of_passing() {
+    assert_eq!(judge_read_done(Ok(None)), VerifyStep::Pass);
+    let wait = waited(&judge_read_done(Err(
+        "the project state of task t-1 is not open".to_string(),
+    )));
+    assert_eq!(wait.class, FailureClass::Environment);
+    assert!(wait.detail.starts_with(CHECKS_UNREAD), "{}", wait.detail);
+    assert!(wait.detail.contains("t-1"));
+}
+
+#[gpui::test]
+fn run_checks_the_app_evidence_owes_nothing_with_no_checks_engine(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert_eq!(SystemEvidence.read("t-1", cx), Ok(None));
+    });
+}
+
+#[test]
+fn run_checks_a_refused_or_stopped_gh_waits_and_never_fails_the_claim() {
+    for detail in [
+        "run r runs a verification process already",
+        "the verification process was stopped",
+    ] {
+        let refused = Failure::new(FailureReason::ProgramExitedNonzero, None, detail);
+        let wait = waited(&judge_pr(URL, Err(refused)));
+        assert_eq!(wait.class, FailureClass::Environment);
+        assert_eq!(
+            wait.detail,
+            format!("PR {URL} could not be checked: {detail}")
+        );
+    }
 }

@@ -32,6 +32,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "failure_reasons",
     "result",
     "verify",
+    "judge",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -135,6 +136,9 @@ pub struct Definition {
     /// The `[verify]` table: what checks an unattended run's success end besides the engine's
     /// own checks; `None` when absent.
     pub verify: Option<VerifyDecl>,
+    /// `judge = true | false`: whether a judge reads an unattended run's success end after its
+    /// checks passed; `None` when unset (the user setting `unattended_runs.judge` decides).
+    pub judge: Option<bool>,
 }
 
 /// The `[verify]` table of a workflow.
@@ -621,6 +625,8 @@ struct RawDefinition {
     result: Option<Spanned<String>>,
     #[serde(default)]
     verify: Option<Spanned<RawVerify>>,
+    #[serde(default)]
+    judge: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -959,6 +965,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         failure_reasons,
         result,
         verify,
+        judge: raw.judge,
     })
 }
 

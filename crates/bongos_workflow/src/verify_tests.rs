@@ -1167,11 +1167,109 @@ fn verify_a_reload_after_advancing_a_todo_with_no_id_advances_nothing(cx: &mut T
     drop(first);
 
     // The todo is still open at the reload: with no id nothing tells it from another todo put
-    // at its place, so nothing is advanced.
+    // at its place, so nothing is advanced, and the task's history says so for a person.
     let writes = MemoryWrites::new(world.tree.clone());
     let reloaded = reload(&world, writes.clone(), cx);
     assert_eq!(reloaded.status(&run), RunStatus::Succeeded);
-    assert!(writes.changes.lock().unwrap().is_empty());
+    let changes = writes.changes.lock().unwrap().clone();
+    assert_eq!(changes.len(), 1, "only the note");
+    assert_eq!(
+        changes[0].entry.event,
+        crate::task_link::RUN_ADVANCE_UNKNOWN
+    );
+    assert!(
+        changes[0]
+            .entry
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("no id"))
+    );
     assert_eq!(writes.todo_states()[1].1, TodoState::Open);
     assert_eq!(checks.calls("post"), 2);
+}
+
+#[path = "judge_engine_tests.rs"]
+mod judge_engine_tests;
+
+/// A `Pre` check that passes and gives, as what an attempt starts from, how many of the run's
+/// trees are made.
+struct TreeCountCheck;
+
+impl RunEndCheck for TreeCountCheck {
+    fn phase(&self) -> VerifyPhase {
+        VerifyPhase::Pre
+    }
+
+    fn check(&self, _run: &RunRef, _state: &RunState, _cx: &mut App) -> GpuiTask<VerifyStep> {
+        GpuiTask::ready(VerifyStep::Pass)
+    }
+
+    fn start_fingerprint(&self, run: &RunRef, _cx: &mut App) -> GpuiTask<Option<String>> {
+        GpuiTask::ready(Some(format!("trees:{}", run.trees.len())))
+    }
+}
+
+/// A start preflight that passes once the test releases it.
+#[derive(Clone, Default)]
+struct HeldPreflight {
+    held: Arc<std::sync::Mutex<Vec<oneshot::Sender<()>>>>,
+}
+
+impl crate::start_preflight::StartPreflight for HeldPreflight {
+    fn check(
+        &self,
+        _project: &crate::start_preflight::ProjectId,
+        _run: &bongos_workflow_model::RunToml,
+        cx: &mut App,
+    ) -> GpuiTask<Result<(), String>> {
+        let (sender, receiver) = oneshot::channel();
+        self.held.lock().unwrap().push(sender);
+        cx.background_spawn(async move {
+            receiver.await.ok();
+            Ok(())
+        })
+    }
+}
+
+#[gpui::test]
+fn verify_a_gated_start_records_what_it_starts_from_once_its_trees_are_made(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    cx.update(|cx| RunEndChecks::register(Rc::new(TreeCountCheck), cx));
+    let preflight = HeldPreflight::default();
+    cx.update(|cx| {
+        crate::start_preflight::StartPreflights::register(Arc::new(preflight.clone()), cx)
+    });
+    let linked = first(&world, auto_runner(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    let start = |linked: &Linked| {
+        linked
+            .engine
+            .lifecycle()
+            .state(&run)
+            .unwrap()
+            .start_fingerprint
+    };
+    assert_eq!(
+        start(&linked),
+        None,
+        "nothing is read while the start waits for its preflight"
+    );
+
+    preflight.held.lock().unwrap().pop().unwrap().send(()).ok();
+    linked.drive(cx);
+    assert_eq!(
+        start(&linked).as_deref(),
+        Some("trees:1"),
+        "read once its tree is made"
+    );
+    let recorded = logged(&world, &run)
+        .iter()
+        .filter(|event| matches!(event, Event::StartFingerprint { .. }))
+        .count();
+    assert_eq!(recorded, 1);
+    linked.approve(&run, MERGE_GATE, cx);
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
 }

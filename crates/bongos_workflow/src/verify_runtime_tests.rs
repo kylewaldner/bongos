@@ -384,3 +384,144 @@ fn verify_process_stopped_by_an_interrupt_offers_the_run_for_settling_again() {
     );
     assert!(runtime.in_flight(&run_id(1)).is_empty());
 }
+
+/// The judge's process: an agent's, holding a session slot.
+fn judge_request() -> ProcessRequest {
+    ProcessRequest {
+        program: "claude".to_string(),
+        session: true,
+        ..ProcessRequest::default()
+    }
+}
+
+#[test]
+fn verify_judge_process_takes_a_run_slot_and_a_session_slot() {
+    let temp = TempDir::new().unwrap();
+    // Two run slots and one session slot.
+    let mut runtime = one_session(2);
+    at_end(&mut runtime, temp.path());
+    let mut receiver = runtime
+        .request_process(&run_id(1), judge_request())
+        .unwrap();
+    runtime.tick();
+    assert_eq!(runtime.in_flight(&run_id(1)), [NodeKey::verify_pre()]);
+    assert_eq!(
+        runtime.sessions_in_flight(),
+        1,
+        "the judge holds the session slot"
+    );
+
+    // Run 2 gets the second run slot, but its agent waits for the session slot.
+    runtime.add(spec(temp.path(), 2)).unwrap();
+    runtime.tick();
+    assert!(!runtime.is_queued(&run_id(2)));
+    assert_eq!(
+        runtime.runner().started.len(),
+        1,
+        "only run 1's work started"
+    );
+
+    runtime.runner_mut().release(&run_id(1));
+    runtime.tick();
+    assert!(answered(&mut receiver).expect("answered").is_ok());
+    assert_eq!(runtime.runner().started.len(), 2, "run 2's work started");
+
+    // With one run slot, a run waits Queued while a judge runs.
+    let temp = TempDir::new().unwrap();
+    let mut runtime = one_slot();
+    at_end(&mut runtime, temp.path());
+    let _receiver = runtime
+        .request_process(&run_id(1), judge_request())
+        .unwrap();
+    runtime.tick();
+    runtime.add(spec(temp.path(), 2)).unwrap();
+    runtime.tick();
+    assert!(runtime.is_queued(&run_id(2)));
+}
+
+#[test]
+fn verify_judge_process_waits_for_a_free_session_slot() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.hold_processes = true;
+    let limits = Limits {
+        max_concurrent_runs: 2,
+        max_concurrent_sessions: Some(1),
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner);
+    runtime.hold_success(true);
+    runtime.add(spec(temp.path(), 1)).unwrap();
+    runtime.tick();
+    runtime.runner_mut().release_node(&run_id(1), "work");
+    runtime.tick();
+    assert_eq!(runtime.take_settling(), [run_id(1)]);
+    runtime
+        .record_end_marker(
+            &run_id(1),
+            Event::Verifying {
+                phase: VerifyPhase::Pre,
+            },
+        )
+        .unwrap();
+    // Run 2's agent takes the one session slot.
+    runtime.add(spec(temp.path(), 2)).unwrap();
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 2);
+
+    let _receiver = runtime
+        .request_process(&run_id(1), judge_request())
+        .unwrap();
+    runtime.tick();
+    assert!(
+        runtime.runner().processes_started.is_empty(),
+        "no session slot is free"
+    );
+    runtime.runner_mut().release_node(&run_id(2), "work");
+    runtime.tick();
+    assert_eq!(runtime.runner().processes_started.len(), 1);
+    assert_eq!(runtime.in_flight(&run_id(1)), [NodeKey::verify_pre()]);
+}
+
+#[test]
+fn verify_judge_halt_holds_the_run_and_a_reload_keeps_it_halted() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = one_slot();
+    at_end(&mut runtime, temp.path());
+    runtime
+        .record_judged(
+            &run_id(1),
+            bongos_workflow_model::JudgeVerdict::Halt,
+            "tests never ran".to_string(),
+        )
+        .unwrap();
+    let state = runtime.state(&run_id(1)).unwrap();
+    assert!(state.halted);
+    assert_eq!(state.lifecycle(), Lifecycle::Halted);
+    assert!(
+        runtime
+            .record_judged(
+                &run_id(1),
+                bongos_workflow_model::JudgeVerdict::Pass,
+                "again".to_string(),
+            )
+            .is_err(),
+        "a halted run is not judged again"
+    );
+    runtime.tick();
+    assert!(runtime.take_settling().is_empty());
+    drop(runtime);
+
+    let mut reloaded = one_slot();
+    reloaded.load(spec(temp.path(), 1)).unwrap();
+    let state = reloaded.state(&run_id(1)).unwrap();
+    assert!(state.halted);
+    assert!(!state.pre_passed);
+    assert!(
+        reloaded.take_settling().is_empty(),
+        "nothing of its end runs again"
+    );
+    assert!(!reloaded.is_queued(&run_id(1)));
+    reloaded.tick();
+    assert!(reloaded.take_settling().is_empty());
+}

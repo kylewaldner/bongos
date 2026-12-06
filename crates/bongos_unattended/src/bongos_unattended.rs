@@ -8,6 +8,8 @@ mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+mod judge_tests;
+#[cfg(test)]
 mod lane_waits_tests;
 #[cfg(test)]
 mod policy_tests;
@@ -51,6 +53,7 @@ pub mod decision_command;
 pub mod decisions;
 pub mod engine_waits;
 pub mod env;
+pub mod judge;
 pub mod lane_waits;
 pub mod mounts;
 pub mod participant;
@@ -103,7 +106,7 @@ struct Registration {
     decisions: bool,
     /// Whether the `policy` definition folder and the `[policy]` check are registered.
     policy: bool,
-    /// Whether the checks of a success end are registered.
+    /// Whether the checks of a success end and its judge are registered.
     checks: bool,
 }
 
@@ -156,6 +159,7 @@ fn sync_registration(cx: &mut App) {
     if !cx.default_global::<Registration>().checks {
         cx.default_global::<Registration>().checks = true;
         run_checks::register(CheckSources::system(), cx);
+        judge::register(cx);
     }
     let schedule = settings.usage;
     match usage_waits::coordinator(cx) {

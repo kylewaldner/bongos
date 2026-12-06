@@ -465,18 +465,22 @@ impl Runner for AppRunner {
                     .unwrap_or_else(|| binding.worktree.path.clone()),
             )
             .envs(request.env.iter().map(|(name, value)| (name, value)));
-        let process = NodeProcess::spawn(
-            command,
-            Stdio::null(),
-            Stdio::from(file),
-            Stdio::from(errors),
-        )
-        .map_err(|error| {
-            fail(
-                FailureReason::ProgramInterpreterMissing,
-                format!("{}: {error}", request.program),
-            )
-        })?;
+        let stdin = match &request.stdin {
+            Some(path) => Stdio::from(File::open(path).map_err(|error| {
+                fail(
+                    FailureReason::WorktreeUnavailable,
+                    format!("{}: {error}", path.display()),
+                )
+            })?),
+            None => Stdio::null(),
+        };
+        let process = NodeProcess::spawn(command, stdin, Stdio::from(file), Stdio::from(errors))
+            .map_err(|error| {
+                fail(
+                    FailureReason::ProgramInterpreterMissing,
+                    format!("{}: {error}", request.program),
+                )
+            })?;
         let record = process.record();
         self.processes.push(ProcessTry {
             run: run.to_string(),
