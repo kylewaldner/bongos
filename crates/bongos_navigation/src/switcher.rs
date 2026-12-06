@@ -126,7 +126,6 @@ pub(crate) fn start_with(
                         })
                         .ok();
                 }
-                _ => {}
             };
         });
     if let Some(kept) = kept {
