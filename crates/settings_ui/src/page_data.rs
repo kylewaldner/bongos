@@ -3601,6 +3601,31 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    fn minibuffer_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Minibuffer"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Style",
+                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("minibuffer.style"),
+                    pick: |settings_content| {
+                        settings_content
+                            .minibuffer
+                            .as_ref()
+                            .and_then(|minibuffer| minibuffer.style.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.minibuffer.get_or_insert_default().style = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items: Box<[SettingsPageItem]> = concat_sections!(
         theme_section(),
         buffer_font_section(),
@@ -3610,6 +3635,7 @@ fn appearance_page() -> SettingsPage {
         cursor_section(),
         highlighting_section(),
         guides_section(),
+        minibuffer_section(),
     );
 
     SettingsPage {
@@ -3677,31 +3703,6 @@ fn keymap_page(macos: bool) -> SettingsPage {
         ]
     }
 
-    fn minibuffer_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Minibuffer"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Style",
-                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("minibuffer.style"),
-                    pick: |settings_content| {
-                        settings_content
-                            .minibuffer
-                            .as_ref()
-                            .and_then(|minibuffer| minibuffer.style.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.minibuffer.get_or_insert_default().style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     // Only macOS has a choice of Meta key, so the section is left out elsewhere.
     fn meta_key_section(macos: bool) -> Vec<SettingsPageItem> {
         if !macos {
@@ -3735,7 +3736,6 @@ fn keymap_page(macos: bool) -> SettingsPage {
         keybindings_section(),
         base_keymap_section(),
         meta_key_section(macos),
-        minibuffer_section(),
     );
 
     SettingsPage {
@@ -12633,6 +12633,35 @@ mod tests {
         };
         assert!(has_item(true));
         assert!(!has_item(false));
+    }
+
+    /// The Minibuffer style setting lives on the Appearance page, not the Keymap page.
+    #[test]
+    fn test_minibuffer_style_item_is_on_the_appearance_page() {
+        let has_style = |page: &SettingsPage| {
+            page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("minibuffer.style") && item.title == "Style"
+                }
+                _ => false,
+            })
+        };
+        let has_header = |page: &SettingsPage, header: &str| {
+            page.items
+                .iter()
+                .any(|item| matches!(item, SettingsPageItem::SectionHeader(title) if *title == header))
+        };
+        let appearance = appearance_page();
+        assert!(has_style(&appearance));
+        assert!(has_header(&appearance, "Minibuffer"));
+        for macos in [true, false] {
+            let keymap = keymap_page(macos);
+            assert!(!has_style(&keymap));
+            assert!(!has_header(&keymap, "Minibuffer"));
+            assert!(has_header(&keymap, "Keybindings"));
+            assert!(has_header(&keymap, "Base Keymap"));
+            assert_eq!(has_header(&keymap, "Meta Key"), macos);
+        }
     }
 
     /// Every key of the `work` block of `default.json` has an item on the Work page.
