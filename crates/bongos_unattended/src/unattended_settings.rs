@@ -29,6 +29,15 @@ pub struct UnattendedRunsSettings {
     /// How many prerequisites one node may report before its wait cannot arrive
     /// (`unattended.max_prereq_reports`).
     pub max_prereq_reports: u32,
+    /// Whether a judge reads a run's success end after its checks passed, for a workflow that
+    /// does not say (`judge`).
+    pub judge: bool,
+    /// How many lines of text events from the end of a run the judge reads
+    /// (`judge_tail_lines`).
+    pub judge_tail_lines: u32,
+    /// The patterns that mark text as a secret, added to the project repository's own
+    /// (`unattended.secret_patterns`).
+    pub secret_patterns: Vec<String>,
 }
 
 /// The `unattended_runs.routing` settings.
@@ -82,8 +91,15 @@ impl Settings for UnattendedRunsSettings {
             },
             max_prereq_reports: unattended
                 .unattended
+                .as_ref()
                 .and_then(|unattended| unattended.max_prereq_reports)
                 .unwrap_or(crate::prereq_waits::DEFAULT_MAX_REPORTS),
+            judge: unattended.judge.expect(DEFINED),
+            judge_tail_lines: unattended.judge_tail_lines.expect(DEFINED),
+            secret_patterns: unattended
+                .unattended
+                .and_then(|unattended| unattended.secret_patterns)
+                .unwrap_or_default(),
         }
     }
 }

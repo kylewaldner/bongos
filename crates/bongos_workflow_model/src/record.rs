@@ -55,6 +55,22 @@ impl VerifyOutcome {
     }
 }
 
+/// What the judge of a success end said (`Judged`), after every check before the advance
+/// passed: `pass` lets the end go on, `halt` halts the run for a person to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeVerdict {
+    Pass,
+    Halt,
+}
+
+/// The last finished judge call of a success end (`Judged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judgment {
+    pub verdict: JudgeVerdict,
+    pub why: String,
+}
+
 /// One node instance: the node, the fan-out branch it runs in (outermost fan first, as `(fan node,
 /// item index)` pairs) and its pass (1 for the first, counted up by loops).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -492,6 +508,13 @@ pub enum Event {
     Verified {
         phase: VerifyPhase,
         outcome: VerifyOutcome,
+    },
+    /// The judge of the success end finished with `verdict`, once per finished judge call (a
+    /// judge stopped by a crash or a drain appends nothing). A `halt` halts the run: replay
+    /// treats it as `Halted`, so a reload never runs the checks or the judge past it.
+    Judged {
+        verdict: JudgeVerdict,
+        why: String,
     },
     /// Appended immediately before the write that advances the run's todo `todo_id` (its stable
     /// id; absent for a todo written before todos had ids): from here the advance may have
@@ -1536,6 +1559,8 @@ pub struct RunState {
     /// The verification process running now under [`NodeKey::verify_pre`], never among
     /// `running`: no node of the run.
     pub verify_running: Option<RunningNode>,
+    /// The last `Judged` of the success end, cleared by a new start of a node.
+    pub judged: Option<Judgment>,
     /// The digest of `StartFingerprint`: what the attempt started from.
     pub start_fingerprint: Option<String>,
     /// The open prerequisite waits, by key (`PrereqWaitStarted`, removed by `PrereqWaitCleared`
@@ -1603,6 +1628,14 @@ impl RunState {
         self.cancelled || matches!(self.ended, Some((EndState::Succeeded, _)))
     }
 
+    /// The judge's halt the run is still halted on: its last `Judged` said `halt` and nothing
+    /// resumed it since.
+    pub fn judge_halt(&self) -> Option<&Judgment> {
+        self.judged
+            .as_ref()
+            .filter(|judgment| self.halted && judgment.verdict == JudgeVerdict::Halt)
+    }
+
     /// The last finished try of `key`.
     pub fn last_finish(&self, key: &NodeKey) -> Option<&FinishedNode> {
         self.finished
@@ -1651,6 +1684,12 @@ impl RunState {
             .find(|(_, wait)| wait.action == WaitAction::Ask)
         {
             return Some(Attention::WaitingOnYou(wait.text(key.as_ref())));
+        }
+        if let Some(judgment) = self.judge_halt() {
+            return Some(Attention::WaitingOnYou(format!(
+                "Waiting on you: judge: {}",
+                judgment.why
+            )));
         }
         if let Some((key, wait)) = self.env_waits.iter().next() {
             return Some(Attention::WaitingOnEnvironment(wait.text(key.as_ref())));
@@ -1908,6 +1947,7 @@ fn apply(state: &mut RunState, event: &Event) {
             state.pre_passed = false;
             state.post_passed = false;
             state.advancing = None;
+            state.judged = None;
             state.interrupted.remove(key);
             state.held.remove(key);
             state.env_cleared.remove(key);
@@ -2061,6 +2101,15 @@ fn apply(state: &mut RunState, event: &Event) {
                     VerifyPhase::Post => state.post_passed = true,
                 }
             }
+        }
+        Event::Judged { verdict, why } => {
+            if *verdict == JudgeVerdict::Halt {
+                state.halted = true;
+            }
+            state.judged = Some(Judgment {
+                verdict: *verdict,
+                why: why.clone(),
+            });
         }
         Event::Advancing { todo_id } => state.advancing = Some(todo_id.clone()),
         Event::StartFingerprint { digest } => state.start_fingerprint = Some(digest.clone()),

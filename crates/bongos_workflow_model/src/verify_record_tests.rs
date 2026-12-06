@@ -6,7 +6,8 @@
 use crate::definition::parse;
 use crate::failure::{Failure, FailureReason};
 use crate::record::{
-    EndState, Event, NodeKey, VERIFY_PRE_NODE, VerifyOutcome, VerifyPhase, parse_log, replay,
+    Attention, EndState, Event, JudgeVerdict, Judgment, NodeKey, VERIFY_PRE_NODE, VerifyOutcome,
+    VerifyPhase, parse_log, replay,
 };
 use crate::scheduler::{Command, Limits, step};
 
@@ -290,4 +291,80 @@ outcomes = ["merged_pr"]
         [crate::definition::Outcome::MergedPr]
     );
     assert_eq!(parse(SINGLE).unwrap().verify, None);
+}
+
+fn judged(verdict: JudgeVerdict, why: &str) -> Event {
+    Event::Judged {
+        verdict,
+        why: why.to_string(),
+    }
+}
+
+#[test]
+fn verify_judged_round_trips_and_a_halt_halts_the_run_until_a_new_start() {
+    let event = judged(JudgeVerdict::Halt, "the summary claims tests it never ran");
+    let line = event.to_line();
+    assert_eq!(
+        line.trim_end(),
+        r#"{"event":"Judged","verdict":"halt","why":"the summary claims tests it never ran"}"#
+    );
+    assert_eq!(
+        parse_log(line.as_bytes()).unwrap().events,
+        std::slice::from_ref(&event)
+    );
+
+    let mut events = at_end();
+    events.push(verifying(VerifyPhase::Pre));
+    events.push(event);
+    let state = replay(&events);
+    assert!(state.halted, "a halt with no Halted after it still halts");
+    assert!(!state.pre_passed);
+    assert_eq!(state.verifying, Some(VerifyPhase::Pre));
+    assert_eq!(
+        state.judge_halt().map(|judgment| judgment.why.as_str()),
+        Some("the summary claims tests it never ran")
+    );
+    assert_eq!(
+        state.attention(),
+        Some(Attention::WaitingOnYou(
+            "Waiting on you: judge: the summary claims tests it never ran".to_string()
+        ))
+    );
+
+    // The run went on working: the halt of its last end is no longer what holds it.
+    events.push(Event::Resumed);
+    events.push(started(&work(), 2));
+    let state = replay(&events);
+    assert_eq!(state.judged, None);
+    assert_eq!(state.judge_halt(), None);
+    assert_eq!(state.attention(), None);
+}
+
+#[test]
+fn verify_judged_pass_halts_nothing() {
+    let mut events = at_end();
+    events.push(verifying(VerifyPhase::Pre));
+    events.push(judged(JudgeVerdict::Pass, "the work matches the claims"));
+    events.push(passed(VerifyPhase::Pre));
+    let state = replay(&events);
+    assert!(!state.halted);
+    assert!(state.pre_passed);
+    assert_eq!(
+        state.judged,
+        Some(Judgment {
+            verdict: JudgeVerdict::Pass,
+            why: "the work matches the claims".to_string()
+        })
+    );
+    assert_eq!(state.judge_halt(), None);
+    assert_eq!(state.attention(), None);
+}
+
+#[test]
+fn verify_parses_the_judge_key() {
+    let judged_on = SINGLE.replace("start = \"work\"", "start = \"work\"\njudge = true");
+    let definition = parse(&judged_on).unwrap();
+    assert!(definition.unknown_keys.is_empty());
+    assert_eq!(definition.judge, Some(true));
+    assert_eq!(parse(SINGLE).unwrap().judge, None, "off unless asked for");
 }

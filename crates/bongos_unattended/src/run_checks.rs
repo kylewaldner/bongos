@@ -4,7 +4,8 @@
 //! it again. Before the advance of the run's todo (`Pre`), in this order:
 //! 1. Claimed merges: every `merged_pr` outcome is a pull request `gh pr view <url> --json state`
 //!    says is `MERGED`. `gh` missing waits (`ProgramInterpreterMissing`), a network or host error
-//!    waits (`NetworkUnavailable`), anything else fails (`ClaimNotVerified`); never a pass.
+//!    waits (`NetworkUnavailable`), a `gh` the runtime refused or stopped waits (it said nothing
+//!    of the claim), anything else `gh` says fails (`ClaimNotVerified`); never a pass.
 //! 2. Promised documents: every `document` outcome is in the run's final tree, else
 //!    `OutcomePromisedNotDelivered`.
 //! 3. Progress: the digest of what the attempt started from (`StartFingerprint`, recorded at its
@@ -63,8 +64,8 @@ impl GhCommand {
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
-            dir: None,
             env: self.env.clone(),
+            ..ProcessRequest::default()
         }
     }
 }
@@ -88,6 +89,9 @@ const NETWORK_WORDS: [&str; 12] = [
     "temporary failure in name resolution",
 ];
 
+/// The name of the environment wait of a claimed merge whose `gh` never ran or answered.
+pub const CLAIM_UNCHECKED: &str = "claimed merge could not be checked";
+
 /// What one `gh pr view <url> --json state` says of the claim that `url` is merged.
 pub fn judge_pr(url: &str, output: Result<ProcessOutput, Failure>) -> VerifyStep {
     let output = match output {
@@ -99,12 +103,12 @@ pub fn judge_pr(url: &str, output: Result<ProcessOutput, Failure>) -> VerifyStep
                 "gh not found",
             ));
         }
+        // `gh` never ran or never answered (the runtime refused or stopped the process): that
+        // says nothing of the claim, so it waits and is asked again, never a failure for good.
         Err(failure) => {
-            return VerifyStep::Fail(Failure::new(
-                FailureReason::ClaimNotVerified,
-                None,
-                format!("PR {url} could not be checked: {}", failure.detail),
-            ));
+            let mut wait = Failure::declared(CLAIM_UNCHECKED, FailureClass::Environment, None);
+            wait.detail = format!("PR {url} could not be checked: {}", failure.detail);
+            return VerifyStep::Wait(wait);
         }
     };
     let text = output.output.trim();
@@ -219,9 +223,23 @@ pub trait Fingerprints {
     fn parts(&self, run: &RunRef, cx: &mut App) -> Task<Option<FingerprintParts>>;
 }
 
-/// Check 3: `end` equal to what the attempt started from is no progress. With either missing
-/// (an attempt that started before the checks were on, a task no longer readable) nothing is
-/// known, which passes.
+/// The name of the environment wait of an end whose progress cannot be read.
+pub const PROGRESS_UNREAD: &str = "progress could not be read";
+
+/// The name of the environment wait of a task whose checks cannot be read after the advance.
+pub const CHECKS_UNREAD: &str = "task checks could not be read";
+
+/// A wait of the environment named `name`, saying why.
+fn unread(name: &str, why: impl std::fmt::Display) -> VerifyStep {
+    let mut failure = Failure::declared(name, FailureClass::Environment, None);
+    failure.detail = format!("{name}: {why}");
+    VerifyStep::Wait(failure)
+}
+
+/// Check 3: `end` equal to what the attempt started from is no progress. With no start (an
+/// attempt that started before the checks were on, or that recorded none) nothing is known,
+/// which passes; a start with no readable end cannot be compared, which waits (fails closed)
+/// until the task reads again.
 pub fn judge_progress(start: Option<&str>, end: Option<&str>) -> VerifyStep {
     match (start, end) {
         (Some(start), Some(end)) if start == end => VerifyStep::Fail(Failure::new(
@@ -229,6 +247,7 @@ pub fn judge_progress(start: Option<&str>, end: Option<&str>) -> VerifyStep {
             None,
             "the end state equals the start state",
         )),
+        (Some(_), None) => unread(PROGRESS_UNREAD, "the task's state at the end"),
         _ => VerifyStep::Pass,
     }
 }
@@ -317,8 +336,8 @@ pub fn program_request(python: &str, script: &Path, result: &Path) -> ProcessReq
             "-B".to_string(),
             script.display().to_string(),
         ],
-        dir: None,
         env: vec![("BONGOS_RESULT".to_string(), result.display().to_string())],
+        ..ProcessRequest::default()
     }
 }
 
@@ -399,12 +418,23 @@ pub struct DoneEvidence {
 
 /// Reads a task's checks.
 pub trait TaskEvidence {
-    /// `None` when the task has no project state to read.
-    fn read(&self, task_id: &str, cx: &App) -> Option<DoneEvidence>;
+    /// `Ok(None)` when the task has no checks to owe (no checks engine, or a task it does not
+    /// know with a project); `Err` with why when the task has a project whose checks cannot be
+    /// read now.
+    fn read(&self, task_id: &str, cx: &App) -> Result<Option<DoneEvidence>, String>;
 }
 
 /// Check 4 on what was read of the task: no marker, or a done record, passes; otherwise a check
-/// missing, failing or stale fails naming them, and one with no verdict waits.
+/// missing, failing or stale fails naming them, and one with no verdict waits. Checks that could
+/// not be read wait (fail closed) until they read.
+pub fn judge_read_done(read: Result<Option<DoneEvidence>, String>) -> VerifyStep {
+    match read {
+        Ok(evidence) => judge_done(evidence.as_ref()),
+        Err(why) => unread(CHECKS_UNREAD, why),
+    }
+}
+
+/// [`judge_read_done`] on checks that were read.
 pub fn judge_done(evidence: Option<&DoneEvidence>) -> VerifyStep {
     let Some(evidence) = evidence.filter(|evidence| evidence.owed && !evidence.done) else {
         return VerifyStep::Pass;
@@ -544,11 +574,10 @@ impl RunEndCheck for DoneCheck {
     }
 
     fn check(&self, run: &RunRef, _state: &RunState, cx: &mut App) -> Task<VerifyStep> {
-        let evidence = run
-            .task_id
-            .as_deref()
-            .and_then(|task_id| self.evidence.read(task_id, cx));
-        Task::ready(judge_done(evidence.as_ref()))
+        let Some(task_id) = run.task_id.as_deref() else {
+            return Task::ready(VerifyStep::Pass);
+        };
+        Task::ready(judge_read_done(self.evidence.read(task_id, cx)))
     }
 }
 
@@ -697,15 +726,23 @@ impl Fingerprints for SystemFingerprints {
 }
 
 /// The app's evidence: the marker and done record in the task's project state, and the checks
-/// engine's satisfaction of its checks.
-struct SystemEvidence;
+/// engine's satisfaction of its checks. With no checks engine, or a task it does not know, no
+/// check is owed; a task whose project state is not open or does not read cannot be told, which
+/// is an error (the check waits).
+pub(crate) struct SystemEvidence;
 
 impl TaskEvidence for SystemEvidence {
-    fn read(&self, task_id: &str, cx: &App) -> Option<DoneEvidence> {
-        let engine = bongos_checks::ChecksEngine::global(cx)?;
+    fn read(&self, task_id: &str, cx: &App) -> Result<Option<DoneEvidence>, String> {
+        let Some(engine) = bongos_checks::ChecksEngine::global(cx) else {
+            return Ok(None);
+        };
         let engine = engine.read(cx);
-        let task = engine.task(task_id, cx)?;
-        let state = task.project.state()?;
+        let Some(task) = engine.task(task_id, cx) else {
+            return Ok(None);
+        };
+        let Some(state) = task.project.state() else {
+            return Err(format!("the project state of task {task_id} is not open"));
+        };
         let read = state.read(|read| {
             let owed = read
                 .kv(bongos_checks::OWED_NAMESPACE)
@@ -725,11 +762,9 @@ impl TaskEvidence for SystemEvidence {
                 log::warn!(
                     "unattended runs: could not read the checks of task {task_id}: {error:#}"
                 );
-                return Some(DoneEvidence {
-                    owed: true,
-                    done: false,
-                    satisfaction: None,
-                });
+                return Err(format!(
+                    "the checks of task {task_id} do not read: {error:#}"
+                ));
             }
         };
         let satisfaction = records.map(|records| {
@@ -740,10 +775,10 @@ impl TaskEvidence for SystemEvidence {
                 task_id,
             )
         });
-        Some(DoneEvidence {
+        Ok(Some(DoneEvidence {
             owed,
             done,
             satisfaction,
-        })
+        }))
     }
 }
