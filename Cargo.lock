@@ -2071,6 +2071,7 @@ dependencies = [
  "bongos_navigation",
  "bongos_net",
  "bongos_notes",
+ "bongos_notion",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -3087,6 +3088,23 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "url",
+]
+
+[[package]]
+name = "bongos_notion"
+version = "0.1.0"
+dependencies = [
+ "bongos_notion_model",
+ "command_palette_hooks",
+ "futures 0.3.32",
+ "gpui",
+ "project",
+ "release_channel",
+ "semver",
+ "settings",
+ "tempfile",
+ "thiserror 2.0.17",
+ "workspace",
 ]
 
 [[package]]

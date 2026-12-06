@@ -816,6 +816,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_prompts::register(workspace);
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
+        bongos_notion::register(workspace);
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
@@ -5882,6 +5883,7 @@ mod tests {
                 "navigation",
                 "new_process_modal",
                 "notebook",
+                "notion",
                 "notes",
                 "outline",
                 "outline_panel",
