@@ -672,7 +672,7 @@ elif mode == "POLICY":
 elif mode == "QUESTION":
     success({"done": "used the default", "bongos_decisions": [{
         "question": "Which label printer format should shipping labels use?",
-        "options": ["zpl", "pdf"], "chosen": "pdf", "why": "the recommended default"}]})
+        "options": ["zpl", "pdf"], "default": "pdf", "why": "the recommended default"}]})
     code = 0
 elif mode == "CLAIM":
     success({"done": "opened a pull request", "bongos_claims": {"pr": "https://github.com/example/storefront/pull/53"}})
