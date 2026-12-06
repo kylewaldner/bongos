@@ -99,7 +99,13 @@ impl Default for WorkflowsSettings {
                 .map(|pattern| pattern.to_string())
                 .collect(),
             unattended_rules: UnattendedRules::default(),
-            policy_secret_patterns: Vec::new(),
+            policy_secret_patterns: vec![
+                PatternList::new(
+                    secrets::PROJECT_LIST,
+                    &bongos_project_repo::DEFAULT_SECRET_PATTERNS.map(str::to_string),
+                ),
+                PatternList::new(secrets::UNATTENDED_LIST, &[]),
+            ],
         }
     }
 }
