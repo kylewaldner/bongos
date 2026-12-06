@@ -1,0 +1,384 @@
+//! How an agent step runs under its tool-call policy, and the proof that it did.
+//!
+//! - Where a try's policy files are ([`PolicyFiles`]): `policy.json`, which the hook reads, the
+//!   CLI settings file holding the `PreToolUse` hook, and `policy.jsonl`, the hook's log.
+//! - What refuses a start (fail closed): an extra argument that turns hooks off
+//!   ([`disabling_extra_arg`]) under a declared rule, and a runner that cannot run the hook under
+//!   a rule that refuses, asks or stops ([`codex_blocker`]).
+//! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` pairs with a
+//!   line of `policy.jsonl`, by `tool_use_id` when the line has one, else by order and tool name.
+//!   A call with no line ran without the hook. The lines are summed into a [`Tally`].
+//!
+//! A rule "is declared" when a project, workflow or node states it; the built-in rules every
+//! agent step gets do not make a step refuse its extra arguments or a Codex start.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufRead as _;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::hook::{HOOK_FLAG, LOG_FILE, LogLine, POLICY_FILE, read_log};
+use crate::policy::{Action, Mode, PolicyFile, Rule};
+
+/// The CLI settings file of a try: the `PreToolUse` hook, passed with `--settings`.
+pub const SETTINGS_FILE: &str = "claude-settings.json";
+
+/// The flag that hands the CLI its settings file.
+pub const SETTINGS_FLAG: &str = "--settings";
+
+/// The extra arguments that would turn the hook off: `--bare` and `--safe-mode` skip hooks, and a
+/// second `--settings` could replace the runner's.
+pub const HOOK_DISABLING_FLAGS: [&str; 3] = ["--bare", "--safe-mode", SETTINGS_FLAG];
+
+/// Tools whose `tool_use` is the CLI's own way of handing over the structured result: it runs
+/// nothing, and the proof does not ask for a hook line for it.
+pub const EXEMPT_TOOLS: [&str; 1] = ["StructuredOutput"];
+
+/// Where the policy files of a try are. `policy.json` is where [`PolicyFiles::location`] says
+/// (the seam a sandbox uses to move it out of the agent's reach); the settings file and the
+/// hook's log stay in the try directory.
+pub struct PolicyFiles;
+
+impl PolicyFiles {
+    /// The `policy.json` the runner writes for the try whose record directory is `try_dir`.
+    pub fn location(try_dir: &Path) -> PathBuf {
+        try_dir.join(POLICY_FILE)
+    }
+
+    /// The CLI settings file of the try.
+    pub fn settings(try_dir: &Path) -> PathBuf {
+        try_dir.join(SETTINGS_FILE)
+    }
+
+    /// The hook's log of the try.
+    pub fn log(try_dir: &Path) -> PathBuf {
+        try_dir.join(LOG_FILE)
+    }
+}
+
+/// The hook command of a settings file: `<program> --policy-hook <policy.json>`, each part
+/// quoted for the shell the CLI runs it with.
+pub fn hook_command(program: &Path, policy: &Path) -> String {
+    let quote = |path: &Path| {
+        let text = path.to_string_lossy();
+        shlex::try_quote(&text)
+            .map(|quoted| quoted.into_owned())
+            .unwrap_or_else(|_| format!("'{}'", text.replace('\'', "'\\''")))
+    };
+    format!("{} {HOOK_FLAG} {}", quote(program), quote(policy))
+}
+
+/// The CLI settings that run `command` before every tool call (matcher `*`).
+pub fn settings_json(command: &str) -> Value {
+    json!({
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": command }],
+            }],
+        },
+    })
+}
+
+/// Writes the policy files of a try: `file` at [`PolicyFiles::location`] (its log set to the try
+/// directory's `policy.jsonl`) and the settings file whose hook runs `program`. Returns the
+/// settings file's path, for `--settings`.
+pub fn write_try_files(
+    try_dir: &Path,
+    file: &PolicyFile,
+    program: &Path,
+) -> std::io::Result<PathBuf> {
+    let location = PolicyFiles::location(try_dir);
+    if let Some(parent) = location.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = file.clone();
+    file.log = Some(PolicyFiles::log(try_dir));
+    let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
+    std::fs::write(&location, text)?;
+    let settings = PolicyFiles::settings(try_dir);
+    let text = serde_json::to_string_pretty(&settings_json(&hook_command(program, &location)))
+        .map_err(std::io::Error::other)?;
+    std::fs::write(&settings, text)?;
+    Ok(settings)
+}
+
+/// The rules a project, workflow or node declared, in order.
+pub fn declared_rules(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
+    rules.iter().filter(|rule| !rule.is_built_in())
+}
+
+/// The first extra argument that would turn the hook off (`--bare`, `--safe-mode`, or a
+/// `--settings`, also as `--settings=<value>`).
+pub fn disabling_extra_arg(extra_args: &[String]) -> Option<&'static str> {
+    extra_args.iter().find_map(|arg| {
+        HOOK_DISABLING_FLAGS.iter().copied().find(|flag| {
+            arg == flag
+                || arg
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+        })
+    })
+}
+
+/// Why a step with declared rules in `enforce` mode refuses to start for its extra argument
+/// `flag`, naming the first declared rule `id`.
+pub fn extra_arg_message(flag: &str, id: &str) -> String {
+    format!("extra argument {flag} would disable workflow policy `{id}`")
+}
+
+/// The refusal of an enforce-mode step whose extra arguments turn the hook off while it has a
+/// declared rule; `None` when it may start.
+pub fn extra_arg_refusal(rules: &[Rule], mode: Mode, extra_args: &[String]) -> Option<String> {
+    if mode != Mode::Enforce {
+        return None;
+    }
+    let rule = declared_rules(rules).next()?;
+    disabling_extra_arg(extra_args).map(|flag| extra_arg_message(flag, &rule.id))
+}
+
+/// The first declared rule a runner with no hook cannot enforce: one that refuses, asks once or
+/// stops. A `count` rule is only not observable there.
+pub fn codex_blocker(rules: &[Rule]) -> Option<&Rule> {
+    declared_rules(rules).find(|rule| rule.action != Action::Count)
+}
+
+/// Why a Codex step refuses to start in `enforce` mode under rule `id`.
+pub fn codex_message(id: &str) -> String {
+    format!(
+        "the codex runner cannot enforce policy `{id}`; run this step on claude or set policy.mode = audit"
+    )
+}
+
+/// What is said of a declared `count` rule of a Codex step, which does not refuse it.
+pub fn not_observable_message(id: &str) -> String {
+    format!("policy `{id}` is not observable on codex")
+}
+
+/// The refusal of a Codex step: `Some` in `enforce` mode when a declared rule refuses, asks once
+/// or stops.
+pub fn codex_refusal(rules: &[Rule], mode: Mode) -> Option<String> {
+    if mode != Mode::Enforce {
+        return None;
+    }
+    codex_blocker(rules).map(|rule| codex_message(&rule.id))
+}
+
+/// Whether a person's answer to an `ask_once` question allows the rule for the run: it starts
+/// with yes (or allow, ok, approve).
+pub fn consents(answer: &str) -> bool {
+    let first = answer
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '.' || c == '!' || c == ':')
+        .find(|word| !word.is_empty())
+        .unwrap_or_default()
+        .to_lowercase();
+    matches!(
+        first.as_str(),
+        "yes" | "y" | "allow" | "allowed" | "ok" | "okay" | "approve" | "approved"
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The proof at node end
+// ---------------------------------------------------------------------------------------------
+
+/// One `tool_use` of a try's stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamToolUse {
+    pub id: Option<String>,
+    pub name: String,
+    /// A call of a Task-tool child agent (its event names a parent tool use).
+    pub child: bool,
+}
+
+/// The `tool_use` blocks of the assistant events of a stream, in order; lines that are not JSON
+/// are skipped. Read line by line, so a long stream is never held whole.
+pub fn stream_tool_uses(stream: &Path) -> Vec<StreamToolUse> {
+    let Ok(file) = File::open(stream) else {
+        return Vec::new();
+    };
+    let mut uses = Vec::new();
+    let mut reader = std::io::BufReader::new(file);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&buffer);
+        uses.extend(tool_uses_of_line(line.trim_end()));
+    }
+    uses
+}
+
+/// The `tool_use` blocks of one stream line.
+pub fn tool_uses_of_line(line: &str) -> Vec<StreamToolUse> {
+    let Ok(event) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    if event.get("type").and_then(Value::as_str) != Some("assistant") {
+        return Vec::new();
+    }
+    let child = event
+        .get("parent_tool_use_id")
+        .is_some_and(|parent| !parent.is_null());
+    event
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .map(|content| {
+            content
+                .iter()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+                .map(|block| StreamToolUse {
+                    id: block.get("id").and_then(Value::as_str).map(str::to_string),
+                    name: block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    child,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The stream's tool uses that pair with no line of the hook's log: first by `tool_use_id`, then
+/// the rest in order, each with the first later unused line naming the same tool. Exempt tools
+/// ([`EXEMPT_TOOLS`]) need no line.
+pub fn unpaired(uses: &[StreamToolUse], lines: &[LogLine]) -> Vec<StreamToolUse> {
+    let mut used = vec![false; lines.len()];
+    let mut pending = Vec::new();
+    for tool_use in uses {
+        if EXEMPT_TOOLS.contains(&tool_use.name.as_str()) {
+            continue;
+        }
+        let by_id = tool_use.id.as_ref().and_then(|id| {
+            lines.iter().enumerate().position(|(index, line)| {
+                !used[index] && line.tool_use_id.as_deref() == Some(id.as_str())
+            })
+        });
+        match by_id {
+            Some(index) => used[index] = true,
+            None => pending.push(tool_use),
+        }
+    }
+    let mut missing = Vec::new();
+    let mut cursor = 0;
+    for tool_use in pending {
+        let found = (cursor..lines.len()).find(|index| {
+            !used[*index]
+                && lines[*index].tool_use_id.is_none()
+                && lines[*index].tool == tool_use.name
+        });
+        match found {
+            Some(index) => {
+                used[index] = true;
+                cursor = index + 1;
+            }
+            None => missing.push(tool_use.clone()),
+        }
+    }
+    missing
+}
+
+/// What one rule did in a try.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleCount {
+    pub refused: u32,
+    pub counted: u32,
+    pub stopped: u32,
+}
+
+/// The hook's lines of a try, summed. In audit mode a line counts what enforce would have done
+/// (its `would`), so the numbers show what the policy holds either way.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Calls refused, `ask_once` refusals among them.
+    pub refused: u32,
+    pub counted: u32,
+    pub stopped: u32,
+    /// The `ask_once` rules that refused a call for want of consent (enforce mode only), in
+    /// first-seen order.
+    pub asked: Vec<String>,
+    pub by_rule: BTreeMap<String, RuleCount>,
+}
+
+impl Tally {
+    pub fn of(lines: &[LogLine]) -> Self {
+        let mut tally = Self::default();
+        for line in lines {
+            let word = line.would.as_deref().unwrap_or(&line.decision);
+            let rule = line.rule.clone().unwrap_or_default();
+            let count = tally.by_rule.entry(rule.clone()).or_default();
+            match word {
+                "refuse" | "ask_once" => {
+                    count.refused += 1;
+                    tally.refused += 1;
+                }
+                "count" => {
+                    count.counted += 1;
+                    tally.counted += 1;
+                }
+                "stop" => {
+                    count.stopped += 1;
+                    tally.stopped += 1;
+                }
+                _ => {}
+            }
+            if line.decision == "ask_once" && !rule.is_empty() && !tally.asked.contains(&rule) {
+                tally.asked.push(rule);
+            }
+        }
+        tally
+            .by_rule
+            .retain(|_, count| *count != RuleCount::default());
+        tally
+    }
+}
+
+/// The proof of one try that ran under a policy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proof {
+    pub mode: Mode,
+    pub tally: Tally,
+    /// The tool uses of the stream with no hook line.
+    pub unpaired: Vec<StreamToolUse>,
+}
+
+impl Proof {
+    /// The failure detail naming the first call that ran without the hook.
+    pub fn unenforced_detail(&self) -> Option<String> {
+        let first = self.unpaired.first()?;
+        let child = if first.child { " of a child agent" } else { "" };
+        Some(match &first.id {
+            Some(id) => format!(
+                "tool {}{child} ran with no policy hook line (tool use {id})",
+                first.name
+            ),
+            None => format!("tool {}{child} ran with no policy hook line", first.name),
+        })
+    }
+}
+
+/// The proof of the try whose record directory is `try_dir` and whose stream is `stream`; `None`
+/// when the try ran under no policy (no `policy.json` was written for it).
+pub fn prove(try_dir: &Path, stream: &Path) -> Option<Proof> {
+    let text = std::fs::read_to_string(PolicyFiles::location(try_dir)).ok()?;
+    // A policy file that cannot be read back is proof of nothing: every call is unpaired.
+    let file: Option<PolicyFile> = serde_json::from_str(&text).ok();
+    let mode = file.as_ref().map_or(Mode::Enforce, |file| file.mode);
+    let log = file
+        .and_then(|file| file.log)
+        .unwrap_or_else(|| PolicyFiles::log(try_dir));
+    let lines = read_log(&log);
+    Some(Proof {
+        mode,
+        tally: Tally::of(&lines),
+        unpaired: unpaired(&stream_tool_uses(stream), &lines),
+    })
+}

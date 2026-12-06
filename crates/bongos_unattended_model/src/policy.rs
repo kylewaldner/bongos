@@ -43,6 +43,8 @@ pub const SECRET_PATTERN: &str = "secret-pattern";
 pub const TASK_UNHOOKED: &str = "task-unhooked";
 /// Refuses Claude's question tool in unattended runs.
 pub const NO_ASK_TOOL: &str = "no-ask-tool";
+/// The source of every built-in rule ([`Rule::source`]).
+pub const BUILT_IN_SOURCE: &str = "built-in";
 /// The ids of the built-in rules; no declared rule may take one.
 pub const BUILT_IN_IDS: [&str; 4] = [NESTED_AGENT, SECRET_PATTERN, TASK_UNHOOKED, NO_ASK_TOOL];
 
@@ -219,6 +221,12 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Whether the app adds this rule to every agent step, rather than a project, workflow or
+    /// node declaring it.
+    pub fn is_built_in(&self) -> bool {
+        self.source == BUILT_IN_SOURCE
+    }
+
     /// The rule without its source, to compare what two declarations ask for.
     fn body(&self) -> (&str, &Match, Action, &str) {
         (&self.id, &self.matcher, self.action, &self.message)
@@ -662,7 +670,7 @@ fn built_in(id: &str, matcher: Match, action: Action, message: &str) -> Rule {
         matcher,
         action,
         message: message.to_string(),
-        source: "built-in".to_string(),
+        source: BUILT_IN_SOURCE.to_string(),
     }
 }
 

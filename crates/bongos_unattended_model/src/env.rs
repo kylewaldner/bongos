@@ -48,6 +48,8 @@ pub fn action_for(
             Some(FailureWait::Cleanup) => cleanup,
             Some(FailureWait::Ask) | None => WaitAction::Ask,
         },
+        // A tool call ran without the policy hook: a person looks before anything runs again.
+        FailureReason::PolicyUnenforced => WaitAction::Ask,
         _ => WaitAction::Ask,
     }
 }

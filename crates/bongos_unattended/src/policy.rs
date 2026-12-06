@@ -1,16 +1,18 @@
 //! The tool-call policy's place in a project's definitions: the `policy` folder (validated on
 //! landing), a workflow's `[policy]` table and a node's `policy` key (checked by `workflow:
 //! validate`), the effective rules of a node, and the change summary lines of a change to them.
-//! The rules themselves and the hook are in [`bongos_unattended_model::policy`].
+//! The rules themselves and the hook are in [`bongos_unattended_model::policy`], and the
+//! effective set of a node in [`bongos_unattended_model::node_policy`], where the runner reads it.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use bongos_project_repo::DefinitionFolders;
 use bongos_project_repo_model::Problem;
+pub use bongos_unattended_model::node_policy::{NodePolicy, node_policy, read_folder};
+use bongos_unattended_model::node_policy::{declared, policy_stem};
 use bongos_unattended_model::policy::{
-    Builtins, LayerDecl, Mode, POLICY_FOLDER, POLICY_KEY, PolicyFolder, PolicySet, Rule, effective,
-    parse_layer, parse_policy_file, summary_line,
+    POLICY_FOLDER, PolicyFolder, PolicySet, parse_layer, parse_policy_file, summary_line,
 };
 use bongos_workflow::ValidationHooks;
 use bongos_workflow_model::{Definition, Diagnostic, Severity};
@@ -25,20 +27,6 @@ const WORKFLOW_FILE: &str = "workflow.toml";
 pub fn register(cx: &mut App) {
     DefinitionFolders::register(POLICY_FOLDER, validate_folder, cx);
     ValidationHooks::register(workflow_diagnostics);
-}
-
-/// The stem of `path` (relative to `definitions/`) when it is `policy/<stem>.toml`.
-fn policy_stem(path: &Path) -> Option<String> {
-    let mut parts = path.components();
-    let folder = parts.next()?;
-    let file = parts.next()?;
-    if folder.as_os_str() != POLICY_FOLDER || parts.next().is_some() {
-        return None;
-    }
-    let name = file.as_os_str().to_str()?;
-    name.strip_suffix(".toml")
-        .filter(|stem| !stem.is_empty())
-        .map(str::to_string)
 }
 
 /// The problems of one file of the `policy` folder (`path` relative to `definitions/`): only
@@ -61,55 +49,6 @@ pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
             })
             .collect(),
     }
-}
-
-/// The policy files of the definitions at `definitions`, by stem. A file that does not parse is
-/// an error naming it, so no rule is silently left out.
-pub fn read_folder(definitions: &Path) -> Result<PolicyFolder, String> {
-    let mut folder = PolicyFolder::default();
-    let dir = definitions.join(POLICY_FOLDER);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(folder);
-    };
-    for entry in entries.flatten() {
-        let relative = Path::new(POLICY_FOLDER).join(entry.file_name());
-        let Some(stem) = policy_stem(&relative) else {
-            continue;
-        };
-        let text = std::fs::read_to_string(entry.path())
-            .map_err(|error| format!("{}: {error}", relative.display()))?;
-        let file = parse_policy_file(&text).map_err(|problems| {
-            let first = problems.first();
-            format!(
-                "{}: line {}: {}",
-                relative.display(),
-                first.map_or(1, |problem| problem.line),
-                first.map_or("", |problem| problem.message.as_str())
-            )
-        })?;
-        folder.files.insert(stem, file);
-    }
-    Ok(folder)
-}
-
-/// A workflow's `[policy]` table (`node` `None`) or a node's `policy` key, with its line.
-struct Declared<'a> {
-    node: Option<&'a str>,
-    line: usize,
-    value: &'a toml::Value,
-}
-
-fn declared(definition: &Definition) -> Vec<Declared<'_>> {
-    definition
-        .unknown_keys
-        .iter()
-        .filter(|key| key.key == POLICY_KEY)
-        .map(|key| Declared {
-            node: key.node.as_deref(),
-            line: key.line,
-            value: &key.value,
-        })
-        .collect()
 }
 
 /// `workflow: validate`'s check of a workflow's `[policy]` table and its nodes' `policy` keys:
@@ -145,66 +84,6 @@ pub fn workflow_diagnostics(definition: &Definition, dir: &Path) -> Vec<Diagnost
         }
     }
     out
-}
-
-/// The effective policy of `node` of `definition`, with the project's definitions at
-/// `definitions`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodePolicy {
-    pub rules: Vec<Rule>,
-    /// The mode the project default and the workflow state; [`Mode::layered`] adds the app's.
-    pub project_mode: Option<Mode>,
-    pub workflow_mode: Option<Mode>,
-}
-
-impl NodePolicy {
-    pub fn mode(&self, app: Option<Mode>) -> Mode {
-        Mode::layered(app, self.project_mode, self.workflow_mode)
-    }
-}
-
-fn layer(definition: &Definition, node: Option<&str>) -> Result<LayerDecl, String> {
-    match declared(definition)
-        .into_iter()
-        .find(|found| found.node == node)
-    {
-        None => Ok(LayerDecl::default()),
-        Some(found) => parse_layer(found.value, node.is_none())
-            .map_err(|problems| format!("line {}: {}", found.line, problems.join("; "))),
-    }
-}
-
-/// The union of the project default, the workflow's `[policy]` and the node's `policy`, with
-/// the built-in rules ([`effective`]). A declaration that does not parse or a `use` that names
-/// no file is an error: a step never runs under fewer rules than declared.
-pub fn node_policy(
-    definitions: &Path,
-    definition: &Definition,
-    node: &str,
-    builtins: &Builtins,
-) -> Result<NodePolicy, String> {
-    let folder = read_folder(definitions)?;
-    let project = folder.default_file();
-    let project_rules: Vec<Rule> = project
-        .rules
-        .iter()
-        .cloned()
-        .map(|mut rule| {
-            rule.source = format!("project {POLICY_FOLDER}/default.toml");
-            rule
-        })
-        .collect();
-    let workflow = layer(definition, None)?;
-    let mut workflow_rules = folder.used(&workflow.uses, "workflow")?;
-    workflow_rules.extend(workflow.rules);
-    let node_layer = layer(definition, Some(node))?;
-    let mut node_rules = folder.used(&node_layer.uses, "node")?;
-    node_rules.extend(node_layer.rules);
-    Ok(NodePolicy {
-        rules: effective(&project_rules, &workflow_rules, &node_rules, builtins),
-        project_mode: project.mode,
-        workflow_mode: workflow.mode,
-    })
 }
 
 /// Every policy place of the definitions at `definitions`: each `policy/<stem>.toml`, each
