@@ -16,8 +16,9 @@
 #             file and records each answer.
 #   QUESTION  answers with a question it would have asked a person.
 #   CLAIM     claims a pull request that the fake `gh` reports as OPEN.
-#   PREREQ    reports a prerequisite on the task "Shared schema"; a `--resume` of its session
-#             succeeds.
+#   PREREQ    reports a prerequisite on the task "Shared schema" (`target` is its id); a `--resume`
+#             of its session commits like any other call.
+#   (other)   commits one file in its tree and succeeds.
 # Every call is recorded, one JSON line, in $SCRATCH/claude-calls.jsonl.
 # The stages run in this order and the run stops at the first that fails:
 #   0. setup: a headless host starts (`bongos run` with no window) and `bongos wait probe <run>` reaches
@@ -590,8 +591,8 @@ import subprocess
 import sys
 import time
 
-scratch, limit_session, prereq_session = sys.argv[1:4]
-args = sys.argv[4:]
+scratch, limit_session, prereq_session, shared_task = sys.argv[1:5]
+args = sys.argv[5:]
 if args[:1] == ["--version"]:
     print("2.1.331 (Claude Code)")
     sys.exit(0)
@@ -679,9 +680,18 @@ elif mode == "CLAIM":
     code = 0
 elif mode == "PREREQ" and resume is None:
     call["session"] = session = prereq_session
-    success({"done": "", "bongos_prerequisite": {"task": "Shared schema", "needs": "the schema table it adds"}})
+    success({"done": "", "bongos_prerequisite": {"target": shared_task, "point": "merged",
+                                                 "needs": "the schema table it adds", "why": "the page reads it"}})
     code = 0
 else:
+    # Some work in the run's tree: a run whose end state equals its start fails as no progress,
+    # and its task would never get to merged.
+    name = "work-%s.txt" % session
+    with open(name, "w") as out:
+        out.write("done\n")
+    for git in (["add", name], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
+                                "commit", "-qm", "the work"]):
+        subprocess.run(["git"] + git, capture_output=True)
     success({"done": "done"})
     code = 0
 with open(os.path.join(scratch, "claude-calls.jsonl"), "a") as log:
@@ -690,7 +700,7 @@ sys.exit(code)
 PY
   cat >"$RUN/bin/claude" <<SH
 #!/bin/sh
-exec python3 -I '$RUN/bin/claude-53.py' '$SCRATCH' '$LIMIT_SESSION' '$PREREQ_SESSION' "\$@"
+exec python3 -I '$RUN/bin/claude-53.py' '$SCRATCH' '$LIMIT_SESSION' '$PREREQ_SESSION' '$SHARED_ID' "\$@"
 SH
   chmod +x "$RUN/bin/claude"
   # The fake gh: every pull request is OPEN, so a claim of a merged one is not verified.
@@ -871,7 +881,9 @@ say "smoke: the claim of an OPEN pull request failed verification; no judge row"
 step "Unattended 7: a prerequisite is listed under Waiting on work and the run resumes the same session when it merges"
 prereq_listed() { cliq ledger waits && awk '/^Waiting on work/{w=1} w && /Shared schema/{f=1} END{exit !f}' "$CLI_OUT"; }
 poll 180 "the prerequisite under Waiting on work" prereq_listed || fail "bongos ledger waits: $(show)"
-cli_ok run "quick job" --task "$SHARED_ID"
+# The shared task merges through a run with a merge node: a quick job's success would wait on a
+# person at the final merge gate, and the task would never get to merged.
+cli_ok run "agent job" --task "$SHARED_ID"
 poll 240 "a resume of session $PREREQ_SESSION" has_calls "c['mode'] == 'PREREQ' and c['resume'] == '$PREREQ_SESSION'" ||
   fail "the waiting run did not resume session $PREREQ_SESSION: $(cat "$SCRATCH/claude-calls.jsonl")"
 say "smoke: Shared schema was listed under Waiting on work; the run resumed session $PREREQ_SESSION after it merged"
