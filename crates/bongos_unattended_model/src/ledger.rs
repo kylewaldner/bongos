@@ -375,7 +375,8 @@ impl Row {
 
     /// The row kept at `key`; `None` for a key of no ledger row.
     pub fn from_value(key: &str, value: toml::Value) -> Result<Option<Self>> {
-        let read = |error: toml::de::Error| anyhow::anyhow!("reading the ledger row {key}: {error}");
+        let read =
+            |error: toml::de::Error| anyhow::anyhow!("reading the ledger row {key}: {error}");
         let row = if key.starts_with(JOB_PREFIX) {
             Self::Job(value.try_into().map_err(read)?)
         } else if key.starts_with(STEP_PREFIX) {
@@ -458,7 +459,6 @@ struct OpenWait {
 struct PrereqRow {
     key: NodeKey,
     wait: bongos_workflow_model::PrereqWait,
-    until: Option<String>,
     closed: bool,
 }
 
@@ -569,7 +569,6 @@ pub fn rows_for(
                 prereqs.push(PrereqRow {
                     key: key.clone(),
                     wait: wait.clone(),
-                    until: None,
                     closed: false,
                 });
             }
@@ -644,7 +643,12 @@ pub fn rows_for(
             detail: finished
                 .failure
                 .as_ref()
-                .map(|failure| text(&format!("{}: {}", failure.reason.label(), failure.detail), ctx.patterns))
+                .map(|failure| {
+                    text(
+                        &format!("{}: {}", failure.reason.label(), failure.detail),
+                        ctx.patterns,
+                    )
+                })
                 .unwrap_or_default(),
         };
         steps.insert(step_key(&run.id, &row.key, row.try_number), Row::Step(row));
@@ -718,9 +722,10 @@ pub fn rows_for(
         *try_number += 1;
         let (step_outcome, detail) = match outcome {
             VerifyOutcome::Passed => (StepOutcome::Succeeded, String::new()),
-            VerifyOutcome::PassedByPerson { by } => {
-                (StepOutcome::Succeeded, text(&format!("passed by {by}"), ctx.patterns))
-            }
+            VerifyOutcome::PassedByPerson { by } => (
+                StepOutcome::Succeeded,
+                text(&format!("passed by {by}"), ctx.patterns),
+            ),
             VerifyOutcome::Failed(failure) => (
                 StepOutcome::Failed,
                 text(
@@ -844,7 +849,10 @@ pub fn rows_for(
                 }
             }
             None => {
-                let (refused, stopped) = tallies.get(&(key.clone(), try_number)).copied().unwrap_or_default();
+                let (refused, stopped) = tallies
+                    .get(&(key.clone(), try_number))
+                    .copied()
+                    .unwrap_or_default();
                 for _ in 0..refused {
                     refusal(&run.created, "", "", "", "refuse");
                 }
@@ -984,7 +992,8 @@ pub fn fold_refusals(
     now: DateTime<Utc>,
     retention_days: u64,
 ) -> (Vec<RefusalRow>, Vec<RefusalMonth>) {
-    let keep_from = now - Duration::days(i64::try_from(retention_days).unwrap_or(i64::MAX / 86_400_000));
+    let keep_from =
+        now - Duration::days(i64::try_from(retention_days).unwrap_or(i64::MAX / 86_400_000));
     let mut kept = Vec::new();
     let mut counts: BTreeMap<(String, String, String), u32> = BTreeMap::new();
     for row in rows {
@@ -1035,7 +1044,11 @@ fn cell(text: &str) -> String {
 
 fn line(cells: &[&str], row: &impl Serialize) -> Result<String> {
     let json = serde_json::to_string(row).context("serializing a ledger row")?;
-    let mut line = cells.iter().map(|text| cell(text)).collect::<Vec<_>>().join("\t");
+    let mut line = cells
+        .iter()
+        .map(|text| cell(text))
+        .collect::<Vec<_>>()
+        .join("\t");
     line.push('\t');
     line.push_str(&json);
     line.push('\n');
@@ -1051,23 +1064,12 @@ pub fn export_files(rows: &[Row]) -> Result<Vec<(String, String)>> {
     let mut steps: BTreeMap<&str, Vec<&StepRow>> = BTreeMap::new();
     let mut jobs: BTreeMap<String, Vec<&JobRow>> = BTreeMap::new();
     let mut waits: Vec<&WaitRow> = Vec::new();
-    let mut counts: BTreeMap<(String, String), u32> = BTreeMap::new();
     for row in rows {
         match row {
             Row::Job(job) => jobs.entry(month_of(&job.started)).or_default().push(job),
             Row::Step(step) => steps.entry(step.run.as_str()).or_default().push(step),
             Row::Wait(wait) => waits.push(wait),
-            Row::Refusal(refusal) => {
-                *counts
-                    .entry((month_of(&refusal.at), refusal.rule.clone()))
-                    .or_default() += 1;
-            }
-            Row::RefusalMonth(month) => {
-                *counts
-                    .entry((month.month.clone(), month.rule.clone()))
-                    .or_default() += month.count;
-            }
-            Row::Lane(_) | Row::Dispatcher(_) => {}
+            Row::Refusal(_) | Row::RefusalMonth(_) | Row::Lane(_) | Row::Dispatcher(_) => {}
         }
     }
     let mut files = Vec::new();
@@ -1130,7 +1132,7 @@ pub fn export_files(rows: &[Row]) -> Result<Vec<(String, String)>> {
     }
     files.push((WAITS_FILE.to_string(), text));
     let mut text = String::new();
-    for ((month, rule), count) in counts {
+    for ((month, rule), count) in refusal_counts(rows) {
         text.push_str(&format!("{}\t{}\t{count}\n", cell(&month), cell(&rule)));
     }
     files.push((REFUSALS_FILE.to_string(), text));
@@ -1159,7 +1161,11 @@ pub fn import_rows(files: &[(String, String)]) -> Result<Vec<Row>> {
                 .map(|(_, json)| json)
                 .with_context(|| format!("{name} line {}: no row", number + 1))?;
             let place = || format!("{name} line {}", number + 1);
-            let first = raw.trim_start_matches('\t').split('\t').next().unwrap_or("");
+            let first = raw
+                .trim_start_matches('\t')
+                .split('\t')
+                .next()
+                .unwrap_or("");
             let row = match first {
                 "job" => Row::Job(serde_json::from_str(json).with_context(place)?),
                 "step" => Row::Step(serde_json::from_str(json).with_context(place)?),

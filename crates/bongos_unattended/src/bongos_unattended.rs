@@ -12,6 +12,8 @@ mod judge_tests;
 #[cfg(test)]
 mod lane_waits_tests;
 #[cfg(test)]
+mod ledger_tests;
+#[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
 mod prereq_waits_tests;
@@ -55,6 +57,7 @@ pub mod engine_waits;
 pub mod env;
 pub mod judge;
 pub mod lane_waits;
+pub mod ledger;
 pub mod mounts;
 pub mod participant;
 pub mod policy;
@@ -78,6 +81,7 @@ pub use decisions::{
 pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
+pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
@@ -108,6 +112,8 @@ struct Registration {
     policy: bool,
     /// Whether the checks of a success end and its judge are registered.
     checks: bool,
+    /// Whether the ledger's feed, exporter and writer participant are registered.
+    ledger: bool,
 }
 
 impl Global for Registration {}
@@ -161,6 +167,10 @@ fn sync_registration(cx: &mut App) {
         run_checks::register(CheckSources::system(), cx);
         judge::register(cx);
     }
+    if !cx.default_global::<Registration>().ledger {
+        cx.default_global::<Registration>().ledger = true;
+        ledger::register(cx);
+    }
     let schedule = settings.usage;
     match usage_waits::coordinator(cx) {
         Some(coordinator) => coordinator.set_schedule(schedule),
@@ -213,6 +223,7 @@ fn observe_run_waits(cx: &mut App) {
         // After the engine's publish: the pools see the finished node's holds first.
         cx.defer(move |cx| {
             if is_enabled(cx) {
+                ledger::run_changed(&run, cx);
                 engine_waits::keep_run(&run, cx);
                 prereq_waits::run_changed(&run, cx);
             }

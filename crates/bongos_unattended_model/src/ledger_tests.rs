@@ -3,8 +3,8 @@
 
 use bongos_workflow_model::failure::{Failure, FailureReason};
 use bongos_workflow_model::record::{
-    EnvWait, Event, JudgeVerdict, NodeKey, ResumeWhy, Route, RunState, RunSubject,
-    RunToml, StartedBy, Tokens, VerifyOutcome, VerifyPhase, WaitAction, replay,
+    EnvWait, Event, JudgeVerdict, NodeKey, ResumeWhy, Route, RunState, RunSubject, RunToml,
+    StartedBy, Tokens, VerifyOutcome, VerifyPhase, WaitAction, replay,
 };
 use bongos_workflow_model::{PrereqPoint, PrereqWait};
 use chrono::{DateTime, Utc};
@@ -266,7 +266,11 @@ fn a_run_is_one_job_row_with_its_numbers_and_its_steps() {
 
 #[test]
 fn a_usage_wait_shows_zero_tokens_and_one_probe_row() {
-    let limit = Failure::new(FailureReason::UsageLimit, Some(key("work")), "limit reached");
+    let limit = Failure::new(
+        FailureReason::UsageLimit,
+        Some(key("work")),
+        "limit reached",
+    );
     let events = vec![
         Event::Created,
         route("light", "model-light"),
@@ -309,7 +313,7 @@ fn a_usage_wait_shows_zero_tokens_and_one_probe_row() {
     let waits = waits(&rows);
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].kind, WaitKind::Environment);
-    assert_eq!(waits[0].reason, "usage limit");
+    assert_eq!(waits[0].reason, "usage limit reached");
     assert_eq!(waits[0].class, "environment");
     assert_eq!(waits[0].probes, 1);
     assert_eq!(waits[0].until, None);
@@ -347,7 +351,13 @@ fn a_cleared_wait_keeps_the_time_it_first_cleared_at() {
     );
     // Later, with the clock moved on, the kept time stays.
     let state = replay(&events);
-    let later = build(&events, &state, &first, &BTreeMap::new(), at("2026-12-02T00:00:00Z"));
+    let later = build(
+        &events,
+        &state,
+        &first,
+        &BTreeMap::new(),
+        at("2026-12-02T00:00:00Z"),
+    );
     assert_eq!(
         waits(&later)[0].until.as_deref(),
         Some("2026-12-01T12:00:00Z")
@@ -367,7 +377,15 @@ fn no_row_holds_a_secret_or_more_than_two_hundred_characters() {
         Event::Created,
         route("light", "model-light"),
         started("work", 1),
-        finished("work", 1, 0.1, 1, 1_000, tokens(1, 1), Some(failure.clone())),
+        finished(
+            "work",
+            1,
+            0.1,
+            1,
+            1_000,
+            tokens(1, 1),
+            Some(failure.clone()),
+        ),
         Event::PolicyTally {
             key: key("work"),
             refused: 1,
@@ -411,16 +429,18 @@ fn no_row_holds_a_secret_or_more_than_two_hundred_characters() {
     for row in &rows {
         let shown = format!("{row:?}");
         assert!(!shown.contains(secret), "{shown}");
-        let value = serde_json::to_string(&match row {
-            Row::Job(row) => serde_json::to_value(row),
-            Row::Step(row) => serde_json::to_value(row),
-            Row::Wait(row) => serde_json::to_value(row),
-            Row::Refusal(row) => serde_json::to_value(row),
-            Row::RefusalMonth(row) => serde_json::to_value(row),
-            Row::Lane(row) => serde_json::to_value(row),
-            Row::Dispatcher(row) => serde_json::to_value(row),
-        }
-        .unwrap())
+        let value = serde_json::to_string(
+            &match row {
+                Row::Job(row) => serde_json::to_value(row),
+                Row::Step(row) => serde_json::to_value(row),
+                Row::Wait(row) => serde_json::to_value(row),
+                Row::Refusal(row) => serde_json::to_value(row),
+                Row::RefusalMonth(row) => serde_json::to_value(row),
+                Row::Lane(row) => serde_json::to_value(row),
+                Row::Dispatcher(row) => serde_json::to_value(row),
+            }
+            .unwrap(),
+        )
         .unwrap();
         assert!(!value.contains(secret));
     }
@@ -435,7 +455,11 @@ fn no_row_holds_a_secret_or_more_than_two_hundred_characters() {
     assert_eq!(refusals.len(), 1);
     assert_eq!(refusals[0].rule, "no-curl");
     assert_eq!(refusals[0].tool, "Bash");
-    assert!(refusals[0].command_redacted.contains("[redacted: secret pattern 1"));
+    assert!(
+        refusals[0]
+            .command_redacted
+            .contains("[redacted: secret pattern 1")
+    );
     assert!(refusals[0].command_redacted.chars().count() <= 201);
     let job = jobs(&rows)[0].clone();
     assert_eq!(job.outcome, JobOutcome::Failed);
@@ -523,7 +547,10 @@ fn a_prerequisite_wait_is_a_wait_row_and_its_step_outcome_is_waiting() {
     );
     assert_eq!(steps(&cleared)[0].outcome, StepOutcome::Waiting);
     assert_eq!(waits(&cleared)[0].key.as_deref(), Some("work#1"));
-    assert_eq!(wait_key(RUN, 1), "wait/0190aaaa-0000-7000-8000-000000000001/1");
+    assert_eq!(
+        wait_key(RUN, 1),
+        "wait/0190aaaa-0000-7000-8000-000000000001/1"
+    );
 }
 
 #[test]
@@ -585,7 +612,10 @@ fn heals_and_the_end_survive_a_rebuild() {
     }
     let again = rows(&events, &first);
     assert_eq!(jobs(&again)[0].heals, Some(2));
-    assert_eq!(jobs(&again)[0].ended.as_deref(), Some("2026-12-01T11:30:00Z"));
+    assert_eq!(
+        jobs(&again)[0].ended.as_deref(),
+        Some("2026-12-01T11:30:00Z")
+    );
 }
 
 fn refusal(rule: &str, time: &str) -> crate::ledger::RefusalRow {
@@ -660,7 +690,11 @@ fn rows_read_back_from_their_values() {
 
 #[test]
 fn the_snapshot_files_rebuild_job_step_and_wait_rows() {
-    let limit = Failure::new(FailureReason::UsageLimit, Some(key("work")), "limit\treached");
+    let limit = Failure::new(
+        FailureReason::UsageLimit,
+        Some(key("work")),
+        "limit\treached",
+    );
     let events = vec![
         Event::Created,
         started("work", 1),
@@ -681,18 +715,22 @@ fn the_snapshot_files_rebuild_job_step_and_wait_rows() {
         },
     ];
     let mut all = rows(&events, &[]);
-    all.extend(rows(&succeeded_run(), &[]).into_iter().map(|row| match row {
-        Row::Job(mut job) => {
-            job.run = "other".to_string();
-            job.started = "2026-11-02T10:00:00Z".to_string();
-            Row::Job(job)
-        }
-        Row::Step(mut step) => {
-            step.run = "other".to_string();
-            Row::Step(step)
-        }
-        other => other,
-    }));
+    all.extend(
+        rows(&succeeded_run(), &[])
+            .into_iter()
+            .map(|row| match row {
+                Row::Job(mut job) => {
+                    job.run = "other".to_string();
+                    job.started = "2026-11-02T10:00:00Z".to_string();
+                    Row::Job(job)
+                }
+                Row::Step(mut step) => {
+                    step.run = "other".to_string();
+                    Row::Step(step)
+                }
+                other => other,
+            }),
+    );
     all.push(Row::Refusal(refusal("no-curl", "2026-12-01T10:00:00Z")));
     let files = export_files(&all).unwrap();
     let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();

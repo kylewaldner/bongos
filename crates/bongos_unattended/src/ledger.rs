@@ -1,0 +1,586 @@
+//! The ledger writer: the rows of [`bongos_unattended_model::ledger`] in the `kv` namespace
+//! `ledger` of a project's state store, written only by the process that holds the project's
+//! writer.
+//!
+//! A run's rows are rebuilt from its records on every `WorkflowEvent::Changed` ([`run_changed`])
+//! and for every loaded run when the writer starts ([`LedgerParticipant`]), so a restart or a
+//! missed event cannot make them drift. A lane's state rows come from the state store's own
+//! `StateEvent::Changed` on the `lanes` namespace, and the dispatcher's rows from the writer's
+//! start and drain. The `ledger` state exporter ([`LedgerExporter`]) writes the snapshot's
+//! `ledger/*.tsv` files and reads them back.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use bongos_engine_host::{WriterParticipant, WriterParticipants};
+use bongos_lanes::{LANES_NAMESPACE, read_state};
+use bongos_lanes_model::LanesState;
+use bongos_project_repo::{
+    StateEvent, StateExporter, StateExporters, StateHandle, StateRead, StateTx, StateWriter,
+};
+use bongos_unattended_model::hook::{self, LogLine};
+use bongos_unattended_model::ledger::{
+    DISPATCHER_PREFIX, DispatcherEvent, DispatcherRow, JOB_PREFIX, JobRow, LANE_PREFIX,
+    LEDGER_NAMESPACE, LaneStateRow, REFUSAL_MONTH_PREFIX, REFUSAL_PREFIX, Row, RowsContext,
+    STEP_PREFIX, SampleRow, StepRow, ThroughputRow, WAIT_PREFIX, WaitRow, dispatcher_key,
+    export_files, import_rows, job_key, lane_key, rows_for, run_prefixes,
+};
+use bongos_unattended_model::secrets::{self, SecretPatterns};
+use bongos_workflow::WorkflowEngine;
+use bongos_workflow_model::record::{Event, RunState, RunToml, parse_log};
+use chrono::{DateTime, SecondsFormat, Utc};
+use futures::StreamExt as _;
+use gpui::{App, Global, Task};
+use settings::Settings as _;
+use util::rel_path::{RelPath, RelPathBuf};
+
+use crate::UnattendedRunsSettings;
+
+/// The ledger of one project, through its state writer.
+#[derive(Clone)]
+pub struct Ledger {
+    writer: Arc<StateWriter>,
+}
+
+fn scan_rows(read: &StateRead, prefix: &str) -> Result<Vec<Row>> {
+    read.kv(LEDGER_NAMESPACE)
+        .scan(prefix)?
+        .into_iter()
+        .filter_map(|(key, value)| Row::from_value(&key, value).transpose())
+        .collect()
+}
+
+/// Every row of `run` the ledger keeps.
+pub fn run_rows(read: &StateRead, run: &str) -> Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for prefix in run_prefixes(run) {
+        rows.extend(scan_rows(read, &prefix)?);
+    }
+    Ok(rows)
+}
+
+/// The job rows started at or after `since`, newest first.
+pub fn jobs_in(read: &StateRead, since: Option<DateTime<Utc>>) -> Result<Vec<JobRow>> {
+    let mut jobs: Vec<JobRow> = scan_rows(read, JOB_PREFIX)?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Job(job) => Some(job),
+            _ => None,
+        })
+        .filter(|job| {
+            since.is_none_or(|since| {
+                DateTime::parse_from_rfc3339(&job.started).is_ok_and(|started| started >= since)
+            })
+        })
+        .collect();
+    jobs.sort_by(|a, b| (&b.started, &b.run).cmp(&(&a.started, &a.run)));
+    Ok(jobs)
+}
+
+/// The step rows of `run`, in key order.
+pub fn steps_in(read: &StateRead, run: &str) -> Result<Vec<StepRow>> {
+    Ok(scan_rows(read, &format!("{STEP_PREFIX}{run}/"))?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Step(step) => Some(step),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The wait rows of `run`, or of every run, oldest first.
+pub fn waits_in(read: &StateRead, run: Option<&str>) -> Result<Vec<WaitRow>> {
+    let prefix = match run {
+        Some(run) => format!("{WAIT_PREFIX}{run}/"),
+        None => WAIT_PREFIX.to_string(),
+    };
+    let mut waits: Vec<WaitRow> = scan_rows(read, &prefix)?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Wait(wait) => Some(wait),
+            _ => None,
+        })
+        .collect();
+    waits.sort_by(|a, b| (&a.since, &a.run, a.n).cmp(&(&b.since, &b.run, b.n)));
+    Ok(waits)
+}
+
+/// The lane state rows, oldest first.
+pub fn lane_rows_in(read: &StateRead) -> Result<Vec<LaneStateRow>> {
+    let mut rows: Vec<LaneStateRow> = scan_rows(read, LANE_PREFIX)?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Lane(lane) => Some(lane),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| (&a.at, &a.lane).cmp(&(&b.at, &b.lane)));
+    Ok(rows)
+}
+
+/// The dispatcher rows, oldest first.
+pub fn dispatcher_rows_in(read: &StateRead) -> Result<Vec<DispatcherRow>> {
+    let mut rows: Vec<DispatcherRow> = scan_rows(read, DISPATCHER_PREFIX)?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Dispatcher(row) => Some(row),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.at.cmp(&b.at));
+    Ok(rows)
+}
+
+/// The job rows of a project's state read with no writer (a client window, the command line).
+pub fn open_jobs(state: &StateHandle, since: Option<DateTime<Utc>>) -> Result<Vec<JobRow>> {
+    state.read(|read| jobs_in(read, since))
+}
+
+/// The wait rows of a project's state read with no writer.
+pub fn open_waits(state: &StateHandle, run: Option<&str>) -> Result<Vec<WaitRow>> {
+    state.read(|read| waits_in(read, run))
+}
+
+fn time_text(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn short(text: &str) -> String {
+    secrets::redact_short(text, &SecretPatterns::default())
+}
+
+/// What a rebuild of a run's rows reads besides the run's records.
+pub struct Rebuild<'a> {
+    pub now: DateTime<Utc>,
+    pub patterns: &'a SecretPatterns,
+    /// The routing table's tiers, lightest first, when known.
+    pub tier_order: &'a [String],
+    pub policy_logs: &'a BTreeMap<(String, u32), Vec<LogLine>>,
+    pub refusal_retention_days: u64,
+}
+
+impl Ledger {
+    pub fn new(writer: Arc<StateWriter>) -> Self {
+        Self { writer }
+    }
+
+    pub fn writer(&self) -> &Arc<StateWriter> {
+        &self.writer
+    }
+
+    /// The job rows started at or after `since`, newest first.
+    pub fn jobs(&self, since: Option<DateTime<Utc>>) -> Result<Vec<JobRow>> {
+        self.writer.read(|read| jobs_in(read, since))
+    }
+
+    /// The step rows of `run`.
+    pub fn steps(&self, run: &str) -> Result<Vec<StepRow>> {
+        self.writer.read(|read| steps_in(read, run))
+    }
+
+    /// The wait rows of `run`, or of every run.
+    pub fn waits(&self, run: Option<&str>) -> Result<Vec<WaitRow>> {
+        self.writer.read(|read| waits_in(read, run))
+    }
+
+    /// The samples of the machine. Empty until the sampler of the throughput report writes
+    /// them.
+    pub fn samples(&self) -> Result<Vec<SampleRow>> {
+        Ok(Vec::new())
+    }
+
+    /// The throughput of each lane. Empty until the throughput report builds it.
+    pub fn throughput(&self) -> Result<Vec<ThroughputRow>> {
+        Ok(Vec::new())
+    }
+
+    /// Sets how many times the healer fixed the definition of `run`'s job; false when the
+    /// ledger has no row of that job. A rebuild of the run's rows keeps the count.
+    pub fn set_heals(&self, run: &str, heals: u32) -> Result<bool> {
+        self.writer.transact(|tx| {
+            let mut kv = tx.kv(LEDGER_NAMESPACE);
+            let key = job_key(run);
+            let Some(value) = kv.get(&key)? else {
+                return Ok(false);
+            };
+            let Some(Row::Job(mut job)) = Row::from_value(&key, value)? else {
+                return Ok(false);
+            };
+            job.heals = Some(heals);
+            kv.put(&key, Row::Job(job).to_value()?)?;
+            Ok(true)
+        })
+    }
+
+    /// Makes the rows of `run` exactly `rows`: rows no longer built are deleted and a row is
+    /// written only when it changed. Whether anything was written.
+    pub fn replace_run(&self, run: &str, rows: &[Row]) -> Result<bool> {
+        let mut want: BTreeMap<String, toml::Value> = BTreeMap::new();
+        for row in rows {
+            want.insert(row.key(), row.to_value()?);
+        }
+        let have: BTreeMap<String, toml::Value> = self.writer.read(|read| {
+            let kv = read.kv(LEDGER_NAMESPACE);
+            let mut have = BTreeMap::new();
+            for prefix in run_prefixes(run) {
+                have.extend(kv.scan(&prefix)?);
+            }
+            Ok(have)
+        })?;
+        if have == want {
+            return Ok(false);
+        }
+        self.writer.transact(|tx| {
+            let mut kv = tx.kv(LEDGER_NAMESPACE);
+            for key in have.keys().filter(|key| !want.contains_key(*key)) {
+                kv.delete(key)?;
+            }
+            for (key, value) in &want {
+                if have.get(key) != Some(value) {
+                    kv.put(key, value.clone())?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// Rebuilds the rows of one run from its records and writes them ([`rows_for`]).
+    pub fn rebuild_run(
+        &self,
+        run: &RunToml,
+        state: &RunState,
+        events: &[Event],
+        with: &Rebuild<'_>,
+    ) -> Result<bool> {
+        let prior = self.writer.read(|read| run_rows(read, &run.id))?;
+        let rows = rows_for(
+            run,
+            state,
+            events,
+            &RowsContext {
+                now: with.now,
+                patterns: with.patterns,
+                tier_order: with.tier_order,
+                policy_logs: with.policy_logs,
+                prior: &prior,
+                refusal_retention_days: with.refusal_retention_days,
+            },
+        );
+        self.replace_run(&run.id, &rows)
+    }
+
+    /// Writes a lane state row for each lane whose state or reason differs from its last row.
+    /// How many rows were written.
+    pub fn record_lanes(&self, state: &LanesState, at: DateTime<Utc>) -> Result<usize> {
+        let at = time_text(at);
+        self.writer.transact(|tx| {
+            let mut kv = tx.kv(LEDGER_NAMESPACE);
+            let mut written = 0;
+            for record in state.lanes.values() {
+                let lane = record.id().to_string();
+                let new = LaneStateRow {
+                    lane: lane.clone(),
+                    at: at.clone(),
+                    state: format!("{:?}", record.state).to_lowercase(),
+                    reason: record
+                        .reason
+                        .as_ref()
+                        .map(|reason| short(&reason.to_string())),
+                };
+                let mut last: Option<LaneStateRow> = None;
+                for (key, value) in kv.scan(&format!("{LANE_PREFIX}{lane}/"))? {
+                    if let Some(Row::Lane(row)) = Row::from_value(&key, value)?
+                        && last.as_ref().is_none_or(|last| row.at > last.at)
+                    {
+                        last = Some(row);
+                    }
+                }
+                let same = last
+                    .as_ref()
+                    .is_some_and(|last| last.state == new.state && last.reason == new.reason);
+                if !same {
+                    kv.put(&lane_key(&lane, &at), Row::Lane(new).to_value()?)?;
+                    written += 1;
+                }
+            }
+            Ok(written)
+        })
+    }
+
+    /// Reads the lanes' state and records what changed since the last row of each lane.
+    pub fn sync_lanes(&self, at: DateTime<Utc>) -> Result<usize> {
+        let state = self.writer.read(read_state)?;
+        self.record_lanes(&state, at)
+    }
+
+    /// Records the dispatcher starting or ending at `at`.
+    pub fn dispatcher_event(
+        &self,
+        event: DispatcherEvent,
+        table_commit: &str,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        let at = time_text(at);
+        let row = Row::Dispatcher(DispatcherRow {
+            at: at.clone(),
+            event,
+            table_commit: table_commit.to_string(),
+        });
+        self.writer.transact(|tx| {
+            tx.kv(LEDGER_NAMESPACE)
+                .put(&dispatcher_key(&at), row.to_value()?)
+        })
+    }
+}
+
+/// The ledger of `project`, when this process holds its writer.
+pub fn ledger_of(project: &str, cx: &App) -> Option<Ledger> {
+    crate::env::repo_writer(project, cx).map(Ledger::new)
+}
+
+impl crate::UnattendedRuns {
+    /// The ledger of `project`, when this process holds its writer; a process without it reads
+    /// the rows through [`open_jobs`] and [`open_waits`].
+    pub fn ledger(&self, project: &str, cx: &App) -> Option<Ledger> {
+        ledger_of(project, cx)
+    }
+}
+
+/// The lines each try of `run` logged to `policy.jsonl`, for the tries that finished with a
+/// tally of the policy hook and the ones still running.
+fn policy_logs(
+    attempt: &std::path::Path,
+    state: &RunState,
+) -> BTreeMap<(String, u32), Vec<LogLine>> {
+    let mut logs = BTreeMap::new();
+    let finished = state
+        .finished
+        .iter()
+        .filter(|finished| state.policy_tallies.contains_key(&finished.key))
+        .map(|finished| (finished.key.clone(), finished.try_number));
+    let running = state
+        .running
+        .iter()
+        .map(|(key, running)| (key.clone(), running.try_number));
+    for (key, try_number) in finished.chain(running) {
+        let file =
+            bongos_workflow::run_view::try_dir(attempt, &key, try_number).join(hook::LOG_FILE);
+        let lines = hook::read_log(&file);
+        if !lines.is_empty() {
+            logs.insert((key.to_string(), try_number), lines);
+        }
+    }
+    logs
+}
+
+/// The events of the attempt at `attempt`, as far as its log reads.
+fn read_events(attempt: &std::path::Path) -> Vec<Event> {
+    let file = attempt.join(bongos_workflow::runtime::EVENTS_FILE);
+    std::fs::read(&file)
+        .ok()
+        .and_then(|bytes| parse_log(bytes).ok())
+        .map(|parsed| parsed.events)
+        .unwrap_or_default()
+}
+
+/// Rebuilds the rows of `run` in the ledger of its project, where this process is the writer.
+pub fn run_changed(run: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+        return;
+    };
+    let Some(project) = engine.run_project_id(run) else {
+        return;
+    };
+    let Some(ledger) = ledger_of(&project, cx) else {
+        return;
+    };
+    let (record, state, attempt) = {
+        let lifecycle = engine.lifecycle();
+        let (Some(record), Some(state)) = (lifecycle.record(run).cloned(), lifecycle.state(run))
+        else {
+            return;
+        };
+        (record, state, lifecycle.current_attempt_dir(run))
+    };
+    let (events, logs) = match &attempt {
+        Some(attempt) => (read_events(attempt), policy_logs(attempt, &state)),
+        None => (Vec::new(), BTreeMap::new()),
+    };
+    let patterns = crate::judge::secret_patterns(cx);
+    let retention = UnattendedRunsSettings::try_get(cx)
+        .map_or(90, |settings| settings.ledger_refusal_retention_days);
+    let with = Rebuild {
+        now: Utc::now(),
+        patterns: &patterns,
+        tier_order: &[],
+        policy_logs: &logs,
+        refusal_retention_days: retention,
+    };
+    if let Err(error) = ledger.rebuild_run(&record, &state, &events, &with) {
+        log::error!("ledger: rebuilding the rows of run {run}: {error:#}");
+    }
+}
+
+/// Rebuilds the rows of every run of `project` this process has loaded.
+fn rebuild_project(project: &str, cx: &mut App) {
+    let (Some(engine), Some(repo)) = (
+        cx.try_global::<WorkflowEngine>().cloned(),
+        crate::engine_waits::repo_of(project, cx),
+    ) else {
+        return;
+    };
+    let runs = engine.lifecycle().runs_under(&repo.location().files);
+    for run in runs {
+        run_changed(&run, cx);
+    }
+}
+
+/// The projects whose lane rows this process follows.
+#[derive(Default)]
+struct Following(BTreeMap<String, Task<()>>);
+
+impl Global for Following {}
+
+/// Follows the `lanes` namespace of `project`'s state, writing a row when a lane changes.
+fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
+    if cx.default_global::<Following>().0.contains_key(project) {
+        return;
+    }
+    if let Err(error) = ledger.sync_lanes(Utc::now()) {
+        log::error!("ledger: reading the lanes of {project}: {error:#}");
+    }
+    let mut events = ledger.writer.subscribe();
+    let weak = Arc::downgrade(&ledger.writer);
+    let task = cx.spawn(async move |_| {
+        while let Some(event) = events.next().await {
+            let StateEvent::Changed { namespaces, .. } = event;
+            if !namespaces.iter().any(|name| name == LANES_NAMESPACE) {
+                continue;
+            }
+            let Some(writer) = weak.upgrade() else {
+                return;
+            };
+            if let Err(error) = (Ledger { writer }).sync_lanes(Utc::now()) {
+                log::error!("ledger: recording a lane's state: {error:#}");
+            }
+        }
+    });
+    cx.default_global::<Following>()
+        .0
+        .insert(project.to_string(), task);
+}
+
+/// At the start of a project's writer: follows its lanes, notes the dispatcher's start and
+/// rebuilds the rows of the runs already loaded.
+pub struct LedgerParticipant;
+
+impl WriterParticipant for LedgerParticipant {
+    fn started(&self, project: &str, cx: &mut App) {
+        let Some(ledger) = ledger_of(project, cx) else {
+            return;
+        };
+        follow_lanes(project, &ledger, cx);
+        if let Err(error) = ledger.dispatcher_event(DispatcherEvent::Started, "", Utc::now()) {
+            log::error!("ledger: noting the start of {project}: {error:#}");
+        }
+        rebuild_project(project, cx);
+    }
+
+    fn drain(&self, project: &str, cx: &mut App) -> Task<()> {
+        if let Some(ledger) = ledger_of(project, cx)
+            && let Err(error) = ledger.dispatcher_event(DispatcherEvent::Ended, "", Utc::now())
+        {
+            log::error!("ledger: noting the end of {project}: {error:#}");
+        }
+        Task::ready(())
+    }
+
+    fn undrain(&self, _project: &str, _cx: &mut App) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The `ledger` state exporter: `ledger/jobs-<YYYY-MM>.tsv`, `ledger/waits.tsv` and
+/// `ledger/refusals-summary.tsv`. An import rebuilds the job, step and wait rows.
+pub struct LedgerExporter;
+
+fn snapshot_path(name: &str) -> Result<RelPathBuf> {
+    Ok(RelPath::unix(&format!("{LEDGER_NAMESPACE}/{name}"))?.to_rel_path_buf())
+}
+
+impl LedgerExporter {
+    /// Registers the exporter in the app's registry.
+    pub fn register() {
+        StateExporters::global().register(Arc::new(LedgerExporter));
+    }
+}
+
+fn delete_rows(tx: &mut StateTx, prefix: &str) -> Result<()> {
+    let mut kv = tx.kv(LEDGER_NAMESPACE);
+    for (key, _) in kv.scan(prefix)? {
+        kv.delete(&key)?;
+    }
+    Ok(())
+}
+
+impl StateExporter for LedgerExporter {
+    fn namespace(&self) -> &str {
+        LEDGER_NAMESPACE
+    }
+
+    fn export(&self, read: &StateRead) -> Result<Vec<(RelPathBuf, String)>> {
+        let mut rows = Vec::new();
+        for prefix in [
+            JOB_PREFIX,
+            STEP_PREFIX,
+            WAIT_PREFIX,
+            REFUSAL_PREFIX,
+            REFUSAL_MONTH_PREFIX,
+        ] {
+            rows.extend(scan_rows(read, prefix)?);
+        }
+        export_files(&rows)?
+            .into_iter()
+            .map(|(name, text)| Ok((snapshot_path(&name)?, text)))
+            .collect()
+    }
+
+    fn import(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
+        let folder = format!("{LEDGER_NAMESPACE}/");
+        let mut named = Vec::new();
+        for (path, text) in files {
+            let shown = path.as_unix_str();
+            let name = shown
+                .strip_prefix(&folder)
+                .with_context(|| format!("{shown} is not a file of the ledger state"))?;
+            named.push((name.to_string(), text.clone()));
+        }
+        let rows = import_rows(&named)?;
+        for prefix in [JOB_PREFIX, STEP_PREFIX, WAIT_PREFIX] {
+            delete_rows(tx, prefix)?;
+        }
+        let mut kv = tx.kv(LEDGER_NAMESPACE);
+        for row in rows {
+            kv.put(&row.key(), row.to_value()?)?;
+        }
+        Ok(())
+    }
+}
+
+/// Registers the ledger's feed from the engine's changes, its exporter and its writer
+/// participant, and starts it for every project this process already holds the writer of.
+pub(crate) fn register(cx: &mut App) {
+    LedgerExporter::register();
+    WriterParticipants::register(Rc::new(LedgerParticipant), cx);
+    let writers: Vec<String> = bongos_work::OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .filter(|repo| repo.state().and_then(|state| state.writer()).is_some())
+        .map(|repo| repo.location().id.clone())
+        .collect();
+    for project in writers {
+        LedgerParticipant.started(&project, cx);
+    }
+}
