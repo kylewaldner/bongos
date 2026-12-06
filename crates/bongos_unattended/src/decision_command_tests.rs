@@ -21,11 +21,15 @@ use bongos_work_model::{Kind, TaskFile, Todo, TodoState};
 use bongos_workflow::lifecycle::{Lifecycle, RunWorktrees, StartChecks, StartContext};
 use bongos_workflow::runtime::fake::FakeRunner;
 use bongos_workflow::worktrees::{RunWorktree, TaskCheckout, WorktreeError};
-use bongos_workflow::{EngineRunner, StartRequest, WorkflowEngine, WorkflowsSettings};
+use bongos_workflow::{
+    EngineRunner, JUDGE_HALT_NEEDS_PERSON, JudgePass, StartRequest, WorkflowEngine,
+    WorkflowsSettings,
+};
 use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::{
-    Event, LayerDirs, NodeKey, PrereqCleared, ResumeWhy, UnattendedChoice, UnattendedSource,
+    Event, JudgeVerdict, LayerDirs, NodeKey, PrereqCleared, ResumeWhy, UnattendedChoice,
+    UnattendedSource, VerifyOutcome, VerifyPhase,
 };
 use futures::StreamExt as _;
 use gpui::{App, TestAppContext};
@@ -758,6 +762,115 @@ async fn a_prerequisite_wait_is_answered_over_the_host_command(
         event,
         Event::SessionResumed { key, why: ResumeWhy::Answer, .. } if *key == work
     )));
+    assert!(ran.borrow().is_empty(), "the client's handlers never ran");
+}
+
+/// The leaf's run, finished and halted by its judge in the writer's engine.
+fn judge_halted_run(world: &RunWorld, cx: &mut TestAppContext) -> String {
+    let run = world.start(true, cx);
+    let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
+    let mut lifecycle = engine.lifecycle();
+    lifecycle
+        .record_end_marker(
+            &run,
+            Event::Verifying {
+                phase: VerifyPhase::Pre,
+            },
+        )
+        .unwrap();
+    lifecycle
+        .record_judged(&run, JudgeVerdict::Halt, "the tests never ran".to_string())
+        .unwrap();
+    assert!(lifecycle.state(&run).unwrap().judge_halt().is_some());
+    run
+}
+
+fn passes(run: &str, cx: &mut TestAppContext) -> Vec<String> {
+    events(run, cx)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Verified {
+                phase: VerifyPhase::Pre,
+                outcome: VerifyOutcome::PassedByPerson { by },
+            } => Some(by),
+            _ => None,
+        })
+        .collect()
+}
+
+// A client window's `workflow: resume` of a run its judge halted travels as `wait` `PassJudge`
+// with the window's person: the writer records the person's pass and resumes the run. A shell
+// claiming the same person cannot attest one, so it is refused with the judge halt's text and
+// the run stays halted. The client writes nothing.
+#[gpui::test]
+async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_person(
+    cx: &mut TestAppContext,
+    client_cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = project();
+    let hosts = TempDir::new().unwrap();
+    let world = RunWorld::new();
+    let lifecycle = world.lifecycle(runner_first(serde_json::json!({ "summary": "done" })));
+    let _host = start_writer_with(&project, &hosts, world.dirs.clone(), lifecycle, cx);
+    let ran = start_client(client_cx);
+    let run = judge_halted_run(&world, cx);
+    let pass = JudgePass {
+        run: run.clone(),
+        task_id: Some(LEAF.to_string()),
+        person: "ana".to_string(),
+    };
+    let command = WaitCommand::pass_judge(pass);
+    assert_eq!(
+        command.payload(),
+        serde_json::json!({ "verb": "pass_judge", "run": run, "person": "ana" })
+    );
+
+    let shell = connect(&project, ClientKind::Cli, client_cx);
+    let refused = client_cx
+        .update(|cx| crate::wait_command::send(&shell, &command, cx))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains(JUDGE_HALT_NEEDS_PERSON),
+        "{refused:#}"
+    );
+    assert!(passes(&run, cx).is_empty());
+    let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
+    let halted = |engine: &WorkflowEngine| {
+        engine
+            .lifecycle()
+            .state(&run)
+            .is_some_and(|state| state.judge_halt().is_some())
+    };
+    assert!(halted(&engine), "the run stays halted by its judge");
+
+    let window = connect(&project, ClientKind::Window, client_cx);
+    let answer = client_cx
+        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .await
+        .unwrap();
+    assert_eq!(answer, crate::wait_command::passed_text(&run));
+    assert_eq!(passes(&run, cx), ["ana"]);
+    let state = engine.lifecycle().state(&run).unwrap();
+    assert!(state.pre_passed);
+    assert!(!state.halted, "the run goes on");
+    assert!(
+        events(&run, cx)
+            .iter()
+            .any(|event| matches!(event, Event::Resumed))
+    );
+
+    // Passed once: a second pass finds no judge halt.
+    let again = client_cx
+        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{again:#}").contains(bongos_workflow::NOT_JUDGE_HALTED),
+        "{again:#}"
+    );
+    assert_eq!(passes(&run, cx), ["ana"]);
     assert!(ran.borrow().is_empty(), "the client's handlers never ran");
 }
 

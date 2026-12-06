@@ -5,9 +5,12 @@
 //! runs, and a drain or a crash stops it with nothing recorded so step A runs again from its
 //! start. A child of the verification tests, sharing their engine and helpers.
 
+use bongos_work_model::commands::Context as WorkContext;
+use bongos_work_model::{Author, PersonAtKeyboard};
 use bongos_workflow_model::{Attention, JudgeVerdict};
 
 use super::*;
+use crate::lifecycle::JUDGE_HALT_NEEDS_PERSON;
 use crate::run_end_checks::{JudgeStep, RunJudge};
 
 /// A workflow like `single` whose success end the judge reads.
@@ -144,7 +147,9 @@ fn judge_can_halt_a_pass_and_the_run_stays_halted_across_a_reload(cx: &mut TestA
     assert_eq!(
         state.attention(),
         Some(Attention::WaitingOnYou(
-            "Waiting on you: judge: the summary claims tests it never ran".to_string()
+            "Waiting on you: judge halted: the summary claims tests it never ran; resume from \
+             a window"
+                .to_string()
         ))
     );
     assert!(first.open_gates(&run).is_empty(), "the end goes no further");
@@ -159,6 +164,190 @@ fn judge_can_halt_a_pass_and_the_run_stays_halted_across_a_reload(cx: &mut TestA
     assert_eq!(judge.calls.get(), 1);
     assert_eq!(judged_count(&world, &run), 1);
     assert!(!reloaded.engine.lifecycle().state(&run).unwrap().pre_passed);
+}
+
+/// The person at this process's keyboard, as a window's `workflow: resume` builds them.
+fn person() -> Author {
+    WorkContext::at_keyboard(PersonAtKeyboard::for_test()).author
+}
+
+/// A person read back from another process: a claim, as the command line's author is.
+fn claimed_person() -> Author {
+    serde_json::from_value(serde_json::json!({ "kind": "person", "name": "ana" })).unwrap()
+}
+
+/// The persons who passed a phase in the log, in order.
+fn passed_by(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Verified {
+                phase: VerifyPhase::Pre,
+                outcome: VerifyOutcome::PassedByPerson { by },
+            } => Some(by.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A run its judge halted, with its engine, checks and judge.
+fn judge_halted(world: &World, cx: &mut TestAppContext) -> (Linked, String, Checks, Rc<FakeJudge>) {
+    let checks = Checks::register(cx);
+    let judge = FakeJudge::register(cx);
+    judge.answer(JudgeVerdict::Halt, "the summary claims tests it never ran");
+    let linked = first(world, auto_runner(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    assert_eq!(linked.status(&run), RunStatus::Halted);
+    (linked, run, checks, judge)
+}
+
+// A person's `workflow: resume` of a run its judge halted records their pass as
+// `Verified { Pre, PassedByPerson }` and the end goes on at the merge, with no second Pre and no
+// second judge call.
+#[gpui::test]
+fn judge_halt_a_persons_resume_passes_it_with_no_second_judge_call(cx: &mut TestAppContext) {
+    let world = judged_world();
+    let (linked, run, checks, judge) = judge_halted(&world, cx);
+    let person = person();
+
+    cx.update(|cx| linked.engine.resume_as(&run, &person, cx))
+        .unwrap();
+    linked.drive(cx);
+    assert_eq!(
+        passed_by(&logged(&world, &run)),
+        std::slice::from_ref(&person.name)
+    );
+    assert_eq!(
+        trail(&logged(&world, &run)),
+        [
+            "verifying Pre",
+            "judged Halt",
+            "verified Pre",
+            "gate @merge"
+        ]
+    );
+    let state = linked.engine.lifecycle().state(&run).unwrap();
+    assert!(state.pre_passed);
+    assert_eq!(state.judge_halt(), None);
+    linked.approve(&run, MERGE_GATE, cx);
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+    assert_eq!(judge.calls.get(), 1, "the judge never runs again");
+    assert_eq!(checks.journal(), ["pre", "hook", "post"]);
+    assert_eq!(judged_count(&world, &run), 1);
+}
+
+// A resume of a run its judge halted by anyone but a person at a window (the command line's
+// claimed person, an agent, a workflow run, the healer, or a plain resume) is refused with the
+// one text; the run stays halted, waiting on a person, and nothing is appended.
+#[gpui::test]
+fn judge_halt_a_resume_by_anyone_but_a_person_is_refused(cx: &mut TestAppContext) {
+    let world = judged_world();
+    let (linked, run, checks, judge) = judge_halted(&world, cx);
+    let before = logged(&world, &run);
+
+    for author in [
+        claimed_person(),
+        Author::agent("claude"),
+        Author::workflow("single"),
+        Author::healer("healer"),
+    ] {
+        let refused = cx
+            .update(|cx| linked.engine.resume_as(&run, &author, cx))
+            .unwrap_err();
+        assert_eq!(refused.to_string(), JUDGE_HALT_NEEDS_PERSON, "{author:?}");
+    }
+    let refused = cx.update(|cx| linked.engine.resume(&run, cx)).unwrap_err();
+    assert_eq!(refused.to_string(), JUDGE_HALT_NEEDS_PERSON);
+    linked.drive(cx);
+
+    assert_eq!(logged(&world, &run), before, "nothing is appended");
+    assert_eq!(linked.status(&run), RunStatus::Halted);
+    let state = linked.engine.lifecycle().state(&run).unwrap();
+    assert_eq!(
+        state.attention(),
+        Some(Attention::WaitingOnYou(
+            "Waiting on you: judge halted: the summary claims tests it never ran; resume from \
+             a window"
+                .to_string()
+        ))
+    );
+    assert_eq!(judge.calls.get(), 1);
+    assert_eq!(checks.journal(), ["pre"]);
+}
+
+// A crash right after a person's pass is recorded (before its `Resumed`): the reloaded run is
+// halted but no longer by its judge, and its resume goes on at the merge with neither Pre nor the
+// judge run again.
+#[gpui::test]
+fn judge_halt_a_crash_after_the_persons_pass_runs_neither_pre_nor_the_judge_again(
+    cx: &mut TestAppContext,
+) {
+    let world = judged_world();
+    let (linked, run, checks, judge) = judge_halted(&world, cx);
+    cx.update(|cx| linked.engine.resume_as(&run, &person(), cx))
+        .unwrap();
+    linked.drive(cx);
+    cut_after(&world, &run, |event| {
+        matches!(
+            event,
+            Event::Verified {
+                outcome: VerifyOutcome::PassedByPerson { .. },
+                ..
+            }
+        )
+    });
+
+    let reloaded = reload(&world, linked.writes.clone(), cx);
+    assert_eq!(reloaded.status(&run), RunStatus::Halted);
+    let state = reloaded.engine.lifecycle().state(&run).unwrap();
+    assert!(state.pre_passed);
+    assert_eq!(state.judge_halt(), None);
+    assert_eq!(judge.calls.get(), 1);
+    assert_eq!(checks.journal(), ["pre"]);
+
+    cx.update(|cx| reloaded.engine.resume(&run, cx)).unwrap();
+    reloaded.drive(cx);
+    reloaded.approve(&run, MERGE_GATE, cx);
+    assert_eq!(reloaded.status(&run), RunStatus::Succeeded);
+    assert_eq!(judge.calls.get(), 1, "the judge never runs again");
+    assert_eq!(checks.calls("pre"), 1, "nor does Pre");
+    assert_eq!(judged_count(&world, &run), 1);
+    assert_eq!(passed_by(&logged(&world, &run)).len(), 1);
+}
+
+// With the judge off (the default) no run is judge-halted: a halted run is resumed by a plain
+// resume as before, and a person's resume records no pass.
+#[gpui::test]
+fn judge_off_a_resume_is_unchanged(cx: &mut TestAppContext) {
+    let world = World::new();
+    let checks = Checks::register(cx);
+    let judge = FakeJudge::register(cx);
+    let linked = first(&world, auto_runner(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+    assert_eq!(linked.open_gates(&run).len(), 1);
+
+    for author in [None, Some(person())] {
+        cx.update(|cx| linked.engine.halt(&run, cx)).unwrap();
+        linked.drive(cx);
+        assert_eq!(linked.status(&run), RunStatus::Halted);
+        let state = linked.engine.lifecycle().state(&run).unwrap();
+        assert_eq!(state.judge_halt(), None);
+        match &author {
+            None => cx.update(|cx| linked.engine.resume(&run, cx)).unwrap(),
+            Some(author) => cx
+                .update(|cx| linked.engine.resume_as(&run, author, cx))
+                .unwrap(),
+        }
+        linked.drive(cx);
+        assert_ne!(linked.status(&run), RunStatus::Halted);
+    }
+    linked.approve(&run, MERGE_GATE, cx);
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+    assert_eq!(judge.calls.get(), 0);
+    assert_eq!(checks.calls("pre"), 1);
+    assert!(passed_by(&logged(&world, &run)).is_empty());
 }
 
 #[gpui::test]

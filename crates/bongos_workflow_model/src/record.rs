@@ -71,6 +71,16 @@ pub struct Judgment {
     pub why: String,
 }
 
+impl Judgment {
+    /// What a run this judgment halted waits on a person for.
+    pub fn halt_text(&self) -> String {
+        format!(
+            "Waiting on you: judge halted: {}; resume from a window",
+            self.why
+        )
+    }
+}
+
 /// One node instance: the node, the fan-out branch it runs in (outermost fan first, as `(fan node,
 /// item index)` pairs) and its pass (1 for the first, counted up by loops).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1628,12 +1638,13 @@ impl RunState {
         self.cancelled || matches!(self.ended, Some((EndState::Succeeded, _)))
     }
 
-    /// The judge's halt the run is still halted on: its last `Judged` said `halt` and nothing
-    /// resumed it since.
+    /// The judge's halt the run is still halted on: its last `Judged` said `halt`, nothing
+    /// resumed it since and no person passed it (`Verified { Pre, PassedByPerson }`, which a
+    /// crash may leave before the `Resumed` that follows it).
     pub fn judge_halt(&self) -> Option<&Judgment> {
-        self.judged
-            .as_ref()
-            .filter(|judgment| self.halted && judgment.verdict == JudgeVerdict::Halt)
+        self.judged.as_ref().filter(|judgment| {
+            self.halted && !self.pre_passed && judgment.verdict == JudgeVerdict::Halt
+        })
     }
 
     /// The last finished try of `key`.
@@ -1686,10 +1697,7 @@ impl RunState {
             return Some(Attention::WaitingOnYou(wait.text(key.as_ref())));
         }
         if let Some(judgment) = self.judge_halt() {
-            return Some(Attention::WaitingOnYou(format!(
-                "Waiting on you: judge: {}",
-                judgment.why
-            )));
+            return Some(Attention::WaitingOnYou(judgment.halt_text()));
         }
         if let Some((key, wait)) = self.env_waits.iter().next() {
             return Some(Attention::WaitingOnEnvironment(wait.text(key.as_ref())));

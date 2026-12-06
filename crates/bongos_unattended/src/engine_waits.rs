@@ -9,7 +9,7 @@ use bongos_lanes_model::LaneId;
 use bongos_project_repo::ProjectRepo;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
-use bongos_workflow_model::ClearedBy;
+use bongos_workflow_model::{ClearedBy, RunState};
 use gpui::{App, AppContext as _, Task};
 
 use crate::participant::{Asked, ProbeTarget, WaitProbes};
@@ -36,6 +36,13 @@ pub(crate) fn repo_of(project: &str, cx: &App) -> Option<ProjectRepo> {
 /// The runs of `project` live in this process's engine that wait on the environment or on a
 /// prerequisite.
 fn waiting_runs(project: &str, cx: &App) -> Vec<String> {
+    runs_where(project, cx, |state| {
+        !state.env_waits.is_empty() || !state.prereq_waits.is_empty()
+    })
+}
+
+/// The runs of `project` live in this process's engine whose state `keep` holds for.
+fn runs_where(project: &str, cx: &App, keep: impl Fn(&RunState) -> bool) -> Vec<String> {
     let (Some(engine), Some(repo)) = (cx.try_global::<WorkflowEngine>(), repo_of(project, cx))
     else {
         return Vec::new();
@@ -43,11 +50,7 @@ fn waiting_runs(project: &str, cx: &App) -> Vec<String> {
     let runs = engine.live_runs_under(&repo.location().files);
     let lifecycle = engine.lifecycle();
     runs.into_iter()
-        .filter(|run| {
-            lifecycle
-                .state(run)
-                .is_some_and(|state| !state.env_waits.is_empty() || !state.prereq_waits.is_empty())
-        })
+        .filter(|run| lifecycle.state(run).is_some_and(|state| keep(&state)))
         .collect()
 }
 
@@ -218,7 +221,13 @@ pub fn keep_run_waits(project: &str, cx: &mut App) {
         return;
     };
     let mut live = std::collections::BTreeSet::new();
-    for run in waiting_runs(project, cx) {
+    // A run its judge halted keeps its one notice while it stays halted.
+    let kept = runs_where(project, cx, |state| {
+        !state.env_waits.is_empty()
+            || !state.prereq_waits.is_empty()
+            || state.judge_halt().is_some()
+    });
+    for run in kept {
         let Some(state) = engine.lifecycle().state(&run) else {
             continue;
         };

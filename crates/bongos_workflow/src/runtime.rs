@@ -63,7 +63,9 @@ use std::sync::Arc;
 
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
-use bongos_workflow_model::record::{JudgeVerdict, RoutedTry, RunningNode, StartedBy};
+use bongos_workflow_model::record::{
+    JudgeVerdict, RoutedTry, RunningNode, StartedBy, VerifyOutcome, VerifyPhase,
+};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
@@ -1597,6 +1599,39 @@ impl<R: Runner> Runtime<R> {
         }
         self.requeue(index);
         Ok(keys)
+    }
+
+    /// Passes the judge's halt of run `id` for the person `by`, then resumes it
+    /// ([`Self::resume`]): `Verified { Pre, PassedByPerson { by } }` is written first, so the
+    /// run's success end goes on after its checks before the advance and neither they nor the
+    /// judge run again, even when a crash comes before the `Resumed`. The caller decides who
+    /// may pass it; refused when the run is not halted by its judge.
+    pub fn pass_judge_halt(&mut self, id: &str, by: &str) -> Result<Vec<NodeKey>, RuntimeError> {
+        let index = self.live(id)?;
+        if self.draining {
+            return Err(RuntimeError::Draining);
+        }
+        let state = self.runs[index].state();
+        if state.judge_halt().is_none() {
+            return Err(RuntimeError::Io(format!(
+                "run {id} is not halted by its judge"
+            )));
+        }
+        if let Some((_, cost)) = cap_crossing(&state, self.limits.run_max_cost_usd) {
+            return Err(RuntimeError::OverCap {
+                run: id.to_string(),
+                cost,
+            });
+        }
+        self.runs[index]
+            .try_append(Event::Verified {
+                phase: VerifyPhase::Pre,
+                outcome: VerifyOutcome::PassedByPerson { by: by.to_string() },
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!("could not record the pass of run {id}: {error}"))
+            })?;
+        self.resume(id)
     }
 
     /// Starts a new try of `key` now (a retry step) and queues the run for a slot. On a failed

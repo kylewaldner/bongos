@@ -17,7 +17,7 @@ use anyhow::{Result, anyhow, bail};
 use bongos_engine_host::{EngineAccess, EngineAccesses, HostCommands, HostHandler, MOVING_REFUSAL};
 use bongos_project_repo::PeerIdentity;
 use bongos_work::OpenProjectRepos;
-use bongos_workflow::WorkflowEngine;
+use bongos_workflow::{InstalledJudgePass, JudgePass, WorkflowEngine};
 use bongos_workflow_model::NodeKey;
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, AppContext as _, Context, Task, Window, actions};
@@ -77,6 +77,14 @@ pub enum WaitCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
+    /// Take `run` on past its judge's halt as `person`, a client window's `workflow: resume`:
+    /// recorded as the person's pass (`Verified { Pre, PassedByPerson }`), then resumed. Only a
+    /// peer that may attest a person is believed; anyone else is refused.
+    PassJudge {
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
 }
 
 /// Who a command is recorded as coming from when no person is attested (the command line, or a
@@ -96,6 +104,14 @@ impl WaitCommand {
     /// The command as the payload of `EngineAccess::extension`.
     pub fn payload(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    /// The `PassJudge` a client window sends for its `workflow: resume` of a judge-halted run.
+    pub fn pass_judge(pass: JudgePass) -> Self {
+        Self::PassJudge {
+            run: pass.run,
+            person: Some(pass.person),
+        }
     }
 }
 
@@ -129,6 +145,7 @@ fn sync_palette(cx: &mut App) {
 pub fn register_host_command(cx: &mut App) {
     let handler: HostHandler = Rc::new(|payload, peer, cx| handle(payload, peer, cx));
     HostCommands::register(WAIT_NAMESPACE, handler, cx);
+    InstalledJudgePass::install(Rc::new(send_judge_pass), cx);
 }
 
 /// The project the command being served is for: the one the host dispatches it for, else the
@@ -205,7 +222,51 @@ fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Valu
             )
             .map(|message| json!({ "message": message })),
         ),
+        WaitCommand::PassJudge { run, person } => Task::ready(
+            pass_judge(&run, person.as_deref(), peer, cx)
+                .map(|message| json!({ "message": message })),
+        ),
     }
+}
+
+/// What a passed judge halt says.
+pub fn passed_text(run: &str) -> String {
+    format!("Passed the judge's halt of run {run}; it goes on")
+}
+
+/// Takes `run` on past its judge's halt for the person `peer` names, in this process's engine
+/// (the writer's): believed only when `peer` may attest a person.
+pub fn pass_judge(
+    run: &str,
+    person: Option<&str>,
+    peer: &PeerIdentity,
+    cx: &mut App,
+) -> Result<String> {
+    let engine = engine(cx)?;
+    engine
+        .pass_judge_for_peer(&run.to_string(), person, peer, cx)
+        .map_err(|refusal| anyhow!("{refusal}"))?;
+    Ok(passed_text(run))
+}
+
+/// Sends a client window's `workflow: resume` of a run its judge halted to the writer of the
+/// run's project as `wait` `PassJudge`: the window writes nothing itself.
+pub fn send_judge_pass(pass: JudgePass, cx: &mut App) -> Task<Result<String>> {
+    let Some(access) = access_for(pass.task_id.as_deref(), cx) else {
+        return Task::ready(Err(anyhow!("no engine host serves this project")));
+    };
+    send(&access, &WaitCommand::pass_judge(pass), cx)
+}
+
+/// The access of the project `task_id` belongs to, else of the only project open.
+fn access_for(task_id: Option<&str>, cx: &App) -> Option<EngineAccess> {
+    let Some(task_id) = task_id else {
+        return EngineAccesses::only(cx);
+    };
+    let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
+    let task = tree.task_by_id(task_id)?;
+    let repo = bongos_work::project_repo_of(task, cx)?;
+    EngineAccesses::get(&repo.location().id, cx)
 }
 
 /// The key `named` of `run`, else the only one of `keys`; `what` names the keys in a refusal.
