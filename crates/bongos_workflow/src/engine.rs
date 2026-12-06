@@ -3045,7 +3045,13 @@ impl WorkflowEngine {
                         // The advance may have happened before a crash or a wait: exactly the
                         // todo `Advancing` named, and only while it is still open.
                         Some(todo_id) => Box::new(move |tree, ctx| {
-                            task_link::advance_if_open(tree, ctx, &task_id, todo_id.as_deref())
+                            task_link::advance_if_open(
+                                tree,
+                                ctx,
+                                &task_id,
+                                todo_id.as_deref(),
+                                &todo,
+                            )
                         }),
                         None => Box::new(move |tree, ctx| {
                             task_link::complete_change(tree, ctx, &task_id, &todo)

@@ -1167,11 +1167,23 @@ fn verify_a_reload_after_advancing_a_todo_with_no_id_advances_nothing(cx: &mut T
     drop(first);
 
     // The todo is still open at the reload: with no id nothing tells it from another todo put
-    // at its place, so nothing is advanced.
+    // at its place, so nothing is advanced, and the task's history says so for a person.
     let writes = MemoryWrites::new(world.tree.clone());
     let reloaded = reload(&world, writes.clone(), cx);
     assert_eq!(reloaded.status(&run), RunStatus::Succeeded);
-    assert!(writes.changes.lock().unwrap().is_empty());
+    let changes = writes.changes.lock().unwrap().clone();
+    assert_eq!(changes.len(), 1, "only the note");
+    assert_eq!(
+        changes[0].entry.event,
+        crate::task_link::RUN_ADVANCE_UNKNOWN
+    );
+    assert!(
+        changes[0]
+            .entry
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("no id"))
+    );
     assert_eq!(writes.todo_states()[1].1, TodoState::Open);
     assert_eq!(checks.calls("post"), 2);
 }

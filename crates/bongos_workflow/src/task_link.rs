@@ -52,6 +52,9 @@ pub const TODO_MOVED: &str = "todo moved or done by hand";
 pub const RUN_STARTED: &str = "run started";
 pub const RUN_FAILED: &str = "run failed";
 pub const RUN_CANCELLED: &str = "run cancelled";
+/// The history event of a run whose todo had no id when it was advanced and the run was
+/// reloaded after: nothing tells whether that todo was advanced, so a person looks.
+pub const RUN_ADVANCE_UNKNOWN: &str = "run advance unknown";
 
 /// `workflow:<name>`.
 pub fn by(workflow: &str) -> String {
@@ -239,18 +242,33 @@ pub fn todo_id(task: Option<&Task>, todo: &TodoRef) -> Option<String> {
 /// come before or after its write: that todo (by `todo_id`) is advanced when it is still open,
 /// and the change is refused with [`ALREADY_ADVANCED`] when it is not. Never another todo, even
 /// one of the same name: with no id nothing tells the run's todo from one put at its place
-/// since (after a person let a moved todo go, say), so it is refused as advanced: a todo left
-/// open by a crash right after `Advancing` stays open for a person rather than the run advancing
-/// the wrong one.
+/// since (after a person let a moved todo go, say), so nothing is advanced: when an open todo
+/// of the run's (`todo`, [`locate_todo`]) is there, the change is only `run advance unknown` in
+/// the task's history, so a todo left open by a crash right after `Advancing` is noted for a
+/// person rather than the run advancing the wrong one; with none it is refused as advanced.
 pub fn advance_if_open(
     tree: &WorkTree,
     ctx: &Context,
     task_id: &str,
     todo_id: Option<&str>,
+    todo: &TodoRef,
 ) -> Outcome {
     let task = tree
         .task_by_id(task_id)
         .ok_or_else(|| format!("no task {task_id} is loaded"))?;
+    if todo_id.is_none() && locate_todo(task, todo).is_some() {
+        return commands::record_event(
+            tree,
+            ctx,
+            task_id,
+            RUN_ADVANCE_UNKNOWN,
+            Some(
+                "the run's todo had no id; check whether it was advanced and advance it by hand \
+                 if not"
+                    .to_string(),
+            ),
+        );
+    }
     let todos = task
         .file
         .as_ref()
