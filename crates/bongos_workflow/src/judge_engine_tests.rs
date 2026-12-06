@@ -214,7 +214,10 @@ fn judge_halt_a_persons_resume_passes_it_with_no_second_judge_call(cx: &mut Test
     cx.update(|cx| linked.engine.resume_as(&run, &person, cx))
         .unwrap();
     linked.drive(cx);
-    assert_eq!(passed_by(&logged(&world, &run)), [person.name.clone()]);
+    assert_eq!(
+        passed_by(&logged(&world, &run)),
+        std::slice::from_ref(&person.name)
+    );
     assert_eq!(
         trail(&logged(&world, &run)),
         [
