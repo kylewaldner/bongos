@@ -60,7 +60,9 @@ pub mod worktrees;
 use ::settings::Settings as _;
 use gpui::App;
 
-pub use actions::{WorkflowToast, action_types, init_palette, register, workflow};
+pub use actions::{
+    WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
+};
 pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
