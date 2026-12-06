@@ -1,6 +1,11 @@
+use futures::executor::block_on;
 use serde_json::json;
 
-use crate::api::{ApiError, ChildrenPage, NewBlock};
+use crate::api::{
+    ApiError, ChildrenPage, MAX_TREE_BLOCKS, NewBlock, fetch_tree, fetch_tree_capped,
+};
+use crate::fake::FakeNotion;
+use crate::id::BlockId;
 use crate::types::{BlockKind, RichText};
 
 fn error(status: u16, code: &str, message: &str) -> Vec<u8> {
@@ -221,4 +226,52 @@ fn children_pages_read_the_cursor() {
             .unwrap();
     assert!(!last.has_more());
     assert!(ChildrenPage::from_json(&json!({})).is_err());
+}
+
+fn seeded(count: usize) -> (FakeNotion, crate::id::PageId) {
+    let fake = FakeNotion::new();
+    let page = fake.add_page("Big");
+    let blocks = (0..count)
+        .map(|_| NewBlock::new(BlockKind::Paragraph))
+        .collect();
+    fake.add_blocks(&BlockId::from(&page), blocks);
+    (fake, page)
+}
+
+#[test]
+fn a_tree_over_the_cap_is_too_large_and_stops_reading() {
+    let (fake, page) = seeded(250);
+    let result = block_on(fetch_tree_capped(&fake, &page, 150));
+    assert_eq!(result, Err(ApiError::TooLarge));
+    // The page, then two pages of children: the count passed the cap on the second.
+    assert_eq!(fake.calls().len(), 3);
+
+    let (fake, page) = seeded(200);
+    let tree = block_on(fetch_tree_capped(&fake, &page, 200)).unwrap();
+    assert_eq!(tree.blocks.len(), 200);
+}
+
+#[test]
+fn the_cap_counts_nested_blocks() {
+    let fake = FakeNotion::new();
+    let page = fake.add_page("Nested");
+    let mut parent = NewBlock::new(BlockKind::BulletedListItem);
+    parent.children = (0..10)
+        .map(|_| NewBlock::new(BlockKind::Paragraph))
+        .collect();
+    fake.add_blocks(&BlockId::from(&page), vec![parent]);
+    assert!(block_on(fetch_tree_capped(&fake, &page, 11)).is_ok());
+    assert_eq!(
+        block_on(fetch_tree_capped(&fake, &page, 10)),
+        Err(ApiError::TooLarge)
+    );
+}
+
+#[test]
+fn a_page_over_ten_thousand_blocks_is_too_large() {
+    assert_eq!(MAX_TREE_BLOCKS, 10_000);
+    let (fake, page) = seeded(MAX_TREE_BLOCKS + 1);
+    assert_eq!(block_on(fetch_tree(&fake, &page)), Err(ApiError::TooLarge));
+    // The page, then 101 pages of children; the last one passed the cap.
+    assert_eq!(fake.calls().len(), 102);
 }
