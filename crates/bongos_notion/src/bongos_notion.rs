@@ -7,12 +7,14 @@
 mod actions;
 pub mod bridge;
 mod client;
+pub mod diff_view;
 pub mod docs_home;
 pub mod errors;
 pub mod pull;
 mod settings;
 pub mod sync;
 mod token;
+pub mod visibility;
 
 use std::sync::Arc;
 
@@ -25,12 +27,14 @@ pub use client::{
     ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, OVERRIDE_ENV,
     REQUEST_SPACING, TIMEOUT, resolve_endpoint,
 };
+pub use diff_view::{RemoteChanges, open_diff_view, remote_changes};
 pub use docs_home::{GIT_HOME_MESSAGE, require_notion_home};
 pub use settings::{NotionSettings, notion_enabled};
 pub use token::{
     CREDENTIAL_URL, CREDENTIAL_USER, ClientFactory, ENV_VAR, NO_TOKEN_MESSAGE, SetTokenModal,
     Token, install_client_factory, read_token, token_is_set, with_token,
 };
+pub use visibility::{CONFIRM_HOST, Confirmation, confirm_human_only};
 #[cfg(any(test, feature = "test-support"))]
 pub use token::{install_credentials_provider, install_env};
 
@@ -60,6 +64,8 @@ mod actions_tests;
 #[cfg(test)]
 mod client_tests;
 #[cfg(test)]
+mod diff_view_tests;
+#[cfg(test)]
 mod docs_home_tests;
 #[cfg(test)]
 mod pull_tests;
@@ -67,3 +73,5 @@ mod pull_tests;
 mod sync_tests;
 #[cfg(test)]
 mod token_tests;
+#[cfg(test)]
+mod visibility_tests;
