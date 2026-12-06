@@ -570,7 +570,10 @@ async fn a_new_note_never_takes_a_name_the_manifest_still_lists(cx: &mut TestApp
         store.read_with(cx, |store, _| {
             store
                 .snapshot()
-                .and_then(|tree| tree.task_by_dir(&leaf_dir).map(|task| task.artifacts.is_some()))
+                .and_then(|tree| {
+                    tree.task_by_dir(&leaf_dir)
+                        .map(|task| task.artifacts.is_some())
+                })
                 .unwrap_or(false)
         })
     })

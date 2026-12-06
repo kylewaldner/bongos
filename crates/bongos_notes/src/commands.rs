@@ -446,10 +446,7 @@ fn ask_link_url(scope: Scope, window: &mut Window, cx: &mut App) {
         .filter(|text| is_notion(text));
     let mut session = Session::string(URL_HOST, "Link URL: ")
         .inline()
-        .accept(
-            is_openable_url,
-            "Only http and https links can be added",
-        )
+        .accept(is_openable_url, "Only http and https links can be added")
         .on_confirm(move |outcome, window, cx| {
             if let Outcome::Input(url) = outcome {
                 ask_link_title(target, url.trim().to_string(), window, cx);

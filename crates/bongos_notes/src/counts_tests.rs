@@ -473,7 +473,12 @@ async fn the_default_note_is_marked_in_the_counted_entries(cx: &mut TestAppConte
     seed_dirs(&fs).await;
     write(&fs, format!("{LEAF}/notes/a.md"), "# A\n").await;
     write(&fs, format!("{LEAF}/notes/b.md"), "# B\n").await;
-    write(&fs, format!("{LEAF}/notes/.notes.toml"), "default = \"b.md\"\n").await;
+    write(
+        &fs,
+        format!("{LEAF}/notes/.notes.toml"),
+        "default = \"b.md\"\n",
+    )
+    .await;
     let counts = counts_on(&fs, tree(), cx);
     let defaults: Vec<(String, bool)> = counts.read_with(cx, |counts, _| {
         counts
