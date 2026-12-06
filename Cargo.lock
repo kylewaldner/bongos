@@ -3095,7 +3095,11 @@ name = "bongos_notion"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_minibuffer",
+ "bongos_notes",
  "bongos_notion_model",
+ "bongos_work",
+ "bongos_work_model",
  "command_palette_hooks",
  "credentials_provider",
  "editor",

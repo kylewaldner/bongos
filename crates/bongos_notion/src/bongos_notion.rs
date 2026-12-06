@@ -5,6 +5,7 @@
 //! documents with a command in flight; its gate is open only inside a command.
 
 mod actions;
+pub mod docs_home;
 mod settings;
 pub mod sync;
 mod token;
@@ -15,6 +16,7 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
+pub use docs_home::{GIT_HOME_MESSAGE, require_notion_home};
 pub use settings::{NotionSettings, notion_enabled};
 pub use token::{
     CREDENTIAL_URL, CREDENTIAL_USER, ClientFactory, ENV_VAR, NO_TOKEN_MESSAGE, SetTokenModal,
@@ -28,10 +30,13 @@ pub use token::{install_credentials_provider, install_env};
 pub fn init(cx: &mut App) {
     NotionSettings::register(cx);
     sync::NotionSync::init(cx, Arc::new(sync::UnconfiguredNotion));
+    docs_home::install_probe(cx);
 }
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod docs_home_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
