@@ -15,6 +15,7 @@ use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
 use crate::settings::notion_enabled;
+use crate::token;
 
 /// Actions in the `notion` namespace.
 pub mod notion {
@@ -126,10 +127,28 @@ fn register_gated<A: Action>(workspace: &mut Workspace, _name: &'static str) {
     });
 }
 
+/// Registers the handler of `A` that runs `handler` while `notion.enabled` is true and shows the
+/// off toast while it is false.
+fn register_direct<A: Action>(
+    workspace: &mut Workspace,
+    _name: &'static str,
+    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
+        if !notion_enabled(cx) {
+            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            return;
+        }
+        #[cfg(test)]
+        cx.set_global(LastHandled(_name));
+        handler(workspace, window, cx);
+    });
+}
+
 /// Registers the handlers of the sync's actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_gated::<notion::SetToken>(workspace, "notion::SetToken");
-    register_gated::<notion::ClearToken>(workspace, "notion::ClearToken");
+    register_direct::<notion::SetToken>(workspace, "notion::SetToken", token::set_token);
+    register_direct::<notion::ClearToken>(workspace, "notion::ClearToken", token::clear_token);
     register_gated::<notion::Pull>(workspace, "notion::Pull");
     register_gated::<notion::Push>(workspace, "notion::Push");
     register_gated::<notion::NewPage>(workspace, "notion::NewPage");

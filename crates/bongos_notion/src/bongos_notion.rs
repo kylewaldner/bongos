@@ -7,6 +7,7 @@
 mod actions;
 mod settings;
 pub mod sync;
+mod token;
 
 use std::sync::Arc;
 
@@ -15,6 +16,12 @@ use gpui::App;
 
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
 pub use settings::{NotionSettings, notion_enabled};
+#[cfg(any(test, feature = "test-support"))]
+pub use token::{install_credentials_provider, install_env};
+pub use token::{
+    CREDENTIAL_URL, CREDENTIAL_USER, ClientFactory, ENV_VAR, NO_TOKEN_MESSAGE, SetTokenModal,
+    Token, install_client_factory, read_token, token_is_set, with_token,
+};
 
 /// Registers the `notion` settings and creates the sync state with an API that refuses every
 /// request until a client is installed. Call before [`init_palette`].
@@ -27,3 +34,5 @@ pub fn init(cx: &mut App) {
 mod actions_tests;
 #[cfg(test)]
 mod sync_tests;
+#[cfg(test)]
+mod token_tests;
