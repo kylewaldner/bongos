@@ -5,6 +5,7 @@ pub mod decisions;
 pub mod env;
 pub mod hook;
 pub mod policy;
+pub mod prereq;
 pub mod routing;
 pub mod secrets;
 pub mod stop_list;
@@ -21,6 +22,8 @@ mod hook_tests;
 mod perf_tests;
 #[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod prereq_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]

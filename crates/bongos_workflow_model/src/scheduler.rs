@@ -367,6 +367,7 @@ pub fn step(
         || !state.env_waits.is_empty()
         || !state.questions.is_empty()
         || !state.blocked.is_empty()
+        || !state.prereq_waits.is_empty()
     {
         return Vec::new();
     }

@@ -3355,6 +3355,7 @@ dependencies = [
 name = "bongos_unattended_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
  "regex",

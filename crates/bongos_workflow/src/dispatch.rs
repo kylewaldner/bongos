@@ -55,6 +55,11 @@ pub struct RunnerSnapshot {
     /// The texts appended to an agent's system file by whether the run is unattended; empty until
     /// the app fills them.
     pub unattended_texts: UnattendedTexts,
+    /// The texts of runs whose project replaces the shipped ones, by run id; a run with no entry
+    /// takes [`Self::unattended_texts`].
+    pub run_texts: BTreeMap<String, UnattendedTexts>,
+    /// Whether node schemas offer `bongos_prerequisite` (`unattended_runs.enabled`).
+    pub prerequisite: bool,
     /// The routing table landed for each run's project, by run id, while a routing source is set
     /// ([`crate::model_routing::RoutingSeam`]); a run with no entry is not routed.
     pub routing: BTreeMap<String, crate::model_routing::LandedRouting>,
@@ -66,6 +71,9 @@ pub struct RunnerSnapshot {
 pub struct UnattendedTexts {
     pub unattended: String,
     pub attended: String,
+    /// The text about `bongos_prerequisite`, appended after the other only while
+    /// [`RunnerSnapshot::prerequisite`] is on.
+    pub prerequisite: String,
 }
 
 impl UnattendedTexts {
@@ -80,6 +88,12 @@ impl UnattendedTexts {
 }
 
 impl RunnerSnapshot {
+    /// The texts explaining the engine-owned fields to the agents of `run`: its project's, else
+    /// the shipped ones.
+    pub fn texts_for(&self, run: &str) -> &UnattendedTexts {
+        self.run_texts.get(run).unwrap_or(&self.unattended_texts)
+    }
+
     /// The effective `workflows.programs.unsandboxed` mode of `run`: the user setting, or
     /// `Refuse` when the run's project refuses, whatever the setting.
     pub fn unsandboxed_mode(&self, run: &str) -> Mode {

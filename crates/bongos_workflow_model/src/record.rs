@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::env::EnvEdit;
 use crate::failure::{Failure, FailureClass, FailureReason};
 use crate::inputs::InputValue;
+use crate::prereq::{PrereqCleared, PrereqReport, PrereqWait, REACHED_HEADER};
 
 /// The `schema` of `run.toml` this crate writes.
 pub const RUN_SCHEMA: u32 = 1;
@@ -451,6 +452,22 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "is_false")]
         rerun: bool,
     },
+    /// The try of `key` reported a prerequisite (its `bongos_prerequisite`): the step parks with
+    /// no process, no session and no run slot until the target arrives. Not a failure: the try
+    /// is not retried and does not count against `retries`. Appended after the try's finish.
+    PrereqWaitStarted {
+        key: NodeKey,
+        wait: PrereqWait,
+    },
+    /// The prerequisite wait at `key` is over: the key resumes its session told `text`, or
+    /// reruns with `text` under "Prerequisite reached:" when it cannot (a program node reruns
+    /// from its start). A second clear finds no open wait and changes nothing.
+    PrereqWaitCleared {
+        key: NodeKey,
+        by: PrereqCleared,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+    },
     /// The start preflight refused the start and the run waits on the environment instead of
     /// ending: `trees` is what the start left to make, made once the wait clears. Written just
     /// before the run's own `EnvWaitStarted`, so a reload keeps the wait.
@@ -707,6 +724,17 @@ pub struct Reply {
     pub answered: String,
 }
 
+impl Reply {
+    /// The header `answered` goes under in a new session's prompt: "Prerequisite reached:" for
+    /// a prerequisite that arrived, else "Answered:".
+    pub fn header(&self) -> &'static str {
+        match self.why {
+            ResumeWhy::Prerequisite => REACHED_HEADER,
+            _ => "Answered:",
+        }
+    }
+}
+
 /// The text an unattended try is resumed with after its question became a decision.
 pub fn decision_resume_text(default: &str) -> String {
     format!("This run is unattended. Take `{default}` and continue.")
@@ -776,12 +804,16 @@ pub const CLEANUP_CANCELLED: &str = "cancelled";
 pub enum Attention {
     WaitingOnYou(String),
     WaitingOnEnvironment(String),
+    /// A step waits on another task's output (a prerequisite).
+    WaitingOnWork(String),
 }
 
 impl Attention {
     pub fn text(&self) -> &str {
         match self {
-            Self::WaitingOnYou(text) | Self::WaitingOnEnvironment(text) => text,
+            Self::WaitingOnYou(text)
+            | Self::WaitingOnEnvironment(text)
+            | Self::WaitingOnWork(text) => text,
         }
     }
 }
@@ -1498,6 +1530,14 @@ pub struct RunState {
     pub verify_running: Option<RunningNode>,
     /// The digest of `StartFingerprint`: what the attempt started from.
     pub start_fingerprint: Option<String>,
+    /// The open prerequisite waits, by key (`PrereqWaitStarted`, removed by `PrereqWaitCleared`
+    /// and by a new start of the key).
+    pub prereq_waits: BTreeMap<NodeKey, PrereqWait>,
+    /// How many prerequisites each key reported (its `PrereqWaitStarted` events), cleared waits
+    /// included.
+    pub prereq_reports: BTreeMap<NodeKey, u32>,
+    /// The indices in `finished` of the finishes whose prerequisite report a wait answered.
+    pub prereq_finishes: BTreeSet<usize>,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -1600,10 +1640,41 @@ impl RunState {
         {
             return Some(Attention::WaitingOnYou(wait.text(key.as_ref())));
         }
-        self.env_waits
-            .iter()
+        if let Some((key, wait)) = self.env_waits.iter().next() {
+            return Some(Attention::WaitingOnEnvironment(wait.text(key.as_ref())));
+        }
+        self.prereq_waits
+            .values()
             .next()
-            .map(|(key, wait)| Attention::WaitingOnEnvironment(wait.text(key.as_ref())))
+            .map(|wait| Attention::WaitingOnWork(wait.text()))
+    }
+
+    /// The prerequisite waits the log calls for and does not have yet: a key whose last try
+    /// ended with a result carrying a prerequisite report that no wait answered, and that is
+    /// neither running nor parked already. Empty for a run that ended or was cancelled. What the
+    /// runtime appends while unattended runs are on, also after a crash between a finish and its
+    /// wait.
+    pub fn prereqs_due(&self) -> Vec<(NodeKey, PrereqReport)> {
+        if self.cancelled || self.ended.is_some() {
+            return Vec::new();
+        }
+        let mut last: BTreeMap<&NodeKey, usize> = BTreeMap::new();
+        for (index, finished) in self.finished.iter().enumerate() {
+            last.insert(&finished.key, index);
+        }
+        last.into_iter()
+            .filter(|(key, index)| {
+                !self.prereq_finishes.contains(index)
+                    && !self.running.contains_key(*key)
+                    && !self.interrupted.contains_key(*key)
+                    && !self.prereq_waits.contains_key(*key)
+                    && !self.env_cleared.contains(*key)
+            })
+            .filter_map(|(key, index)| {
+                let report = PrereqReport::from_result(self.finished[index].result.as_ref()?)?;
+                Some((key.clone(), report))
+            })
+            .collect()
     }
 
     /// The environment waits the log calls for and does not have yet, with the failure of each:
@@ -1831,6 +1902,7 @@ fn apply(state: &mut RunState, event: &Event) {
             state.replies.remove(key);
             state.questions.remove(key);
             state.blocked.remove(key);
+            state.prereq_waits.remove(key);
             bump_pass(state, &key.node, key.pass);
             state.running.insert(
                 key.clone(),
@@ -2192,6 +2264,33 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::QuestionHeld { key, question } => {
             state.questions.insert(key.clone(), question.clone());
+        }
+        Event::PrereqWaitStarted { key, wait } => {
+            *state.prereq_reports.entry(key.clone()).or_insert(0) += 1;
+            if let Some(index) = state
+                .finished
+                .iter()
+                .rposition(|finished| &finished.key == key)
+            {
+                state.prereq_finishes.insert(index);
+            }
+            state.env_cleared.remove(key);
+            state.replies.remove(key);
+            state.prereq_waits.insert(key.clone(), wait.clone());
+        }
+        Event::PrereqWaitCleared { key, by: _, text } => {
+            // A second clear finds no open wait and changes nothing.
+            if state.prereq_waits.remove(key).is_some() {
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Prerequisite,
+                        text: text.clone(),
+                        answered: text.clone(),
+                    },
+                );
+                rerun_from_answer(state, key);
+            }
         }
         Event::QuestionAnswered { key, answer, by: _ } => {
             // A second answer finds nothing held and changes nothing.

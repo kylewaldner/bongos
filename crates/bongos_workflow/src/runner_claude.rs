@@ -751,6 +751,18 @@ pub fn classify(
             schema::format_errors(&errors),
         );
     }
+    // A result that reports a prerequisite owes no declared field: it is kept as given, and the
+    // step parks until its rerun gives them.
+    if schema::reports_prerequisite(&node.schema, &value) {
+        let kept: Map<String, Value> = value
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, value)| !value.is_null())
+            .collect();
+        return done(Ok(Value::Object(kept)));
+    }
     let (engine, declared): (Map<String, Value>, Map<String, Value>) = value
         .as_object()
         .cloned()

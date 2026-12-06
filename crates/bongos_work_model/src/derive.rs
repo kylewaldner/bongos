@@ -447,8 +447,10 @@ fn rank(point: UnblockPoint) -> u8 {
     }
 }
 
-/// Whether `target` (not cancelled) has reached `point`.
-fn reached(target: &Task, point: UnblockPoint) -> bool {
+/// Whether `target` has reached `point`. A Cancelled target counts as reached, and a group
+/// counts its cancelled children as reached; a caller that must tell a cancelled target from a
+/// reached one decides Cancelled first.
+pub fn reached(target: &Task, point: UnblockPoint) -> bool {
     if is_cancelled(target) {
         return true;
     }

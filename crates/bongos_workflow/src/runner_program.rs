@@ -713,6 +713,23 @@ pub fn classify(
             ),
         };
     }
+    // A program that reports a prerequisite owes no declared field; the report is kept.
+    if schema::reports_prerequisite(&node.schema, &value) {
+        if let Err(errors) = schema::validate(&node.schema, &value) {
+            return fail(
+                FailureReason::ProgramResultInvalid,
+                schema::format_errors(&errors),
+            );
+        }
+        let field = bongos_workflow_model::prereq::PREREQUISITE_FIELD;
+        return Ok(TypedResult {
+            fields: vec![bongos_workflow_model::TypedField {
+                name: field.to_string(),
+                value: bongos_workflow_model::TypedValue::Data(value[field].clone()),
+                outcome: None,
+            }],
+        });
+    }
     schema::check(&node.schema, &value)
         .or_else(|problems| fail(FailureReason::ProgramResultInvalid, problems))
 }

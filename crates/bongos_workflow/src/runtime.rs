@@ -68,8 +68,8 @@ use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure, FailureReason,
-    LaneRef, Limits, NodeKey, Reply, ResumeWhy, RunState, Tokens, WaitAction, WaitKey, record,
-    replay, scheduler,
+    LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait, Reply, ResumeWhy, RunState,
+    Tokens, WaitAction, WaitKey, record, replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -708,6 +708,7 @@ impl LiveRun {
             || !state.env_waits.is_empty()
             || !state.questions.is_empty()
             || !state.blocked.is_empty()
+            || !state.prereq_waits.is_empty()
             || state.is_over()
         {
             return true;
@@ -726,7 +727,8 @@ impl LiveRun {
     }
 
     /// Whether the run waits for Kyle or the environment, or is done, so it gets no command and
-    /// holds no run slot or session slot: also a run with a held question or a blocked step.
+    /// holds no run slot or session slot: also a run with a held question, a blocked step or a
+    /// step parked on a prerequisite.
     fn is_held(state: &RunState) -> bool {
         state.cancelled
             || state.ended.is_some()
@@ -736,6 +738,7 @@ impl LiveRun {
             || !state.env_waits.is_empty()
             || !state.questions.is_empty()
             || !state.blocked.is_empty()
+            || !state.prereq_waits.is_empty()
     }
 
     /// Whether the run is held only on its ask to run without the OS sandbox: every held key is
@@ -2897,6 +2900,20 @@ impl<R: Runner> Runtime<R> {
     /// resumed session was lost, `SessionLost`.
     fn append_finish(&mut self, index: usize, finish: Finish) {
         let (result, failure) = match finish.outcome {
+            // A prerequisite reported beside a stop or a question is a definition failure.
+            Ok(value)
+                if self.env_waits
+                    && bongos_workflow_model::prereq::more_than_one_report(&value) =>
+            {
+                (
+                    None,
+                    Some(Failure::new(
+                        FailureReason::NodeOutputInvalid,
+                        Some(finish.key.clone()),
+                        bongos_workflow_model::prereq::MORE_THAN_ONE_REPORT,
+                    )),
+                )
+            }
             Ok(value) => (Some(value), None),
             Err(failure) => (None, Some(failure)),
         };
@@ -3173,7 +3190,72 @@ impl<R: Runner> Runtime<R> {
     fn run_held(&self, index: usize, state: &RunState) -> bool {
         let run = &self.runs[index];
         run.held(state)
-            || (self.env_waits && (!run.gate_waits.is_empty() || !state.env_waits_due().is_empty()))
+            || (self.env_waits
+                && (!run.gate_waits.is_empty()
+                    || !state.env_waits_due().is_empty()
+                    || !state.prereqs_due().is_empty()))
+    }
+
+    /// Appends the prerequisite wait each run's log calls for ([`RunState::prereqs_due`]), made
+    /// by `wait_for` from the run, the key and its report; each such run stays held (no command,
+    /// no run slot, no session slot). The ids of the runs that got a wait. Nothing while
+    /// unattended runs are off.
+    pub fn record_prereq_waits(
+        &mut self,
+        wait_for: &dyn Fn(&str, &NodeKey, &PrereqReport) -> PrereqWait,
+    ) -> Vec<String> {
+        let mut changed = Vec::new();
+        if !self.env_waits {
+            return changed;
+        }
+        for index in 0..self.runs.len() {
+            let due = self.runs[index].state().prereqs_due();
+            if due.is_empty() {
+                continue;
+            }
+            let id = self.runs[index].id.clone();
+            for (key, report) in due {
+                let wait = wait_for(&id, &key, &report);
+                log::info!(
+                    "workflows: run {id} parks {key} on its prerequisite {}",
+                    wait.target_ref()
+                );
+                self.runs[index].append(Event::PrereqWaitStarted { key, wait });
+            }
+            self.hold(index);
+            changed.push(id);
+        }
+        changed
+    }
+
+    /// Ends the prerequisite wait of run `id` at `key` because its target arrived: appends
+    /// `PrereqWaitCleared` with `text`, after which the key resumes its session told `text` (or
+    /// reruns with it under "Prerequisite reached:"), and queues the run. Refused when there is
+    /// no such wait, so a second clear never reruns the key twice.
+    pub fn clear_prereq_wait(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        text: &str,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if !self.runs[index].state().prereq_waits.contains_key(key) {
+            return Err(RuntimeError::NotWaiting(
+                id.to_string(),
+                format!("at {key}"),
+            ));
+        }
+        self.runs[index]
+            .try_append(Event::PrereqWaitCleared {
+                key: key.clone(),
+                by: PrereqCleared::Reached,
+                text: text.to_string(),
+            })
+            .map_err(|error| {
+                RuntimeError::Io(format!("could not record the clear for run {id}: {error}"))
+            })?;
+        self.requeue(index);
+        Ok(())
     }
 
     /// The environment waits run `id` calls for and does not have yet ([`RunState::env_waits_due`],
