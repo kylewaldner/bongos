@@ -797,12 +797,8 @@ fn the_tool_policy_buffer_reads_finished_refusals_from_the_ledger_and_live_ones_
         )],
     );
 
-    let tries = crate::tool_policy::read_tries(
-        &definition,
-        &state,
-        &world.binding.attempt_dir,
-        &ledger,
-    );
+    let tries =
+        crate::tool_policy::read_tries(&definition, &state, &world.binding.attempt_dir, &ledger);
     let text = crate::tool_policy::report(RUN, &tries);
     assert!(text.contains("rg from-the-ledger"), "{text}");
     assert!(!text.contains("rg from-the-file"), "{text}");
@@ -813,7 +809,12 @@ fn the_tool_policy_buffer_reads_finished_refusals_from_the_ledger_and_live_ones_
     // would repeat its refusals) are left out.
     write_try(
         2,
-        &[log_line("Bash", "rg live", "refuse", Some("no-tree-search"))],
+        &[log_line(
+            "Bash",
+            "rg live",
+            "refuse",
+            Some("no-tree-search"),
+        )],
     );
     state.running.insert(
         key.clone(),
@@ -823,12 +824,8 @@ fn the_tool_policy_buffer_reads_finished_refusals_from_the_ledger_and_live_ones_
             pid_start_time: 0,
         },
     );
-    let tries = crate::tool_policy::read_tries(
-        &definition,
-        &state,
-        &world.binding.attempt_dir,
-        &ledger,
-    );
+    let tries =
+        crate::tool_policy::read_tries(&definition, &state, &world.binding.attempt_dir, &ledger);
     let text = crate::tool_policy::report(RUN, &tries);
     assert!(text.contains("rg from-the-file"), "{text}");
     assert!(text.contains("rg live"), "{text}");

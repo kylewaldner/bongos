@@ -113,7 +113,9 @@ pub(crate) fn route_try(
             .clone()
             .or_else(|| definition.defaults.model.clone()),
         tier_hint: node.tier.as_ref().map(|tier| tier.value.clone()),
-        history: landed.tries.history(&definition.name, &step_kinds(definition)),
+        history: landed
+            .tries
+            .history(&definition.name, &step_kinds(definition)),
         ..RouteInput::default()
     };
     let tier_from = |path: &str| -> Option<String> {

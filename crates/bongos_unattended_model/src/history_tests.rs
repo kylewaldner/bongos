@@ -17,7 +17,14 @@ fn job(run: &str, workflow: &str) -> JobRow {
     .unwrap()
 }
 
-fn step(run: &str, node: &str, try_number: u32, tier: Option<&str>, outcome: &str, cost: f64) -> StepRow {
+fn step(
+    run: &str,
+    node: &str,
+    try_number: u32,
+    tier: Option<&str>,
+    outcome: &str,
+    cost: f64,
+) -> StepRow {
     let mut row = json!({
         "run": run,
         "key": format!("{node}#1"),

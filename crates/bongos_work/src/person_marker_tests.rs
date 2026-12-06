@@ -33,6 +33,8 @@ const ALLOWED: &[&str] = &[
     "bongos_project_profile/src/actions.rs",
     // `decision: accept` and `decision: overturn` act as the person who pressed the key.
     "bongos_unattended/src/decision_command.rs",
+    // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
+    "bongos_workflow/src/commands.rs",
 ];
 
 /// The one file that defines `from_action`.

@@ -328,7 +328,8 @@ async fn a_lane_jobs_holds_go_for_an_environment_wait_and_never_for_a_gate(
     for minutes in [0, 45, 600] {
         world.pools.now.set(base() + Duration::minutes(minutes));
         let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run_id(1), &state, cx));
-        assert!(kept.is_empty());
+        // No environment wait is kept for a gate; only the waiting list's notice row of the run.
+        assert_eq!(kept, [(run_id(1), "attention".to_string())]);
     }
     assert!(world.pools.releases.borrow().is_empty(), "nothing let go");
     assert_eq!(released(&world), None);
@@ -347,7 +348,13 @@ async fn a_lane_jobs_holds_go_for_an_environment_wait_and_never_for_a_gate(
         },
     );
     let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run_id(1), &state, cx));
-    assert_eq!(kept, [(run_id(1), key_text(&work()))]);
+    assert_eq!(
+        kept,
+        [
+            (run_id(1), key_text(&work())),
+            (run_id(1), "attention".to_string())
+        ]
+    );
     assert_eq!(*world.pools.releases.borrow(), [ReleaseFilter::All]);
     assert_eq!(*world.pools.with_job.borrow(), [true]);
     assert_eq!(
@@ -639,6 +646,7 @@ fn a_judge_halt_reads_its_attention_and_gets_one_notice(cx: &mut TestAppContext)
     passed.pre_passed = true;
     assert_eq!(passed.attention(), None);
     let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &passed, cx));
-    assert!(kept.is_empty());
+    // No wait of the halt is kept once it is passed; only the waiting list's notice row.
+    assert_eq!(kept, [(run, "attention".to_string())]);
     assert_eq!(world.pools.notices.borrow().len(), 2);
 }

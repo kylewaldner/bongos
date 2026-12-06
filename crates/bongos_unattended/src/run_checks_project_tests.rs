@@ -36,7 +36,9 @@ fn write(path: &Path, text: &str) {
 
 /// The work store, enabled and with nothing read yet, in a temporary folder that also holds the
 /// project repository `project-1` with the task `r1`, to be registered by [`register`].
-async fn enabled_store(cx: &mut TestAppContext) -> (TempDir, std::path::PathBuf, Entity<WorkStore>) {
+async fn enabled_store(
+    cx: &mut TestAppContext,
+) -> (TempDir, std::path::PathBuf, Entity<WorkStore>) {
     cx.executor().allow_parking();
     let temp = TempDir::new().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();
@@ -61,10 +63,7 @@ async fn enabled_store(cx: &mut TestAppContext) -> (TempDir, std::path::PathBuf,
 }
 
 /// A project repository with the task `r1`, its state store open, registered with the work store.
-async fn register(
-    cx: &mut TestAppContext,
-    base: &Path,
-) -> (ProjectRepo, gpui::Task<()>) {
+async fn register(cx: &mut TestAppContext, base: &Path) -> (ProjectRepo, gpui::Task<()>) {
     let folder = base.join("project");
     let location = Location {
         id: "project-1".to_string(),
@@ -209,12 +208,7 @@ async fn run_checks_the_app_fingerprints_hold_the_tree_heads_and_the_task_defini
             ),
         )
     });
-    let run = bongos_workflow::RunRef::for_test(
-        "run-1",
-        Some("r1"),
-        vec![tree, bare],
-        engine,
-    );
+    let run = bongos_workflow::RunRef::for_test("run-1", Some("r1"), vec![tree, bare], engine);
     let parts = cx
         .update(|cx| SystemFingerprints.parts(&run, cx))
         .await

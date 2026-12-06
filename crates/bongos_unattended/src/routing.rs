@@ -174,8 +174,10 @@ fn ledger_tries(repo: &ProjectRepo) -> Arc<TryStats> {
         repo.state()
             .map(|state| state.read(crate::ledger::try_stats_in))
             .and_then(|read| {
-                read.inspect_err(|error| log::warn!("unattended: reading the ledger's tries: {error:#}"))
-                    .ok()
+                read.inspect_err(|error| {
+                    log::warn!("unattended: reading the ledger's tries: {error:#}")
+                })
+                .ok()
             })
             .unwrap_or_default(),
     );
