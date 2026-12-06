@@ -204,7 +204,9 @@ fn pulled_note_of(scope_dir: &Path, page: &PageId) -> Option<(PathBuf, Snapshot)
 
 /// Decides what a pull of `path` (a link record, or a pulled note) in `scope_dir` is, and runs the
 /// crash recovery that comes before any command on a document. Writes nothing else. The error is
-/// the message to show.
+/// the message to show. The app calls it on the Work store's writer, where it never runs between
+/// the writes of another pull of the scope, whose pending snapshot it would otherwise take for
+/// an interrupted one.
 pub fn plan(scope_dir: &Path, path: &Path) -> Result<Plan, String> {
     let name = file_name(path);
     if name.ends_with(LINK_SUFFIX) {

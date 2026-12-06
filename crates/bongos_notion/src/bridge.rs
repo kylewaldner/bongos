@@ -7,8 +7,9 @@
 //! global can be removed; until then notes behave as if there were no Notion integration at all.
 //!
 //! A pull fetches everything first and writes after. Any failed request ends the command with a
-//! message and nothing written, so a half-read page never reaches a file. The files are written
-//! by the Work store's writer in the order [`crate::pull`] describes.
+//! message and nothing written, so a half-read page never reaches a file. The plan (with its crash
+//! recovery) runs on the Work store's writer, and the files are written there in the order
+//! [`crate::pull`] describes, after the editors and the note's markdown are checked again.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,7 @@ use bongos_notes::edit_commands::save_first_message;
 use bongos_notes::{NotionBridge, set_notion_bridge};
 use bongos_notes_model::ops::{move_target_name, trash};
 use bongos_notes_model::{NoteKind, scan};
-use bongos_notion_model::{ApiError, PageTree, fetch_tree, parse_page, render};
+use bongos_notion_model::{ApiError, PageTree, fetch_tree, has_local_edits, parse_page, render};
 use bongos_work::{WorkStore, WriteError, WriteOutcome};
 use bongos_work_model::artifacts::task_artifacts;
 use bongos_work_model::commands::{self, Context as WorkContext, Outcome as WorkOutcome};
@@ -259,12 +260,8 @@ async fn run_with_token(
     let (_command, api) =
         closed(cx.update(|_, cx| open_command(token, cx)))?.map_err(|error| error.to_string())?;
 
-    let plan = {
-        let (scope_dir, path) = (scope_dir.to_path_buf(), path.to_path_buf());
-        cx.background_executor()
-            .spawn(async move { pull::plan(&scope_dir, &path) })
-            .await?
-    };
+    let plan = closed(cx.update(|window, cx| start_plan(scope_dir, path, window, cx)))??;
+    let plan = plan.await.map_err(|error| error.to_string())??;
 
     let _note_claim = match plan.note() {
         Some(note) if note != path => {
@@ -275,22 +272,11 @@ async fn run_with_token(
         _ => None,
     };
 
-    if let Some(note) = plan.note() {
-        let note = note.to_path_buf();
-        let dirty = closed(cx.update(|_, cx| is_dirty(workspace.read(cx), &note, cx)))?;
-        if dirty {
-            return Err(save_first_message(&file_name(&note)));
-        }
-    }
+    closed(cx.update(|_, cx| refuse_dirty(workspace.read(cx), &plan, path, cx)))??;
     if let Plan::Repull(repull) = &plan
         && repull.local_edits
     {
-        let title = if repull.sidecar.title.trim().is_empty() {
-            file_name(&repull.note)
-        } else {
-            repull.sidecar.title.clone()
-        };
-        return Err(pull::local_edits_message(&title));
+        return Err(pull::local_edits_message(&repull_title(repull)));
     }
 
     // Everything is fetched before anything is written.
@@ -302,7 +288,15 @@ async fn run_with_token(
     let rendered = render::page(&tree.page, &tree.blocks);
     let pulled_at = clock();
     let pending = closed(cx.update(|window, cx| {
-        start_write(&plan, &tree, &rendered, &pulled_at, scope_dir, window, cx)
+        let write = Write {
+            plan: &plan,
+            path,
+            tree: &tree,
+            rendered: &rendered,
+            pulled_at: &pulled_at,
+            scope_dir,
+        };
+        start_write(write, workspace, window, cx)
     }))??;
     let note = match pending {
         Pending::First(task) => match task.await.map_err(|error| error.to_string())? {
@@ -330,8 +324,10 @@ fn failed(error: impl ToString) -> WriteError {
     WriteError::Failed(error.to_string())
 }
 
-/// The names under `notes/` that `task`'s files and manifest entries already use.
-fn taken_names(task: &WorkTask) -> Vec<String> {
+/// The names under `notes/` that `task`'s files and manifest entries already use. A manifest
+/// entry whose file is not on disk in `dir` takes no name: an interrupted first pull leaves one
+/// before its markdown, and its retry takes the same name and writes the entry again.
+fn taken_names(task: &WorkTask, dir: &Path) -> Vec<String> {
     let files = task
         .files
         .keys()
@@ -342,9 +338,61 @@ fn taken_names(task: &WorkTask) -> Vec<String> {
         .artifacts
         .iter()
         .flat_map(|manifest| manifest.artifacts.iter())
+        .filter(|entry| dir.join(&entry.path).symlink_metadata().is_ok())
         .filter_map(|entry| entry.path.strip_prefix(&format!("{NOTES_DIR}/")))
         .map(str::to_string);
     files.chain(keys).collect()
+}
+
+/// The id of the task of `scope_dir`, as the Work store's snapshot has it.
+fn task_id(store: &Entity<WorkStore>, scope_dir: &Path, cx: &App) -> Result<String, String> {
+    let work = store
+        .read(cx)
+        .snapshot()
+        .ok_or_else(|| WriteError::Off.to_string())?;
+    let task = work
+        .task_by_dir(scope_dir)
+        .ok_or_else(|| bongos_notes::commands::NO_FOLDER_MESSAGE.to_string())?;
+    task.id()
+        .map(str::to_string)
+        .ok_or_else(|| "This task has no id.".to_string())
+}
+
+/// Plans the pull of `path` on the Work store's writer. The plan runs the crash recovery of the
+/// scope, which must never run while another pull of the scope is between its writes, and the
+/// writer runs one pull's writes with nothing in between.
+fn start_plan(
+    scope_dir: &Path,
+    path: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Task<Result<Result<Plan, String>, WriteError>>, String> {
+    let store = WorkStore::global(cx).ok_or_else(|| WriteError::Off.to_string())?;
+    let id = task_id(&store, scope_dir, cx)?;
+    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+    let (scope_dir, path) = (scope_dir.to_path_buf(), path.to_path_buf());
+    let op = move || Ok::<_, WriteError>(pull::plan(&scope_dir, &path));
+    Ok(store.update(cx, |store, cx| store.write_files(ctx, &id, op, cx)))
+}
+
+/// Refuses a pull while the document pulled (`path`) or the note it writes into has unsaved
+/// edits in an editor, since the pull replaces the one and may trash the other.
+fn refuse_dirty(workspace: &Workspace, plan: &Plan, path: &Path, cx: &App) -> Result<(), String> {
+    for document in plan.note().into_iter().chain([path]) {
+        if is_dirty(workspace, document, cx) {
+            return Err(save_first_message(&file_name(document)));
+        }
+    }
+    Ok(())
+}
+
+/// What the local edits refusal calls a pulled note: its title, else its file name.
+fn repull_title(repull: &Repull) -> String {
+    if repull.sidecar.title.trim().is_empty() {
+        file_name(&repull.note)
+    } else {
+        repull.sidecar.title.clone()
+    }
 }
 
 /// The visibility and description the manifest gives `key`; human-only when it has none.
@@ -362,16 +410,34 @@ fn entry_of(task: &WorkTask, key: &str) -> (Visibility, String) {
         .unwrap_or((Visibility::HumanOnly, String::new()))
 }
 
-/// Queues the writes of a pull on the Work store's writer and returns the pending result.
+/// A fetched page and where its pull writes it.
+struct Write<'a> {
+    plan: &'a Plan,
+    /// The document pulled: a link record or a pulled note.
+    path: &'a Path,
+    tree: &'a PageTree,
+    rendered: &'a render::Rendered,
+    pulled_at: &'a str,
+    scope_dir: &'a Path,
+}
+
+/// Queues the writes of a pull on the Work store's writer and returns the pending result. The
+/// editors are checked again first, since they may have been edited during the fetch.
 fn start_write(
-    plan: &Plan,
-    tree: &PageTree,
-    rendered: &render::Rendered,
-    pulled_at: &str,
-    scope_dir: &Path,
+    write: Write,
+    workspace: &Entity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Pending, String> {
+    let Write {
+        plan,
+        path,
+        tree,
+        rendered,
+        pulled_at,
+        scope_dir,
+    } = write;
+    refuse_dirty(workspace.read(cx), plan, path, cx)?;
     let markdown = rendered.markdown.clone();
     let store = WorkStore::global(cx).ok_or_else(|| WriteError::Off.to_string())?;
     let work = store
@@ -444,7 +510,7 @@ fn first_command(
             return Err(bongos_notes::commands::PENDING_MESSAGE.to_string());
         }
         let (visibility, description) = entry_of(task, &link_key);
-        let name = move_target_name(&dir, &format!("{base}.md"), &taken_names(task))
+        let name = move_target_name(&dir, &format!("{base}.md"), &taken_names(task, &dir))
             .map_err(|error| error.to_string())?;
         let outcome = commands::artifact_set_entry(
             work,
@@ -491,6 +557,8 @@ fn first_op(
 }
 
 /// The writer's file operation of a re-pull: the note, then a stale link record to the trash.
+/// The markdown is read again first: a note saved with edits while the page was fetched is kept
+/// and the pull refused, as when the edits were there before it.
 fn repull_op(
     repull: &Repull,
     dir: &Path,
@@ -500,7 +568,14 @@ fn repull_op(
     let dir = dir.to_path_buf();
     let note = repull.note.clone();
     let stale = repull.stale_link.clone();
+    let last = repull.sidecar.clone();
+    let title = repull_title(repull);
     move || {
+        let current = std::fs::read(&note)
+            .map_err(|error| failed(format!("Cannot read {}: {error}", file_name(&note))))?;
+        if has_local_edits(&current, &last) {
+            return Err(failed(pull::local_edits_message(&title)));
+        }
         pull::write_pulled(&note, &markdown, &mut snapshot, Mode::Replace).map_err(failed)?;
         if let Some((link_path, _)) = stale {
             let link = pull::notes_relative(&dir, &link_path)
