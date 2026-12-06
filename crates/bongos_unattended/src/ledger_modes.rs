@@ -104,6 +104,10 @@ fn jobs(reader: &StateReader, since: Option<DateTime<Utc>>, as_json: bool) -> Re
             job.minutes_active,
             job.minutes_waiting,
         ));
+        if let Some(failure) = &job.failure {
+            out.truncate(out.trim_end().len());
+            out.push_str(&format!("  {}\n", failure.reason));
+        }
     }
     Ok(out)
 }
