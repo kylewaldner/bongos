@@ -1,0 +1,27 @@
+//! Notion data model for bongos: page and block identifiers, blocks and rich text parsed from
+//! Notion's JSON, the `NotionApi` trait with its error type, and the placeholder link that stands
+//! for a block bongos keeps as it is.
+//!
+//! This crate is plain Rust and does no I/O. It has no notion of a token: credentials belong to
+//! whatever sends the requests, never to the model.
+
+pub mod api;
+pub mod id;
+pub mod placeholder;
+pub mod types;
+
+pub use api::{ApiError, ChildrenPage, NewBlock, NotionApi};
+pub use id::{BlockId, IdError, PageId, parse_block, parse_page};
+pub use placeholder::{PLACEHOLDER_SCHEME, parse_placeholder, placeholder_link};
+pub use types::{
+    Annotations, Block, BlockKind, Page, ParentRef, ParseError, RichText, RichTextKind,
+};
+
+#[cfg(test)]
+mod api_tests;
+#[cfg(test)]
+mod id_tests;
+#[cfg(test)]
+mod placeholder_tests;
+#[cfg(test)]
+mod types_tests;
