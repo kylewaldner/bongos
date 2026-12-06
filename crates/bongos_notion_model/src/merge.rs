@@ -68,7 +68,7 @@ pub fn three_way(base: &Snapshot, local: &str, remote: &Rendered) -> MergeOutcom
     let mut counts = Counts::default();
     let title = merge_title(
         &base.title,
-        doc.title.as_deref(),
+        &doc,
         remote_title(&remote.markdown),
         &mut counts,
     );
@@ -76,10 +76,13 @@ pub fn three_way(base: &Snapshot, local: &str, remote: &Rendered) -> MergeOutcom
 
     let mut markdown = title;
     markdown.push('\n');
-    if !blocks.is_empty() {
+    let mut parts: Vec<String> = blocks.iter().map(Out::to_markdown).collect();
+    // Text outside every block (link reference definitions) has no place on the page; it goes
+    // last, where its definitions still apply to the whole file.
+    parts.extend(doc.loose_source);
+    if !parts.is_empty() {
         markdown.push('\n');
-        let blocks: Vec<String> = blocks.iter().map(Out::to_markdown).collect();
-        markdown.push_str(&blocks.join("\n\n"));
+        markdown.push_str(&parts.join("\n\n"));
         markdown.push('\n');
     }
     MergeOutcome {
@@ -91,8 +94,8 @@ pub fn three_way(base: &Snapshot, local: &str, remote: &Rendered) -> MergeOutcom
 
 /// Whether `markdown` still holds a conflict: a line that, without its surrounding whitespace, is
 /// exactly [`LOCAL_MARKER`], [`SEPARATOR_MARKER`] or [`REMOTE_MARKER`], outside a fenced code
-/// block (a fence opens with three or more backticks or tildes and closes with at least as many
-/// of the same). Surrounding whitespace is ignored because a conflict inside a list item is
+/// block (a fence opens with three or more backticks or tildes, not followed by a backtick in a
+/// backtick fence's info string, and closes with at least as many of the same). Surrounding whitespace is ignored because a conflict inside a list item is
 /// indented. A setext heading underlined with exactly seven `=` also counts.
 pub fn has_conflict_markers(markdown: &str) -> bool {
     let mut fence: Option<(char, usize)> = None;
@@ -107,7 +110,9 @@ pub fn has_conflict_markers(markdown: &str) -> bool {
         }
         if let Some(first) = line.chars().next().filter(|&c| c == '`' || c == '~') {
             let run = line.chars().take_while(|&c| c == first).count();
-            if run >= 3 {
+            // A backtick fence's info string cannot hold a backtick.
+            let info = &line[run * first.len_utf8()..];
+            if run >= 3 && !(first == '`' && info.contains('`')) {
                 fence = Some((first, run));
                 continue;
             }
@@ -181,19 +186,25 @@ fn remote_title(markdown: &str) -> &str {
 }
 
 /// The title line of the result. A file without a title line leaves the title unchanged.
-fn merge_title(base: &str, local: Option<&str>, remote: &str, counts: &mut Counts) -> String {
+/// The local title (`doc.title`) is parsed text, so it is compared with the parsed `# {title}`
+/// line of the base and remote titles (whitespace collapsed, markdown read), not with their raw
+/// text. A local title that is kept is written as the file spells its line.
+fn merge_title(base: &str, doc: &parse::ParsedDoc, remote: &str, counts: &mut Counts) -> String {
     let heading = |title: &str| format!("# {title}");
-    match local {
-        None => heading(remote),
-        Some(local) if local == base || local == remote => heading(remote),
-        Some(local) if remote == base => {
-            counts.merged += 1;
-            heading(local)
-        }
-        Some(local) => {
-            counts.conflicts += 1;
-            conflict_text(&heading(local), &heading(remote))
-        }
+    let parsed = |title: &str| parse::document(&heading(title)).title.unwrap_or_default();
+    let (parsed_base, parsed_remote) = (parsed(base), parsed(remote));
+    let Some(local) = doc.title.as_deref() else {
+        return heading(remote);
+    };
+    let local_line = doc.title_source.clone().unwrap_or_else(|| heading(local));
+    if local == parsed_base || local == parsed_remote {
+        heading(remote)
+    } else if parsed_remote == parsed_base {
+        counts.merged += 1;
+        local_line
+    } else {
+        counts.conflicts += 1;
+        conflict_text(&local_line, &heading(remote))
     }
 }
 
@@ -222,9 +233,18 @@ fn base_full(block: &BaseBlock) -> String {
     out
 }
 
-/// A local block with its list children, in rendered spelling.
-fn local_full(block: &LocalBlock) -> String {
+/// A local block with its list children, in rendered spelling, for comparing with the base.
+fn local_full_key(block: &LocalBlock) -> String {
     let mut out = block.text_key.clone();
+    if is_list_item(&block.kind) {
+        indent_children(&mut out, block.children.iter().map(local_full_key));
+    }
+    out
+}
+
+/// A local block with its list children, as the file spells it, for writing.
+fn local_full(block: &LocalBlock) -> String {
+    let mut out = block.source.clone();
     if is_list_item(&block.kind) {
         indent_children(&mut out, block.children.iter().map(local_full));
     }
@@ -241,7 +261,7 @@ fn base_children(block: &BaseBlock) -> Vec<String> {
 
 fn local_children(block: &LocalBlock) -> Vec<String> {
     if is_list_item(&block.kind) {
-        block.children.iter().map(local_full).collect()
+        block.children.iter().map(local_full_key).collect()
     } else {
         Vec::new()
     }
@@ -261,7 +281,7 @@ fn local_out(block: &LocalBlock) -> Out {
         Vec::new()
     };
     Out::Block {
-        markdown: block.text_key.clone(),
+        markdown: block.source.clone(),
         children,
     }
 }
@@ -448,7 +468,7 @@ impl Lists<'_> {
         let markdown = if !local_changed {
             remote.markdown.clone()
         } else if !remote_changed || same_change {
-            local.text_key.clone()
+            local.source.clone()
         } else {
             return conflict(local_full(local), remote.full_markdown(), counts);
         };
@@ -509,9 +529,8 @@ impl Lists<'_> {
             Float::Gone { base, local } => {
                 let base = &self.base[base];
                 let local = &self.local[local];
-                let full = local_full(local);
-                if !base.placeholder && full != base_full(base) {
-                    out.push(conflict(full, String::new(), counts));
+                if !base.placeholder && local_full_key(local) != base_full(base) {
+                    out.push(conflict(local_full(local), String::new(), counts));
                 }
             }
         }

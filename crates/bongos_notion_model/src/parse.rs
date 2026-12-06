@@ -15,6 +15,8 @@
 //! - A table whose header row is empty (what `render` writes for a table without a column header)
 //!   has no column header.
 //! - `text_key` never includes a block's children; each child has its own.
+//! - Each block also keeps its `source`, the file's own spelling, for writing it back unchanged;
+//!   source outside every block (link reference definitions) is in `ParsedDoc::loose_source`.
 //!
 //! Everything here is pure: no I/O, no clock.
 
@@ -39,7 +41,12 @@ pub const MAX_RICH_TEXT_ITEMS: usize = 100;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedDoc {
     pub title: Option<String>,
+    /// The title's heading line as the file spells it.
+    pub title_source: Option<String>,
     pub blocks: Vec<LocalBlock>,
+    /// Source text outside every top-level block, such as link reference definitions (which have
+    /// no block of their own), one string per run between two blocks, trimmed.
+    pub loose_source: Vec<String>,
 }
 
 /// One block as the markdown says it.
@@ -53,6 +60,12 @@ pub struct LocalBlock {
     pub placeholder: Option<BlockId>,
     /// The block's own markdown as `render` writes it, whatever spelling the file used.
     pub text_key: String,
+    /// The block's own markdown exactly as the file spells it, trailing whitespace trimmed, without
+    /// its list children, and with continuation lines dedented by the column the block starts at
+    /// (so a nested item reads as if it started the line). A list item whose own text continues
+    /// after a nested block cannot be cut into one span; its `source` is `text_key`. A table row's
+    /// `source` is also `text_key`.
+    pub source: String,
     /// To-do state.
     pub checked: Option<bool>,
     /// Code language, in Notion's names.
@@ -76,6 +89,7 @@ impl LocalBlock {
             children: Vec::new(),
             placeholder: None,
             text_key: String::new(),
+            source: String::new(),
             checked: None,
             language: None,
             url: None,
@@ -92,9 +106,10 @@ impl LocalBlock {
         block
     }
 
-    /// Fills in `text_key` from `render`.
+    /// Fills in `text_key` from `render`, and `source` with the same until the caller sets it.
     fn keyed(mut self) -> LocalBlock {
         self.text_key = self.render_key();
+        self.source = self.text_key.clone();
         self
     }
 
@@ -225,6 +240,7 @@ pub fn document(markdown: &str) -> ParsedDoc {
         }
         _ => false,
     };
+    let loose_source = loose_source(markdown, &events);
     let mut parser = Walker {
         src: markdown,
         events,
@@ -232,11 +248,75 @@ pub fn document(markdown: &str) -> ParsedDoc {
     };
     let mut blocks = parser.blocks();
     let mut title = None;
+    let mut title_source = None;
     if first_is_title && !blocks.is_empty() {
         let heading = blocks.remove(0);
         title = Some(heading.rich_text.iter().map(|item| &*item.text).collect());
+        title_source = Some(heading.source);
     }
-    ParsedDoc { title, blocks }
+    ParsedDoc {
+        title,
+        title_source,
+        blocks,
+        loose_source,
+    }
+}
+
+/// The non-blank source between and around the top-level constructs of `events`.
+fn loose_source(markdown: &str, events: &[(Event, Range<usize>)]) -> Vec<String> {
+    let mut covered: Vec<Range<usize>> = Vec::new();
+    let mut depth = 0usize;
+    for (event, range) in events {
+        match event {
+            Event::Start(_) => {
+                if depth == 0 {
+                    covered.push(range.clone());
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ if depth == 0 => covered.push(range.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut push_gap = |from: usize, to: usize| {
+        if let Some(gap) = markdown
+            .get(from..to)
+            .map(str::trim)
+            .filter(|gap| !gap.is_empty())
+        {
+            out.push(gap.to_string());
+        }
+    };
+    for range in covered {
+        if range.start > at {
+            push_gap(at, range.start);
+        }
+        at = at.max(range.end);
+    }
+    push_gap(at, markdown.len());
+    out
+}
+
+/// `src[range]` with trailing whitespace trimmed and each line after the first stripped of up to
+/// as many leading spaces as the column `range` starts at.
+fn dedented(src: &str, range: Range<usize>) -> String {
+    let line_start = src[..range.start].rfind('\n').map_or(0, |index| index + 1);
+    let column = src[line_start..range.start].chars().count();
+    let text = src.get(range).unwrap_or_default().trim_end();
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+            let spaces = line.chars().take(column).take_while(|&c| c == ' ').count();
+            out.push_str(&line[spaces..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 struct Walker<'a> {
@@ -253,13 +333,15 @@ impl<'a> Walker<'a> {
     /// Blocks until the end of the enclosing container (not consumed) or of the input.
     fn blocks(&mut self) -> Vec<LocalBlock> {
         let mut out = Vec::new();
-        while let Some((event, _)) = self.events.get(self.pos) {
+        while let Some((event, range)) = self.events.get(self.pos) {
             match event {
                 Event::End(_) => break,
                 Event::Start(_) => self.block(&mut out),
                 Event::Rule => {
+                    let mut divider = LocalBlock::new(BlockKind::Divider).keyed();
+                    divider.source = dedented(self.src, range.clone());
                     self.pos += 1;
-                    out.push(LocalBlock::new(BlockKind::Divider).keyed());
+                    out.push(divider);
                 }
                 _ => self.pos += 1,
             }
@@ -273,6 +355,9 @@ impl<'a> Walker<'a> {
             self.pos += 1;
             return;
         };
+        let first = out.len();
+        // A list pushes one block per item; `item` sets each one's source.
+        let one_block = !matches!(tag, Tag::List(_));
         match tag {
             Tag::Paragraph => self.paragraph(out),
             Tag::Heading { level, .. } => {
@@ -353,6 +438,12 @@ impl<'a> Walker<'a> {
                 out.push(self.source_paragraph(&range));
             }
         }
+        if one_block {
+            let source = dedented(self.src, range);
+            for block in &mut out[first..] {
+                block.source = source.clone();
+            }
+        }
     }
 
     /// A paragraph of the source text in `range`.
@@ -402,6 +493,7 @@ impl<'a> Walker<'a> {
             Some(id) => {
                 block.placeholder = Some(id);
                 block.text_key = source.to_string();
+                block.source = source.to_string();
                 out.push(block);
             }
             None => out.push(block.keyed()),
@@ -454,12 +546,30 @@ impl<'a> Walker<'a> {
 
     /// A list item at `pos`, with nested lists as children.
     fn item(&mut self, ordered: bool) -> LocalBlock {
+        let range = self.events[self.pos].1.clone();
         self.pos += 1;
         let mut inline = Inline::default();
         let mut checked = None;
         let mut children = Vec::new();
         let mut paragraphs = 0;
-        while let Some(event) = self.event_at(self.pos).cloned() {
+        // Where the item's own text ends: the start of its first nested block.
+        let mut own_end = None;
+        let mut text_after_child = false;
+        while let Some((event, event_range)) = self.events.get(self.pos).cloned() {
+            if own_end.is_none() && inline.open == 0 && is_item_child(&event) {
+                own_end = Some(event_range.start);
+            } else if own_end.is_some()
+                && matches!(
+                    event,
+                    Event::Start(Tag::Paragraph)
+                        | Event::Text(_)
+                        | Event::Code(_)
+                        | Event::InlineHtml(_)
+                        | Event::Html(_)
+                )
+            {
+                text_after_child = true;
+            }
             match event {
                 Event::End(_) if inline.open == 0 => {
                     self.pos += 1;
@@ -487,7 +597,9 @@ impl<'a> Walker<'a> {
                 ) if inline.open == 0 => self.block(&mut children),
                 Event::Rule => {
                     self.pos += 1;
-                    children.push(LocalBlock::new(BlockKind::Divider).keyed());
+                    let mut divider = LocalBlock::new(BlockKind::Divider).keyed();
+                    divider.source = dedented(self.src, event_range);
+                    children.push(divider);
                 }
                 other => {
                     self.pos += 1;
@@ -503,7 +615,12 @@ impl<'a> Walker<'a> {
         let mut block = LocalBlock::with_text(kind, inline.finish());
         block.checked = checked;
         block.children = children;
-        block.keyed()
+        let mut block = block.keyed();
+        if !text_after_child {
+            let end = own_end.unwrap_or(range.end).max(range.start);
+            block.source = dedented(self.src, range.start..end);
+        }
+        block
     }
 
     fn table(&mut self) -> LocalBlock {
@@ -556,6 +673,22 @@ impl<'a> Walker<'a> {
             .collect();
         table.keyed()
     }
+}
+
+/// Whether `event`, inside a list item, starts a block that becomes one of the item's children.
+fn is_item_child(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Rule
+            | Event::Start(
+                Tag::List(_)
+                    | Tag::CodeBlock(_)
+                    | Tag::BlockQuote(_)
+                    | Tag::Table(_)
+                    | Tag::HtmlBlock
+                    | Tag::Heading { .. }
+            )
+    )
 }
 
 /// Notion's name for a code fence's info string; `plain text` when it names none.

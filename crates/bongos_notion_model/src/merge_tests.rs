@@ -441,3 +441,100 @@ fn conflict_markers_are_found_outside_code_fences() {
     ));
     assert!(has_conflict_markers("```\ncode\n```\n=======\n"));
 }
+
+#[test]
+fn escaped_local_text_is_written_byte_for_byte() {
+    let base = page("Page", three());
+    let local = edit(&base.markdown, "Alpha", "\\- Alpha");
+    let local = edit(&local, "Bravo four five six", "Bravo four five six \\*x\\*");
+    let local = edit(&local, "Charlie", "1\\. Charlie");
+    let local = format!("{local}\n\\`\\`\\` not a fence\n");
+    let remote = page("Page", three());
+    assert_eq!(
+        merge::three_way(&snapshot(&base), &local, &remote),
+        clean(local.clone(), 4)
+    );
+}
+
+#[test]
+fn escaped_local_text_is_kept_in_the_conflict_local_half() {
+    let base = page("Page", three());
+    let local = edit(
+        &base.markdown,
+        "Bravo four five six",
+        "\\`\\`\\` Bravo four five six \\*x\\*",
+    );
+    let remote = page(
+        "Page",
+        vec![
+            para(1, "Alpha one two three"),
+            para(2, "Bravo four five six remote"),
+            para(3, "Charlie seven eight nine"),
+        ],
+    );
+    let outcome = merge::three_way(&snapshot(&base), &local, &remote);
+    assert_eq!(
+        outcome.markdown,
+        "# Page\n\nAlpha one two three\n\n<<<<<<< local\n\\`\\`\\` Bravo four five six \\*x\\*\n=======\nBravo four five six remote\n>>>>>>> notion\n\nCharlie seven eight nine\n"
+    );
+    assert_eq!((outcome.merged, outcome.conflicts), (0, 1));
+    assert!(has_conflict_markers(&outcome.markdown));
+}
+
+#[test]
+fn nested_local_items_keep_their_spelling() {
+    let children = || vec![bullet(11, "child alpha beta", Vec::new())];
+    let base = page("Page", vec![bullet(1, "parent one two", children())]);
+    let local = edit(
+        &base.markdown,
+        "child alpha beta",
+        "child alpha beta \\*x\\*",
+    );
+    let outcome = merge::three_way(
+        &snapshot(&base),
+        &local,
+        &page("Page", vec![bullet(1, "parent one two", children())]),
+    );
+    assert_eq!(outcome, clean(local.clone(), 1));
+
+    let local = edit(&local, "- parent one two", "* parent one two \\*y\\*");
+    let remote = page("Page", vec![bullet(1, "parent one two remote", children())]);
+    let outcome = merge::three_way(&snapshot(&base), &local, &remote);
+    assert_eq!(
+        outcome.markdown,
+        "# Page\n\n<<<<<<< local\n* parent one two \\*y\\*\n  - child alpha beta \\*x\\*\n=======\n- parent one two remote\n  - child alpha beta\n>>>>>>> notion\n"
+    );
+    assert_eq!(outcome.conflicts, 1);
+}
+
+#[test]
+fn a_local_link_reference_definition_is_kept() {
+    let base = page("Page", three());
+    let local = edit(&base.markdown, "Alpha one", "Alpha [one][r]");
+    let local = edit(&local, "\n\nBravo", "\n\n[r]: https://example.com\n\nBravo");
+    let remote = page("Page", three());
+    let expected = edit(&base.markdown, "Alpha one", "Alpha [one][r]");
+    let expected = format!("{expected}\n[r]: https://example.com\n");
+    assert_eq!(
+        merge::three_way(&snapshot(&base), &local, &remote),
+        clean(expected, 1)
+    );
+}
+
+#[test]
+fn an_unchanged_title_with_extra_spaces_is_not_a_local_edit() {
+    let base = page("Two  spaces", three());
+    let local = edit(&base.markdown, "Alpha one", "Alpha one more");
+    let remote = page("Two  spaces", three());
+    assert_eq!(
+        merge::three_way(&snapshot(&base), &local, &remote),
+        clean(local.clone(), 1)
+    );
+}
+
+#[test]
+fn a_backtick_line_with_a_backtick_in_its_info_string_is_not_a_fence() {
+    assert!(has_conflict_markers("```a`b\n<<<<<<< local\n"));
+    assert!(has_conflict_markers("``` x ```\n=======\n"));
+    assert!(!has_conflict_markers("~~~a`b\n=======\n~~~\n"));
+}

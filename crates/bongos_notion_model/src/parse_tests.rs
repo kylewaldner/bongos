@@ -331,3 +331,27 @@ fn new_blocks_carry_kind_fields_and_children() {
     assert_eq!(new_blocks[2].children.len(), 2);
     assert_eq!(new_blocks[2].children[1].cells[0][0].text, "1");
 }
+
+#[test]
+fn blocks_keep_their_source_spelling() {
+    let doc = parse::document(
+        "# T  *x*\n\n\\*x\\*\n\n#### h\n\n- a\n  more\n  - b\n    c\n\n[r]: https://example.com\n\n---\n",
+    );
+    assert_eq!(doc.title_source.as_deref(), Some("# T  *x*"));
+    assert_eq!(doc.blocks[0].source, "\\*x\\*");
+    assert_eq!(doc.blocks[0].text_key, "*x*");
+    assert_eq!(doc.blocks[1].source, "#### h");
+    assert_eq!(doc.blocks[2].source, "- a\n  more");
+    assert_eq!(doc.blocks[2].children[0].source, "- b\n  c");
+    assert_eq!(doc.blocks[3].source, "---");
+    assert_eq!(
+        doc.loose_source,
+        vec!["[r]: https://example.com".to_string()]
+    );
+}
+
+#[test]
+fn an_item_with_text_after_a_nested_block_keeps_its_text_key_as_source() {
+    let item = only("- a\n\n  - b\n\n  after\n");
+    assert_eq!(item.source, item.text_key);
+}
