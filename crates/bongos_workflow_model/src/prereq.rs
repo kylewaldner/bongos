@@ -162,12 +162,77 @@ impl PrereqWait {
     }
 }
 
+/// Why a prerequisite cannot arrive from the state there is: a closed set, and a classifier's
+/// reason (`Other`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CannotArrive {
+    /// No such task, or no such todo in it (also once a landing removed it).
+    Unknown { target: String },
+    /// The target is the run's own task, one of its ancestors, or (for a lane job) a task under
+    /// the job's top-level task, which only the busy lane would pick.
+    OwnTask,
+    /// The target is cancelled, every leaf under it is, or its todo was skipped or cancelled: it
+    /// produces no output.
+    Cancelled { target: String },
+    /// The top-level task holding the target has a halted owner, or the target's latest run is
+    /// halted.
+    Halted { target: String, lane: String },
+    /// A run of the target (or of a leaf under it) has a step blocked on `item`.
+    Blocked { target: String, item: String },
+    /// The target is held back by an edge on this run's task (or an ancestor of it).
+    BehindOwnEdge { target: String },
+    /// A run of the target waits on a prerequisite that is this run's task (or an ancestor).
+    WaitsOnThis { target: String },
+    /// The node reported a prerequisite `n` times, past `unattended.max_prereq_reports`.
+    TooManyReports { n: u32 },
+    /// A classifier's reason.
+    Other { text: String },
+}
+
+impl CannotArrive {
+    /// Why, as a person reads it, the target named `name`: "<name> is halted on build-2".
+    pub fn reason(&self, name: &str) -> String {
+        match self {
+            Self::Unknown { .. } => format!("{name} is not in the work tree"),
+            Self::OwnTask => format!("{name} is this job's own work"),
+            Self::Cancelled { .. } => format!("{name} is cancelled"),
+            Self::Halted { lane, .. } if lane.is_empty() => format!("{name} is halted"),
+            Self::Halted { lane, .. } => format!("{name} is halted on {lane}"),
+            Self::Blocked { item, .. } => format!("{name} is blocked on {item}"),
+            Self::BehindOwnEdge { .. } => format!("{name} waits for this step's task to finish"),
+            Self::WaitsOnThis { .. } => format!("{name} waits on this step's task"),
+            Self::TooManyReports { n } => {
+                format!("this step reported a prerequisite {n} times, the last {name}")
+            }
+            Self::Other { text } => format!("{name}: {text}"),
+        }
+    }
+}
+
+impl PrereqWait {
+    /// "Waiting on you: cannot arrive: <target goal> is halted on build-2; this step needs
+    /// <needs>".
+    pub fn cannot_arrive_text(&self, why: &CannotArrive) -> String {
+        let mut text = format!(
+            "Waiting on you: cannot arrive: {}",
+            why.reason(&self.target_name())
+        );
+        if !self.needs.is_empty() {
+            text.push_str(&format!("; this step needs {}", self.needs));
+        }
+        text
+    }
+}
+
 /// What cleared a prerequisite wait.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrereqCleared {
     /// The target reached its point.
     Reached,
+    /// A person answered the wait (`wait` `Unblock`): the step resumes told `answer`.
+    Person { by: String, answer: String },
 }
 
 /// What a step whose prerequisite arrived is told: "The prerequisite <goal> has reached <point>;

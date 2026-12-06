@@ -64,8 +64,10 @@ pub enum WaitCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
-    /// Let the blocked step `key` of `run` go on (with no key, its only blocked step), with an
-    /// answer that resumes it as an answered question does.
+    /// Let the blocked step `key` of `run` go on (with no key, its only blocked step or
+    /// prerequisite wait), with an answer that resumes it as an answered question does. A step
+    /// parked on a prerequisite needs the answer: its wait clears `by: Person` and it resumes
+    /// told the text.
     Unblock {
         run: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,7 +249,9 @@ pub fn answer(run: &str, key: Option<&str>, text: &str, by: &str, cx: &mut App) 
     Ok(format!("Answered the question of run {run} at {key}"))
 }
 
-/// Lets the blocked step of `run` go on, as `by`, in this process's engine (the writer's).
+/// Lets the blocked step of `run` go on, as `by`, in this process's engine (the writer's). A step
+/// parked on a prerequisite is answered instead: its wait clears `by: Person` and it resumes told
+/// `text`, which it then needs.
 pub fn unblock(
     run: &str,
     key: Option<&str>,
@@ -256,8 +260,32 @@ pub fn unblock(
     cx: &mut App,
 ) -> Result<String> {
     let engine = engine(cx)?;
-    let key = pick_key(run, key, &engine.blocked_steps(run), "blocked step")?;
+    let mut keys = engine.blocked_steps(run);
+    let parked: Vec<NodeKey> = engine
+        .prereq_waits(&run.to_string())
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| !keys.contains(key))
+        .collect();
+    keys.extend(parked.iter().cloned());
+    let what = if parked.is_empty() {
+        "blocked step"
+    } else {
+        "blocked step or prerequisite wait"
+    };
+    let key = pick_key(run, key, &keys, what)?;
     let text = text.map(str::trim).filter(|text| !text.is_empty());
+    if parked.contains(&key) {
+        let Some(text) = text else {
+            bail!("say what the step waiting on a prerequisite is to go on with");
+        };
+        engine
+            .answer_prereq_wait(&run.to_string(), &key, by, text, cx)
+            .map_err(|refusal| anyhow!("{refusal}"))?;
+        return Ok(format!(
+            "Answered the prerequisite wait of run {run} at {key}"
+        ));
+    }
     engine
         .unblock(&run.to_string(), &key, by, text, cx)
         .map_err(|refusal| anyhow!("{refusal}"))?;

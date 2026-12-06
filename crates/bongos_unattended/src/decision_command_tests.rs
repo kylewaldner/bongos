@@ -24,7 +24,9 @@ use bongos_workflow::worktrees::{RunWorktree, TaskCheckout, WorktreeError};
 use bongos_workflow::{EngineRunner, StartRequest, WorkflowEngine, WorkflowsSettings};
 use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::layers::DEFINITION_FILE;
-use bongos_workflow_model::{Event, LayerDirs, NodeKey, UnattendedChoice, UnattendedSource};
+use bongos_workflow_model::{
+    Event, LayerDirs, NodeKey, PrereqCleared, ResumeWhy, UnattendedChoice, UnattendedSource,
+};
 use futures::StreamExt as _;
 use gpui::{App, TestAppContext};
 use serde_json::Value;
@@ -671,6 +673,90 @@ async fn a_blocked_step_is_unblocked_over_the_host_command(
         event,
         Event::Unblocked { key, by, answer, .. }
             if *key == work && by == "ana" && answer.as_deref() == Some("the token is set now")
+    )));
+    assert!(ran.borrow().is_empty(), "the client's handlers never ran");
+}
+
+// `a` in a client window (`wait` `Unblock`) answers a step parked on a prerequisite: the writer
+// clears the wait by the window's person, the step resumes its session told their text, and the
+// client writes nothing. An answer with no text is refused and changes nothing.
+#[gpui::test]
+async fn a_prerequisite_wait_is_answered_over_the_host_command(
+    cx: &mut TestAppContext,
+    client_cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = project();
+    let hosts = TempDir::new().unwrap();
+    let world = RunWorld::new();
+    let lifecycle = world.lifecycle(runner_first(serde_json::json!({
+        "summary": "needs the parser",
+        "bongos_prerequisite": {
+            "target": "00000000-0000-7000-8000-0000000000ff",
+            "needs": "the parser module",
+            "why": "the step calls it",
+        },
+    })));
+    let _host = start_writer_with(&project, &hosts, world.dirs.clone(), lifecycle, cx);
+    let ran = start_client(client_cx);
+    let run = world.start(true, cx);
+    let work = NodeKey::new("work", 1);
+    let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
+    engine
+        .lifecycle()
+        .record_prereq_waits(&|_, _| String::new());
+    let parked = || engine.prereq_waits(&run).into_iter().map(|(key, _)| key);
+    assert_eq!(parked().collect::<Vec<_>>(), std::slice::from_ref(&work));
+
+    let window = connect(&project, ClientKind::Window, client_cx);
+    let refused = client_cx
+        .update(|cx| {
+            crate::wait_command::send(
+                &window,
+                &WaitCommand::Unblock {
+                    run: run.clone(),
+                    key: None,
+                    text: None,
+                    person: Some("ana".to_string()),
+                },
+                cx,
+            )
+        })
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(parked().count(), 1);
+
+    let command = WaitCommand::Unblock {
+        run: run.clone(),
+        key: None,
+        text: Some("use the parser in the old module".to_string()),
+        person: Some("ana".to_string()),
+    };
+    let answer = client_cx
+        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        answer,
+        format!("Answered the prerequisite wait of run {run} at work#1")
+    );
+    assert_eq!(parked().count(), 0);
+    assert!(events(&run, cx).iter().any(|event| matches!(
+        event,
+        Event::PrereqWaitCleared { key, by: PrereqCleared::Person { by, answer }, text }
+            if *key == work
+                && by == "ana"
+                && answer == "use the parser in the old module"
+                && text == "use the parser in the old module"
+    )));
+    for _ in 0..20 {
+        if !engine.lifecycle().tick() {
+            break;
+        }
+    }
+    assert!(events(&run, cx).iter().any(|event| matches!(
+        event,
+        Event::SessionResumed { key, why: ResumeWhy::Answer, .. } if *key == work
     )));
     assert!(ran.borrow().is_empty(), "the client's handlers never ran");
 }
