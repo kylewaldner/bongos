@@ -205,7 +205,7 @@ pub struct StreamToolUse {
     pub child: bool,
     /// The call ran: the stream answers it with a result, an error result among them (a command
     /// that exits nonzero ran), or it has no id to tell. A call the CLI rejected before its hooks
-    /// (an error result holding `<tool_use_error>`) or one cut off by a kill (no result) did not.
+    /// (an error result starting with `<tool_use_error>`) or one cut off by a kill (no result) did not.
     pub ran: bool,
 }
 
@@ -254,13 +254,15 @@ fn result_ran(block: &Value) -> bool {
     if !is_error {
         return true;
     }
+    // Only a result that starts with the marker is the CLI's own: a command's output can hold
+    // the marker anywhere else, and that call ran.
+    let starts_rejected = |text: &str| text.trim_start().starts_with(PRE_HOOK_REJECTION);
     let rejected = match block.get("content") {
-        Some(Value::String(text)) => text.contains(PRE_HOOK_REJECTION),
-        Some(Value::Array(parts)) => parts.iter().any(|part| {
-            part.get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.contains(PRE_HOOK_REJECTION))
-        }),
+        Some(Value::String(text)) => starts_rejected(text),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .find_map(|part| part.get("text").and_then(Value::as_str))
+            .is_some_and(starts_rejected),
         _ => false,
     };
     !rejected

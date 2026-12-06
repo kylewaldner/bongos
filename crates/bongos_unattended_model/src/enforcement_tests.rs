@@ -381,6 +381,67 @@ fn a_command_that_exited_nonzero_ran_and_needs_a_hook_line() {
     );
 }
 
+/// One user event answering tool use `id` with an error result whose content is `content`.
+fn error_result(id: &str, content: Value) -> String {
+    json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{ "type": "tool_result", "tool_use_id": id, "content": content, "is_error": true }],
+        },
+        "session_id": "sess-1",
+    })
+    .to_string()
+}
+
+#[test]
+fn only_an_error_result_starting_with_the_rejection_marker_did_not_run() {
+    let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
+    let stream = dir.path().join("stream.jsonl");
+    // toolu_1 and toolu_2 printed the marker mid-output and exited 1: they ran. toolu_3 and
+    // toolu_4 are the CLI's own rejections (string and array content, leading whitespace).
+    std::fs::write(
+        &stream,
+        [
+            assistant(&[("toolu_1", "Bash"), ("toolu_2", "Bash")], None),
+            error_result(
+                "toolu_1",
+                json!("Exit code 1\n<tool_use_error>nope</tool_use_error>"),
+            ),
+            error_result(
+                "toolu_2",
+                json!([
+                    { "type": "text", "text": "Exit code 1" },
+                    { "type": "text", "text": "<tool_use_error>nope</tool_use_error>" },
+                ]),
+            ),
+            assistant(&[("toolu_3", "Write"), ("toolu_4", "Write")], None),
+            error_result(
+                "toolu_3",
+                json!("  <tool_use_error>File has not been read yet.</tool_use_error>"),
+            ),
+            error_result(
+                "toolu_4",
+                json!([{ "type": "text", "text": "<tool_use_error>Invalid input</tool_use_error>" }]),
+            ),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let proof = prove(&dir.start, dir.path(), &stream);
+    assert_eq!(
+        proof.unpaired,
+        vec![
+            tool_use("Bash", Some("toolu_1")),
+            tool_use("Bash", Some("toolu_2"))
+        ]
+    );
+    assert_eq!(
+        proof.unenforced_detail().as_deref(),
+        Some("tool Bash ran with no policy hook line (tool use toolu_1)")
+    );
+}
+
 #[test]
 fn a_call_with_no_id_counts_as_ran_and_pairs_by_order_and_tool_name() {
     let dir = try_dir(rules_of(&declared()), Mode::Enforce, false, &[]);
