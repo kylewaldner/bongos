@@ -67,6 +67,8 @@ pub struct FakeRunner {
     pub replies: Vec<(NodeKey, Option<Reply>)>,
     /// The deleted files each node's finished tries report ([`Runner::deletions`]).
     pub deletions: BTreeMap<String, Deletions>,
+    /// The stops the policy hook made in a node's try, by node and try ([`Runner::policy_stop`]).
+    pub policy_stops: BTreeMap<(String, u32), String>,
     /// Every verification process asked to start, in order, as `(run, request)`. Each finishes
     /// with the result scripted for [`VERIFY_PRE_NODE`], else exit code 0 and no output.
     pub processes_started: Vec<(String, ProcessRequest)>,
@@ -311,6 +313,12 @@ impl Runner for FakeRunner {
 
     fn deletions(&mut self, _run: &str, key: &NodeKey) -> Option<Deletions> {
         self.deletions.get(&key.node).copied()
+    }
+
+    fn policy_stop(&mut self, _run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
+        self.policy_stops
+            .get(&(key.node.clone(), try_number))
+            .cloned()
     }
 
     fn poll(&mut self) -> Vec<Finish> {

@@ -2077,6 +2077,7 @@ dependencies = [
  "bongos_scratch",
  "bongos_terraform",
  "bongos_unattended",
+ "bongos_unattended_model",
  "bongos_undo_tree",
  "bongos_version",
  "bongos_window",
@@ -3357,8 +3358,13 @@ dependencies = [
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
+ "regex",
  "serde",
  "serde_json",
+ "shell_command_parser",
+ "shlex",
+ "tempfile",
+ "toml 0.8.23",
  "toml_edit 0.22.27",
 ]
 

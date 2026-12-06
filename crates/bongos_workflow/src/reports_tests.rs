@@ -486,6 +486,41 @@ fn a_reported_missing_secret_ends_blocked_and_cancel_ends_it() {
 }
 
 #[test]
+fn a_policy_hook_stop_ends_blocked_on_the_secret_item_naming_the_pattern() {
+    let mut bench = Bench::new();
+    bench.runner().policy_stops.insert(
+        ("work".to_string(), 1),
+        "secret pattern 2 (project_repository.secret_patterns)".to_string(),
+    );
+    bench.add(SINGLE, true);
+    bench.settle();
+    let (key, stop) = bench.blocked_on();
+    assert_eq!(key, work());
+    assert_eq!(stop.id, "secret");
+    assert_eq!(stop.text, "a secret or a purchase");
+    assert_eq!(
+        stop.detail,
+        "work: secret pattern 2 (project_repository.secret_patterns)"
+    );
+
+    // The answer resumes the session in a new try, whose hook made no stop.
+    bench
+        .runtime
+        .unblock(
+            RUN,
+            &work(),
+            "kyle",
+            Some("the token was a fixture; use a placeholder"),
+        )
+        .unwrap();
+    bench.settle();
+    assert!(matches!(
+        bench.state().ended,
+        Some((bongos_workflow_model::record::EndState::Succeeded, _))
+    ));
+}
+
+#[test]
 fn an_unattended_permission_denial_becomes_permission_no_route() {
     let mut bench = Bench::new();
     bench

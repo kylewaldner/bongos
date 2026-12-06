@@ -3,8 +3,11 @@
 
 pub mod decisions;
 pub mod env;
+pub mod hook;
+pub mod policy;
 pub mod prereq;
 pub mod routing;
+pub mod secrets;
 pub mod stop_list;
 pub mod usage;
 pub mod waits;
@@ -14,9 +17,17 @@ mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+mod hook_tests;
+#[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
 mod prereq_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(test)]
+mod secrets_tests;
 #[cfg(test)]
 mod stop_list_tests;
 #[cfg(test)]
