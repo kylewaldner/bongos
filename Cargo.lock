@@ -3095,14 +3095,19 @@ name = "bongos_notion"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_emacs",
  "bongos_minibuffer",
  "bongos_notes",
+ "bongos_notes_model",
  "bongos_notion_model",
  "bongos_work",
  "bongos_work_model",
+ "chrono",
  "command_palette_hooks",
  "credentials_provider",
+ "db",
  "editor",
+ "fs",
  "futures 0.3.32",
  "gpui",
  "http_client",
@@ -3114,9 +3119,12 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
+ "theme",
+ "theme_settings",
  "thiserror 2.0.17",
  "ui",
  "workspace",
+ "zed_actions",
  "zed_credentials_provider",
 ]
 

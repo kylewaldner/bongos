@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 38] = [
+const DEFAULT_ROUTES: [&str; 39] = [
     "command_palette",
     "file_finder",
     "tab_switcher",
@@ -54,6 +54,7 @@ const DEFAULT_ROUTES: [&str; 38] = [
     "docs_home_kind",
     "docs_home_path",
     "docs_home_root",
+    "notion_pull",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {

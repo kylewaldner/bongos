@@ -280,11 +280,26 @@ pub struct PageTree {
     pub blocks: Vec<Block>,
 }
 
+/// The most blocks a pull reads from one page, counting every block of the tree. A page over it
+/// is refused with [`ApiError::TooLarge`] rather than half read.
+pub const MAX_TREE_BLOCKS: usize = 10_000;
+
 /// Fetches a page and all its blocks, following `next_cursor` through every page of children and
-/// recursing into each block that has children.
+/// recursing into each block that has children. A page with more than [`MAX_TREE_BLOCKS`] blocks
+/// fails with [`ApiError::TooLarge`], as soon as the count passes the cap.
 pub async fn fetch_tree(api: &dyn NotionApi, page: &PageId) -> Result<PageTree, ApiError> {
+    fetch_tree_capped(api, page, MAX_TREE_BLOCKS).await
+}
+
+/// [`fetch_tree`] with the cap given by the caller.
+pub async fn fetch_tree_capped(
+    api: &dyn NotionApi,
+    page: &PageId,
+    max_blocks: usize,
+) -> Result<PageTree, ApiError> {
     let page_record = api.page(page).await?;
-    let blocks = fetch_children(api, BlockId::from(page)).await?;
+    let mut count = 0;
+    let blocks = fetch_children(api, BlockId::from(page), &mut count, max_blocks).await?;
     Ok(PageTree {
         page: page_record,
         blocks,
@@ -294,12 +309,18 @@ pub async fn fetch_tree(api: &dyn NotionApi, page: &PageId) -> Result<PageTree, 
 fn fetch_children<'a>(
     api: &'a dyn NotionApi,
     id: BlockId,
+    count: &'a mut usize,
+    max_blocks: usize,
 ) -> BoxFuture<'a, Result<Vec<Block>, ApiError>> {
     async move {
         let mut blocks = Vec::new();
         let mut cursor = None;
         loop {
             let page = api.children(&id, cursor).await?;
+            *count += page.blocks.len();
+            if *count > max_blocks {
+                return Err(ApiError::TooLarge);
+            }
             blocks.extend(page.blocks);
             cursor = page.next_cursor;
             if cursor.is_none() {
@@ -309,7 +330,8 @@ fn fetch_children<'a>(
         for block in &mut blocks {
             let own_page = matches!(block.kind, BlockKind::ChildPage | BlockKind::ChildDatabase);
             if block.has_children && !own_page {
-                block.children = fetch_children(api, block.id.clone()).await?;
+                block.children =
+                    fetch_children(api, block.id.clone(), &mut *count, max_blocks).await?;
             }
         }
         Ok(blocks)

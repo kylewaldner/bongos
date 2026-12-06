@@ -20,7 +20,10 @@ pub mod snapshot;
 pub mod types;
 
 pub use align::{Alignment, BaseBlock, Entry, match_blocks};
-pub use api::{ApiError, ChildrenPage, NewBlock, NotionApi, PageTree, fetch_tree};
+pub use api::{
+    ApiError, ChildrenPage, MAX_TREE_BLOCKS, NewBlock, NotionApi, PageTree, fetch_tree,
+    fetch_tree_capped,
+};
 pub use diff::{BlockRef, Labeled, Op, Plan, lossy_ids, plan};
 pub use id::{BlockId, IdError, PageId, parse_block, parse_page};
 pub use parse::{LocalBlock, ParsedDoc};

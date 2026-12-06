@@ -5,8 +5,11 @@
 //! documents with a command in flight; its gate is open only inside a command.
 
 mod actions;
+pub mod bridge;
 mod client;
 pub mod docs_home;
+pub mod errors;
+pub mod pull;
 mod settings;
 pub mod sync;
 mod token;
@@ -17,6 +20,7 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
+pub use bridge::{NotionBridgeImpl, PULL_HOST, init_bridge};
 pub use client::{
     ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, OVERRIDE_ENV,
     REQUEST_SPACING, TIMEOUT, resolve_endpoint,
@@ -30,22 +34,25 @@ pub use token::{
 #[cfg(any(test, feature = "test-support"))]
 pub use token::{install_credentials_provider, install_env};
 
-/// Registers the `notion` settings and creates the sync state with an API that refuses every
-/// request until a client is installed. Call before [`init_palette`].
+/// Registers the `notion` settings, creates the sync state with an API that refuses every request
+/// until a client is installed, and arranges for the notes bridge and the docs home probe to be
+/// installed the first time `notion.enabled` is true. Call before [`init_palette`].
 pub fn init(cx: &mut App) {
     NotionSettings::register(cx);
     sync::NotionSync::init(cx, Arc::new(sync::UnconfiguredNotion));
-    docs_home::install_probe(cx);
+    bridge::init_bridge(cx);
 }
 
 /// Installs the builder of the client that talks to Notion over the application's HTTP client, so
 /// the proxy rules apply. Call once the HTTP client is set. A client is built only when a command
-/// has read a token; until this runs `notion: set token` cannot check one and says so.
+/// has read a token; until this runs `notion: set token` cannot check one and says so. While the
+/// sync is on, it also learns whether a token exists.
 pub fn init_client(cx: &mut App) {
     install_client_factory(
         client::http_factory(cx.http_client(), cx.background_executor().clone()),
         cx,
     );
+    token::prime_token(cx);
 }
 
 #[cfg(test)]
@@ -54,6 +61,8 @@ mod actions_tests;
 mod client_tests;
 #[cfg(test)]
 mod docs_home_tests;
+#[cfg(test)]
+mod pull_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
