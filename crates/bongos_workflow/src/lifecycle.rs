@@ -59,6 +59,10 @@ pub const RUNS_DIR: &str = "runs";
 pub const RUN_FILE: &str = "run.toml";
 /// Who closes a gate from the app.
 pub const BY_PERSON: &str = "person";
+/// The refusal of a resume past a judge's halt by anyone but a person at a window.
+pub const JUDGE_HALT_NEEDS_PERSON: &str = "a judge halt is resumed only by a person at a window";
+/// The refusal of a judge pass for a run its judge did not halt.
+pub const NOT_JUDGE_HALTED: &str = "The run is not halted by its judge.";
 /// The refusal of an answer to a sandbox ask when the run has none pending.
 pub const NOTHING_TO_ANSWER: &str =
     "This run is not waiting for an answer about running without a sandbox.";
@@ -3820,9 +3824,26 @@ impl<R: Runner> Lifecycle<R> {
     /// Each key a halt stopped, a quit interrupted, a check without a verdict held or an
     /// environment wait parked reruns from its start in the same worktree, as a new try that does
     /// not count against `retries`; completed keys are not rerun. A resume is a person clearing
-    /// every environment wait of the run.
+    /// every environment wait of the run. A run its judge halted is refused: only a person
+    /// passes a judge's halt ([`Self::resume_as`]).
     pub fn resume(&mut self, run: &str) -> Result<(), Refusal> {
+        self.resume_as(run, None)
+    }
+
+    /// [`Self::resume`] by `person`, a person at a window (`None` for anyone else). A run whose
+    /// judge halted it is resumed only by a person: the pass is recorded as
+    /// `Verified { Pre, PassedByPerson }` first ([`Runtime::pass_judge_halt`]), so its success
+    /// end goes on after its checks before the advance with neither them nor the judge run again.
+    pub fn resume_as(&mut self, run: &str, person: Option<&str>) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        let judge_halted = state.judge_halt().is_some();
+        if judge_halted && person.is_none() {
+            return Err(Refusal::new(
+                RefusalKind::WrongState,
+                JUDGE_HALT_NEEDS_PERSON,
+                "",
+            ));
+        }
         let status = RunStatus::of(&state);
         let resumable = state.paused
             || state.halted
@@ -3836,7 +3857,11 @@ impl<R: Runner> Lifecycle<R> {
         if self.limited_before_begun(run) {
             self.runtime.hold_back(run);
         }
-        self.runtime.resume(run).map_err(Refusal::runtime)?;
+        match person.filter(|_| judge_halted) {
+            Some(by) => self.runtime.pass_judge_halt(run, by),
+            None => self.runtime.resume(run),
+        }
+        .map_err(Refusal::runtime)?;
         // A start waiting on the environment goes on at its trees.
         if state.env_waits.contains_key(&None) {
             self.resume_gate(run);

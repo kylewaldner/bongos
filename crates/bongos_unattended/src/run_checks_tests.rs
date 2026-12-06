@@ -566,6 +566,57 @@ fn run_checks_the_app_evidence_owes_nothing_with_no_checks_engine(cx: &mut TestA
     });
 }
 
+// A task the checks engine does not know owes nothing when it is in no project, but one of an
+// open project (its definitions not loaded yet at a reload) waits instead of passing.
+#[test]
+fn run_checks_an_unknown_task_of_a_project_waits_and_one_in_no_project_owes_nothing() {
+    assert_eq!(unknown_task("t-1", false), Ok(None));
+    let refused = unknown_task("t-1", true).unwrap_err();
+    assert!(refused.contains("t-1"), "{refused}");
+    let wait = waited(&judge_read_done(Err(refused)));
+    assert_eq!(wait.class, FailureClass::Environment);
+}
+
+// The app's fingerprint parts need the run's task in the Work tree: a run with no task, or one
+// whose task is not loaded, has none, so its progress check waits instead of passing.
+#[gpui::test]
+async fn run_checks_the_app_fingerprints_read_nothing_without_a_loaded_task(
+    cx: &mut TestAppContext,
+) {
+    let engine = cx.update(|_| {
+        bongos_workflow::WorkflowEngine::with_lifecycle(
+            bongos_workflow_model::LayerDirs::default(),
+            bongos_workflow::lifecycle::Lifecycle::new(
+                Box::new(bongos_workflow::runtime::fake::FakeRunner::new())
+                    as bongos_workflow::EngineRunner,
+                Box::new(NoWorktrees),
+                bongos_workflow::WorkflowsSettings::default(),
+            ),
+        )
+    });
+    for task in [None, Some("t-1")] {
+        let run = bongos_workflow::RunRef::for_test("run-1", task, Vec::new(), engine.clone());
+        let parts = cx.update(|cx| SystemFingerprints.parts(&run, cx)).await;
+        assert!(parts.is_none(), "{task:?}");
+    }
+}
+
+/// No run of these tests makes a worktree.
+struct NoWorktrees;
+
+impl bongos_workflow::lifecycle::RunWorktrees for NoWorktrees {
+    fn create(
+        &mut self,
+        _: &bongos_workflow::worktrees::TaskCheckout,
+        _: &str,
+        _: u32,
+        _: &bongos_workflow::WorkflowsSettings,
+    ) -> Result<bongos_workflow::worktrees::RunWorktree, bongos_workflow::worktrees::WorktreeError>
+    {
+        Err(bongos_workflow::worktrees::WorktreeError::NotStarted)
+    }
+}
+
 #[test]
 fn run_checks_a_refused_or_stopped_gh_waits_and_never_fails_the_claim() {
     for detail in [

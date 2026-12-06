@@ -327,7 +327,9 @@ fn verify_judged_round_trips_and_a_halt_halts_the_run_until_a_new_start() {
     assert_eq!(
         state.attention(),
         Some(Attention::WaitingOnYou(
-            "Waiting on you: judge: the summary claims tests it never ran".to_string()
+            "Waiting on you: judge halted: the summary claims tests it never ran; resume from a \
+             window"
+                .to_string()
         ))
     );
 
@@ -338,6 +340,37 @@ fn verify_judged_round_trips_and_a_halt_halts_the_run_until_a_new_start() {
     assert_eq!(state.judged, None);
     assert_eq!(state.judge_halt(), None);
     assert_eq!(state.attention(), None);
+}
+
+// A person's pass of a judge halt is `Verified { Pre, PassedByPerson }` before `Resumed`: cut
+// between the two (a crash), the run is still halted but no longer by its judge, and Pre has
+// passed, so neither Pre nor the judge runs again.
+#[test]
+fn verify_a_person_passing_a_judge_halt_sets_pre_passed_before_the_resume() {
+    let mut events = at_end();
+    events.push(verifying(VerifyPhase::Pre));
+    events.push(judged(
+        JudgeVerdict::Halt,
+        "the summary claims tests it never ran",
+    ));
+    events.push(Event::Verified {
+        phase: VerifyPhase::Pre,
+        outcome: VerifyOutcome::PassedByPerson {
+            by: "ana".to_string(),
+        },
+    });
+    let state = replay(&events);
+    assert!(state.pre_passed);
+    assert_eq!(state.verifying, None);
+    assert!(state.halted, "only the resume lets it go on");
+    assert_eq!(state.judge_halt(), None);
+    assert_eq!(state.attention(), None);
+
+    events.push(Event::Resumed);
+    let state = replay(&events);
+    assert!(state.pre_passed);
+    assert!(!state.halted);
+    assert_eq!(state.judge_halt(), None);
 }
 
 #[test]

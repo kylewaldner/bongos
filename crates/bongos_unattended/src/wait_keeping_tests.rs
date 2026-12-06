@@ -12,7 +12,9 @@ use bongos_pools_model::Need;
 use bongos_project_repo::StateWriter;
 use bongos_unattended_model::usage::rfc3339;
 use bongos_workflow::{EnvironmentProbe as _, Recheck};
-use bongos_workflow_model::{EnvWait, FailureClass, FailureReason, RunState, WaitAction};
+use bongos_workflow_model::{
+    Attention, EnvWait, FailureClass, FailureReason, JudgeVerdict, Judgment, RunState, WaitAction,
+};
 use chrono::{DateTime, Duration, Utc};
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Task, TestAppContext};
@@ -573,4 +575,70 @@ async fn pools_held_again_are_let_go_when_the_environment_fails_again(cx: &mut T
         released(&world).unwrap().holds,
         [hold("gpu", HoldLevel::Run)]
     );
+}
+
+/// A run its judge halted at its success end, after `tries` finished tries.
+fn judge_halted_state(tries: usize) -> RunState {
+    let mut state = RunState {
+        halted: true,
+        judged: Some(Judgment {
+            verdict: JudgeVerdict::Halt,
+            why: "the tests never ran".to_string(),
+        }),
+        ..RunState::default()
+    };
+    state.finished = (1..=tries)
+        .map(|try_number| bongos_workflow_model::record::FinishedNode {
+            key: bongos_workflow_model::NodeKey::new("work", 1),
+            try_number: try_number as u32,
+            result: None,
+            failure: None,
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            tokens: None,
+            had_start: true,
+        })
+        .collect();
+    state
+}
+
+// A run its judge halted reads "judge halted: <why>; resume from a window" and gets one notice,
+// however often it is kept and across a restarted keeper, and its row is not swept while it stays
+// halted. A later halt of the same run, after more work, gets its own notice; a person's pass
+// ends the notices.
+#[gpui::test]
+fn a_judge_halt_reads_its_attention_and_gets_one_notice(cx: &mut TestAppContext) {
+    let world = world(cx);
+    let run = run_id(1);
+    let state = judge_halted_state(1);
+    let text = "Waiting on you: judge halted: the tests never ran; resume from a window";
+    assert_eq!(
+        state.attention(),
+        Some(Attention::WaitingOnYou(text.to_string()))
+    );
+
+    let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &state, cx));
+    cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &state, cx));
+    let live: BTreeSet<(String, String)> = kept.into_iter().collect();
+    cx.update(|cx| world.keeper.sweep(PROJECT, &live, cx));
+    let restarted = WaitKeeper::new(world.pools.clone());
+    cx.update(|cx| restarted.keep_run_state(PROJECT, &run, &state, cx));
+    let short = bongos_lanes_model::short_run(&run);
+    assert_eq!(
+        *world.pools.notices.borrow(),
+        [("Needs you".to_string(), format!("Run {short}: {text}"))]
+    );
+
+    let later = judge_halted_state(3);
+    cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &later, cx));
+    assert_eq!(world.pools.notices.borrow().len(), 2);
+
+    let mut passed = later.clone();
+    passed.pre_passed = true;
+    assert_eq!(passed.attention(), None);
+    let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &passed, cx));
+    assert!(kept.is_empty());
+    assert_eq!(world.pools.notices.borrow().len(), 2);
 }

@@ -199,6 +199,34 @@ pub struct RunRef {
 }
 
 impl RunRef {
+    /// A run of `task_id` (none for `None`) with `trees` at its success end before the advance,
+    /// over `engine`, for the tests of checks outside this crate.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(
+        id: &str,
+        task_id: Option<&str>,
+        trees: Vec<PathBuf>,
+        engine: WorkflowEngine,
+    ) -> Self {
+        Self {
+            id: id.to_string(),
+            attempt: 1,
+            task_id: task_id.map(str::to_string),
+            workflow: "single".to_string(),
+            worktree: trees.first().cloned(),
+            phase: VerifyPhase::Pre,
+            lane: None,
+            definition_commit: None,
+            attempt_dir: None,
+            trees,
+            claims: RunClaims::default(),
+            sessions: Vec::new(),
+            verify_program: None,
+            judge: None,
+            engine,
+        }
+    }
+
     /// Runs `request` through the runtime's runner as the run's verification process, recorded
     /// under [`NodeKey::verify_pre`]; it starts once a run slot is free. Only the checks before
     /// the advance run processes. A process stopped for good (a halt, a cancel, a quit) answers
