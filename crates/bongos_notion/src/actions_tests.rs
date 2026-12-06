@@ -152,6 +152,9 @@ async fn each_action_reaches_its_handler_while_on(cx: &mut TestAppContext) {
             let toast = cx.try_global::<LastToast>().map(|toast| toast.0.clone());
             if *name == "notion::ClearToken" {
                 assert_eq!(toast.as_deref(), Some("Notion token removed"));
+            } else if ["notion::Pull", "notion::Push", "notion::NewPage"].contains(name) {
+                // No project is focused, which reads as a git home.
+                assert_eq!(toast.as_deref(), Some(crate::GIT_HOME_MESSAGE));
             } else {
                 assert!(toast.is_none(), "{name} does not toast");
             }
