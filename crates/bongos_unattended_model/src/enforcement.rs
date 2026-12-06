@@ -62,9 +62,11 @@ pub fn hook_command(program: &Path, policy: &Path) -> String {
     format!("{} {HOOK_FLAG} {}", quote(program), quote(policy))
 }
 
-/// The CLI settings that run `command` before every tool call (matcher `*`).
+/// The CLI settings that run `command` before every tool call (matcher `*`), with
+/// `disableAllHooks` set false so a user or project setting cannot turn the hook off.
 pub fn settings_json(command: &str) -> Value {
     json!({
+        "disableAllHooks": false,
         "hooks": {
             "PreToolUse": [{
                 "matcher": "*",

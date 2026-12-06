@@ -149,6 +149,7 @@ fn the_try_files_hold_the_hook_of_the_try_and_its_log() {
     let command = hook_command(Path::new("/opt/bongos dir/bongos"), &location);
     assert_eq!(settings, settings_json(&command));
     assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
+    assert_eq!(settings["disableAllHooks"], false);
     assert!(
         command.starts_with("'/opt/bongos dir/bongos' --policy-hook "),
         "{command}"
