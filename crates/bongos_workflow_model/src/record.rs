@@ -1565,7 +1565,8 @@ pub struct RunState {
     pub routed: BTreeMap<NodeKey, Vec<RoutedTry>>,
     /// What the tool-call policy did in each key's tries (`PolicyTally`).
     pub policy_tallies: BTreeMap<NodeKey, PolicyCounts>,
-    /// The `ask_once` rules the last tally of each key says refused a call for want of consent.
+    /// The `ask_once` rules the last finished try of each key refused a call under for want of
+    /// consent (its `PolicyTally`); none when that try recorded no tally.
     pub policy_asked: BTreeMap<NodeKey, Vec<String>>,
     /// The `ask_once` rules a person allowed for this run (`PolicyConsented`): the consent rows
     /// every later try's `policy.json` carries.
@@ -2028,6 +2029,9 @@ fn apply(state: &mut RunState, event: &Event) {
             // The try's landing ended with its finish (a refusal fails it).
             state.graph_edits_submitted.remove(key);
             state.graph_edits_since_finish.remove(key);
+            // What an earlier try asked is no question of this one: its `PolicyTally`, if any,
+            // follows and says what it asked.
+            state.policy_asked.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),

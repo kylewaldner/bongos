@@ -379,6 +379,45 @@ fn another_answer_to_an_ask_once_question_consents_to_nothing() {
 }
 
 #[test]
+fn a_yes_to_a_later_question_does_not_consent_to_what_an_earlier_try_asked() {
+    let mut bench = Bench::new();
+    let other = json!({
+        "summary": "asked",
+        "bongos_question": { "question": "Shall I also round the totals?", "options": ["yes", "no"] },
+    });
+    bench
+        .runtime
+        .runner_mut()
+        .script_next("work", ask_once_question())
+        .script_next("work", other)
+        .script("work", json!({ "summary": "done" }));
+    // Only the first try asked for consent; the second recorded no tally.
+    bench.proof(1, proof(Mode::Enforce, Vec::new(), asked_tally()));
+    bench.add(false);
+    bench.settle();
+    bench
+        .runtime
+        .answer(RUN, &work(), "no, skip the deploy", "kyle")
+        .unwrap();
+    bench.settle();
+    let state = bench.state();
+    assert!(
+        state.questions.contains_key(&work()),
+        "the second question is held"
+    );
+    assert!(!state.policy_asked.contains_key(&work()));
+    bench.runtime.answer(RUN, &work(), "yes", "kyle").unwrap();
+    bench.settle();
+    assert!(bench.state().policy_consents.is_empty());
+    assert!(
+        !bench
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::PolicyConsented { .. }))
+    );
+}
+
+#[test]
 fn a_program_step_is_never_judged_by_the_tool_call_policy() {
     // A program's try directory has a `policy.json` of its own (the sandbox's): no proof is
     // asked of it, even when one could be read there.
