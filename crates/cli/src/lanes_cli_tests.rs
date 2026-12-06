@@ -672,7 +672,9 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("lanes")));
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
-    for word in ["trigger", "queue", "pool", "profile", "wait", "decision"] {
+    for word in [
+        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
+    ] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
     assert!(!is_lanes_word(Some("./lanes")));
@@ -1192,6 +1194,21 @@ fn profile_reads_with_lanes_off_whatever_holds_the_writer() {
     let fake = Fake::new();
     assert_eq!(fake.run("profile").code, EXIT_DONE);
     assert_eq!(fake.log(), vec!["read_mode p1 profile".to_string()]);
+}
+
+#[test]
+fn ledger_words_go_to_the_read_mode_whatever_holds_the_writer() {
+    let fake = Fake::new();
+    assert_eq!(fake.run("ledger jobs --since 7d --json").code, EXIT_DONE);
+    assert_eq!(
+        fake.log(),
+        vec!["read_mode p1 ledger jobs --since 7d --json".to_string()]
+    );
+    assert!(fake.sent().is_empty());
+    // A `--project` after the word still picks the project.
+    let fake = Fake::new();
+    assert_eq!(fake.run("ledger waits --project p1").code, EXIT_DONE);
+    assert_eq!(fake.log(), vec!["read_mode p1 ledger waits".to_string()]);
 }
 
 #[test]
