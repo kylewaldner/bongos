@@ -3094,17 +3094,25 @@ dependencies = [
 name = "bongos_notion"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_notion_model",
  "command_palette_hooks",
+ "credentials_provider",
+ "editor",
  "futures 0.3.32",
  "gpui",
+ "http_client",
+ "log",
+ "menu",
  "project",
  "release_channel",
  "semver",
  "settings",
  "tempfile",
  "thiserror 2.0.17",
+ "ui",
  "workspace",
+ "zed_credentials_provider",
 ]
 
 [[package]]
@@ -15526,6 +15534,7 @@ dependencies = [
  "audio",
  "bongos_confine",
  "bongos_linear",
+ "bongos_notion",
  "bongos_pools",
  "bongos_work",
  "cloud_api_types",

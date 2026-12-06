@@ -2298,6 +2298,65 @@ pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 const LINEAR_SET_TOKEN: &str = "linear::SetToken";
 const LINEAR_CLEAR_TOKEN: &str = "linear::ClearToken";
 
+/// The Notion section: the `notion.enabled` switch and the token, shown as set or not set (never
+/// its value), with buttons that run `notion: set token` and `notion: clear token`. Not on a page
+/// yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn notion_section(token_set: bool) -> [SettingsPageItem; 4] {
+    [
+        SettingsPageItem::SectionHeader("Notion"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Enable Notion",
+            description: "Whether the Notion sync is on. While it is off, bongos sends no request to Notion and every Notion command is hidden.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("notion.enabled"),
+                pick: |settings_content| settings_content.notion.as_ref()?.enabled.as_ref(),
+                write: |settings_content, value, _| {
+                    settings_content.notion.get_or_insert_default().enabled = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Notion Token".into(),
+            description: Some(
+                if token_set {
+                    "Token: set"
+                } else {
+                    "Token: not set"
+                }
+                .into(),
+            ),
+            button_text: "Set token".into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                run_in_original_window(
+                    settings_window,
+                    window,
+                    cx,
+                    <bongos_notion::notion::SetToken as gpui::Action>::name_for_type(),
+                )
+            }),
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Clear Notion Token".into(),
+            description: Some("Remove the stored token.".into()),
+            button_text: "Clear token".into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                run_in_original_window(
+                    settings_window,
+                    window,
+                    cx,
+                    <bongos_notion::notion::ClearToken as gpui::Action>::name_for_type(),
+                )
+            }),
+            files: USER,
+        }),
+    ]
+}
+
 /// Runs the action `name` in the window the settings were opened from and closes the settings.
 fn run_in_original_window(
     settings_window: &mut SettingsWindow,
@@ -12895,6 +12954,72 @@ mod tests {
             for link in &links {
                 assert!(!link.contains("lin_api_"), "{link}");
             }
+        }
+    }
+
+    #[test]
+    fn test_notion_section_shows_set_or_not_set_and_never_a_token() {
+        for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
+            let items = notion_section(set);
+            assert!(matches!(
+                items[0],
+                SettingsPageItem::SectionHeader("Notion")
+            ));
+            let paths: Vec<&str> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(paths, ["notion.enabled"]);
+            let links: Vec<(String, String, String)> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::ActionLink(link) => Some((
+                        link.title.to_string(),
+                        link.description.clone().unwrap_or_default().to_string(),
+                        link.button_text.to_string(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(links.len(), 2);
+            assert_eq!(
+                links[0],
+                ("Notion Token".into(), text.into(), "Set token".into())
+            );
+            assert_eq!(links[1].2, "Clear token");
+            for (title, description, button) in &links {
+                for part in [title, description, button] {
+                    assert!(
+                        !part.contains("ntn_") && !part.contains("secret_"),
+                        "{part}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_work_page_has_no_notion_section_yet() {
+        for set in [false, true] {
+            let page = work_page(set, (false, true), None);
+            assert!(
+                !page
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, SettingsPageItem::SectionHeader("Notion")))
+            );
+            assert!(!page.items.iter().any(|item| {
+                match item {
+                    SettingsPageItem::SettingItem(item) => item
+                        .field
+                        .json_path()
+                        .is_some_and(|path| path.starts_with("notion.")),
+                    _ => false,
+                }
+            }));
         }
     }
 
