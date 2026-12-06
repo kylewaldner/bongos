@@ -635,7 +635,7 @@ fn a_judge_halt_reads_its_attention_and_gets_one_notice(cx: &mut TestAppContext)
     cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &later, cx));
     assert_eq!(world.pools.notices.borrow().len(), 2);
 
-    let mut passed = later.clone();
+    let mut passed = later;
     passed.pre_passed = true;
     assert_eq!(passed.attention(), None);
     let kept = cx.update(|cx| world.keeper.keep_run_state(PROJECT, &run, &passed, cx));
