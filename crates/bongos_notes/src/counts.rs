@@ -24,8 +24,8 @@ use bongos_notes_model::{Entry, entry_from_text, is_hidden, is_note_name, sideca
 use bongos_work::{RowChipsRegistry, TaskSectionsRegistry, WorkStore, WorkStoreEvent};
 use bongos_work_model::Visibility;
 use bongos_work_model::artifacts::merge;
-use bongos_work_model::layout::{LINK_SUFFIX, NOTES_DIR};
-use bongos_work_model::notes::default_note;
+use bongos_work_model::layout::{LINK_SUFFIX, NOTES_DIR, NOTES_MANIFEST};
+use bongos_work_model::notes::NotesManifest;
 use bongos_work_model::store::{Task as WorkTask, WorkTree};
 use fs::{Fs, PathEvent, PathEventKind, Watcher};
 use futures::StreamExt as _;
@@ -608,7 +608,7 @@ async fn scan_notes(fs: &dyn Fs, dir: &Path) -> Result<Scanned> {
             }
         }
     }
-    let default = default_note(dir);
+    let default = default_note_on(fs, dir).await;
     for entry in &mut scanned.entries {
         entry.is_default = default
             .as_ref()
@@ -650,4 +650,40 @@ pub fn init(cx: &mut App) {
     let fs = store.read(cx).fs();
     let counts = cx.new(|cx| NoteCounts::new(fs, Some(store), cx));
     cx.set_global(GlobalNoteCounts(counts));
+}
+
+/// The default note of `dir` read through `fs`: the manifest's `default` when that file is listed,
+/// none when the manifest says `""`, otherwise `task.md`, then `project.md`.
+async fn default_note_on(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
+    let notes = dir.join(NOTES_DIR);
+    let manifest = fs
+        .load(&notes.join(NOTES_MANIFEST))
+        .await
+        .ok()
+        .and_then(|text| NotesManifest::parse(&text).ok());
+    if let Some(name) = manifest.and_then(|manifest| manifest.default) {
+        if name.is_empty() {
+            return None;
+        }
+        let relative = Path::new(&name);
+        let safe = relative.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+        if safe {
+            let path = notes.join(relative);
+            if fs.is_file(&path).await {
+                return Some(path);
+            }
+        }
+    }
+    for name in ["task.md", "project.md"] {
+        let path = notes.join(name);
+        if fs.is_file(&path).await {
+            return Some(path);
+        }
+    }
+    None
 }
