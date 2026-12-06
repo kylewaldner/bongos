@@ -5,6 +5,7 @@
 //! documents with a command in flight; its gate is open only inside a command.
 
 mod actions;
+mod client;
 pub mod docs_home;
 mod settings;
 pub mod sync;
@@ -16,6 +17,10 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
+pub use client::{
+    ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, OVERRIDE_ENV,
+    REQUEST_SPACING, TIMEOUT, resolve_endpoint,
+};
 pub use docs_home::{GIT_HOME_MESSAGE, require_notion_home};
 pub use settings::{NotionSettings, notion_enabled};
 pub use token::{
@@ -33,8 +38,20 @@ pub fn init(cx: &mut App) {
     docs_home::install_probe(cx);
 }
 
+/// Installs the builder of the client that talks to Notion over the application's HTTP client, so
+/// the proxy rules apply. Call once the HTTP client is set. A client is built only when a command
+/// has read a token; until this runs `notion: set token` cannot check one and says so.
+pub fn init_client(cx: &mut App) {
+    install_client_factory(
+        client::http_factory(cx.http_client(), cx.background_executor().clone()),
+        cx,
+    );
+}
+
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod client_tests;
 #[cfg(test)]
 mod docs_home_tests;
 #[cfg(test)]
