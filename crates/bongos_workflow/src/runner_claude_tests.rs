@@ -165,6 +165,7 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         confinement: None,
         env: Vec::new(),
         fenced: false,
+        policy: None,
     }
 }
 
@@ -279,6 +280,41 @@ fn argv_for_a_node() {
     let turns = args.iter().position(|arg| arg == "--max-turns").unwrap();
     assert_eq!(args[turns + 1], "3");
     assert!(args.contains(&"--json-schema".to_string()));
+}
+
+#[test]
+fn argv_of_a_policy_try_carries_its_settings_file_before_the_extra_arguments() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.policy = Some(crate::tool_policy::StepPolicy {
+        file: bongos_unattended_model::policy::PolicyFile::default(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    });
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(
+        &command(&["--verbose"]),
+        &ready(caps),
+        &base_env(root.path()),
+    )
+    .unwrap();
+    let args = cli.args(&claude_node, Path::new("/record/system.md"));
+    let at = args.iter().position(|arg| arg == "--settings").unwrap();
+    assert_eq!(
+        Path::new(&args[at + 1]),
+        claude_node.try_dir.join("claude-settings.json")
+    );
+    assert_eq!(args.last().map(String::as_str), Some("--verbose"));
+    assert_eq!(cli.policy_refusal(&claude_node), None);
+
+    // A try under no policy gets no settings file.
+    claude_node.policy = None;
+    assert!(
+        !cli.args(&claude_node, Path::new("/record/system.md"))
+            .contains(&"--settings".to_string())
+    );
 }
 
 #[test]

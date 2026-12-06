@@ -41,6 +41,8 @@ use std::time::{Duration, Instant};
 
 use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
+use bongos_unattended_model::enforcement::{self, PolicyFiles, SETTINGS_FLAG};
+use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
 use bongos_workflow_model::result::extract;
@@ -52,6 +54,7 @@ use crate::mcp;
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{AgentEnd, Finish, LimitStop};
+use crate::tool_policy::StepPolicy;
 
 /// The variables taken from the base environment; everything else in it is dropped.
 pub const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
@@ -232,6 +235,10 @@ pub struct ClaudeNode {
     /// `result = "fenced"`: the CLI gets no `--json-schema` and the result is the last fenced
     /// block of the answer.
     pub fenced: bool,
+    /// The tool-call policy the try runs under while `unattended_runs.enabled` is on: its
+    /// `policy.json` and the settings file with the `PreToolUse` hook are written into the try
+    /// directory and the CLI gets `--settings`. `None` runs no hook.
+    pub policy: Option<StepPolicy>,
 }
 
 /// The session one try runs in.
@@ -375,8 +382,47 @@ impl ClaudeCli {
             args.push("--permission-prompts".to_string());
             args.push("none".to_string());
         }
+        if self.runs_hook(node) {
+            args.push(SETTINGS_FLAG.to_string());
+            args.push(
+                PolicyFiles::settings(&node.try_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
         args.extend(self.extra_args.iter().cloned());
         args
+    }
+
+    /// Whether a try of `node` runs the policy hook: it has a policy and the CLI takes a
+    /// settings file. A policy in `enforce` mode never starts without one ([`Self::policy_refusal`]).
+    pub fn runs_hook(&self, node: &ClaudeNode) -> bool {
+        node.policy.is_some() && self.has_flag(SETTINGS_FLAG)
+    }
+
+    /// Why a try of `node` may not start under its policy (fail closed, `enforce` mode only): an
+    /// extra argument that would turn the hook off while a declared rule is in force, a CLI that
+    /// takes no settings file, or no program to run as the hook.
+    pub fn policy_refusal(&self, node: &ClaudeNode) -> Option<String> {
+        let policy = node.policy.as_ref()?;
+        if policy.mode() != PolicyMode::Enforce {
+            return None;
+        }
+        if let Some(detail) =
+            enforcement::extra_arg_refusal(policy.rules(), policy.mode(), &self.extra_args)
+        {
+            return Some(detail);
+        }
+        if !self.has_flag(SETTINGS_FLAG) {
+            return Some(format!(
+                "{}, so the workflow policy cannot be enforced",
+                lacks(&self.caps, SETTINGS_FLAG).trim_end_matches("; update it")
+            ));
+        }
+        if policy.hook_program.is_none() {
+            return Some("the program of the policy hook is unknown".to_string());
+        }
+        None
     }
 }
 
@@ -996,6 +1042,9 @@ impl ClaudeRunner {
                 lacks(&self.cli.caps, "--disallowedTools"),
             ));
         }
+        if let Some(detail) = self.cli.policy_refusal(&node) {
+            return Err(refuse(FailureReason::PolicyUnenforced, detail));
+        }
         let io = |error: std::io::Error| {
             refuse(
                 FailureReason::WorktreeUnavailable,
@@ -1003,6 +1052,22 @@ impl ClaudeRunner {
             )
         };
         fs::create_dir_all(&node.try_dir).map_err(io)?;
+        match &node.policy {
+            Some(policy) if self.cli.runs_hook(&node) => {
+                let Some(program) = &policy.hook_program else {
+                    return Err(refuse(
+                        FailureReason::PolicyUnenforced,
+                        "the program of the policy hook is unknown".to_string(),
+                    ));
+                };
+                enforcement::write_try_files(&node.try_dir, &policy.file, program).map_err(io)?;
+            }
+            Some(_) => log::warn!(
+                "workflows: {key} runs without its audit-mode policy hook: {}",
+                lacks(&self.cli.caps, SETTINGS_FLAG)
+            ),
+            None => {}
+        }
         let prompt_file = node.try_dir.join(PROMPT_FILE);
         let system_file = node.try_dir.join(SYSTEM_FILE);
         fs::write(&prompt_file, &node.prompt).map_err(io)?;

@@ -62,6 +62,7 @@ fn node(session: Session, root: &Path) -> ClaudeNode {
         confinement: None,
         env: Vec::new(),
         fenced: false,
+        policy: None,
     }
 }
 

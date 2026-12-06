@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use bongos_unattended_model::secrets::{self, PatternList};
 use bongos_unattended_model::stop_list::StopList;
 use bongos_workflow_model::unsandboxed::Mode;
 use bongos_workflow_model::{Ceilings, Limits, ValidationContext};
@@ -53,6 +54,9 @@ pub struct WorkflowsSettings {
     /// questions, fix rounds and deletions, and the shipped stop list. Read only while
     /// `unattended_runs.enabled` is on.
     pub unattended_rules: UnattendedRules,
+    /// The secret patterns the tool-call policy hook stops on: `project_repository.secret_patterns`
+    /// and `unattended_runs.unattended.secret_patterns`, each named by its list.
+    pub policy_secret_patterns: Vec<PatternList>,
 }
 
 impl WorkflowsSettings {
@@ -95,6 +99,7 @@ impl Default for WorkflowsSettings {
                 .map(|pattern| pattern.to_string())
                 .collect(),
             unattended_rules: UnattendedRules::default(),
+            policy_secret_patterns: Vec::new(),
         }
     }
 }
@@ -120,7 +125,17 @@ impl Settings for WorkflowsSettings {
             .as_ref()
             .and_then(|unattended| unattended.unattended.clone())
             .unwrap_or_default();
+        let project_patterns = content
+            .project_repository
+            .as_ref()
+            .and_then(|project| project.secret_patterns.clone())
+            .unwrap_or_default();
+        let unattended_patterns = limits.secret_patterns.clone().unwrap_or_default();
         Self {
+            policy_secret_patterns: vec![
+                PatternList::new(secrets::PROJECT_LIST, &project_patterns),
+                PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),
+            ],
             unattended_rules: UnattendedRules {
                 ask: limits.policy.as_deref().map(str::trim) == Some("ask"),
                 max_questions_per_node: limits
