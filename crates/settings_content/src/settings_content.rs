@@ -2139,7 +2139,7 @@ pub struct UnattendedLimitsSettingsContent {
     ///
     /// Default: 5
     pub max_questions_per_node: Option<u32>,
-    /// Most reports of a missing prerequisite per run.
+    /// Most missing prerequisites one node may report; the next report cannot arrive.
     ///
     /// Default: 3
     pub max_prereq_reports: Option<u32>,

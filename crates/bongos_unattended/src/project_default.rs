@@ -29,8 +29,20 @@ pub fn user_default(cx: &App) -> bool {
     UnattendedRunsSettings::try_get(cx).is_none_or(|settings| settings.runs_unattended)
 }
 
-/// Fills the project-default seam and the snapshot's texts.
+/// Fills the project-default seam and the snapshot's texts: the shipped ones, and for a run of a
+/// project that replaces either, the project's, read where the run starts.
 pub fn register(cx: &mut App) {
     ProjectUnattended::set(project_unattended, cx);
     UnattendedTextsSource::set(|_| texts::shipped(), cx);
+    UnattendedTextsSource::set_for_project(
+        |repo, _| {
+            let definitions = repo
+                .location()
+                .repository
+                .join(bongos_project_repo_model::layout::DEFINITIONS_DIR);
+            let found = texts::texts(&definitions);
+            (found != texts::shipped()).then_some(found)
+        },
+        cx,
+    );
 }

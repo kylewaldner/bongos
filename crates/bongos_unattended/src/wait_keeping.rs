@@ -229,7 +229,90 @@ impl WaitKeeper {
         let settings = wait_settings(cx);
         self.release(&writer, project, run, key, since, now, &settings, cx);
         self.notice(&writer, run, key, wait, cx);
-        self.mark_long(&writer, run, key, wait, since, now, &settings);
+        self.mark_long(&writer, run, key, &wait.since, since, now, &settings);
+    }
+
+    /// Keeps the prerequisite wait of `run` at `key`, since `since` (RFC 3339): its pools go by
+    /// the rule of environment waits (releasable ones at once, all after
+    /// `wait.hold_limit_minutes`), and it is marked long when it is. It sends no notice.
+    pub fn keep_parked(&self, project: &str, run: &str, key: &WaitKey, since: &str, cx: &mut App) {
+        let Some(writer) = self.0.sources.writer(project, cx) else {
+            return;
+        };
+        let now = self.0.sources.now();
+        let started = parse_time(since).unwrap_or(now);
+        let settings = wait_settings(cx);
+        self.release(&writer, project, run, key, started, now, &settings, cx);
+        self.mark_long(&writer, run, key, since, started, now, &settings);
+    }
+
+    /// Asks again for the holds `run` released for its wait at `key`, at once: resolves `Ok`
+    /// once all are held again (or there were none) and the row is gone, else with why not, and
+    /// the wait's pools then go by the rule again. Nothing is let go for the wait meanwhile, nor
+    /// after, until the engine removes it.
+    pub fn reacquire_now(
+        &self,
+        project: &str,
+        run: &str,
+        key: &WaitKey,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let Some(writer) = self.0.sources.writer(project, cx) else {
+            return Task::ready(Ok(()));
+        };
+        let row_key = row_key(RELEASED_PREFIX, run, key);
+        let id = (run.to_string(), key_text(key));
+        let cleared = |sources: &Rc<dyn KeeperSources>| Reacquire::Cleared {
+            project: project.to_string(),
+            at: sources.now(),
+        };
+        let row: Option<ReleasedRow> = match read_row(&writer, &row_key) {
+            Ok(row) => row,
+            Err(error) => {
+                log::error!("unattended: {error:#}");
+                None
+            }
+        };
+        let Some(row) = row.filter(|row| !row.holds.is_empty()) else {
+            self.0
+                .reacquiring
+                .borrow_mut()
+                .insert(id, cleared(&self.0.sources));
+            return Task::ready(Ok(()));
+        };
+        self.0
+            .reacquiring
+            .borrow_mut()
+            .insert(id.clone(), Reacquire::Asking);
+        let asking = self.ask_again(project, run, row.holds, cx);
+        let this = self.clone();
+        let project = project.to_string();
+        cx.spawn(async move |_| {
+            let asked = asking.await;
+            let mut reacquiring = this.0.reacquiring.borrow_mut();
+            match asked {
+                Asked::Held => {
+                    delete_row(&writer, &row_key);
+                    reacquiring.insert(
+                        id,
+                        Reacquire::Cleared {
+                            project,
+                            at: this.0.sources.now(),
+                        },
+                    );
+                    Ok(())
+                }
+                Asked::Ended => {
+                    delete_row(&writer, &row_key);
+                    reacquiring.remove(&id);
+                    Err("the run ended".to_string())
+                }
+                Asked::Refused(why) => {
+                    reacquiring.remove(&id);
+                    Err(why)
+                }
+            }
+        })
     }
 
     /// Keeps every environment wait of `run` in `state` (see [`Self::keep`]) and returns their
@@ -242,14 +325,20 @@ impl WaitKeeper {
         state: &RunState,
         cx: &mut App,
     ) -> Vec<(String, String)> {
-        state
+        let mut ids: Vec<(String, String)> = state
             .env_waits
             .iter()
             .map(|(key, wait)| {
                 self.keep(project, run, key, wait, cx);
                 (run.to_string(), key_text(key))
             })
-            .collect()
+            .collect();
+        for (key, wait) in &state.prereq_waits {
+            let key = Some(key.clone());
+            self.keep_parked(project, run, &key, &wait.since, cx);
+            ids.push((run.to_string(), key_text(&key)));
+        }
+        ids
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -348,7 +437,7 @@ impl WaitKeeper {
         writer: &StateWriter,
         run: &str,
         key: &WaitKey,
-        wait: &EnvWait,
+        since_text: &str,
         since: DateTime<Utc>,
         now: DateTime<Utc>,
         settings: &WaitSettings,
@@ -357,7 +446,7 @@ impl WaitKeeper {
             return;
         };
         let row = LongRow {
-            since: wait.since.clone(),
+            since: since_text.to_string(),
             age: long_text(age),
         };
         let row_key = row_key(LONG_PREFIX, run, key);

@@ -70,6 +70,12 @@ pub trait WaitProbes {
     /// notices and long marks); every tick, before the rechecks.
     fn keep(&self, _project: &str, _cx: &mut App) {}
 
+    /// Starts what follows `project` between ticks, as its timers start (also after a drain);
+    /// the task is dropped, which stops it, at a drain.
+    fn watch(&self, _project: &str, _cx: &mut App) -> Option<Task<()>> {
+        None
+    }
+
     /// Rechecks the wait of `target` now. The task resolves once what the recheck found is
     /// recorded; `Err` says why nothing can be rechecked, and nothing was.
     fn recheck(
@@ -97,6 +103,8 @@ struct ProjectTimers {
     drained: bool,
     /// The recheck timer, while this process is the project's writer; dropping it stops it.
     ticker: Option<Task<()>>,
+    /// What follows the project between ticks ([`WaitProbes::watch`]); dropped with the timer.
+    watcher: Option<Task<()>>,
     /// The rechecks in flight, each with who waits for it to be recorded.
     in_flight: BTreeMap<ProbeTarget, Vec<oneshot::Sender<()>>>,
     cleanups: BTreeMap<u64, RunningCleanup>,
@@ -293,12 +301,22 @@ impl UnattendedParticipant {
     }
 
     fn start_timers(&self, project: &str, cx: &mut App) {
+        {
+            let mut projects = self.0.projects.borrow_mut();
+            let timers = projects.entry(project.to_string()).or_default();
+            timers.drained = false;
+            if timers.ticker.is_some() {
+                return;
+            }
+        }
+        let watcher = if crate::is_enabled(cx) {
+            self.0.probes.watch(project, cx)
+        } else {
+            None
+        };
         let mut projects = self.0.projects.borrow_mut();
         let timers = projects.entry(project.to_string()).or_default();
-        timers.drained = false;
-        if timers.ticker.is_some() {
-            return;
-        }
+        timers.watcher = watcher;
         let this = self.clone();
         let project = project.to_string();
         let executor = cx.background_executor().clone();
@@ -334,6 +352,7 @@ impl WriterParticipant for UnattendedParticipant {
                 waiters.push(sender);
                 in_flight.push(receiver);
             }
+            timers.watcher = None;
             (
                 timers.ticker.take(),
                 std::mem::take(&mut timers.cleanups),

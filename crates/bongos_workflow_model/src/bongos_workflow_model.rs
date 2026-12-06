@@ -17,6 +17,7 @@ pub mod fake;
 pub mod inputs;
 pub mod layers;
 pub mod layout;
+pub mod prereq;
 pub mod record;
 pub mod result;
 pub mod scheduler;
@@ -32,6 +33,7 @@ pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failur
 pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
+pub use prereq::{PrereqCleared, PrereqPoint, PrereqReport, PrereqWait};
 pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
     Event, LaneRef, NodeKey, ParsedLog, Question, RecordedDecision, Reply, ResumeWhy, Route,
@@ -66,6 +68,8 @@ mod inputs_tests;
 mod layers_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod prereq_tests;
 #[cfg(test)]
 mod questions_tests;
 #[cfg(test)]

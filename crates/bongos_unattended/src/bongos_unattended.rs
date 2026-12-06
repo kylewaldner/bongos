@@ -10,6 +10,8 @@ mod env_tests;
 #[cfg(test)]
 mod lane_waits_tests;
 #[cfg(test)]
+mod prereq_waits_tests;
+#[cfg(test)]
 mod routing_tests;
 #[cfg(test)]
 mod run_checks_tests;
@@ -50,6 +52,7 @@ pub mod env;
 pub mod lane_waits;
 pub mod mounts;
 pub mod participant;
+pub mod prereq_waits;
 pub mod project_default;
 pub mod routing;
 pub mod run_checks;
@@ -70,6 +73,7 @@ pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
+pub use prereq_waits::{PrereqSources, PrereqWaits, RunFacts};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
@@ -119,6 +123,7 @@ pub fn init(cx: &mut App) {
     routing::register(cx);
     summary_choice::register(cx);
     lane_waits::register(cx);
+    prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
     wait_command::register_host_command(cx);
     decision_command::register_host_command(cx);
@@ -163,6 +168,9 @@ fn sync_registration(cx: &mut App) {
     if trigger_waits::trigger_waits(cx).is_none() {
         trigger_waits::install(TriggerWaits::system(), cx);
     }
+    if prereq_waits::prereq_waits(cx).is_none() {
+        prereq_waits::install(PrereqWaits::system(), cx);
+    }
     observe_run_waits(cx);
     if let Some(participant) = participant(cx) {
         participant.set_interval(settings.recheck);
@@ -174,8 +182,9 @@ fn sync_registration(cx: &mut App) {
     );
 }
 
-/// Keeps each run's environment waits as they start (their releasable pools go at once and the
-/// first notice is sent), once per process.
+/// Keeps each run's environment and prerequisite waits as they start (their releasable pools go
+/// at once and the first notice is sent) and resolves its prerequisite waits again, once per
+/// process.
 fn observe_run_waits(cx: &mut App) {
     let registration = cx.default_global::<Registration>();
     if registration.observing {
@@ -189,6 +198,7 @@ fn observe_run_waits(cx: &mut App) {
         cx.defer(move |cx| {
             if is_enabled(cx) {
                 engine_waits::keep_run(&run, cx);
+                prereq_waits::run_changed(&run, cx);
             }
         });
     });

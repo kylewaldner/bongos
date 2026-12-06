@@ -3,6 +3,7 @@
 
 pub mod decisions;
 pub mod env;
+pub mod prereq;
 pub mod routing;
 pub mod stop_list;
 pub mod usage;
@@ -12,6 +13,8 @@ pub mod waits;
 mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
+#[cfg(test)]
+mod prereq_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]

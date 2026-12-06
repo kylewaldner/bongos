@@ -113,7 +113,7 @@ impl NodeKind for AgentNodes {
                 let prompt = render_node_prompt(node, binding)
                     .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
                 match &node.reply {
-                    Some(reply) => with_answered(&prompt, &reply.answered),
+                    Some(reply) => with_answered_under(&prompt, reply.header(), &reply.answered),
                     None => prompt,
                 }
             }
@@ -121,7 +121,7 @@ impl NodeKind for AgentNodes {
         let mut system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let engine_text = inputs
-            .unattended_texts
+            .texts_for(node.run)
             .for_run(binding.setup.facts.unattended);
         if !engine_text.trim().is_empty() {
             system = format!("{}\n\n{}\n", system.trim_end(), engine_text.trim_end());
@@ -135,8 +135,12 @@ impl NodeKind for AgentNodes {
         )
         .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         // Every agent node's schema also offers the engine-owned optional fields.
-        let schema = with_engine_fields(&schema_text, definition_node.schema.fields())
-            .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
+        let schema = with_engine_fields(
+            &schema_text,
+            definition_node.schema.fields(),
+            inputs.prerequisite,
+        )
+        .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
         let schema_text = schema.document().to_string();
         if fenced && matches!(session, Session::New(_)) {
             prompt = fenced_prompt(&prompt, &schema);
@@ -198,11 +202,16 @@ impl NodeKind for AgentNodes {
     }
 }
 
-/// The schema in `text`, compiled with the declared `fields` and the engine-owned agent fields.
-fn with_engine_fields(text: &str, fields: &[OutputField]) -> Result<OutputSchema, String> {
+/// The schema in `text`, compiled with the declared `fields` and the engine-owned agent fields,
+/// `bongos_prerequisite` among them when `prerequisite`.
+fn with_engine_fields(
+    text: &str,
+    fields: &[OutputField],
+    prerequisite: bool,
+) -> Result<OutputSchema, String> {
     let document: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("the node's schema file: {error}"))?;
-    OutputSchema::compile(document, fields.to_vec())?.with_engine_fields(false)
+    OutputSchema::compile(document, fields.to_vec())?.with_engine_fields_for(false, prerequisite)
 }
 
 /// The prompt of a `result = "fenced"` node: the prompt, then the schema and the instruction to
@@ -218,9 +227,16 @@ pub(crate) fn fenced_prompt(prompt: &str, schema: &OutputSchema) -> String {
 
 /// `prompt` with a question and its answer appended under "Answered:", for a try that could not
 /// resume the session its question was asked in.
+#[cfg(test)]
 pub(crate) fn with_answered(prompt: &str, answered: &str) -> String {
+    with_answered_under(prompt, "Answered:", answered)
+}
+
+/// `prompt` with `answered` appended under `header` ("Answered:", or "Prerequisite reached:"
+/// for a step whose prerequisite arrived).
+pub(crate) fn with_answered_under(prompt: &str, header: &str, answered: &str) -> String {
     format!(
-        "{}\n\nAnswered:\n{}\n",
+        "{}\n\n{header}\n{}\n",
         prompt.trim_end(),
         answered.trim_end()
     )

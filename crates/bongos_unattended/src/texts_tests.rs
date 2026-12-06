@@ -3,7 +3,12 @@ use crate::texts::{ATTENDED_TEXT, UNATTENDED_TEXT, texts};
 #[test]
 fn shipped_result_texts_name_the_engine_fields() {
     for text in [UNATTENDED_TEXT, ATTENDED_TEXT] {
-        for field in ["bongos_decisions", "bongos_question", "bongos_stop"] {
+        for field in [
+            "bongos_decisions",
+            "bongos_question",
+            "bongos_stop",
+            "bongos_prerequisite",
+        ] {
             assert!(text.contains(field), "{field}");
         }
     }
