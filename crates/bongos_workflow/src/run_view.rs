@@ -1619,18 +1619,19 @@ fn show_tool_policy(
         show_toast(workspace, TOOL_POLICY_OFF.to_string(), cx);
         return;
     }
-    let (state, attempt) = {
+    let (definition, state, attempt) = {
         let lifecycle = engine.lifecycle();
         (
+            lifecycle.shown_definition(&run).cloned(),
             lifecycle.shown_state(&run),
             lifecycle.shown_attempt_dir(&run),
         )
     };
-    let (Some(state), Some(attempt)) = (state, attempt) else {
+    let (Some(definition), Some(state), Some(attempt)) = (definition, state, attempt) else {
         show_toast(workspace, no_such_run(&run), cx);
         return;
     };
-    let tries = crate::tool_policy::read_tries(&state, &attempt);
+    let tries = crate::tool_policy::read_tries(&definition, &state, &attempt);
     let text = crate::tool_policy::report(&run, &tries);
     open_report(format!("Tool policy {run}"), text, workspace, window, cx);
 }

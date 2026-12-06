@@ -306,3 +306,40 @@ fn another_answer_to_an_ask_once_question_consents_to_nothing() {
             .any(|event| matches!(event, Event::PolicyConsented { .. }))
     );
 }
+
+#[test]
+fn a_program_step_is_never_judged_by_the_tool_call_policy() {
+    // A program's try directory has a `policy.json` of its own (the sandbox's): no proof is
+    // asked of it, even when one could be read there.
+    let mut bench = Bench::new();
+    bench
+        .runtime
+        .runner_mut()
+        .script("work", json!({ "summary": "done" }));
+    bench.proof(
+        1,
+        proof(Mode::Enforce, bash_without_line(), Tally::default()),
+    );
+    bench
+        .runtime
+        .add(RunSpec {
+            id: RUN.to_string(),
+            definition: parse(
+                &SINGLE.replace("kind = \"agent\"\nprompt = \"p\"", "kind = \"program\""),
+            )
+            .unwrap(),
+            attempt_dir: bench.temp.path().join("runs/1/attempts/1"),
+            loop_bound: 10,
+        })
+        .unwrap();
+    bench.runtime.set_unattended(RUN, true);
+    bench.settle();
+    let state = bench.state();
+    assert!(state.last_finish(&work()).unwrap().succeeded());
+    assert!(
+        !bench
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::PolicyTally { .. }))
+    );
+}

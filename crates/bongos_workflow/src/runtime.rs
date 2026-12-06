@@ -2913,9 +2913,20 @@ impl<R: Runner> Runtime<R> {
     /// resumed session was lost, `SessionLost`.
     fn append_finish(&mut self, index: usize, mut finish: Finish) {
         let id = self.runs[index].id.clone();
-        let proof = self
-            .runner
-            .policy_proof(&id, &finish.key, finish.try_number);
+        // Only an agent step runs under the tool-call policy (a program's try directory has a
+        // `policy.json` of its own, the sandbox's).
+        let is_agent = self.runs[index]
+            .definition
+            .node(&finish.key.node)
+            .is_some_and(|node| {
+                node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
+            });
+        let proof = if is_agent {
+            self.runner
+                .policy_proof(&id, &finish.key, finish.try_number)
+        } else {
+            None
+        };
         if let Some(detail) = proof.as_ref().and_then(Proof::unenforced_detail) {
             if proof
                 .as_ref()

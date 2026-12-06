@@ -15,7 +15,8 @@ use bongos_unattended_model::hook::{LogLine, read_log};
 use bongos_unattended_model::node_policy::{node_policy_in, read_folder};
 use bongos_unattended_model::policy::{Action, Builtins, Mode, PolicyFile, PolicyFolder, Rule};
 use bongos_unattended_model::secrets::PatternList;
-use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState};
+use bongos_workflow_model::definition::NodeKind;
+use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, RunState};
 
 use crate::runtime::{NodeStart, RunBinding};
 
@@ -171,9 +172,16 @@ pub struct PolicyTry {
     pub lines: Vec<LogLine>,
 }
 
-/// The policy tries of the run whose state is `state` and whose attempt is at `attempt_dir`: each
-/// finished or running try of a key, in the order they started, that ran under a policy.
-pub fn read_tries(state: &RunState, attempt_dir: &Path) -> Vec<PolicyTry> {
+/// The policy tries of the run whose definition is `definition`, whose state is `state` and whose
+/// attempt is at `attempt_dir`: each finished or running try of an agent step, in the order they
+/// started, that ran under a policy. (A program's try directory holds a `policy.json` of its own,
+/// the sandbox's, which is no tool-call policy.)
+pub fn read_tries(definition: &Definition, state: &RunState, attempt_dir: &Path) -> Vec<PolicyTry> {
+    let is_agent = |key: &NodeKey| {
+        definition
+            .node(&key.node)
+            .is_some_and(|node| node.kind.value == NodeKind::Agent)
+    };
     let mut tries: Vec<(NodeKey, u32)> = state
         .finished
         .iter()
@@ -188,7 +196,7 @@ pub fn read_tries(state: &RunState, attempt_dir: &Path) -> Vec<PolicyTry> {
     let mut seen = BTreeSet::new();
     tries
         .into_iter()
-        .filter(|entry| seen.insert(entry.clone()))
+        .filter(|entry| is_agent(&entry.0) && seen.insert(entry.clone()))
         .filter_map(|(key, try_number)| {
             let dir = crate::run_view::try_dir(attempt_dir, &key, try_number);
             let text = std::fs::read_to_string(PolicyFiles::location(&dir)).ok()?;

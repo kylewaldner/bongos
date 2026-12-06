@@ -601,10 +601,14 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
         fs::write(PolicyFiles::log(&dir), text).unwrap();
         state.finished.push(finished(&key, *try_number));
     }
-    // A program step has no policy files and is left out.
-    state.finished.push(finished(&NodeKey::new("merge", 1), 1));
+    // A step that is no agent step is left out, whatever its try directory holds.
+    let other = NodeKey::new("merge", 1);
+    let other_dir = crate::run_view::try_dir(&world.binding.attempt_dir, &other, 1);
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(PolicyFiles::location(&other_dir), "{\"sandbox\": true}").unwrap();
+    state.finished.push(finished(&other, 1));
 
-    let tries = crate::tool_policy::read_tries(&state, &world.binding.attempt_dir);
+    let tries = crate::tool_policy::read_tries(&definition, &state, &world.binding.attempt_dir);
     assert_eq!(tries.len(), 2);
     let text = crate::tool_policy::report(RUN, &tries);
     assert!(text.starts_with("Tool policy of run run-1\n"), "{text}");
@@ -642,9 +646,10 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
 #[test]
 fn the_tool_policy_buffer_of_a_run_with_no_policy_says_so() {
     let world = world("");
+    let definition = parse(FLOW).unwrap();
     let mut state = RunState::default();
     state.finished.push(finished(&key(), 1));
-    let tries = crate::tool_policy::read_tries(&state, &world.binding.attempt_dir);
+    let tries = crate::tool_policy::read_tries(&definition, &state, &world.binding.attempt_dir);
     assert!(tries.is_empty());
     assert_eq!(
         crate::tool_policy::report(RUN, &tries),
