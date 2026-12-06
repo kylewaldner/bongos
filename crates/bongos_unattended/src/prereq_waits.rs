@@ -608,6 +608,11 @@ impl UnattendedRuns {
         Self(waits)
     }
 
+    /// The prerequisite waits this reads.
+    pub(crate) fn waits(&self) -> &PrereqWaits {
+        &self.0
+    }
+
     /// What `run` waits on, if anything: a prerequisite first, else what its attention says.
     pub fn waiting(&self, run: &str, cx: &App) -> Option<WaitInfo> {
         let facts = self.0.sources().run(run, cx)?;

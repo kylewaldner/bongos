@@ -38,6 +38,9 @@ pub struct UnattendedRunsSettings {
     /// The patterns that mark text as a secret, added to the project repository's own
     /// (`unattended.secret_patterns`).
     pub secret_patterns: Vec<String>,
+    /// Days a ledger refusal row is kept before it is only counted
+    /// (`ledger.refusal_retention_days`).
+    pub ledger_refusal_retention_days: u64,
 }
 
 /// The `unattended_runs.routing` settings.
@@ -100,6 +103,10 @@ impl Settings for UnattendedRunsSettings {
                 .unattended
                 .and_then(|unattended| unattended.secret_patterns)
                 .unwrap_or_default(),
+            ledger_refusal_retention_days: unattended
+                .ledger
+                .and_then(|ledger| ledger.refusal_retention_days)
+                .expect(DEFINED),
         }
     }
 }

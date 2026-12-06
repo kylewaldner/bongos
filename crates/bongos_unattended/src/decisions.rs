@@ -57,7 +57,8 @@ fn read_decision(value: toml::Value) -> Result<Decision> {
     value.try_into().context("reading a decision row")
 }
 
-fn read_all(read: &StateRead) -> Result<Vec<Decision>> {
+/// Every decision row of a state read, in key order.
+pub fn read_all(read: &StateRead) -> Result<Vec<Decision>> {
     read.kv(DECISIONS_NAMESPACE)
         .scan(DECISION_PREFIX)?
         .into_iter()
@@ -705,12 +706,25 @@ fn on_decision(new: &NewDecision, cx: &mut App) {
         );
         return;
     };
-    if let Err(error) = store.record(decision_of(new, Utc::now())) {
-        log::error!(
-            "decisions: keeping decision {} of {}: {error:#}",
-            new.decision.id,
-            repo.location().id
-        );
+    keep(
+        &store,
+        &repo.location().id,
+        decision_of(new, Utc::now()),
+        cx,
+    );
+}
+
+/// Keeps `decision` in `store` of `project`; a new one is told to a person once (a notification,
+/// and an inbox item when the inbox is on), and one kept already is not (a reload hands every
+/// decision of a run on again).
+pub(crate) fn keep(store: &DecisionStore, project: &str, decision: Decision, cx: &mut App) {
+    match store.record(decision.clone()) {
+        Ok(true) => crate::inbox_bridge::decision_kept(project, store, &decision, cx),
+        Ok(false) => {}
+        Err(error) => log::error!(
+            "decisions: keeping decision {} of {project}: {error:#}",
+            decision.id
+        ),
     }
 }
 

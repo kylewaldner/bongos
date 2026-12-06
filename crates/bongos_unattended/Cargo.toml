@@ -17,8 +17,11 @@ anyhow.workspace = true
 bongos_checks.workspace = true
 bongos_checks_model.workspace = true
 bongos_engine_host.workspace = true
+bongos_inbox.workspace = true
+bongos_inbox_model.workspace = true
 bongos_lanes.workspace = true
 bongos_lanes_model.workspace = true
+bongos_minibuffer.workspace = true
 bongos_pools.workspace = true
 bongos_pools_model.workspace = true
 bongos_project_profile.workspace = true
@@ -45,6 +48,9 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
 bongos_work = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }

@@ -4,7 +4,9 @@
 pub mod decisions;
 pub mod enforcement;
 pub mod env;
+pub mod history;
 pub mod hook;
+pub mod ledger;
 pub mod node_policy;
 pub mod policy;
 pub mod prereq;
@@ -12,6 +14,7 @@ pub mod routing;
 pub mod secrets;
 pub mod stop_list;
 pub mod usage;
+pub mod waiting;
 pub mod waits;
 
 #[cfg(test)]
@@ -21,7 +24,11 @@ mod enforcement_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod hook_tests;
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
@@ -36,5 +43,7 @@ mod secrets_tests;
 mod stop_list_tests;
 #[cfg(test)]
 mod usage_tests;
+#[cfg(test)]
+mod waiting_tests;
 #[cfg(test)]
 mod waits_tests;

@@ -1,6 +1,6 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
 //! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
-//! `bongos profile`, `bongos wait` and `bongos decision`.
+//! `bongos profile`, `bongos wait`, `bongos decision` and `bongos ledger`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
@@ -29,8 +29,8 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 9] = [
-    "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision",
+pub const WORDS: [&str; 10] = [
+    "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -141,6 +141,13 @@ enum Word {
     Decision {
         #[command(subcommand)]
         verb: DecisionWord,
+    },
+    /// The ledger of unattended runs: jobs, waits, decisions and throughput, read from the
+    /// project without a running host.
+    Ledger {
+        /// `jobs [--since <time>] [--json]`, `waits`, `decisions` or `throughput`, as written.
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 }
 
@@ -446,8 +453,9 @@ fn line(mut text: String) -> String {
     text
 }
 
-/// `args` with a `--project` that follows the `profile` word moved in front of it: the word
-/// passes its arguments on as they are written, which would otherwise swallow the option.
+/// `args` with a `--project` that follows the `profile` or `ledger` word moved in front of it:
+/// the word passes its arguments on as they are written, which would otherwise swallow the
+/// option.
 fn hoist_project(args: &[String]) -> Vec<String> {
     // The word is the first argument that is not a leading `--project` and its value.
     let mut at = 0;
@@ -458,9 +466,12 @@ fn hoist_project(args: &[String]) -> Vec<String> {
             _ => break,
         }
     }
-    if args.get(at).map(String::as_str) != Some("profile") {
+    let Some(word) = args
+        .get(at)
+        .filter(|word| matches!(word.as_str(), "profile" | "ledger"))
+    else {
         return args.to_vec();
-    }
+    };
     let mut front: Vec<String> = args[..at].to_vec();
     let mut rest = Vec::new();
     let mut tail = args[at + 1..].iter();
@@ -476,7 +487,7 @@ fn hoist_project(args: &[String]) -> Vec<String> {
             rest.push(arg.clone());
         }
     }
-    front.push("profile".to_string());
+    front.push(word.clone());
     front.extend(rest);
     front
 }
@@ -806,6 +817,11 @@ fn command_of(word: &Word) -> Command {
         } => extension("pool", "status", json!({})).listing(Doc::Pools, *json, &[]),
         Word::Profile { args } => Command::Read(
             std::iter::once("profile".to_string())
+                .chain(args.clone())
+                .collect(),
+        ),
+        Word::Ledger { args } => Command::Read(
+            std::iter::once("ledger".to_string())
                 .chain(args.clone())
                 .collect(),
         ),

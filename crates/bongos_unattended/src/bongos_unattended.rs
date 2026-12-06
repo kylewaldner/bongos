@@ -8,15 +8,21 @@ mod decisions_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+mod inbox_bridge_tests;
+#[cfg(test)]
 mod judge_tests;
 #[cfg(test)]
 mod lane_waits_tests;
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
 mod prereq_waits_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(test)]
+mod run_checks_project_tests;
 #[cfg(test)]
 mod run_checks_tests;
 #[cfg(test)]
@@ -37,6 +43,8 @@ mod wait_command_tests;
 mod wait_keeping_tests;
 #[cfg(test)]
 mod wait_participant_tests;
+#[cfg(test)]
+mod waiting_tests;
 
 use std::rc::Rc;
 
@@ -53,8 +61,11 @@ pub mod decision_command;
 pub mod decisions;
 pub mod engine_waits;
 pub mod env;
+pub mod inbox_bridge;
 pub mod judge;
 pub mod lane_waits;
+pub mod ledger;
+pub mod ledger_modes;
 pub mod mounts;
 pub mod participant;
 pub mod policy;
@@ -69,6 +80,7 @@ pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
 pub mod wait_keeping;
+pub mod waiting;
 
 pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
@@ -78,6 +90,7 @@ pub use decisions::{
 pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
+pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
@@ -94,6 +107,7 @@ pub use wait_command::{
     ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
 };
 pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
+pub use waiting::{DecisionFilter, open_waiting, sync_environment_waits};
 
 /// What this process set up.
 #[derive(Default)]
@@ -108,6 +122,8 @@ struct Registration {
     policy: bool,
     /// Whether the checks of a success end and its judge are registered.
     checks: bool,
+    /// Whether the ledger's feed, exporter and writer participant are registered.
+    ledger: bool,
 }
 
 impl Global for Registration {}
@@ -133,11 +149,13 @@ pub fn init(cx: &mut App) {
     project_default::register(cx);
     routing::register(cx);
     summary_choice::register(cx);
+    ledger_modes::register(cx);
     lane_waits::register(cx);
     prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
     wait_command::register_host_command(cx);
     decision_command::register_host_command(cx);
+    inbox_bridge::register_actions(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
@@ -160,6 +178,10 @@ fn sync_registration(cx: &mut App) {
         cx.default_global::<Registration>().checks = true;
         run_checks::register(CheckSources::system(), cx);
         judge::register(cx);
+    }
+    if !cx.default_global::<Registration>().ledger {
+        cx.default_global::<Registration>().ledger = true;
+        ledger::register(cx);
     }
     let schedule = settings.usage;
     match usage_waits::coordinator(cx) {
@@ -213,6 +235,7 @@ fn observe_run_waits(cx: &mut App) {
         // After the engine's publish: the pools see the finished node's holds first.
         cx.defer(move |cx| {
             if is_enabled(cx) {
+                ledger::run_changed(&run, cx);
                 engine_waits::keep_run(&run, cx);
                 prereq_waits::run_changed(&run, cx);
             }

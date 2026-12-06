@@ -173,11 +173,93 @@ pub struct PolicyTry {
     pub lines: Vec<LogLine>,
 }
 
+/// The refusals of a run's finished tries as the ledger keeps them, by the text of the node key,
+/// as the lines of a `policy.jsonl`.
+pub type FinishedRefusals = BTreeMap<String, Vec<LogLine>>;
+
+type RefusalReader = std::rc::Rc<dyn Fn(&str, &gpui::App) -> FinishedRefusals>;
+
+/// Reads the refusals of a run's finished tries from the ledger; set by the unattended runs. Unset,
+/// or for a run the ledger does not know, the buffer reads every try's `policy.jsonl`.
+#[derive(Clone)]
+pub struct LedgerRefusals(RefusalReader);
+
+impl gpui::Global for LedgerRefusals {}
+
+impl LedgerRefusals {
+    pub fn set(read: impl Fn(&str, &gpui::App) -> FinishedRefusals + 'static, cx: &mut gpui::App) {
+        cx.set_global(Self(std::rc::Rc::new(read)));
+    }
+
+    /// The finished refusals of `run`; empty when nothing is set.
+    pub fn read(run: &str, cx: &gpui::App) -> FinishedRefusals {
+        cx.try_global::<Self>()
+            .map(|seam| (seam.0)(run, cx))
+            .unwrap_or_default()
+    }
+}
+
+/// Whether the hook refused (or stopped) the call of `line`, as the ledger keeps refusals.
+fn is_refusal(line: &LogLine) -> bool {
+    matches!(line.decision.as_str(), "refuse" | "ask_once" | "stop")
+}
+
 /// The policy tries of the run whose definition is `definition`, whose state is `state` and whose
 /// attempt is at `attempt_dir`: each finished or running try of an agent step, in the order they
 /// started, that ran under a policy. (A program's try directory holds a `policy.json` of its own,
 /// the sandbox's, which is no tool-call policy.)
-pub fn read_tries(definition: &Definition, state: &RunState, attempt_dir: &Path) -> Vec<PolicyTry> {
+///
+/// The refusals of a finished try are the ledger's rows (`finished`, which hold each key's
+/// refusals across its tries, so they go with the key's last finished try) when it has any for the
+/// key, else the try's own `policy.jsonl`; a running try reads its `policy.jsonl`, which the
+/// ledger does not have yet. The lines that are no refusal (counted calls, audited ones) always
+/// come from `policy.jsonl`.
+pub fn read_tries(
+    definition: &Definition,
+    state: &RunState,
+    attempt_dir: &Path,
+    finished: &FinishedRefusals,
+) -> Vec<PolicyTry> {
+    let mut tries = read_policy_files(definition, state, attempt_dir);
+    let done: BTreeSet<(&NodeKey, u32)> = state
+        .finished
+        .iter()
+        .map(|entry| (&entry.key, entry.try_number))
+        .collect();
+    for (key, rows) in finished {
+        // The ledger's rows of a key that is running now include its live try's refusals, which
+        // its `policy.jsonl` has as well: such a key is read from the files alone.
+        if state
+            .running
+            .keys()
+            .any(|running| running.to_string() == *key)
+        {
+            continue;
+        }
+        let mine: Vec<usize> = tries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry.key.to_string() == *key && done.contains(&(&entry.key, entry.try_number))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let Some(&last) = mine.last() else {
+            continue;
+        };
+        for &index in &mine {
+            tries[index].lines.retain(|line| !is_refusal(line));
+        }
+        tries[last].lines.extend(rows.iter().cloned());
+    }
+    tries
+}
+
+fn read_policy_files(
+    definition: &Definition,
+    state: &RunState,
+    attempt_dir: &Path,
+) -> Vec<PolicyTry> {
     let is_agent = |key: &NodeKey| {
         definition
             .node(&key.node)

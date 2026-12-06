@@ -3322,8 +3322,11 @@ dependencies = [
  "bongos_checks",
  "bongos_checks_model",
  "bongos_engine_host",
+ "bongos_inbox",
+ "bongos_inbox_model",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_minibuffer",
  "bongos_pools",
  "bongos_pools_model",
  "bongos_project_profile",
@@ -3336,6 +3339,9 @@ dependencies = [
  "bongos_workflow_model",
  "chrono",
  "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
  "futures 0.3.32",
  "gpui",
  "libc",
@@ -3355,6 +3361,7 @@ dependencies = [
 name = "bongos_unattended_model"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",

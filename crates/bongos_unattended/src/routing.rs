@@ -8,12 +8,14 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bongos_project_repo::{DefinitionFolders, ProjectRepo};
 use bongos_project_repo_model::Problem;
+use bongos_unattended_model::history::TryStats;
 use bongos_unattended_model::routing::{self, RoutingTable, validate_routing_table};
 use bongos_workflow::{LandedRouting, RoutingSeam};
 use gpui::{App, Global};
@@ -116,11 +118,13 @@ impl RoutingTables {
                 ceiling: settings.ceiling,
                 escalate: settings.escalate,
             });
+        let tries = ledger_tries(repo);
         let Some(commit) = RoutingSources::commit_for(repo, cx) else {
             return LandedRouting {
                 table: None,
                 commit: String::new(),
                 defaults,
+                tries,
             };
         };
         let tables = cx
@@ -139,8 +143,50 @@ impl RoutingTables {
             table,
             commit,
             defaults,
+            tries,
         }
     }
+}
+
+/// How long the first-try results read from a project's ledger are kept before they are read
+/// again; the engine asks for the table at every tick and the results move slowly.
+const TRIES_TTL: Duration = Duration::from_secs(60);
+
+thread_local! {
+    static TRIES: RefCell<BTreeMap<PathBuf, (Instant, Arc<TryStats>)>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The first-try results of the agent steps in `repo`'s ledger, read at most once a minute; none
+/// while its project state is not open or does not read.
+fn ledger_tries(repo: &ProjectRepo) -> Arc<TryStats> {
+    let folder = repo.location().state.clone();
+    let cached = TRIES.with(|tries| {
+        tries
+            .borrow()
+            .get(&folder)
+            .filter(|(read_at, _)| read_at.elapsed() < TRIES_TTL)
+            .map(|(_, stats)| stats.clone())
+    });
+    if let Some(stats) = cached {
+        return stats;
+    }
+    let stats = Arc::new(
+        repo.state()
+            .map(|state| state.read(crate::ledger::try_stats_in))
+            .and_then(|read| {
+                read.inspect_err(|error| {
+                    log::warn!("unattended: reading the ledger's tries: {error:#}")
+                })
+                .ok()
+            })
+            .unwrap_or_default(),
+    );
+    TRIES.with(|tries| {
+        tries
+            .borrow_mut()
+            .insert(folder, (Instant::now(), stats.clone()));
+    });
+    stats
 }
 
 impl Tables {

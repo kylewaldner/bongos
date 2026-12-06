@@ -66,6 +66,7 @@ fn landed(table: &str, commit: &str) -> LandedRouting {
         table: Some(Arc::new(RoutingTable::parse(table).unwrap())),
         commit: commit.to_string(),
         defaults: Default::default(),
+        tries: Default::default(),
     }
 }
 

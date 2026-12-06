@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_project_repo::ProjectRepo;
+use bongos_unattended_model::history::TryStats;
 use bongos_unattended_model::routing::{self, RouteInput, RoutingTable};
-use bongos_workflow_model::definition::{AgentKind, Node};
+use bongos_workflow_model::definition::{AgentKind, Node, StepKind};
 use bongos_workflow_model::record::RoutedTry;
 use bongos_workflow_model::{Definition, NodeKey, RunState};
 use gpui::{App, Global};
@@ -31,6 +32,9 @@ pub struct LandedRouting {
     pub commit: String,
     /// The project and app `ceiling` and `escalate`, merged.
     pub defaults: routing::Settings,
+    /// What the ledger holds of the project's earlier tries, which become the routing input's
+    /// history (the first-try pass rate and cost per tier and step kind, D12).
+    pub tries: Arc<TryStats>,
 }
 
 type Reader = Rc<dyn Fn(&ProjectRepo, &App) -> Option<LandedRouting>>;
@@ -77,6 +81,15 @@ pub fn agent_named(runner: &str) -> Option<AgentKind> {
     }
 }
 
+/// The nodes of `definition` that declare a step kind.
+fn step_kinds(definition: &Definition) -> Vec<(String, StepKind)> {
+    definition
+        .nodes
+        .iter()
+        .filter_map(|node| Some((node.name.clone(), node.step_kind.as_ref()?.value)))
+        .collect()
+}
+
 /// Routes one try of the agent node `key`. `effort_supported` tells whether a runner takes an
 /// effort.
 pub(crate) fn route_try(
@@ -100,6 +113,9 @@ pub(crate) fn route_try(
             .clone()
             .or_else(|| definition.defaults.model.clone()),
         tier_hint: node.tier.as_ref().map(|tier| tier.value.clone()),
+        history: landed
+            .tries
+            .history(&definition.name, &step_kinds(definition)),
         ..RouteInput::default()
     };
     let tier_from = |path: &str| -> Option<String> {
