@@ -25,6 +25,7 @@ fn synthetic_context(artifacts: Vec<SharedArtifact>) -> SessionContext {
         worktree: Some(PathBuf::from("/repos/invoicing/wt/backfill")),
         parent_goal: Some("Invoicing".to_string()),
         artifacts,
+        default_note: None,
     }
 }
 
@@ -530,6 +531,50 @@ fn nothing_human_only_reaches_any_generated_output() {
             .any(|output| output.contains("The backfill design"))
     );
     assert_no_secret(&outputs);
+}
+
+#[test]
+fn a_human_only_default_note_is_named_nowhere() {
+    let temp = TempDir::new().unwrap();
+    let task_dir = task_on_disk(&temp, false);
+    write(
+        &task_dir.join("notes/.notes.toml"),
+        "schema = 1\ndefault = \"salary-review.md\"\n",
+    );
+    let root = types_root();
+    let context = bongos_work_model::session_context(&task_dir).unwrap();
+    assert_eq!(context.default_note, None);
+    let outputs = every_output_for(&root, &task_dir, context);
+    assert!(!outputs.iter().any(|output| output.contains("Default note")));
+    assert_no_secret(&outputs);
+}
+
+#[test]
+fn a_shared_default_note_is_rendered() {
+    let temp = TempDir::new().unwrap();
+    let task_dir = task_on_disk(&temp, false);
+    write(
+        &task_dir.join("notes/.notes.toml"),
+        "schema = 1\ndefault = \"overview.md\"\n",
+    );
+    write(&task_dir.join("notes/overview.md"), "# Overview\n");
+    let mut manifest = fs::read_to_string(task_dir.join("artifacts.toml")).unwrap();
+    manifest.push_str("\n[[artifact]]\npath = \"notes/overview.md\"\nvisibility = \"shared\"\n");
+    write(&task_dir.join("artifacts.toml"), &manifest);
+    let context = bongos_work_model::session_context(&task_dir).unwrap();
+    let note = task_dir.join("notes/overview.md");
+    assert_eq!(context.default_note.as_deref(), Some(note.as_path()));
+    let root = types_root();
+    let mut fixture = Fixture::new(&root, "implement", Agent::Claude, context.artifacts.clone());
+    fixture.context = context;
+    fixture.facts.notes_dir = Some(task_dir.join("notes"));
+    let rendered = render_context(&fixture.input());
+    let notes_line = format!("Notes directory: {}\n", task_dir.join("notes").display());
+    let default_line = format!("Default note: {}\n", note.display());
+    assert!(
+        rendered.contains(&format!("{notes_line}{default_line}")),
+        "{rendered}"
+    );
 }
 
 #[test]

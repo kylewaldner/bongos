@@ -37,9 +37,11 @@ use bongos_chat_model::{
     Agent, ChatRecord, LaunchKind, Layout, NamedBy, SHIPPED_TYPES, SKILLS_DIR, TaskFacts,
     parse_type_config, read_record, resolve, timestamp_utc,
 };
-use bongos_work::{WorkSettings, WorkStore, ask, pick, ready, with_task};
-use bongos_work_model::session_context;
+use bongos_work::{
+    ChatStartHooks, ChatStarted, WorkSettings, WorkStore, ask, pick, ready, with_task,
+};
 use bongos_work_model::store::WorkTree;
+use bongos_work_model::{SessionContext, session_context, session_context_in_tree};
 use gpui::{
     App, AppContext as _, AsyncApp, AsyncWindowContext, Context, Entity, Task, WeakEntity, Window,
 };
@@ -596,6 +598,11 @@ fn start_new(
 ) {
     let projects = local_projects(workspace, cx);
     let agent = plan.agent;
+    let started = ChatStarted {
+        task_id: plan.scope.task_id.clone(),
+        scope_dir: plan.scope.scope_dir.clone(),
+        resumed: false,
+    };
     let start = start_chat(plan, projects, cx);
     cx.spawn_in(window, async move |workspace, cx| match start.await {
         Ok(chat_id) => {
@@ -605,7 +612,9 @@ fn start_new(
                 }
             })
             .ok();
-            show_when_indexed(&workspace, &chat_id, cx).await;
+            if show_when_indexed(&workspace, &chat_id, cx).await {
+                notify_chat_started(&workspace, started, cx);
+            }
         }
         Err(message) => {
             workspace
@@ -614,6 +623,20 @@ fn start_new(
         }
     })
     .detach();
+}
+
+/// What the task `task_id` shares with chats: from the tree for a task of a new-format project,
+/// which has no `task.toml` in its files folder, else read from `scope_dir`.
+fn context_of(
+    tree: Option<&WorkTree>,
+    task_id: &str,
+    scope_dir: &Path,
+) -> Result<SessionContext, String> {
+    if let Some(context) = tree.and_then(|tree| session_context_in_tree(tree, task_id)) {
+        return Ok(context);
+    }
+    session_context(scope_dir)
+        .map_err(|error| format!("Could not read what the task shares with chats: {error}"))
 }
 
 /// Creates the record of `plan` and launches it in the first local project of `projects`.
@@ -635,10 +658,12 @@ pub(crate) fn start_chat(
         .map(|health| health.read(cx).env().clone())
         .unwrap_or_default();
     let runtime_root = store.read(cx).dirs().runtime.clone();
-    let facts = snapshot(cx)
-        .ok()
-        .and_then(|tree| task_facts(&tree, &plan.scope.task_id))
+    let tree = snapshot(cx).ok();
+    let facts = tree
+        .as_ref()
+        .and_then(|tree| task_facts(tree, &plan.scope.task_id))
         .unwrap_or_default();
+    let task_id = plan.scope.task_id.clone();
     let extra_context = extension_section(&plan.chat_type, Some(&plan.scope.task_id), cx);
     cx.spawn(async move |cx| {
         let chat_type = plan.chat_type.clone();
@@ -648,9 +673,7 @@ pub(crate) fn start_chat(
             .background_spawn(async move {
                 let resolved = resolve(&chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{chat_type}`: {error}"))?;
-                let context = session_context(&scope_dir).map_err(|error| {
-                    format!("Could not read what the task shares with chats: {error}")
-                })?;
+                let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;
                 Ok::<_, String>((resolved, context))
             })
             .await?;
@@ -744,6 +767,8 @@ pub(crate) fn resume_chat(
         .as_deref()
         .and_then(|task_id| task_facts(&*snapshot(cx).ok()?, task_id))
         .unwrap_or_else(TaskFacts::default);
+    let tree = snapshot(cx).ok();
+    let task_id = indexed.task_id.clone().unwrap_or_default();
     let record_path = indexed.entry.path.clone();
     let chat_id = chat_id.to_string();
     cx.spawn(async move |cx| {
@@ -771,9 +796,7 @@ pub(crate) fn resume_chat(
                     .ok_or_else(|| format!("Unknown agent `{}`", record.agent))?;
                 let resolved = resolve(&record.chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{}`: {error}", record.chat_type))?;
-                let context = session_context(&scope_dir).map_err(|error| {
-                    format!("Could not read what the task shares with chats: {error}")
-                })?;
+                let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;
                 Ok((record, resolved, context))
             })
             .await?;
@@ -832,6 +855,14 @@ pub fn open_chat(
         let record = store.find(chat_id)?.entry.record()?;
         (!record.archived).then(|| (record.name.clone(), record.cwd.clone()))
     });
+    let started = ChatRuntime::global(cx).and_then(|runtime| {
+        let indexed = runtime.read(cx).store().read(cx).find(chat_id)?.clone();
+        Some(ChatStarted {
+            task_id: indexed.task_id?,
+            scope_dir: indexed.scope_dir,
+            resumed: true,
+        })
+    });
     let chat_id = chat_id.to_string();
     cx.spawn_in(window, async move |workspace, cx| {
         if let Some((name, cwd)) = recorded {
@@ -852,7 +883,11 @@ pub fn open_chat(
             .update(|_, cx| resume_chat(&chat_id, projects, cx))
             .map_err(|error| error.to_string())?;
         resume.await?;
-        show_when_indexed(&workspace, &chat_id, cx).await;
+        if show_when_indexed(&workspace, &chat_id, cx).await
+            && let Some(started) = started
+        {
+            notify_chat_started(&workspace, started, cx);
+        }
         Ok(())
     })
 }
@@ -875,13 +910,26 @@ pub(crate) fn reveal(
     shown
 }
 
+/// Runs the registered chat start hooks for a chat that was just started or resumed and shown.
+fn notify_chat_started(
+    workspace: &WeakEntity<Workspace>,
+    started: ChatStarted,
+    cx: &mut AsyncWindowContext,
+) {
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            ChatStartHooks::notify(&started, workspace, window, cx)
+        })
+        .ok();
+}
+
 /// Waits for the index to list `chat_id` (a new record reaches it through the Work store's
-/// watcher), then shows it.
+/// watcher), then shows it. Whether it was shown.
 pub(crate) async fn show_when_indexed(
     workspace: &WeakEntity<Workspace>,
     chat_id: &str,
     cx: &mut AsyncWindowContext,
-) {
+) -> bool {
     let deadline = Instant::now() + INDEX_WAIT;
     loop {
         let indexed = cx
@@ -896,7 +944,7 @@ pub(crate) async fn show_when_indexed(
         }
         if Instant::now() >= deadline {
             log::warn!("chats: a started chat did not reach the index in time");
-            return;
+            return false;
         }
         cx.background_executor().timer(POLL).await;
     }
@@ -904,7 +952,7 @@ pub(crate) async fn show_when_indexed(
         .update_in(cx, |workspace, window, cx| {
             reveal(chat_id, workspace, window, cx)
         })
-        .ok();
+        .unwrap_or(false)
 }
 
 /// The project of `workspace`, then those of the workspaces of other windows: a launch uses the

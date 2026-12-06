@@ -19,6 +19,7 @@ pub mod io;
 pub mod journal;
 pub mod layout;
 pub mod mentions;
+pub mod notes;
 pub mod rollup;
 pub mod rules;
 pub mod slug;
@@ -28,7 +29,7 @@ pub mod worktree_path;
 
 pub use artifacts::{
     ProjectSessionContext, SessionContext, SharedArtifact, project_session_context,
-    session_context, shared_artifacts,
+    session_context, session_context_in_tree, shared_artifacts,
 };
 pub use author::{Author, AuthorKind, PersonAtKeyboard};
 pub use error::{Error, ErrorKind, Result};
@@ -77,6 +78,9 @@ mod graph_tests;
 
 #[cfg(test)]
 mod mentions_tests;
+
+#[cfg(test)]
+mod notes_tests;
 
 #[cfg(test)]
 mod rollup_tests;

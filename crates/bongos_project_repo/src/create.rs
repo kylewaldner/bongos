@@ -243,6 +243,8 @@ impl ProjectRepo {
             source: std::io::Error::other(error.to_string()),
         })?;
         let (definition, _) = split(&TaskFile::new(title, Kind::Other));
+        // The top group's own files folder, where its notes go.
+        make_dir(&files.join(&definition.id), made)?;
         let task_text = toml::to_string(&definition).map_err(|error| CreateError::Io {
             context: "writing task.toml".to_string(),
             source: std::io::Error::other(error.to_string()),

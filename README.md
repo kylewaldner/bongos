@@ -1585,6 +1585,52 @@ C-p move the cursor, and home and end (alt-< and alt->) go to the first and last
 - **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
   `scratch_sort` and `scratch_delete`.
 
+## Notes
+
+Notes are durable Markdown files that belong to a task or a project: they live in the `notes` folder
+of the task's or project's own directory, so they stay with the work and are never written under a
+repository. They are not [scratch notes](#scratch-notes), which are quick, project-less notes kept
+in the bongos data directory. Notes are on by default; `notes.enabled` turns them off, and while it
+is off the notes commands are hidden from the command palette and only say `Notes are off
+(notes.enabled)`. The settings page has a "Notes" section under Work, with `notes.enabled` and
+`notes.open_default_with_chat`.
+
+The commands act on the focused task. A prefix argument (C-u) makes the ones that read it work on the
+task's project instead; with no focused task they work on every project.
+
+| Command | What it does |
+|---|---|
+| `notes: list` | list the notes, with their kind and modified time; RET opens one and M-o offers more actions |
+| `notes: new` | start a new note, asking for its title |
+| `notes: add link` | add a link note (a url kept in a `.link.toml` file, for a page that lives elsewhere) |
+| `notes: open default` | open the default note: `task.md` or `project.md`, or the one the notes manifest names |
+| `notes: set default`, `notes: rename`, `notes: rename file`, `notes: delete` | change a note |
+| `notes: move to project`, `notes: move to task` | move a note to another project or task |
+| `notes: open in browser` | open a link note's url |
+| `notes: open folder`, `notes: reveal in file manager` | show the notes folder in the project panel or in the system file manager |
+| `notes: insert reference` | insert the reference to a note (`notes/<file>`) at the cursor |
+
+`notes: list`, `new`, `add link`, `open default`, `open folder` and `reveal in file manager` read the
+prefix argument; the rest ignore it.
+
+Six of the commands have keys (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
+
+| Command | Emacs | VS Code | Vim |
+|---|---|---|---|
+| `notes: new` | C-c n n | `ctrl-k b n n` | `space n n` |
+| `notes: list` | C-c n l | `ctrl-k b n l` | `space n l` |
+| `notes: add link` | C-c n a | `ctrl-k b n a` | `space n a` |
+| `notes: open default` | C-c n o | `ctrl-k b n o` | `space n o` |
+| `notes: set default` | C-c n d | `ctrl-k b n d` | `space n d` |
+| `notes: insert reference` | C-c n i | `ctrl-k b n i` | `space n i` |
+
+`ctrl-k b` is `cmd-k b` on macOS and also works under Vim. With Command as Meta on macOS, the
+toolchain picker keeps its own `C-c n` (add a toolchain).
+
+When `notes.open_default_with_chat` is true (the default), a chat that starts or resumes opens its
+task's default note beside it and keeps focus. Written note references in prompts files and notes are
+marked when they point at no note.
+
 ## Rich markdown
 
 A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows
