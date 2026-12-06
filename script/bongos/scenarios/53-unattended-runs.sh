@@ -33,9 +33,8 @@
 #      on work", and the run resumes the same session when that task's fake run merges.
 #   8. `bongos ledger jobs` and `bongos ledger throughput` print the night's rows.
 #   9. `supervision: progress report` runs on the fake runner and prints at most ten lines.
-# Known missing today, so the run fails at stage 4: the tool-call policy hook (stage 4);
-# decisions, verification and prerequisite waits (stages 5 to 7); the ledger and the progress report
-# (stages 8 and 9).
+# Known missing today, so the run fails at stage 5: decisions, verification and prerequisite waits
+# (stages 5 to 7); the ledger and the progress report (stages 8 and 9).
 # Fakes of the machine: the mount table and the free space the probes read come from the files
 # $RUN/mountinfo-53 and $RUN/free-53, named to the host by BONGOS_TEST_MOUNTINFO and
 # BONGOS_TEST_FREE_BYTES; nothing is mounted and no disk fills. A debug build reads them instead of
@@ -249,8 +248,9 @@ TOML
 # leaves the others' tasks alone. The agent lanes run unattended; the mount and disk lanes run a program
 # job, which an unattended run may not run unsandboxed, so they are attended. The seed holds only what the build
 # validates today; the mount and disk lanes take no task until stage 2 lands the drive's profile, the
-# named directories, the cleanup hook and their work kinds (LANE_TABLE_DRIVE), and stage 4 the
-# project's tool-call policy.
+# named directories, the cleanup hook and their work kinds (LANE_TABLE_DRIVE), and the policy lane
+# none until stage 4 lands the project's tool-call policy and its work kind (LANE_TABLE_POLICY), so
+# its one run is under that policy.
 LANE_TABLE='schema = 1
 owner = "top"
 
@@ -278,6 +278,12 @@ count = 1
 rules = ["agent"]
 unattended = true
 
+[[kind]]
+name = "policy"
+count = 1
+rules = ["policy"]
+unattended = true
+
 [rules.limit]
 work_kind = "limit"
 state = ["ready", "in-progress"]
@@ -297,6 +303,11 @@ workflow = "quick job"
 work_kind = "agent"
 state = ["ready", "in-progress"]
 workflow = "agent job"
+
+[rules.policy]
+work_kind = "policy-later"
+state = ["ready", "in-progress"]
+workflow = "agent job"
 '
 
 # The lane table of stage 2: the mount and disk lanes name a directory, and the disk lane runs the
@@ -309,6 +320,9 @@ t = t.replace("name = \"disk\"\ncount = 1\nrules = [\"disk\"]\nunattended = fals
               "name = \"disk\"\ncount = 1\nrules = [\"disk\"]\nunattended = false\n\n[kind.binding]\ndirs = [\"target\"]\n\n[kind.binding.hooks]\ncleanup = { run = \"lanes/hooks/cleanup.py\", timeout = \"2m\" }\n")
 t = t.replace("work_kind = \"mount-later\"", "work_kind = \"mount\"").replace("work_kind = \"disk-later\"", "work_kind = \"disk\"")
 print(t, end="")')
+
+# The lane table of stage 4: the policy lane takes its task once the project's policy has landed.
+LANE_TABLE_POLICY=$(printf '%s' "$LANE_TABLE_DRIVE" | sed 's/work_kind = "policy-later"/work_kind = "policy"/')
 
 # The agent job: one agent node whose prompt is the task's goal, then the merge.
 write_agent_job() {
@@ -416,7 +430,7 @@ TOML
   MOUNT_ID=$LAST_ID
   write_task disk "Disk billing page" disk
   DISK_ID=$LAST_ID
-  write_task policy "POLICY tax rounding" agent
+  write_task policy "POLICY tax rounding" policy
   POLICY_ID=$LAST_ID
   write_task question "QUESTION shipping label" agent
   QUESTION_ID=$LAST_ID
@@ -469,6 +483,7 @@ drive = "build"
 dirs = { target = { path = "{drive.build}/disk-{lane_index}", drive = "build" } }
 TOML
   printf '%s' "$LANE_TABLE_DRIVE" >"$RUN/fixtures-53/lanes.toml"
+  printf '%s' "$LANE_TABLE_POLICY" >"$RUN/fixtures-53/lanes-policy.toml"
   cat >"$RUN/fixtures-53/cleanup.py" <<'PY'
 import json
 import os
@@ -804,7 +819,8 @@ say "smoke: low free space ran the cleanup hook of disk-1: $(grep -h '^{' "$(cle
 
 # ---------------------------------------------------------------------------------------------
 step "Unattended 4: a policy fixture refuses rg pat and allows a named file"
-land_files definitions/policy/default.toml "$RUN/fixtures-53/policy.toml"
+land_files definitions/policy/default.toml "$RUN/fixtures-53/policy.toml" \
+  definitions/lanes/lanes.toml "$RUN/fixtures-53/lanes-policy.toml"
 poll 60 "lanes start to be taken again" lanes_started || fail "lanes start: $(show)"
 HOST_PID=$(host_json pid)
 poll 180 "the policy run to call the hook" has_calls 'c["mode"] == "POLICY"' || fail "the policy task never ran its agent"
