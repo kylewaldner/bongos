@@ -273,9 +273,21 @@ rules = ["disk"]
 unattended = false
 
 [[kind]]
-name = "agent"
+name = "question"
 count = 1
-rules = ["agent"]
+rules = ["question"]
+unattended = true
+
+[[kind]]
+name = "claim"
+count = 1
+rules = ["claim"]
+unattended = true
+
+[[kind]]
+name = "prereq"
+count = 1
+rules = ["prereq"]
 unattended = true
 
 [[kind]]
@@ -299,8 +311,18 @@ work_kind = "disk-later"
 state = ["ready", "in-progress"]
 workflow = "quick job"
 
-[rules.agent]
-work_kind = "agent"
+[rules.question]
+work_kind = "question"
+state = ["ready", "in-progress"]
+workflow = "agent job"
+
+[rules.claim]
+work_kind = "claim"
+state = ["ready", "in-progress"]
+workflow = "agent job"
+
+[rules.prereq]
+work_kind = "prereq"
 state = ["ready", "in-progress"]
 workflow = "agent job"
 
@@ -432,11 +454,11 @@ TOML
   DISK_ID=$LAST_ID
   write_task policy "POLICY tax rounding" policy
   POLICY_ID=$LAST_ID
-  write_task question "QUESTION shipping label" agent
+  write_task question "QUESTION shipping label" question
   QUESTION_ID=$LAST_ID
-  write_task claim "CLAIM checkout flow" agent
+  write_task claim "CLAIM checkout flow" claim
   CLAIM_ID=$LAST_ID
-  write_task prereq "PREREQ product page" agent
+  write_task prereq "PREREQ product page" prereq
   PREREQ_ID=$LAST_ID
   write_task shared "Shared schema" docs
   SHARED_ID=$LAST_ID
