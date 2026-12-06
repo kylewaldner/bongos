@@ -24,7 +24,7 @@ use crate::NavigationSettings;
 use crate::goto_file_open::{self, FileTarget};
 use crate::preview::{Preview, PreviewSession, PreviewTarget};
 use crate::switcher_kill::{self, Kept};
-use crate::target::{PaneChoice, add_pane_choices, resolve};
+use crate::target::{PaneChoice, add_pane_choices, realize, resolve};
 
 /// How many recently closed files the switcher lists.
 const RECENT_CLOSED_LIMIT: usize = 50;
@@ -108,15 +108,26 @@ pub(crate) fn start_with(
             };
             session_preview.update(cx, |preview, cx| preview.update(event, window, cx));
         })
+        .free_input(true)
+        .accept(|input| !input.trim().is_empty(), "Empty name")
         .on_confirm(move |outcome, window, cx| {
-            let Outcome::Candidate(value) = outcome else {
-                return;
+            match outcome {
+                Outcome::Candidate(value) => {
+                    weak_workspace
+                        .update(cx, |workspace, cx| {
+                            open_row(workspace, &value, &PaneChoice::Default, window, cx)
+                        })
+                        .ok();
+                }
+                Outcome::Input(name) => {
+                    weak_workspace
+                        .update(cx, |workspace, cx| {
+                            create_buffer(workspace, &name, window, cx)
+                        })
+                        .ok();
+                }
+                _ => {}
             };
-            weak_workspace
-                .update(cx, |workspace, cx| {
-                    open_row(workspace, &value, &PaneChoice::Default, window, cx)
-                })
-                .ok();
         });
     if let Some(kept) = kept {
         session = session
@@ -139,6 +150,23 @@ pub(crate) fn start_with(
     });
     switcher_kill::register(cx, workspace, handle.clone(), preview);
     Some(handle)
+}
+
+/// Makes a buffer of the typed name, which matched no row, in the pane the default target
+/// realizes; the extensions decide what kind of buffer.
+fn create_buffer(
+    workspace: &mut Workspace,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let resolved = resolve(workspace, &PaneChoice::Default, cx);
+    let pane = realize(workspace, resolved, window, cx);
+    extensions::create_buffer(name, &pane, workspace, window, cx);
 }
 
 /// What a highlighted row previews: an open item in its own pane, a recently closed file in the
