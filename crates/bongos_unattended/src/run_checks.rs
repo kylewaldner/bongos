@@ -725,14 +725,26 @@ impl Fingerprints for SystemFingerprints {
     }
 }
 
-/// Whether the Work tree has task `task_id` in an open project repository.
-fn in_a_project(task_id: &str, cx: &App) -> bool {
-    let Some(tree) = bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
-    else {
-        return false;
+/// Whether the Work tree has task `task_id` in an open project repository. An enabled work store
+/// that has not read its first snapshot cannot tell (a reload re-enters runs before it has), which
+/// is an error so that the check waits; no store, or a disabled one, has no project.
+pub(crate) fn in_a_project(task_id: &str, cx: &App) -> Result<bool, String> {
+    let Some(store) = bongos_work::WorkStore::global(cx) else {
+        return Ok(false);
     };
-    tree.task_by_id(task_id)
-        .is_some_and(|task| bongos_work::project_repo_of(task, cx).is_some())
+    let store = store.read(cx);
+    let Some(tree) = store.snapshot() else {
+        return if store.is_enabled() {
+            Err(format!(
+                "the work tree is not loaded yet, so task {task_id} cannot be told from one of no project"
+            ))
+        } else {
+            Ok(false)
+        };
+    };
+    Ok(tree
+        .task_by_id(task_id)
+        .is_some_and(|task| bongos_work::project_repo_of(task, cx).is_some()))
 }
 
 /// The evidence of a task the checks engine does not know: none owed when the task is in no
@@ -764,7 +776,7 @@ impl TaskEvidence for SystemEvidence {
         };
         let engine = engine.read(cx);
         let Some(task) = engine.task(task_id, cx) else {
-            return unknown_task(task_id, in_a_project(task_id, cx));
+            return unknown_task(task_id, in_a_project(task_id, cx)?);
         };
         let Some(state) = task.project.state() else {
             return Err(format!("the project state of task {task_id} is not open"));

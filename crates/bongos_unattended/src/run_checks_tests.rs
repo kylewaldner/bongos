@@ -602,7 +602,7 @@ async fn run_checks_the_app_fingerprints_read_nothing_without_a_loaded_task(
 }
 
 /// No run of these tests makes a worktree.
-struct NoWorktrees;
+pub(crate) struct NoWorktrees;
 
 impl bongos_workflow::lifecycle::RunWorktrees for NoWorktrees {
     fn create(

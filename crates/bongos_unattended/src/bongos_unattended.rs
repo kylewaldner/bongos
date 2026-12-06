@@ -22,6 +22,8 @@ mod routing_tests;
 #[cfg(test)]
 mod run_checks_tests;
 #[cfg(test)]
+mod run_checks_project_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
