@@ -892,7 +892,7 @@ fn nested_agent_refuses_a_plain_argument_naming_the_cli_and_allows_other_mention
         "bash -c 'cargo test'",
         "gcc -c main.c",
         "tar -czf out.tgz src",
-        "ls claude-notes",
+        "ls claude_notes",
     ] {
         assert_eq!(
             decide(&rules, &ToolCall::bash(command)),
