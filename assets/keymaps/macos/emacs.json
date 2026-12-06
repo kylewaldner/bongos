@@ -278,6 +278,10 @@
     "bindings": {
       "ctrl-p": "editor::ContextMenuPrevious",
       "ctrl-n": "editor::ContextMenuNext",
+      "up": "editor::ContextMenuPrevious",
+      "down": "editor::ContextMenuNext",
+      "pageup": "editor::ContextMenuFirst",
+      "pagedown": "editor::ContextMenuLast",
     },
   },
   {
@@ -285,6 +289,8 @@
     "bindings": {
       "ctrl-p": "editor::SignatureHelpPrevious",
       "ctrl-n": "editor::SignatureHelpNext",
+      "up": "editor::SignatureHelpPrevious",
+      "down": "editor::SignatureHelpNext",
     },
   },
   // Example setting for using emacs-style tab
