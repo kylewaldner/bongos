@@ -242,6 +242,10 @@ pub(crate) fn open_entry_recording(
             .and_then(|text| NoteLink::parse(&text).ok())
             .map(|link| link.url);
         match url {
+            Some(url) if !crate::commands::is_openable_url(&url) => {
+                bongos_minibuffer::message(window, cx, crate::commands::BAD_URL_MESSAGE);
+                return;
+            }
             Some(url) => {
                 log::debug!("notes: opened link {url}");
                 cx.open_url(&url);

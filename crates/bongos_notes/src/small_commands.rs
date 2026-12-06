@@ -65,6 +65,9 @@ pub fn url_of(scope: &Scope, entry: &Entry) -> Option<String> {
 /// Opens the url of `entry` in the browser, or says the note has none.
 pub fn open_in_browser(scope: &Scope, entry: &Entry, window: &mut Window, cx: &mut App) {
     match url_of(scope, entry) {
+        Some(url) if !crate::commands::is_openable_url(&url) => {
+            bongos_minibuffer::message(window, cx, crate::commands::BAD_URL_MESSAGE)
+        }
         Some(url) => cx.open_url(&url),
         None => bongos_minibuffer::message(window, cx, NO_LINK_MESSAGE),
     }

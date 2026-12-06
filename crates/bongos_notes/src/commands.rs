@@ -52,6 +52,15 @@ pub const PENDING_MESSAGE: &str = "This task has changes waiting to land; try ag
 /// What a command says when there is no task or project to work on.
 pub const NO_SCOPE_MESSAGE: &str = "There is no task or project for notes.";
 
+/// What is said instead of opening a link whose url is not http or https.
+pub const BAD_URL_MESSAGE: &str = "Only http and https links can be opened";
+
+/// Whether `url` is one a link note may open: only http and https, the same check the add link
+/// prompt makes.
+pub fn is_openable_url(url: &str) -> bool {
+    infer_kind(url.trim()).is_some()
+}
+
 /// The status of the link title prompt while the title is being fetched.
 pub const FETCHING_STATUS: &str = "Fetching title…";
 
@@ -438,7 +447,7 @@ fn ask_link_url(scope: Scope, window: &mut Window, cx: &mut App) {
     let mut session = Session::string(URL_HOST, "Link URL: ")
         .inline()
         .accept(
-            |url| infer_kind(url).is_some(),
+            is_openable_url,
             "Only http and https links can be added",
         )
         .on_confirm(move |outcome, window, cx| {

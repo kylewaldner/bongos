@@ -608,3 +608,13 @@ async fn a_task_with_a_pending_change_refuses_a_new_note(cx: &mut TestAppContext
     scene.wait_message(crate::commands::PENDING_MESSAGE).await;
     assert!(!scene.leaf_dir.join("notes").exists());
 }
+
+#[test]
+fn only_http_and_https_urls_are_openable() {
+    use crate::commands::is_openable_url;
+    assert!(is_openable_url("https://example.com/a"));
+    assert!(is_openable_url(" http://example.com "));
+    assert!(!is_openable_url("file:///etc/passwd"));
+    assert!(!is_openable_url("javascript:alert(1)"));
+    assert!(!is_openable_url("ssh://host/repo"));
+}

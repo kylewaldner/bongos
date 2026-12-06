@@ -1793,7 +1793,7 @@ pub struct NotesSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// Whether opening a task's default note also opens the chat beside it.
+    /// Whether opening a chat also opens the task's or project's default note beside it.
     ///
     /// Default: true
     pub open_default_with_chat: Option<bool>,

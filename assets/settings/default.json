@@ -3032,7 +3032,7 @@
     // Whether task notes are on. On by default. While it is off, the notes commands are hidden
     // and only say "Notes are off (notes.enabled)".
     "enabled": true,
-    // Whether opening a task's default note also opens the chat beside it.
+    // Whether opening a chat also opens the task's or project's default note beside it.
     "open_default_with_chat": true,
   },
   "lanes": {

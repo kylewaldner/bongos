@@ -6,7 +6,7 @@ pub struct NotesSettings {
     /// Whether task notes are on (on by default). While false, every notes command is hidden
     /// and only says "Notes are off (notes.enabled)".
     pub enabled: bool,
-    /// Whether opening a task's default note also opens the chat beside it.
+    /// Whether opening a chat also opens the task's or project's default note beside it.
     pub open_default_with_chat: bool,
 }
 
