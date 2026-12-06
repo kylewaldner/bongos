@@ -170,6 +170,103 @@ fn a_kind_change_or_a_wider_table_is_removed_and_added() {
 }
 
 #[test]
+fn an_exact_copy_elsewhere_is_moved_not_edited() {
+    let base = base(&[
+        (1, 0, "paragraph", "Alpha one"),
+        (2, 0, "paragraph", "The quick brown fox jumps over the dog"),
+        (3, 0, "paragraph", "Bravo two"),
+    ]);
+    let local = local(
+        "Alpha one\n\nThe quick brown fox leaps over the dog\n\nBravo two\n\nThe quick brown fox jumps over the dog\n",
+    );
+    assert_eq!(
+        shape(&align::match_blocks(&base, &local)),
+        vec!["same 1@0", "added@1", "same 3@2", "moved 2@3"]
+    );
+}
+
+#[test]
+fn an_edit_pairs_with_the_most_similar_block() {
+    let base = base(&[
+        (1, 0, "paragraph", "Intro"),
+        (2, 0, "paragraph", "the cat sat"),
+        (3, 0, "paragraph", "the cat sat on the mat today"),
+        (4, 0, "paragraph", "Outro"),
+    ]);
+    let local = local("Intro\n\nthe cat sat on the mat today!\n\nOutro\n");
+    assert_eq!(
+        shape(&align::match_blocks(&base, &local)),
+        vec!["same 1@0", "removed 2", "edited 3@1", "same 4@2"]
+    );
+}
+
+#[test]
+fn moved_duplicates_pair_in_order() {
+    let base = base(&[
+        (1, 0, "paragraph", "Dup text"),
+        (2, 0, "paragraph", "Dup text"),
+        (3, 0, "paragraph", "Alpha one"),
+        (4, 0, "paragraph", "Bravo two"),
+    ]);
+    let local = local("Alpha one\n\nBravo two\n\nDup text\n\nDup text\n");
+    assert_eq!(
+        shape(&align::match_blocks(&base, &local)),
+        vec!["same 3@0", "same 4@1", "moved 1@2", "moved 2@3"]
+    );
+}
+
+#[test]
+fn a_base_placeholder_is_never_edited_or_moved() {
+    let link = placeholder_link("callout", "Note here", &id(5));
+    let base = base(&[
+        (1, 0, "paragraph", "Intro text"),
+        (5, 0, "paragraph", &link),
+        (2, 0, "paragraph", "End text"),
+    ]);
+    // The link with a word after it is a plain paragraph, nearly the same words.
+    let local = local(&format!("Intro text\n\n{link} extra\n\nEnd text\n"));
+    assert!(local[1].placeholder.is_none());
+    assert_eq!(
+        shape(&align::match_blocks(&base, &local)),
+        vec!["same 1@0", "kept 5", "added@1", "same 2@2"]
+    );
+}
+
+#[test]
+fn a_placeholder_link_to_an_unknown_block_is_added() {
+    let base = base(&[
+        (1, 0, "paragraph", "Intro text"),
+        (
+            5,
+            0,
+            "callout",
+            &placeholder_link("callout", "Note", &id(5)),
+        ),
+    ]);
+    let unknown = placeholder_link("callout", "Note", &id(9));
+    let local = local(&format!("Intro text\n\n{unknown}\n"));
+    assert_eq!(
+        shape(&align::match_blocks(&base, &local)),
+        vec!["same 1@0", "kept 5", "added@1"]
+    );
+}
+
+#[test]
+fn tables_without_outer_pipes_pair_by_width() {
+    let base = base(&[(3, 0, "table", "a | b\n--- | ---\n1 | 2")]);
+    let same_width = local("| a | b |\n| --- | --- |\n| 1 | 9 |\n");
+    assert_eq!(
+        shape(&align::match_blocks(&base, &same_width)),
+        vec!["edited 3@0"]
+    );
+    let wider = local("a | b | c\n--- | --- | ---\n1 | 2 | 3\n");
+    assert_eq!(
+        shape(&align::match_blocks(&base, &wider)),
+        vec!["removed 3", "added@0"]
+    );
+}
+
+#[test]
 fn placeholders_anchor_by_id() {
     let callout = placeholder_link("callout", "Note", &id(5));
     let toggle = placeholder_link("toggle", "More", &id(6));

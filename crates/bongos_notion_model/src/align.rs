@@ -7,11 +7,12 @@
 //!    its label was edited. A base placeholder with no local link is `Kept`, never `Removed`.
 //! 2. The longest common subsequence of blocks with the same kind and the same text (the local
 //!    `text_key` against the base `markdown`) is `Same`. Equal duplicates pair in order.
-//! 3. Between two consecutive pairs of step 2, unpaired blocks of the same kind pair in order as
-//!    `Edited` when their [`similarity`] is at least [`EDIT_THRESHOLD`]. A table never pairs with
-//!    a table of another width.
-//! 4. A base block left over whose kind and text equal a local block left over is `Moved`; it is
-//!    reported at its local position only.
+//! 3. A base block left over whose kind and text equal a local block left over is `Moved`; it is
+//!    reported at its local position only. Equal duplicates pair in order.
+//! 4. Between two consecutive pairs of step 2, unpaired blocks of the same kind pair in order as
+//!    `Edited` when their [`similarity`] is at least [`EDIT_THRESHOLD`], choosing the in-order
+//!    pairs with the highest total similarity. A table never pairs with a table of another width,
+//!    nor with one whose width is unknown.
 //! 5. Everything else is `Removed` (base) or `Added` (local).
 //!
 //! Paired list items align their children the same way. Entries come in document order: local
@@ -39,7 +40,7 @@ pub struct BaseBlock {
     pub kind: BlockKind,
     /// The block's own markdown, without its list children; compared with `LocalBlock::text_key`.
     pub markdown: String,
-    /// The block rendered as a placeholder link and is kept as it is.
+    /// Whether the block rendered as a placeholder link, which keeps it as it is.
     pub placeholder: bool,
     /// A table's column count.
     pub table_width: Option<usize>,
@@ -110,14 +111,22 @@ fn build_children(
     out
 }
 
-/// A rendered table's width: the cells of its delimiter row.
+/// A rendered table's width: the cells of its delimiter row, with or without outer pipes. `None`
+/// when the second line is not a delimiter row.
 fn table_width(kind: &BlockKind, markdown: &str) -> Option<usize> {
     if *kind != BlockKind::Table {
         return None;
     }
     let delimiter = markdown.lines().nth(1)?.trim();
-    let inner = delimiter.strip_prefix('|')?.strip_suffix('|')?;
-    Some(inner.split('|').count())
+    let inner = delimiter.strip_prefix('|').unwrap_or(delimiter);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let cells: Vec<&str> = inner.split('|').map(str::trim).collect();
+    let is_delimiter_cell = |cell: &&str| {
+        let dashes = cell.strip_prefix(':').unwrap_or(cell);
+        let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+        !dashes.is_empty() && dashes.chars().all(|c| c == '-')
+    };
+    cells.iter().all(is_delimiter_cell).then_some(cells.len())
 }
 
 /// What became of one block.
@@ -240,34 +249,8 @@ pub fn match_blocks(base: &[BaseBlock], local: &[LocalBlock]) -> Alignment {
         }
     }
 
-    // Edited pairs: in order, inside each gap between consecutive anchors.
-    let mut in_order: Vec<(usize, usize)> = anchors.clone();
-    let mut bounds = vec![(0, 0)];
-    bounds.extend(anchors.iter().map(|&(b, l)| (b + 1, l + 1)));
-    let ends: Vec<(usize, usize)> = anchors
-        .iter()
-        .copied()
-        .chain(std::iter::once((base.len(), local.len())))
-        .collect();
-    for (&(base_start, local_start), &(base_end, local_end)) in bounds.iter().zip(&ends) {
-        let mut next_base = base_start;
-        for l in local_start..local_end {
-            if local_pair[l].is_some() || local[l].placeholder.is_some() {
-                continue;
-            }
-            let found = (next_base..base_end)
-                .find(|&b| !base_used[b] && !base[b].placeholder && can_edit(&base[b], &local[l]));
-            if let Some(b) = found {
-                local_pair[l] = Some((b, Pairing::Edited));
-                base_used[b] = true;
-                in_order.push((b, l));
-                next_base = b + 1;
-            }
-        }
-    }
-    in_order.sort_by_key(|&(_, l)| l);
-
-    // Moves: equal text anywhere else.
+    // Moves: equal text anywhere else. They go before the edits, so a block whose text still
+    // exists elsewhere is never taken as the partner of a similar block.
     for l in 0..local.len() {
         if local_pair[l].is_some() || local[l].placeholder.is_some() {
             continue;
@@ -279,6 +262,30 @@ pub fn match_blocks(base: &[BaseBlock], local: &[LocalBlock]) -> Alignment {
             base_used[b] = true;
         }
     }
+
+    // Edited pairs: in order, inside each gap between consecutive anchors.
+    let mut in_order: Vec<(usize, usize)> = anchors.clone();
+    let mut bounds = vec![(0, 0)];
+    bounds.extend(anchors.iter().map(|&(b, l)| (b + 1, l + 1)));
+    let ends: Vec<(usize, usize)> = anchors
+        .iter()
+        .copied()
+        .chain(std::iter::once((base.len(), local.len())))
+        .collect();
+    for (&(base_start, local_start), &(base_end, local_end)) in bounds.iter().zip(&ends) {
+        let gap_base: Vec<usize> = (base_start..base_end)
+            .filter(|&b| !base_used[b] && !base[b].placeholder)
+            .collect();
+        let gap_local: Vec<usize> = (local_start..local_end)
+            .filter(|&l| local_pair[l].is_none() && local[l].placeholder.is_none())
+            .collect();
+        for (b, l) in best_edits(base, local, &gap_base, &gap_local) {
+            local_pair[l] = Some((b, Pairing::Edited));
+            base_used[b] = true;
+            in_order.push((b, l));
+        }
+    }
+    in_order.sort_by_key(|&(_, l)| l);
 
     // Base-only blocks, emitted before the first local entry whose in-order partner follows them.
     let mut leftover = (0..base.len()).filter(|&b| !base_used[b]).peekable();
@@ -356,14 +363,69 @@ fn same_text(base: &BaseBlock, local: &LocalBlock) -> bool {
     base.kind == local.kind && base.markdown == local.text_key
 }
 
-fn can_edit(base: &BaseBlock, local: &LocalBlock) -> bool {
+/// The similarity of a pair that may count as an edit; `None` when it may not.
+fn edit_similarity(base: &BaseBlock, local: &LocalBlock) -> Option<f64> {
     if base.kind != local.kind {
-        return false;
+        return None;
     }
-    if base.kind == BlockKind::Table && base.table_width != local.table_width {
-        return false;
+    if base.kind == BlockKind::Table {
+        match (base.table_width, local.table_width) {
+            (Some(a), Some(b)) if a == b => {}
+            _ => return None,
+        }
     }
-    similarity(&base.markdown, &local.text_key) >= EDIT_THRESHOLD
+    let score = similarity(&base.markdown, &local.text_key);
+    (score >= EDIT_THRESHOLD).then_some(score)
+}
+
+/// The in-order pairs of one gap's candidates with the highest total similarity, as
+/// `(base, local)` indices. Ties go to the earliest pair.
+fn best_edits(
+    base: &[BaseBlock],
+    local: &[LocalBlock],
+    gap_base: &[usize],
+    gap_local: &[usize],
+) -> Vec<(usize, usize)> {
+    let (n, m) = (gap_base.len(), gap_local.len());
+    if n == 0 || m == 0 {
+        return Vec::new();
+    }
+    let scores: Vec<Option<f64>> = gap_base
+        .iter()
+        .flat_map(|&b| {
+            gap_local
+                .iter()
+                .map(move |&l| edit_similarity(&base[b], &local[l]))
+        })
+        .collect();
+    // best[i][j]: the highest total of gap_base[i..] against gap_local[j..].
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    let mut best = vec![0.0f64; (n + 1) * (m + 1)];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let mut value = best[at(i + 1, j)].max(best[at(i, j + 1)]);
+            if let Some(score) = scores[i * m + j] {
+                value = value.max(score + best[at(i + 1, j + 1)]);
+            }
+            best[at(i, j)] = value;
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if let Some(score) = scores[i * m + j]
+            && score + best[at(i + 1, j + 1)] == best[at(i, j)]
+        {
+            pairs.push((gap_base[i], gap_local[j]));
+            i += 1;
+            j += 1;
+        } else if best[at(i + 1, j)] >= best[at(i, j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
 }
 
 /// The Dice coefficient of the two texts' lowercase whitespace-separated word multisets: twice the
