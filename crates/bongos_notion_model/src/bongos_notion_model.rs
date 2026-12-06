@@ -1,6 +1,7 @@
 //! Notion data model for bongos: page and block identifiers, blocks and rich text parsed from
 //! Notion's JSON, the `NotionApi` trait with its error type, and the placeholder link that stands
-//! for a block bongos keeps as it is, and the snapshot sidecar a pulled note keeps beside it.
+//! for a block bongos keeps as it is, and the snapshot sidecar a pulled note keeps beside it. The
+//! `align` and `diff` modules turn a pulled note's local edits into the requests a push sends.
 //!
 //! This crate does no network I/O; the only files it touches are a pulled note's sidecar and its
 //! pending and marker files (the `snapshot` module). It has no notion of a token: credentials
@@ -8,6 +9,7 @@
 
 pub mod align;
 pub mod api;
+pub mod diff;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod id;
@@ -19,6 +21,7 @@ pub mod types;
 
 pub use align::{Alignment, BaseBlock, Entry, match_blocks};
 pub use api::{ApiError, ChildrenPage, NewBlock, NotionApi, PageTree, fetch_tree};
+pub use diff::{BlockRef, Labeled, Op, Plan, lossy_ids, plan};
 pub use id::{BlockId, IdError, PageId, parse_block, parse_page};
 pub use parse::{LocalBlock, ParsedDoc};
 pub use placeholder::{PLACEHOLDER_SCHEME, parse_placeholder, placeholder_link};
@@ -35,6 +38,8 @@ pub use types::{
 mod align_tests;
 #[cfg(test)]
 mod api_tests;
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod id_tests;
 #[cfg(test)]
