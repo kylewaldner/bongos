@@ -861,6 +861,13 @@ impl WorkStore {
         tree
     }
 
+    /// Publishes `tree` as the snapshot, as a load does; tests use it to show a state (a pending
+    /// mark, say) that the loader would not produce from files.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_for_test(&mut self, tree: Arc<WorkTree>, cx: &mut gpui::Context<Self>) {
+        self.publish(tree, cx);
+    }
+
     fn publish(&mut self, tree: Arc<WorkTree>, cx: &mut gpui::Context<Self>) {
         self.snapshot = Some(tree);
         cx.emit(WorkStoreEvent::Changed);

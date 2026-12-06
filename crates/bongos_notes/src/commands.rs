@@ -17,7 +17,6 @@ use bongos_notes_model::{
 use bongos_work::model::PersonAtKeyboard;
 use bongos_work::model::commands::Context as WorkContext;
 use bongos_work::{WorkStore, WriteError};
-use bongos_work_model::layout::NOTES_DIR;
 use bongos_work_model::notes::default_note;
 use bongos_work_model::store::WorkTree;
 use futures::channel::mpsc;
@@ -45,6 +44,10 @@ pub const DEFAULT_HOST: &str = "notes_default";
 /// What a command says when the folder of the task it writes in is not on disk yet.
 pub const NO_FOLDER_MESSAGE: &str =
     "This task's folder does not exist yet; try again once it has landed.";
+
+/// What a command says when its task has a change waiting to land (a move between projects, say),
+/// where a note written now could be left behind.
+pub const PENDING_MESSAGE: &str = "This task has changes waiting to land; try again in a moment.";
 
 /// What a command says when there is no task or project to work on.
 pub const NO_SCOPE_MESSAGE: &str = "There is no task or project for notes.";
@@ -101,6 +104,9 @@ fn target_of(scope: &Scope, cx: &App) -> Result<Target, String> {
     }
     task.check_writable()
         .map_err(|refused| refused.to_string())?;
+    if task.pending.is_some() {
+        return Err(PENDING_MESSAGE.to_string());
+    }
     let task_id = task
         .id()
         .ok_or_else(|| "This task has no id.".to_string())?
@@ -121,12 +127,7 @@ fn taken_names(target: &Target, cx: &App) -> Vec<String> {
     let Some(task) = tree.task_by_dir(&target.dir) else {
         return Vec::new();
     };
-    task.files
-        .keys()
-        .filter_map(|path| path.strip_prefix(NOTES_DIR).ok())
-        .filter_map(|path| path.to_str())
-        .map(str::to_string)
-        .collect()
+    crate::move_commands::taken_names(task)
 }
 
 fn notes_enabled(window: &mut Window, cx: &mut App) -> bool {

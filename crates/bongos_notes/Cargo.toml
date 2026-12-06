@@ -40,6 +40,7 @@ workspace.workspace = true
 [dev-dependencies]
 bongos_emacs.workspace = true
 bongos_project_repo.workspace = true
+bongos_work = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

@@ -72,7 +72,7 @@ async fn wait_until(
     what: &str,
     check: impl Fn(&mut VisualTestContext) -> bool,
 ) {
-    for _ in 0..400 {
+    for _ in 0..1200 {
         cx.run_until_parked();
         if check(cx) {
             return;

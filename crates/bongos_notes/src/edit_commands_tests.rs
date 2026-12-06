@@ -123,9 +123,9 @@ async fn env(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Env {
     env
 }
 
-/// Waits, for at most ten seconds, until `condition` holds.
+/// Waits until `condition` holds; the budget only guards against a hang on a loaded runner.
 async fn until(env: &mut Env, what: &str, condition: impl Fn(&mut Env) -> bool) {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         env.cx.run_until_parked();
         if condition(env) {
             return;

@@ -33,7 +33,7 @@ use workspace::item::ItemHandle as _;
 
 use crate::NotesSettings;
 use crate::actions::{OFF_MESSAGE, notes};
-use crate::commands::NO_FOLDER_MESSAGE;
+use crate::commands::{NO_FOLDER_MESSAGE, PENDING_MESSAGE};
 use crate::list::{
     KV_NAMESPACE, ListAction, add_list_action, entry_path, last_opened_key, pick, read_last_opened,
     scope_dir, window_workspace,
@@ -116,7 +116,7 @@ fn resolved_entry(task: &WorkTask, key: &str) -> (Visibility, String) {
 }
 
 /// The names under `notes/` that `task`'s files and manifest entries already use.
-fn taken_names(task: &WorkTask) -> Vec<String> {
+pub(crate) fn taken_names(task: &WorkTask) -> Vec<String> {
     let files = task
         .files
         .keys()
@@ -157,6 +157,9 @@ fn entry_command(
         let target = tree
             .task_by_dir(&target_dir)
             .ok_or_else(|| NO_FOLDER_MESSAGE.to_string())?;
+        if source.pending.is_some() || target.pending.is_some() {
+            return Err(PENDING_MESSAGE.to_string());
+        }
         let (visibility, description) = resolved_entry(source, &key);
         let rel = key.strip_prefix(&format!("{NOTES_DIR}/")).unwrap_or(&key);
         let name = move_target_name(&target_dir, rel, &taken_names(target))

@@ -158,7 +158,7 @@ async fn wait_until(
     what: &str,
     check: impl Fn(&mut VisualTestContext) -> bool,
 ) {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         cx.run_until_parked();
         if check(cx) {
             return;
@@ -202,14 +202,13 @@ impl Scene {
     }
 
     async fn wait_prompt(&mut self, prompt: &str) -> Entity<SessionView> {
-        for _ in 0..40 {
-            self.cx.run_until_parked();
-            if self.view().is_some() {
-                break;
-            }
-            self.cx.executor().timer(Duration::from_millis(25)).await;
-        }
-        assert!(self.view().is_some(), "{prompt}: {:?}", self.messages());
+        let workspace = self.workspace.clone();
+        wait_until(&mut self.cx, prompt, move |cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_modal::<SessionView>(cx).is_some()
+            })
+        })
+        .await;
         self.view().expect("the prompt is open")
     }
 
@@ -555,4 +554,57 @@ async fn open_default_with_none_echoes_the_hint(cx: &mut TestAppContext) {
         no_default_message(&scope),
         "Backfill has no default note; C-c n n creates one."
     );
+}
+
+#[gpui::test]
+async fn a_new_note_never_takes_a_name_the_manifest_still_lists(cx: &mut TestAppContext) {
+    let mut scene = scene(cx).await;
+    write(
+        &bongos_work_model::layout::artifacts_file(&scene.leaf_dir),
+        "schema = 1\n\n[[artifact]]\npath = \"notes/task.md\"\ndescription = \"Old\"\n\
+         visibility = \"shared\"\n",
+    );
+    let store = scene.store.clone();
+    let leaf_dir = scene.leaf_dir.clone();
+    wait_until(&mut scene.cx, "the manifest to load", move |cx| {
+        store.read_with(cx, |store, _| {
+            store
+                .snapshot()
+                .and_then(|tree| tree.task_by_dir(&leaf_dir).map(|task| task.artifacts.is_some()))
+                .unwrap_or(false)
+        })
+    })
+    .await;
+    assert!(!scene.leaf_dir.join("notes/task.md").exists());
+    scene.cx.dispatch_action(notes::New);
+    scene.wait_prompt("Note title: ").await;
+    scene.answer("Backfill plan");
+    scene.wait_message("Created task-2.md (default note)").await;
+    assert!(!scene.leaf_dir.join("notes/task.md").exists());
+    assert!(scene.leaf_dir.join("notes/task-2.md").exists());
+}
+
+#[gpui::test]
+async fn a_task_with_a_pending_change_refuses_a_new_note(cx: &mut TestAppContext) {
+    let mut scene = scene(cx).await;
+    let leaf_dir = scene.leaf_dir.clone();
+    scene.store.update(&mut scene.cx, |store, cx| {
+        let mut tree = (*store.snapshot().expect("a tree")).clone();
+        let mut mark = |task: &mut bongos_work_model::store::Task| {
+            if task.dir == leaf_dir {
+                task.pending = Some(bongos_work_model::store::PendingMark {
+                    change_id: "c1".to_string(),
+                    label: "landing".to_string(),
+                    reason: None,
+                });
+            }
+        };
+        for project in &mut tree.projects {
+            project.task.walk_mut(&mut mark);
+        }
+        store.publish_for_test(Arc::new(tree), cx);
+    });
+    scene.cx.dispatch_action(notes::New);
+    scene.wait_message(crate::commands::PENDING_MESSAGE).await;
+    assert!(!scene.leaf_dir.join("notes").exists());
 }

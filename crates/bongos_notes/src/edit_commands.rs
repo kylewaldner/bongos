@@ -144,6 +144,14 @@ fn store_and_task(
 ) -> Option<(Entity<WorkStore>, Arc<WorkTree>, String)> {
     let store = WorkStore::global(cx);
     let tree = store.as_ref().and_then(|store| store.read(cx).snapshot());
+    let pending = tree.as_ref().is_some_and(|tree| {
+        tree.task_by_dir(&scope_dir(scope))
+            .is_some_and(|task| task.pending.is_some())
+    });
+    if pending {
+        bongos_minibuffer::message(window, cx, crate::commands::PENDING_MESSAGE);
+        return None;
+    }
     let found = store.zip(tree).and_then(|(store, tree)| {
         let id = tree.task_by_dir(&scope_dir(scope))?.id()?.to_string();
         Some((store, tree, id))
@@ -744,7 +752,20 @@ fn on_active_note(
     match active_note(workspace, cx) {
         // The commands read the workspace, which is being updated now: run them once it is not.
         Some((scope, entry)) => {
-            window.defer(cx, move |window, cx| command(&scope, &entry, window, cx))
+            let workspace = cx.entity();
+            window.defer(cx, move |window, cx| {
+                // The active note may have changed before the deferred command runs.
+                let now = active_note(workspace.read(cx), cx);
+                let same = now.is_some_and(|(now_scope, now_entry)| {
+                    now_scope.id == scope.id
+                        && entry_path(&now_scope, &now_entry) == entry_path(&scope, &entry)
+                });
+                if same {
+                    command(&scope, &entry, window, cx)
+                } else {
+                    bongos_minibuffer::message(window, cx, NO_NOTE_MESSAGE);
+                }
+            })
         }
         None => bongos_minibuffer::message(window, cx, NO_NOTE_MESSAGE),
     }
@@ -790,7 +811,19 @@ pub(crate) fn init(cx: &mut App) {
                 applies,
                 run: Arc::new(move |scope, entry, window, cx| {
                     let (scope, entry) = (scope.clone(), entry.clone());
-                    window.defer(cx, move |window, cx| command(&scope, &entry, window, cx));
+                    window.defer(cx, move |window, cx| {
+                        // The note may have gone before the deferred command runs.
+                        let path = entry_path(&scope, &entry);
+                        let here = scan(&scope_dir(&scope))
+                            .entries
+                            .iter()
+                            .any(|current| entry_path(&scope, current) == path);
+                        if here {
+                            command(&scope, &entry, window, cx);
+                        } else {
+                            bongos_minibuffer::message(window, cx, NO_NOTE_MESSAGE);
+                        }
+                    });
                 }),
             },
             cx,
