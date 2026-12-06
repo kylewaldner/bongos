@@ -30,7 +30,7 @@ pub const MAX_DEPTH: usize = 8;
 pub const UNKNOWN_CODE_LANGUAGE: &str = "plain text";
 
 /// Notion's code languages, as the API spells them.
-const CODE_LANGUAGES: &[&str] = &[
+pub(crate) const CODE_LANGUAGES: &[&str] = &[
     "abap",
     "abc",
     "agda",
