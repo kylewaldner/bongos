@@ -1,0 +1,45 @@
+schema = 1
+name = "PR risk findings"
+description = "List the risks in a pull request as review notes, when the findings toggle is not no"
+start = "gate_findings"
+
+[inputs]
+pr = { type = "text", from = "task.pr" }
+findings = { type = "text", from = "literal:yes", required = false }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "acceptEdits"
+allowed_tools = ["Read", "Write", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git rev-parse:*)", "Bash(git show:*)"]
+max_turns = 30
+max_cost_usd = 2.0
+max_minutes = 20
+retries = 1
+
+
+[nodes.gate_findings]
+kind = "program"
+purpose = "Skip the findings when its toggle says no"
+script = "gate-findings.py"
+language = "python"
+permissions = { commands = [], network = [], mcp = [] }
+output = { run = { type = "choice", values = ["yes", "no"] } }
+routes = [
+  { when = { run = "yes" }, to = "findings" },
+  { when = { run = "no" }, to = "skipped" },
+]
+
+[nodes.findings]
+kind = "agent"
+purpose = "List the risks in the pull request as review notes"
+prompt = "findings.md"
+output = { findings = { type = "path", outcome = "document" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+outcomes = ["document"]
+
+[ends.skipped]
+kind = "success"
