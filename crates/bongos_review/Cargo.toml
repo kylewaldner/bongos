@@ -16,7 +16,8 @@ doctest = false
 anyhow.workspace = true
 bongos_review_model.workspace = true
 bongos_work.workspace = true
-bongos_work_model.workspace = true
+bongos_work_model = { workspace = true, features = ["gpui"] }
+bongos_workflow.workspace = true
 buffer_diff.workspace = true
 command_palette_hooks.workspace = true
 db.workspace = true
@@ -46,6 +47,9 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_emacs.workspace = true
+bongos_work_model = { workspace = true, features = ["test-support"] }
+bongos_workflow = { workspace = true, features = ["test-support"] }
+bongos_workflow_model = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
