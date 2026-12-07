@@ -1393,6 +1393,7 @@ fn work_page(
             thresholds_and_repositories_section(),
             task_builder_section(),
             linear_section(token_set),
+            notion_section(token_set),
             workflows_section(),
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
@@ -2299,9 +2300,7 @@ const LINEAR_SET_TOKEN: &str = "linear::SetToken";
 const LINEAR_CLEAR_TOKEN: &str = "linear::ClearToken";
 
 /// The Notion section: the `notion.enabled` switch and the token, shown as set or not set (never
-/// its value), with buttons that run `notion: set token` and `notion: clear token`. Not on a page
-/// yet.
-#[cfg_attr(not(test), allow(dead_code))]
+/// its value), with buttons that run `notion: set token` and `notion: clear token`.
 pub(crate) fn notion_section(token_set: bool) -> [SettingsPageItem; 4] {
     [
         SettingsPageItem::SectionHeader("Notion"),
@@ -13002,23 +13001,19 @@ mod tests {
     }
 
     #[test]
-    fn test_work_page_has_no_notion_section_yet() {
+    fn test_work_page_shows_the_notion_section_after_linear() {
         for set in [false, true] {
             let page = work_page(set, (false, true), None);
-            assert!(
-                !page
-                    .items
+            let header = |name: &str| {
+                page.items
                     .iter()
-                    .any(|item| matches!(item, SettingsPageItem::SectionHeader("Notion")))
-            );
-            assert!(!page.items.iter().any(|item| {
-                match item {
-                    SettingsPageItem::SettingItem(item) => item
-                        .field
-                        .json_path()
-                        .is_some_and(|path| path.starts_with("notion.")),
-                    _ => false,
-                }
+                    .position(|item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name))
+                    .unwrap_or_else(|| panic!("{name} section"))
+            };
+            assert_eq!(header("Notion"), header("Linear") + 4);
+            assert!(page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path() == Some("notion.enabled"),
+                _ => false,
             }));
         }
     }
