@@ -40,6 +40,7 @@ use crate::notes_file::NotesFile;
 use crate::notes_relocation::{GitRelocator, Relocator};
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
+use crate::strip::StripState;
 use crate::store::{HeadMoved, PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
 use crate::surface::{
     HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface, Side,
@@ -281,10 +282,10 @@ pub enum ReviewViewEvent {
 
 /// The Review tab of one pull request of a review task.
 pub struct ReviewView {
-    task_id: String,
+    pub(crate) task_id: String,
     pub(crate) session: Entity<PrSession>,
-    state: ViewState,
-    state_store: ViewStateStore,
+    pub(crate) state: ViewState,
+    pub(crate) state_store: ViewStateStore,
     files: Entity<FileList>,
     /// The diff of the open file; made when the tab is added to a workspace.
     diff: Option<Entity<DiffSurface>>,
@@ -296,8 +297,12 @@ pub struct ReviewView {
     /// Where the notes of the pull request are kept, when the work store knows the task.
     notes_path: Option<PathBuf>,
     /// The notes of the pull request, once a file system is known (the tab is in a workspace).
-    notes: Option<Entity<NotesFile>>,
+    pub(crate) notes: Option<Entity<NotesFile>>,
     fs: Option<Arc<dyn Fs>>,
+    /// The directory of the review's task, when the work store knows it.
+    pub(crate) task_dir: Option<PathBuf>,
+    /// The artifacts strip under the top bar.
+    pub(crate) strip: StripState,
     relocator: Option<Arc<dyn Relocator>>,
     relocation: Task<()>,
     focus_handle: FocusHandle,
@@ -333,6 +338,13 @@ fn notes_file_of(session: &Entity<PrSession>, cx: &App) -> Option<PathBuf> {
     )))
 }
 
+/// The directory of the task of the session, when the work store knows it.
+fn task_dir_of(session: &Entity<PrSession>, cx: &App) -> Option<PathBuf> {
+    let work = bongos_work::WorkStore::global(cx)?;
+    let tree = work.read(cx).snapshot()?;
+    Some(tree.task_by_id(session.read(cx).task_id())?.dir.clone())
+}
+
 impl ReviewView {
     /// A tab on `session`, its view state read from `state_store` (the settings' defaults on first
     /// use). `clock` ages the top bar.
@@ -355,6 +367,7 @@ impl ReviewView {
         notes_file: Option<PathBuf>,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
+        let session_for_dir = session.clone();
         let task_id = session.read(cx).task_id().to_string();
         let mut state = state_store.load(&task_id, ReviewSettings::get_global(cx));
         state.open_pr = Some(session.read(cx).key().clone());
@@ -380,6 +393,8 @@ impl ReviewView {
             notes_path: notes_file,
             notes: None,
             fs: None,
+            task_dir: task_dir_of(&session_for_dir, cx),
+            strip: StripState::default(),
             relocator: None,
             relocation: Task::ready(()),
             focus_handle: cx.focus_handle(),
@@ -393,6 +408,7 @@ impl ReviewView {
             _thread_subscription: None,
         };
         this.sync_description_markdown(cx);
+        this.refresh_strip(cx);
         let task_id = this.task_id.clone();
         ReviewSurface::register(&task_id, cx.weak_entity(), cx);
         this
@@ -423,6 +439,7 @@ impl ReviewView {
                     new: moved.new.clone(),
                 });
                 this.relocate_notes(moved.clone(), cx);
+                this.mark_artifacts_stale(&moved.new, cx);
             }
             this.sync_description_markdown(cx);
             let shown = this.visible_threads(cx).len();
@@ -890,6 +907,7 @@ impl ReviewView {
             ));
             out.push_str(&dump_threads(&data.threads, self.threads_list.filter));
         }
+        out.push_str(&crate::strip::dump_artifacts(&self.strip));
         out
     }
 
@@ -1094,6 +1112,7 @@ impl Render for ReviewView {
             .bg(colors.editor_background)
             .text_color(colors.text)
             .child(self.render_top_bar(cx))
+            .children(self.render_strip(cx))
             .child(div().flex_1().min_h_0().child(body))
     }
 }

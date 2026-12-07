@@ -20,7 +20,7 @@ use std::sync::Arc;
 use bongos_work::{LiveModesRegistry, REVIEW_HEAD_FILE};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::TodoState;
-use bongos_work_model::commands::{Context as WorkContext, todo_skip};
+use bongos_work_model::commands::{Context as WorkContext, todo_reopen, todo_skip};
 use bongos_workflow::task_link::TaskWrites;
 use bongos_workflow::{RunId, StartRequest, WorkflowEngine};
 use gpui::{
@@ -455,6 +455,59 @@ impl StartDialog {
             Row::None => self.skip_prepare(window, cx),
             Row::Workflow(name) => self.start_workflow(name, cx),
         }
+    }
+
+    /// Starts `workflow` again for a regenerated artifact: reopens the `prepare` todo when it was
+    /// closed, then starts the workflow the way the dialog does, worktree move included. Nothing
+    /// is reopened when the start would be refused beforehand.
+    pub fn regenerate(
+        &mut self,
+        workflow: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Started>> {
+        if self.busy {
+            return Task::ready(None);
+        }
+        self.error = None;
+        if let Some(message) = self.refusal_before_move(cx) {
+            self.refuse(message, cx);
+            return Task::ready(None);
+        }
+        let task_id = self.task_id.clone();
+        let closed = self.writes.tree(cx).and_then(|tree| {
+            let task = tree.task_by_id(&task_id)?;
+            let file = task.file.as_ref()?;
+            file.todos
+                .iter()
+                .position(|todo| todo.name == PREPARE && todo.state != TodoState::Open)
+        });
+        let Some(index) = closed else {
+            return self.start_workflow(workflow, cx);
+        };
+        let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+        let write = self.writes.write(
+            ctx,
+            Box::new(move |tree, ctx| todo_reopen(tree, ctx, &task_id, index)),
+            cx,
+        );
+        self.busy = true;
+        cx.spawn(async move |this, cx| match write.await {
+            Ok(_) => {
+                let started = this
+                    .update(cx, |this, cx| {
+                        this.busy = false;
+                        this.start_workflow(workflow, cx)
+                    })
+                    .ok()?;
+                started.await
+            }
+            Err(error) => {
+                this.update(cx, |this, cx| this.refuse(error.to_string(), cx))
+                    .ok();
+                None
+            }
+        })
     }
 
     fn finish(&mut self, started: Started, cx: &mut Context<Self>) {
