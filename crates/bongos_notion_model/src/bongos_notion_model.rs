@@ -13,6 +13,7 @@ pub mod diff;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod id;
+pub mod merge;
 pub mod parse;
 pub mod placeholder;
 pub mod render;
@@ -26,6 +27,7 @@ pub use api::{
 };
 pub use diff::{BlockRef, Labeled, Op, Plan, lossy_ids, plan};
 pub use id::{BlockId, IdError, PageId, parse_block, parse_page};
+pub use merge::{MergeOutcome, has_conflict_markers, three_way};
 pub use parse::{LocalBlock, ParsedDoc};
 pub use placeholder::{PLACEHOLDER_SCHEME, parse_placeholder, placeholder_link};
 pub use render::{Rendered, RenderedBlock};
@@ -45,6 +47,8 @@ mod api_tests;
 mod diff_tests;
 #[cfg(test)]
 mod id_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]
