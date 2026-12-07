@@ -273,6 +273,11 @@ impl PrSession {
         &self.key
     }
 
+    /// The object store the session reads commits and blobs with.
+    pub fn objects(&self) -> &ObjectStore {
+        &self.objects
+    }
+
     /// Replaces the copy, for tests of the views.
     #[cfg(test)]
     pub(crate) fn set_data_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {

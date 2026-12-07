@@ -15,7 +15,8 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use bongos_review_model::{
-    Checks, ChecksState, Clock, PrKey, PrState, PullRequest, StackEntry, SystemClock, parse_pr_ref,
+    Checks, ChecksState, Clock, PrFile, PrKey, PrState, PullRequest, StackEntry, SystemClock,
+    parse_pr_ref,
 };
 use gpui::{
     App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Subscription, Task,
@@ -31,7 +32,8 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 use markdown::Markdown;
 
 use crate::description::{Description, dump_description};
-use crate::files::FileList;
+use crate::diff::DiffSurface;
+use crate::files::{FileList, FileListEvent};
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
 use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
@@ -276,6 +278,10 @@ pub struct ReviewView {
     state: ViewState,
     state_store: ViewStateStore,
     files: Entity<FileList>,
+    /// The diff of the open file; made when the tab is added to a workspace.
+    diff: Option<Entity<DiffSurface>>,
+    /// A file chosen that the diff has not been told about yet.
+    pending_file: Option<PrFile>,
     clock: Arc<dyn Clock>,
     focus_handle: FocusHandle,
     pub(crate) threads_focus: FocusHandle,
@@ -283,6 +289,7 @@ pub struct ReviewView {
     pub(crate) description_open: bool,
     pub(crate) description_markdown: Option<Entity<Markdown>>,
     _session_subscription: Subscription,
+    _files_subscription: Subscription,
 }
 
 impl EventEmitter<ReviewViewEvent> for ReviewView {}
@@ -332,6 +339,7 @@ impl ReviewView {
         state.open_pr = Some(session.read(cx).key().clone());
         let subscription = Self::subscribe_session(&session, cx);
         let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
+        let files_subscription = Self::subscribe_files(&files, cx);
         if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
             files.update(cx, |files, cx| files.set_notes_text(&text, cx));
         }
@@ -341,6 +349,8 @@ impl ReviewView {
             state,
             state_store,
             files,
+            diff: None,
+            pending_file: None,
             clock,
             focus_handle: cx.focus_handle(),
             threads_focus: cx.focus_handle(),
@@ -348,9 +358,19 @@ impl ReviewView {
             description_open: true,
             description_markdown: None,
             _session_subscription: subscription,
+            _files_subscription: files_subscription,
         };
         this.sync_description_markdown(cx);
         this
+    }
+
+    fn subscribe_files(files: &Entity<FileList>, cx: &mut gpui::Context<Self>) -> Subscription {
+        cx.subscribe(files, |this, _, event: &FileListEvent, cx| {
+            if let FileListEvent::FileChosen(chosen) = event {
+                this.pending_file = Some(chosen.file.clone());
+                cx.notify();
+            }
+        })
     }
 
     fn subscribe_session(
@@ -385,7 +405,12 @@ impl ReviewView {
         if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
             files.update(cx, |files, cx| files.set_notes_text(&text, cx));
         }
+        self._files_subscription = Self::subscribe_files(&files, cx);
         self.files = files;
+        self.pending_file = None;
+        if let Some(diff) = &self.diff {
+            diff.update(cx, |diff, cx| diff.set_session(session.clone(), cx));
+        }
         self.session = session;
         self.state.open_pr = Some(key);
         self.threads_list = ThreadsList::default();
@@ -485,6 +510,11 @@ impl ReviewView {
 
     pub fn key(&self, cx: &App) -> PrKey {
         self.session.read(cx).key().clone()
+    }
+
+    /// The diff of the open file, once the tab is in a workspace.
+    pub fn diff(&self) -> Option<&Entity<DiffSurface>> {
+        self.diff.as_ref()
     }
 
     /// The files column.
@@ -676,13 +706,17 @@ impl ReviewView {
             .child(self.files.clone())
     }
 
-    /// The slot later steps fill with the diff.
+    /// The diff of the open file.
     fn diff_slot(&self, cx: &App) -> gpui::Div {
-        div()
+        let slot = div()
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(cx.theme().colors().editor_background)
+            .bg(cx.theme().colors().editor_background);
+        match &self.diff {
+            Some(diff) => slot.child(diff.clone()),
+            None => slot,
+        }
     }
 
     /// The right region: the description and the threads list.
@@ -701,6 +735,13 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        if let Some(diff) = self.diff.clone()
+            && let Some(file) = self.pending_file.take()
+        {
+            window.defer(cx, move |window, cx| {
+                diff.update(cx, |diff, cx| diff.open_file(file, window, cx));
+            });
+        }
         let colors = cx.theme().colors().clone();
         let border = colors.border_variant;
         let details = v_flex()
@@ -749,6 +790,33 @@ impl Item for ReviewView {
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> gpui::SharedString {
         format!("Review #{}", self.session.read(cx).key().number()).into()
+    }
+
+    fn added_to_workspace(
+        &mut self,
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.diff.is_some() {
+            return;
+        }
+        let session = self.session.clone();
+        let project = workspace.project().clone();
+        let workspace = workspace.weak_handle();
+        let this = cx.weak_entity();
+        // The workspace is being updated now; the diff needs its handle, so it is made after.
+        window.defer(cx, move |window, cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let diff = cx.new(|cx| DiffSurface::new(session, project, workspace, window, cx));
+            this.update(cx, |this, cx| {
+                this.diff = Some(diff);
+                cx.notify();
+            })
+            .ok();
+        });
     }
 }
 
