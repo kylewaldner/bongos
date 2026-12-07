@@ -5309,9 +5309,32 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
-    fn scratch_buffers_section() -> [SettingsPageItem; 4] {
+    fn scratch_buffers_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Scratch Buffers"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Save Flow",
+                description: "Whether saving a scratch buffer asks for a name and keeps it as a note.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.save_flow"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .save_flow
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .save_flow = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Enable Scratch Buffers",
                 description: "Whether scratch buffers are on. While they are off, their commands are hidden and a new file stays an ordinary untitled file.",

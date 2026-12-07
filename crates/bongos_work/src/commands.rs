@@ -87,6 +87,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<task::OpenPr>(),
         TypeId::of::<task::CopyPath>(),
         TypeId::of::<project::New>(),
+        TypeId::of::<project::SetUp>(),
         TypeId::of::<project::Archive>(),
         TypeId::of::<project::Unarchive>(),
         TypeId::of::<project::OpenFolder>(),

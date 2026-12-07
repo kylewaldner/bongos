@@ -159,6 +159,10 @@ pub mod project {
         [
             /// Asks for a name and creates the project.
             New,
+            /// Asks the questions of `project: new` that come after the name about the focused
+            /// project, or one picked, each with its current answer, and writes only the
+            /// answers given. Never creates a project or touches its notes.
+            SetUp,
             /// Picks a project and archives it.
             Archive,
             /// Picks an archived project and brings it back.
