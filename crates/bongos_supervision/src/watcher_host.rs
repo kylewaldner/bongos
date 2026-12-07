@@ -390,10 +390,6 @@ impl WatcherHost {
     /// One pass at `now`.
     pub fn pass(&mut self, now: Timestamp) -> Result<PassReport, PassError> {
         let (declarations, files) = self.declarations();
-        self.intervals = declarations
-            .iter()
-            .map(|(name, declaration)| (name.clone(), self.interval_ms(declaration)))
-            .collect();
         let mut snapshot = self.read_snapshot();
         let writer_alive = snapshot
             .as_ref()
@@ -404,6 +400,15 @@ impl WatcherHost {
         let stale = snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.live && !writer_alive);
+        // Only a watcher that can run this pass sets the wait: with no snapshot, or a stale one,
+        // the others are skipped and never get a run time, so they must not pull the wait down.
+        self.intervals = declarations
+            .iter()
+            .filter(|(_, declaration)| {
+                snapshot.is_some() && !(stale && !declaration.builtin().is_some_and(probes_live))
+            })
+            .map(|(name, declaration)| (name.clone(), self.interval_ms(declaration)))
+            .collect();
         let mut inputs: Option<Inputs> = None;
         let mut report = PassReport {
             lines: Vec::new(),
@@ -448,9 +453,12 @@ impl WatcherHost {
                         {
                             return Err(PassError::Fault(name.clone()));
                         }
-                        self.save_state(name, &record)?;
+                        // Kept before the save, so a failed save still leaves the next pass
+                        // seeing the line as a repeat, not a new one to announce again.
+                        let saved = self.save_state(name, &record);
                         self.records.insert(name.clone(), record);
                         report.lines.extend(alerts);
+                        saved?;
                     }
                     Err(reason) => {
                         log::warn!("watchers: {name} failed: {reason}");
@@ -540,6 +548,18 @@ impl WatcherHost {
         }
         let result = watcher_scripts::read_result(&result?)?;
         let to = declaration.to.unwrap_or(To::Person);
+        // `watcher:<name>` is the host's own key for "watcher failed"; a script's line may not use
+        // it, or a restart could not tell the two apart.
+        if let Some(line) = result
+            .lines
+            .iter()
+            .find(|line| line.key.starts_with("watcher:"))
+        {
+            return Err(format!(
+                "its result has a line with the reserved key {}",
+                line.key
+            ));
+        }
         let lines = result
             .lines
             .into_iter()

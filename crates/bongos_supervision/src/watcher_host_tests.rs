@@ -689,3 +689,81 @@ fn the_wait_is_until_the_next_watcher_is_due_within_a_floor_and_the_default() {
     assert!(wait >= floor && wait <= Duration::from_secs(5), "{wait:?}");
     assert_eq!(host.next_wait(T0 + 60 * 60 * 1000, floor), floor);
 }
+
+#[test]
+fn watcher_wait_is_the_full_interval_with_no_snapshot_or_a_stale_one() {
+    let default = Duration::from_secs(Thresholds::default().interval_seconds);
+    let floor = Duration::from_secs(1);
+
+    let none = Fixture::new();
+    none.declare(
+        "watchers/quick.toml",
+        &format!("{}interval_seconds = 5\n", script_declaration("quick")),
+    );
+    let mut host = none.start();
+    host.pass(T0).expect("a pass");
+    assert_eq!(host.next_wait(T0 + 10 * MINUTE, floor), default);
+
+    let stale = Fixture::new();
+    stale.declare(
+        "watchers/quick.toml",
+        &format!("{}interval_seconds = 5\n", script_declaration("quick")),
+    );
+    stale.write_snapshot(&snapshot(T0));
+    stale.writer_alive.set(false);
+    let mut host = stale.start();
+    host.pass(T0).expect("a pass");
+    assert_eq!(host.next_wait(T0, floor), default);
+    assert_eq!(host.next_wait(T0 + 10 * MINUTE, floor), floor);
+}
+
+#[test]
+fn watcher_state_save_failure_does_not_announce_the_line_twice() {
+    let fixture = Fixture::new();
+    let mut quiet = snapshot(T0);
+    quiet.live = false;
+    quiet.queues_exhausted.push(QueueExhausted {
+        queue: "nightly".to_string(),
+        item: "item-3".to_string(),
+        at: T0,
+    });
+    fixture.write_snapshot(&quiet);
+    fixture.writer_alive.set(false);
+    let mut host = fixture.start();
+    // A directory where the state file goes makes the save's rename fail.
+    std::fs::create_dir_all(fixture.paths.state("queue-exhausted")).expect("a blocking directory");
+    host.pass(T0).expect_err("the save fails");
+    assert_eq!(fixture.notices.borrow().len(), 1);
+    host.pass(T0 + MINUTE).expect_err("the save fails again");
+    assert_eq!(
+        fixture.notices.borrow().len(),
+        1,
+        "the repeat is not announced"
+    );
+}
+
+#[test]
+fn watcher_script_line_with_the_reserved_key_is_an_invalid_result() {
+    let fixture = Fixture::new();
+    fixture.declare("watchers/rogue.toml", &script_declaration("rogue"));
+    fixture.declare("watchers/scripts/rogue.py", "pass\n");
+    fixture.write_snapshot(&snapshot(T0));
+    let scripts = FakeScripts(Box::new(|_| {
+        Ok(json!({
+            "lines": [{ "kind": "alert", "key": "watcher:rogue", "target": "project", "text": "x" }],
+            "state": {},
+        }))
+    }));
+    let mut host = fixture
+        .start_with(Box::new(scripts))
+        .expect("the host starts");
+    let report = host.pass(T0).expect("a pass");
+    let mine: Vec<&AlertLine> = report
+        .lines
+        .iter()
+        .filter(|line| line.watcher == "rogue")
+        .collect();
+    assert_eq!(mine.len(), 1);
+    assert!(mine[0].text.contains("reserved key"), "{}", mine[0].text);
+    assert!(!fixture.paths.state("rogue").exists());
+}
