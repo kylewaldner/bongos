@@ -44,6 +44,8 @@ mod state;
 mod state_branch;
 mod state_hooks;
 mod state_ops;
+#[cfg(feature = "test-support")]
+pub mod test_signer;
 mod working_copies;
 
 pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
