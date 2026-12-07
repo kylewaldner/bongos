@@ -124,8 +124,9 @@ as one commit on `main` with trailers saying who made it; state changes never ma
 
 ### Approval integrity
 
-Landing a change into a project's `main` needs an approval signed by a key the approver enrolled.
-Landing verifies the signature, and `project: verify approvals` (`C-c w g V`, Emacs keymap) checks
+Landing a change into a project's `main` needs an approval: a person's, signed by a key the
+approver enrolled, or a rule's (automatic) approval, which lands with no person's signature.
+Landing verifies each signature present, and `project: verify approvals` (`C-c w g V`, Emacs keymap) checks
 every landing on `main` again. Enforcement is always on; there is no setting for it.
 
 - **Approvals.** An approval is a statement about one change, signed with the approver's Ed25519
@@ -139,8 +140,8 @@ every landing on `main` again. Enforcement is always on; there is no setting for
   is trusted until `project: re-enroll approval root` accepts it. `project: retire approval key`
   retires a key; keys are never removed.
 - **Pairing.** A machine with no key store shows a request line and a code. On a machine that has
-  your key, `project: show approval key` and `project: confirm pairing` sign it and show a
-  response to paste back. An approval made this way counts as weaker verification.
+  your key, `project: confirm pairing` signs it and shows a
+  response to paste back (`project: show approval key` only prints this machine's key). An approval made this way counts as weaker verification.
 - **Grants.** `project: grant approval` signs an advance approval of named open changes or of a
   class of changes, with an expiry (24 hours by default), and `project: revoke approval grant`
   picks a live grant from a list and revokes it. Grants are signed at a window like any
