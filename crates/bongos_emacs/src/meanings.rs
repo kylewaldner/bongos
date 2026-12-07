@@ -36,8 +36,9 @@ pub const COUNT_FIELDS: [(&str, &str); 10] = [
 pub const COUNT_ONLY: [&str; 1] = ["review::ExpandContext"];
 
 /// Actions that have no use for an argument: it is cleared and they run once.
-pub const IGNORED: [&str; 45] = [
+pub const IGNORED: [&str; 46] = [
     "emacs::ToggleMetaKey",
+    "task::NewReview",
     "isearch::Forward",
     "isearch::Backward",
     "isearch::ForwardRegexp",
