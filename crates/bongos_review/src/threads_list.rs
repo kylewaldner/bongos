@@ -165,6 +165,11 @@ impl ThreadsList {
     pub fn select_previous(&mut self) {
         self.selected = self.selected.saturating_sub(1);
     }
+
+    /// Keeps the selected row inside a list of `shown` rows, after a refresh made it shorter.
+    pub fn clamp(&mut self, shown: usize) {
+        self.selected = self.selected.min(shown.saturating_sub(1));
+    }
 }
 
 impl ReviewView {
@@ -287,8 +292,9 @@ impl ReviewView {
                         .cursor_pointer()
                         .when(selected, |row| row.bg(colors.ghost_element_selected))
                         .hover(|row| row.bg(colors.ghost_element_hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.threads_list.selected = row_index;
+                            window.focus(&this.threads_focus, cx);
                             cx.emit(ReviewViewEvent::ThreadChosen {
                                 id: id.clone(),
                                 path: path.clone(),

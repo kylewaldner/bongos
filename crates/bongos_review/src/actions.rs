@@ -3,7 +3,8 @@
 //! While it is true `review: toggle layout`, `review: dump state`, `review: toggle file tree`,
 //! `review: toggle description`, `review: show threads`, `review: open in browser` and
 //! `review: run workflow` act on the active Review tab, as do `review: toggle all files` and
-//! `review: expand context`;
+//! `review: expand context`, and `review: next thread` and `review: previous thread` walk the
+//! threads of the diff;
 //! the others do nothing yet.
 
 use std::any::TypeId;
@@ -396,6 +397,38 @@ fn register_diff_actions(workspace: &mut Workspace) {
     register_action::<review::LoadFile>(workspace);
 }
 
+/// Registers `review: next thread` and `review: previous thread`: the off toast while
+/// `review.enabled` is false, else they move to the next or previous thread of the active Review
+/// tab, across files, and reveal it in the diff.
+fn register_thread_navigation(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace,
+         action: &review::NextThread,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_thread(count, window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &review::PreviousThread,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_thread(-count, window, cx));
+            }
+        },
+    );
+}
+
 /// Registers `review: run workflow`: the off toast while `review.enabled` is false, else it opens
 /// the start dialog of the active Review tab, if the active item is one.
 fn register_run_workflow(workspace: &mut Workspace) {
@@ -464,8 +497,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::PreviousHunk>(workspace);
     register_action::<review::NextFile>(workspace);
     register_action::<review::PreviousFile>(workspace);
-    register_action::<review::NextThread>(workspace);
-    register_action::<review::PreviousThread>(workspace);
+    register_thread_navigation(workspace);
     register_action::<review::NextNote>(workspace);
     register_action::<review::PreviousNote>(workspace);
 }
