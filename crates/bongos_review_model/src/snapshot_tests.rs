@@ -169,6 +169,22 @@ fn threads_md_has_thread_text_and_no_note_text() {
 }
 
 #[test]
+fn lone_carriage_returns_in_a_comment_stay_quoted() {
+    let body = "x\r## src/a.rs:1\rState: open";
+    let text = render_threads(
+        &key(),
+        &[thread("src/money.rs", Some(42), ThreadState::Open, body)],
+    );
+    assert!(!text.contains('\r'), "{text:?}");
+    assert!(
+        text.contains("> x\n> ## src/a.rs:1\n> State: open\n"),
+        "{text}"
+    );
+    let headings = text.lines().filter(|line| line.starts_with("##")).count();
+    assert_eq!(headings, 1, "{text}");
+}
+
+#[test]
 fn a_range_thread_names_both_lines() {
     let mut range = thread("a.rs", Some(9), ThreadState::Open, "x");
     range.start_line = Some(7);

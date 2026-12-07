@@ -81,7 +81,8 @@ fn one_line(text: &str) -> String {
 
 /// `text` with every line quoted with `> `, so a heading in it stays inside the quote.
 fn quoted(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
+    // CommonMark treats a lone carriage return as a line break too.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let text = text.trim_matches('\n');
     if text.trim().is_empty() {
         return "> (empty)\n".to_string();
