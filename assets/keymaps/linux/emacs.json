@@ -497,6 +497,7 @@
     "context": "ReviewDiff && !ReviewInput",
     "bindings": {
       "e": "review::EditNote",
+      "d": "review::DeleteNote", // discard the note at point; again removes it
     },
   },
   {

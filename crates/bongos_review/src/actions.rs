@@ -8,7 +8,11 @@
 //! `review: reply` opens a reply editor under a thread, `review: new thread` one at the cursor line
 //! or the selection, `review: resolve thread` and `review: unresolve thread` set the state of a
 //! thread, and `review: post note` posts the note nearest to the cursor, each after a question;
-//! `review: next hunk`, `review: previous hunk`,
+//! `review: delete note` discards that note (a second one removes it, after a question),
+//! `review: prune notes` removes every discarded note, `review: open notes file` opens `notes.md`,
+//! and `review: next note` and `review: previous note` walk the note blocks, across files;
+//! `review: edit note` on a stale note asks whether to re-anchor it at the cursor, make it a pull
+//! request note or discard it; `review: next hunk`, `review: previous hunk`,
 //! `review: next file` and `review: previous file` move through the diff, `review: toggle viewed`
 //! marks the file at the cursor and `review: open in editor` opens it at the cursor line;
 //! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
@@ -20,13 +24,14 @@ use std::any::TypeId;
 use command_palette_hooks::CommandPaletteFilter;
 #[cfg(test)]
 use gpui::Global;
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Entity, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
 use crate::ReviewSettings;
+use crate::diff::DiffSurface;
 use crate::view::ReviewView;
 
 /// New actions in the `task` namespace, shared with other features; no name collides.
@@ -558,11 +563,68 @@ fn register_note_actions(workspace: &mut Workspace) {
         |workspace, _: &review::EditNote, window: &mut Window, cx: &mut Context<Workspace>| {
             if !ReviewSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
-                view.update(cx, |view, cx| view.edit_note(window, cx));
+            } else if let Some(diff) = active_diff(workspace, cx) {
+                crate::diff_notes::edit_note(workspace, &diff, window, cx);
             }
         },
     );
+    workspace.register_action(
+        |workspace, _: &review::DeleteNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(diff) = active_diff(workspace, cx) {
+                crate::diff_notes::delete_note(workspace, &diff, window, cx);
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::PruneNotes, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(diff) = active_diff(workspace, cx) {
+                crate::diff_notes::prune_notes(workspace, &diff, cx);
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::OpenNotesFile, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(diff) = active_diff(workspace, cx) {
+                crate::diff_notes::open_notes_file(workspace, &diff, window, cx);
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, action: &review::NextNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_note(count, window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &review::PreviousNote,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_note(-count, window, cx));
+            }
+        },
+    );
+}
+
+/// The diff of the active Review tab, if the active item is one that has its diff.
+fn active_diff(workspace: &Workspace, cx: &App) -> Option<Entity<DiffSurface>> {
+    workspace
+        .active_item_as::<ReviewView>(cx)
+        .and_then(|view| view.read(cx).diff().cloned())
 }
 
 /// Registers the thread writes: `review: reply`, `review: resolve thread`,
@@ -703,10 +765,7 @@ pub fn register(workspace: &mut Workspace) {
     register_note_actions(workspace);
     register_action::<review::SaveInput>(workspace);
     register_action::<review::CancelInput>(workspace);
-    register_action::<review::DeleteNote>(workspace);
-    register_action::<review::OpenNotesFile>(workspace);
     register_post_note(workspace);
-    register_action::<review::PruneNotes>(workspace);
     register_action::<review::Submit>(workspace);
     register_action::<review::SaveDraftBody>(workspace);
     register_action::<review::Refresh>(workspace);
@@ -715,6 +774,4 @@ pub fn register(workspace: &mut Workspace) {
     register_dump_state(workspace);
     register_diff_navigation(workspace);
     register_thread_navigation(workspace);
-    register_action::<review::NextNote>(workspace);
-    register_action::<review::PreviousNote>(workspace);
 }

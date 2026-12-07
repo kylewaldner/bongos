@@ -198,6 +198,7 @@ fn both_emacs_keymaps_bind_the_note_keys() {
             "\"ctrl-c r A\": \"review::AddPrNote\"",
             "\"context\": \"ReviewDiff && !ReviewInput\"",
             "\"e\": \"review::EditNote\"",
+            "\"d\": \"review::DeleteNote\"",
             "\"context\": \"ReviewInput\"",
             "\"ctrl-c ctrl-c\": \"review::SaveInput\"",
             "\"ctrl-c ctrl-k\": \"review::CancelInput\"",
