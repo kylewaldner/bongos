@@ -5914,6 +5914,7 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "routing",
                 "scratch",
                 "scratch_list",
                 "search",
