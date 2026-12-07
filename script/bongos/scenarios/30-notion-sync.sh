@@ -8,13 +8,14 @@
 # ZED_RELEASE_CHANNEL=dev so the token store is the development credential file.
 #   1. A git docs home refuses a notion command and sends nothing. `project: set docs home` to notion.
 #   2. `notion: set token`, typed into the masked modal: one users/me call (auth present).
-#   3. `notion: pull` of a linked page: a Markdown note and a hidden record of the page exist.
+#   3. `notion: pull` of a linked page (its link record listed human-only in artifacts.toml): a
+#      Markdown note and a hidden record of the page exist.
 #   4. Two paragraphs are edited; `notion: push` asks (the note is human-only), `no` sends nothing,
 #      `yes` sends two block updates and nothing else (the placeholder block is not touched).
 #   5. A teammate edits a block; another local edit; push refuses. `notion: pull` asks to merge and
 #      `yes` merges both; push succeeds (one more update).
 #   6. A page the integration cannot see: pull says so and writes no note.
-#   7. After a restart with a text note open, `notion: new page` asks (human-only), then for a parent
+#   7. After a restart with a human-only text note open, `notion: new page` asks, then for a parent
 #      page, and creates the page.
 #   8. The token is found nowhere under the throwaway home and run directory (the credential file
 #      aside), nor in the fake's log.
@@ -157,6 +158,17 @@ open(p, "w").write(t.replace(sys.argv[2], sys.argv[3], 1))' "$NOTE" "$1" "$2"
 
 note_has() { grep -qF -- "$1" "$NOTE"; }
 
+# Lists <$1> (a path under the project) as human-only in the project's artifacts.toml. A new project
+# shares new files, and a pulled note takes its link record's visibility.
+hide_artifact() {
+  python3 -I -c 'import os, sys
+p = sys.argv[1]
+head = "" if os.path.exists(p) else "schema = 1\n"
+with open(p, "a") as f:
+    f.write("%s\n[[artifact]]\npath = \"%s\"\nvisibility = \"human-only\"\n" % (head, sys.argv[2]))' \
+    "$PROJECT_DIR/artifacts.toml" "$1"
+}
+
 # Fails when the fake has a request that is not an expected one: <$1> is the number of lines the
 # log may have.
 log_has_lines() { [ "$(grep -c . "$FAKE_LOG" || true)" = "$1" ]; }
@@ -226,6 +238,7 @@ url = "$SMOKE_URL"
 title = "Smoke Notes"
 kind = "page"
 TOML
+hide_artifact notes/smoke-notes.link.toml
 focus_task Docs
 palette "notion: pull"
 choose "Smoke Notes"
@@ -329,6 +342,7 @@ say "smoke: the unshared page wrote nothing; the toast names it ($RUN/notion-not
 step "Notion 7: notion: new page asks about the human-only note, then for a parent, and creates the page"
 quit_any
 printf '# Fresh note\n\nWritten in bongos.\n' >"$NOTES/fresh.md"
+hide_artifact notes/fresh.md
 launch_drawn "$NOTES/fresh.md"
 focus_editor
 palette "notion: new page"
@@ -358,4 +372,8 @@ quit_any
 
 cp "$RUN/config-backup/settings-30.json" "$SETTINGS_FILE"
 unset BONGOS_NOTION_API_URL NO_PROXY ZED_RELEASE_CHANNEL
+# The smoke trap waits for every child: stop the fake before handing the trap back.
+kill "$FAKE_PID" 2>/dev/null || true
+wait "$FAKE_PID" 2>/dev/null || true
+FAKE_PID=
 trap cleanup EXIT
