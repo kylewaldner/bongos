@@ -46,8 +46,8 @@ use crate::token::Token;
 use crate::token_tests::FakeCredentials;
 use crate::{install_client_factory, install_credentials_provider, install_env};
 
-const TOKEN: &str = "secret_pull_test_token";
-const PULLED_AT: &str = "2026-01-02T03:04:05Z";
+pub(crate) const TOKEN: &str = "secret_pull_test_token";
+pub(crate) const PULLED_AT: &str = "2026-01-02T03:04:05Z";
 
 fn task_toml(id: &str, goal: &str) -> String {
     format!(
@@ -56,19 +56,19 @@ fn task_toml(id: &str, goal: &str) -> String {
     )
 }
 
-fn write(path: &Path, text: &str) {
+pub(crate) fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
-fn paragraph(text: &str) -> NewBlock {
+pub(crate) fn paragraph(text: &str) -> NewBlock {
     let mut block = NewBlock::new(BlockKind::Paragraph);
     block.rich_text = vec![RichText::plain(text)];
     block
 }
 
 /// A page titled `title` on the fake with one paragraph per entry of `texts`.
-fn seed(fake: &FakeNotion, title: &str, texts: &[&str]) -> PageId {
+pub(crate) fn seed(fake: &FakeNotion, title: &str, texts: &[&str]) -> PageId {
     let page = fake.add_page(title);
     fake.add_blocks(
         &BlockId::from(&page),
@@ -77,7 +77,7 @@ fn seed(fake: &FakeNotion, title: &str, texts: &[&str]) -> PageId {
     page
 }
 
-fn link_text(url: &str, title: &str, kind: &str, pending: bool) -> String {
+pub(crate) fn link_text(url: &str, title: &str, kind: &str, pending: bool) -> String {
     let pending = if pending {
         "title_pending = true\n"
     } else {
@@ -97,14 +97,14 @@ fn shared_entry(key: &str, description: &str) -> String {
 /// A gate a fetch waits at: the first page request waits until the gate opens, and says when it
 /// has started waiting.
 #[derive(Clone)]
-struct Gate {
+pub(crate) struct Gate {
     waiting: Arc<AtomicBool>,
     open: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl Gate {
     /// A closed gate, and what opens it.
-    fn new() -> (Self, oneshot::Sender<()>) {
+    pub(crate) fn new() -> (Self, oneshot::Sender<()>) {
         let (opener, open) = oneshot::channel();
         let gate = Self {
             waiting: Arc::new(AtomicBool::new(false)),
@@ -113,14 +113,14 @@ impl Gate {
         (gate, opener)
     }
 
-    fn waiting(&self) -> bool {
+    pub(crate) fn waiting(&self) -> bool {
         self.waiting.load(Ordering::SeqCst)
     }
 }
 
 /// A Notion that answers like the fake, except that it fails the second page of any block's
 /// children when `fail_second_page`, and holds the first page request at `gate` when there is one.
-struct Wrapped {
+pub(crate) struct Wrapped {
     inner: FakeNotion,
     fail_second_page: bool,
     gate: Option<Gate>,
@@ -135,7 +135,7 @@ impl Wrapped {
         }
     }
 
-    fn gated(inner: FakeNotion, gate: Gate) -> Self {
+    pub(crate) fn gated(inner: FakeNotion, gate: Gate) -> Self {
         Self {
             inner,
             fail_second_page: false,
@@ -220,13 +220,13 @@ impl NotionApi for Wrapped {
     }
 }
 
-struct Scene {
-    workspace: Entity<Workspace>,
-    messages: Rc<RefCell<Vec<String>>>,
+pub(crate) struct Scene {
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) messages: Rc<RefCell<Vec<String>>>,
     /// The leaf task's directory, which holds `notes/`.
-    leaf: PathBuf,
-    fake: FakeNotion,
-    cx: VisualTestContext,
+    pub(crate) leaf: PathBuf,
+    pub(crate) fake: FakeNotion,
+    pub(crate) cx: VisualTestContext,
     _temp: TempDir,
 }
 
@@ -234,7 +234,7 @@ struct Scene {
 /// holding `files` (paths relative to the leaf, written before the Work store loads), in a window
 /// with `fake` behind the client factory and a token in the fake environment. The sync is on when
 /// `enabled`.
-async fn scene(
+pub(crate) async fn scene(
     cx: &mut TestAppContext,
     enabled: bool,
     fake: FakeNotion,
@@ -306,6 +306,7 @@ async fn scene(
                 bongos_notes::commands::URL_HOST,
                 bongos_notes::commands::SCOPE_HOST,
                 crate::PULL_HOST,
+                crate::CONFIRM_HOST,
             ]
             .map(str::to_string)
             .to_vec(),
@@ -353,7 +354,7 @@ async fn scene(
 
 /// Runs the executor until `check` holds; the budget only guards against a hang on a loaded
 /// runner, it is not a delay.
-async fn wait_until(
+pub(crate) async fn wait_until(
     cx: &mut VisualTestContext,
     what: &str,
     check: impl Fn(&mut VisualTestContext) -> bool,
@@ -369,11 +370,11 @@ async fn wait_until(
 }
 
 impl Scene {
-    fn notes(&self) -> PathBuf {
+    pub(crate) fn notes(&self) -> PathBuf {
         self.leaf.join("notes")
     }
 
-    fn messages(&self) -> Vec<String> {
+    pub(crate) fn messages(&self) -> Vec<String> {
         self.messages.borrow().clone()
     }
 
@@ -390,7 +391,7 @@ impl Scene {
         .await;
     }
 
-    async fn wait_message_after(&mut self, seen: usize) -> String {
+    pub(crate) async fn wait_message_after(&mut self, seen: usize) -> String {
         let messages = self.messages.clone();
         wait_until(&mut self.cx, "a message", move |_| {
             messages.borrow().len() > seen
@@ -400,7 +401,7 @@ impl Scene {
     }
 
     /// The names under `notes/` (not the trash), sorted, hidden files included.
-    fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(self.notes())
             .unwrap()
             .flatten()
@@ -411,7 +412,7 @@ impl Scene {
         names
     }
 
-    fn trashed(&self) -> Vec<String> {
+    pub(crate) fn trashed(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(self.notes().join(".trash"))
             .map(|entries| {
                 entries
@@ -425,7 +426,7 @@ impl Scene {
     }
 
     /// Pulls `path` with a bridge that stamps the pinned time.
-    fn pull(&mut self, path: &Path) {
+    pub(crate) fn pull(&mut self, path: &Path) {
         let bridge = NotionBridgeImpl::with_clock(Arc::new(|| PULLED_AT.to_string()));
         let (leaf, path) = (self.leaf.clone(), path.to_path_buf());
         self.cx
@@ -433,7 +434,7 @@ impl Scene {
     }
 
     /// Pulls `path` and returns the one line it says.
-    async fn pull_and_say(&mut self, path: &Path) -> String {
+    pub(crate) async fn pull_and_say(&mut self, path: &Path) -> String {
         let seen = self.messages.borrow().len();
         self.pull(path);
         self.wait_message_after(seen).await
@@ -462,18 +463,18 @@ impl Scene {
         .await;
     }
 
-    fn use_api(&mut self, api: Arc<dyn NotionApi>) {
+    pub(crate) fn use_api(&mut self, api: Arc<dyn NotionApi>) {
         self.cx.update(|_, cx| {
             install_client_factory(Arc::new(move |_| api.clone()), cx);
         });
     }
 }
 
-fn read(path: &Path) -> String {
+pub(crate) fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn sidecar(note: &Path) -> Snapshot {
+pub(crate) fn sidecar(note: &Path) -> Snapshot {
     Snapshot::read(&sidecar_path(note)).unwrap()
 }
 
@@ -783,32 +784,6 @@ async fn a_link_and_a_pulled_note_of_the_same_page_repull_into_the_note(cx: &mut
 }
 
 #[gpui::test]
-async fn a_repull_with_local_edits_refuses_and_keeps_everything(cx: &mut TestAppContext) {
-    let fake = FakeNotion::new();
-    let page = seed(&fake, "Spec", &["Hello"]);
-    let record = link_text(&page.url(), "Spec", "page", false);
-    let mut scene = scene(cx, true, fake, &[("notes/spec.link.toml", record.clone())]).await;
-    let link = scene.notes().join("spec.link.toml");
-    scene.pull_and_say(&link).await;
-    let note = scene.notes().join("spec.md");
-    fs::write(&note, "# Spec\n\nHello, edited here\n").unwrap();
-    // The link of a crashed first pull is still there too.
-    write(&link, &record);
-    let calls = scene.fake.calls().len();
-
-    for target in [note.clone(), link.clone()] {
-        assert_eq!(
-            scene.pull_and_say(&target).await,
-            "\"Spec\" has local edits; merging is not available yet."
-        );
-    }
-    assert_eq!(scene.fake.calls().len(), calls, "nothing was requested");
-    assert_eq!(read(&note), "# Spec\n\nHello, edited here\n");
-    assert_eq!(read(&link), record, "the link record is kept");
-    assert_eq!(scene.trashed(), ["spec.link.toml"]);
-}
-
-#[gpui::test]
 async fn a_document_being_synced_refuses_a_second_pull(cx: &mut TestAppContext) {
     let fake = FakeNotion::new();
     let page = seed(&fake, "Spec", &["Hello"]);
@@ -879,7 +854,7 @@ async fn fetch_title_fills_the_add_link_prompt(cx: &mut TestAppContext) {
 }
 
 impl Scene {
-    async fn wait_prompt(&mut self) {
+    pub(crate) async fn wait_prompt(&mut self) {
         let workspace = self.workspace.clone();
         wait_until(&mut self.cx, "a prompt", move |cx| {
             workspace.read_with(cx, |workspace, cx| {
@@ -990,7 +965,10 @@ async fn notion_pull_asks_which_page_and_pulls_it(cx: &mut TestAppContext) {
 
 impl Scene {
     /// Pulls `link` into `spec.md`, grows the page, and holds the next fetch at a gate.
-    async fn pull_then_hold_the_next_fetch(&mut self, link: &Path) -> oneshot::Sender<()> {
+    pub(crate) async fn pull_then_hold_the_next_fetch(
+        &mut self,
+        link: &Path,
+    ) -> oneshot::Sender<()> {
         assert_eq!(
             self.pull_and_say(link).await,
             "Pulled \"Spec\" into spec.md"
@@ -1051,7 +1029,7 @@ async fn a_note_saved_with_edits_during_the_fetch_is_kept_and_the_pull_refused(
 
     assert_eq!(
         scene.wait_message_after(seen).await,
-        "\"Spec\" has local edits; merging is not available yet."
+        "\"Spec\" was edited while the page was being fetched; nothing was written. Pull again."
     );
     assert_eq!(read(&note), "# Spec\n\nHello, saved meanwhile\n");
     assert_eq!(fs::read(sidecar_path(&note)).unwrap(), before);

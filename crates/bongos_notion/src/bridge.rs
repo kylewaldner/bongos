@@ -22,7 +22,9 @@ use bongos_notes::edit_commands::save_first_message;
 use bongos_notes::{NotionBridge, set_notion_bridge};
 use bongos_notes_model::ops::{move_target_name, trash};
 use bongos_notes_model::{NoteKind, scan};
-use bongos_notion_model::{ApiError, PageTree, fetch_tree, has_local_edits, parse_page, render};
+use bongos_notion_model::{
+    ApiError, PageTree, fetch_tree, has_local_edits, parse_page, render, three_way,
+};
 use bongos_work::{WorkStore, WriteError, WriteOutcome};
 use bongos_work_model::artifacts::task_artifacts;
 use bongos_work_model::commands::{self, Context as WorkContext, Outcome as WorkOutcome};
@@ -44,6 +46,7 @@ use crate::sync::{CommandKind, GateError, NotionSync};
 use crate::token::{
     NO_TOKEN_MESSAGE, Token, client_for, prime_token, read_command_token, token_is_set,
 };
+use crate::visibility::CONFIRM_HOST;
 
 /// The host of the picker of `notion: pull`, listed in `minibuffer.enabled_for`.
 pub const PULL_HOST: &str = "notion_pull";
@@ -177,6 +180,73 @@ struct Done {
     note: PathBuf,
     title: String,
     repull: bool,
+    /// What a merge did, when the re-pull merged local edits.
+    merged: Option<Merged>,
+}
+
+/// The counts a merged re-pull echoes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Merged {
+    blocks: usize,
+    conflicts: usize,
+}
+
+/// The question asked before Notion's changes are merged into a note with local edits.
+fn merge_question(title: &str) -> String {
+    format!("Merge the Notion changes into your edits of \"{title}\"?")
+}
+
+/// What a re-pull says when the owner answered `no` or cancelled the question.
+fn declined_message(title: &str) -> String {
+    format!("Not pulling; \"{title}\" is unchanged.")
+}
+
+/// What a re-pull says when the note changed while the page was being fetched.
+fn changed_message(title: &str) -> String {
+    format!(
+        "\"{title}\" was edited while the page was being fetched; nothing was written. \
+         Pull again."
+    )
+}
+
+fn plural(count: usize, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+/// The echo of a merged re-pull.
+fn merged_message(title: &str, file: &str, merged: Merged) -> String {
+    let mut message = format!(
+        "Merged \"{title}\" into {file}: {} merged, {}",
+        plural(merged.blocks, "block"),
+        plural(merged.conflicts, "conflict"),
+    );
+    if merged.conflicts > 0 {
+        message.push_str("; resolve the <<<<<<< local markers before pushing");
+    }
+    message
+}
+
+/// Asks the strict `yes or no` question and waits for the answer; only `yes` is true.
+async fn ask_merge(
+    workspace: &Entity<Workspace>,
+    title: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool, String> {
+    let (answer, answered) = futures::channel::oneshot::channel();
+    let question = merge_question(title);
+    closed(workspace.update_in(cx, |workspace, window, cx| {
+        bongos_minibuffer::strict_yes_or_no(
+            workspace,
+            CONFIRM_HOST,
+            question,
+            move |yes, _, _| {
+                answer.send(yes == Some(true)).ok();
+            },
+            window,
+            cx,
+        )
+    }))?;
+    closed(answered.await.map_err(anyhow::Error::from))
 }
 
 fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -315,7 +385,13 @@ async fn run_with_token(
     if let Plan::Repull(repull) = &plan
         && repull.local_edits
     {
-        return Err(pull::local_edits_message(&repull_title(repull)));
+        // The question comes before the fetch: `no` asks Notion nothing and writes nothing.
+        let title = repull_title(repull);
+        if !ask_merge(workspace, &title, cx).await? {
+            return Err(declined_message(&title));
+        }
+        // The note may have been edited in an editor while the question was open.
+        closed(cx.update(|_, cx| refuse_dirty(workspace.read(cx), &plan, path, cx)))??;
     }
 
     // Everything is fetched before anything is written.
@@ -337,17 +413,23 @@ async fn run_with_token(
         };
         start_write(write, workspace, window, cx)
     }))??;
+    let mut merged_of = None;
     let note = match pending {
         Pending::First(task) => match task.await.map_err(|error| error.to_string())? {
             (WriteOutcome::Applied(_), Some(note)) => note,
             _ => return Err(WAITING_MESSAGE.to_string()),
         },
-        Pending::Repull(task) => task.await.map_err(|error| error.to_string())?,
+        Pending::Repull(task) => {
+            let (note, merged) = task.await.map_err(|error| error.to_string())?;
+            merged_of = merged;
+            note
+        }
     };
     Ok(Done {
         note,
         title: tree.page.title.clone(),
         repull: matches!(plan, Plan::Repull(_)),
+        merged: merged_of,
     })
 }
 
@@ -356,7 +438,7 @@ const WAITING_MESSAGE: &str = "The pull is waiting to land; no file was written.
 
 enum Pending {
     First(Task<Result<(WriteOutcome, Option<PathBuf>), WriteError>>),
-    Repull(Task<Result<PathBuf, WriteError>>),
+    Repull(Task<Result<(PathBuf, Option<Merged>), WriteError>>),
 }
 
 fn failed(error: impl ToString) -> WriteError {
@@ -440,7 +522,7 @@ fn refuse_dirty(workspace: &Workspace, plan: &Plan, path: &Path, cx: &App) -> Re
     Ok(())
 }
 
-/// What the local edits refusal calls a pulled note: its title, else its file name.
+/// What the merge question and the refusals call a pulled note: its title, else its file name.
 fn repull_title(repull: &Repull) -> String {
     if repull.sidecar.title.trim().is_empty() {
         file_name(&repull.note)
@@ -492,7 +574,6 @@ fn start_write(
         scope_dir,
     } = write;
     refuse_dirty(workspace.read(cx), plan, path, cx)?;
-    let markdown = rendered.markdown.clone();
     let store = WorkStore::global(cx).ok_or_else(|| WriteError::Off.to_string())?;
     let work = store
         .read(cx)
@@ -518,7 +599,7 @@ fn start_write(
             let snapshot = pull::build_snapshot(tree, rendered, &first.link.url, pulled_at, None);
             let chosen = Arc::new(Mutex::new(None));
             let command = first_command(first, tree, &dir, &id, chosen.clone());
-            let op = first_op(first, &dir, markdown, snapshot, chosen);
+            let op = first_op(first, &dir, rendered.markdown.clone(), snapshot, chosen);
             Ok(Pending::First(store.update(cx, |store, cx| {
                 store.write_with_files(ctx, command, op, cx)
             })))
@@ -531,7 +612,7 @@ fn start_write(
                 pulled_at,
                 Some(&repull.sidecar),
             );
-            let op = repull_op(repull, &dir, markdown, snapshot);
+            let op = repull_op(repull, &dir, rendered.clone(), snapshot);
             Ok(Pending::Repull(store.update(cx, |store, cx| {
                 store.write_files(ctx, &id, op, cx)
             })))
@@ -611,26 +692,48 @@ fn first_op(
 }
 
 /// The writer's file operation of a re-pull: the note, then a stale link record to the trash.
-/// The markdown is read again first: a note saved with edits while the page was fetched is kept
-/// and the pull refused, as when the edits were there before it.
+///
+/// The markdown is read again first. A note saved with edits while the page was fetched is kept
+/// and the pull refused, as when the edits were there before it. A plain re-pull replaces the
+/// note; a re-pull of a note with local edits (the owner said `yes` to merging) merges here, on
+/// the file as it is at write time, and only when it is still the text the plan read.
 fn repull_op(
     repull: &Repull,
     dir: &Path,
-    markdown: String,
+    rendered: render::Rendered,
     mut snapshot: bongos_notion_model::Snapshot,
-) -> impl FnOnce() -> Result<PathBuf, WriteError> + Send + 'static {
+) -> impl FnOnce() -> Result<(PathBuf, Option<Merged>), WriteError> + Send + 'static {
     let dir = dir.to_path_buf();
     let note = repull.note.clone();
     let stale = repull.stale_link.clone();
     let last = repull.sidecar.clone();
+    let planned = repull.markdown.clone();
+    let merging = repull.local_edits;
     let title = repull_title(repull);
     move || {
         let current = std::fs::read(&note)
             .map_err(|error| failed(format!("Cannot read {}: {error}", file_name(&note))))?;
-        if has_local_edits(&current, &last) {
-            return Err(failed(pull::local_edits_message(&title)));
-        }
-        pull::write_pulled(&note, &markdown, &mut snapshot, Mode::Replace).map_err(failed)?;
+        let merged = if merging {
+            if current != planned {
+                return Err(failed(changed_message(&title)));
+            }
+            let local = String::from_utf8(current)
+                .map_err(|_| failed(format!("{} is not valid UTF-8 text.", file_name(&note))))?;
+            let outcome = three_way(&last, &local, &rendered);
+            pull::write_merged(&note, &outcome.markdown, &rendered.markdown, &mut snapshot)
+                .map_err(failed)?;
+            Some(Merged {
+                blocks: outcome.merged,
+                conflicts: outcome.conflicts,
+            })
+        } else {
+            if has_local_edits(&current, &last) {
+                return Err(failed(changed_message(&title)));
+            }
+            pull::write_pulled(&note, &rendered.markdown, &mut snapshot, Mode::Replace)
+                .map_err(failed)?;
+            None
+        };
         if let Some((link_path, _)) = stale {
             let link = pull::notes_relative(&dir, &link_path)
                 .ok_or_else(|| failed("The link record is outside the notes folder."))?;
@@ -641,7 +744,7 @@ fn repull_op(
                 ))
             })?;
         }
-        Ok(note)
+        Ok((note, merged))
     }
 }
 
@@ -705,11 +808,12 @@ fn finish(workspace: &Entity<Workspace>, done: Done, window: &mut Window, cx: &m
             .open_abs_path(path, OpenOptions::default(), window, cx)
             .detach_and_log_err(cx);
     });
-    bongos_minibuffer::message(
-        window,
-        cx,
-        format!("Pulled \"{}\" into {}", done.title, file_name(&done.note)),
-    );
+    let file = file_name(&done.note);
+    let message = match done.merged {
+        Some(merged) => merged_message(&done.title, &file, merged),
+        None => format!("Pulled \"{}\" into {file}", done.title),
+    };
+    bongos_minibuffer::message(window, cx, message);
 }
 
 /// One row of the picker of `notion: pull` or `notion: push`.

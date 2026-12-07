@@ -77,6 +77,8 @@ mod pull_tests;
 #[cfg(test)]
 mod push_tests;
 #[cfg(test)]
+mod repull_tests;
+#[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod token_tests;
