@@ -321,6 +321,23 @@ impl PrSession {
         cx.notify();
     }
 
+    /// Puts `thread` in place of the thread with its id in the copy, as a write changed it.
+    /// Gives whether the copy had that thread; the next refresh replaces the copy anyway.
+    pub fn replace_thread(&mut self, thread: Thread, cx: &mut Context<Self>) -> bool {
+        let Some(data) = &self.data else {
+            return false;
+        };
+        let Some(index) = data.threads.iter().position(|old| old.id == thread.id) else {
+            return false;
+        };
+        let mut data = PrData::clone(data);
+        data.threads[index] = thread;
+        self.data = Some(Arc::new(data));
+        cx.emit(PrSessionEvent::Updated);
+        cx.notify();
+        true
+    }
+
     /// Refreshes the copy, or joins the refresh that is already running.
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> RefreshTask {
         if let Some(run) = self.running.as_ref().or(self.queued.as_ref()) {

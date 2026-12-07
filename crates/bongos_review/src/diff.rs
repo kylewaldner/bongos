@@ -31,7 +31,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
 use language::{Buffer, BufferId, Capability, OffsetRangeExt as _, Point};
 use multi_buffer::PathKey;
@@ -258,6 +258,10 @@ pub struct DiffSurface {
     thread_blocks: HashMap<String, Vec<(String, CustomBlockId)>>,
     /// The plan each thread's block was made from, by thread id.
     thread_plans: HashMap<String, ThreadBlockPlan>,
+    /// Where each thread's block sits, by thread id: a reply editor goes in the same place.
+    pub(crate) thread_spots: HashMap<String, BlockPlacement<multi_buffer::Anchor>>,
+    /// The workspace of the tab, which asks the questions of the writes.
+    pub(crate) workspace: WeakEntity<Workspace>,
     loads: HashMap<String, Task<()>>,
     load: Task<()>,
     eager: Task<()>,
@@ -284,6 +288,7 @@ impl DiffSurface {
             multibuffer.set_all_diff_hunks_expanded(cx);
             multibuffer
         });
+        let weak_workspace = workspace.downgrade();
         let editor = cx.new(|cx| {
             let editor = SplittableEditor::new(
                 DiffViewStyle::Unified,
@@ -302,6 +307,8 @@ impl DiffSurface {
         });
         let subscription = cx.observe(&editor, |_, _, cx| cx.notify());
         Self {
+            workspace: weak_workspace,
+            thread_spots: HashMap::new(),
             session,
             editor,
             multibuffer,
@@ -356,6 +363,24 @@ impl DiffSurface {
     /// The plan of the block of thread `id`, when it has one in the editor.
     pub fn thread_plan(&self, id: &str) -> Option<&ThreadBlockPlan> {
         self.thread_plans.get(id)
+    }
+
+    /// The thread whose block is nearest to the cursor, in the cursor's file: by line, a block at
+    /// the top of the file last.
+    pub fn thread_near_cursor(&self, cx: &App) -> Option<String> {
+        let (path, point) = self.cursor(cx)?;
+        let line = point.row + 1;
+        self.thread_plans
+            .values()
+            .filter(|plan| plan.path == path)
+            .min_by_key(|plan| {
+                let distance = match plan.spot {
+                    BlockSpot::Line { line: at, .. } => at.abs_diff(line),
+                    BlockSpot::FileTop | BlockSpot::FileOnly => u32::MAX,
+                };
+                (distance, plan.thread_id.clone())
+            })
+            .map(|plan| plan.thread_id.clone())
     }
 
     /// Whether only the threads of the open file are shown, because it left the diff.
@@ -502,6 +527,7 @@ impl DiffSurface {
 
     fn clear_thread_blocks(&mut self, cx: &mut Context<Self>) {
         self.thread_plans.clear();
+        self.thread_spots.clear();
         let ids: Vec<CustomBlockId> = self
             .thread_blocks
             .drain()
@@ -734,6 +760,7 @@ impl DiffSurface {
         if let Some(old) = self.thread_blocks.remove(path) {
             for (id, _) in &old {
                 self.thread_plans.remove(id);
+                self.thread_spots.remove(id);
             }
             let ids = old.into_iter().map(|(_, id)| id).collect();
             editor.update(cx, |editor, cx| editor.remove_blocks(ids, None, cx));
@@ -797,12 +824,15 @@ impl DiffSurface {
                     multi_buffer::Anchor::Min
                 });
             let block_plan = plan.clone();
+            let placement = if above {
+                BlockPlacement::Above(anchor)
+            } else {
+                BlockPlacement::Below(anchor)
+            };
+            self.thread_spots
+                .insert(plan.thread_id.clone(), placement.clone());
             blocks.push(BlockProperties {
-                placement: if above {
-                    BlockPlacement::Above(anchor)
-                } else {
-                    BlockPlacement::Below(anchor)
-                },
+                placement,
                 height: Some(plan.rows),
                 style: BlockStyle::Flex,
                 render: Arc::new(move |cx| {

@@ -593,6 +593,22 @@ impl ReviewView {
         }
     }
 
+    /// `review: reply`: opens a reply editor under the thread last visited with `]` and `[` (or
+    /// revealed from the threads list), else under the thread nearest to the cursor.
+    pub fn reply(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        let current = self
+            .current_thread
+            .clone()
+            .filter(|id| diff.read(cx).thread_plan(id).is_some());
+        let Some(thread_id) = current.or_else(|| diff.read(cx).thread_near_cursor(cx)) else {
+            return;
+        };
+        diff.update(cx, |diff, cx| diff.open_reply(&thread_id, window, cx));
+    }
+
     /// The address `review: open in browser` opens: rebuilt from the pull request's key alone,
     /// never taken from fetched data.
     pub fn browser_url(&self, cx: &App) -> String {

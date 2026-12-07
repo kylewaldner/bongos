@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use crate::github::{GhError, GitHub, NewThread};
 use crate::github_parse::Operation;
 use crate::key::{PrKey, RefName};
-use crate::types::{PullRequest, StackEntry, Thread, Verdict};
+use crate::types::{Comment, PullRequest, StackEntry, Thread, Verdict};
 
 /// A write [`FakeGitHub`] applied, with its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +51,9 @@ impl RecordedWrite {
     }
 }
 
+/// The login the fake answers as, until [`FakeGitHub::set_viewer`] changes it.
+pub const FAKE_VIEWER: &str = "viewer";
+
 #[derive(Default)]
 struct State {
     auth: Option<GhError>,
@@ -58,7 +61,10 @@ struct State {
     threads: HashMap<PrKey, Vec<Thread>>,
     stacks: HashMap<PrKey, Vec<StackEntry>>,
     failures: HashMap<Operation, VecDeque<GhError>>,
+    /// Errors given after the write was applied, as when the answer is lost on the way back.
+    late_failures: HashMap<Operation, VecDeque<GhError>>,
     writes: Vec<RecordedWrite>,
+    viewer: Option<String>,
 }
 
 /// A [`GitHub`] that answers from scripted data.
@@ -66,9 +72,14 @@ struct State {
 /// - `auth_status` succeeds unless [`FakeGitHub::set_auth_error`] set an error.
 /// - `fetch_pr`, `fetch_threads` and `fetch_stack` answer what was set for the key, and
 ///   [`GhError::NotFound`] when nothing was. `fetch_stack` ignores its refs.
-/// - Every write succeeds and is appended to [`FakeGitHub::writes`].
+/// - Every write succeeds and is appended to [`FakeGitHub::writes`]. A reply also adds its
+///   comment, by the viewer, to the thread it answers when a set thread list holds it, so a later
+///   `fetch_threads` sees it.
 /// - [`FakeGitHub::fail_next`] queues an error for an operation; the next call of that operation
 ///   takes it and fails with it. A failed write is not recorded, since it was not applied.
+/// - [`FakeGitHub::fail_next_after_applying`] queues an error that the next write of that
+///   operation gives after it was applied and recorded: the request reached GitHub but its answer
+///   was lost.
 ///
 /// The state sits behind one mutex, so calls from several threads are recorded in the order
 /// they took it. A poisoned mutex is recovered, so the fake never panics.
@@ -117,6 +128,20 @@ impl FakeGitHub {
             .push_back(error);
     }
 
+    /// Queues `error` for the next write of `operation`, given after the write was applied.
+    pub fn fail_next_after_applying(&self, operation: Operation, error: GhError) {
+        self.state()
+            .late_failures
+            .entry(operation)
+            .or_default()
+            .push_back(error);
+    }
+
+    /// The login of the user the fake answers as; [`FAKE_VIEWER`] until set.
+    pub fn set_viewer(&self, login: impl Into<String>) {
+        self.state().viewer = Some(login.into());
+    }
+
     /// The writes applied so far, in call order.
     pub fn writes(&self) -> Vec<RecordedWrite> {
         self.state().writes.clone()
@@ -143,12 +168,27 @@ impl FakeGitHub {
     }
 
     fn write(&self, write: RecordedWrite) -> BoxFuture<'static, Result<(), GhError>> {
+        self.write_with(write, |_| ())
+    }
+
+    /// Records `write` unless a failure was queued, applies `apply` to the state and answers its
+    /// value, or the late failure queued for the operation.
+    fn write_with<T: Send + 'static>(
+        &self,
+        write: RecordedWrite,
+        apply: impl FnOnce(&mut State) -> T,
+    ) -> BoxFuture<'static, Result<T, GhError>> {
         let mut state = self.state();
-        let result = match take_failure(&mut state, write.operation()) {
+        let operation = write.operation();
+        let result = match take_failure(&mut state, operation) {
             Some(error) => Err(error),
             None => {
                 state.writes.push(write);
-                Ok(())
+                let value = apply(&mut state);
+                match take_late_failure(&mut state, operation) {
+                    Some(error) => Err(error),
+                    None => Ok(value),
+                }
             }
         };
         futures::future::ready(result).boxed()
@@ -160,6 +200,36 @@ fn take_failure(state: &mut State, operation: Operation) -> Option<GhError> {
         .failures
         .get_mut(&operation)
         .and_then(VecDeque::pop_front)
+}
+
+fn take_late_failure(state: &mut State, operation: Operation) -> Option<GhError> {
+    state
+        .late_failures
+        .get_mut(&operation)
+        .and_then(VecDeque::pop_front)
+}
+
+/// Adds a comment by the viewer to the thread `thread_id`, wherever a set thread list holds it,
+/// and returns the comment.
+fn add_reply(state: &mut State, thread_id: &str, body: String) -> Comment {
+    let number = state.writes.len();
+    let comment = Comment {
+        id: format!("fake-reply-{number}"),
+        author: state
+            .viewer
+            .clone()
+            .unwrap_or_else(|| FAKE_VIEWER.to_string()),
+        body,
+        created_at: String::new(),
+        url: String::new(),
+        by_viewer: true,
+    };
+    for threads in state.threads.values_mut() {
+        if let Some(thread) = threads.iter_mut().find(|thread| thread.id == thread_id) {
+            thread.comments.push(comment.clone());
+        }
+    }
+    comment
 }
 
 impl GitHub for FakeGitHub {
@@ -196,8 +266,16 @@ impl GitHub for FakeGitHub {
         })
     }
 
-    fn reply(&self, thread_id: String, body: String) -> BoxFuture<'static, Result<(), GhError>> {
-        self.write(RecordedWrite::Reply { thread_id, body })
+    fn reply(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<Comment, GhError>> {
+        let write = RecordedWrite::Reply {
+            thread_id: thread_id.clone(),
+            body: body.clone(),
+        };
+        self.write_with(write, move |state| add_reply(state, &thread_id, body))
     }
 
     fn set_resolved(

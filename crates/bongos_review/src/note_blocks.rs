@@ -323,6 +323,8 @@ pub struct NoteInputView {
     error: Option<SharedString>,
     saving: bool,
     rows: u32,
+    /// What `C-c C-c` does, as its hint says: `save`, or `post` for a reply.
+    save_label: SharedString,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -381,6 +383,7 @@ impl NoteInputView {
             error: None,
             saving: false,
             rows: 0,
+            save_label: "save".into(),
             _subscriptions: vec![save, cancel, edited],
         };
         this.rows = this.height(cx);
@@ -389,6 +392,11 @@ impl NoteInputView {
 
     pub fn editor(&self) -> &Entity<Editor> {
         &self.editor
+    }
+
+    /// Names what `C-c C-c` does in the hints, in place of `save`.
+    pub fn set_save_label(&mut self, label: impl Into<SharedString>) {
+        self.save_label = label.into();
     }
 
     /// The text typed so far.
@@ -496,7 +504,12 @@ impl Render for NoteInputView {
                 .items_center()
                 .text_xs()
                 .text_color(colors.text_muted)
-                .child(h_flex().gap_1().child("C-c C-c").child("save"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child("C-c C-c")
+                        .child(self.save_label.clone()),
+                )
                 .child(h_flex().gap_1().child("C-c C-k").child("cancel")),
         )
     }

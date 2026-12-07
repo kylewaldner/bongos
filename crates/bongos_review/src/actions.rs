@@ -4,7 +4,8 @@
 //! `review: toggle description`, `review: show threads`, `review: open in browser` and
 //! `review: run workflow`, `review: add note`, `review: add pr note` and `review: edit note` act on
 //! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
-//! `review: next thread` and `review: previous thread` walk the threads of the diff;
+//! `review: next thread` and `review: previous thread` walk the threads of the diff, and
+//! `review: reply` opens a reply editor under a thread;
 //! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
 //! on the artifacts strip; the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
 //! editor blocks the diff is typed in (context `ReviewInput`); the editor handles them itself.
@@ -293,7 +294,7 @@ impl Global for LastToast {}
 /// The toast a command shows while `review.enabled` is false.
 pub(crate) const OFF_MESSAGE: &str = "Review mode is off (review.enabled)";
 
-fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(message.clone()));
     workspace.show_toast(
@@ -483,6 +484,21 @@ fn register_note_actions(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: reply`: the off toast while `review.enabled` is false, else it opens a reply
+/// editor under a thread of the active Review tab. The reply is posted from that editor, after a
+/// question, through [`crate::writes::post_with_confirm`].
+fn register_reply(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::Reply, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.reply(window, cx));
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -567,7 +583,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::ToggleViewed>(workspace);
     register_action::<review::OpenInEditor>(workspace);
     register_details_actions(workspace);
-    register_action::<review::Reply>(workspace);
+    register_reply(workspace);
     register_action::<review::ResolveThread>(workspace);
     register_action::<review::UnresolveThread>(workspace);
     register_action::<review::NewThread>(workspace);
