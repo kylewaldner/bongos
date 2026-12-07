@@ -361,6 +361,20 @@
       "n": "menu::SelectNext",
     },
   },
+  // The Ledger view, on the row at point.
+  {
+    "context": "LedgerView",
+    "bindings": {
+      "tab": "ledger_view::NextTab",
+      "shift-tab": "ledger_view::PreviousTab",
+      "enter": "ledger_view::Open",
+      "e": "ledger_view::ProbeNow",
+      "a": "ledger_view::Answer",
+      "y": "ledger_view::Accept",
+      "Y": "ledger_view::Overturn",
+      "g": "ledger_view::Refresh",
+    },
+  },
   // The scratch notes list, on the row at point. `s` and `d` act through the same prompts as
   // `scratch: sort` and `scratch: delete`.
   {

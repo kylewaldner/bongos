@@ -30,6 +30,8 @@ mod lanes_keymap_tests;
 #[cfg(test)]
 mod lanes_view_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
 mod linear_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -5856,6 +5858,7 @@ mod tests {
                 "lanes",
                 "lanes_view",
                 "ledger",
+                "ledger_view",
                 "line_ending_selector",
                 "linear",
                 "lsp_tool",

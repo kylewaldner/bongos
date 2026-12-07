@@ -56,11 +56,19 @@ use crate::waiting::{pending_first, waiting_in};
 pub mod ledger_view {
     use gpui::actions;
 
+    // `ledger: show` is the palette name of the action that opens the view, beside
+    // `ledger: throughput report`.
     actions!(
-        ledger_view,
+        ledger,
         [
             /// Opens the Ledger view.
             Show,
+        ]
+    );
+
+    actions!(
+        ledger_view,
+        [
             /// Shows the next tab.
             NextTab,
             /// Shows the previous tab.

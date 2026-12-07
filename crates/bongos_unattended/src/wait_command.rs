@@ -442,6 +442,11 @@ fn probe_now_action(
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     }
+    // In the Ledger view the row at point is the target.
+    if let Some(view) = workspace.active_item_as::<crate::LedgerView>(cx) {
+        view.update(cx, |view, cx| view.probe_now(cx));
+        return;
+    }
     let Some((project, run)) = target_run(workspace, cx) else {
         show_toast(workspace, NO_RUN_MESSAGE, cx);
         return;
