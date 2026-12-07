@@ -653,6 +653,46 @@ async fn a_placeholder_missing_locally_is_kept_and_reported(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn a_placeholder_with_a_nested_child_does_not_refuse_a_push(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = fake.add_page("Spec");
+    let mut bullet = NewBlock::new(BlockKind::BulletedListItem);
+    bullet.rich_text = vec![RichText::plain("Bullet with a child")];
+    let added = fake.add_blocks(
+        &BlockId::from(&page),
+        vec![
+            paragraph("Before text here"),
+            bullet,
+            paragraph("After text here"),
+        ],
+    );
+    fake.add_blocks(&added[1].id, vec![paragraph("Nested child")]);
+    let (mut scene, note) = pulled(cx, fake, &page, true).await;
+    let snapshot = sidecar(&note);
+    assert!(snapshot.blocks[1].opaque, "the bullet is a placeholder");
+    assert_eq!(snapshot.blocks.len(), 3, "the nested child is not recorded");
+    let ids: Vec<String> = snapshot
+        .blocks
+        .iter()
+        .map(|block| block.id.clone())
+        .collect();
+    let text = read(&note);
+    let edited = text.replace("After text here", "After text edited here");
+    assert_ne!(edited, text);
+    fs::write(&note, &edited).unwrap();
+    let calls = scene.calls();
+
+    let said = scene.push_and_say(&note).await;
+    assert_eq!(said, "Pushed \"Spec\": 1 update.");
+    assert_eq!(scene.writes_since(calls), [update_of(&ids[2])]);
+    assert_eq!(
+        scene.fake.child_ids(&added[1].id).len(),
+        1,
+        "the nested child is untouched"
+    );
+}
+
+#[gpui::test]
 async fn a_human_only_note_asks_and_no_sends_nothing(cx: &mut TestAppContext) {
     let fake = FakeNotion::new();
     let page = seed(&fake, "Spec", &["Alpha one"]);

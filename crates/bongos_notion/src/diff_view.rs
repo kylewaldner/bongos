@@ -1,7 +1,7 @@
 //! What changed on the Notion side of a synced note since the last pull, and the read-only buffer
 //! that lists it next to the local edits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bongos_notion_model::snapshot::block_hash;
 use bongos_notion_model::{Block, Snapshot};
@@ -66,7 +66,10 @@ fn excerpt(text: &str) -> String {
     }
 }
 
-fn flatten_remote(blocks: &[Block], parent: &str, out: &mut Vec<Flat>) {
+/// Flattens the page's blocks in document order. The children of a block the base keeps as a
+/// placeholder (`opaque`) are left out: the pull never recorded them and a push never touches
+/// them, so whatever changed under a placeholder is not a change to the note.
+fn flatten_remote(blocks: &[Block], parent: &str, opaque: &HashSet<&str>, out: &mut Vec<Flat>) {
     for block in blocks {
         let text: String = block
             .rich_text
@@ -84,7 +87,9 @@ fn flatten_remote(blocks: &[Block], parent: &str, out: &mut Vec<Flat>) {
             // change on every fetch.
             hash: block_hash(block),
         });
-        flatten_remote(&block.children, block.id.as_str(), out);
+        if !opaque.contains(block.id.as_str()) {
+            flatten_remote(&block.children, block.id.as_str(), opaque, out);
+        }
     }
 }
 
@@ -128,17 +133,24 @@ fn longest_increasing(values: &[usize]) -> Vec<bool> {
 /// Compares the blocks of the page in Notion with the base snapshot by block id: a block whose
 /// hash differs is changed, a block in only one is added or removed, and a block under another
 /// parent or out of order among the blocks both have is moved. Only as few blocks as needed are
-/// called moved: taking one block out of a run leaves the rest of the run in place.
+/// called moved: taking one block out of a run leaves the rest of the run in place. The subtree
+/// of a block the base keeps as a placeholder is not compared, only the block itself.
 pub fn remote_changes(base: &Snapshot, remote: &[Block]) -> RemoteChanges {
+    let opaque: HashSet<&str> = base
+        .blocks
+        .iter()
+        .filter(|block| block.opaque)
+        .map(|block| block.id.as_str())
+        .collect();
     let mut remote_flat = Vec::new();
-    flatten_remote(remote, "", &mut remote_flat);
+    flatten_remote(remote, "", &opaque, &mut remote_flat);
     let base_flat = flatten_base(base);
     let base_at: HashMap<&str, usize> = base_flat
         .iter()
         .enumerate()
         .map(|(index, block)| (block.summary.id.as_str(), index))
         .collect();
-    let remote_ids: std::collections::HashSet<&str> = remote_flat
+    let remote_ids: HashSet<&str> = remote_flat
         .iter()
         .map(|block| block.summary.id.as_str())
         .collect();
