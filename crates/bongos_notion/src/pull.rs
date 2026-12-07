@@ -34,11 +34,6 @@ pub const DATABASE_MESSAGE: &str = "Notion databases are not synced; open it in 
 /// What a pull of a link that is not a Notion page says.
 pub const NOT_A_PAGE_MESSAGE: &str = "This link is not a Notion page.";
 
-/// What a re-pull of a note with local edits says until merging exists.
-pub fn local_edits_message(title: &str) -> String {
-    format!("\"{title}\" has local edits; merging is not available yet.")
-}
-
 /// What a pull of a note that has no sidecar says.
 pub fn not_pulled_message(file: &str) -> String {
     format!("{file} was not pulled from Notion.")
@@ -92,6 +87,9 @@ pub struct Repull {
     pub page: PageId,
     /// Whether the markdown differs from what the last pull or push left.
     pub local_edits: bool,
+    /// The markdown the plan read, byte for byte; a merge refuses to write over a file that no
+    /// longer holds it.
+    pub markdown: Vec<u8>,
     /// A link record of the same page that an interrupted first pull left behind, to be moved to
     /// the trash once the note is written: its path and its name in the notes folder.
     pub stale_link: Option<(PathBuf, String)>,
@@ -265,6 +263,7 @@ fn repull_of(
         sidecar,
         page,
         local_edits,
+        markdown,
         stale_link,
     }))
 }
@@ -357,6 +356,32 @@ pub fn write_pulled(
         ));
     }
     snapshot.local_hash = local_hash(markdown);
+    write_files(markdown_path, markdown, snapshot)
+}
+
+/// Writes the result of a merge over a pulled note, with `snapshot` (the page as just fetched) as
+/// the new base. Like [`write_pulled`] except for `snapshot.local_hash`: it is the hash of
+/// `remote_markdown`, the file a clean pull of this page writes, and not of `merged`. The merged
+/// file differs from the page by the local edits that are not in Notion yet, so the next command
+/// must see local edits (a re-pull merges again instead of replacing the file, a push sends the
+/// difference). A crash between the markdown and the sidecar leaves a pending snapshot whose hash
+/// does not match the file; recovery drops it and the old sidecar, which also reports local
+/// edits, still describes the file, so the next merge starts from the old base again.
+pub fn write_merged(
+    markdown_path: &Path,
+    merged: &str,
+    remote_markdown: &str,
+    snapshot: &mut Snapshot,
+) -> Result<(), SnapshotError> {
+    snapshot.local_hash = local_hash(remote_markdown);
+    write_files(markdown_path, merged, snapshot)
+}
+
+fn write_files(
+    markdown_path: &Path,
+    markdown: &str,
+    snapshot: &Snapshot,
+) -> Result<(), SnapshotError> {
     let sidecar = sidecar_path(markdown_path);
     let pending = write_pending(&sidecar, snapshot)?;
     if let Err(error) = write_atomic(markdown_path, markdown.as_bytes()) {

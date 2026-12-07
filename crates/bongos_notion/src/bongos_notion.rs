@@ -70,6 +70,8 @@ mod docs_home_tests;
 #[cfg(test)]
 mod pull_tests;
 #[cfg(test)]
+mod repull_tests;
+#[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod token_tests;
