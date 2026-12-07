@@ -41,6 +41,24 @@ pub struct UnattendedRunsSettings {
     /// Days a ledger refusal row is kept before it is only counted
     /// (`ledger.refusal_retention_days`).
     pub ledger_refusal_retention_days: u64,
+    /// Seconds between samples of the machine while a lane is live (`ledger.sample_seconds`).
+    pub ledger_sample_seconds: u64,
+    /// Days a sample is kept (`ledger.sample_retention_days`).
+    pub ledger_sample_retention_days: u64,
+    /// Minutes after a start before the throughput report is offered
+    /// (`ledger.throughput_offer_minutes`).
+    pub ledger_throughput_offer_minutes: u64,
+    /// The work kinds the throughput report counts; empty is all (`ledger.throughput_kinds`).
+    pub ledger_throughput_kinds: Vec<String>,
+    /// The scripts added to each sample (`ledger.samplers`).
+    pub ledger_samplers: Vec<SamplerSetting>,
+}
+
+/// A script a project adds to each sample of the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SamplerSetting {
+    pub name: String,
+    pub run: String,
 }
 
 /// The `unattended_runs.routing` settings.
@@ -64,6 +82,7 @@ impl Settings for UnattendedRunsSettings {
         let unattended = content.unattended_runs.clone().expect(DEFINED);
         let wait = unattended.wait.expect(DEFINED);
         let minutes = |minutes: u64| seconds(minutes.saturating_mul(60));
+        let ledger = unattended.ledger.clone().expect(DEFINED);
         Self {
             enabled: unattended.enabled.expect(DEFINED),
             runs_unattended: unattended.runs_unattended.expect(DEFINED),
@@ -103,10 +122,20 @@ impl Settings for UnattendedRunsSettings {
                 .unattended
                 .and_then(|unattended| unattended.secret_patterns)
                 .unwrap_or_default(),
-            ledger_refusal_retention_days: unattended
-                .ledger
-                .and_then(|ledger| ledger.refusal_retention_days)
-                .expect(DEFINED),
+            ledger_refusal_retention_days: ledger.refusal_retention_days.expect(DEFINED),
+            ledger_sample_seconds: ledger.sample_seconds.expect(DEFINED).max(1),
+            ledger_sample_retention_days: ledger.sample_retention_days.expect(DEFINED),
+            ledger_throughput_offer_minutes: ledger.throughput_offer_minutes.expect(DEFINED),
+            ledger_throughput_kinds: ledger.throughput_kinds.unwrap_or_default(),
+            ledger_samplers: ledger
+                .samplers
+                .unwrap_or_default()
+                .into_iter()
+                .map(|sampler| SamplerSetting {
+                    name: sampler.name,
+                    run: sampler.run,
+                })
+                .collect(),
         }
     }
 }

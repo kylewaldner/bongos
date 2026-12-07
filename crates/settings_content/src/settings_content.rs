@@ -2201,6 +2201,21 @@ pub struct UnattendedLedgerSettingsContent {
     ///
     /// Default: []
     pub throughput_kinds: Option<Vec<String>>,
+    /// Scripts a project adds to each sample: the first line a script prints is the value (for
+    /// example how many holders a pool has). A script is cut off after 10 seconds.
+    ///
+    /// Default: []
+    pub samplers: Option<Vec<UnattendedSamplerContent>>,
+}
+
+/// One script that adds a value to every sample of the machine.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct UnattendedSamplerContent {
+    /// The name the value is kept under.
+    pub name: String,
+    /// The shell command to run.
+    pub run: String,
 }
 
 /// Settings for workflows.

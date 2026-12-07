@@ -52,7 +52,7 @@ pub(crate) fn writer(location: &Location) -> Arc<StateWriter> {
     Arc::new(StateStore::open_writer_with_hooks(location, &StateApplyHooks::new()).unwrap())
 }
 
-fn run_toml(id: &str, created: &str) -> RunToml {
+pub(crate) fn run_toml(id: &str, created: &str) -> RunToml {
     RunToml {
         schema: 1,
         id: id.to_string(),
@@ -162,6 +162,7 @@ pub(crate) fn rebuild(ledger: &Ledger, id: &str, created: &str, events: &[Event]
                 tier_order: &[],
                 policy_logs: &logs,
                 refusal_retention_days: 90,
+                task: None,
             },
         )
         .unwrap()
@@ -202,7 +203,13 @@ fn a_run_is_kept_as_one_job_row_with_its_steps_and_waits() {
     assert_eq!(ledger.waits(None).unwrap(), waits);
     assert_eq!(ledger.waits(Some(OTHER)).unwrap(), []);
     assert!(ledger.samples().unwrap().is_empty());
-    assert!(ledger.throughput().unwrap().is_empty());
+    assert!(
+        ledger
+            .throughput(None, &[], now())
+            .unwrap()
+            .lanes
+            .is_empty()
+    );
 
     // No row of the store holds the seeded secret, in any namespace of the ledger.
     let stored = ledger
@@ -323,7 +330,8 @@ fn rows_restore_from_a_snapshot() {
             "ledger/jobs-2026-11.tsv",
             "ledger/jobs-2026-12.tsv",
             "ledger/waits.tsv",
-            "ledger/refusals-summary.tsv"
+            "ledger/refusals-summary.tsv",
+            "ledger/samples-summary.tsv"
         ]
     );
 

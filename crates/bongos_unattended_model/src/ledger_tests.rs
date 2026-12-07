@@ -438,6 +438,7 @@ fn no_row_holds_a_secret_or_more_than_two_hundred_characters() {
                 Row::RefusalMonth(row) => serde_json::to_value(row),
                 Row::Lane(row) => serde_json::to_value(row),
                 Row::Dispatcher(row) => serde_json::to_value(row),
+                Row::Sample(row) => serde_json::to_value(row),
             }
             .unwrap(),
         )
@@ -740,7 +741,8 @@ fn the_snapshot_files_rebuild_job_step_and_wait_rows() {
             "jobs-2026-11.tsv",
             "jobs-2026-12.tsv",
             "waits.tsv",
-            "refusals-summary.tsv"
+            "refusals-summary.tsv",
+            "samples-summary.tsv"
         ]
     );
     let december = &files[1].1;
@@ -762,4 +764,30 @@ fn the_snapshot_files_rebuild_job_step_and_wait_rows() {
     assert!(import_rows(&bad).is_err());
     let broken = vec![("waits.tsv".to_string(), "wait\tx\n".to_string())];
     assert!(import_rows(&broken).is_err());
+}
+
+#[test]
+fn the_agent_step_of_a_progress_report_is_a_report_step() {
+    let events = succeeded_run();
+    let state = replay(&events);
+    let mut run = run_toml();
+    run.workflow = crate::progress::WORKFLOW.to_string();
+    let tiers = vec!["light".to_string()];
+    let rows = rows_for(
+        &run,
+        &state,
+        &events,
+        &RowsContext {
+            now: now(),
+            patterns: &patterns(),
+            tier_order: &tiers,
+            policy_logs: &BTreeMap::new(),
+            prior: &[],
+            refusal_retention_days: 90,
+        },
+    );
+    let steps = steps(&rows);
+    let work = steps.iter().find(|step| step.node == "work").unwrap();
+    assert_eq!(work.kind, StepKind::Report);
+    assert!((work.cost_usd - 0.5).abs() < 1e-9);
 }

@@ -104,10 +104,19 @@ impl WaitProbes for EngineWaits {
     }
 
     fn watch(&self, project: &str, cx: &mut App) -> Option<Task<()>> {
-        let waits = crate::prereq_waits::prereq_waits(cx)?;
-        // Every open prerequisite wait is resolved again before the first timer.
-        waits.reevaluate_project(project, cx).detach();
-        crate::prereq_waits::watch_state(project, cx)
+        let prerequisites = crate::prereq_waits::prereq_waits(cx).and_then(|waits| {
+            // Every open prerequisite wait is resolved again before the first timer.
+            waits.reevaluate_project(project, cx).detach();
+            crate::prereq_waits::watch_state(project, cx)
+        });
+        let samples = crate::samples::watch(project, cx);
+        Some(match prerequisites {
+            Some(prerequisites) => cx.spawn(async move |_| {
+                let _keep = (prerequisites, samples);
+                std::future::pending::<()>().await;
+            }),
+            None => samples,
+        })
     }
 
     fn recheck(

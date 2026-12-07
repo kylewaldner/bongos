@@ -26,6 +26,8 @@ mod run_checks_project_tests;
 #[cfg(test)]
 mod run_checks_tests;
 #[cfg(test)]
+mod samples_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod start_refusal_tests;
@@ -70,11 +72,14 @@ pub mod mounts;
 pub mod participant;
 pub mod policy;
 pub mod prereq_waits;
+pub mod progress_report;
 pub mod project_default;
 pub mod routing;
 pub mod run_checks;
+pub mod samples;
 pub mod summary_choice;
 pub mod texts;
+pub mod throughput_command;
 pub mod trigger_waits;
 pub mod unattended_settings;
 pub mod usage_waits;
@@ -96,10 +101,11 @@ pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
     WaitInfo,
 };
+pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
-pub use unattended_settings::{RoutingSettings, UnattendedRunsSettings};
+pub use unattended_settings::{RoutingSettings, SamplerSetting, UnattendedRunsSettings};
 pub use usage_waits::{
     CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
 };
@@ -156,6 +162,8 @@ pub fn init(cx: &mut App) {
     wait_command::register_host_command(cx);
     decision_command::register_host_command(cx);
     inbox_bridge::register_actions(cx);
+    throughput_command::declare_prefix(cx);
+    progress_report::declare_prefix(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();

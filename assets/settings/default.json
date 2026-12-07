@@ -3193,6 +3193,9 @@
       "throughput_offer_minutes": 30,
       // Work kinds a throughput report counts. Empty means all.
       "throughput_kinds": [],
+      // Scripts added to each sample, each `{ "name": ..., "run": ... }`; the first line a script
+      // prints is the value, and a script is cut off after 10 seconds.
+      "samplers": [],
     },
   },
   "task_checks": {
