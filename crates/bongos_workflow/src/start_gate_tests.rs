@@ -38,6 +38,7 @@ const QUESTION: &str = "Post this to #team?\n\nThe build is green.";
 #[derive(Default)]
 struct FakePost {
     question: Mutex<Option<String>>,
+    lifted: Mutex<bool>,
     started: Mutex<Vec<(String, NodeKey, u32)>>,
     finishes: Mutex<Vec<Finish>>,
 }
@@ -51,6 +52,13 @@ impl FakePost {
 
     fn ask(&self, question: &str) {
         *self.question.lock().unwrap() = Some(question.to_string());
+    }
+
+    /// What a channel allowed since the question was asked does: the gate is lifted and the
+    /// built-in has nothing left to ask.
+    fn lift(&self) {
+        *self.lifted.lock().unwrap() = true;
+        *self.question.lock().unwrap() = None;
     }
 
     fn starts(&self) -> usize {
@@ -69,6 +77,10 @@ impl FakePost {
 impl BuiltinNode for FakePost {
     fn start_gate(&self, _start: &BuiltinStart<'_>) -> Option<String> {
         self.question.lock().unwrap().clone()
+    }
+
+    fn start_gate_lifted(&self, _start: &BuiltinStart<'_>) -> bool {
+        *self.lifted.lock().unwrap()
     }
 
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
@@ -677,4 +689,84 @@ fn a_start_gate_closed_leaves_a_static_gate_on_the_same_key_unapproved() {
         "the node's own gate still asks"
     );
     assert!(plan.ready.is_empty());
+}
+
+fn lifted_closes(runtime: &Runtime<FakeRunner>) -> usize {
+    runtime
+        .events(&run_id())
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            matches!(event, Event::GateClosed { by, .. } if by == crate::runtime::BY_LIFTED)
+        })
+        .count()
+}
+
+#[test]
+fn a_start_gate_the_builtin_lifts_closes_by_itself_and_the_key_starts_without_an_answer() {
+    let temp = TempDir::new().unwrap();
+    let node = FakePost::asking(QUESTION);
+    let mut runtime = runtime(&node);
+    runtime.add(spec(temp.path())).unwrap();
+    runtime.tick();
+    assert_eq!(node.starts(), 0);
+    assert!(
+        runtime
+            .state(&run_id())
+            .unwrap()
+            .open_gates
+            .contains_key(&key())
+    );
+
+    node.lift();
+    runtime.tick();
+    runtime.tick();
+    assert_eq!(lifted_closes(&runtime), 1);
+    assert!(runtime.state(&run_id()).unwrap().open_gates.is_empty());
+    assert_eq!(node.starts(), 1, "the key starts as if it never asked");
+    assert_eq!(gates_opened(&runtime).len(), 1, "it does not ask again");
+}
+
+#[test]
+fn a_start_gate_the_builtin_does_not_lift_stays_open_across_ticks() {
+    let temp = TempDir::new().unwrap();
+    let node = FakePost::asking(QUESTION);
+    let mut runtime = runtime(&node);
+    runtime.add(spec(temp.path())).unwrap();
+    runtime.tick();
+    runtime.tick();
+    runtime.tick();
+
+    assert_eq!(lifted_closes(&runtime), 0);
+    assert_eq!(node.starts(), 0);
+    assert!(
+        runtime
+            .state(&run_id())
+            .unwrap()
+            .open_gates
+            .contains_key(&key())
+    );
+}
+
+#[test]
+fn a_static_gate_is_not_lifted_even_when_the_builtin_says_lifted() {
+    let gated = POSTED.replace(
+        "use = \"post\"",
+        "use = \"post\"\ngate = { when = \"before\", question = \"Go ahead?\" }",
+    );
+    let temp = TempDir::new().unwrap();
+    let node = Arc::new(FakePost::default());
+    node.lift();
+    let mut runtime = runtime(&node);
+    let mut spec = spec(temp.path());
+    spec.definition = parse(&gated).unwrap();
+    runtime.add(spec).unwrap();
+    runtime.tick();
+    runtime.tick();
+
+    let state = runtime.state(&run_id()).unwrap();
+    assert!(state.open_gates.contains_key(&key()));
+    assert!(state.person_only_gates.is_empty());
+    assert_eq!(lifted_closes(&runtime), 0);
+    assert_eq!(node.starts(), 0);
 }
