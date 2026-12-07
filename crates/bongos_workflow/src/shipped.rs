@@ -1,5 +1,5 @@
 //! The definitions bongos ships (feature 20, step 20): "implement PR", "implement tasks", "ship
-//! PR" and "babysit PR". Each lives under `shipped/<directory>/` as a `workflow.toml` with its
+//! PR", "babysit PR" and the review workflows. Each lives under `shipped/<directory>/` as a `workflow.toml` with its
 //! prompts and scripts, embedded in the binary with `include_str!` and written to
 //! `<data dir>/workflows/shipped/<version>/` by [`crate::definitions::materialize`]. They are also
 //! the templates `workflow: new` copies into the profile layer to be edited. The `lanes`
@@ -38,6 +38,21 @@ pub const TEMPLATES: &[Template] = &[
         name: "babysit PR",
         dir: "babysit-pr",
         description: "Watch a pull request: fix red CI (at most five passes), ask before merging when it is green",
+    },
+    Template {
+        name: "explain PR",
+        dir: "explain-pr",
+        description: "Explain a pull request in a document, when the explain toggle is not no",
+    },
+    Template {
+        name: "PR risk findings",
+        dir: "pr-risk-findings",
+        description: "List the risks in a pull request as review notes, when the findings toggle is not no",
+    },
+    Template {
+        name: "full PR review",
+        dir: "full-pr-review",
+        description: "Explain a pull request and list its risks as review notes; each part has a toggle",
     },
 ];
 
@@ -105,6 +120,17 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("babysit-pr", "fix.md"),
     shipped_file!("babysit-pr", "merge_pr.py"),
     shipped_file!("babysit-pr", "push.py"),
+    shipped_file!("explain-pr", "workflow.toml"),
+    shipped_file!("explain-pr", "explain.md"),
+    shipped_file!("explain-pr", "gate-explain.py"),
+    shipped_file!("pr-risk-findings", "workflow.toml"),
+    shipped_file!("pr-risk-findings", "findings.md"),
+    shipped_file!("pr-risk-findings", "gate-findings.py"),
+    shipped_file!("full-pr-review", "workflow.toml"),
+    shipped_file!("full-pr-review", "explain.md"),
+    shipped_file!("full-pr-review", "findings.md"),
+    shipped_file!("full-pr-review", "gate-explain.py"),
+    shipped_file!("full-pr-review", "gate-findings.py"),
     shipped_file!("lanes", "workflow.toml"),
     shipped_file!("review-graph-edit", "workflow.toml"),
     shipped_file!("review-graph-edit", "review.md"),

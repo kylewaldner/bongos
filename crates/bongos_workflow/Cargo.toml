@@ -50,6 +50,7 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_builder_model.workspace = true
+bongos_review_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow_model = { workspace = true, features = ["test-support"] }
 ctor.workspace = true

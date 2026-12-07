@@ -3541,6 +3541,7 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_review_model",
  "bongos_work",
  "bongos_work_model",
  "bongos_workflow_model",
