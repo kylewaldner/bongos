@@ -55,7 +55,8 @@ workspace.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
-bongos_work = { workspace = true, features = ["test-support"] }
+bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_work ={ workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

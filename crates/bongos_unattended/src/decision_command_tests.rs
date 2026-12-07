@@ -251,12 +251,12 @@ async fn an_overturn_from_the_command_line_waits_for_a_person(
 }
 
 // `decision: overturn` from a client window (a peer that may attest a person) reaches the writer,
-// which records the window's person and lands the change as theirs through the host boundary:
-// main moves with no `project: approve`. A shell that claims the same person is not a peer that
-// may attest one, so its overturn is unattested and waits for a person. The client writes
-// nothing.
+// which records the window's person, but the claim carries no signed approval (the host never
+// signs), so the landing waits for `project: approve` and main stays. A shell that claims the
+// same person is not a peer that may attest one, so its overturn is recorded as the command line
+// and waits too. The client writes nothing.
 #[gpui::test]
-async fn an_overturn_from_a_client_window_lands_as_its_person(
+async fn an_overturn_from_a_client_window_waits_for_its_persons_signed_approval(
     cx: &mut TestAppContext,
     client_cx: &mut TestAppContext,
 ) {
@@ -289,32 +289,31 @@ async fn an_overturn_from_a_client_window_lands_as_its_person(
         .update(|cx| send(&window, &overturn, cx))
         .await
         .unwrap();
-    assert!(answer.ends_with("lands with your approval"), "{answer}");
+    assert!(
+        answer.ends_with("waits for a person to run project: approve"),
+        "{answer}"
+    );
     let DecisionStatus::Overturned { change_id, by, .. } = status(&project, "d-1") else {
         panic!("not overturned: {:?}", status(&project, "d-1"));
     };
     assert_eq!(by, "ana");
-    loop {
+    let reason = loop {
         let (id, event) = events.next().await.expect("the landing events");
-        if id != change_id {
-            continue;
+        assert!(
+            !(id == change_id && matches!(event, LandingEvent::Landed { .. })),
+            "an unsigned claim must not land"
+        );
+        if id == change_id
+            && let LandingEvent::Waiting { reason, .. } = event
+        {
+            break reason;
         }
-        match event {
-            LandingEvent::Landed { .. } => break,
-            LandingEvent::Waiting { reason, .. } => {
-                assert!(
-                    !reason.contains("overturned-decision"),
-                    "the window's person was not believed: {reason}"
-                )
-            }
-            _ => {}
-        }
-    }
-    assert_ne!(
-        main(&project),
-        before,
-        "the window's overturn landed on main"
+    };
+    assert!(
+        reason.contains("overturned-decision: overturns decision d-1; a person approves it"),
+        "{reason}"
     );
+    assert_eq!(main(&project), before);
 
     // A shell claiming the same person is unattested: recorded as the command line, held.
     let landed = main(&project);

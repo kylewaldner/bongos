@@ -327,13 +327,13 @@ impl Overturner {
         }
     }
 
-    /// Whether a person is attested: only then does the overturner's own landing approve the
-    /// change.
+    /// Whether the overturner's own landing approves the change: only a person at a window of
+    /// this process, whose approval this process signs. A peer's claim carries no signed line
+    /// (the host never signs), so its change waits for `project: approve` like an unattested one.
     pub fn is_attested(&self) -> bool {
         match self {
             Self::AtKeyboard(ctx) => ctx.has_attestation(),
-            Self::Peer { peer, .. } => peer.may_attest_person(),
-            Self::Unattested { .. } => false,
+            Self::Peer { .. } | Self::Unattested { .. } => false,
         }
     }
 
@@ -483,8 +483,8 @@ fn write_rework(
 
 /// Requests the landing of an overturn's change and waits for its end, then records it
 /// ([`DecisionStore::landing_ended`]). The `overturned-decision` hook holds the change for a
-/// person: an attested person's own landing approves it (`AtKeyboard`, or `Peer` from a peer
-/// that may attest a person); otherwise it waits until a person runs `project: approve`.
+/// person: an attested person's own landing approves it (`AtKeyboard`); otherwise (a `Peer`'s
+/// unsigned claim included) it waits until a person runs `project: approve`.
 pub async fn land_overturn(
     store: &DecisionStore,
     repo: &ProjectRepo,

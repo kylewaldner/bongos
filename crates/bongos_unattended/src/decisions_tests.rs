@@ -127,7 +127,9 @@ pub(crate) fn project() -> Project {
     });
     let writer = writer(&location);
     let store = DecisionStore::new(writer.clone(), location.state.join(DECISIONS_FILE));
-    let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer));
+    let repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    );
     for rule in [
         AutomaticRule::OwnSubtree,
         AutomaticRule::DeclaredScope,
