@@ -58,7 +58,7 @@ async fn a_status_change_emits_one_event(cx: &mut TestAppContext) {
     // A successful call while Ready changes nothing.
     let call = cx.update(|cx| track(fake.pr_comment(key(), "hello".into()), cx));
     cx.run_until_parked();
-    assert_eq!(call.await, Ok(()));
+    assert!(call.await.is_ok());
     assert_eq!(events_of(&events), vec![GhStatus::Ready]);
 
     // A failure that is about the CLI is one change, and the same failure again is none.
@@ -74,7 +74,7 @@ async fn a_status_change_emits_one_event(cx: &mut TestAppContext) {
     // A success is Ready again.
     let call = cx.update(|cx| track(fake.pr_comment(key(), "hello".into()), cx));
     cx.run_until_parked();
-    assert_eq!(call.await, Ok(()));
+    assert!(call.await.is_ok());
     assert_eq!(
         events_of(&events),
         vec![GhStatus::Ready, GhStatus::Offline, GhStatus::Ready]
@@ -212,10 +212,10 @@ impl GitHub for CountingAuth {
         &self,
         key: PrKey,
         thread: bongos_review_model::NewThread,
-    ) -> BoxFuture<'static, Result<(), GhError>> {
+    ) -> BoxFuture<'static, Result<String, GhError>> {
         self.inner.new_thread(key, thread)
     }
-    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<(), GhError>> {
+    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<String, GhError>> {
         self.inner.pr_comment(key, body)
     }
     fn submit_review(
@@ -245,6 +245,8 @@ mod cli {
     const SCRIPT: &[u8] = include_bytes!("../test-fixtures/fake-gh");
     const PR_JSON: &str = include_str!("../../bongos_review_model/test-fixtures/pr.json");
     const REPLY_JSON: &str = include_str!("../../bongos_review_model/test-fixtures/reply_ok.json");
+    const COMMENT_JSON: &str =
+        r#"{"id": 1, "html_url": "https://github.com/acme/widgets/pull/2#discussion_r1"}"#;
     /// Long enough that only a hung test reaches it (a timeout the timer of [`FakeGh::cli`]
     /// never fires for).
     const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -433,7 +435,10 @@ mod cli {
                         .boxed()
                 }),
             ),
-            ("{}", Box::new(|cli| cli.pr_comment(key(), BODY.into()))),
+            (
+                COMMENT_JSON,
+                Box::new(|cli| cli.pr_comment(key(), BODY.into()).map(|r| r.map(drop)).boxed()),
+            ),
             (
                 "{}",
                 Box::new(|cli| {
@@ -441,7 +446,7 @@ mod cli {
                 }),
             ),
             (
-                "{}",
+                COMMENT_JSON,
                 Box::new(|cli| {
                     cli.new_thread(
                         key(),
@@ -454,6 +459,8 @@ mod cli {
                             body: BODY.into(),
                         },
                     )
+                    .map(|r| r.map(drop))
+                    .boxed()
                 }),
             ),
         ];
@@ -474,7 +481,9 @@ mod cli {
         unsafe { std::env::set_var("GH_HOST", "ghe.example.invalid") };
         let gh = FakeGh::new("ok", PR_JSON);
         smol::block_on(gh.cli().fetch_pr(key())).unwrap();
-        smol::block_on(gh.cli().pr_comment(key(), BODY.into())).unwrap();
+        // The fake answers the pull request's JSON to the comment too, which has no address: the
+        // run is what this test reads, not the answer.
+        smol::block_on(gh.cli().pr_comment(key(), BODY.into())).ok();
         for run in gh.runs() {
             assert_eq!(run[..3], ["api", "--hostname", "github.com"], "{run:?}");
         }

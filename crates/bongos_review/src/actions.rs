@@ -5,8 +5,8 @@
 //! `review: run workflow`, `review: add note`, `review: add pr note` and `review: edit note` act on
 //! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
 //! `review: next thread` and `review: previous thread` walk the threads of the diff, and
-//! `review: reply` opens a reply editor under a thread;
-//! the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
+//! `review: reply` opens a reply editor under a thread, and `review: post note` posts the note
+//! nearest to the cursor after a question; the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
 //! editor blocks the diff is typed in (context `ReviewInput`); the editor handles them itself.
 
 use std::any::TypeId;
@@ -498,6 +498,27 @@ fn register_reply(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: post note`: the off toast while `review.enabled` is false, else it posts the
+/// note nearest to the cursor in the active Review tab, after a question, through
+/// [`crate::writes::post_with_confirm`].
+fn register_post_note(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::PostNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let (diff, clock) = {
+                    let view = view.read(cx);
+                    (view.diff().cloned(), view.clock())
+                };
+                if let Some(diff) = diff {
+                    crate::diff_notes::post_note(workspace, &diff, clock, window, cx);
+                }
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -540,7 +561,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::CancelInput>(workspace);
     register_action::<review::DeleteNote>(workspace);
     register_action::<review::OpenNotesFile>(workspace);
-    register_action::<review::PostNote>(workspace);
+    register_post_note(workspace);
     register_action::<review::PruneNotes>(workspace);
     register_action::<review::Submit>(workspace);
     register_action::<review::SaveDraftBody>(workspace);

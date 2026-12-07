@@ -8,7 +8,9 @@
 //!    flight. One write per target is in flight at a time, across every window of the app.
 //! 2. A yes/no question names the target and the first line of the text. Only `y` posts; RET and
 //!    C-g answer no.
-//! 3. The client is called exactly once. Nothing is retried.
+//! 3. What must be on disk before the request leaves is written ([`Write::prepare`]: a note is
+//!    marked `posting <time>`, so a crash during the call is found again); when that fails nothing
+//!    is sent. Then the client is called exactly once. Nothing is retried.
 //! 4. Success hands the new value back for the caller to update the thread or note in place. A
 //!    failure gives its message; the caller keeps the typed text. When the outcome is unknown (the
 //!    call timed out or the connection dropped after the request may have left), the thread list
@@ -20,8 +22,11 @@
 //! module, since the question needs a workspace and a window; no agent tool or workflow can post.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use bongos_review_model::{Comment, GhError, GhStatus, GitHub, PrKey, Thread};
+use bongos_review_model::{
+    Comment, GhError, GhStatus, GitHub, NewThread, NoteAnchor, PrKey, Thread, side_word,
+};
 use collections::HashSet;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
@@ -31,6 +36,7 @@ use workspace::Workspace;
 
 use crate::gh::{GhStatusModel, gh_client, track};
 use crate::note_blocks::heading_of;
+use crate::notes_file::posted_url;
 
 /// The minibuffer host of the questions of review mode.
 pub const PROMPT_HOST: &str = "review";
@@ -54,6 +60,15 @@ impl WriteTarget {
             object: format!("thread:{thread_id}"),
         }
     }
+
+    /// The note `name` (its id, or its place and heading when it has none) of the pull request
+    /// `key`.
+    pub fn note(key: PrKey, name: &str) -> Self {
+        Self {
+            key,
+            object: format!("note:{name}"),
+        }
+    }
 }
 
 /// The targets with a write in flight, in the whole app.
@@ -71,11 +86,17 @@ pub fn is_in_flight(target: &WriteTarget, cx: &App) -> bool {
 /// Makes the call of a write, given the app's client.
 pub type WriteCall<T> = Box<dyn FnOnce(Arc<dyn GitHub>) -> BoxFuture<'static, Result<T, GhError>>>;
 
+/// Writes what must be on disk before a call leaves; an error (the message to show) means
+/// nothing is sent.
+pub type WritePrepare = Box<dyn FnOnce(&mut App) -> Task<Result<(), String>>>;
+
 /// One write to GitHub.
 pub struct Write<T> {
     pub target: WriteTarget,
     /// The question, naming the target and the first line of the text.
     pub prompt: String,
+    /// Runs after `y` and before the call, while the target is in flight.
+    pub prepare: Option<WritePrepare>,
     /// The one call that writes.
     pub call: WriteCall<T>,
     /// Reads GitHub again after an unknown outcome: the value when the write is found there.
@@ -106,7 +127,11 @@ pub fn refusal(target: &WriteTarget, cx: &mut App) -> Option<String> {
         return Some(reason);
     }
     is_in_flight(target, cx).then(|| {
-        "Already posting to this thread; wait for it to finish. Your text is kept.".to_string()
+        if target.object.starts_with("note:") {
+            "Already posting this note; wait for it to finish. Your note is kept.".to_string()
+        } else {
+            "Already posting to this thread; wait for it to finish. Your text is kept.".to_string()
+        }
     })
 }
 
@@ -137,6 +162,7 @@ pub fn post_with_confirm<T: Send + 'static>(
     let Write {
         target,
         prompt,
+        prepare,
         call,
         verify,
     } = write;
@@ -159,7 +185,7 @@ pub fn post_with_confirm<T: Send + 'static>(
                 sender.send(WriteOutcome::Refused(reason)).ok();
                 return;
             }
-            send(target, call, verify, sender, cx);
+            send(target, prepare, call, verify, sender, cx);
         },
         window,
         cx,
@@ -167,9 +193,11 @@ pub fn post_with_confirm<T: Send + 'static>(
     cx.spawn(async move |_, _| receiver.await.unwrap_or(WriteOutcome::Declined))
 }
 
-/// Marks `target` in flight, makes the one call and, after an unknown outcome, the check.
+/// Marks `target` in flight, prepares, makes the one call and, after an unknown outcome, the
+/// check.
 fn send<T: Send + 'static>(
     target: WriteTarget,
+    prepare: Option<WritePrepare>,
     call: WriteCall<T>,
     verify: WriteCall<Option<T>>,
     sender: oneshot::Sender<WriteOutcome<T>>,
@@ -177,8 +205,18 @@ fn send<T: Send + 'static>(
 ) {
     cx.default_global::<InFlight>().0.insert(target.clone());
     let client = gh_client(cx);
-    let sent = track(call(client.clone()), cx);
+    let prepared = prepare.map(|prepare| prepare(cx));
     cx.spawn(async move |cx| {
+        if let Some(prepared) = prepared
+            && let Err(message) = prepared.await
+        {
+            cx.update(|cx| {
+                cx.default_global::<InFlight>().0.remove(&target);
+            });
+            sender.send(WriteOutcome::Failed(message)).ok();
+            return;
+        }
+        let sent = cx.update(|cx| track(call(client.clone()), cx));
         let outcome = match sent.await {
             Ok(value) => WriteOutcome::Posted(value),
             // The CLI is not ready or the target is gone: the request was never accepted.
@@ -274,7 +312,131 @@ pub fn reply_write(key: PrKey, thread: Thread, body: String) -> Write<Thread> {
     Write {
         target,
         prompt,
+        prepare: None,
         call,
         verify,
     }
+}
+
+/// Where a note goes on GitHub, for its question: `a new thread on src/money.rs:42 (new)` or `a
+/// comment on the pull request`.
+fn note_place(anchor: &NoteAnchor) -> String {
+    match anchor {
+        NoteAnchor::Pr => "a comment on the pull request".to_string(),
+        NoteAnchor::Line {
+            path,
+            line,
+            end_line,
+            side,
+            ..
+        } => {
+            let range = match end_line {
+                Some(end) => format!("{line}-{end}"),
+                None => line.to_string(),
+            };
+            format!("a new thread on {path}:{range} ({})", side_word(*side))
+        }
+    }
+}
+
+/// The question of a note's post: `Post this note as a new thread on a.rs:2 (new)? “First line”`.
+pub fn note_prompt(anchor: &NoteAnchor, body: &str) -> String {
+    format!(
+        "Post this note as {}? “{}” ",
+        note_place(anchor),
+        heading_of(body)
+    )
+}
+
+/// The write that posts a note with `body` on `anchor`, of the pull request `key`: a new thread on
+/// its lines at `commit` (the head the view shows), or a comment on the pull request. It gives the
+/// address of the new comment. `prepare` marks the note `posting` before the call. The body is
+/// sent unchanged, so the thread the call makes is the one a later refresh recognizes as this
+/// note's (its first comment, by the viewer, with the note's body; see
+/// [`crate::notes_file::posted_url`]).
+pub fn note_write(
+    target: WriteTarget,
+    anchor: NoteAnchor,
+    commit: String,
+    body: String,
+    prepare: WritePrepare,
+) -> Write<String> {
+    let prompt = note_prompt(&anchor, &body);
+    let call_body = body.clone();
+    let call_anchor = anchor.clone();
+    let key = target.key.clone();
+    let call_key = key.clone();
+    let call: WriteCall<String> = Box::new(move |client| match call_anchor {
+        NoteAnchor::Pr => client.pr_comment(call_key, call_body),
+        NoteAnchor::Line {
+            path,
+            line,
+            end_line,
+            side,
+            ..
+        } => client.new_thread(
+            call_key,
+            NewThread {
+                commit,
+                path,
+                line: end_line.unwrap_or(line),
+                side,
+                start_line: end_line.map(|_| line),
+                body: call_body,
+            },
+        ),
+    });
+    let verify: WriteCall<Option<String>> = Box::new(move |client| match anchor {
+        // Pull request comments are not read back, so a lost answer cannot be confirmed: the
+        // note returns to draft with the "check GitHub" notice, and posting it again may post it
+        // twice. That risk is accepted over reading the whole conversation after every timeout.
+        NoteAnchor::Pr => futures::future::ready(Ok(None)).boxed(),
+        anchor @ NoteAnchor::Line { .. } => client
+            .fetch_threads(key)
+            .map(move |result| result.map(|threads| posted_url(&anchor, &body, &threads)))
+            .boxed(),
+    });
+    Write {
+        target,
+        prompt,
+        prepare: Some(prepare),
+        call,
+        verify,
+    }
+}
+
+/// The time a `posting` marker records: UTC, to the second, as `2026-01-01T10:00:00Z`. A time
+/// before the Unix epoch is written as the epoch.
+pub fn posting_time(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let days = seconds / 86_400;
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// The calendar date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    (year, month, day)
 }
