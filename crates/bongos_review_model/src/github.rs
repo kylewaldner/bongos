@@ -18,7 +18,7 @@
 use futures::future::BoxFuture;
 
 use crate::key::{PrKey, RefName};
-use crate::types::{PullRequest, Side, StackEntry, Thread, Verdict};
+use crate::types::{Comment, PullRequest, Side, StackEntry, Thread, Verdict};
 
 /// The only host review mode talks to.
 pub const GH_HOST: &str = "github.com";
@@ -121,7 +121,12 @@ pub trait GitHub: Send + Sync {
         base_ref: RefName,
         head_ref: RefName,
     ) -> BoxFuture<'static, Result<Vec<StackEntry>, GhError>>;
-    fn reply(&self, thread_id: String, body: String) -> BoxFuture<'static, Result<(), GhError>>;
+    /// Adds a reply to the thread `thread_id` and returns the new comment.
+    fn reply(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<Comment, GhError>>;
     fn set_resolved(
         &self,
         thread_id: String,
