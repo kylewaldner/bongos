@@ -10,7 +10,7 @@ Exec=bongos %U
 Icon=bongos
 Categories=Utility;TextEditor;Development;IDE;
 Keywords=bongos;kotlin;emacs;
-MimeType=text/plain;application/x-zerosize;
+MimeType=text/plain;application/x-zerosize;x-scheme-handler/bongos;
 Actions=NewWorkspace;
 
 [Desktop Action NewWorkspace]
