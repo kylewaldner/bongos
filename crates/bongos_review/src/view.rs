@@ -309,7 +309,11 @@ pub struct ReviewView {
     pub(crate) threads_focus: FocusHandle,
     pub(crate) threads_list: ThreadsList,
     /// The thread `]` and `[` last moved to or a thread of the list revealed.
-    current_thread: Option<String>,
+    pub(crate) current_thread: Option<String>,
+    /// The walk of the last navigation action, or the opening of the last file.
+    pub(crate) nav: Task<()>,
+    /// What `review: open in editor` reads; a test supplies its own.
+    pub(crate) code_source: Option<std::rc::Rc<dyn crate::open_editor::CodeSource>>,
     pub(crate) description_open: bool,
     pub(crate) description_markdown: Option<Entity<Markdown>>,
     _session_subscription: Subscription,
@@ -401,6 +405,8 @@ impl ReviewView {
             threads_focus: cx.focus_handle(),
             threads_list: ThreadsList::default(),
             current_thread: None,
+            nav: Task::ready(()),
+            code_source: None,
             description_open: true,
             description_markdown: None,
             _session_subscription: subscription,
@@ -715,7 +721,7 @@ impl ReviewView {
         self.pr_files(cx).iter().map(PrFileSummary::from).collect()
     }
 
-    fn pr_files(&self, cx: &App) -> Vec<PrFile> {
+    pub(crate) fn pr_files(&self, cx: &App) -> Vec<PrFile> {
         self.session
             .read(cx)
             .data()
