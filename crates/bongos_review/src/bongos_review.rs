@@ -21,6 +21,7 @@ pub mod snapshots;
 pub mod start_dialog;
 pub mod state;
 pub mod store;
+pub mod strip;
 pub mod surface;
 pub mod thread_blocks;
 pub mod threads_list;
@@ -35,10 +36,11 @@ pub use notes_file::{
     RelocationSources, ReviewRefPrevHead, SideTexts,
 };
 pub use settings::ReviewSettings;
-pub use state::{OpenFile, ViewState, ViewStateStore};
+pub use state::{ArtifactProvenance, OpenFile, ViewState, ViewStateStore};
 pub use store::{
     HeadMoved, PrData, PrSession, PrSessionEvent, Refreshed, ReviewStore, ReviewStoreEvent,
 };
+pub use strip::{Chip, ReviewArtifactKinds};
 pub use surface::{
     HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface,
 };
@@ -48,6 +50,7 @@ pub use view::ReviewView;
 /// `review.enabled` is true.
 pub fn init(cx: &mut gpui::App) {
     workspace::register_serializable_item::<ReviewView>(cx);
+    strip::init(cx);
 }
 
 #[cfg(test)]
@@ -76,6 +79,8 @@ mod start_dialog_tests;
 mod state_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod strip_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]

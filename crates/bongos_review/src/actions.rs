@@ -6,7 +6,8 @@
 //! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
 //! `review: next thread` and `review: previous thread` walk the threads of the diff, and
 //! `review: reply` opens a reply editor under a thread;
-//! the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
+//! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
+//! on the artifacts strip; the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
 //! editor blocks the diff is typed in (context `ReviewInput`); the editor handles them itself.
 
 use std::any::TypeId;
@@ -514,6 +515,59 @@ fn register_dump_state(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate
+/// artifact`: the off toast while `review.enabled` is false, else each acts on the active Review
+/// tab.
+fn register_artifact_actions(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::ShowArtifacts, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.show_artifacts(cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         _: &review::ToggleArtifactsStrip,
+         _: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.toggle_artifacts_strip(cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         _: &review::RegenerateArtifact,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let started = crate::strip::regenerate(
+                    &view,
+                    cx.try_global::<bongos_workflow::WorkflowEngine>().cloned(),
+                    std::sync::Arc::new(bongos_workflow::task_link::StoreWrites),
+                    window,
+                    cx,
+                );
+                cx.spawn(async move |workspace, cx| {
+                    if let Err(message) = started.await {
+                        workspace
+                            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                            .ok();
+                    }
+                })
+                .detach();
+            }
+        },
+    );
+}
+
 /// Registers the handlers of the actions of Review mode on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     register_action::<task::NewReview>(workspace);
@@ -521,9 +575,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::Open>(workspace);
     register_action::<review::Exit>(workspace);
     register_run_workflow(workspace);
-    register_action::<review::RegenerateArtifact>(workspace);
-    register_action::<review::ShowArtifacts>(workspace);
-    register_action::<review::ToggleArtifactsStrip>(workspace);
+    register_artifact_actions(workspace);
     register_action::<review::AskAgent>(workspace);
     register_action::<review::SwitchPr>(workspace);
     register_action::<review::DiffAgainstTrunk>(workspace);
