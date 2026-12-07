@@ -3320,6 +3320,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_review_model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.17",
+]
+
+[[package]]
 name = "bongos_scratch"
 version = "0.1.0"
 dependencies = [
