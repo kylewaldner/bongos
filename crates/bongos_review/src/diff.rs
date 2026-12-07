@@ -778,11 +778,11 @@ impl DiffSurface {
                     multibuffer
                         .read(cx)
                         .buffer_point_to_anchor(&buffer, Point::new(row, 0), cx)
+                })
+                .unwrap_or_else(|| {
+                    log::warn!("no place for the thread {} in {path}", plan.thread_id);
+                    multi_buffer::Anchor::Min
                 });
-            let Some(anchor) = anchor else {
-                log::warn!("no place for the thread {} in {path}", plan.thread_id);
-                continue;
-            };
             let block_plan = plan.clone();
             blocks.push(BlockProperties {
                 placement: if above {
@@ -847,12 +847,19 @@ impl DiffSurface {
         if let Some(FileState::Notice(_)) = self.file_state(&path) {
             return;
         }
-        self.pending_thread = Some(thread_id.to_string());
         if self.all.is_some() {
             self.load_file(&path, window, cx);
         } else if self.path.as_deref() != Some(path.as_str()) {
+            // `open_file` clears the excerpts and with them the pending thread: set it after.
             self.open_file(file, window, cx);
         }
+        self.pending_thread = Some(thread_id.to_string());
+    }
+
+    /// The thread waiting for its file to load.
+    #[cfg(test)]
+    pub(crate) fn pending_thread(&self) -> Option<&str> {
+        self.pending_thread.as_deref()
     }
 
     /// Scrolls to the pending thread when it belongs to `path`, whose blocks are made.

@@ -331,6 +331,27 @@ async fn the_editor_holds_one_block_per_thread_of_the_file(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn revealing_a_thread_of_another_file_keeps_it_pending_while_the_file_opens(
+    cx: &mut TestAppContext,
+) {
+    let (surface, cx) = surface(cx).await;
+    let session = surface.read_with(cx, |surface, _| surface.session().clone());
+    session.update(cx, |session, cx| {
+        session.set_data_for_test(data(fixture(), files()), cx)
+    });
+
+    // `open_file` clears the excerpts; the thread must survive that and wait for the load.
+    surface.update_in(cx, |surface, window, cx| {
+        surface.reveal_thread(modified("a.kt"), "open", window, cx)
+    });
+
+    surface.read_with(cx, |surface, _| {
+        assert_eq!(surface.path(), Some("a.kt"));
+        assert_eq!(surface.pending_thread(), Some("open"));
+    });
+}
+
+#[gpui::test]
 async fn a_file_that_left_the_diff_opens_with_its_threads_alone(cx: &mut TestAppContext) {
     let (surface, cx) = surface(cx).await;
     let threads = fixture();
