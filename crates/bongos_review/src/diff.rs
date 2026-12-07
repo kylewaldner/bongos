@@ -7,20 +7,26 @@
 //! [`SplittableEditor`] that is never split. A binary file or one too large to load shows a
 //! notice in place of the editor.
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bongos_review_model::PrFile;
+use bongos_review_model::{PrFile, PrKey};
 use buffer_diff::BufferDiff;
-use editor::{MultiBuffer, SplittableEditor, multibuffer_context_lines};
+use editor::actions::ExpandExcerpts;
+use editor::scroll::Autoscroll;
+use editor::{MultiBuffer, SelectionEffects, SplittableEditor, multibuffer_context_lines};
+use futures::FutureExt as _;
+use futures::future::LocalBoxFuture;
 use git::repository::{RepoPath, is_binary_content};
 use git_ui::blob_diff::{GitBlob, build_buffer, build_buffer_diff};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
-use language::{Capability, OffsetRangeExt as _};
+use language::{Buffer, BufferId, Capability, OffsetRangeExt as _, Point};
 use multi_buffer::PathKey;
 use project::{Project, WorktreeId};
 use settings::DiffViewStyle;
@@ -29,9 +35,14 @@ use ui::{StyledTypography as _, h_flex, v_flex};
 use util::rel_path::RelPath;
 use workspace::Workspace;
 
+use crate::actions::review::LoadFile;
+use crate::collapse::{CollapsePolicy, CollapseReason, NOT_LOADED_TEXT, collapse_decision};
 use crate::diff_notes::NotesUi;
 use crate::objects::{Blob, ObjectStore, ObjectsError, Store};
 use crate::store::PrSession;
+use crate::surface::{
+    HunkSummary, RevealError, RevealTarget, Side, hunk_summaries, left_line_to_head,
+};
 
 /// The key context of the diff: the keys that act on the diff are bound under it, not under
 /// `ReviewInput`, the context of the editors that are typed in.
@@ -112,6 +123,53 @@ pub async fn load_blob_pair(
     })
 }
 
+/// Where the diff gets the blobs of a file and which files are generated. The real one reads the
+/// review's git store; tests give their own.
+pub trait FileSource {
+    /// The two sides of `file`.
+    fn blob_pair(&self, file: PrFile) -> LocalBoxFuture<'static, Result<BlobPair>>;
+    /// The paths among `paths` that carry the `linguist-generated` attribute at the head.
+    fn generated(&self, paths: Vec<String>) -> LocalBoxFuture<'static, HashSet<String>>;
+}
+
+/// The [`FileSource`] of a pull request's git store.
+struct StoreSource {
+    objects: ObjectStore,
+    key: PrKey,
+    repository: Option<PathBuf>,
+}
+
+impl FileSource for StoreSource {
+    fn blob_pair(&self, file: PrFile) -> LocalBoxFuture<'static, Result<BlobPair>> {
+        let objects = self.objects.clone();
+        let key = self.key.clone();
+        let repository = self.repository.clone();
+        async move {
+            let store = objects.resolve_store(&key, repository).await?;
+            Ok(load_blob_pair(&objects, &store, &file).await?)
+        }
+        .boxed_local()
+    }
+
+    fn generated(&self, paths: Vec<String>) -> LocalBoxFuture<'static, HashSet<String>> {
+        let objects = self.objects.clone();
+        let key = self.key.clone();
+        let repository = self.repository.clone();
+        async move {
+            let result = async {
+                let store = objects.resolve_store(&key, repository).await?;
+                objects.generated_paths(&store, &key, &paths).await
+            }
+            .await;
+            result.unwrap_or_else(|error| {
+                log::warn!("could not read the generated attribute: {error}");
+                HashSet::new()
+            })
+        }
+        .boxed_local()
+    }
+}
+
 /// What the centre region shows.
 pub(crate) enum Shown {
     Nothing,
@@ -120,17 +178,63 @@ pub(crate) enum Shown {
     Diff,
 }
 
-/// The diff of the open file.
+/// Where a file of the all-files diff stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileState {
+    /// Not read yet; a placeholder line stands for it.
+    Unloaded,
+    /// Its blobs are being read.
+    Loading,
+    /// Collapsed to a placeholder line; loading it takes a request.
+    Collapsed(CollapseReason),
+    /// Shows a notice (binary, too large, or unreadable) in place of a diff.
+    Notice(String),
+    /// Its diff is shown.
+    Loaded,
+}
+
+/// The files of the all-files diff.
+struct AllFiles {
+    files: Vec<PrFile>,
+    index: HashMap<String, u64>,
+    states: HashMap<String, FileState>,
+    policy: CollapsePolicy,
+    generated: HashSet<String>,
+}
+
+impl AllFiles {
+    fn file(&self, path: &str) -> Option<(u64, &PrFile)> {
+        let index = *self.index.get(path)?;
+        Some((index, &self.files[index as usize]))
+    }
+}
+
+/// A file with excerpts in the editor.
+struct Loaded {
+    buffer: Entity<Buffer>,
+    hunks: Vec<HunkSummary>,
+    /// Whether the excerpt is a placeholder line and not the diff.
+    placeholder: bool,
+}
+
+/// The diff of the open file, or of every file.
 pub struct DiffSurface {
     pub(crate) session: Entity<PrSession>,
     pub(crate) editor: Entity<SplittableEditor>,
     pub(crate) multibuffer: Entity<MultiBuffer>,
     project: Entity<Project>,
+    source: Option<Rc<dyn FileSource>>,
     pub(crate) path: Option<String>,
     pub(crate) shown: Shown,
     diff: Option<Entity<BufferDiff>>,
-    shown_key: Option<PathKey>,
+    all: Option<AllFiles>,
+    loaded: HashMap<String, Loaded>,
+    keys: HashMap<String, PathKey>,
+    buffer_paths: HashMap<BufferId, String>,
+    pending_reveal: Option<RevealTarget>,
+    loads: HashMap<String, Task<()>>,
     load: Task<()>,
+    eager: Task<()>,
     pub(crate) notes_ui: NotesUi,
     _editor_subscription: Subscription,
 }
@@ -176,14 +280,38 @@ impl DiffSurface {
             editor,
             multibuffer,
             project,
+            source: None,
             path: None,
             shown: Shown::Nothing,
             diff: None,
-            shown_key: None,
+            all: None,
+            loaded: HashMap::new(),
+            keys: HashMap::new(),
+            buffer_paths: HashMap::new(),
+            pending_reveal: None,
+            loads: HashMap::new(),
             load: Task::ready(()),
+            eager: Task::ready(()),
             notes_ui: NotesUi::default(),
             _editor_subscription: subscription,
         }
+    }
+
+    /// Reads blobs from `source` instead of the review's git store.
+    pub fn set_source(&mut self, source: Rc<dyn FileSource>) {
+        self.source = Some(source);
+    }
+
+    fn source(&self, cx: &App) -> Rc<dyn FileSource> {
+        if let Some(source) = &self.source {
+            return source.clone();
+        }
+        let session = self.session.read(cx);
+        Rc::new(StoreSource {
+            objects: session.objects().clone(),
+            key: session.key().clone(),
+            repository: session.repository().cloned(),
+        })
     }
 
     /// The path of the open file.
@@ -209,24 +337,47 @@ impl DiffSurface {
         &self.multibuffer
     }
 
+    /// Whether every file is shown.
+    pub fn is_all_files(&self) -> bool {
+        self.all.is_some()
+    }
+
+    /// Where `path` stands in the all-files diff.
+    pub fn file_state(&self, path: &str) -> Option<&FileState> {
+        self.all.as_ref()?.states.get(path)
+    }
+
+    /// The hunks of `path` when its diff is shown.
+    pub fn hunks(&self, path: &str) -> Vec<HunkSummary> {
+        self.loaded
+            .get(path)
+            .map(|loaded| loaded.hunks.clone())
+            .unwrap_or_default()
+    }
+
+    /// The file and the buffer position of the cursor.
+    pub fn cursor(&self, cx: &App) -> Option<(String, Point)> {
+        let head = self
+            .editor
+            .read(cx)
+            .rhs_editor()
+            .read(cx)
+            .selections
+            .newest_anchor()
+            .head();
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let point: Point = snapshot.summary_for_anchor(&head);
+        let (buffer, point) = snapshot.point_to_buffer_point(point)?;
+        Some((self.buffer_paths.get(&buffer.remote_id())?.clone(), point))
+    }
+
     /// Opens `file`: reads its two blobs (only now) and shows its diff. A file opened before the
     /// last one finished loading replaces it.
     pub fn open_file(&mut self, file: PrFile, window: &mut Window, cx: &mut Context<Self>) {
         self.begin(&file, cx);
-        let (objects, key, repository) = {
-            let session = self.session.read(cx);
-            (
-                session.objects().clone(),
-                session.key().clone(),
-                session.repository().cloned(),
-            )
-        };
+        let source = self.source(cx);
         self.load = cx.spawn_in(window, async move |this, cx| {
-            let pair = async {
-                let store = objects.resolve_store(&key, repository).await?;
-                load_blob_pair(&objects, &store, &file).await
-            }
-            .await;
+            let pair = source.blob_pair(file.clone()).await;
             let shown = match pair {
                 Ok(pair) => match this.update_in(cx, |this, window, cx| {
                     this.show_pair(file, pair, window, cx)
@@ -234,7 +385,7 @@ impl DiffSurface {
                     Ok(task) => task.await,
                     Err(_) => return,
                 },
-                Err(error) => Err(error.into()),
+                Err(error) => Err(error),
             };
             if let Err(error) = shown {
                 log::warn!("could not show the diff: {error:#}");
@@ -249,9 +400,10 @@ impl DiffSurface {
         });
     }
 
-    /// Points the surface at another pull request's session and clears the shown file.
+    /// Points the surface at another pull request's session and clears the shown files.
     pub fn set_session(&mut self, session: Entity<PrSession>, cx: &mut Context<Self>) {
         self.session = session;
+        self.source = None;
         self.load = Task::ready(());
         self.clear_excerpts(cx);
         self.notes_ui = NotesUi::default();
@@ -270,7 +422,12 @@ impl DiffSurface {
     fn clear_excerpts(&mut self, cx: &mut Context<Self>) {
         self.drop_note_blocks(cx);
         self.diff = None;
-        if let Some(key) = self.shown_key.take() {
+        self.all = None;
+        self.eager = Task::ready(());
+        self.loads.clear();
+        self.loaded.clear();
+        self.buffer_paths.clear();
+        for (_, key) in self.keys.drain() {
             self.editor
                 .update(cx, |editor, cx| editor.remove_excerpts_for_path(key, cx));
         }
@@ -293,6 +450,23 @@ impl DiffSurface {
         let (SideText::Text(base), SideText::Text(head)) = (pair.base, pair.head) else {
             return Task::ready(Ok(()));
         };
+        self.spawn_install(file, 0, base, head, false, FileState::Loaded, window, cx)
+    }
+
+    /// Builds the buffer and the diff of `file` and puts them in the editor as the excerpts of
+    /// `index`. A placeholder shows `head` as one line.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_install(
+        &mut self,
+        file: PrFile,
+        index: u64,
+        base: String,
+        head: String,
+        placeholder: bool,
+        done: FileState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
         let language_registry = self.project.read(cx).languages().clone();
         let worktree_id = self
             .project
@@ -314,42 +488,425 @@ impl DiffSurface {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| file.path.clone()),
             }) as Arc<dyn language::File>;
+            let base_text = base.replace("\r\n", "\n");
             let buffer = build_buffer(head, blob, &language_registry, cx).await?;
             let diff = build_buffer_diff(Some(base), &buffer, &language_registry, cx).await?;
-            this.update_in(cx, |this, _, cx| {
-                let snapshot = buffer.read(cx).snapshot();
-                let key = PathKey::with_sort_prefix(0, rel_path.into_arc());
-                let diff_snapshot = diff.read(cx).snapshot(cx);
-                let mut hunks = diff_snapshot.hunks(&snapshot).peekable();
-                let ranges = if hunks.peek().is_none() {
-                    vec![language::Point::zero()..snapshot.max_point()]
-                } else {
-                    hunks
-                        .map(|hunk| hunk.buffer_range.to_point(&snapshot))
-                        .collect::<Vec<_>>()
-                };
-                this.editor.update(cx, |editor, cx| {
-                    editor.update_excerpts_for_path(
-                        key.clone(),
-                        buffer.clone(),
-                        ranges,
-                        multibuffer_context_lines(cx),
-                        diff.clone(),
-                        cx,
-                    );
-                });
-                this.shown_key = Some(key);
-                this.diff = Some(diff);
-                this.shown = Shown::Diff;
-                this.rebuild_note_blocks(cx);
-                cx.notify();
+            let key = PathKey::with_sort_prefix(index, rel_path.into_arc());
+            this.update_in(cx, |this, window, cx| {
+                this.install(
+                    file.path,
+                    key,
+                    buffer,
+                    diff,
+                    &base_text,
+                    placeholder,
+                    done,
+                    window,
+                    cx,
+                );
             })?;
             Ok(())
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn install(
+        &mut self,
+        path: String,
+        key: PathKey,
+        buffer: Entity<Buffer>,
+        diff: Entity<BufferDiff>,
+        base_text: &str,
+        placeholder: bool,
+        done: FileState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.all.is_none() && self.path.as_deref() != Some(path.as_str()) {
+            // The open file changed while this one loaded.
+            return;
+        }
+        let snapshot = buffer.read(cx).snapshot();
+        let diff_snapshot = diff.read(cx).snapshot(cx);
+        let hunks = diff_snapshot
+            .hunks(&snapshot)
+            .map(|hunk| {
+                (
+                    hunk.buffer_range.to_point(&snapshot),
+                    hunk.diff_base_byte_range,
+                )
+            })
+            .collect::<Vec<_>>();
+        let ranges = if hunks.is_empty() || placeholder {
+            vec![Point::zero()..snapshot.max_point()]
+        } else {
+            hunks.iter().map(|(range, _)| range.clone()).collect()
+        };
+        let summaries = if placeholder {
+            Vec::new()
+        } else {
+            hunk_summaries(
+                base_text,
+                hunks.iter().map(|(range, bytes)| {
+                    (
+                        (range.start.row, range.start.column)..(range.end.row, range.end.column),
+                        bytes.clone(),
+                    )
+                }),
+            )
+        };
+        if let Some(old) = self.loaded.remove(&path) {
+            self.buffer_paths.remove(&old.buffer.read(cx).remote_id());
+            self.editor.update(cx, |editor, cx| {
+                editor.remove_excerpts_for_path(key.clone(), cx)
+            });
+        }
+        let context_lines = multibuffer_context_lines(cx);
+        self.editor.update(cx, |editor, cx| {
+            editor.update_excerpts_for_path(
+                key.clone(),
+                buffer.clone(),
+                ranges,
+                context_lines,
+                diff.clone(),
+                cx,
+            );
+        });
+        self.buffer_paths
+            .insert(buffer.read(cx).remote_id(), path.clone());
+        self.keys.insert(path.clone(), key);
+        if !placeholder {
+            self.diff = Some(diff.clone());
+        }
+        self.loaded.insert(
+            path.clone(),
+            Loaded {
+                buffer,
+                hunks: summaries,
+                placeholder,
+            },
+        );
+        self.shown = Shown::Diff;
+        if let Some(all) = &mut self.all {
+            all.states.insert(path.clone(), done);
+        }
+        if self
+            .pending_reveal
+            .as_ref()
+            .is_some_and(|target| target.file == path)
+            && let Some(target) = self.pending_reveal.take()
+            && !placeholder
+            && let Err(error) = self.place_cursor(&target, window, cx)
+        {
+            log::warn!("could not reveal {path}: {error}");
+        }
+        self.rebuild_note_blocks(cx);
+        cx.notify();
+    }
+
+    /// Shows every file of `files`, in order, in the one editor. Each file starts as a placeholder
+    /// line; the first `policy.eager_load_files` are then loaded in the background, one after the
+    /// other, and a file that [`collapse_decision`] collapses stays a placeholder until
+    /// [`Self::load_file`] loads it.
+    pub fn show_all(
+        &mut self,
+        files: Vec<PrFile>,
+        policy: CollapsePolicy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_excerpts(cx);
+        self.load = Task::ready(());
+        self.path = None;
+        self.shown = Shown::Diff;
+        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+        let eager = policy.eager_load_files;
+        self.all = Some(AllFiles {
+            index: paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| (path.clone(), index as u64))
+                .collect(),
+            states: paths
+                .iter()
+                .map(|path| (path.clone(), FileState::Unloaded))
+                .collect(),
+            files,
+            policy,
+            generated: HashSet::new(),
+        });
+        cx.notify();
+        let source = self.source(cx);
+        let attr_paths = paths.clone();
+        self.eager = cx.spawn_in(window, async move |this, cx| {
+            let generated = source.generated(attr_paths).await;
+            let Ok(placeholders) = this.update_in(cx, |this, window, cx| {
+                let Some(all) = this.all.as_mut() else {
+                    return Vec::new();
+                };
+                all.generated = generated;
+                let files = all.files.clone();
+                let mut tasks = Vec::new();
+                for (index, file) in files.into_iter().enumerate() {
+                    let all = this.all.as_mut().expect("checked above");
+                    let (text, state) = match collapse_decision(
+                        &file,
+                        None,
+                        all.generated.contains(&file.path),
+                        &all.policy,
+                    ) {
+                        Some(reason) => (reason.text(), FileState::Collapsed(reason)),
+                        None => (NOT_LOADED_TEXT.to_string(), FileState::Unloaded),
+                    };
+                    tasks.push(this.spawn_install(
+                        file,
+                        index as u64,
+                        text.clone(),
+                        text,
+                        true,
+                        state,
+                        window,
+                        cx,
+                    ));
+                }
+                tasks
+            }) else {
+                return;
+            };
+            for task in placeholders {
+                if let Err(error) = task.await {
+                    log::warn!("could not show a placeholder: {error:#}");
+                }
+            }
+            for path in paths.into_iter().take(eager) {
+                let Ok(task) = this.update_in(cx, |this, window, cx| {
+                    this.process_file(path, false, window, cx)
+                }) else {
+                    return;
+                };
+                task.await;
+                smol::future::yield_now().await;
+            }
+        });
+    }
+
+    /// Loads `path` in the all-files diff, whatever collapsed it. The task finishes when the
+    /// diff is in the editor.
+    pub fn load_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.process_file(path.to_string(), true, window, cx);
+        self.loads.insert(path.to_string(), task);
+    }
+
+    /// The task that loads `path` of the all-files diff: forced by a request, else only when the
+    /// file does not start collapsed.
+    fn process_file(
+        &mut self,
+        path: String,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let Some(all) = self.all.as_mut() else {
+            return Task::ready(());
+        };
+        let Some((index, file)) = all.file(&path) else {
+            return Task::ready(());
+        };
+        let file = file.clone();
+        match all.states.get(&path) {
+            Some(FileState::Unloaded) => {}
+            Some(FileState::Collapsed(_)) if force => {}
+            _ => return Task::ready(()),
+        }
+        all.states.insert(path.clone(), FileState::Loading);
+        let source = self.source(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let pair = source.blob_pair(file.clone()).await;
+            let Ok(task) = this.update_in(cx, |this, window, cx| {
+                this.finish_file(file, index, pair, force, window, cx)
+            }) else {
+                return;
+            };
+            task.await;
+        })
+    }
+
+    fn finish_file(
+        &mut self,
+        file: PrFile,
+        index: u64,
+        pair: Result<BlobPair>,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let path = file.path.clone();
+        let (generated, policy) = match &self.all {
+            Some(all) => (all.generated.contains(&path), all.policy.clone()),
+            None => return Task::ready(()),
+        };
+        let placeholder = |text: String, state: FileState| (text.clone(), text, true, state);
+        let (base, head, is_placeholder, state) = match pair {
+            Err(error) => {
+                log::warn!("could not read {path}: {error:#}");
+                placeholder(
+                    format!("(could not load this file: {error})"),
+                    FileState::Notice(error.to_string()),
+                )
+            }
+            Ok(pair) => match (pair.notice(), pair.base, pair.head) {
+                (Some(notice), _, _) => {
+                    placeholder(notice.to_string(), FileState::Notice(notice.to_string()))
+                }
+                (None, SideText::Text(base), SideText::Text(head)) => {
+                    let bytes = base.len().max(head.len()) as u64;
+                    match collapse_decision(&file, (!force).then_some(bytes), generated, &policy) {
+                        Some(reason) if !force => {
+                            placeholder(reason.text(), FileState::Collapsed(reason))
+                        }
+                        _ => (base, head, false, FileState::Loaded),
+                    }
+                }
+                _ => placeholder(String::new(), FileState::Notice(String::new())),
+            },
+        };
+        let task = self.spawn_install(file, index, base, head, is_placeholder, state, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                log::warn!("could not show {path}: {error:#}");
+                this.update(cx, |this, cx| {
+                    if let Some(all) = &mut this.all {
+                        all.states
+                            .insert(path, FileState::Notice(error.to_string()));
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+    }
+
+    /// `RET` on a placeholder line: loads the file under the cursor and puts the cursor at its
+    /// start.
+    pub fn load_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.cursor(cx) else {
+            return;
+        };
+        let collapsed = matches!(
+            self.file_state(&path),
+            Some(FileState::Unloaded | FileState::Collapsed(_))
+        );
+        if collapsed {
+            self.pending_reveal = Some(RevealTarget {
+                file: path.clone(),
+                line: None,
+                side: Side::Right,
+                hunk: None,
+            });
+            self.load_file(&path, window, cx);
+        }
+    }
+
+    /// `review: expand context`: shows more unchanged lines around the hunk under the cursor,
+    /// `count` times.
+    pub fn expand_context(&mut self, count: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .read(cx)
+            .rhs_editor()
+            .clone()
+            .update(cx, |editor, cx| {
+                for _ in 0..count.max(1) {
+                    editor.expand_excerpts(&ExpandExcerpts::default(), window, cx);
+                }
+            });
+    }
+
+    /// Shows `file` at `target`: loads it first when it is not loaded (the cursor moves when the
+    /// load is done), scrolls to the place, puts the cursor there and focuses the diff.
+    pub fn reveal(
+        &mut self,
+        file: PrFile,
+        target: RevealTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), RevealError> {
+        let path = file.path.clone();
+        let shown = self
+            .loaded
+            .get(&path)
+            .is_some_and(|loaded| !loaded.placeholder);
+        if shown {
+            return self.place_cursor(&target, window, cx);
+        }
+        if let Some(FileState::Notice(_)) = self.file_state(&path) {
+            return Ok(());
+        }
+        self.pending_reveal = Some(target);
+        if self.all.is_some() {
+            self.load_file(&path, window, cx);
+        } else if self.path.as_deref() != Some(path.as_str()) {
+            self.open_file(file, window, cx);
+        }
+        Ok(())
+    }
+
+    /// Puts the cursor at `target` of a file whose excerpt is in the editor (a placeholder
+    /// line counts) and focuses the diff.
+    pub fn place_cursor(
+        &mut self,
+        target: &RevealTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), RevealError> {
+        let loaded = self
+            .loaded
+            .get(&target.file)
+            .ok_or_else(|| RevealError::NoSuchFile(target.file.clone()))?;
+        let line = match (target.hunk, target.line) {
+            (Some(index), _) => {
+                loaded
+                    .hunks
+                    .get(index)
+                    .ok_or_else(|| RevealError::NoSuchHunk {
+                        file: target.file.clone(),
+                        index,
+                    })?
+                    .new_range
+                    .start
+            }
+            (None, Some(line)) => match target.side {
+                Side::Right => line,
+                Side::Left => left_line_to_head(&loaded.hunks, line),
+            },
+            (None, None) => 1,
+        };
+        let max_row = loaded.buffer.read(cx).max_point().row;
+        let point = Point::new(line.saturating_sub(1).min(max_row), 0);
+        let anchor = self
+            .multibuffer
+            .read(cx)
+            .buffer_point_to_anchor(&loaded.buffer, point, cx)
+            .ok_or(RevealError::NoDiff)?;
+        let editor = self.editor.read(cx).rhs_editor().clone();
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()),
+                window,
+                cx,
+                |selections| selections.select_anchor_ranges([anchor..anchor]),
+            );
+        });
+        let handle = editor.focus_handle(cx);
+        window.focus(&handle, cx);
+        Ok(())
+    }
+
     fn render_header(&self, cx: &App) -> gpui::Div {
         let colors = cx.theme().colors();
+        let title = match &self.all {
+            Some(all) => format!("all files ({})", all.files.len()),
+            None => self.path.clone().unwrap_or_default(),
+        };
         h_flex()
             .h(px(HEADER_HEIGHT))
             .flex_none()
@@ -367,7 +924,7 @@ impl DiffSurface {
                     .whitespace_nowrap()
                     .font_buffer(cx)
                     .text_color(colors.text)
-                    .child(self.path.clone().unwrap_or_default()),
+                    .child(title),
             )
             .child(div().flex_1())
             .child(div().text_color(colors.text_muted).child("unified"))
@@ -391,10 +948,13 @@ impl Render for DiffSurface {
         };
         let mut surface = v_flex()
             .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &LoadFile, window, cx| {
+                this.load_at_cursor(window, cx);
+            }))
             .size_full()
             .bg(colors.editor_background)
             .overflow_hidden();
-        if self.path.is_some() {
+        if self.path.is_some() || self.all.is_some() {
             surface = surface.child(self.render_header(cx));
         }
         surface.child(body.flex_1().min_h_0())

@@ -47,6 +47,7 @@ const NAMES: &[&str] = &[
     "review::Refresh",
     "review::ToggleFileTree",
     "review::ToggleAllFiles",
+    "review::LoadFile",
     "review::DumpState",
     "review::SaveInput",
     "review::CancelInput",
@@ -122,7 +123,7 @@ fn review_default_settings_are_off_with_the_documented_values(cx: &mut TestAppCo
         assert_eq!(settings.refresh_after_seconds, 60);
         assert_eq!(settings.eager_load_files, 40);
         assert_eq!(settings.collapse_changed_lines, 1500);
-        assert_eq!(settings.collapse_file_bytes, 1_000_000);
+        assert_eq!(settings.collapse_file_bytes, 1_048_576);
         assert_eq!(
             settings.generated_patterns,
             ["*.lock", "package-lock.json", "*.min.js", "*.snap"]

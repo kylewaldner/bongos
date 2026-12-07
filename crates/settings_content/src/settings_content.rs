@@ -2398,7 +2398,7 @@ pub struct ReviewSettingsContent {
     pub collapse_changed_lines: Option<u32>,
     /// A file with more bytes than this starts collapsed.
     ///
-    /// Default: 1000000
+    /// Default: 1048576
     pub collapse_file_bytes: Option<u64>,
     /// Glob patterns of generated files, which start collapsed.
     ///

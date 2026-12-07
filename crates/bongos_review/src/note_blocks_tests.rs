@@ -686,7 +686,7 @@ async fn the_file_list_counts_follow_the_notes_file(cx: &mut TestAppContext) {
     let (rig, cx) = rig(None, cx).await;
     let counts = |cx: &mut VisualTestContext| {
         rig.view.read_with(cx, |view, cx| {
-            view.files()
+            view.file_list()
                 .read(cx)
                 .file_rows()
                 .map(|row| row.notes)

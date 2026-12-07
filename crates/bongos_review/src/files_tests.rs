@@ -409,7 +409,7 @@ async fn the_tab_hosts_the_column_and_toggles_its_tree(cx: &mut TestAppContext) 
     assert_eq!(saved.file_list, ReviewFileList::Tree);
     assert_eq!(saved.layout, ReviewLayout::Bottom);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.files().read(cx).mode(), ReviewFileList::Tree);
+        assert_eq!(view.file_list().read(cx).mode(), ReviewFileList::Tree);
     });
 }
 
@@ -434,7 +434,7 @@ async fn the_tab_counts_the_notes_of_the_notes_file_on_disk(cx: &mut TestAppCont
     let view = open(notes_file, cx);
     view.read_with(cx, |view, cx| {
         let counts: Vec<usize> = view
-            .files()
+            .file_list()
             .read(cx)
             .file_rows()
             .map(|row| row.notes)
@@ -444,6 +444,11 @@ async fn the_tab_counts_the_notes_of_the_notes_file_on_disk(cx: &mut TestAppCont
 
     let missing = open(notes_dir.path().join("absent.md"), cx);
     missing.read_with(cx, |view, cx| {
-        assert!(view.files().read(cx).file_rows().all(|row| row.notes == 0));
+        assert!(
+            view.file_list()
+                .read(cx)
+                .file_rows()
+                .all(|row| row.notes == 0)
+        );
     });
 }

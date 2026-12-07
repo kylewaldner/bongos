@@ -32,6 +32,7 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use markdown::Markdown;
 
+use crate::collapse::CollapsePolicy;
 use crate::description::{Description, dump_description};
 use crate::diff::DiffSurface;
 use crate::files::{FileList, FileListEvent};
@@ -40,6 +41,9 @@ use crate::notes_relocation::{GitRelocator, Relocator};
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
 use crate::store::{HeadMoved, PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
+use crate::surface::{
+    HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface, Side,
+};
 use crate::threads_list::{ThreadsList, dump_threads};
 
 /// The width of the files column, in pixels.
@@ -285,6 +289,8 @@ pub struct ReviewView {
     diff: Option<Entity<DiffSurface>>,
     /// A file chosen that the diff has not been told about yet.
     pending_file: Option<PrFile>,
+    /// Whether the diff shows every file (`review: toggle all files`).
+    all_files: bool,
     clock: Arc<dyn Clock>,
     /// Where the notes of the pull request are kept, when the work store knows the task.
     notes_path: Option<PathBuf>,
@@ -303,6 +309,7 @@ pub struct ReviewView {
 }
 
 impl EventEmitter<ReviewViewEvent> for ReviewView {}
+impl EventEmitter<ReviewEvent> for ReviewView {}
 
 impl Focusable for ReviewView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -364,6 +371,7 @@ impl ReviewView {
             files,
             diff: None,
             pending_file: None,
+            all_files: false,
             clock,
             notes_path: notes_file,
             notes: None,
@@ -379,6 +387,8 @@ impl ReviewView {
             _files_subscription: files_subscription,
         };
         this.sync_description_markdown(cx);
+        let task_id = this.task_id.clone();
+        ReviewSurface::register(&task_id, cx.weak_entity(), cx);
         this
     }
 
@@ -386,6 +396,7 @@ impl ReviewView {
         cx.subscribe(files, |this, _, event: &FileListEvent, cx| {
             if let FileListEvent::FileChosen(chosen) = event {
                 this.pending_file = Some(chosen.file.clone());
+                cx.emit(ReviewEvent::FileFocused(chosen.file.path.clone()));
                 cx.notify();
             }
         })
@@ -397,6 +408,10 @@ impl ReviewView {
     ) -> Subscription {
         cx.subscribe(session, |this, _, event: &PrSessionEvent, cx| {
             if let PrSessionEvent::HeadMoved(moved) = event {
+                cx.emit(ReviewEvent::HeadMoved {
+                    old: moved.old.clone(),
+                    new: moved.new.clone(),
+                });
                 this.relocate_notes(moved.clone(), cx);
             }
             this.sync_description_markdown(cx);
@@ -642,8 +657,91 @@ impl ReviewView {
     }
 
     /// The files column.
-    pub fn files(&self) -> &Entity<FileList> {
+    pub fn file_list(&self) -> &Entity<FileList> {
         &self.files
+    }
+
+    /// The changed files of the pull request, in list order.
+    pub fn files(&self, cx: &App) -> Vec<PrFileSummary> {
+        self.pr_files(cx).iter().map(PrFileSummary::from).collect()
+    }
+
+    fn pr_files(&self, cx: &App) -> Vec<PrFile> {
+        self.session
+            .read(cx)
+            .data()
+            .map(|data| data.files.clone())
+            .unwrap_or_default()
+    }
+
+    /// The hunks of `path`; empty until the file is loaded in the diff.
+    pub fn hunks(&self, path: &str, cx: &App) -> Vec<HunkSummary> {
+        self.diff
+            .as_ref()
+            .map(|diff| diff.read(cx).hunks(path))
+            .unwrap_or_default()
+    }
+
+    /// Shows `target` in the diff: loads its file if needed, scrolls, puts the cursor there and
+    /// focuses the diff. When the file still has to load, the cursor moves when it is loaded.
+    pub fn reveal(
+        &mut self,
+        target: RevealTarget,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), RevealError> {
+        let file = self
+            .pr_files(cx)
+            .into_iter()
+            .find(|file| file.path == target.file)
+            .ok_or_else(|| RevealError::NoSuchFile(target.file.clone()))?;
+        let diff = self.diff.clone().ok_or(RevealError::NoDiff)?;
+        let path = target.file.clone();
+        diff.update(cx, |diff, cx| diff.reveal(file, target, window, cx))?;
+        cx.emit(ReviewEvent::FileFocused(path));
+        Ok(())
+    }
+
+    /// Whether the diff shows every file.
+    pub fn all_files(&self) -> bool {
+        self.all_files
+    }
+
+    /// `review: toggle all files`: switches the diff between the chosen file and every file.
+    pub fn toggle_all_files(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.all_files = !self.all_files;
+        let Some(diff) = self.diff.clone() else {
+            cx.notify();
+            return;
+        };
+        let files = self.pr_files(cx);
+        if self.all_files {
+            let policy = CollapsePolicy::from_settings(ReviewSettings::get_global(cx));
+            diff.update(cx, |diff, cx| diff.show_all(files, policy, window, cx));
+        } else {
+            let selected = self.files.read(cx).selected().map(str::to_string);
+            let file = selected.and_then(|path| files.into_iter().find(|file| file.path == path));
+            match file {
+                Some(file) => diff.update(cx, |diff, cx| diff.open_file(file, window, cx)),
+                None => {
+                    let session = self.session.clone();
+                    diff.update(cx, |diff, cx| diff.set_session(session, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// `review: expand context`: shows more unchanged lines around the hunk under the cursor.
+    pub fn expand_context(
+        &mut self,
+        count: u32,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if let Some(diff) = self.diff.clone() {
+            diff.update(cx, |diff, cx| diff.expand_context(count, window, cx));
+        }
     }
 
     pub fn layout(&self) -> ReviewLayout {
@@ -862,8 +960,23 @@ impl Render for ReviewView {
         if let Some(diff) = self.diff.clone()
             && let Some(file) = self.pending_file.take()
         {
+            let all_files = self.all_files;
             window.defer(cx, move |window, cx| {
-                diff.update(cx, |diff, cx| diff.open_file(file, window, cx));
+                diff.update(cx, |diff, cx| {
+                    if all_files {
+                        let target = RevealTarget {
+                            file: file.path.clone(),
+                            line: None,
+                            side: Side::Right,
+                            hunk: None,
+                        };
+                        if let Err(error) = diff.reveal(file, target, window, cx) {
+                            log::warn!("could not reveal the file: {error}");
+                        }
+                    } else {
+                        diff.open_file(file, window, cx);
+                    }
+                });
             });
         }
         let colors = cx.theme().colors().clone();
@@ -942,6 +1055,7 @@ impl Item for ReviewView {
                     diff.update(cx, |diff, cx| diff.set_notes_file(notes, cx));
                 }
                 this.diff = Some(diff);
+                cx.emit(ReviewEvent::Opened);
                 cx.notify();
             })
             .ok();
