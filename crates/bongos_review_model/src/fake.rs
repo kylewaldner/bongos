@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use crate::github::{GhError, GitHub, NewThread};
 use crate::github_parse::Operation;
 use crate::key::{PrKey, RefName};
-use crate::types::{Comment, PullRequest, StackEntry, Thread, Verdict};
+use crate::types::{Comment, PullRequest, StackEntry, Thread, ThreadState, Verdict};
 
 /// A write [`FakeGitHub`] applied, with its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +74,8 @@ struct State {
 ///   [`GhError::NotFound`] when nothing was. `fetch_stack` ignores its refs.
 /// - Every write succeeds and is appended to [`FakeGitHub::writes`]. A reply also adds its
 ///   comment, by the viewer, to the thread it answers when a set thread list holds it, so a later
-///   `fetch_threads` sees it.
+///   `fetch_threads` sees it. A resolve or unresolve sets the state of that thread the same way,
+///   and a new thread is added, with its comment by the viewer, to the list set for its key.
 /// - [`FakeGitHub::fail_next`] queues an error for an operation; the next call of that operation
 ///   takes it and fails with it. A failed write is not recorded, since it was not applied.
 /// - [`FakeGitHub::fail_next_after_applying`] queues an error that the next write of that
@@ -232,6 +233,50 @@ fn add_reply(state: &mut State, thread_id: &str, body: String) -> Comment {
     comment
 }
 
+/// Sets the state of the thread `thread_id`, wherever a set thread list holds it.
+fn set_thread_state(state: &mut State, thread_id: &str, resolved: bool) {
+    let wanted = if resolved {
+        ThreadState::Resolved
+    } else {
+        ThreadState::Open
+    };
+    for threads in state.threads.values_mut() {
+        if let Some(thread) = threads.iter_mut().find(|thread| thread.id == thread_id) {
+            thread.state = wanted;
+        }
+    }
+}
+
+/// Adds the thread `new`, with its one comment by the viewer, to the thread list set for `key`.
+fn add_thread(state: &mut State, key: &PrKey, new: &NewThread) {
+    let number = state.writes.len();
+    let comment = Comment {
+        id: format!("fake-comment-{number}"),
+        author: state
+            .viewer
+            .clone()
+            .unwrap_or_else(|| FAKE_VIEWER.to_string()),
+        body: new.body.clone(),
+        created_at: String::new(),
+        url: String::new(),
+        by_viewer: true,
+    };
+    if let Some(threads) = state.threads.get_mut(key) {
+        threads.push(Thread {
+            id: format!("fake-thread-{number}"),
+            path: new.path.clone(),
+            line: Some(new.line),
+            start_line: new.start_line,
+            original_line: Some(new.line),
+            side: new.side,
+            state: ThreadState::Open,
+            outdated: false,
+            diff_hunk: String::new(),
+            comments: vec![comment],
+        });
+    }
+}
+
 impl GitHub for FakeGitHub {
     fn auth_status(&self) -> BoxFuture<'static, Result<(), GhError>> {
         let mut state = self.state();
@@ -283,14 +328,21 @@ impl GitHub for FakeGitHub {
         thread_id: String,
         resolved: bool,
     ) -> BoxFuture<'static, Result<(), GhError>> {
-        self.write(RecordedWrite::SetResolved {
-            thread_id,
+        let write = RecordedWrite::SetResolved {
+            thread_id: thread_id.clone(),
             resolved,
+        };
+        self.write_with(write, move |state| {
+            set_thread_state(state, &thread_id, resolved)
         })
     }
 
     fn new_thread(&self, key: PrKey, thread: NewThread) -> BoxFuture<'static, Result<(), GhError>> {
-        self.write(RecordedWrite::NewThread { key, thread })
+        let write = RecordedWrite::NewThread {
+            key: key.clone(),
+            thread: thread.clone(),
+        };
+        self.write_with(write, move |state| add_thread(state, &key, &thread))
     }
 
     fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<(), GhError>> {

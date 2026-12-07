@@ -4,7 +4,7 @@ use crate::fake::{FakeGitHub, RecordedWrite};
 use crate::github::{GhError, GitHub, NewThread};
 use crate::github_parse::{Operation, parse_pr, parse_stack, parse_threads};
 use crate::key::{PrKey, RefName, parse_pr_ref};
-use crate::types::{Side, Verdict};
+use crate::types::{Side, ThreadState, Verdict};
 
 const PR: &str = include_str!("../test-fixtures/pr.json");
 const THREADS_PAGE1: &str = include_str!("../test-fixtures/threads_page1.json");
@@ -241,4 +241,42 @@ fn poisoned_lock_is_recovered() {
     assert!(panicked.is_err());
     assert_eq!(call(&fake, Operation::PrComment), Ok(()));
     assert_eq!(fake.writes().len(), 1);
+}
+
+#[test]
+fn a_resolve_sets_the_state_of_the_thread_a_later_fetch_sees() {
+    let fake = FakeGitHub::new();
+    fake.set_threads(
+        key(),
+        parse_threads(&format!("{THREADS_PAGE1}{THREADS_PAGE2}")).unwrap(),
+    );
+    let id = block_on(fake.fetch_threads(key())).unwrap()[0].id.clone();
+    block_on(fake.set_resolved(id.clone(), true)).unwrap();
+    let threads = block_on(fake.fetch_threads(key())).unwrap();
+    assert_eq!(threads[0].state, ThreadState::Resolved);
+    block_on(fake.set_resolved(id, false)).unwrap();
+    let threads = block_on(fake.fetch_threads(key())).unwrap();
+    assert_eq!(threads[0].state, ThreadState::Open);
+}
+
+#[test]
+fn a_new_thread_is_added_by_the_viewer_to_the_list_a_later_fetch_sees() {
+    let fake = FakeGitHub::new();
+    fake.set_threads(key(), Vec::new());
+    block_on(fake.new_thread(key(), new_thread())).unwrap();
+    let threads = block_on(fake.fetch_threads(key())).unwrap();
+    assert_eq!(threads.len(), 1);
+    let thread = &threads[0];
+    assert_eq!(
+        (
+            thread.path.as_str(),
+            thread.line,
+            thread.start_line,
+            thread.side
+        ),
+        ("src/export.rs", Some(42), Some(40), Side::Right)
+    );
+    assert_eq!(thread.state, ThreadState::Open);
+    assert!(thread.comments[0].by_viewer);
+    assert_eq!(thread.comments[0].body, "--flag");
 }
