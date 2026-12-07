@@ -35,7 +35,7 @@ struct Gate {
 }
 
 /// The fake GitHub, counting the calls of each operation, with an optional [`Gate`].
-struct Counted {
+pub(crate) struct Counted {
     inner: Arc<FakeGitHub>,
     calls: Mutex<HashMap<Operation, usize>>,
     gate: Mutex<Option<Gate>>,
@@ -46,7 +46,7 @@ impl Counted {
         *self.calls.lock().unwrap().entry(operation).or_default() += 1;
     }
 
-    fn calls(&self, operation: Operation) -> usize {
+    pub(crate) fn calls(&self, operation: Operation) -> usize {
         self.calls
             .lock()
             .unwrap()
@@ -189,7 +189,7 @@ pub(crate) fn simple_pr(fixture: &Fixture) -> String {
 pub(crate) struct Setup {
     pub(crate) fixture: Fixture,
     pub(crate) fake: Arc<FakeGitHub>,
-    client: Arc<Counted>,
+    pub(crate) client: Arc<Counted>,
     git_fetches: Arc<AtomicUsize>,
     clock: Arc<FakeClock>,
     cache: TempDir,
