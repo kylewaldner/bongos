@@ -1084,8 +1084,9 @@ impl ReviewView {
     fn note_head_moved(&mut self, moved: HeadMoved, cx: &mut gpui::Context<Self>) {
         // A second move before the diff is built again adds to the first: the banner keeps the
         // sha the tab last showed, and the marks of the earlier move stay.
+        // Once the diff was built again the earlier move is shown and the new one replaces it.
         let moved = match self.head_moved.take() {
-            Some(first) => {
+            Some(first) if self.rebuild_pending => {
                 let mut changed_files = first.changed_files;
                 changed_files.extend(moved.changed_files);
                 changed_files.sort();
@@ -1096,7 +1097,7 @@ impl ReviewView {
                     changed_files,
                 }
             }
-            None => moved,
+            _ => moved,
         };
         let paths = moved.changed_files.clone();
         self.files

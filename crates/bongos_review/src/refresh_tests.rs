@@ -172,6 +172,10 @@ async fn a_second_head_move_keeps_the_first_marks_and_the_first_old_sha(cx: &mut
     let third = "c1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     let mut data = moved_data();
     data.files.push(modified("b.rs"));
+    // An open note editor keeps the rebuild pending, so the first move is still unbuilt.
+    select_row(&rig.diff, 3, cx);
+    press("ctrl-c r a", cx);
+    cx.simulate_input("half-even");
 
     head_moves(&rig, cx);
     head_moves_with(&rig, data, NEW_HEAD, third, &["b.rs"], cx);
@@ -180,7 +184,7 @@ async fn a_second_head_move_keeps_the_first_marks_and_the_first_old_sha(cx: &mut
     assert_eq!(banners.len(), 1);
     assert_eq!(
         banners[0].text,
-        "The head moved from a1b2c3d to c1b2c3d: 2 files changed."
+        "The head moved from a1b2c3d to c1b2c3d: 2 files changed. The diff updates when you close the editor."
     );
     let changed: Vec<String> = rows_changed(&rig, cx)
         .into_iter()
@@ -188,6 +192,41 @@ async fn a_second_head_move_keeps_the_first_marks_and_the_first_old_sha(cx: &mut
         .map(|(path, _, _)| path)
         .collect();
     assert_eq!(changed, ["a.rs", "b.rs"]);
+}
+
+#[gpui::test]
+async fn a_head_move_after_a_rebuild_replaces_the_marks_and_the_old_sha(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(&notes_text(&[]), cx).await;
+    install_source(
+        &rig.diff,
+        vec![("a.rs", pair(BASE_TEXT, HEAD_TEXT))],
+        &[],
+        cx,
+    );
+    let third = "c1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    let mut data = moved_data();
+    data.files.push(modified("b.rs"));
+
+    // No editor is open, so the first move is rebuilt at once.
+    head_moves(&rig, cx);
+    assert!(!rig.view.read_with(cx, |view, cx| view.rebuild_waiting(cx)));
+    rig.view.update(cx, |view, cx| {
+        view.file_list()
+            .update(cx, |list, cx| list.set_viewed("a.rs", true, cx))
+    });
+    head_moves_with(&rig, data, NEW_HEAD, third, &["b.rs"], cx);
+
+    let banners = banners(&rig, cx);
+    assert_eq!(banners.len(), 1);
+    assert_eq!(
+        banners[0].text,
+        "The head moved from b1b2c3d to c1b2c3d: 1 file changed."
+    );
+    assert_eq!(
+        rows_changed(&rig, cx),
+        [("a.rs".into(), false, true), ("b.rs".into(), true, false)],
+        "only the second move's file is marked, the viewed mark of the other stays"
+    );
 }
 
 #[gpui::test]
