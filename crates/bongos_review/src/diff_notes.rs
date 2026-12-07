@@ -16,21 +16,25 @@
 //! `review: reply` opens the same kind of editor block under the block of a thread; its `C-c C-c`
 //! posts the reply through [`crate::writes::post_with_confirm`] and, once posted, the thread shows
 //! the reply in place. Anything short of a post keeps the typed text in the editor.
+//!
+//! `review: post note` posts the note nearest to the cursor, after a question, as a new thread or
+//! a pull request comment, and records its address in the note ([`post_note`]).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bongos_review_model::{
-    NewNote, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NoteStatus,
-    SNIPPET_MAX_LINES, Side, Thread, effective_status, side_word,
+    Clock, NewNote, Note, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NoteStatus,
+    NotesDoc, SNIPPET_MAX_LINES, Side, Thread, effective_status, side_word,
 };
 use collections::HashSet;
 use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId};
 use editor::{Anchor, MultiBufferSnapshot, ToPoint as _};
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Subscription, Window};
 use language::Point;
 use multi_buffer::MultiBufferRow;
 use settings::Settings as _;
+use workspace::Workspace;
 
 use crate::actions::{OFF_MESSAGE, show_toast};
 use crate::diff::{DiffSurface, Shown};
@@ -39,7 +43,11 @@ use crate::note_blocks::{
 };
 use crate::notes_file::{NotesFile, NotesFileError, NotesFileEvent};
 use crate::settings::ReviewSettings;
-use crate::writes::{WriteOutcome, post_with_confirm, reply_title, reply_write};
+use crate::store::PrData;
+use crate::writes::{
+    Write, WriteOutcome, WritePrepare, WriteTarget, note_write, post_with_confirm, posting_time,
+    reply_title, reply_write,
+};
 
 /// What a note being added is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -428,11 +436,48 @@ impl DiffSurface {
             return false;
         };
         let doc = notes.read(cx).doc();
+        let Some(index) = self.note_near_cursor(&doc, true, cx) else {
+            return false;
+        };
+        let (Some(note), Some(target)) = (doc.note(index), doc.note_ref(index)) else {
+            return false;
+        };
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let rows = RowMap::new(&snapshot);
+        let stale = effective_status(note) == NoteStatus::Stale;
+        let Some(placement) = self.placement_of(note.anchor(), stale, &snapshot, &rows, cx) else {
+            return false;
+        };
+        let title = match note.anchor() {
+            NoteAnchor::Pr => "edit the note on the pull request".to_string(),
+            anchor => format!("edit note on {anchor}"),
+        };
+        self.open_input(
+            InputKind::Edit(target),
+            title,
+            note.body(),
+            placement,
+            window,
+            cx,
+        );
+        true
+    }
+
+    /// The index in `doc` of the note nearest to the cursor among the notes shown with the open
+    /// file (its line notes and the pull request notes): a line note whose range holds the cursor
+    /// line first, then by distance in lines on the cursor's side, then the pull request notes.
+    /// `editable` leaves out the posted and posting notes.
+    fn note_near_cursor(
+        &self,
+        doc: &NotesDoc,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         let cursor = self.cursor_lines(cx);
         let mut best: Option<(u32, usize)> = None;
         for (index, note) in doc.notes().iter().enumerate() {
             let status = effective_status(note);
-            if matches!(status, NoteStatus::Posted(_) | NoteStatus::Posting(_)) {
+            if editable && matches!(status, NoteStatus::Posted(_) | NoteStatus::Posting(_)) {
                 continue;
             }
             let distance = match (note.anchor(), &cursor) {
@@ -466,31 +511,7 @@ impl DiffSurface {
                 best = Some((distance, index));
             }
         }
-        let Some((_, index)) = best else {
-            return false;
-        };
-        let (Some(note), Some(target)) = (doc.note(index), doc.note_ref(index)) else {
-            return false;
-        };
-        let snapshot = self.multibuffer.read(cx).snapshot(cx);
-        let rows = RowMap::new(&snapshot);
-        let stale = effective_status(note) == NoteStatus::Stale;
-        let Some(placement) = self.placement_of(note.anchor(), stale, &snapshot, &rows, cx) else {
-            return false;
-        };
-        let title = match note.anchor() {
-            NoteAnchor::Pr => "edit the note on the pull request".to_string(),
-            anchor => format!("edit note on {anchor}"),
-        };
-        self.open_input(
-            InputKind::Edit(target),
-            title,
-            note.body(),
-            placement,
-            window,
-            cx,
-        );
-        true
+        best.map(|(_, index)| index)
     }
 
     fn head_sha(&self, cx: &Context<Self>) -> Option<String> {
@@ -762,4 +783,244 @@ impl DiffSurface {
         })
         .detach();
     }
+}
+
+/// What `review: post note` says about an empty note.
+pub const NOTHING_TO_POST: &str = "This note is empty: nothing to post.";
+
+/// Why the note `note` cannot be posted now, if it cannot; checked before any question. `data`
+/// is the copy of the pull request the view shows. Only a draft or checked note with a body is
+/// posted, and a line note only while its file is in the diff at the head it was written for.
+pub(crate) fn post_refusal(note: &Note, data: Option<&PrData>) -> Option<String> {
+    let re_anchor = |why: &str| {
+        format!("Nothing was posted: {why}; re-anchor first (`e` on the note). Your note is kept.")
+    };
+    match effective_status(note) {
+        NoteStatus::Draft | NoteStatus::Checked => {}
+        NoteStatus::Posted(url) => {
+            return Some(format!(
+                "This note is already posted ({url}); it is not posted twice."
+            ));
+        }
+        NoteStatus::Posting(_) => {
+            return Some(
+                "This note is being posted; wait for it to finish, or run `review: refresh`."
+                    .to_string(),
+            );
+        }
+        NoteStatus::Stale => return Some(re_anchor("this note's lines left the diff")),
+        NoteStatus::Discarded => {
+            return Some("This note is discarded: nothing to post.".to_string());
+        }
+    }
+    if note.body().trim().is_empty() {
+        return Some(NOTHING_TO_POST.to_string());
+    }
+    let NoteAnchor::Line {
+        path, side, sha, ..
+    } = note.anchor()
+    else {
+        return None;
+    };
+    let Some(data) = data else {
+        return Some(
+            "Nothing was posted: the pull request is not loaded yet; run `review: refresh` first."
+                .to_string(),
+        );
+    };
+    let in_diff = data
+        .files
+        .iter()
+        .any(|file| file.path == *path || file.old_path.as_deref() == Some(path.as_str()));
+    if !in_diff {
+        return Some(re_anchor("this note's file is no longer in the diff"));
+    }
+    if *side == Side::Right && *sha != data.pr.head_oid {
+        return Some(re_anchor("this note was written on an older commit"));
+    }
+    None
+}
+
+/// A post of a note, ready for its question: the write, and what its end writes in.
+pub(crate) struct NotePost {
+    write: Write<String>,
+    notes: Entity<NotesFile>,
+    /// The id the note was marked `posting` under, and the mark's time, once marked.
+    marked: Arc<Mutex<Option<(String, String)>>>,
+}
+
+impl DiffSurface {
+    /// The post of the note nearest to the cursor, or why there is none. `None` when the diff
+    /// does not show a file, so there is nothing to say. The note is not marked yet: the write's
+    /// [`Write::prepare`] marks it `posting <time>` (time from `clock`) once `y` was answered.
+    pub(crate) fn note_post(
+        &mut self,
+        clock: Arc<dyn Clock>,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<NotePost, String>> {
+        if !ReviewSettings::get_global(cx).enabled {
+            return Some(Err(OFF_MESSAGE.to_string()));
+        }
+        if !matches!(self.shown, Shown::Diff) {
+            return None;
+        }
+        let Some(notes) = self.notes_ui.notes.clone() else {
+            return Some(Err(
+                "There is no notes file, so there is no note to post.".to_string()
+            ));
+        };
+        let doc = notes.read(cx).doc();
+        let Some(index) = self.note_near_cursor(&doc, false, cx) else {
+            return Some(Err("There is no note here to post.".to_string()));
+        };
+        let (note, note_ref) = (doc.note(index)?, doc.note_ref(index)?);
+        let data = self.session.read(cx).data();
+        if let Some(reason) = post_refusal(note, data.as_deref()) {
+            return Some(Err(reason));
+        }
+        let key = self.session.read(cx).key().clone();
+        let name = match note.id() {
+            Some(id) => id.to_string(),
+            None => format!("#{index} {}", note.heading()),
+        };
+        let commit = data
+            .map(|data| data.pr.head_oid.clone())
+            .unwrap_or_default();
+        let marked: Arc<Mutex<Option<(String, String)>>> = Arc::default();
+        let prepare: WritePrepare = Box::new({
+            let notes = notes.clone();
+            let marked = marked.clone();
+            move |cx: &mut App| {
+                let time = posting_time(clock.now());
+                let written = notes.update(cx, |notes, cx| {
+                    notes.begin_posting(note_ref, time.clone(), cx)
+                });
+                cx.spawn(async move |_| match written.await {
+                    Ok(id) => {
+                        *lock(&marked) = Some((id, time));
+                        Ok(())
+                    }
+                    Err(NotesFileError::Edit(
+                        NoteEditError::TargetMismatch { .. } | NoteEditError::NoSuchNote { .. },
+                    )) => Err(
+                        "Nothing was posted: the note changed in notes.md since the \
+                               command; run `review: post note` again."
+                            .to_string(),
+                    ),
+                    Err(error) => Err(format!(
+                        "Nothing was posted: the note could not be marked as posting ({error})."
+                    )),
+                })
+            }
+        });
+        let write = note_write(
+            WriteTarget::note(key, &name),
+            note.anchor().clone(),
+            commit,
+            note.body().to_string(),
+            prepare,
+        );
+        Some(Ok(NotePost {
+            write,
+            notes,
+            marked,
+        }))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `review: post note` on the diff `diff` of the active Review tab: posts the note nearest to the
+/// cursor through [`post_with_confirm`], as a new thread on its lines at the head the view shows,
+/// or as a comment on the pull request for a pull request note. Only this command, run by the
+/// user, posts a note; no other command sends a draft. Refusals, failures and the address of a
+/// post are shown as toasts:
+///
+/// - A note that cannot be posted ([`post_refusal`]) is refused before the question, as is every
+///   write while the GitHub CLI is not ready.
+/// - On `y` the note is marked `posting <time>` (time from `clock`), then posted once, its body
+///   unchanged.
+/// - Success writes `posted <url>`. A failure, or an outcome GitHub could not confirm, returns the
+///   note to draft and says why. A crash in between leaves `posting`, which the next refresh
+///   settles.
+pub(crate) fn post_note(
+    workspace: &mut Workspace,
+    diff: &Entity<DiffSurface>,
+    clock: Arc<dyn Clock>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let post = match diff.update(cx, |diff, cx| diff.note_post(clock, cx)) {
+        None => return,
+        Some(Err(reason)) => {
+            show_toast(workspace, reason, cx);
+            return;
+        }
+        Some(Ok(post)) => post,
+    };
+    let NotePost {
+        write,
+        notes,
+        marked,
+    } = post;
+    let posted = post_with_confirm(write, workspace, window, cx);
+    cx.spawn(async move |workspace, cx| {
+        let outcome = posted.await;
+        let show = |message: String, cx: &mut AsyncApp| {
+            workspace
+                .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                .ok();
+        };
+        let mark = lock(&marked).take();
+        let Some((id, time)) = mark else {
+            // The note was never marked, so nothing was sent: declined, refused or not marked.
+            match outcome {
+                WriteOutcome::Declined => {}
+                WriteOutcome::Refused(message)
+                | WriteOutcome::Failed(message)
+                | WriteOutcome::Unknown(message) => show(message, cx),
+                WriteOutcome::Posted(url) => {
+                    log::error!("a note was posted without its posting mark: {url}");
+                }
+            }
+            return;
+        };
+        let (state, message) = match outcome {
+            WriteOutcome::Posted(url) => {
+                let message = format!("Posted the note: {url}");
+                (NoteState::Posted(url), message)
+            }
+            WriteOutcome::Failed(message)
+            | WriteOutcome::Unknown(message)
+            | WriteOutcome::Refused(message) => (
+                NoteState::Draft,
+                format!("{message} The note is a draft again."),
+            ),
+            WriteOutcome::Declined => (NoteState::Draft, String::new()),
+        };
+        let posted_url = match &state {
+            NoteState::Posted(url) => Some(url.clone()),
+            _ => None,
+        };
+        let written = notes.update(cx, |notes, cx| notes.finish_posting(id, time, state, cx));
+        let message = match (written.await, posted_url) {
+            (Ok(_), _) => message,
+            (Err(error), Some(url)) => format!(
+                "Posted the note ({url}), but notes.md could not record it ({error}); the next \
+                 refresh records it."
+            ),
+            (Err(error), None) => format!(
+                "{message} notes.md could not be updated ({error}); the next refresh returns the \
+                 note to draft."
+            ),
+        };
+        if !message.is_empty() {
+            show(message, cx);
+        }
+    })
+    .detach();
 }

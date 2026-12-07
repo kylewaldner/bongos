@@ -325,8 +325,10 @@ impl FileList {
         let task_id = session.read(cx).task_id().to_string();
         let state = state_store.load(&task_id, ReviewSettings::get_global(cx));
         let subscription = cx.subscribe(&session, |this, _, event: &PrSessionEvent, cx| {
-            let _ = event;
-            this.data_changed(cx);
+            // A fetch follows the update that already changed the copy.
+            if *event != PrSessionEvent::Fetched {
+                this.data_changed(cx);
+            }
         });
         let mut list = Self {
             session,
