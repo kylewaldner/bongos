@@ -484,6 +484,26 @@
       "ctrl-c n o": "notes::OpenDefault",
       "ctrl-c n d": "notes::SetDefault",
       "ctrl-c n i": "notes::InsertReference",
+      // Review (C-c r): the commands act on the active Review tab. The others are in the command
+      // palette until they are bound.
+      "ctrl-c r a": "review::AddNote", // a note on the line or the selected lines
+      "ctrl-c r A": "review::AddPrNote", // a note on the whole pull request
+    },
+  },
+  {
+    // The diff of the Review tab, not a note being typed in it (`ReviewInput` is the editor of a
+    // note, so these keys are letters there).
+    "context": "ReviewDiff && !ReviewInput",
+    "bindings": {
+      "e": "review::EditNote",
+    },
+  },
+  {
+    // A note being typed in the diff: C-c C-c saves it and C-c C-k throws it away.
+    "context": "ReviewInput",
+    "bindings": {
+      "ctrl-c ctrl-c": "review::SaveInput",
+      "ctrl-c ctrl-k": "review::CancelInput",
     },
   },
   {
