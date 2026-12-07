@@ -33,7 +33,7 @@ use crate::start_dialog::{
 use crate::store::PrData;
 use crate::store_tests::pull_request;
 
-const TASK: &str = "review-leaf";
+pub(crate) const TASK: &str = "review-leaf";
 const CONFIGURED: [&str; 3] = ["explain PR", "PR risk findings", "full PR review"];
 
 const DEFINITION: &str = r#"
@@ -79,12 +79,12 @@ fn git(config: &Path, dir: &Path, args: &[&str]) -> String {
 
 /// A repository with two commits on `main` and a linked worktree `review-2` at the first, with
 /// the head recorded as a review start records it.
-struct Repo {
+pub(crate) struct Repo {
     _temp: TempDir,
     config: PathBuf,
-    worktree: PathBuf,
-    first: String,
-    second: String,
+    pub(crate) worktree: PathBuf,
+    pub(crate) first: String,
+    pub(crate) second: String,
 }
 
 impl Repo {
@@ -205,12 +205,24 @@ fn find<'a>(task: &'a mut Task, dir: &Path) -> Option<&'a mut Task> {
 }
 
 /// Task writes kept in memory.
-struct MemoryWrites {
+pub(crate) struct MemoryWrites {
     tree: Mutex<WorkTree>,
 }
 
 impl MemoryWrites {
-    fn todos(&self) -> Vec<(String, TodoState)> {
+    /// Sets the state of the todo `name` of the review leaf.
+    pub(crate) fn set_todo(&self, name: &str, state: TodoState) {
+        let mut tree = self.tree.lock().unwrap();
+        let dir = tree.task_by_id(TASK).unwrap().dir.clone();
+        let task = find(&mut tree.projects[0].task, &dir).unwrap();
+        for todo in &mut task.file.as_mut().unwrap().todos {
+            if todo.name == name {
+                todo.state = state;
+            }
+        }
+    }
+
+    pub(crate) fn todos(&self) -> Vec<(String, TodoState)> {
         let tree = self.tree.lock().unwrap();
         tree.task_by_id(TASK)
             .unwrap()
@@ -285,10 +297,10 @@ impl RunWorktrees for DirWorktrees {
     }
 }
 
-struct World {
-    repo: Repo,
-    writes: Arc<MemoryWrites>,
-    engine: WorkflowEngine,
+pub(crate) struct World {
+    pub(crate) repo: Repo,
+    pub(crate) writes: Arc<MemoryWrites>,
+    pub(crate) engine: WorkflowEngine,
     worktree_error: Arc<Mutex<Option<WorktreeError>>>,
     _definitions: TempDir,
 }
@@ -302,7 +314,7 @@ fn write_definition(profile: &Path, name: &str) {
 
 /// A review leaf with its worktree (when `with_worktree`) and an engine over the scripted runner
 /// whose definitions are the three review workflows.
-fn world(with_worktree: bool, cx: &mut TestAppContext) -> World {
+pub(crate) fn world(with_worktree: bool, cx: &mut TestAppContext) -> World {
     let repo = Repo::new();
     let definitions = TempDir::new().unwrap();
     let root = definitions.path().canonicalize().unwrap();
