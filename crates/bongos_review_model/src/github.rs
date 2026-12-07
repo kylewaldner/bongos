@@ -132,8 +132,14 @@ pub trait GitHub: Send + Sync {
         thread_id: String,
         resolved: bool,
     ) -> BoxFuture<'static, Result<(), GhError>>;
-    fn new_thread(&self, key: PrKey, thread: NewThread) -> BoxFuture<'static, Result<(), GhError>>;
-    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<(), GhError>>;
+    /// Starts a review thread and returns the address of its first comment.
+    fn new_thread(
+        &self,
+        key: PrKey,
+        thread: NewThread,
+    ) -> BoxFuture<'static, Result<String, GhError>>;
+    /// Comments on the pull request's conversation and returns the comment's address.
+    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<String, GhError>>;
     fn submit_review(
         &self,
         key: PrKey,

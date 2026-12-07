@@ -76,6 +76,8 @@ mod notes_file_tests;
 #[cfg(test)]
 mod objects_tests;
 #[cfg(test)]
+mod post_note_tests;
+#[cfg(test)]
 mod snapshots_tests;
 #[cfg(test)]
 mod start_dialog_tests;

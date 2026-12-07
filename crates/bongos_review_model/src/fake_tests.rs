@@ -48,8 +48,8 @@ fn call(fake: &FakeGitHub, operation: Operation) -> Result<(), GhError> {
             block_on(fake.reply("PRRT_1".to_string(), "@/etc/passwd".to_string())).map(drop)
         }
         Operation::SetResolved => block_on(fake.set_resolved("PRRT_1".to_string(), true)),
-        Operation::NewThread => block_on(fake.new_thread(key(), new_thread())),
-        Operation::PrComment => block_on(fake.pr_comment(key(), "--flag".to_string())),
+        Operation::NewThread => block_on(fake.new_thread(key(), new_thread())).map(drop),
+        Operation::PrComment => block_on(fake.pr_comment(key(), "--flag".to_string())).map(drop),
         Operation::SubmitReview => block_on(fake.submit_review(
             key(),
             "3f2c1a9b".to_string(),
@@ -187,6 +187,36 @@ fn writes_are_recorded_in_call_order() {
             },
         ]
     );
+}
+
+#[test]
+fn a_new_thread_is_read_back_with_the_viewers_comment_at_its_address() {
+    let fake = scripted();
+    let before = block_on(fake.fetch_threads(key())).unwrap().len();
+    let url = block_on(fake.new_thread(key(), new_thread())).unwrap();
+    let threads = block_on(fake.fetch_threads(key())).unwrap();
+    assert_eq!(threads.len(), before + 1);
+    let thread = threads.last().unwrap();
+    assert_eq!(
+        (thread.path.as_str(), thread.line, thread.side),
+        ("src/export.rs", Some(42), Side::Right)
+    );
+    assert_eq!(thread.start_line, Some(40));
+    let comment = &thread.comments[0];
+    assert!(comment.by_viewer);
+    assert_eq!(comment.body, "--flag");
+    assert_eq!(comment.url, url);
+    assert!(
+        url.starts_with("https://github.com/acme/billing/pull/418#"),
+        "{url}"
+    );
+
+    let other = block_on(fake.pr_comment(key(), "hello".to_string())).unwrap();
+    assert!(
+        other.starts_with("https://github.com/acme/billing/pull/418#"),
+        "{other}"
+    );
+    assert_ne!(other, url);
 }
 
 #[test]
