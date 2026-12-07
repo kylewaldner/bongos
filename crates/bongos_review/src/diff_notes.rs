@@ -23,21 +23,28 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use bongos_minibuffer::{ReadKey, read_key, yes_or_no};
 use bongos_review_model::{
     Clock, NewNote, Note, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NoteStatus,
-    NotesDoc, SNIPPET_MAX_LINES, Side, Thread, effective_status, side_word,
+    NotesDoc, SNIPPET_MAX_LINES, Side, Thread, TransitionError, effective_status, side_word,
 };
 use collections::HashSet;
 use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId};
-use editor::{Anchor, MultiBufferSnapshot, ToPoint as _};
-use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Subscription, Window};
+use editor::scroll::Autoscroll;
+use editor::{Anchor, MultiBufferSnapshot, SelectionEffects, ToPoint as _};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, Subscription, Task, WeakEntity, Window,
+};
 use language::Point;
 use multi_buffer::MultiBufferRow;
 use settings::Settings as _;
-use workspace::Workspace;
+use workspace::{OpenOptions, Workspace};
 
 use crate::actions::{OFF_MESSAGE, show_toast};
 use crate::diff::{DiffSurface, Shown};
+use crate::surface::RevealTarget;
+use crate::view::ReviewView;
+use crate::writes::PROMPT_HOST;
 use crate::note_blocks::{
     NoteBlockData, NoteInputEvent, NoteInputView, heading_of, render_note_block,
 };
@@ -492,7 +499,10 @@ impl DiffSurface {
                     Some(cursor),
                 ) if Some(path.as_str()) == self.path.as_deref() => {
                     let last = end_line.unwrap_or(*line);
-                    if *side != cursor.side {
+                    if status == NoteStatus::Stale {
+                        // A stale note is shown at the top of the file, not at its old lines.
+                        cursor.line.saturating_sub(1)
+                    } else if *side != cursor.side {
                         u32::MAX / 2
                     } else if (*line..=last).contains(&cursor.line) {
                         0
@@ -512,6 +522,141 @@ impl DiffSurface {
             }
         }
         best.map(|(_, index)| index)
+    }
+
+    /// The note nearest to the cursor, for the commands that act on a note: the notes file, the
+    /// note's identity and what it counts as. `editable` leaves out posted and posting notes.
+    fn note_at_point(&mut self, editable: bool, cx: &mut Context<Self>) -> Option<NoteAtPoint> {
+        if !matches!(self.shown, Shown::Diff) {
+            return None;
+        }
+        let notes = self.notes_ui.notes.clone()?;
+        let doc = notes.read(cx).doc();
+        let index = self.note_near_cursor(&doc, editable, cx)?;
+        let note = doc.note(index)?;
+        Some(NoteAtPoint {
+            notes,
+            target: doc.note_ref(index)?,
+            status: effective_status(note),
+            heading: note.heading().to_string(),
+        })
+    }
+
+    /// The note `e` is on when it is stale, with the anchor of the lines at the cursor (none when
+    /// the cursor is on no line). `None` for any other note, or while an editor is open.
+    fn stale_note_at_point(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(NoteAtPoint, Option<NoteAnchor>)> {
+        if self.notes_ui.input.is_some() {
+            return None;
+        }
+        let found = self.note_at_point(true, cx)?;
+        if found.status != NoteStatus::Stale {
+            return None;
+        }
+        let anchor = self.anchor_at_point(cx);
+        Some((found, anchor))
+    }
+
+    /// The anchor of the lines at the cursor, at the head the view shows.
+    fn anchor_at_point(&mut self, cx: &mut Context<Self>) -> Option<NoteAnchor> {
+        let path = self.path.clone()?;
+        let sha = self.head_sha(cx)?;
+        let lines = self.cursor_lines(cx)?;
+        Some(NoteAnchor::Line {
+            path,
+            line: lines.line,
+            end_line: lines.end_line,
+            side: lines.side,
+            sha,
+        })
+    }
+
+    /// The row of the multibuffer a note's block sits under: the top for a note on the pull
+    /// request or a stale one, none for a note on another file.
+    fn note_row(&self, note: &Note, rows: &RowMap) -> Option<u32> {
+        match note.anchor() {
+            NoteAnchor::Pr => Some(0),
+            NoteAnchor::Line {
+                path,
+                line,
+                end_line,
+                side,
+                ..
+            } => {
+                if Some(path.as_str()) != self.path.as_deref() {
+                    return None;
+                }
+                if effective_status(note) == NoteStatus::Stale {
+                    return Some(0);
+                }
+                let last = end_line.unwrap_or(*line);
+                Some(rows.row_at_or_before(*side, last).map_or(0, |row| row.0))
+            }
+        }
+    }
+
+    /// `review: next note` and `review: previous note` inside the shown file: moves the cursor
+    /// `delta` note blocks on (back when negative), or to the last one that is there. Gives
+    /// whether the cursor moved; it does not wrap.
+    pub(crate) fn step_note(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.shown, Shown::Diff) {
+            return false;
+        }
+        let Some(notes) = self.notes_ui.notes.clone() else {
+            return false;
+        };
+        let doc = notes.read(cx).doc();
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let rows = RowMap::new(&snapshot);
+        let mut stops: Vec<u32> = doc
+            .notes()
+            .iter()
+            .filter_map(|note| self.note_row(note, &rows))
+            .collect();
+        stops.sort_unstable();
+        stops.dedup();
+        let rhs = self.editor.read(cx).rhs_editor().clone();
+        let current = rhs
+            .read(cx)
+            .selections
+            .newest_anchor()
+            .head()
+            .to_point(&snapshot)
+            .row;
+        let steps = delta.unsigned_abs().max(1) - 1;
+        let target = if delta >= 0 {
+            let ahead: Vec<u32> = stops.into_iter().filter(|row| *row > current).collect();
+            ahead.get(steps).or(ahead.last()).copied()
+        } else {
+            let behind: Vec<u32> = stops
+                .into_iter()
+                .rev()
+                .filter(|row| *row < current)
+                .collect();
+            behind.get(steps).or(behind.last()).copied()
+        };
+        let Some(row) = target else {
+            return false;
+        };
+        let point = Point::new(row, 0);
+        rhs.update(cx, |editor, cx| {
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()),
+                window,
+                cx,
+                |selections| selections.select_ranges([point..point]),
+            );
+        });
+        let handle = gpui::Focusable::focus_handle(rhs.read(cx), cx);
+        window.focus(&handle, cx);
+        true
     }
 
     fn head_sha(&self, cx: &Context<Self>) -> Option<String> {
@@ -1023,4 +1168,261 @@ pub(crate) fn post_note(
         }
     })
     .detach();
+}
+
+/// The note a local command acts on: the nearest to the cursor.
+pub(crate) struct NoteAtPoint {
+    notes: Entity<NotesFile>,
+    target: NoteRef,
+    status: NoteStatus,
+    heading: String,
+}
+
+/// Waits for a write of the notes file and shows `ok` of its result as a toast (none when it is
+/// empty), or the error.
+fn report<T: 'static>(
+    workspace: WeakEntity<Workspace>,
+    written: Task<Result<T, NotesFileError>>,
+    ok: impl FnOnce(T) -> String + 'static,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let message = match written.await {
+            Ok(value) => ok(value),
+            Err(error) => format!("Could not update notes.md: {error}. Nothing was changed."),
+        };
+        if !message.is_empty() {
+            workspace
+                .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                .ok();
+        }
+    })
+    .detach();
+}
+
+/// `review: delete note`: discards the note nearest to the cursor (its text shows struck
+/// through). On a note that is already discarded it asks first and then removes the note from
+/// the notes file. A note being posted or already posted is refused.
+pub(crate) fn delete_note(
+    workspace: &mut Workspace,
+    diff: &Entity<DiffSurface>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(found) = diff.update(cx, |diff, cx| diff.note_at_point(false, cx)) else {
+        show_toast(workspace, "There is no note here to delete.".to_string(), cx);
+        return;
+    };
+    let NoteAtPoint {
+        notes,
+        target,
+        status,
+        heading,
+    } = found;
+    let weak = cx.entity().downgrade();
+    match status.discard() {
+        Ok(_) => {
+            let written = notes.update(cx, |notes, cx| {
+                notes.apply(
+                    NoteEdit::SetState {
+                        target,
+                        state: NoteState::Discarded,
+                    },
+                    cx,
+                )
+            });
+            report(weak, written, |()| String::new(), cx);
+        }
+        Err(TransitionError::AlreadyDiscarded) => {
+            let prompt = format!("Remove this discarded note from notes.md? “{heading}” ");
+            yes_or_no(
+                workspace,
+                PROMPT_HOST,
+                prompt,
+                false,
+                move |yes, _window, cx| {
+                    if yes {
+                        let written = notes
+                            .update(cx, |notes, cx| notes.apply(NoteEdit::Remove { target }, cx));
+                        report(weak, written, |()| String::new(), cx);
+                    }
+                },
+                window,
+                cx,
+            );
+        }
+        Err(error) => show_toast(workspace, format!("Nothing was discarded: {error}."), cx),
+    }
+}
+
+/// `review: prune notes`: removes every discarded note from the notes file in one write.
+pub(crate) fn prune_notes(
+    workspace: &mut Workspace,
+    diff: &Entity<DiffSurface>,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(notes) = diff.read(cx).notes_file().cloned() else {
+        show_toast(workspace, "There is no notes file to prune.".to_string(), cx);
+        return;
+    };
+    let written = notes.update(cx, |notes, cx| notes.prune_discarded(cx));
+    let weak = cx.entity().downgrade();
+    report(
+        weak,
+        written,
+        |removed| match removed {
+            0 => "There are no discarded notes to prune.".to_string(),
+            1 => "Pruned 1 discarded note.".to_string(),
+            many => format!("Pruned {many} discarded notes."),
+        },
+        cx,
+    );
+}
+
+/// `review: open notes file`: opens the notes file of the pull request in an editor.
+pub(crate) fn open_notes_file(
+    workspace: &mut Workspace,
+    diff: &Entity<DiffSurface>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(path) = diff
+        .read(cx)
+        .notes_file()
+        .map(|notes| notes.read(cx).path().to_path_buf())
+    else {
+        show_toast(workspace, "There is no notes file.".to_string(), cx);
+        return;
+    };
+    let opened = workspace.open_abs_path(path, OpenOptions::default(), window, cx);
+    cx.spawn(async move |workspace, cx| {
+        if let Err(error) = opened.await {
+            let message = format!("Could not open the notes file: {error:#}");
+            workspace
+                .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                .ok();
+        }
+    })
+    .detach();
+}
+
+/// `review: edit note`. On a stale note it asks what to do instead: `r` re-anchors the note at the
+/// lines at the cursor (at the head the view shows, and a draft again), `p` makes it a note on the
+/// pull request, `d` discards it; any other key leaves it. On any other note it opens the editor.
+pub(crate) fn edit_note(
+    workspace: &mut Workspace,
+    diff: &Entity<DiffSurface>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((found, anchor)) = diff.update(cx, |diff, cx| diff.stale_note_at_point(cx)) else {
+        diff.update(cx, |diff, cx| diff.edit_note(window, cx));
+        return;
+    };
+    let NoteAtPoint { notes, target, .. } = found;
+    let weak = cx.entity().downgrade();
+    let prompt = ReadKey::new(
+        PROMPT_HOST,
+        "This note is stale: its lines left the diff. Re-anchor at point, make it a PR note, or discard? ",
+    )
+    .key('r', "re-anchor here")
+    .key('p', "pr note")
+    .key('d', "discard")
+    .on_answer(move |key, _window, cx| {
+        let written = match key {
+            'r' => {
+                let Some(anchor) = anchor else {
+                    weak.update(cx, |workspace, cx| {
+                        show_toast(
+                            workspace,
+                            "Nothing was changed: the cursor is not on a line of the diff."
+                                .to_string(),
+                            cx,
+                        )
+                    })
+                    .ok();
+                    return;
+                };
+                notes.update(cx, |notes, cx| notes.move_note(target, anchor, cx))
+            }
+            'p' => notes.update(cx, |notes, cx| notes.move_note(target, NoteAnchor::Pr, cx)),
+            'd' => notes.update(cx, |notes, cx| {
+                notes.apply(
+                    NoteEdit::SetState {
+                        target,
+                        state: NoteState::Discarded,
+                    },
+                    cx,
+                )
+            }),
+            _ => return,
+        };
+        report(weak, written, |()| String::new(), cx);
+    });
+    read_key(workspace, prompt, window, cx);
+}
+
+impl ReviewView {
+    /// `review: next note` and `review: previous note`: moves `delta` note blocks on (back when
+    /// negative) in the shown file; from the last one of a file it goes to the first note of the
+    /// next file that has one (the last of the previous file going back), which loads.
+    pub fn step_note(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(diff) = self.diff().cloned() else {
+            return;
+        };
+        if diff.update(cx, |diff, cx| diff.step_note(delta, window, cx)) {
+            return;
+        }
+        let Some(notes) = self.notes().cloned() else {
+            return;
+        };
+        let doc = notes.read(cx).doc();
+        let files = self.pr_files(cx);
+        let current = diff
+            .read(cx)
+            .cursor(cx)
+            .map(|(path, _)| path)
+            .or_else(|| diff.read(cx).path.clone());
+        let position = current
+            .as_deref()
+            .and_then(|path| files.iter().position(|file| file.path == path));
+        let candidates: Vec<&bongos_review_model::PrFile> = match (delta >= 0, position) {
+            (true, Some(at)) => files.iter().skip(at + 1).collect(),
+            (true, None) => files.iter().collect(),
+            (false, Some(at)) => files.iter().take(at).rev().collect(),
+            (false, None) => files.iter().rev().collect(),
+        };
+        for file in candidates {
+            let mut places: Vec<(u32, Side, bool)> = doc
+                .notes()
+                .iter()
+                .filter_map(|note| match note.anchor() {
+                    NoteAnchor::Line {
+                        path, line, side, ..
+                    } if *path == file.path => {
+                        let stale = effective_status(note) == NoteStatus::Stale;
+                        Some((*line, *side, stale))
+                    }
+                    _ => None,
+                })
+                .collect();
+            places.sort_by_key(|(line, _, _)| *line);
+            let place = if delta >= 0 {
+                places.first()
+            } else {
+                places.last()
+            };
+            let Some(&(line, side, stale)) = place else {
+                continue;
+            };
+            let target = RevealTarget {
+                file: file.path.clone(),
+                line: (!stale).then_some(line),
+                side,
+                hunk: None,
+            };
+            self.reveal(target, window, cx).ok();
+            return;
+        }
+    }
 }
