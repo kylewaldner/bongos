@@ -28,6 +28,7 @@ use ui::{Label, LabelCommon as _, LabelSize, h_flex, v_flex};
 use workspace::item::{Item, ItemEvent, SerializableItem};
 use workspace::{ItemId, Workspace, WorkspaceId};
 
+use crate::files::FileList;
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
 use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
@@ -264,6 +265,7 @@ pub struct ReviewView {
     session: Entity<PrSession>,
     state: ViewState,
     state_store: ViewStateStore,
+    files: Entity<FileList>,
     clock: Arc<dyn Clock>,
     focus_handle: FocusHandle,
     _session_subscription: Subscription,
@@ -277,6 +279,18 @@ impl Focusable for ReviewView {
     }
 }
 
+/// The notes file of the session's pull request: `notes.md` under the pull request's directory in
+/// its task's directory, when the work store knows the task.
+fn notes_file_of(session: &Entity<PrSession>, cx: &App) -> Option<PathBuf> {
+    let session = session.read(cx);
+    let work = bongos_work::WorkStore::global(cx)?;
+    let tree = work.read(cx).snapshot()?;
+    let task = tree.task_by_id(session.task_id())?;
+    Some(crate::notes_file::notes_path(&task.dir.join(
+        bongos_review_model::snapshot::artifact_dir(session.key()),
+    )))
+}
+
 impl ReviewView {
     /// A tab on `session`, its view state read from `state_store` (the settings' defaults on first
     /// use). `clock` ages the top bar.
@@ -284,6 +298,19 @@ impl ReviewView {
         session: Entity<PrSession>,
         state_store: ViewStateStore,
         clock: Arc<dyn Clock>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let notes_file = notes_file_of(&session, cx);
+        Self::with_notes_file(session, state_store, clock, notes_file, cx)
+    }
+
+    /// Like [`Self::new`], with the notes of the file list read from `notes_file` once; a missing
+    /// or unreadable file means no notes.
+    pub fn with_notes_file(
+        session: Entity<PrSession>,
+        state_store: ViewStateStore,
+        clock: Arc<dyn Clock>,
+        notes_file: Option<PathBuf>,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let task_id = session.read(cx).task_id().to_string();
@@ -294,11 +321,16 @@ impl ReviewView {
             cx.emit(ReviewViewEvent::Updated);
             cx.notify();
         });
+        let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
+        if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+            files.update(cx, |files, cx| files.set_notes_text(&text, cx));
+        }
         Self {
             task_id,
             session,
             state,
             state_store,
+            files,
             clock,
             focus_handle: cx.focus_handle(),
             _session_subscription: subscription,
@@ -368,6 +400,11 @@ impl ReviewView {
         self.session.read(cx).key().clone()
     }
 
+    /// The files column.
+    pub fn files(&self) -> &Entity<FileList> {
+        &self.files
+    }
+
     pub fn layout(&self) -> ReviewLayout {
         self.state.layout
     }
@@ -389,7 +426,12 @@ impl ReviewView {
     /// `review: toggle layout`: moves the right column and saves the view state.
     pub fn toggle_layout(&mut self, cx: &mut gpui::Context<Self>) {
         self.state.layout = flipped(self.state.layout);
-        if let Err(error) = self.state_store.save(&self.task_id, &self.state) {
+        // Read the state again: the files column keeps its own marks in the same file.
+        let mut saved = self
+            .state_store
+            .load(&self.task_id, ReviewSettings::get_global(cx));
+        saved.layout = self.state.layout;
+        if let Err(error) = self.state_store.save(&self.task_id, &saved) {
             log::warn!(
                 "could not save the review view state of {}: {error}",
                 self.task_id
@@ -397,6 +439,11 @@ impl ReviewView {
         }
         cx.emit(ReviewViewEvent::LayoutChanged);
         cx.notify();
+    }
+
+    /// `review: toggle file tree`: switches the files column between the list and the tree.
+    pub fn toggle_file_tree(&mut self, cx: &mut gpui::Context<Self>) {
+        self.files.update(cx, |files, cx| files.toggle_tree(cx));
     }
 
     /// The text of `review: dump state`.
@@ -515,7 +562,7 @@ impl ReviewView {
         )
     }
 
-    /// The slot later steps fill with the file list.
+    /// The files column.
     fn files_slot(&self, cx: &App) -> gpui::Div {
         div()
             .w(px(LEFT_COLUMN_WIDTH))
@@ -523,6 +570,7 @@ impl ReviewView {
             .flex_none()
             .border_r_1()
             .border_color(cx.theme().colors().border_variant)
+            .child(self.files.clone())
     }
 
     /// The slot later steps fill with the diff.
