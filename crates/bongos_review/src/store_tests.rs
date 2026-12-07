@@ -25,7 +25,7 @@ use crate::store::{
     ReviewStoreEvent,
 };
 
-const TASK: &str = "l1";
+pub(crate) const TASK: &str = "l1";
 const START: u64 = 1_700_000_000;
 
 /// Holds `fetch_threads` once: says when the call arrived and answers only when released.
@@ -127,7 +127,7 @@ impl GitHub for Counted {
     }
 }
 
-fn pull_request(head: &str, base: &str) -> PullRequest {
+pub(crate) fn pull_request(head: &str, base: &str) -> PullRequest {
     PullRequest {
         key: pr(),
         title: "Round invoices half-up".into(),
@@ -146,7 +146,7 @@ fn pull_request(head: &str, base: &str) -> PullRequest {
     }
 }
 
-fn thread(body: &str) -> Thread {
+pub(crate) fn thread(body: &str) -> Thread {
     Thread {
         id: "T1".into(),
         path: "a.txt".into(),
@@ -169,7 +169,7 @@ fn thread(body: &str) -> Thread {
 }
 
 /// `main` with `base.txt`, and the pull request on `feature` adding `a.txt`. Returns its head.
-fn simple_pr(fixture: &Fixture) -> String {
+pub(crate) fn simple_pr(fixture: &Fixture) -> String {
     let main = fixture.commit(&[("base.txt", b"base\n")], "base");
     fixture.push(&main, "refs/heads/main");
     fixture.git(&fixture.seed(), &["checkout", "-b", "feature"]);
@@ -178,18 +178,18 @@ fn simple_pr(fixture: &Fixture) -> String {
     head
 }
 
-struct Setup {
-    fixture: Fixture,
-    fake: Arc<FakeGitHub>,
+pub(crate) struct Setup {
+    pub(crate) fixture: Fixture,
+    pub(crate) fake: Arc<FakeGitHub>,
     client: Arc<Counted>,
     git_fetches: Arc<AtomicUsize>,
     clock: Arc<FakeClock>,
     cache: TempDir,
-    store: Entity<ReviewStore>,
+    pub(crate) store: Entity<ReviewStore>,
 }
 
 impl Setup {
-    fn new(fixture: Fixture, cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(fixture: Fixture, cx: &mut TestAppContext) -> Self {
         cx.executor().allow_parking();
         let fake = Arc::new(FakeGitHub::new());
         fake.set_threads(pr(), vec![thread("first")]);
@@ -215,7 +215,7 @@ impl Setup {
         }
     }
 
-    fn session(&self, cx: &mut TestAppContext) -> Entity<PrSession> {
+    pub(crate) fn session(&self, cx: &mut TestAppContext) -> Entity<PrSession> {
         session_of(&self.store, cx)
     }
 
@@ -258,12 +258,12 @@ fn session_of(store: &Entity<ReviewStore>, cx: &mut TestAppContext) -> Entity<Pr
     store.update(cx, |store, cx| store.session(TASK, pr(), None, cx).unwrap())
 }
 
-async fn refresh(session: &Entity<PrSession>, cx: &mut TestAppContext) -> Refreshed {
+pub(crate) async fn refresh(session: &Entity<PrSession>, cx: &mut TestAppContext) -> Refreshed {
     let task = session.update(cx, |session, cx| session.refresh(cx));
     task.await
 }
 
-fn fresh(refreshed: Refreshed) -> Arc<PrData> {
+pub(crate) fn fresh(refreshed: Refreshed) -> Arc<PrData> {
     match refreshed {
         Refreshed::Fresh(data) => data,
         other => panic!("expected a fresh copy, got {other:?}"),
@@ -715,7 +715,7 @@ async fn a_session_started_while_a_task_ends_keeps_the_refs(cx: &mut TestAppCont
     );
 }
 
-mod work {
+pub(crate) mod work {
     use bongos_work::{WorkDirs, WorkSettings, WorkStore};
     use bongos_work_model::layout;
     use fs::RealFs;
@@ -724,20 +724,20 @@ mod work {
 
     use super::*;
 
-    fn task_toml(status: &str) -> String {
+    pub(crate) fn task_toml(status: &str) -> String {
         format!(
             "schema = 1\nid = \"{TASK}\"\ngoal = \"Review the rounding\"\nkind = \"review\"\n\
              status = \"{status}\"\ncreated = 2020-01-01T10:00:00Z\n"
         )
     }
 
-    fn write(path: &Path, text: &str) {
+    pub(crate) fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
     /// A project with one review leaf `l1`; returns the leaf's task file.
-    fn seed(root: &Path) -> PathBuf {
+    pub(crate) fn seed(root: &Path) -> PathBuf {
         let project = layout::project_dir(root, "invoicing");
         write(
             &layout::project_file(&project),
@@ -753,7 +753,7 @@ mod work {
         leaf
     }
 
-    fn work_store(root: &Path, cx: &mut TestAppContext) -> Entity<WorkStore> {
+    pub(crate) fn work_store(root: &Path, cx: &mut TestAppContext) -> Entity<WorkStore> {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -771,7 +771,7 @@ mod work {
     }
 
     /// Waits until the work store has read the leaf with `status`.
-    async fn wait_for_status(
+    pub(crate) async fn wait_for_status(
         work: &Entity<WorkStore>,
         status: bongos_work_model::Status,
         cx: &mut TestAppContext,

@@ -33,6 +33,31 @@ fn five_types_are_shipped() {
 }
 
 #[test]
+fn the_review_context_explains_the_snapshots_the_notes_and_never_posting() {
+    let review = SHIPPED_TYPES
+        .iter()
+        .find(|shipped| shipped.name == "review")
+        .unwrap();
+    let (_, context) = review
+        .files
+        .iter()
+        .find(|(file, _)| *file == "context.md")
+        .unwrap();
+    for expected in [
+        "pr.md",
+        "threads.md",
+        "notes.md",
+        "you never post\nto GitHub",
+        "# Review notes: <owner>/<repo>#<number>",
+        "file: <path>:<line>, <side>, <commit>",
+        "### Verdict",
+        "by: agent · checked: <hash>",
+    ] {
+        assert!(context.contains(expected), "missing {expected:?}");
+    }
+}
+
+#[test]
 fn every_shipped_type_parses_with_the_prd_values() {
     // (type, layout, skills, task_context, review_context, thinking)
     let expected = [
@@ -62,7 +87,8 @@ fn every_shipped_type_parses_with_the_prd_values() {
         assert_eq!(config.thinking, thinking, "{name}");
         assert!(config.artifacts, "{name}");
         assert!(config.extra.is_empty(), "{name}");
-        assert_eq!(resolved.context, "", "{name}");
+        // Only the review type ships a context text.
+        assert_eq!(resolved.context.is_empty(), name != "review", "{name}");
         assert_eq!(resolved.agent_context, None, "{name}");
         assert_eq!(resolved.overrides, AgentOverrides::default(), "{name}");
     }
