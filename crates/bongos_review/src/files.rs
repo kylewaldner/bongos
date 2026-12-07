@@ -53,6 +53,9 @@ pub struct FileRow {
     pub notes: usize,
     /// The file left the diff but still has review threads: it is listed for them alone.
     pub outdated_only: bool,
+    /// The file changed when the head of the pull request moved (see
+    /// [`FileList::set_changed`]).
+    pub changed: bool,
 }
 
 /// One folder row of the tree.
@@ -171,6 +174,7 @@ pub fn build_rows(
             threads: thread_counts.get(file.path.as_str()).copied().unwrap_or(0),
             notes: note_counts.get(file.path.as_str()).copied().unwrap_or(0),
             outdated_only: is_outdated_only(file),
+            changed: false,
         }
     };
     let mut shown: Vec<usize> = (0..files.len())
@@ -301,6 +305,8 @@ pub struct FileList {
     rows: Vec<Row>,
     /// Paths whose name matches `review.generated_patterns`: drawn in the placeholder color.
     generated: HashSet<String>,
+    /// Paths marked changed by a head move; they lose their viewed marks.
+    changed: BTreeSet<String>,
     focus_handle: FocusHandle,
     _session_subscription: Subscription,
     notes_subscription: Option<Subscription>,
@@ -341,6 +347,7 @@ impl FileList {
             selected: None,
             rows: Vec::new(),
             generated: HashSet::new(),
+            changed: BTreeSet::new(),
             focus_handle: cx.focus_handle(),
             _session_subscription: subscription,
             notes_subscription: None,
@@ -393,6 +400,11 @@ impl FileList {
             ),
             None => Vec::new(),
         };
+        for row in &mut self.rows {
+            if let Row::File(file) = row {
+                file.changed = self.changed.contains(&file.file.path);
+            }
+        }
         let policy = CollapsePolicy::from_settings(ReviewSettings::get_global(cx));
         self.generated = self
             .rows
@@ -412,6 +424,22 @@ impl FileList {
             self.selected = None;
         }
         cx.notify();
+    }
+
+    /// Marks `paths` as changed by a head move, in place of the earlier marks, and takes their
+    /// viewed marks away. An empty set clears the marks.
+    pub fn set_changed(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        self.changed = paths.iter().cloned().collect();
+        if !paths.is_empty() {
+            self.update_state(cx, |state| {
+                let mut any = false;
+                for path in paths {
+                    any |= state.viewed.remove(path).is_some();
+                }
+                any
+            });
+        }
+        self.refresh_rows(cx);
     }
 
     /// The rows now shown.
@@ -741,6 +769,9 @@ impl FileList {
                 }
                 if file.notes > 0 {
                     counts = counts.child(format!("●{}", file.notes));
+                }
+                if file.changed {
+                    counts = counts.child("changed");
                 }
                 let toggle_path = path;
                 base.on_click(cx.listener({

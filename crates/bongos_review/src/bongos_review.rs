@@ -20,6 +20,7 @@ pub mod notes_relocation;
 pub mod objects;
 pub mod open_editor;
 pub mod pr_picker;
+pub mod refresh;
 mod settings;
 pub mod snapshots;
 pub mod start_dialog;
@@ -87,6 +88,8 @@ mod objects_tests;
 mod post_note_tests;
 #[cfg(test)]
 mod pr_picker_tests;
+#[cfg(test)]
+mod refresh_tests;
 #[cfg(test)]
 mod snapshots_tests;
 #[cfg(test)]

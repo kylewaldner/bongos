@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use bongos_review_model::{
@@ -36,12 +36,18 @@ use crate::actions::show_toast;
 use crate::collapse::CollapsePolicy;
 use crate::description::{Description, dump_description};
 use crate::diff::DiffSurface;
+use crate::diff_notes::DiffEvent;
 use crate::files::{FileList, FileListEvent};
+use crate::gh::{GhStatusChanged, GhStatusModel};
+use crate::objects::DiffBase;
+use crate::refresh::{Banner, BannerInputs, BannerKind, banners};
 use crate::notes_file::NotesFile;
 use crate::notes_relocation::{GitRelocator, Relocator};
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
-use crate::store::{HeadMoved, PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
+use crate::store::{
+    HeadMoved, PrData, PrSession, PrSessionEvent, RefreshTask, ReviewStore, StoreError,
+};
 use crate::strip::StripState;
 use crate::surface::{
     HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface, Side,
@@ -320,6 +326,13 @@ pub struct ReviewView {
     pub(crate) code_source: Option<std::rc::Rc<dyn crate::open_editor::CodeSource>>,
     pub(crate) description_open: bool,
     pub(crate) description_markdown: Option<Entity<Markdown>>,
+    /// The last head move this tab saw, for the banner and the marks of the file list.
+    head_moved: Option<HeadMoved>,
+    /// The diff is to be built again, as soon as no editor is open.
+    rebuild_pending: bool,
+    _gh_subscription: Subscription,
+    _diff_subscription: Option<Subscription>,
+    _focus_subscription: Option<Subscription>,
     _session_subscription: Subscription,
     _files_subscription: Subscription,
     _thread_subscription: Option<Subscription>,
@@ -388,6 +401,8 @@ impl ReviewView {
         {
             files.update(cx, |files, cx| files.set_notes_text(&text, cx));
         }
+        let gh_status = GhStatusModel::global(cx);
+        let gh_subscription = cx.subscribe(&gh_status, |_, _, _: &GhStatusChanged, cx| cx.notify());
         let mut this = Self {
             task_id,
             session,
@@ -413,12 +428,20 @@ impl ReviewView {
             code_source: None,
             description_open: true,
             description_markdown: None,
+            head_moved: None,
+            rebuild_pending: false,
+            _gh_subscription: gh_subscription,
+            _diff_subscription: None,
+            _focus_subscription: None,
             _session_subscription: subscription,
             _files_subscription: files_subscription,
             _thread_subscription: None,
         };
         this.sync_description_markdown(cx);
         this.refresh_strip(cx);
+        if this.state.trunk_diff {
+            this.apply_diff_base(cx);
+        }
         let task_id = this.task_id.clone();
         ReviewSurface::register(&task_id, cx.weak_entity(), cx);
         this
@@ -454,6 +477,7 @@ impl ReviewView {
                 });
                 this.relocate_notes(moved.clone(), cx);
                 this.mark_artifacts_stale(&moved.new, cx);
+                this.note_head_moved(moved.clone(), cx);
             }
             this.sync_description_markdown(cx);
             let shown = this.visible_threads(cx).len();
@@ -492,6 +516,8 @@ impl ReviewView {
         self._files_subscription = Self::subscribe_files(&files, cx);
         self.files = files;
         self.pending_file = None;
+        self.head_moved = None;
+        self.rebuild_pending = false;
         if let Some(diff) = &self.diff {
             diff.update(cx, |diff, cx| diff.set_session(session.clone(), cx));
         }
@@ -505,6 +531,9 @@ impl ReviewView {
         self.threads_list = ThreadsList::default();
         self.current_thread = None;
         self.sync_description_markdown(cx);
+        if self.state.trunk_diff {
+            self.apply_diff_base(cx);
+        }
         cx.emit(ReviewViewEvent::LayoutChanged);
         cx.emit(ReviewViewEvent::Updated);
         cx.notify();
@@ -995,9 +1024,127 @@ impl ReviewView {
                 self.task_id
             );
         }
+        self.apply_diff_base(cx);
         cx.emit(ReviewViewEvent::Updated);
         cx.notify();
         self.state.trunk_diff
+    }
+
+    /// Takes the file list and the diff against the base the view state names: the trunk or the
+    /// pull request's own base. The files are listed again, and the diff is built again once no
+    /// editor is open.
+    pub fn apply_diff_base(&mut self, cx: &mut gpui::Context<Self>) {
+        let base = if self.state.trunk_diff {
+            DiffBase::Trunk
+        } else {
+            DiffBase::Own
+        };
+        let reload = self
+            .session
+            .update(cx, |session, cx| session.set_diff_base(base, cx));
+        let Some(reload) = reload else {
+            return;
+        };
+        // The new list arrives with the session's update; the diff is built again then.
+        self.rebuild_pending = true;
+        cx.spawn(async move |this, cx| {
+            let refreshed = reload.await;
+            this.update(cx, |_, cx| {
+                if refreshed.message().is_some() {
+                    log::warn!("could not list the files against the other base");
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `review: refresh`: fetches the pull request again, or joins the refresh that is running.
+    pub fn refresh(&mut self, cx: &mut gpui::Context<Self>) -> RefreshTask {
+        let task = self.session.update(cx, |session, cx| session.refresh(cx));
+        cx.notify();
+        task
+    }
+
+    /// The tab gained the focus: refreshes when the copy is older than
+    /// `review.refresh_after_seconds` by the clock of the session, and joins a refresh that runs.
+    /// Gives `None` when the copy is recent enough.
+    pub fn focus_refresh(&mut self, cx: &mut gpui::Context<Self>) -> Option<RefreshTask> {
+        let max_age =
+            Duration::from_secs(ReviewSettings::get_global(cx).refresh_after_seconds.into());
+        let task = self
+            .session
+            .update(cx, |session, cx| session.refresh_if_older_than(max_age, cx));
+        if task.is_some() {
+            cx.notify();
+        }
+        task
+    }
+
+    /// The head moved: marks the changed files in the list and asks for the diff to be built
+    /// again.
+    fn note_head_moved(&mut self, moved: HeadMoved, cx: &mut gpui::Context<Self>) {
+        let paths = moved.changed_files.clone();
+        self.files
+            .update(cx, |files, cx| files.set_changed(&paths, cx));
+        self.head_moved = Some(moved);
+        self.rebuild_pending = true;
+    }
+
+    /// The head move the banner talks about, if the tab saw one.
+    pub fn head_moved(&self) -> Option<&HeadMoved> {
+        self.head_moved.as_ref()
+    }
+
+    /// Whether the diff has to be built again but an editor is open.
+    pub fn rebuild_waiting(&self, cx: &App) -> bool {
+        self.rebuild_pending
+            && self
+                .diff
+                .as_ref()
+                .is_some_and(|diff| diff.read(cx).has_open_input())
+    }
+
+    /// The banners under the top bar.
+    pub fn banners(&self, cx: &App) -> Vec<Banner> {
+        let session = self.session.read(cx);
+        banners(&BannerInputs {
+            status: GhStatusModel::current(cx),
+            problem: session.problem(),
+            as_of: session.data().map(|data| data.fetched_at),
+            head_moved: self.head_moved.as_ref(),
+            rebuild_waiting: self.rebuild_waiting(cx),
+        })
+    }
+
+    /// Builds the diff again at the new head or base, unless an editor is open: what is typed is
+    /// never rebuilt under the cursor, the rebuild waits for the editor to close.
+    fn rebuild_if_free(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if !self.rebuild_pending {
+            return;
+        }
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        if diff.read(cx).has_open_input() || self.session.read(cx).is_refreshing() {
+            return;
+        }
+        self.rebuild_pending = false;
+        let files = self.pr_files(cx);
+        let all_files = self.all_files;
+        let policy = CollapsePolicy::from_settings(ReviewSettings::get_global(cx));
+        window.defer(cx, move |window, cx| {
+            diff.update(cx, |diff, cx| {
+                if all_files {
+                    diff.show_all(files, policy, window, cx);
+                } else if let Some(path) = diff.path().map(str::to_string)
+                    && let Some(file) = files.into_iter().find(|file| file.path == path)
+                {
+                    diff.open_file(file, window, cx);
+                }
+            });
+        });
     }
 
     /// `review: toggle file tree`: switches the files column between the list and the tree.
@@ -1138,6 +1285,31 @@ impl ReviewView {
         )
     }
 
+    /// The banners of the CLI, of a refresh that gave no new copy and of a head that moved.
+    fn render_banners(&self, cx: &App) -> Vec<gpui::Div> {
+        let colors = cx.theme().colors();
+        let status = cx.theme().status();
+        self.banners(cx)
+            .into_iter()
+            .map(|banner| {
+                let color = match banner.kind {
+                    BannerKind::Cli | BannerKind::Failed => status.error,
+                    BannerKind::Offline | BannerKind::HeadMoved => status.warning,
+                };
+                h_flex()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .bg(color.opacity(0.12))
+                    .text_color(color)
+                    .text_xs()
+                    .child(banner.text)
+            })
+            .collect()
+    }
+
     /// The files column.
     fn files_slot(&self, cx: &App) -> gpui::Div {
         div()
@@ -1178,6 +1350,7 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        self.rebuild_if_free(window, cx);
         if let Some(diff) = self.diff.clone()
             && let Some(file) = self.pending_file.take()
         {
@@ -1232,6 +1405,7 @@ impl Render for ReviewView {
             .bg(colors.editor_background)
             .text_color(colors.text)
             .child(self.render_top_bar(cx))
+            .children(self.render_banners(cx))
             .children(self.render_strip(cx))
             .child(div().flex_1().min_h_0().child(body))
     }
@@ -1261,6 +1435,13 @@ impl Item for ReviewView {
             return;
         }
         let this_view = cx.entity();
+        self._focus_subscription = Some(cx.on_focus_in(
+            &self.focus_handle,
+            window,
+            |this, _window, cx| {
+                this.focus_refresh(cx);
+            },
+        ));
         self._thread_subscription = Some(cx.subscribe_in(
             &this_view,
             window,
@@ -1286,6 +1467,10 @@ impl Item for ReviewView {
                 if let Some(notes) = this.notes.clone() {
                     diff.update(cx, |diff, cx| diff.set_notes_file(notes, cx));
                 }
+                // An editor that closes lets a waiting rebuild go on.
+                this._diff_subscription = Some(cx.subscribe(&diff, |_, _, _: &DiffEvent, cx| {
+                    cx.notify();
+                }));
                 this.diff = Some(diff);
                 cx.emit(ReviewEvent::Opened);
                 cx.notify();
