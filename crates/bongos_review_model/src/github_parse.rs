@@ -20,13 +20,14 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::github::GhError;
-use crate::key::{PrKey, RefName, RefNameError, parse_pr_ref};
+use crate::key::{PrKey, RefName, RefNameError};
 use crate::types::{Checks, Comment, PrState, PullRequest, Side, StackEntry, Thread, ThreadState};
 
 /// The login GitHub shows for a deleted account, used when an `author` is null.
 pub const GHOST: &str = "ghost";
 
-/// The longest GraphQL error message kept in a [`ParseCause::GraphQl`], in bytes.
+/// The longest GraphQL error `type` kept in a [`ParseCause::GraphQl`], in bytes. The free-text
+/// `message` is never kept, because it can carry attacker-controlled text.
 pub const GRAPHQL_MESSAGE_MAX: usize = 200;
 
 /// One of the reads and writes of [`crate::github::GitHub`].
@@ -264,7 +265,7 @@ pub fn parse_stack(json: &str) -> Result<Vec<StackEntry>, ParseError> {
             let owner = reader.str(pull, "base.repo.owner.login")?;
             let repo = reader.str(pull, "base.repo.name")?;
             let number = reader.u64(pull, "number")?;
-            let key = parse_pr_ref(&format!("{owner}/{repo}#{number}"))
+            let key = PrKey::from_parts(owner, repo, number)
                 .map_err(|_| reader.unexpected("base.repo"))?;
             let merged = !reader.get(pull, "merged_at")?.is_null();
             let state = match (reader.str(pull, "state")?, merged) {
@@ -377,8 +378,7 @@ impl Reader {
                 let text = first
                     .get("type")
                     .and_then(Value::as_str)
-                    .or_else(|| first.get("message").and_then(Value::as_str))
-                    .unwrap_or("unknown error");
+                    .unwrap_or("unspecified error");
                 let more = match errors.len() {
                     1 => String::new(),
                     count => format!(" (and {} more)", count - 1),
@@ -534,10 +534,21 @@ impl Reader {
     }
 }
 
-/// The first `max` bytes of `text` without control characters, cut at a character boundary.
+/// The first `max` bytes of `text` without control or invisible formatting characters (such as
+/// bidirectional overrides), cut at a character boundary.
 fn short(text: &str, max: usize) -> String {
     let mut kept = String::new();
-    for character in text.chars().filter(|character| !character.is_control()) {
+    let hidden = |character: &char| {
+        character.is_control()
+            || matches!(
+                *character,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    };
+    for character in text.chars().filter(|character| !hidden(character)) {
         if kept.len() + character.len_utf8() > max {
             kept.push('…');
             break;

@@ -333,15 +333,36 @@ fn graphql_missing_data_is_an_error() {
 
 #[test]
 fn graphql_error_message_is_shortened_and_cleaned() {
-    let message = format!("bad\n{}", "x".repeat(1000));
-    let json = serde_json::json!({ "errors": [{ "message": message }, { "message": "second" }] })
-        .to_string();
+    let kind = format!("BAD\n\u{202E}{}", "x".repeat(1000));
+    let json =
+        serde_json::json!({ "errors": [{ "type": kind }, { "type": "second" }] }).to_string();
     let ParseCause::GraphQl(text) = parse_reply(&json).unwrap_err().cause else {
         panic!("expected a GraphQL error");
     };
     assert!(!text.contains('\n'));
+    assert!(!text.contains('\u{202E}'));
     assert!(text.len() < 260, "{}", text.len());
     assert!(text.ends_with("(and 1 more)"), "{text}");
+}
+
+#[test]
+fn graphql_error_message_is_never_kept() {
+    let json = serde_json::json!({ "errors": [{ "message": "SECRET-TEXT" }] }).to_string();
+    assert_eq!(
+        parse_reply(&json).unwrap_err().cause,
+        ParseCause::GraphQl("unspecified error".to_string())
+    );
+}
+
+#[test]
+fn stack_owner_that_is_a_url_is_rejected() {
+    let mut document: serde_json::Value = serde_json::from_str(STACK_ABOVE).unwrap();
+    document[0]["base"]["repo"]["owner"]["login"] =
+        serde_json::json!("https://github.com/evil/x/pull/7?");
+    let json = document.to_string();
+    let error = parse_stack(&json).unwrap_err();
+    assert_eq!(error.operation, Operation::FetchStack);
+    assert_eq!(error.cause, ParseCause::Unexpected("base.repo".to_string()));
 }
 
 #[test]
