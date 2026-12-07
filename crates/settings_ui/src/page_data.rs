@@ -81,6 +81,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         network_page(),
         work_page(
             bongos_linear::sync::token_is_set(cx),
+            bongos_notion::token_is_set(cx),
             confinement_switches(cx),
             bongos_pools::effective_settings(cx),
         ),
@@ -107,6 +108,7 @@ pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
 
 fn work_page(
     token_set: bool,
+    notion_token_set: bool,
     (agent_steps, task_checks): (bool, bool),
     effective: Option<bongos_pools::EffectiveLines>,
 ) -> SettingsPage {
@@ -1393,6 +1395,7 @@ fn work_page(
             thresholds_and_repositories_section(),
             task_builder_section(),
             linear_section(token_set),
+            notion_section(notion_token_set),
             workflows_section(),
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
@@ -2297,6 +2300,63 @@ pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 /// The names of the Linear token actions, run by name like `work::AddRepository`.
 const LINEAR_SET_TOKEN: &str = "linear::SetToken";
 const LINEAR_CLEAR_TOKEN: &str = "linear::ClearToken";
+
+/// The Notion section: the `notion.enabled` switch and the token, shown as set or not set (never
+/// its value), with buttons that run `notion: set token` and `notion: clear token`.
+pub(crate) fn notion_section(token_set: bool) -> [SettingsPageItem; 4] {
+    [
+        SettingsPageItem::SectionHeader("Notion"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Enable Notion",
+            description: "Whether the Notion sync is on. While it is off, bongos sends no request to Notion and every Notion command is hidden.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("notion.enabled"),
+                pick: |settings_content| settings_content.notion.as_ref()?.enabled.as_ref(),
+                write: |settings_content, value, _| {
+                    settings_content.notion.get_or_insert_default().enabled = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Notion Token".into(),
+            description: Some(
+                if token_set {
+                    "Token: set"
+                } else {
+                    "Token: not set"
+                }
+                .into(),
+            ),
+            button_text: "Set token".into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                run_in_original_window(
+                    settings_window,
+                    window,
+                    cx,
+                    <bongos_notion::notion::SetToken as gpui::Action>::name_for_type(),
+                )
+            }),
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Clear Notion Token".into(),
+            description: Some("Remove the stored token.".into()),
+            button_text: "Clear token".into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                run_in_original_window(
+                    settings_window,
+                    window,
+                    cx,
+                    <bongos_notion::notion::ClearToken as gpui::Action>::name_for_type(),
+                )
+            }),
+            files: USER,
+        }),
+    ]
+}
 
 /// Runs the action `name` in the window the settings were opened from and closes the settings.
 fn run_in_original_window(
@@ -12670,7 +12730,7 @@ mod tests {
         let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
         let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
         let keys: Vec<&String> = default["work"].as_object().unwrap().keys().collect();
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12767,7 +12827,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_workflows_settings() {
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12801,7 +12861,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_repositories_and_add_repository() {
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         assert_eq!(page.title, "Work");
         let titles: Vec<String> = page
             .items
@@ -12839,7 +12899,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_notes_settings() {
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         assert!(
             page.items
                 .iter()
@@ -12859,7 +12919,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_the_task_builder_settings() {
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12901,7 +12961,7 @@ mod tests {
                 .collect()
         };
         for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
-            let page = work_page(set, (false, true), None);
+            let page = work_page(set, false, (false, true), None);
             let paths: Vec<&str> = page
                 .items
                 .iter()
@@ -12924,6 +12984,95 @@ mod tests {
             for link in &links {
                 assert!(!link.contains("lin_api_"), "{link}");
             }
+        }
+    }
+
+    #[test]
+    fn test_notion_section_shows_set_or_not_set_and_never_a_token() {
+        for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
+            let items = notion_section(set);
+            assert!(matches!(
+                items[0],
+                SettingsPageItem::SectionHeader("Notion")
+            ));
+            let paths: Vec<&str> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(paths, ["notion.enabled"]);
+            let links: Vec<(String, String, String)> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::ActionLink(link) => Some((
+                        link.title.to_string(),
+                        link.description.clone().unwrap_or_default().to_string(),
+                        link.button_text.to_string(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(links.len(), 2);
+            assert_eq!(
+                links[0],
+                ("Notion Token".into(), text.into(), "Set token".into())
+            );
+            assert_eq!(links[1].2, "Clear token");
+            for (title, description, button) in &links {
+                for part in [title, description, button] {
+                    assert!(
+                        !part.contains("ntn_") && !part.contains("secret_"),
+                        "{part}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_work_page_shows_the_notion_section_after_linear() {
+        for (linear_set, notion_set) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let page = work_page(linear_set, notion_set, (false, true), None);
+            let label = |name: &str| {
+                let start = page
+                    .items
+                    .iter()
+                    .position(
+                        |item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name),
+                    )
+                    .unwrap_or_else(|| panic!("{name} section"));
+                page.items[start..]
+                    .iter()
+                    .find_map(|item| match item {
+                        SettingsPageItem::ActionLink(link) => link
+                            .description
+                            .as_ref()
+                            .map(|d| d.to_string())
+                            .filter(|d| d.starts_with("Token: ")),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{name} token label"))
+            };
+            let text = |set: bool| if set { "Token: set" } else { "Token: not set" };
+            assert_eq!(label("Linear"), text(linear_set));
+            assert_eq!(label("Notion"), text(notion_set));
+            let header = |name: &str| {
+                page.items
+                    .iter()
+                    .position(
+                        |item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name),
+                    )
+                    .unwrap_or_else(|| panic!("{name} section"))
+            };
+            assert_eq!(header("Notion"), header("Linear") + 4);
+            assert!(page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) =>
+                    item.field.json_path() == Some("notion.enabled"),
+                _ => false,
+            }));
         }
     }
 
@@ -13042,7 +13191,7 @@ mod task_checks_tests {
     fn work_page_lists_every_task_checks_setting_with_its_default() {
         let defaults =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         let mut listed = Vec::new();
         for item in page.items.iter() {
             if let SettingsPageItem::SettingItem(item) = item {
@@ -13079,7 +13228,7 @@ mod task_checks_tests {
     #[test]
     fn work_page_confinement_notes_follow_the_switches() {
         let notes = |switches: (bool, bool)| -> Vec<String> {
-            work_page(false, switches, None)
+            work_page(false, false, switches, None)
                 .items
                 .iter()
                 .filter_map(|item| match item {
@@ -13136,7 +13285,7 @@ mod pools_page_tests {
             queues: vec!["fixes: 3 attempts (user setting queues.max_attempts)".to_string()],
             triggers: Vec::new(),
         };
-        let page = work_page(false, (false, true), Some(effective));
+        let page = work_page(false, false, (false, true), Some(effective));
         let headers = headers(&page);
         let lanes = headers.iter().position(|title| *title == "Lanes").unwrap();
         assert_eq!(headers[lanes..], ["Lanes", "Pools", "Queues", "Triggers"]);
@@ -13164,7 +13313,7 @@ mod pools_page_tests {
         assert!(paths.contains(&"triggers.history_limit"));
 
         // With no single project open the sections say so and list only the user's values.
-        let page = work_page(false, (false, true), None);
+        let page = work_page(false, false, (false, true), None);
         let none = "Focused project: none open".to_string();
         assert_eq!(texts_of(&page, &none), 3);
     }

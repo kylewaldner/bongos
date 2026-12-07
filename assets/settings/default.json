@@ -2701,7 +2701,9 @@
     // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
     // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name",
     // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
-    // "notes_scope", "notes_default", "notes_delete".
+    // "notes_scope", "notes_default", "notes_delete",
+    // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
+    // "notion_confirm", "notion_new_page".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2739,7 +2741,14 @@
       "notes_url",
       "notes_scope",
       "notes_default",
-      "notes_delete"
+      "notes_delete",
+      "docs_home_kind",
+      "docs_home_path",
+      "docs_home_root",
+      "notion_pull",
+      "notion_push",
+      "notion_confirm",
+      "notion_new_page"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2928,6 +2937,13 @@
     // Linear is never touched or requested. While it is off, bongos makes no request to
     // Linear and every Linear command is hidden and only says "Linear sync is off
     // (linear.enabled)".
+    "enabled": true,
+  },
+  "notion": {
+    // Whether the Notion sync is on. It is on by default, and nothing is requested from
+    // Notion until you run a notion: command or add a Notion link. While it is off, bongos
+    // makes no request to Notion and every Notion command is hidden and only says "Notion
+    // sync is off (notion.enabled)".
     "enabled": true,
   },
   "workflows": {

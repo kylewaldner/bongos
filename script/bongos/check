@@ -58,6 +58,8 @@ run_check notice "$here/check-notice"
 
 run_check icons "$here/check-icons"
 
+run_check "fake notion self-test" python3 "$here/fixtures/fake_notion_test.py"
+
 no_github() {
   # Zed's own workflows stay out. Allowed under .github/: the release workflow and the pipeline's own files (the job
   # frame, the code search index script and the pipeline workflows), each named here so an upstream file never slips in.
