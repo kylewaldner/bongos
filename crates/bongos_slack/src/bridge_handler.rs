@@ -694,6 +694,11 @@ pub fn context_section(cx: &App) -> Option<String> {
     Some(bridge::context_section(command))
 }
 
+/// The needs-you reason of a waiting post.
+pub fn waiting_reason(post: &PendingPost) -> String {
+    needs_you_reason(&post.name)
+}
+
 /// Every waiting post of a task needs Kyle.
 struct SlackNeedsYou;
 
@@ -710,7 +715,7 @@ impl NeedsYouSource for SlackNeedsYou {
                     .filter_map(|post| {
                         Some(NeedsYou {
                             task_id: post.task_id.clone()?,
-                            reason: needs_you_reason(&post.name),
+                            reason: waiting_reason(post),
                         })
                     })
                     .collect()

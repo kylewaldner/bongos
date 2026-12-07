@@ -3,7 +3,7 @@
 //! have handlers (see `token_prompt`), as does `slack: status` (see `status_item`), the three
 //! read commands (see `read_commands`), `slack: post` and `slack: reply` (see `post`) and
 //! `slack: allow channel` and `slack: disallow channel` (see `allowed`); while `slack.enabled` is
-//! false they only say Slack is off. `slack: review pending posts` is `bridge_handler`'s.
+//! false they only say Slack is off. `slack: review pending posts` is `bridge_handler`'s and `slack: dump state` is `dump`'s.
 
 use std::any::TypeId;
 
@@ -15,6 +15,7 @@ use workspace::Workspace;
 use crate::SlackSettings;
 use crate::allowed;
 use crate::bridge_handler;
+use crate::dump;
 use crate::post;
 use crate::read_commands;
 use crate::status_item;
@@ -49,6 +50,8 @@ pub mod slack {
             DisallowChannel,
             /// Shows the posts waiting for an answer.
             ReviewPendingPosts,
+            /// Writes what Slack shows to a file in the logs directory.
+            DumpState,
         ]
     );
 }
@@ -67,6 +70,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<slack::AllowChannel>(),
         TypeId::of::<slack::DisallowChannel>(),
         TypeId::of::<slack::ReviewPendingPosts>(),
+        TypeId::of::<slack::DumpState>(),
     ]
 }
 
@@ -120,4 +124,5 @@ pub fn register(workspace: &mut Workspace) {
     register_direct::<slack::AllowChannel>(workspace, allowed::allow_channel);
     register_direct::<slack::DisallowChannel>(workspace, allowed::disallow_channel);
     register_direct::<slack::ReviewPendingPosts>(workspace, bridge_handler::review_pending_posts);
+    register_direct::<slack::DumpState>(workspace, dump::dump_state);
 }

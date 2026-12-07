@@ -13,6 +13,7 @@ pub mod allowed;
 pub mod bridge_handler;
 pub mod client;
 pub mod connection;
+pub mod dump;
 pub mod post;
 pub mod read_buffer;
 mod read_commands;
@@ -85,6 +86,8 @@ mod bridge_handler_tests;
 mod client_tests;
 #[cfg(test)]
 mod connection_tests;
+#[cfg(test)]
+mod dump_tests;
 #[cfg(test)]
 mod post_tests;
 #[cfg(test)]

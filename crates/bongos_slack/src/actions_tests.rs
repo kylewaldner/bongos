@@ -19,6 +19,7 @@ const NAMES: &[&str] = &[
     "slack::AllowChannel",
     "slack::DisallowChannel",
     "slack::ReviewPendingPosts",
+    "slack::DumpState",
 ];
 
 fn set_enabled(cx: &mut TestAppContext, enabled: Option<bool>) {
