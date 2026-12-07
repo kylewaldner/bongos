@@ -2883,9 +2883,11 @@
     "enabled": true,
   },
   "slack": {
-    // Whether the Slack integration is on. It is off by default; while it is off, bongos
-    // makes no request to Slack and every Slack command is hidden.
-    "enabled": false,
+    // Whether the Slack integration is on. It is on by default, and enabling it starts
+    // nothing by itself: bongos makes no request to Slack until you connect and run a
+    // Slack command, step or chat request. While it is off, bongos makes no request to
+    // Slack and every Slack command is hidden.
+    "enabled": true,
   },
   "workflows": {
     // Whether workflows are on. It is on by default, and enabling starts nothing by

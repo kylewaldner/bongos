@@ -27,6 +27,7 @@ mod lanes_keymap_tests;
 mod lanes_view_keymap_tests;
 #[cfg(test)]
 mod linear_keymap_tests;
+mod slack_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 #[cfg(test)]

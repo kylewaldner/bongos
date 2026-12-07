@@ -259,8 +259,8 @@ pub fn install(program: &[String], cx: &mut App) {
         .scheduler()
         .clock();
     let session = format!(
-        "{:04x}",
-        (u64::from(std::process::id()) ^ clock.utc_now().timestamp_millis() as u64) & 0xffff
+        "{:016x}",
+        (u64::from(std::process::id()) << 32) ^ clock.utc_now().timestamp_millis() as u64
     );
     install_with(
         words.join(" "),
@@ -345,7 +345,12 @@ fn answer_on_thread(sender: &mpsc::UnboundedSender<Job>, chat: ChatId, body: Bod
     }
     answer
         .recv_timeout(HANDLER_WAIT)
-        .unwrap_or_else(|_| Reply::error("bongos did not answer in time").to_value())
+        .unwrap_or_else(|_| {
+            Reply::error(
+                "bongos did not answer in time; a post may still have been sent or queued, so do NOT retry it (ask for its status instead)",
+            )
+            .to_value()
+        })
 }
 
 /// The scope of `chat` from the chat store and the Work tree.

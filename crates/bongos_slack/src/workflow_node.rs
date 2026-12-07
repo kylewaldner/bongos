@@ -100,14 +100,14 @@ pub struct HostFiles {
 }
 
 impl HostFiles {
-    /// Whether the settings file turns `slack.enabled` on (a missing or invalid file does not),
-    /// and the connection `connection.toml` holds.
+    /// Whether the settings file leaves `slack.enabled` on (it is on by default, so a missing or
+    /// invalid file or key does too), and the connection `connection.toml` holds.
     fn read(&self) -> (bool, Option<Connection>) {
         let enabled = std::fs::read_to_string(&self.settings_file)
             .ok()
             .and_then(|text| ::settings::parse_json_with_comments::<Value>(&text).ok())
             .and_then(|content| content.get("slack")?.get("enabled")?.as_bool())
-            .unwrap_or(false);
+            .unwrap_or(true);
         (enabled, connection::read_connection(&self.dir))
     }
 

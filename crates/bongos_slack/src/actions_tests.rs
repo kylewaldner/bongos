@@ -1,5 +1,5 @@
-//! The `slack` actions are hidden while `slack.enabled` is false (the default) and shown while it
-//! is true.
+//! The `slack` actions are hidden while `slack.enabled` is false and shown while it is true
+//! (the default).
 
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{BorrowAppContext as _, TestAppContext};
@@ -44,7 +44,7 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
 }
 
 #[gpui::test]
-fn actions_are_hidden_while_off(cx: &mut TestAppContext) {
+fn actions_show_by_default_and_hide_while_off(cx: &mut TestAppContext) {
     cx.update(|cx| {
         command_palette_hooks::init(cx);
         let store = SettingsStore::new(cx, &settings::default_settings());
@@ -54,9 +54,9 @@ fn actions_are_hidden_while_off(cx: &mut TestAppContext) {
     });
 
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
-    cx.update(|cx| assert!(!SlackSettings::get_global(cx).enabled, "off by default"));
+    cx.update(|cx| assert!(SlackSettings::get_global(cx).enabled, "on by default"));
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden by default");
+        assert!(!palette_hidden(name, cx), "{name} shows by default");
     }
 
     set_enabled(cx, Some(true));
@@ -69,8 +69,8 @@ fn actions_are_hidden_while_off(cx: &mut TestAppContext) {
         assert!(palette_hidden(name, cx), "{name} is hidden while off");
     }
 
-    // A settings content without a `slack` key reads as off.
+    // A settings content without a `slack` key reads as on.
     let content = settings::SettingsContent::default();
     assert!(content.slack.is_none());
-    assert!(!SlackSettings::from_settings(&content).enabled);
+    assert!(SlackSettings::from_settings(&content).enabled);
 }

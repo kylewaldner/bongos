@@ -1,5 +1,5 @@
 //! The app side of the bongos Slack integration: the `slack` settings and the `slack` actions,
-//! hidden from the command palette while `slack.enabled` is false (the default), the HTTP
+//! hidden from the command palette while `slack.enabled` is false, the HTTP
 //! client of the Slack Web API (`client`), the connection (`connection`, `token_prompt`):
 //! `slack: connect` and `slack: disconnect`, the token in the secret store and the files beside
 //! it (`allowed`, with `slack: allow channel` and `slack: disallow channel`), the service every

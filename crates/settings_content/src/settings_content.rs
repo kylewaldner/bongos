@@ -1664,10 +1664,12 @@ pub struct LinearSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct SlackSettingsContent {
-    /// Whether the Slack integration is on. It is off by default; while it is off, bongos makes
-    /// no request to Slack and every Slack command is hidden.
+    /// Whether the Slack integration is on. It is on by default, and enabling it starts nothing
+    /// by itself: bongos makes no request to Slack until you connect and run a Slack command,
+    /// step or chat request. While it is off, bongos makes no request to Slack and every Slack
+    /// command is hidden.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 
