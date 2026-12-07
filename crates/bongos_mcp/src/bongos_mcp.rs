@@ -5,8 +5,8 @@ mod settings;
 pub use bongos_mcp_model as model;
 pub use settings::McpSettings;
 
-use gpui::App;
 use ::settings::Settings as _;
+use gpui::App;
 
 /// Registers the `mcp` settings.
 pub fn init(cx: &mut App) {
@@ -16,8 +16,8 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
     use ::settings::SettingsStore;
+    use gpui::TestAppContext;
 
     #[gpui::test]
     fn mcp_is_off_by_default(cx: &mut TestAppContext) {
