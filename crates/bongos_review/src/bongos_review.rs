@@ -1,9 +1,10 @@
 //! Review mode: reviewing a pull request in the editor. This crate holds the settings, the
-//! actions and the GitHub CLI runner; while `review.enabled` is false every action is hidden from
-//! the command palette and only says that Review mode is off.
+//! actions, the GitHub CLI runner and the git object store of a review; while `review.enabled` is
+//! false every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
 pub mod gh;
+pub mod objects;
 mod settings;
 
 pub use actions::{ReviewToast, action_types, init_palette, register, review, task};
@@ -17,3 +18,5 @@ pub fn init(_cx: &mut gpui::App) {}
 mod actions_tests;
 #[cfg(test)]
 mod gh_tests;
+#[cfg(test)]
+mod objects_tests;
