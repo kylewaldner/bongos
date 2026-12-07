@@ -1,0 +1,344 @@
+//! The `review` actions of Review mode, hidden from the command palette while `review.enabled` is
+//! false, and their handlers. While it is false each handler only says that Review mode is off.
+//! While it is true the handlers do nothing yet.
+
+use std::any::TypeId;
+
+use command_palette_hooks::CommandPaletteFilter;
+#[cfg(test)]
+use gpui::Global;
+use gpui::{App, Context, Window};
+use settings::{Settings as _, SettingsStore};
+use workspace::Toast;
+use workspace::Workspace;
+use workspace::notifications::NotificationId;
+
+use crate::ReviewSettings;
+
+/// New actions in the `task` namespace, shared with other features; no name collides.
+pub mod task {
+    use gpui::actions;
+
+    actions!(
+        task,
+        [
+            /// Starts a review of a pull request.
+            NewReview,
+        ]
+    );
+}
+
+/// The actions of Review mode.
+pub mod review {
+    use gpui::actions;
+
+    actions!(
+        review,
+        [
+            /// Review: start.
+            Start,
+            /// Review: open.
+            Open,
+            /// Review: exit.
+            Exit,
+            /// Review: run workflow.
+            RunWorkflow,
+            /// Review: regenerate artifact.
+            RegenerateArtifact,
+            /// Review: show artifacts.
+            ShowArtifacts,
+            /// Review: toggle artifacts strip.
+            ToggleArtifactsStrip,
+            /// Review: ask agent.
+            AskAgent,
+            /// Review: switch pr.
+            SwitchPr,
+            /// Review: diff against trunk.
+            DiffAgainstTrunk,
+            /// Review: toggle layout.
+            ToggleLayout,
+            /// Review: toggle viewed.
+            ToggleViewed,
+            /// Review: open in editor.
+            OpenInEditor,
+            /// Review: toggle description.
+            ToggleDescription,
+            /// Review: open in browser.
+            OpenInBrowser,
+            /// Review: show threads.
+            ShowThreads,
+            /// Review: reply.
+            Reply,
+            /// Review: resolve thread.
+            ResolveThread,
+            /// Review: unresolve thread.
+            UnresolveThread,
+            /// Review: new thread.
+            NewThread,
+            /// Review: add note.
+            AddNote,
+            /// Review: add pr note.
+            AddPrNote,
+            /// Review: edit note.
+            EditNote,
+            /// Review: delete note.
+            DeleteNote,
+            /// Review: open notes file.
+            OpenNotesFile,
+            /// Review: post note.
+            PostNote,
+            /// Review: prune notes.
+            PruneNotes,
+            /// Review: submit.
+            Submit,
+            /// Review: save draft body.
+            SaveDraftBody,
+            /// Review: refresh.
+            Refresh,
+            /// Review: toggle file tree.
+            ToggleFileTree,
+            /// Review: toggle all files.
+            ToggleAllFiles,
+            /// Review: dump state.
+            DumpState,
+        ]
+    );
+
+    /// Review: expand context, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct ExpandContext {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: next hunk, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct NextHunk {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: previous hunk, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreviousHunk {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: next file, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct NextFile {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: previous file, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreviousFile {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: next thread, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct NextThread {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: previous thread, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreviousThread {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: next note, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct NextNote {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+
+    /// Review: previous note, or by `count` of them.
+    #[derive(PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+    #[action(namespace = review)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreviousNote {
+        /// How many to move; 1 when absent. The prefix argument fills it.
+        #[serde(default)]
+        pub count: Option<u32>,
+    }
+}
+
+/// Every action of Review mode, for hiding them from the command palette.
+pub fn action_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<task::NewReview>(),
+        TypeId::of::<review::Start>(),
+        TypeId::of::<review::Open>(),
+        TypeId::of::<review::Exit>(),
+        TypeId::of::<review::RunWorkflow>(),
+        TypeId::of::<review::RegenerateArtifact>(),
+        TypeId::of::<review::ShowArtifacts>(),
+        TypeId::of::<review::ToggleArtifactsStrip>(),
+        TypeId::of::<review::AskAgent>(),
+        TypeId::of::<review::SwitchPr>(),
+        TypeId::of::<review::DiffAgainstTrunk>(),
+        TypeId::of::<review::ToggleLayout>(),
+        TypeId::of::<review::ToggleViewed>(),
+        TypeId::of::<review::OpenInEditor>(),
+        TypeId::of::<review::ToggleDescription>(),
+        TypeId::of::<review::OpenInBrowser>(),
+        TypeId::of::<review::ShowThreads>(),
+        TypeId::of::<review::Reply>(),
+        TypeId::of::<review::ResolveThread>(),
+        TypeId::of::<review::UnresolveThread>(),
+        TypeId::of::<review::NewThread>(),
+        TypeId::of::<review::AddNote>(),
+        TypeId::of::<review::AddPrNote>(),
+        TypeId::of::<review::EditNote>(),
+        TypeId::of::<review::DeleteNote>(),
+        TypeId::of::<review::OpenNotesFile>(),
+        TypeId::of::<review::PostNote>(),
+        TypeId::of::<review::PruneNotes>(),
+        TypeId::of::<review::Submit>(),
+        TypeId::of::<review::SaveDraftBody>(),
+        TypeId::of::<review::Refresh>(),
+        TypeId::of::<review::ToggleFileTree>(),
+        TypeId::of::<review::ToggleAllFiles>(),
+        TypeId::of::<review::DumpState>(),
+        TypeId::of::<review::ExpandContext>(),
+        TypeId::of::<review::NextHunk>(),
+        TypeId::of::<review::PreviousHunk>(),
+        TypeId::of::<review::NextFile>(),
+        TypeId::of::<review::PreviousFile>(),
+        TypeId::of::<review::NextThread>(),
+        TypeId::of::<review::PreviousThread>(),
+        TypeId::of::<review::NextNote>(),
+        TypeId::of::<review::PreviousNote>(),
+    ]
+}
+
+/// Hides the actions of Review mode from the command palette while `review.enabled` is false and
+/// shows them while it is true. Call after `command_palette_hooks::init`.
+pub fn init_palette(cx: &mut App) {
+    sync_palette(cx);
+    cx.observe_global::<SettingsStore>(sync_palette).detach();
+}
+
+fn sync_palette(cx: &mut App) {
+    let enabled = ReviewSettings::get_global(cx).enabled;
+    let types = action_types();
+    CommandPaletteFilter::update_global(cx, |filter, _| {
+        if enabled {
+            filter.show_action_types(&types);
+        } else {
+            filter.hide_action_types(&types);
+        }
+    });
+}
+
+/// A toast of the review commands.
+pub struct ReviewToast;
+
+/// The message of the last toast of the review commands, for tests.
+#[cfg(test)]
+pub(crate) struct LastToast(pub String);
+
+#[cfg(test)]
+impl Global for LastToast {}
+
+/// The toast a command shows while `review.enabled` is false.
+pub(crate) const OFF_MESSAGE: &str = "Review mode is off (review.enabled)";
+
+fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    #[cfg(test)]
+    cx.set_global(LastToast(message.clone()));
+    workspace.show_toast(
+        Toast::new(NotificationId::unique::<ReviewToast>(), message),
+        cx,
+    );
+}
+
+/// Registers the handler of `A`: the off toast while `review.enabled` is false, else nothing yet.
+fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &A, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            }
+        },
+    );
+}
+
+/// Registers the handlers of the actions of Review mode on `workspace`.
+pub fn register(workspace: &mut Workspace) {
+    register_action::<task::NewReview>(workspace);
+    register_action::<review::Start>(workspace);
+    register_action::<review::Open>(workspace);
+    register_action::<review::Exit>(workspace);
+    register_action::<review::RunWorkflow>(workspace);
+    register_action::<review::RegenerateArtifact>(workspace);
+    register_action::<review::ShowArtifacts>(workspace);
+    register_action::<review::ToggleArtifactsStrip>(workspace);
+    register_action::<review::AskAgent>(workspace);
+    register_action::<review::SwitchPr>(workspace);
+    register_action::<review::DiffAgainstTrunk>(workspace);
+    register_action::<review::ToggleLayout>(workspace);
+    register_action::<review::ToggleViewed>(workspace);
+    register_action::<review::OpenInEditor>(workspace);
+    register_action::<review::ToggleDescription>(workspace);
+    register_action::<review::OpenInBrowser>(workspace);
+    register_action::<review::ShowThreads>(workspace);
+    register_action::<review::Reply>(workspace);
+    register_action::<review::ResolveThread>(workspace);
+    register_action::<review::UnresolveThread>(workspace);
+    register_action::<review::NewThread>(workspace);
+    register_action::<review::AddNote>(workspace);
+    register_action::<review::AddPrNote>(workspace);
+    register_action::<review::EditNote>(workspace);
+    register_action::<review::DeleteNote>(workspace);
+    register_action::<review::OpenNotesFile>(workspace);
+    register_action::<review::PostNote>(workspace);
+    register_action::<review::PruneNotes>(workspace);
+    register_action::<review::Submit>(workspace);
+    register_action::<review::SaveDraftBody>(workspace);
+    register_action::<review::Refresh>(workspace);
+    register_action::<review::ToggleFileTree>(workspace);
+    register_action::<review::ToggleAllFiles>(workspace);
+    register_action::<review::DumpState>(workspace);
+    register_action::<review::ExpandContext>(workspace);
+    register_action::<review::NextHunk>(workspace);
+    register_action::<review::PreviousHunk>(workspace);
+    register_action::<review::NextFile>(workspace);
+    register_action::<review::PreviousFile>(workspace);
+    register_action::<review::NextThread>(workspace);
+    register_action::<review::PreviousThread>(workspace);
+    register_action::<review::NextNote>(workspace);
+    register_action::<review::PreviousNote>(workspace);
+}
