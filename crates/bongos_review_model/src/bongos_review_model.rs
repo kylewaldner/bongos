@@ -2,7 +2,8 @@
 //! refspec ([`key`]), the pull request data read from GitHub ([`types`]) and the clock that
 //! ages and timestamps read ([`clock`]), and the GitHub contract with the `gh` command lines
 //! that carry it out ([`github`]), the readers of GitHub's answers ([`github_parse`]) and a
-//! scripted GitHub for tests ([`fake`]) and the reader of a `git diff` file list ([`diff_list`]). Pure data and functions; no UI, no processes and no
+//! scripted GitHub for tests ([`fake`]), the review notes file format ([`notes`]) and the reader
+//! of a `git diff` file list ([`diff_list`]). Pure data and functions; no UI, no processes and no
 //! file access.
 
 pub mod clock;
@@ -11,6 +12,7 @@ pub mod fake;
 pub mod github;
 pub mod github_parse;
 pub mod key;
+pub mod notes;
 pub mod types;
 
 pub use clock::{Clock, FakeClock, SystemClock};
@@ -27,6 +29,11 @@ pub use github_parse::{
     parse_set_resolved, parse_stack, parse_threads,
 };
 pub use key::{ACCEPTED_FORMS, PrKey, PrRefError, RefName, RefNameError, parse_pr_ref};
+pub use notes::{
+    Author, DEFAULT_AUTHOR, LineEnding, NewNote, Note, NoteAnchor, NoteEdit, NoteEditError,
+    NoteRef, NoteState, NoteVerdict, NotesDoc, SNIPPET_MAX_LINES, TITLE_PREFIX, body_hash,
+    edit_notes_text, parse_side_word, side_word, title_line,
+};
 pub use types::{
     Checks, ChecksState, Comment, FileStatus, PrFile, PrState, PullRequest, Side, StackEntry,
     Thread, ThreadState, Verdict,
@@ -44,5 +51,7 @@ mod github_parse_tests;
 mod github_tests;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod notes_tests;
 #[cfg(test)]
 mod types_tests;
