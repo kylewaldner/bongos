@@ -336,6 +336,7 @@ fn the_registered_sources_add_rules_and_only_an_enforce_mode(cx: &mut TestAppCon
         id: RUN.to_string(),
         started_by: Some(StartedBy::Person),
         working_copy: None,
+        test_mode: false,
     };
     let nodes = ["work".to_string(), "check".to_string()];
     assert!(!cx.update(|cx| ExtraPolicyRules::any(cx)));

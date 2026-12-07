@@ -724,6 +724,7 @@ impl Dispatcher {
             origin: None,
             definition_commit: pending.job.definition_commit.clone().map(CommitId),
             queue: false,
+            test_mode: false,
         }
     }
 

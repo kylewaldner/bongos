@@ -57,6 +57,7 @@ fn run_toml() -> RunToml {
         repos: Vec::new(),
         inputs: Vec::new(),
         attempts: Vec::new(),
+        test_mode: false,
     }
 }
 

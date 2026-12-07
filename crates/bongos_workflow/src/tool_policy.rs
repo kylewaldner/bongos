@@ -91,6 +91,8 @@ pub struct PolicyRun {
     /// The tree the run's agents edit: its worktree, or its project's work directory. `None`
     /// before one is made.
     pub working_copy: Option<PathBuf>,
+    /// The run is a test-mode run (`run.toml`'s `test_mode`, or its binding's facts).
+    pub test_mode: bool,
 }
 
 /// A feature that adds tool-call rules to the steps of some runs. Its rules join a node's
@@ -142,6 +144,74 @@ impl ExtraPolicyRules {
             }
         }
         extra
+    }
+}
+
+/// The tool-call rules every agent step of a test-mode run gets after its own, in enforce mode:
+/// what keeps a test run's agents from reaching past the machine (pushes, pull requests,
+/// releases). Another feature supplies them as the text of a policy file
+/// ([`bongos_unattended_model::policy::parse_policy_file`]: `[[rules]]` tables) with
+/// [`TestModeRules::set`], which registers them as an [`ExtraRuleSource`] for test-mode runs. The
+/// engine hands the same rules to the runtime, which records each refusal under one of them as
+/// `TestModeRefused` with the rule's id. Unset, a test-mode run's steps get no added rule.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TestModeRules {
+    rules: Vec<Rule>,
+}
+
+impl gpui::Global for TestModeRules {}
+
+impl TestModeRules {
+    /// The `source` the rules show with.
+    pub const SOURCE: &str = "test mode";
+
+    /// The rules of the policy file text `text`, each with [`TestModeRules::SOURCE`].
+    pub fn parse(text: &str) -> Result<Vec<Rule>, Vec<bongos_unattended_model::policy::Problem>> {
+        let mut rules = bongos_unattended_model::policy::parse_policy_file(text)?.rules;
+        for rule in &mut rules {
+            rule.source = Self::SOURCE.to_string();
+        }
+        Ok(rules)
+    }
+
+    /// Makes the rules of the policy file text `text` the test-mode rules, replacing any earlier
+    /// ones; registers their source the first time. A text that does not parse changes nothing.
+    pub fn set(
+        text: &str,
+        cx: &mut gpui::App,
+    ) -> Result<(), Vec<bongos_unattended_model::policy::Problem>> {
+        let rules = Self::parse(text)?;
+        let first = !cx.has_global::<Self>();
+        cx.set_global(Self { rules });
+        if first {
+            ExtraPolicyRules::register(std::rc::Rc::new(TestModeSource), cx);
+        }
+        Ok(())
+    }
+
+    /// The test-mode rules; none while unset.
+    pub fn rules(cx: &gpui::App) -> Vec<Rule> {
+        cx.try_global::<Self>()
+            .map(|rules| rules.rules.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The [`ExtraRuleSource`] of [`TestModeRules`]: their rules on every agent node of a test-mode
+/// run, which is forced into enforce mode; nothing for any other run.
+struct TestModeSource;
+
+impl ExtraRuleSource for TestModeSource {
+    fn rules(&self, run: &PolicyRun, _node: &str, cx: &gpui::App) -> Vec<Rule> {
+        if run.test_mode {
+            TestModeRules::rules(cx)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn forced_mode(&self, run: &PolicyRun, _cx: &gpui::App) -> Option<Mode> {
+        run.test_mode.then_some(Mode::Enforce)
     }
 }
 
@@ -203,6 +273,11 @@ pub fn step_policy_with(
     // Who started the run is read from its facts here; with none recorded it may be the healer
     // (the runtime and the engine fall back to the run record), so it is treated as one.
     if added.is_none() && extra.sources {
+        if binding.setup.facts.test_mode {
+            return Err(refuse(
+                "the rules added to this test run's steps were not read yet".to_string(),
+            ));
+        }
         match binding.setup.facts.started_by {
             Some(StartedBy::Healer) => {
                 return Err(refuse(

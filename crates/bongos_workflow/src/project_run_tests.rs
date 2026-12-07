@@ -666,6 +666,7 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
             facts: crate::runtime::RunFacts {
                 unattended: false,
                 started_by: Some(StartedBy::Person),
+                test_mode: false,
             },
             ..RunSetup::default()
         }

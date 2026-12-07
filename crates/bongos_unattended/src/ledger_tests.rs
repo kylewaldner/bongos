@@ -76,6 +76,7 @@ pub(crate) fn run_toml(id: &str, created: &str) -> RunToml {
         repos: Vec::new(),
         inputs: Vec::new(),
         attempts: Vec::new(),
+        test_mode: false,
     }
 }
 

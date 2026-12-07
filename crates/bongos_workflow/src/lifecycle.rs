@@ -170,6 +170,8 @@ pub struct StartRequest {
     /// a run of that workflow ends) instead of refusing. Only a hand start may queue; a lane's or
     /// a landing check's start at the limit is always refused.
     pub queue: bool,
+    /// Start a test-mode run ([`RunToml::test_mode`]): nothing it does leaves the machine.
+    pub test_mode: bool,
 }
 
 impl StartRequest {
@@ -205,6 +207,7 @@ impl StartRequest {
             origin: None,
             definition_commit: None,
             queue: false,
+            test_mode: false,
         }
     }
 
@@ -1005,6 +1008,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
         facts: crate::runtime::RunFacts {
             unattended: record.unattended.is_some_and(|choice| choice.value),
             started_by: Some(record.started_by),
+            test_mode: record.test_mode,
         },
         trees: record
             .current_attempt()
@@ -1805,6 +1809,23 @@ impl<R: Runner> Lifecycle<R> {
             .collect()
     }
 
+    /// Whether `run` is a test-mode run, by its record (a run this process drives, or one it
+    /// shows for another); `false` for a run it does not know.
+    pub fn is_test_run(&self, run: &str) -> bool {
+        self.record(run)
+            .or_else(|| self.shown_record(run))
+            .is_some_and(RunToml::is_test_mode)
+    }
+
+    /// The active runs a lane may see, pick or count, in start order: every active run but a
+    /// test-mode one, which no lane ever picks up.
+    pub fn lane_runs(&self) -> Vec<RunId> {
+        self.active_runs()
+            .into_iter()
+            .filter(|run| !self.is_test_run(run))
+            .collect()
+    }
+
     /// Every run that moves on by itself (see [`RunStatus::progresses_alone`]), in start order.
     pub fn progressing_runs(&self) -> Vec<RunId> {
         self.runs
@@ -2391,6 +2412,7 @@ impl<R: Runner> Lifecycle<R> {
                 })
                 .collect(),
             attempts: Vec::new(),
+            test_mode: request.test_mode,
         };
         let mut setup = setup_of(&record, tree, &task.dir);
         setup.trees = trees;
@@ -2781,6 +2803,25 @@ impl<R: Runner> Lifecycle<R> {
         request: &StartRequest,
         context: &StartContext<'_>,
     ) -> Result<(), Refusal> {
+        if request.test_mode {
+            let merges = matches!(
+                &request.tree,
+                RunTree::Fresh {
+                    merge_into: Some(_),
+                    ..
+                } | RunTree::Lane {
+                    merge_into: Some(_),
+                    ..
+                }
+            );
+            if request.lane.is_some() || matches!(request.tree, RunTree::Lane { .. }) || merges {
+                return Err(Refusal::new(
+                    RefusalKind::BadRequest,
+                    "A test run belongs to no lane and merges into no branch.",
+                    "Start it with no lane and no branch to merge into.",
+                ));
+            }
+        }
         match (&request.tree, &request.subject) {
             (
                 RunTree::Fresh {
@@ -3137,6 +3178,7 @@ impl<R: Runner> Lifecycle<R> {
                 })
                 .collect(),
             attempts: Vec::new(),
+            test_mode: request.test_mode,
         };
         let setup = setup_of(&record, tree, &project_dir);
         let mut entry = RunEntry {

@@ -555,6 +555,15 @@ impl WorkflowEngine {
         next.routing = self.routing_of_runs(cx);
         next.policy = self.policy_inputs(cx);
         next.extra_policy = self.extra_policy(cx);
+        // The runtime records the refusals of these rules in test-mode runs, and refuses a
+        // `command` wait they refuse.
+        let test_rules = crate::tool_policy::TestModeRules::rules(cx);
+        {
+            let mut lifecycle = self.lifecycle();
+            if lifecycle.runtime().test_mode_rules() != test_rules.as_slice() {
+                lifecycle.runtime_mut().set_test_mode_rules(test_rules);
+            }
+        }
         if next != previous {
             self.inputs.set(next);
         }
@@ -620,6 +629,12 @@ impl WorkflowEngine {
                         .as_ref()
                         .and_then(|binding| binding.setup.facts.started_by)
                         .or_else(|| lifecycle.record(&run).map(|record| record.started_by));
+                    let test_mode = binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.setup.facts.test_mode)
+                        || lifecycle
+                            .record(&run)
+                            .is_some_and(|record| record.test_mode);
                     let working_copy = binding
                         .map(|binding| binding.worktree.path)
                         .filter(|path| !path.as_os_str().is_empty());
@@ -628,6 +643,7 @@ impl WorkflowEngine {
                             id: run,
                             started_by,
                             working_copy,
+                            test_mode,
                         },
                         nodes,
                     ))

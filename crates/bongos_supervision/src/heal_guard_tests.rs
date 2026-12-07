@@ -74,6 +74,7 @@ impl Heal {
             id: "heal-1".to_string(),
             started_by: Some(started_by),
             working_copy: Some(self.copy()),
+            test_mode: false,
         }
     }
 
@@ -308,6 +309,7 @@ fn a_heal_run_with_no_working_copy_refuses_every_edit() {
     let heal = Heal::new();
     let run = PolicyRun {
         working_copy: None,
+        test_mode: false,
         ..heal.run(StartedBy::Healer)
     };
     let path = heal.policy_path();
@@ -382,6 +384,7 @@ fn a_copy_recorded_through_a_link_is_protected_at_its_real_path_too() {
     std::os::unix::fs::symlink(heal.copy(), &link).unwrap();
     let run = PolicyRun {
         working_copy: Some(link.clone()),
+        test_mode: false,
         ..heal.run(StartedBy::Healer)
     };
     let real = fs::canonicalize(heal.copy()).unwrap();
@@ -424,6 +427,7 @@ fn a_copy_recorded_through_a_link_allows_edits_through_either_form_only() {
     std::os::unix::fs::symlink(heal.copy(), &link).unwrap();
     let run = PolicyRun {
         working_copy: Some(link.clone()),
+        test_mode: false,
         ..heal.run(StartedBy::Healer)
     };
     let real = fs::canonicalize(heal.copy()).unwrap();
