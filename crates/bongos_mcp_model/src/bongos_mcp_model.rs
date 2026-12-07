@@ -5,12 +5,16 @@ mod config;
 mod handshake;
 mod identity;
 mod log;
+#[cfg(unix)]
+mod socket;
 mod tools;
 
 pub use config::*;
 pub use handshake::*;
 pub use identity::*;
 pub use log::*;
+#[cfg(unix)]
+pub use socket::*;
 pub use tools::*;
 
 #[cfg(test)]
