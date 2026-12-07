@@ -17,6 +17,7 @@ fn install_sync(cx: &mut TestAppContext) {
 #[gpui::test]
 fn gate_refuses_while_off(cx: &mut TestAppContext) {
     install_sync(cx);
+    set_enabled(cx, false);
     cx.update(|cx| {
         let sync = NotionSync::global(cx);
         sync.update(cx, |sync, _| sync.set_has_token(true));
