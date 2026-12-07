@@ -561,9 +561,18 @@ pub fn choose(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Result<Entity<ReviewView>, String> {
+    if !ReviewSettings::get_global(cx).enabled {
+        return Err(OFF_MESSAGE.to_string());
+    }
+    if !task_prs(task_id, cx).contains(&key) {
+        return Err(format!("{key} is not a pull request of this review"));
+    }
     let repository = repository_of(task_id, cx);
     let result = match purpose {
-        PickerPurpose::Switch => match workspace.active_item_as::<ReviewView>(cx) {
+        PickerPurpose::Switch => match workspace
+            .active_item_as::<ReviewView>(cx)
+            .filter(|view| view.read(cx).task_id() == task_id)
+        {
             Some(view) => view
                 .update(cx, |view, cx| view.switch_pr(key, cx))
                 .map(|()| view),
@@ -841,6 +850,9 @@ pub fn new_review(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<Result<Opened, String>> {
+    if !ReviewSettings::get_global(cx).enabled {
+        return Task::ready(Err(OFF_MESSAGE.to_string()));
+    }
     let key = match parse_review_url(text) {
         Ok(key) => key,
         Err(message) => return Task::ready(Err(message)),
@@ -850,7 +862,7 @@ pub fn new_review(
         return Task::ready(Err(NO_PROJECT.to_string()));
     };
     let Some(tree) = store.read(cx).snapshot() else {
-        return Task::ready(Err(NO_PROJECT.to_string()));
+        return Task::ready(Err("Work is not ready".to_string()));
     };
     let focused = Focus::global(cx).and_then(|focus| focus.read(cx).task_id().map(str::to_string));
     let repositories: Vec<Repository> = WorkSettings::get_global(cx).repositories.clone();
@@ -965,7 +977,8 @@ struct ReviewChips;
 
 impl RowChipsSource for ReviewChips {
     fn chips(&self, task_id: &str, cx: &App) -> Vec<SharedString> {
-        if ReviewSurface::for_task(task_id, cx).is_some() {
+        if ReviewSettings::get_global(cx).enabled && ReviewSurface::for_task(task_id, cx).is_some()
+        {
             vec![SharedString::from("review")]
         } else {
             Vec::new()

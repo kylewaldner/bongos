@@ -45,18 +45,23 @@ async fn open_picker_shows_the_modal_with_the_model(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn rows_carry_a_checks_label_when_fetched(cx: &mut TestAppContext) {
-    let (rig, cx) = rig(false, cx).await;
-    let picker = open(&rig, PickerPurpose::Switch, cx).expect("the picker is shown");
-    picker.read_with(cx, |picker, _| {
-        for item in picker.model().items() {
-            assert_eq!(item.checks.is_some(), !item.checks_label.is_empty());
-            if item.checks.is_some() {
-                assert!(
-                    item.checks_label.starts_with("checks ") || item.checks_label == "no checks"
-                );
-            }
-        }
+    let (rig, cx) = rig(true, cx).await;
+    let session = rig.setup.session(cx);
+    let data = crate::entry_tests::stacked(&rig.head);
+    session.update(cx, |session, cx| session.set_data_for_test(data, cx));
+    let model = cx.update(|_, cx| {
+        entry::picker_model(
+            "l1",
+            &[key("acme/widgets#1"), key("acme/widgets#2")],
+            std::time::SystemTime::now(),
+            cx,
+        )
     });
+    let items = model.items();
+    assert_eq!(items[0].checks, None);
+    assert_eq!(items[0].checks_label, "");
+    assert!(items[1].checks.is_some());
+    assert_eq!(items[1].checks_label, "checks 5/6");
 }
 
 #[gpui::test]
@@ -76,7 +81,15 @@ async fn typing_filters_and_the_count_updates(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn enter_opens_the_selected_pull_request(cx: &mut TestAppContext) {
-    let (rig, cx) = rig(false, cx).await;
+    let (rig, cx) = rig(true, cx).await;
+    crate::entry_tests::give_result(
+        &rig,
+        "[result]\nkind = \"prs\"\nurls = [\"https://github.com/acme/widgets/pull/1\", \
+         \"https://github.com/acme/widgets/pull/2\", \"https://github.com/acme/widgets/pull/3\", \
+         \"https://github.com/acme/widgets/pull/4\"]",
+        cx,
+    );
+    crate::entry_tests::wait_for_prs(&rig, 4, cx).await;
     let picker = open(&rig, PickerPurpose::Start, cx).expect("the picker is shown");
     cx.simulate_keystrokes("down down");
     cx.simulate_keystrokes("enter");

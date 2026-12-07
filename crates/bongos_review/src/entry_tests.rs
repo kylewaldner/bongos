@@ -74,10 +74,10 @@ fn start_work(root: &Path, cx: &mut TestAppContext) -> Entity<WorkStore> {
 }
 
 pub(crate) struct Rig {
-    setup: Setup,
-    work: Entity<WorkStore>,
+    pub(crate) setup: Setup,
+    pub(crate) work: Entity<WorkStore>,
     pub(crate) workspace: Entity<Workspace>,
-    head: String,
+    pub(crate) head: String,
     _root: tempfile::TempDir,
 }
 
@@ -276,7 +276,7 @@ async fn a_failed_first_fetch_keeps_the_task_and_opens_offline(cx: &mut TestAppC
 }
 
 /// Gives the seeded leaf `l1` the result `result` (TOML).
-fn give_result(rig: &Rig, result: &str, cx: &mut VisualTestContext) {
+pub(crate) fn give_result(rig: &Rig, result: &str, cx: &mut VisualTestContext) {
     let leaf = tree(rig, cx)
         .task_by_id("l1")
         .map(|task| task.dir.join("task.toml"))
@@ -288,7 +288,7 @@ fn give_result(rig: &Rig, result: &str, cx: &mut VisualTestContext) {
     write(&leaf, &text);
 }
 
-async fn wait_for_prs(rig: &Rig, count: usize, cx: &mut VisualTestContext) {
+pub(crate) async fn wait_for_prs(rig: &Rig, count: usize, cx: &mut VisualTestContext) {
     let (sender, mut changed) = mpsc::unbounded();
     let _subscription = cx.update(|_, cx| {
         cx.subscribe(&rig.work, move |_, _: &bongos_work::WorkStoreEvent, _| {
@@ -404,7 +404,110 @@ async fn three_pull_requests_show_all_three_and_open_the_chosen_one(cx: &mut Tes
     );
 }
 
-fn stacked(head: &str) -> PrData {
+fn set_review_enabled(enabled: bool, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.review.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn choose_refuses_a_key_the_task_does_not_have(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(true, cx).await;
+    give_result(
+        &rig,
+        "[result]\nkind = \"pr\"\nurl = \"https://github.com/acme/widgets/pull/2\"\nstate = \"open\"",
+        cx,
+    );
+    wait_for_prs(&rig, 1, cx).await;
+
+    let refused = rig.workspace.update_in(cx, |workspace, window, cx| {
+        entry::choose(
+            workspace,
+            "l1",
+            PickerPurpose::Start,
+            key("acme/widgets#9"),
+            window,
+            cx,
+        )
+    });
+
+    assert!(refused.is_err());
+    assert!(active_review(&rig, cx).is_none(), "nothing opened");
+}
+
+#[gpui::test]
+async fn switch_does_not_load_into_the_tab_of_another_task(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(true, cx).await;
+    give_result(
+        &rig,
+        "[result]\nkind = \"prs\"\nurls = [\"https://github.com/acme/widgets/pull/2\", \
+         \"https://github.com/acme/widgets/pull/3\"]",
+        cx,
+    );
+    wait_for_prs(&rig, 2, cx).await;
+    let other = rig
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            entry::open_tab(workspace, "other", key("acme/widgets#2"), None, window, cx)
+        })
+        .expect("the tab of the other task opens");
+
+    let chosen = rig
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            entry::choose(
+                workspace,
+                "l1",
+                PickerPurpose::Switch,
+                key("acme/widgets#3"),
+                window,
+                cx,
+            )
+        })
+        .expect("the choice opens");
+
+    assert_ne!(chosen.entity_id(), other.entity_id());
+    assert_eq!(
+        other.read_with(cx, |view, cx| view.key(cx)),
+        key("acme/widgets#2")
+    );
+    assert_eq!(
+        chosen.read_with(cx, |view, _| view.task_id().to_string()),
+        "l1"
+    );
+}
+
+#[gpui::test]
+async fn nothing_is_created_or_opened_while_review_is_off(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(true, cx).await;
+    let before = task_count(&rig, cx);
+    set_review_enabled(false, cx);
+
+    let refused = new_review(&rig, URL, cx).await;
+
+    assert!(refused.is_err());
+    assert_eq!(task_count(&rig, cx), before);
+    assert!(active_review(&rig, cx).is_none());
+    assert_eq!(rig.setup.client.calls(Operation::FetchPr), 0);
+    let chosen = rig.workspace.update_in(cx, |workspace, window, cx| {
+        entry::choose(
+            workspace,
+            "l1",
+            PickerPurpose::Start,
+            key("acme/widgets#2"),
+            window,
+            cx,
+        )
+    });
+    assert!(chosen.is_err());
+    assert!(active_review(&rig, cx).is_none());
+}
+
+pub(crate) fn stacked(head: &str) -> PrData {
     let mut pr = pull_request(head, "invoice-rounding-1");
     pr.checks = Checks {
         passed: 5,
