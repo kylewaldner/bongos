@@ -76,7 +76,8 @@ struct State {
 ///   comment, by the viewer, to the thread it answers when a set thread list holds it, and a new
 ///   thread is added, with its comment by the viewer, to the thread list set for its key, so a
 ///   later `fetch_threads` sees them. A resolve or unresolve sets the state of that thread the
-///   same way. A new thread and a pull request comment answer a made-up address.
+///   same way. A new thread, a pull request comment and a submitted review answer a made-up
+///   address.
 /// - [`FakeGitHub::fail_next`] queues an error for an operation; the next call of that operation
 ///   takes it and fails with it. A failed write is not recorded, since it was not applied.
 /// - [`FakeGitHub::fail_next_after_applying`] queues an error that the next write of that
@@ -366,12 +367,20 @@ impl GitHub for FakeGitHub {
         commit: String,
         verdict: Verdict,
         body: String,
-    ) -> BoxFuture<'static, Result<(), GhError>> {
-        self.write(RecordedWrite::SubmitReview {
+    ) -> BoxFuture<'static, Result<String, GhError>> {
+        let url_key = key.clone();
+        let write = RecordedWrite::SubmitReview {
             key,
             commit,
             verdict,
             body,
+        };
+        self.write_with(write, move |state| {
+            format!(
+                "{}#pullrequestreview-fake-{}",
+                url_key.url(),
+                state.writes.len()
+            )
         })
     }
 }

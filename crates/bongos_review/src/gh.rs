@@ -250,8 +250,11 @@ impl GitHub for GhCli {
         commit: String,
         verdict: Verdict,
         body: String,
-    ) -> BoxFuture<'static, Result<(), GhError>> {
-        self.run_done(submit_review_request(&key, &commit, verdict, &body))
+    ) -> BoxFuture<'static, Result<String, GhError>> {
+        self.run_parsed(
+            submit_review_request(&key, &commit, verdict, &body),
+            |json| parse_comment_url(Operation::SubmitReview, json),
+        )
     }
 }
 
