@@ -34,7 +34,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
 use language::{Buffer, BufferId, Capability, OffsetRangeExt as _, Point};
-use multi_buffer::PathKey;
+use multi_buffer::{MultiBufferRow, PathKey};
 use project::{Project, WorktreeId};
 use settings::DiffViewStyle;
 use theme::ActiveTheme as _;
@@ -350,6 +350,10 @@ impl DiffSurface {
         })
     }
 
+    pub(crate) fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
     /// The session the surface shows.
     pub fn session(&self) -> &Entity<PrSession> {
         &self.session
@@ -419,6 +423,62 @@ impl DiffSurface {
     /// Where `path` stands in the all-files diff.
     pub fn file_state(&self, path: &str) -> Option<&FileState> {
         self.all.as_ref()?.states.get(path)
+    }
+
+    /// Starts loading `file` for hunk navigation: in the all-files diff it loads the file whatever
+    /// collapsed it, else it opens it. Does nothing for a file that is loaded or loading.
+    pub(crate) fn request_file(
+        &mut self,
+        file: PrFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.all.is_some() {
+            if matches!(
+                self.file_state(&file.path),
+                Some(FileState::Unloaded | FileState::Collapsed(_))
+            ) {
+                self.load_file(&file.path, window, cx);
+            }
+        } else if self.path.as_deref() != Some(file.path.as_str()) {
+            self.open_file(file, window, cx);
+        }
+    }
+
+    /// Whether the hunks of `path` are known: its diff is shown, or it shows a notice instead.
+    pub(crate) fn is_settled(&self, path: &str) -> bool {
+        if self.all.is_some() {
+            return matches!(
+                self.file_state(path),
+                Some(FileState::Loaded | FileState::Notice(_)) | None
+            );
+        }
+        self.path.as_deref() == Some(path) && !matches!(self.shown, Shown::Nothing | Shown::Loading)
+    }
+
+    /// The file, side and line (from 1) the cursor is on: a removed line is on the left side. A
+    /// removed line has no place in the head buffer, so its file is the one of the nearest row
+    /// that has one.
+    pub(crate) fn cursor_place(&self, cx: &mut Context<Self>) -> Option<(String, Side, u32)> {
+        let lines = self.cursor_lines(cx)?;
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let head = self
+            .editor
+            .read(cx)
+            .rhs_editor()
+            .read(cx)
+            .selections
+            .newest_anchor()
+            .head();
+        let row: Point = snapshot.summary_for_anchor(&head);
+        let path_of = |row: u32| {
+            let info = snapshot.row_infos(MultiBufferRow(row)).next()?;
+            self.buffer_paths.get(&info.buffer_id?).cloned()
+        };
+        let path = (row.row..=snapshot.max_point().row)
+            .find_map(path_of)
+            .or_else(|| (0..row.row).rev().find_map(path_of))?;
+        Some((path, lines.side, lines.line))
     }
 
     /// The hunks of `path` when its diff is shown.

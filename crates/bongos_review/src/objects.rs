@@ -446,6 +446,47 @@ impl ObjectStore {
         })
     }
 
+    /// The commit checked out in the working tree `dir` (`HEAD`), or `None` when `dir` is not a
+    /// git working tree or has no commit.
+    pub async fn worktree_head(&self, dir: &Path) -> Result<Option<String>, ObjectsError> {
+        let output = self
+            .run(
+                Some(dir),
+                ["rev-parse", "--verify", "--quiet", "HEAD"],
+                None,
+            )
+            .await?;
+        if !output.success {
+            return Ok(None);
+        }
+        Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        ))
+    }
+
+    /// The merge base of the pull request's base and head, the commit its left side is read at.
+    pub async fn merge_base_oid(
+        &self,
+        store: &Store,
+        pr: &PrKey,
+    ) -> Result<Option<String>, ObjectsError> {
+        let head_ref = review_ref(pr.number(), ReviewRef::Head);
+        let base_ref = review_ref(pr.number(), ReviewRef::Base);
+        let output = self
+            .run(
+                Some(&store.path),
+                ["merge-base", &base_ref, &head_ref],
+                None,
+            )
+            .await?;
+        if !output.success {
+            return Ok(None);
+        }
+        Ok(Some(check_oid(
+            String::from_utf8_lossy(&output.stdout).trim(),
+        )?))
+    }
+
     /// The commit `reference` (a full ref name made here) points at, or `None` if it does not
     /// exist.
     async fn resolve_ref(
