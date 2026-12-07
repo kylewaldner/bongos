@@ -96,7 +96,11 @@ impl GitHub for Counted {
         self.inner.fetch_stack(key, base_ref, head_ref)
     }
 
-    fn reply(&self, thread_id: String, body: String) -> BoxFuture<'static, Result<(), GhError>> {
+    fn reply(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<Comment, GhError>> {
         self.inner.reply(thread_id, body)
     }
 
