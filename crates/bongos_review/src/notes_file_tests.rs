@@ -198,6 +198,107 @@ async fn a_file_that_keeps_changing_is_refused_after_three_retries_and_keeps_the
     assert!(temp_files(&fs).is_empty());
 }
 
+#[gpui::test]
+async fn two_writes_started_together_run_one_at_a_time_and_keep_both(cx: &mut TestAppContext) {
+    let fs = fake_fs(Some(ONE_NOTE), cx).await;
+    let file = open(&fs, cx);
+    // The first write to reach the compare waits there until the test lets it go.
+    let (release, gate) = futures::channel::oneshot::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(gate)));
+    let compares = Arc::new(AtomicUsize::new(0));
+    file.update(cx, |file, _| {
+        let gate = gate.clone();
+        let compares = compares.clone();
+        file.set_before_compare(Arc::new(move || {
+            compares.fetch_add(1, Ordering::SeqCst);
+            let gate = gate.lock().unwrap().take();
+            async move {
+                if let Some(gate) = gate {
+                    gate.await.ok();
+                }
+            }
+            .boxed()
+        }));
+    });
+
+    let first = file.update(cx, |file, cx| file.apply(add("First"), cx));
+    let second = file.update(cx, |file, cx| file.apply(add("Second"), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        compares.load(Ordering::SeqCst),
+        1,
+        "the second write waits until the first is done"
+    );
+
+    release.send(()).unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
+    cx.run_until_parked();
+
+    let on_disk = NotesDoc::parse(&read(&fs).await);
+    let mut written = headings(&on_disk);
+    written.sort();
+    assert_eq!(written, ["First", "Rounds half-up", "Second"]);
+    let mut ids: Vec<_> = on_disk
+        .notes()
+        .iter()
+        .map(|note| note.id().unwrap().to_string())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["n1", "n2", "n3"]);
+    assert_eq!(compares.load(Ordering::SeqCst), 2, "neither write retried");
+    assert_eq!(headings(&doc(&file, cx)), headings(&on_disk));
+    assert!(temp_files(&fs).is_empty());
+}
+
+const STALE_ONLY: &str = "# Review notes: acme/billing#418
+
+## Uses the old helper
+file: src/old.rs:3, new, 1111aaaa
+by: kyle · state: stale
+```snippet
+    legacy_round(x)
+```
+
+Should use the new helper.
+";
+
+#[gpui::test]
+async fn relocation_leaves_an_already_stale_note_alone_and_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let fs = fake_fs(Some(STALE_ONLY), cx).await;
+    let file = open(&fs, cx);
+    let (events, _subscription) = record_events(&file, cx);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let prev_head = Arc::new(FakePrevHead {
+        fs: fs.clone(),
+        seen: seen.clone(),
+    });
+    let moved = HeadMoved {
+        old: OLD_HEAD.into(),
+        new: NEW_HEAD.into(),
+        changed_files: vec!["src/old.rs".into()],
+    };
+
+    let relocated = file.update(cx, |file, cx| {
+        file.relocate(&moved, RelocationSources::default(), prev_head, cx)
+    });
+    let relocated = relocated.await.unwrap();
+    cx.run_until_parked();
+
+    assert_eq!((relocated.moved, relocated.stale), (0, 0));
+    assert_eq!(read(&fs).await, STALE_ONLY, "no id was added, nothing written");
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| *event == NotesFileEvent::Written)
+    );
+    assert_eq!(*seen.lock().unwrap(), [STALE_ONLY.to_string()]);
+}
+
 const TWO_LINE_NOTES: &str = "# Review notes: acme/billing#418
 
 ## Rounds half-up
