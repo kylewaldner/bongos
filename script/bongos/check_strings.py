@@ -3,7 +3,7 @@
 
 Usage: check_strings.py --root <repo> [--allow <file>] [--list | --self-test]
 
-The word is case-insensitive `zed` not adjacent to [A-Za-z0-9_] (`Zed`, `zed.dev`, `zed::`, `.zed/`, "zed" hit;
+The word is case-insensitive `zed` not adjacent to [A-Za-z0-9_] (`Zed`, `zed::Quit`, `zed::`, `.zed/`, "zed" hit;
 `zed_actions`, `ZED_TERM`, `zeditor` do not). Counted, one per line that has a hit:
   crates/**/*.rs   inside string literals (normal, byte, raw), lexed across lines, comments skipped; tests dirs and
                    test files are excluded; `///` and `//!` lines also count in the crates settings_content,
@@ -220,7 +220,7 @@ def self_test(fixtures):
     expect(scan_rust(fx("docs.rs.txt"), False) == set(), "doc comments are not counted outside the doc crates")
     expect(scan_rust(fx("docs.rs.txt"), True) == {1, 2}, "doc comments count in the doc crates")
     expect(scan_lines(fx("shipped.md")) == {2}, "markdown hit")
-    expect(not WORD.search("zed_actions ZED_TERM zeditor") and WORD.search("zed.dev") and WORD.search(".zed/"), "word pattern")
+    expect(not WORD.search("zed_actions ZED_TERM zeditor") and WORD.search("zed::Quit") and WORD.search(".zed/"), "word pattern")
     entries, errors = parse_allow(fx("allow-good.txt"))
     expect(not errors and len(entries) == 4, "good allowlist parses (%s)" % errors)
     _, errors = parse_allow(fx("allow-reasonless.txt"))

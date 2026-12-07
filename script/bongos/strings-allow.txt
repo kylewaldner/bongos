@@ -60,7 +60,7 @@ crates/command_palette/src/command_palette.rs 4 pending-step-20: strips the "zed
 crates/component_preview/src/component_preview.rs 1 pending-step-19: the component_preview crate is deleted
 crates/context_server/src/context_server.rs 1 pending-step-21: MCP clientInfo name sent to servers
 crates/context_server/src/listener.rs 1 permanent: internal temp prefix and provider name
-crates/context_server/src/oauth.rs 5 pending-step-21: OAuth client_name and CIMD_URL registered with the hosted client metadata (CIMD) identity, and its test
+crates/context_server/src/oauth.rs 5 pending-step-21: OAuth client_name and CIMD document URL registered with the hosted client metadata (CIMD) identity, and its test
 crates/copilot/src/copilot.rs 2 service: Copilot editorInfo and editorPluginInfo names the sign-in is validated against
 crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header GitHub Copilot validates
 crates/dap/src/client.rs 2 pending-step-21: DAP clientName next to clientID "zed" (test mirror of dap_command.rs)
@@ -114,7 +114,7 @@ crates/gpui/src/text_system/line_wrapper.rs 2 permanent: test fixtures and previ
 crates/gpui_linux/src/linux/platform.rs 1 pending-step-22: keyring label zed-github-account
 crates/gpui_wgpu/src/wgpu_renderer.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/gpui_windows/src/util.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/http_client/src/http_client.rs 4 permanent: the zed.dev to cloud.zed.dev host mapping, and its tests
+crates/http_client/src/http_client.rs 4 permanent: the Zed site to cloud host mapping, and its tests
 crates/http_proxy/src/proxy.rs 1 permanent: internal temp name prefix
 crates/http_proxy/src/proxy/connection.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/inspector_ui/src/div_inspector.rs 1 permanent: internal file name zed-inspector-style.json

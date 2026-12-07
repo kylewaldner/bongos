@@ -6,5 +6,5 @@ fn f() {
     let d = "ZED_TERM zeditor";
     let e: &'static str = "x";
     /* "Zed" nested /* "zed" */ still comment */
-    let g = "open zed.dev";
+    let g = "open zed::Quit";
 }
