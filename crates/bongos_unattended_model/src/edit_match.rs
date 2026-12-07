@@ -20,8 +20,9 @@
 //!   `Write`'s whole content; a missing file is an empty document) a listed key path has another
 //!   value. A key path is dotted, `*` stands for one segment (a table key or an array index), and
 //!   a key path naming a table covers everything under it. A file that does not parse after the
-//!   edit (or before it), or an edit that cannot be applied in memory, matches (fail closed), with
-//!   a message saying so.
+//!   edit (or before it), or an edit that cannot be applied in memory (among them an `Edit` or
+//!   `MultiEdit` step whose non-empty old string is not in the text, or is there more than once
+//!   without `replace_all`), matches (fail closed), with a message saying so.
 //! - `edit_outside`: the edited path is not inside any of the listed directories.
 //!
 //! A rule with several of these matches when any of them does; with a `tool` as well, the tool
@@ -196,22 +197,51 @@ fn outside(dirs: &[String], paths: &(PathBuf, PathBuf)) -> bool {
     !(plain_in && real_in)
 }
 
-/// The text of the file at `path` after the call's edit, applied in memory to `before`; `None`
-/// when the call cannot be applied (a notebook edit, or a malformed input).
-fn after_edit(tool: &str, input: &Value, before: &str) -> Option<String> {
-    fn text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
-        value.get(field).and_then(Value::as_str)
+/// The message of a match on a file whose edit names an old string the file does not hold
+/// exactly once (or at all, with `replace_all`): the tool may still edit it after normalizing
+/// quotes or line ends, so its keys cannot be checked.
+pub fn unmatched_old_string(path: &Path) -> String {
+    format!(
+        "the old string of the edit of {} is not found exactly once in the file; protected keys cannot be checked",
+        path.display()
+    )
+}
+
+/// Why an edit could not be applied in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unapplied {
+    /// A notebook edit or a malformed input.
+    Malformed,
+    /// A non-empty old string is not in the text, or is there more than once without
+    /// `replace_all`.
+    Unmatched,
+}
+
+/// The text of the file at `path` after the call's edit, applied in memory to `before`; an
+/// error when the call cannot be applied (a notebook edit, a malformed input, or an old string
+/// the text does not hold as the edit needs it, each `MultiEdit` step included).
+fn after_edit(tool: &str, input: &Value, before: &str) -> Result<String, Unapplied> {
+    fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, Unapplied> {
+        value
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or(Unapplied::Malformed)
     }
-    let apply = |current: String, edit: &Value| -> Option<String> {
+    let apply = |current: String, edit: &Value| -> Result<String, Unapplied> {
         let old = text(edit, "old_string")?;
         let new = text(edit, "new_string")?;
         let all = edit
             .get("replace_all")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        Some(if old.is_empty() {
-            format!("{new}{current}")
-        } else if all {
+        if old.is_empty() {
+            return Ok(format!("{new}{current}"));
+        }
+        let found = current.matches(old).take(2).count();
+        if found == 0 || (found > 1 && !all) {
+            return Err(Unapplied::Unmatched);
+        }
+        Ok(if all {
             current.replace(old, new)
         } else {
             current.replacen(old, new, 1)
@@ -221,12 +251,15 @@ fn after_edit(tool: &str, input: &Value, before: &str) -> Option<String> {
         "Write" => text(input, "content").map(str::to_string),
         "Edit" => apply(before.to_string(), input),
         "MultiEdit" => {
-            let edits = input.get("edits").and_then(Value::as_array)?;
+            let edits = input
+                .get("edits")
+                .and_then(Value::as_array)
+                .ok_or(Unapplied::Malformed)?;
             edits
                 .iter()
                 .try_fold(before.to_string(), |current, edit| apply(current, edit))
         }
-        _ => None,
+        _ => Err(Unapplied::Malformed),
     }
 }
 
@@ -301,7 +334,12 @@ fn keys_hit(entry: &EditKeys, tool: &str, input: &Value, paths: &(PathBuf, PathB
     let Some(old) = parse(&before) else {
         return EditHit::Unchecked(unparseable_before(shown));
     };
-    let Some(new) = after_edit(tool, input, &before).as_deref().and_then(parse) else {
+    let after = match after_edit(tool, input, &before) {
+        Ok(after) => after,
+        Err(Unapplied::Unmatched) => return EditHit::Unchecked(unmatched_old_string(shown)),
+        Err(Unapplied::Malformed) => return EditHit::Unchecked(unparseable_after(shown)),
+    };
+    let Some(new) = parse(&after) else {
         return EditHit::Unchecked(unparseable_after(shown));
     };
     if keys_differ(&entry.keys, &old, &new) {

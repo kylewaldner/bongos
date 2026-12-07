@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::edit_match::{EditKeys, unparseable_after};
+use crate::edit_match::{EditKeys, unmatched_old_string, unparseable_after};
 use crate::policy::{Action, Decision, Match, Rule, Rules, ToolCall, decide, parse_rule};
 
 const WORKFLOW: &str = "[nodes.fix]\nkind = \"agent\"\nmax_turns = 10\nprompt = \"fix.md\"\n";
@@ -129,7 +129,7 @@ fn a_multi_edit_is_applied_in_order() {
         decision(&rule, &call("MultiEdit", back, root.path())),
         Decision::Allow
     );
-    // Applied in the other order, the second edit finds nothing and the first raises the cap.
+    // Applied in the other order, the first edit finds nothing: the edit cannot be checked.
     let raised = json!({
         "file_path": file,
         "edits": [
@@ -139,8 +139,93 @@ fn a_multi_edit_is_applied_in_order() {
     });
     assert_eq!(
         decision(&rule, &call("MultiEdit", raised, root.path())),
-        refused()
+        Decision::Refuse {
+            rule: "keep".to_string(),
+            message: unmatched_old_string(&file),
+        }
     );
+}
+
+#[test]
+fn an_old_string_not_found_in_a_watched_file_matches_with_its_own_message() {
+    let root = tree();
+    let rule = keys_rule(
+        root.path(),
+        "workflows/*/workflow.toml",
+        &["nodes.*.max_turns"],
+    );
+    let file = root.path().join("workflows/a/workflow.toml");
+    let unchecked = Decision::Refuse {
+        rule: "keep".to_string(),
+        message: unmatched_old_string(&file),
+    };
+    // Curly quotes the file does not hold: the tool may normalize them and still edit.
+    let edit = json!({
+        "file_path": file,
+        "old_string": "max_turns = 10\nprompt = \u{201c}fix.md\u{201d}",
+        "new_string": "max_turns = 99\nprompt = \"fix.md\"",
+    });
+    assert_eq!(decision(&rule, &call("Edit", edit, root.path())), unchecked);
+    // A missing old string in any step of a multi edit, after a step that applies.
+    let multi = json!({
+        "file_path": file,
+        "edits": [
+            { "old_string": "fix.md", "new_string": "better.md" },
+            { "old_string": "max_turns = 10\r\n", "new_string": "max_turns = 99\r\n" },
+        ],
+    });
+    assert_eq!(
+        decision(&rule, &call("MultiEdit", multi, root.path())),
+        unchecked
+    );
+    // A file the rule does not watch is not read.
+    let other = root.path().join("notes.md");
+    fs::write(&other, "a").unwrap();
+    let edit = json!({ "file_path": other, "old_string": "zzz", "new_string": "b" });
+    assert_eq!(
+        decision(&rule, &call("Edit", edit, root.path())),
+        Decision::Allow
+    );
+    assert_eq!(
+        unmatched_old_string(&file),
+        format!(
+            "the old string of the edit of {} is not found exactly once in the file; protected keys cannot be checked",
+            file.display()
+        )
+    );
+}
+
+#[test]
+fn an_old_string_found_twice_without_replace_all_matches() {
+    let root = tree();
+    let rule = keys_rule(root.path(), "**/*.toml", &["nodes.*.max_turns"]);
+    let file = root.path().join("twice.toml");
+    fs::write(
+        &file,
+        "[nodes.a]\nmax_turns = 10\nprompt = \"x\"\n\n[nodes.b]\nmax_turns = 10\nprompt = \"x\"\n",
+    )
+    .unwrap();
+    let edit = |all: bool| {
+        call(
+            "Edit",
+            json!({
+                "file_path": file,
+                "old_string": "prompt = \"x\"",
+                "new_string": "prompt = \"y\"",
+                "replace_all": all,
+            }),
+            root.path(),
+        )
+    };
+    assert_eq!(
+        decision(&rule, &edit(false)),
+        Decision::Refuse {
+            rule: "keep".to_string(),
+            message: unmatched_old_string(&file),
+        }
+    );
+    // With `replace_all` every copy is replaced and checked.
+    assert_eq!(decision(&rule, &edit(true)), Decision::Allow);
 }
 
 #[test]
