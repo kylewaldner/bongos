@@ -288,6 +288,8 @@ pub struct SettingsContent {
 
     /// Settings for the Linear sync of tasks.
     pub linear: Option<LinearSettingsContent>,
+    /// Settings for the Notion sync of documents.
+    pub notion: Option<NotionSettingsContent>,
     /// Settings for workflows: runs of node graphs on a task.
     pub workflows: Option<WorkflowsSettingsContent>,
 
@@ -1768,6 +1770,18 @@ pub struct LinearSettingsContent {
     /// and every Linear command is hidden and only says "Linear sync is off (linear.enabled)".
     ///
     /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for the Notion sync.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotionSettingsContent {
+    /// Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    /// request to Notion and every Notion command is hidden and only says "Notion sync is off
+    /// (notion.enabled)".
+    ///
+    /// Default: false
     pub enabled: Option<bool>,
 }
 

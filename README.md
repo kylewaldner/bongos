@@ -1991,6 +1991,33 @@ Before a release, a developer runs `script/bongos/check-language-list` by hand, 
 fetches every listed commit, runs the preflight, builds each extension and checks its extension
 API version. No gate runs it, since it needs the network and a Rust toolchain.
 
+## Notion sync
+
+Pull a Notion page into a note, edit it as Markdown, and push your edits back. It is on by default
+and does nothing until you run a `notion:` command or add a Notion link, and set a token:
+`notion.enabled` set to `false` hides the commands and stops every request. The six commands are in
+the command palette and have no key binding.
+
+- **Docs home.** `project: set docs home` chooses where a project keeps its documents: `git` (the
+  default) or `notion`, with an optional root page. In a git home every `notion:` command only says
+  so; run it again in a project whose docs home is `notion`.
+- **Pull.** `notion: pull` lists the Notion links and pulled notes of the focused task or project.
+  A link becomes a Markdown note beside a hidden record of the page; the blocks bongos cannot
+  write back (a database, say) are kept as placeholders and never touched. Pulling a note you edited
+  asks `Merge the Notion changes into your edits of "<title>"?`; a merge that conflicts leaves `<<<<<<<` markers
+  to resolve before you push. Nothing is written until the whole page has been read.
+- **Push.** `notion: push` sends the blocks you changed (one update each, never the whole page).
+  It refuses when the page changed in Notion since the pull: pull first. A note that only its owner
+  may see asks `Send it to Notion?` first and sends nothing unless you answer yes.
+- **New page.** `notion: new page` publishes a text note as a page under the docs home root or a
+  page you pick, then keeps it in sync like a pulled one.
+- **Token.** `notion: set token` asks for a Notion integration token in a masked box, checks it with
+  one request and keeps it in the system credential store; `notion: clear token` removes it. The
+  `NOTION_TOKEN` environment variable is the fallback when the store has none. The token is never
+  written to a note, log, toast or clipboard. A page the integration cannot see says so and names
+  the page.
+- **Not there yet.** Databases are not synced, and there is no polling or webhook.
+
 ## Privacy
 
 bongos's own code, and the telemetry and update checks of the language servers it runs, contact
@@ -2003,6 +2030,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
 The kill ring is saved in the app database so it survives a restart. Text marked secret on Linux
 and the contents of masked fields (passwords) are never saved, nor is an entry over 1 MiB. Setting

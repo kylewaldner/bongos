@@ -2072,6 +2072,7 @@ dependencies = [
  "bongos_navigation",
  "bongos_net",
  "bongos_notes",
+ "bongos_notion",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -3128,6 +3129,62 @@ dependencies = [
  "chrono",
  "serde",
  "tempfile",
+ "toml 0.8.23",
+ "url",
+]
+
+[[package]]
+name = "bongos_notion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_notes_model",
+ "bongos_notion_model",
+ "bongos_work",
+ "bongos_work_model",
+ "chrono",
+ "command_palette_hooks",
+ "credentials_provider",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "log",
+ "menu",
+ "project",
+ "release_channel",
+ "semver",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "thiserror 2.0.17",
+ "ui",
+ "workspace",
+ "zed_actions",
+ "zed_credentials_provider",
+]
+
+[[package]]
+name = "bongos_notion_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_notes_model",
+ "bongos_work_model",
+ "futures 0.3.32",
+ "hex",
+ "pulldown-cmark 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.17",
  "toml 0.8.23",
  "url",
 ]
@@ -15538,6 +15595,7 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
+ "bongos_notion",
  "bongos_pools",
  "bongos_work",
  "cloud_api_types",
