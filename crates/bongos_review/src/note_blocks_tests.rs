@@ -36,6 +36,7 @@ use crate::objects::ObjectStore;
 use crate::state::ViewStateStore;
 use crate::store::{HeadMoved, PrData, PrSession, PrSessionEvent, ReviewStore};
 use crate::store_tests::{TASK, pull_request};
+use crate::surface_tests::{install_source, pair};
 use crate::view::ReviewView;
 use crate::{register, review};
 
@@ -772,6 +773,13 @@ async fn a_head_move_relocates_the_notes_and_removes_the_prev_head_marker(cx: &m
         removed: removed.clone(),
     });
     rig.view.update(cx, |view, _| view.set_relocator(relocator));
+    // The diff is built again at the new head; it reads from here, not from git.
+    install_source(
+        &rig.diff,
+        vec![("a.rs", pair(BASE_TEXT, HEAD_TEXT))],
+        &[],
+        cx,
+    );
 
     rig.session.update(cx, |_, cx| {
         cx.emit(PrSessionEvent::HeadMoved(HeadMoved {

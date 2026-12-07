@@ -35,10 +35,10 @@ use crate::store_tests::{TASK, pull_request};
 use crate::view::ReviewView;
 use crate::{register, review};
 
-const HEAD: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-const BASE_TEXT: &str = "fn total() {\n    sum.round(HALF_UP)\n}\n";
-const HEAD_TEXT: &str = "fn total() {\n    sum.round(HALF_EVEN)\n}\n";
-const NOTES_PATH: &str = "/notes/notes.md";
+pub(crate) const HEAD: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+pub(crate) const BASE_TEXT: &str = "fn total() {\n    sum.round(HALF_UP)\n}\n";
+pub(crate) const HEAD_TEXT: &str = "fn total() {\n    sum.round(HALF_EVEN)\n}\n";
+pub(crate) const NOTES_PATH: &str = "/notes/notes.md";
 const TITLE: &str = "# Review notes: acme/widgets#2\n\n";
 
 /// One note block of the text of a notes file: `id`, `file` (the text after `file: `), `state`.
@@ -46,11 +46,11 @@ fn note(id: &str, file: &str, state: &str, body: &str) -> String {
     format!("## Note {id}\nfile: {file}\nid: {id} · by: kyle · state: {state}\n\n{body}\n\n")
 }
 
-fn notes_text(notes: &[String]) -> String {
+pub(crate) fn notes_text(notes: &[String]) -> String {
     format!("{TITLE}{}", notes.concat())
 }
 
-fn modified(path: &str) -> PrFile {
+pub(crate) fn modified(path: &str) -> PrFile {
     PrFile {
         path: path.to_string(),
         old_path: None,
@@ -63,11 +63,13 @@ fn modified(path: &str) -> PrFile {
     }
 }
 
-struct Rig {
-    fs: Arc<FakeFs>,
-    workspace: Entity<Workspace>,
-    diff: Entity<DiffSurface>,
-    notes: Entity<NotesFile>,
+pub(crate) struct Rig {
+    pub(crate) fs: Arc<FakeFs>,
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) diff: Entity<DiffSurface>,
+    pub(crate) notes: Entity<NotesFile>,
+    pub(crate) view: Entity<ReviewView>,
+    pub(crate) session: Entity<PrSession>,
     _dir: tempfile::TempDir,
 }
 
@@ -105,7 +107,10 @@ fn init_test(cx: &mut TestAppContext) {
 /// A Review tab in a window with the diff of `a.rs` shown over a notes file holding `notes`. The
 /// diff has the focus. Rows: 0 `fn total() {`, 1 the removed line, 2
 /// the added line, 3 `}`.
-async fn rig<'a>(notes: &str, cx: &'a mut TestAppContext) -> (Rig, &'a mut VisualTestContext) {
+pub(crate) async fn rig<'a>(
+    notes: &str,
+    cx: &'a mut TestAppContext,
+) -> (Rig, &'a mut VisualTestContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
     fs.insert_tree("/root", serde_json::json!({ "a.rs": "" }))
@@ -172,6 +177,8 @@ async fn rig<'a>(notes: &str, cx: &'a mut TestAppContext) -> (Rig, &'a mut Visua
             workspace,
             diff,
             notes,
+            view,
+            session,
             _dir: dir,
         },
         cx,
@@ -189,7 +196,7 @@ fn rhs(diff: &Entity<DiffSurface>, cx: &mut VisualTestContext) -> Entity<Editor>
     diff.read_with(cx, |diff, cx| diff.editor.read(cx).rhs_editor().clone())
 }
 
-fn select_row(diff: &Entity<DiffSurface>, row: u32, cx: &mut VisualTestContext) {
+pub(crate) fn select_row(diff: &Entity<DiffSurface>, row: u32, cx: &mut VisualTestContext) {
     let editor = rhs(diff, cx);
     editor.update_in(cx, |editor, window, cx| {
         editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
@@ -212,7 +219,7 @@ fn cursor_row(diff: &Entity<DiffSurface>, cx: &mut VisualTestContext) -> u32 {
     })
 }
 
-fn press(keys: &str, cx: &mut VisualTestContext) {
+pub(crate) fn press(keys: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(keys);
     cx.run_until_parked();
 }
@@ -229,11 +236,11 @@ fn toast(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| cx.try_global::<LastToast>().map(|toast| toast.0.clone()))
 }
 
-async fn disk(rig: &Rig) -> NotesDoc {
+pub(crate) async fn disk(rig: &Rig) -> NotesDoc {
     NotesDoc::parse(&rig.fs.load(Path::new(NOTES_PATH)).await.unwrap())
 }
 
-const LINE_2: &str = "a.rs:2, new, a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+pub(crate) const LINE_2: &str = "a.rs:2, new, a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 
 #[gpui::test]
 async fn d_discards_the_note_at_point_and_it_shows_struck_through(cx: &mut TestAppContext) {

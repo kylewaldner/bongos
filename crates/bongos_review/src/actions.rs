@@ -324,6 +324,29 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: refresh`: the off toast while `review.enabled` is false, else it refreshes
+/// the pull request of the active Review tab (joining a refresh that runs) and says why when the
+/// refresh gave no new copy.
+fn register_refresh(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::Refresh, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let refreshed = view.update(cx, |view, cx| view.refresh(cx));
+                cx.spawn(async move |workspace, cx| {
+                    if let Some(message) = refreshed.await.message() {
+                        workspace
+                            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                            .ok();
+                    }
+                })
+                .detach();
+            }
+        },
+    );
+}
+
 /// Registers `review: toggle layout`: the off toast while `review.enabled` is false, else it flips
 /// the layout of the active Review tab, if the active item is one.
 fn register_toggle_layout(workspace: &mut Workspace) {
@@ -795,7 +818,7 @@ pub fn register(workspace: &mut Workspace) {
     register_post_note(workspace);
     register_action::<review::Submit>(workspace);
     register_action::<review::SaveDraftBody>(workspace);
-    register_action::<review::Refresh>(workspace);
+    register_refresh(workspace);
     register_toggle_file_tree(workspace);
     register_diff_actions(workspace);
     register_dump_state(workspace);
