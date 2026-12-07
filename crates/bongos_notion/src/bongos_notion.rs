@@ -11,6 +11,7 @@ pub mod diff_view;
 pub mod docs_home;
 pub mod errors;
 pub mod pull;
+pub mod push;
 mod settings;
 pub mod sync;
 mod token;
@@ -22,7 +23,7 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
-pub use bridge::{NotionBridgeImpl, PULL_HOST, init_bridge};
+pub use bridge::{NotionBridgeImpl, PULL_HOST, PUSH_HOST, init_bridge};
 pub use client::{
     ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, OVERRIDE_ENV,
     REQUEST_SPACING, TIMEOUT, resolve_endpoint,
@@ -69,6 +70,8 @@ mod diff_view_tests;
 mod docs_home_tests;
 #[cfg(test)]
 mod pull_tests;
+#[cfg(test)]
+mod push_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

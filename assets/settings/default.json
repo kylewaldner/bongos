@@ -2702,7 +2702,8 @@
     // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name",
     // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
     // "notes_scope", "notes_default", "notes_delete",
-    // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull".
+    // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
+    // "notion_confirm".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2744,7 +2745,9 @@
       "docs_home_kind",
       "docs_home_path",
       "docs_home_root",
-      "notion_pull"
+      "notion_pull",
+      "notion_push",
+      "notion_confirm"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
