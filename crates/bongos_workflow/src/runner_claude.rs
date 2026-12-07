@@ -54,7 +54,9 @@ use crate::runtime::Finish;
 pub const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
-/// `BONGOS_RUN_ID`.
+/// `BONGOS_RUN_ID`. A program of a run in more than one repository gets one more per repository,
+/// `BONGOS_WORKTREE_<REPO>` ([`crate::repo_trees::worktree_variable`]), its run's tree there;
+/// `BONGOS_WORKTREE` stays the primary's.
 pub const ENV_NAMES: &[&str] = &[
     "BONGOS_RUN_ID",
     "BONGOS_RUN_NODE",
@@ -372,6 +374,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
+            trees: &[],
         },
     )
 }
@@ -399,6 +402,9 @@ pub(crate) struct NodeEnv<'a> {
     /// The run's edits, applied after the passed variables and before [`ENV_NAMES`], which no
     /// edit changes.
     pub edits: &'a [EnvEdit],
+    /// The run's tree of each repository, by name, each set as its
+    /// [`crate::repo_trees::worktree_variable`]; empty for a run in one repository.
+    pub trees: &'a [(String, PathBuf)],
 }
 
 pub(crate) fn node_env(
@@ -424,6 +430,9 @@ pub(crate) fn node_env(
     ] {
         env.insert(name.to_string(), value);
     }
+    for (repo, tree) in node.trees {
+        env.insert(crate::repo_trees::worktree_variable(repo), path(tree));
+    }
     env
 }
 
@@ -434,6 +443,12 @@ pub fn apply_env_edits(env: &mut BTreeMap<String, String>, edits: &[EnvEdit]) {
         match edit {
             EnvEdit::Set { name, value } => {
                 env.insert(name.clone(), value.clone());
+            }
+            // A secret read back from a record has no value: the variable is left as it is.
+            EnvEdit::SetSecret { name, value } => {
+                if let Some(value) = value.get() {
+                    env.insert(name.clone(), value.to_string());
+                }
             }
             EnvEdit::Unset { name } => {
                 env.remove(name);

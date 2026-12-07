@@ -109,6 +109,7 @@ fn every_event() -> Vec<Event> {
                 Some(plan),
                 "verdict = maybe",
             )),
+            note: None,
         },
         Event::Cancelled,
     ]
@@ -358,6 +359,7 @@ fn replay_of_a_successful_run() {
         Event::Ended {
             state: EndState::Succeeded,
             failure: None,
+            note: None,
         },
     ]);
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Succeeded));
@@ -396,6 +398,7 @@ fn replay_of_a_failed_run_with_a_retry() {
                 Some(build.clone()),
                 "",
             )),
+            note: None,
         },
     ]);
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Failed));
@@ -608,6 +611,7 @@ fn ended(end: EndState, failure: Option<Failure>) -> Event {
     Event::Ended {
         state: end,
         failure,
+        note: None,
     }
 }
 
@@ -778,6 +782,7 @@ fn run_toml() -> RunToml {
             index: 0,
             name: "implement".to_string(),
         }),
+        repos: Vec::new(),
         inputs: vec![
             RecordedInput {
                 name: "goal".to_string(),
@@ -810,6 +815,7 @@ fn run_toml() -> RunToml {
                 branch: "run/1".to_string(),
                 git_dir: Some("/repo/.git/worktrees/1".to_string()),
                 loop_bound: Some(7),
+                trees: Vec::new(),
             },
             Attempt {
                 n: 2,
@@ -820,9 +826,57 @@ fn run_toml() -> RunToml {
                 branch: "run/2".to_string(),
                 git_dir: None,
                 loop_bound: None,
+                trees: Vec::new(),
             },
         ],
     }
+}
+
+fn two_repository_run() -> RunToml {
+    let mut run = run_toml();
+    run.repos = vec![RepoTree {
+        repo: "docs".to_string(),
+        path: "/t/docs-task".into(),
+        branch: "task-1".to_string(),
+    }];
+    run.attempts[1].trees = vec![
+        RepoTree {
+            repo: "app".to_string(),
+            path: "/w/2".into(),
+            branch: "run/2".to_string(),
+        },
+        RepoTree {
+            repo: "docs".to_string(),
+            path: "/w/2-docs".into(),
+            branch: "run/2".to_string(),
+        },
+    ];
+    run
+}
+
+#[test]
+fn the_trees_of_a_run_in_two_repositories_round_trip() {
+    let run = two_repository_run();
+    let text = run.to_toml();
+    assert!(text.contains("repo = \"docs\""), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap(), run);
+}
+
+#[test]
+fn a_run_in_one_repository_writes_no_trees_and_an_old_record_reads_with_none() {
+    let run = run_toml();
+    let text = run.to_toml();
+    for written in ["[[attempts.trees]]", "trees = ", "[[repos]]", "repos = "] {
+        assert!(!text.contains(written), "{written}: {text}");
+    }
+    let parsed = RunToml::parse(&text).unwrap();
+    assert!(parsed.repos.is_empty());
+    assert!(
+        parsed
+            .attempts
+            .iter()
+            .all(|attempt| attempt.trees.is_empty())
+    );
 }
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1238,4 +1292,242 @@ fn a_log_without_consent_events_has_no_consent_state() {
     assert!(state.consent_history.is_empty());
     assert_eq!(state.finished.len(), 1);
     assert!(state.held.is_empty());
+}
+
+#[test]
+fn graph_edits_events_round_trip_and_replay_to_what_a_later_node_reads() {
+    let plan = key("plan");
+    let landed = |change: &str, commit: &str, created: &[(&str, &str)]| Event::GraphEditsLanded {
+        key: plan.clone(),
+        project: "p-1".to_string(),
+        change_id: change.to_string(),
+        commit: commit.to_string(),
+        created: created
+            .iter()
+            .map(|(name, id)| (name.to_string(), id.to_string()))
+            .collect(),
+    };
+    let submitted = |change: &str| Event::GraphEditsSubmitted {
+        key: plan.clone(),
+        project: "p-1".to_string(),
+        change_id: change.to_string(),
+    };
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        submitted("c-1"),
+        submitted("c-1"),
+        landed("c-1", "commit-1", &[("api", "t-1")]),
+        submitted("c-2"),
+    ];
+    for event in &events {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(&parsed, event);
+    }
+
+    let state = replay(&events);
+    // Still landing: the key runs, with its second change submitted.
+    assert!(state.running.contains_key(&plan));
+    assert_eq!(
+        state.graph_edits_submitted[&plan],
+        vec![("p-1".to_string(), "c-2".to_string())]
+    );
+    assert_eq!(state.graph_edits["plan"].commit, "commit-1");
+    // Since the key's last finish both changes were submitted, the landed one too.
+    assert_eq!(
+        state.graph_edits_since_finish[&plan],
+        vec![
+            ("p-1".to_string(), "c-1".to_string()),
+            ("p-1".to_string(), "c-2".to_string())
+        ]
+    );
+    // A rerun of the try (a crash before its finish) keeps them.
+    let rerun = replay(&[events.clone(), vec![started(&plan, 2)]].concat());
+    assert_eq!(rerun.graph_edits_since_finish[&plan].len(), 2);
+
+    let mut events = events;
+    events.push(landed("c-2", "commit-2", &[("ui", "t-2")]));
+    events.push(finished(&plan, 1, json!({ "summary": "ok" }), 0.0));
+    let state = replay(&events);
+    assert!(state.graph_edits_submitted.is_empty());
+    assert!(state.graph_edits_since_finish.is_empty());
+    assert!(state.running.is_empty());
+    let edits = &state.graph_edits["plan"];
+    assert_eq!(edits.project, "p-1");
+    assert_eq!(edits.commit, "commit-2");
+    assert_eq!(
+        edits.created.iter().collect::<Vec<_>>(),
+        [
+            (&"api".to_string(), &"t-1".to_string()),
+            (&"ui".to_string(), &"t-2".to_string())
+        ]
+    );
+}
+
+#[test]
+fn graph_edits_staged_and_ending_serialize_like_their_siblings() {
+    let staged = Event::GraphEditsStaged {
+        key: key("plan"),
+        try_number: 2,
+        created: [("api".to_string(), "t-1".to_string())].into(),
+    };
+    let line = staged.to_line();
+    assert!(line.contains(r#""event":"GraphEditsStaged""#), "{line}");
+    assert!(line.contains(r#""try":2"#), "{line}");
+    let none = Event::Ending { change_id: None };
+    assert_eq!(none.to_line(), "{\"event\":\"Ending\"}\n");
+    let some = Event::Ending {
+        change_id: Some("c-1".to_string()),
+    };
+    assert_eq!(
+        some.to_line(),
+        "{\"event\":\"Ending\",\"change_id\":\"c-1\"}\n"
+    );
+    let bare = Event::GraphEditsStaged {
+        key: key("plan"),
+        try_number: 1,
+        created: Default::default(),
+    };
+    assert!(!bare.to_line().contains("created"));
+    for event in [staged, none, some, bare] {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(parsed, event);
+    }
+}
+
+#[test]
+fn staged_ids_are_read_by_later_nodes_and_kept_per_try() {
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        Event::GraphEditsStaged {
+            key: plan.clone(),
+            try_number: 1,
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        },
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+    ];
+    let state = replay(&events);
+    assert_eq!(state.graph_edits["plan"].created["api"], "t-1");
+    assert_eq!(
+        state.graph_edits_staged,
+        [StagedGraphEdits {
+            key: plan,
+            try_number: 1,
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        }]
+    );
+    assert_eq!(state.ending, None);
+}
+
+#[test]
+fn ending_is_set_by_ending_and_cleared_only_by_ended() {
+    let plan = key("plan");
+    let mut events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+        Event::Ending { change_id: None },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(None));
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+
+    // A later `Ending` with its change replaces `None`; one without never drops the change.
+    events.push(Event::Ending {
+        change_id: Some("c-1".to_string()),
+    });
+    events.push(Event::Ending { change_id: None });
+    // Nothing but `Ended` clears it: not a resume, an interruption, a hand-over or a gate.
+    events.push(Event::Resumed);
+    events.push(Event::Interrupted { keys: Vec::new() });
+    events.push(Event::HandedOver { to_pid: 7 });
+    events.push(Event::GateOpened {
+        key: key("gate"),
+        question: "ok?".to_string(),
+    });
+    events.push(Event::GateClosed {
+        key: key("gate"),
+        by: "kyle".to_string(),
+        edit: None,
+        comment: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert_eq!(state.ending_changes, ["c-1"]);
+
+    events.push(Event::Ended {
+        state: EndState::Failed,
+        failure: None,
+        note: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, None);
+    // The changes an `Ending` named are kept, so a landed one is never made again.
+    assert_eq!(state.ending_changes, ["c-1"]);
+
+    // A retry step reaches the end again: a new `Ending` for a new change.
+    events.push(started(&plan, 2));
+    events.push(finished(&plan, 2, json!({ "summary": "ok" }), 0.0));
+    events.push(Event::Ending { change_id: None });
+    events.push(Event::Ending {
+        change_id: Some("c-2".to_string()),
+    });
+    events.push(Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, None);
+    assert_eq!(state.ending_changes, ["c-1", "c-2"]);
+    assert!(state.is_over());
+}
+
+// 48's handover of a run waiting at its end: `HandedOver` after `Ending` keeps the run ending,
+// with its change, and never interrupts it, so the process that loads it lands from there.
+#[test]
+fn a_hand_over_after_ending_keeps_the_run_ending_and_uninterrupted() {
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+        Event::Ending { change_id: None },
+        Event::Ending {
+            change_id: Some("c-1".to_string()),
+        },
+        Event::HandedOver { to_pid: 200 },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert!(state.interrupted.is_empty());
+    assert!(state.running.is_empty());
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+}
+
+// An `Ended` note is written only when there is one and is read back into the run state.
+#[test]
+fn an_ended_note_round_trips_and_is_kept_by_replay() {
+    let plain = Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: None,
+    };
+    assert!(!plain.to_line().contains("note"));
+    let noted = Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: Some("cancel arrived after the graph edits landed".to_string()),
+    };
+    let line = noted.to_line();
+    let read: Event = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(read, noted);
+    let state = replay(&[Event::Created, noted]);
+    assert_eq!(
+        state.end_note.as_deref(),
+        Some("cancel arrived after the graph edits landed")
+    );
+    assert_eq!(state.ended, Some((EndState::Succeeded, None)));
 }

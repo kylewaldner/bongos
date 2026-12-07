@@ -28,7 +28,7 @@ use bongos_project_repo_model::checks::{
     CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree, person_line,
     rollback_opinion,
 };
-use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree};
+use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree, RelPath};
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,9 @@ pub struct ApprovalInput<'a> {
     pub change: &'a DefinitionTree,
     pub master_root: &'a Path,
     pub change_root: &'a Path,
+    /// The paths under `definitions/` the landing's amending checks may write besides task files
+    /// ([`crate::AmendingCheck::stamp_paths`]).
+    pub stamp_paths: &'a [RelPath],
 }
 
 /// A rule other features add to check 9. A hook that implements an automatic rule of the policy
@@ -1195,6 +1198,12 @@ impl ProjectRepo {
                 let mut meta = run.meta.clone();
                 meta.author = row.author.clone();
                 let check_input = run.input();
+                let stamp_paths: Vec<RelPath> = run
+                    .registry
+                    .amending
+                    .iter()
+                    .flat_map(|check| check.stamp_paths())
+                    .collect();
                 let input = ApprovalInput {
                     change_id: &row.change_id,
                     project_id: &self.location.id,
@@ -1205,6 +1214,7 @@ impl ProjectRepo {
                     change: &change_tree,
                     master_root: check_input.master_root,
                     change_root: check_input.root,
+                    stamp_paths: &stamp_paths,
                 };
                 for hook in &run.registry.approval_hooks {
                     match hook.rule() {

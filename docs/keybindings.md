@@ -37,6 +37,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## graph
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `graph::Rebalance` (`f shift-l b`) | `ctrl-c f shift-l b` / `ctrl-c f shift-l b` | `ctrl-k b f shift-l b`, `space f shift-l b` / `cmd-k b f shift-l b`, `space f shift-l b` | `ctrl-k b f shift-l b` / `cmd-k b f shift-l b` |
+| `graph::ShowEdits` (`f shift-l e`) | `ctrl-c f shift-l e` / `ctrl-c f shift-l e` | `ctrl-k b f shift-l e`, `space f shift-l e` / `cmd-k b f shift-l e`, `space f shift-l e` | `ctrl-k b f shift-l e` / `cmd-k b f shift-l e` |
+
 ## hook
 
 | Command | Emacs | Vim | VS Code |
@@ -73,6 +80,17 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
 | `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
 
+## notes
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `notes::AddLink` (`n a`) | `ctrl-c n a` / `ctrl-c n a` | `ctrl-k b n a`, `space n a` / `cmd-k b n a`, `space n a` | `ctrl-k b n a` / `cmd-k b n a` |
+| `notes::InsertReference` (`n i`) | `ctrl-c n i` / `ctrl-c n i` | `ctrl-k b n i`, `space n i` / `cmd-k b n i`, `space n i` | `ctrl-k b n i` / `cmd-k b n i` |
+| `notes::List` (`n l`) | `ctrl-c n l` / `ctrl-c n l` | `ctrl-k b n l`, `space n l` / `cmd-k b n l`, `space n l` | `ctrl-k b n l` / `cmd-k b n l` |
+| `notes::New` (`n n`) | `ctrl-c n n` / `ctrl-c n n` | `ctrl-k b n n`, `space n n` / `cmd-k b n n`, `space n n` | `ctrl-k b n n` / `cmd-k b n n` |
+| `notes::OpenDefault` (`n o`) | `ctrl-c n o` / `ctrl-c n o` | `ctrl-k b n o`, `space n o` / `cmd-k b n o`, `space n o` | `ctrl-k b n o` / `cmd-k b n o` |
+| `notes::SetDefault` (`n d`) | `ctrl-c n d` / `ctrl-c n d` | `ctrl-k b n d`, `space n d` / `cmd-k b n d`, `space n d` | `ctrl-k b n d` / `cmd-k b n d` |
+
 ## pool
 
 | Command | Emacs | Vim | VS Code |
@@ -102,6 +120,22 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
 | `project::VerifyApprovals` (`w g shift-v`) | `ctrl-c w g shift-v` / `ctrl-c w g shift-v` | `ctrl-k b w g shift-v`, `space w g shift-v` / `cmd-k b w g shift-v`, `space w g shift-v` | `ctrl-k b w g shift-v` / `cmd-k b w g shift-v` |
 
+## project_profile
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `project_profile::DeepVerify` (`w p shift-v`) | `ctrl-c w p shift-v` / `ctrl-c w p shift-v` | `ctrl-k b w p shift-v`, `space w p shift-v` / `cmd-k b w p shift-v`, `space w p shift-v` | `ctrl-k b w p shift-v` / `cmd-k b w p shift-v` |
+| `project_profile::Install` (`w p i`) | `ctrl-c w p i` / `ctrl-c w p i` | `ctrl-k b w p i`, `space w p i` / `cmd-k b w p i`, `space w p i` | `ctrl-k b w p i` / `cmd-k b w p i` |
+| `project_profile::New` (`w p c`) | `ctrl-c w p c` / `ctrl-c w p c` | `ctrl-k b w p c`, `space w p c` / `cmd-k b w p c`, `space w p c` | `ctrl-k b w p c` / `cmd-k b w p c` |
+| `project_profile::Show` (`w p s`) | `ctrl-c w p s` / `ctrl-c w p s` | `ctrl-k b w p s`, `space w p s` / `cmd-k b w p s`, `space w p s` | `ctrl-k b w p s` / `cmd-k b w p s` |
+| `project_profile::ShowChanges` (`w p r`) | `ctrl-c w p r` / `ctrl-c w p r` | `ctrl-k b w p r`, `space w p r` / `cmd-k b w p r`, `space w p r` | `ctrl-k b w p r` / `cmd-k b w p r` |
+| `project_profile::ShowInstalled` (`w p l`) | `ctrl-c w p l` / `ctrl-c w p l` | `ctrl-k b w p l`, `space w p l` / `cmd-k b w p l`, `space w p l` | `ctrl-k b w p l` / `cmd-k b w p l` |
+| `project_profile::Status` (`w p t`) | `ctrl-c w p t` / `ctrl-c w p t` | `ctrl-k b w p t`, `space w p t` / `cmd-k b w p t`, `space w p t` | `ctrl-k b w p t` / `cmd-k b w p t` |
+| `project_profile::Switch` (`w p w`) | `ctrl-c w p w` / `ctrl-c w p w` | `ctrl-k b w p w`, `space w p w` / `cmd-k b w p w`, `space w p w` | `ctrl-k b w p w` / `cmd-k b w p w` |
+| `project_profile::Uninstall` (`w p u`) | `ctrl-c w p u` / `ctrl-c w p u` | `ctrl-k b w p u`, `space w p u` / `cmd-k b w p u`, `space w p u` | `ctrl-k b w p u` / `cmd-k b w p u` |
+| `project_profile::Validate` (`w p d`) | `ctrl-c w p d` / `ctrl-c w p d` | `ctrl-k b w p d`, `space w p d` / `cmd-k b w p d`, `space w p d` | `ctrl-k b w p d` / `cmd-k b w p d` |
+| `project_profile::Verify` (`w p v`) | `ctrl-c w p v` / `ctrl-c w p v` | `ctrl-k b w p v`, `space w p v` / `cmd-k b w p v`, `space w p v` | `ctrl-k b w p v` / `cmd-k b w p v` |
+
 ## prompts
 
 | Command | Emacs | Vim | VS Code |
@@ -117,12 +151,32 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `prompts::UseDefault` (`ctrl-d`, in `Editor && prompts`) | `ctrl-c ctrl-d` / `ctrl-c ctrl-d` | `ctrl-k b ctrl-d`, `space ctrl-d` / `cmd-k b ctrl-d`, `space ctrl-d` | `ctrl-k b ctrl-d` / `cmd-k b ctrl-d` |
 | `prompts::UseFile` (`ctrl-u`, in `Editor && prompts`) | `ctrl-c ctrl-u` / `ctrl-c ctrl-u` | `ctrl-k b ctrl-u`, `space ctrl-u` / `cmd-k b ctrl-u`, `space ctrl-u` | `ctrl-k b ctrl-u` / `cmd-k b ctrl-u` |
 
+## query_replace
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `query_replace::QueryReplace` (`%`, in `Editor`) | `ctrl-c %` / `ctrl-c %` | `ctrl-k b %`, `space %` / `cmd-k b %`, `space %` | `ctrl-k b %` / `cmd-k b %` |
+
 ## queue
 
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `queue::Requeue` (`f shift-l shift-q`) | `ctrl-c f shift-l shift-q` / `ctrl-c f shift-l shift-q` | `ctrl-k b f shift-l shift-q`, `space f shift-l shift-q` / `cmd-k b f shift-l shift-q`, `space f shift-l shift-q` | `ctrl-k b f shift-l shift-q` / `cmd-k b f shift-l shift-q` |
 | `queue::Show` (`f shift-l q`) | `ctrl-c f shift-l q` / `ctrl-c f shift-l q` | `ctrl-k b f shift-l q`, `space f shift-l q` / `cmd-k b f shift-l q`, `space f shift-l q` | `ctrl-k b f shift-l q` / `cmd-k b f shift-l q` |
+
+## repository
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
+
+## scratch
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `scratch::List` (`s l`) | `ctrl-c s l` / `ctrl-c s l` | `ctrl-k b s l`, `space s l` / `cmd-k b s l`, `space s l` | `ctrl-k b s l` / `cmd-k b s l` |
+| `scratch::New` (`s n`) | `ctrl-c s n` / `ctrl-c s n` | `ctrl-k b s n`, `space s n` / `cmd-k b s n`, `space s n` | `ctrl-k b s n` / `cmd-k b s n` |
+| `scratch::Sort` (`s s`) | `ctrl-c s s` / `ctrl-c s s` | `ctrl-k b s s`, `space s s` / `cmd-k b s s`, `space s s` | `ctrl-k b s s` / `cmd-k b s s` |
 
 ## task
 
@@ -152,6 +206,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::RemoveEdge` (`w shift-e`) | `ctrl-c w shift-e` / `ctrl-c w shift-e` | `ctrl-k b w shift-e`, `space w shift-e` / `cmd-k b w shift-e`, `space w shift-e` | `ctrl-k b w shift-e` / `cmd-k b w shift-e` |
 | `task::RunCheck` (`w x r`) | `ctrl-c w x r` / `ctrl-c w x r` | `ctrl-k b w x r`, `space w x r` / `cmd-k b w x r`, `space w x r` | `ctrl-k b w x r` / `cmd-k b w x r` |
 | `task::RunChecks` (`w x x`) | `ctrl-c w x x` / `ctrl-c w x x` | `ctrl-k b w x x`, `space w x x` / `cmd-k b w x x`, `space w x x` | `ctrl-k b w x x` / `cmd-k b w x x` |
+| `task::ShowBlockers` (`w shift-w`) | `ctrl-c w shift-w` / `ctrl-c w shift-w` | `ctrl-k b w shift-w`, `space w shift-w` / `cmd-k b w shift-w`, `space w shift-w` | `ctrl-k b w shift-w` / `cmd-k b w shift-w` |
 | `task::ShowCheckOutput` (`w x o`) | `ctrl-c w x o` / `ctrl-c w x o` | `ctrl-k b w x o`, `space w x o` / `cmd-k b w x o`, `space w x o` | `ctrl-k b w x o` / `cmd-k b w x o` |
 | `task::ShowChecks` (`w x s`) | `ctrl-c w x s` / `ctrl-c w x s` | `ctrl-k b w x s`, `space w x s` / `cmd-k b w x s`, `space w x s` | `ctrl-k b w x s` / `cmd-k b w x s` |
 | `task::ShowDetails` (`w i`) | `ctrl-c w i` / `ctrl-c w i` | `ctrl-k b w i`, `space w i` / `cmd-k b w i`, `space w i` | `ctrl-k b w i` / `cmd-k b w i` |
@@ -234,6 +289,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ChatList` | `r` | `chat::Rename` |
 | `ChatList` | `t` | `chat::ToggleAllTasks` |
 | `ChatList` | `u` | `chat::Restore` |
+| `GraphEditsView` | `enter` | `menu::Confirm` |
+| `GraphEditsView` | `g` | `graph::RefreshEdits` |
+| `GraphEditsView` | `l` | `graph::ShowEditLanding` |
 | `LandingView` | `r` | `project::ResolveSplit` |
 | `LanesPoolsSection` | `z` | `pool::Release` |
 | `LanesView` | `S` | `lanes_view::StopLane` |
@@ -245,6 +303,16 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `LanesView` | `o` | `lanes::Adopt` |
 | `LanesView` | `p` | `lanes_view::PauseLane` |
 | `LanesView` | `t` | `lanes_view::OpenTask` |
+| `ProjectProfileInstall` | `A` | `project_profile_install::InstallAnyway` |
+| `ProjectProfileInstall` | `b` | `project_profile_install::ToggleCreated` |
+| `ProjectProfileInstall` | `enter` | `project_profile_install::OpenFile` |
+| `ProjectProfileInstall` | `l` | `project_profile_install::ToggleLoggedOut` |
+| `ProjectProfileInstall` | `q` | `project_profile_install::Cancel` |
+| `ProjectProfileInstall` | `r` | `project_profile_install::ToggleReplace` |
+| `ProjectProfileInstall` | `u` | `project_profile_install::UninstallRow` |
+| `ProjectProfileInstall` | `y` | `project_profile_install::Confirm` |
+| `ProjectProfileProblems` | `enter` | `project_profile_problems::OpenProblem` |
+| `ProjectProfileStatus` | `v` | `project_profile_status::VerifyNow` |
 | `ProposalView` | `^` | `proposal::Up` |
 | `ProposalView` | `enter` | `proposal::Descend` |
 | `QueueView` | `Q` | `queue::Requeue` |
@@ -255,6 +323,8 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `QueueView` | `n` | `menu::SelectNext` |
 | `QueueView` | `o` | `queue::OpenRun` |
 | `QueueView` | `p` | `menu::SelectPrevious` |
+| `RepositoryTreesView` | `enter` | `menu::Confirm` |
+| `RepositoryTreesView` | `g` | `repository::RefreshTrees` |
 | `RunView` | `a` | `workflow::Approve` |
 | `RunView` | `enter` | `workflow::OpenLogs` |
 | `RunView` | `g` | `workflow::ToggleGraph` |
@@ -264,6 +334,19 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `RunsPanel` | `enter` | `workflow::OpenLogs` |
 | `RunsPanel` | `l` | `workflow::OpenLogs` |
 | `RunsPanel` | `v` | `workflow::Revise` |
+| `ScratchList` | `d` | `scratch::Delete` |
+| `ScratchList` | `down` | `menu::SelectNext` |
+| `ScratchList` | `end` | `menu::SelectLast` |
+| `ScratchList` | `enter` | `scratch_list::Open` |
+| `ScratchList` | `g` | `scratch_list::Refresh` |
+| `ScratchList` | `home` | `menu::SelectFirst` |
+| `ScratchList` | `j` | `menu::SelectNext` |
+| `ScratchList` | `k` | `menu::SelectPrevious` |
+| `ScratchList` | `n` | `menu::SelectNext` |
+| `ScratchList` | `p` | `menu::SelectPrevious` |
+| `ScratchList` | `q` | `scratch_list::Close` |
+| `ScratchList` | `s` | `scratch::Sort` |
+| `ScratchList` | `up` | `menu::SelectPrevious` |
 | `TaskDetailView` | `c` | `task::Complete` |
 | `TaskDetailView` | `g` | `task_detail::Refresh` |
 | `TaskDetailView` | `k` | `task::CancelChecks` |

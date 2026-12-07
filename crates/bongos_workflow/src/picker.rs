@@ -10,10 +10,12 @@
 use std::collections::BTreeMap;
 
 use bongos_work::WorkStore;
+use bongos_work_model::PersonAtKeyboard;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow_model::inputs::resolve;
-use bongos_workflow_model::layers::{self, DEFINITION_FILE};
-use bongos_workflow_model::{InputValue, LayerDirs, ValidationContext, parse};
+use bongos_workflow_model::layers::{self, DEFINITION_FILE, Resolved};
+use bongos_workflow_model::{Definition, InputValue, LayerDirs, ValidationContext, parse};
 use gpui::{AppContext as _, Context, Window};
 use settings::Settings as _;
 use workspace::Workspace;
@@ -21,12 +23,12 @@ use workspace::Workspace;
 use crate::WorkflowsSettings;
 use crate::actions::show_toast;
 use crate::commands::{VALIDATE_TITLE, open_report};
-use crate::definitions::{Report, check_parsed_in};
+use crate::definitions::{Report, check_parsed_in, definition_hash};
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{StartRequest, open_todo};
 use crate::runner_claude::AgentDefaults;
 use crate::runner_program::ProgramSettings;
-use crate::summary::{SandboxState, Summary};
+use crate::summary::{SandboxState, Summary, SummaryFacts, SummaryLines};
 
 /// One definition the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,14 +180,7 @@ impl Review {
         let todo = open_todo(task, None)
             .map(|(index, _)| index)
             .ok_or("This task has no open todo for a workflow to complete.")?;
-        let resolved = layers::resolve(dirs)
-            .get(&self.workflow)
-            .cloned()
-            .ok_or_else(|| format!("No workflow is named '{}'.", self.workflow))?;
-        let file = resolved.dir.join(DEFINITION_FILE);
-        let text = std::fs::read_to_string(&file)
-            .map_err(|error| format!("{}: {error}", file.display()))?;
-        let definition = parse(&text).map_err(|error| error.to_string())?;
+        let (resolved, definition) = self.definition(dirs)?;
         let inputs = resolve(&definition, Some(task), tree, Some(todo), &self.overrides)
             .map_err(|error| error.to_string())?;
         Ok(Summary::build(
@@ -196,6 +191,35 @@ impl Review {
             agents,
             programs,
         ))
+    }
+
+    /// The chosen workflow's definition in `dirs`, with where it resolved.
+    fn definition(&self, dirs: &LayerDirs) -> Result<(Resolved, Definition), String> {
+        let resolved = layers::resolve(dirs)
+            .get(&self.workflow)
+            .cloned()
+            .ok_or_else(|| format!("No workflow is named '{}'.", self.workflow))?;
+        let file = resolved.dir.join(DEFINITION_FILE);
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        let definition = parse(&text).map_err(|error| error.to_string())?;
+        Ok((resolved, definition))
+    }
+
+    /// What the registered summary lines read of the run the review would start in the project
+    /// `project_id`: the definition, its layer and the hash its attempt would record.
+    pub fn facts(
+        &self,
+        dirs: &LayerDirs,
+        project_id: Option<String>,
+    ) -> Result<SummaryFacts, String> {
+        let (resolved, definition) = self.definition(dirs)?;
+        Ok(SummaryFacts {
+            definition,
+            layer: resolved.layer,
+            definition_hash: definition_hash(&resolved.dir),
+            project_id,
+        })
     }
 
     /// The rows of the review list: Start, then one row per input to override.
@@ -420,7 +444,7 @@ fn review_step(
             return;
         }
     };
-    let summary = match review.summary(
+    let mut summary = match review.summary(
         &task_dirs.dirs,
         &tree,
         &sandbox,
@@ -433,6 +457,14 @@ fn review_step(
             return;
         }
     };
+    let project_id = task_dirs
+        .repo
+        .as_ref()
+        .map(|repo| repo.location().id.clone());
+    let facts = review.facts(&task_dirs.dirs, project_id).ok();
+    if let Some(facts) = &facts {
+        summary.notes = SummaryLines::lines(facts, cx);
+    }
     if show_summary {
         open_report(
             SUMMARY_TITLE.to_string(),
@@ -455,7 +487,17 @@ fn review_step(
                 return;
             };
             match review.choose(row, &summary) {
-                Choice::Start(request) => start(&engine, request, workspace, cx),
+                Choice::Start(request) => {
+                    // Enter on Start, in this action's window: the person saw the summary's lines.
+                    if let Some(facts) = &facts {
+                        for line in SummaryLines::all(cx) {
+                            let ctx =
+                                WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+                            line.confirm(facts, &ctx, cx);
+                        }
+                    }
+                    start(&engine, request, workspace, cx)
+                }
                 Choice::Blocked(names) => {
                     show_toast(
                         workspace,

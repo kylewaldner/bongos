@@ -106,6 +106,9 @@ pub fn render_context(input: &RenderInput) -> String {
     if config.task_context {
         if let Some(notes) = &facts.notes_dir {
             let _ = writeln!(out, "Notes directory: {}", notes.display());
+            if let Some(note) = &context.default_note {
+                let _ = writeln!(out, "Default note: {}", note.display());
+            }
         }
         if !facts.deps.is_empty() {
             let _ = writeln!(out, "\n## Dependencies\n");

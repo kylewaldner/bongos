@@ -27,10 +27,11 @@ pub use declared::{
     SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
+pub use no_cycle::dep_graph;
 pub use no_cycle::no_cycle;
 pub use no_state::no_state;
 pub use outcome::{AmendOutcome, CheckOutcome, CheckPhase, Stamp};
-pub use references::references;
+pub use references::{references, references_in};
 pub use secrets::{compile_secret_patterns, secrets};
 pub use size_and_kind::{
     BINARY_SNIFF_BYTES, FileFacts, IMAGE_EXTENSIONS, SizeLimits, size_and_kind,

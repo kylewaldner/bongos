@@ -67,7 +67,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     vec![
         general_page(cx),
         appearance_page(),
-        keymap_page(),
+        keymap_page(cfg!(target_os = "macos")),
         editor_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
@@ -192,8 +192,27 @@ fn work_page(
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 3] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 5] {
         [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cross-task dependencies",
+                description: "Allow a task to depend on a task elsewhere in the tree.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("work.cross_task_edges"),
+                    pick: |settings_content| {
+                        settings_content.work.as_ref()?.cross_task_edges.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .work
+                            .get_or_insert_default()
+                            .cross_task_edges = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stale After Days",
                 description: "Days without activity after which an open project or one-off is stale.",
@@ -235,6 +254,29 @@ fn work_page(
                     original_window
                         .update(cx, |_workspace, original_window, cx| {
                             if let Ok(action) = cx.build_action(WORK_ADD_REPOSITORY, None) {
+                                original_window.dispatch_action(action, cx);
+                            }
+                            original_window.activate_window();
+                        })
+                        .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Project profile".into(),
+                description: Some(
+                    "The project profile active on this machine: what is installed, the last verify, the values it sets and what changed since the install."
+                        .into(),
+                ),
+                button_text: "Show Project Profile".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            if let Ok(action) = cx.build_action(PROJECT_PROFILE_STATUS, None) {
                                 original_window.dispatch_action(action, cx);
                             }
                             original_window.activate_window();
@@ -1327,6 +1369,49 @@ fn work_page(
         items
     }
 
+    fn notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Notes",
+                description: "Whether task notes are on: durable markdown files kept per task and per project. While they are off, the notes commands are hidden and only say notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("notes.enabled"),
+                    pick: |settings_content| settings_content.notes.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.notes.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Default Note With Chat",
+                description: "Whether opening a task's default note also opens the chat beside it.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("notes.open_default_with_chat"),
+                    pick: |settings_content| {
+                        settings_content
+                            .notes
+                            .as_ref()?
+                            .open_default_with_chat
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .notes
+                            .get_or_insert_default()
+                            .open_default_with_chat = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Work",
         items: concat_sections![@vec,
@@ -1337,6 +1422,7 @@ fn work_page(
             workflows_section(),
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
+            notes_section(),
             lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
@@ -2234,6 +2320,7 @@ fn chats_page() -> SettingsPage {
 /// The name of the `work: add repository` action. The page runs it by name, so the settings UI
 /// does not depend on the crate that defines it.
 const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
+const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
@@ -3545,6 +3632,31 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    fn minibuffer_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Minibuffer"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Style",
+                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("minibuffer.style"),
+                    pick: |settings_content| {
+                        settings_content
+                            .minibuffer
+                            .as_ref()
+                            .and_then(|minibuffer| minibuffer.style.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.minibuffer.get_or_insert_default().style = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items: Box<[SettingsPageItem]> = concat_sections!(
         theme_section(),
         buffer_font_section(),
@@ -3554,6 +3666,7 @@ fn appearance_page() -> SettingsPage {
         cursor_section(),
         highlighting_section(),
         guides_section(),
+        minibuffer_section(),
     );
 
     SettingsPage {
@@ -3562,7 +3675,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
-fn keymap_page() -> SettingsPage {
+fn keymap_page(macos: bool) -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Keybindings"),
@@ -3621,23 +3734,27 @@ fn keymap_page() -> SettingsPage {
         ]
     }
 
-    fn minibuffer_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Minibuffer"),
+    // Only macOS has a choice of Meta key, so the section is left out elsewhere.
+    fn meta_key_section(macos: bool) -> Vec<SettingsPageItem> {
+        if !macos {
+            return Vec::new();
+        }
+        vec![
+            SettingsPageItem::SectionHeader("Meta Key"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Style",
-                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
+                title: "Meta key on macOS",
+                description: "Which key acts as Meta on macOS: Option keeps its special characters, Command frees Option to type them. Applies to the Emacs keymap.",
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("minibuffer.style"),
+                    json_path: Some("emacs.macos_meta_key"),
                     pick: |settings_content| {
-                        settings_content
-                            .minibuffer
-                            .as_ref()
-                            .and_then(|minibuffer| minibuffer.style.as_ref())
+                        settings_content.emacs.as_ref()?.macos_meta_key.as_ref()
                     },
                     write: |settings_content, value, _| {
-                        settings_content.minibuffer.get_or_insert_default().style = value;
+                        settings_content
+                            .emacs
+                            .get_or_insert_default()
+                            .macos_meta_key = value;
                     },
                 }),
                 metadata: None,
@@ -3649,7 +3766,7 @@ fn keymap_page() -> SettingsPage {
     let items: Box<[SettingsPageItem]> = concat_sections!(
         keybindings_section(),
         base_keymap_section(),
-        minibuffer_section(),
+        meta_key_section(macos),
     );
 
     SettingsPage {
@@ -5223,8 +5340,119 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn scratch_buffers_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Buffers"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Buffers",
+                description: "Whether scratch buffers are on. While they are off, their commands are hidden and a new file stays an ordinary untitled file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.enabled"),
+                    pick: |settings_content| {
+                        settings_content.scratch_buffers.as_ref()?.enabled.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Append Limit",
+                description: "The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept between 1 and 1024.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.append_limit_mb"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .append_limit_mb
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .append_limit_mb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Quit Notice Characters",
+                description: "A scratch buffer with more characters than this is named in the quit notice.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.quit_notice_chars"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .quit_notice_chars
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .quit_notice_chars = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn scratch_notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Notes",
+                description: "Whether scratch notes are on. While they are off, the scratch commands are hidden and only say scratch notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.enabled"),
+                    pick: |settings_content| settings_content.scratch.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.scratch.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Autosave Delay",
+                description: "Milliseconds after the last edit before a scratch note is saved. Values outside 200 to 10000 are clamped.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.autosave_delay"),
+                    pick: |settings_content| {
+                        settings_content.scratch.as_ref()?.autosave_delay.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch
+                            .get_or_insert_default()
+                            .autosave_delay = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
+        scratch_notes_section(),
         which_key_section(),
         multibuffer_section(),
         scrolling_section(),
@@ -5237,6 +5465,7 @@ fn editor_page() -> SettingsPage {
         toolbar_section(),
         vim_settings_section(),
         markdown_section(),
+        scratch_buffers_section(),
         language_settings_data(),
     );
 
@@ -9167,7 +9396,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
-                description: "Whether the option key behaves as the meta key.",
+                description: "Whether the option key behaves as the meta key. When unset, it follows the Meta key setting on macOS.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.option_as_meta"),
@@ -12405,7 +12634,7 @@ mod tests {
     /// Vim and Helix are chosen through the Base Keymap, never through their own toggles.
     #[test]
     fn test_keymap_page_has_no_vim_or_helix_mode_item() {
-        let page = keymap_page();
+        let page = keymap_page(false);
         for item in page.items.iter() {
             match item {
                 SettingsPageItem::SettingItem(item) => {
@@ -12417,6 +12646,52 @@ mod tests {
                 SettingsPageItem::SectionHeader(title) => assert_ne!(*title, "Modal Editing"),
                 _ => {}
             }
+        }
+    }
+
+    /// The Meta key choice exists on the Keymap page only when built for macOS.
+    #[test]
+    fn test_keymap_page_meta_key_item_is_macos_only() {
+        let has_item = |macos: bool| {
+            keymap_page(macos).items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("emacs.macos_meta_key")
+                        && item.title == "Meta key on macOS"
+                        && item.description.contains("Applies to the Emacs keymap")
+                }
+                _ => false,
+            })
+        };
+        assert!(has_item(true));
+        assert!(!has_item(false));
+    }
+
+    /// The Minibuffer style setting lives on the Appearance page, not the Keymap page.
+    #[test]
+    fn test_minibuffer_style_item_is_on_the_appearance_page() {
+        let has_style = |page: &SettingsPage| {
+            page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("minibuffer.style") && item.title == "Style"
+                }
+                _ => false,
+            })
+        };
+        let has_header = |page: &SettingsPage, header: &str| {
+            page.items.iter().any(
+                |item| matches!(item, SettingsPageItem::SectionHeader(title) if *title == header),
+            )
+        };
+        let appearance = appearance_page();
+        assert!(has_style(&appearance));
+        assert!(has_header(&appearance, "Minibuffer"));
+        for macos in [true, false] {
+            let keymap = keymap_page(macos);
+            assert!(!has_style(&keymap));
+            assert!(!has_header(&keymap, "Minibuffer"));
+            assert!(has_header(&keymap, "Keybindings"));
+            assert!(has_header(&keymap, "Base Keymap"));
+            assert_eq!(has_header(&keymap, "Meta Key"), macos);
         }
     }
 
@@ -12482,6 +12757,33 @@ mod tests {
             !platform_statement(bongos_confine::Platform::Linux, true, false).is_empty(),
             "the approval statement is not empty"
         );
+    }
+
+    /// Every key of the `scratch_buffers` block of `default.json` has an item on the Editor page.
+    #[test]
+    fn test_editor_page_covers_the_scratch_buffers_settings() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        let keys: Vec<&String> = default["scratch_buffers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        let page = editor_page();
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("scratch_buffers."))
+            .collect();
+        for key in &keys {
+            let path = format!("scratch_buffers.{key}");
+            assert!(paths.contains(&path.as_str()), "no item for {path}");
+        }
+        assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
     }
 
     /// The page has an item for every scalar user value and lists every key.
@@ -12605,6 +12907,26 @@ mod tests {
             item,
             SettingsPageItem::SettingItem(item) if item.title == "Repositories"
         )));
+    }
+
+    #[test]
+    fn test_work_page_lists_the_notes_settings() {
+        let page = work_page(false, (false, true), None);
+        assert!(
+            page.items
+                .iter()
+                .any(|item| matches!(item, SettingsPageItem::SectionHeader("Notes")))
+        );
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("notes."))
+            .collect();
+        assert_eq!(paths, ["notes.enabled", "notes.open_default_with_chat"]);
     }
 
     #[test]

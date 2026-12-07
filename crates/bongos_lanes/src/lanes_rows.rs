@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use bongos_lanes_model::{DryRun, LaneId, LaneState, TaskId};
+use bongos_lanes_model::{AreaExemption, DryRun, LaneId, LaneState, PickOutcome, TaskId};
 
 use crate::dry_run::idle_reasons;
 use crate::lane_control::{DispatcherPhase, LanesStatus};
@@ -17,6 +17,8 @@ pub struct RowFacts<'a> {
     pub goal: &'a dyn Fn(&TaskId) -> Option<String>,
     /// The lifecycle of a run (`running`, `halted`, ...).
     pub run_lifecycle: &'a dyn Fn(&str) -> Option<String>,
+    /// The line of an area-order exemption ("allowed in area `editor`: ...").
+    pub exemption: &'a dyn Fn(&AreaExemption) -> String,
 }
 
 /// One lane's row.
@@ -36,6 +38,8 @@ pub struct LaneRow {
     pub in_job: Option<String>,
     /// Why the lane is idle, waiting, paused or stopped; `None` while it works.
     pub reason: Option<String>,
+    /// The area-order exemptions the dry run applies to the lane's next pick, one line each.
+    pub allowed: Vec<String>,
 }
 
 /// A lane waiting on a person.
@@ -118,6 +122,17 @@ pub fn lanes_view_rows(
                 job_started: lane.job.as_ref().map(|job| job.started.clone()),
                 in_job: None,
                 reason,
+                allowed: dry
+                    .and_then(|dry| {
+                        dry.per_lane.iter().find(|(id, _)| *id == lane.id).and_then(
+                            |(_, outcome)| match outcome {
+                                PickOutcome::Assign(assignment) => Some(&assignment.exemptions),
+                                _ => None,
+                            },
+                        )
+                    })
+                    .map(|exemptions| exemptions.iter().map(|e| (facts.exemption)(e)).collect())
+                    .unwrap_or_default(),
             }
         })
         .collect();

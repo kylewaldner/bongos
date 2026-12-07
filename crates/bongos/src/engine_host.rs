@@ -16,8 +16,8 @@ use std::{process, rc::Rc, sync::Arc};
 
 use anyhow::anyhow;
 use bongos_engine_host::{
-    ClientOptions, EngineHostProcess, HostProcessOptions, ReadModes, ReadProject, host_log_path,
-    take_host_writer,
+    ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
+    host_log_path, take_host_writer,
 };
 use bongos_lanes::LanesSettings;
 use bongos_project_repo::{
@@ -179,7 +179,9 @@ pub fn run(project_id: String, mode: Mode) -> ! {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
+        bongos_graph::init(cx);
         bongos_pools::init(cx);
+        bongos_project_profile::init(cx);
         bongos_engine_host::init(cx);
 
         match start(&project_id, mode, locations.as_deref(), cx) {
@@ -200,7 +202,10 @@ pub fn run(project_id: String, mode: Mode) -> ! {
                         }
                         process::exit(0);
                     }
-                    Err(error) => fail(1, format!("{error:#}")),
+                    Err(error) => match error.downcast_ref::<ReadExit>() {
+                        Some(exit) => finish_read(exit),
+                        None => fail(1, format!("{error:#}")),
+                    },
                 })
                 .detach(),
         }
@@ -247,6 +252,23 @@ fn read(
         let _reader = reader;
         running.await
     }))
+}
+
+/// Ends a read mode that chose its exit code: its output on standard output, its message on
+/// standard error, exactly as the mode wrote them.
+fn finish_read(exit: &ReadExit) -> ! {
+    if !exit.stdout.is_empty() {
+        let mut stdout = std::io::stdout().lock();
+        let written = writeln!(stdout, "{}", exit.stdout.trim_end_matches('\n'))
+            .and_then(|()| stdout.flush());
+        if let Err(error) = written {
+            fail(1, format!("writing the output: {error}"));
+        }
+    }
+    if !exit.stderr.is_empty() {
+        eprintln!("{}", exit.stderr.trim_end_matches('\n'));
+    }
+    process::exit(exit.code)
 }
 
 /// Sends this process's log to the project's engine host log, rotated at

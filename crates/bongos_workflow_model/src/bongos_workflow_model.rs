@@ -26,7 +26,7 @@ pub mod unsandboxed;
 pub mod validate;
 
 pub use definition::{Definition, ParseError, Warning, parse};
-pub use env::EnvEdit;
+pub use env::{EnvEdit, SecretEnvValue};
 pub use failure::{Failure, FailureClass, FailureReason};
 pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};

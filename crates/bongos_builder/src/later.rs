@@ -9,8 +9,9 @@
 //! A proposal may apply on its own when `task_builder.enabled` is true, the effective switch of
 //! its root's project is on (D15), its header says `by chat <id>` and that chat is indexed under a
 //! task T, its root is T or under T, the root has no open `plans` todo, no record of its number
-//! exists, it has no error, and its diff changes something without a drop, a move, a kept line, a
-//! rename or kind change of the root, or a split whose keeper is not marked. Everything else
+//! exists, it has no error, and its diff changes something without a drop, a move, a removed edge
+//! to another level, a kept line, a rename or kind change of the root, or a split whose keeper is
+//! not marked. Everything else
 //! waits, and the "needs you" source (see [`crate::needs_you`]) reports it on its root.
 //!
 //! The auto-apply goes through the same writer command as `task: apply proposal`
@@ -31,8 +32,8 @@ use std::time::SystemTime;
 
 use bongos_builder_model::apply::{APPLIED_EVENT, Request, file_hash};
 use bongos_builder_model::{
-    By, Choices, Diff, KeeperSource, LiveSet, Op, Parsed, Severity, applied_summary, diff,
-    fingerprint, parse,
+    By, Diff, KeeperSource, LiveSet, Op, Parsed, Severity, applied_summary, diff, fingerprint,
+    parse,
 };
 use bongos_chat::ChatStore;
 use bongos_work::model::commands::{Change, Context as WorkContext, Outcome, Write};
@@ -344,6 +345,7 @@ fn classify(
     let Some(task_id) = task.id() else {
         return (Status::Pending, false);
     };
+    let choices = workflow_names.choices();
     let analysis = view::analyze(
         text,
         number,
@@ -357,7 +359,7 @@ fn classify(
     if errors > 0 {
         return (Status::Problems(errors), false);
     }
-    let diff = diff(&analysis.parsed, tree, live, &Choices::default());
+    let diff = diff(&analysis.parsed, tree, live, &choices);
     if diff.is_empty() {
         return (Status::Untouched, false);
     }
@@ -431,6 +433,7 @@ pub(crate) fn wait_reason(
     diff.ops.iter().find_map(|op| match op {
         Op::Cancel { .. } => Some("it drops a task".to_string()),
         Op::Move { .. } => Some("it moves a task".to_string()),
+        Op::RemoveDependency { .. } => Some("it removes an edge to another level".to_string()),
         Op::Kept { .. } => Some("it has a kept line".to_string()),
         Op::Rename { id, .. } if *id == diff.root => Some("it renames its root".to_string()),
         Op::SetKind { id, .. } if *id == diff.root => {
@@ -490,6 +493,7 @@ pub(crate) fn auto_apply_command(
 ) -> Outcome {
     let text =
         std::str::from_utf8(bytes).map_err(|_| format!("proposal {number} is not UTF-8 text"))?;
+    let choices = workflow_names.choices();
     let analysis = view::analyze(
         text,
         number,
@@ -504,7 +508,6 @@ pub(crate) fn auto_apply_command(
         return Err(format!("proposal {number} has errors"));
     }
     let parsed = analysis.parsed;
-    let choices = Choices::default();
     let diff = diff(&parsed, tree, live, &choices);
     if let Some(reason) = wait_reason(&parsed, &diff, number, tree, chats, switch) {
         return Err(format!("not applied on its own: {reason}"));

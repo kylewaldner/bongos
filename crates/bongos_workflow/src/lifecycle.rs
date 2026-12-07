@@ -27,7 +27,7 @@ use bongos_work_model::{TodoState, new_id, now};
 use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{
-    Attempt, EndState, RUN_SCHEMA, RecordedInput, StartedBy, TodoRef, is_uuid_v7,
+    Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
     Definition, EnvEdit, InputValue, LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState,
@@ -146,6 +146,11 @@ pub struct StartRequest {
     /// programs. Only a lane run may name any.
     pub lane_dirs: BTreeMap<String, PathBuf>,
     pub tree: RunTree,
+    /// For a task run in a lane's tree: the job's tree of each repository, the primary (the
+    /// lane's tree of `tree`) first, each on its run branch. Empty for any other run, and for a
+    /// lane run in one repository, which works in `tree` alone as it always did. A run in a fresh
+    /// worktree makes the tree of each further repository itself ([`StartContext::repos`]).
+    pub trees: Vec<RepoTree>,
     /// Edits to the environment of the run's nodes, applied in order.
     pub env: Vec<EnvEdit>,
     pub unattended: Option<UnattendedChoice>,
@@ -188,6 +193,7 @@ impl StartRequest {
             lane: None,
             lane_dirs: BTreeMap::new(),
             tree: RunTree::default(),
+            trees: Vec::new(),
             env: Vec::new(),
             unattended: None,
             origin: None,
@@ -340,6 +346,7 @@ impl RunStatus {
         } else if !state.interrupted.is_empty()
             || !state.open_gates.is_empty()
             || !state.held.is_empty()
+            || state.ending.is_some()
         {
             Self::WaitingOnYou
         } else if state.paused {
@@ -422,6 +429,12 @@ pub trait RunWorktrees: Send {
         settings: &WorkflowsSettings,
     ) -> Result<RunWorktree, WorktreeError>;
 
+    /// Undoes a [`Self::create`] of `made` from `task` whose start was then refused
+    /// ([`worktrees::discard_run`]). By default nothing is undone.
+    fn discard(&mut self, _task: &TaskCheckout, _made: &RunWorktree) -> Result<(), WorktreeError> {
+        Ok(())
+    }
+
     /// The branch checked out in the repository `repo`'s main checkout, which a run on the
     /// repository with no base named starts from; `None` when it cannot tell.
     fn base_branch(&mut self, _repo: &Path) -> Option<String> {
@@ -486,6 +499,10 @@ impl RunWorktrees for GitWorktrees {
         ))
     }
 
+    fn discard(&mut self, task: &TaskCheckout, made: &RunWorktree) -> Result<(), WorktreeError> {
+        futures::executor::block_on(worktrees::discard_run(&self.git, task, made))
+    }
+
     fn base_branch(&mut self, repo: &Path) -> Option<String> {
         futures::executor::block_on(worktrees::checked_out_branch(&self.git, repo))
     }
@@ -526,6 +543,10 @@ pub struct StartContext<'a> {
     /// snapshot: the project repository's checkout of them. `None` points them at the project's
     /// own folder.
     pub definitions: Option<PathBuf>,
+    /// The task's own tree of each of its repositories after the primary, with the task's branch
+    /// there, as the task's start recorded it: a task run in a fresh worktree gets a run worktree
+    /// of each, made as the primary's is. Empty for a task in one repository.
+    pub repos: Vec<RepoTree>,
 }
 
 /// What the success end of a run with no task does ([`Lifecycle::project_end`]).
@@ -711,6 +732,69 @@ fn read_cleared(dir: &Path, checkout: &TaskCheckout) -> Result<Option<ClearedRun
     }))
 }
 
+/// Refuses a fresh task run whose task has no tree in one of its further repositories, before any
+/// run worktree is made: each of `repos` must be a directory.
+fn check_repo_sources(repos: &[RepoTree]) -> Result<(), Refusal> {
+    match repos.iter().find(|source| !source.path.is_dir()) {
+        Some(source) => Err(Refusal::new(
+            RefusalKind::NoTaskWorktree,
+            format!(
+                "This task has no worktree in {}: {} is missing.",
+                source.repo,
+                source.path.display()
+            ),
+            "Start the task again so each of its repositories gets its worktree.",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The trees of a task run in a lane's tree, from the request's `trees` (the job's trees, the
+/// primary first): none when it names one tree or none; else the run worktree `primary` (the
+/// lane's tree, which the first of `trees` must be), then each further tree as named, which must
+/// be a directory. Nothing is made or changed: the lane made and reset each tree.
+fn lane_repo_trees(trees: &[RepoTree], primary: &RunWorktree) -> Result<Vec<RepoTree>, Refusal> {
+    let Some((first, rest)) = trees.split_first() else {
+        return Ok(Vec::new());
+    };
+    if rest.is_empty() {
+        return Ok(Vec::new());
+    }
+    if first.path != primary.path {
+        return Err(Refusal::new(
+            RefusalKind::BadRequest,
+            format!(
+                "The first of the run's trees, {}, is not its lane tree {}.",
+                first.path.display(),
+                primary.path.display()
+            ),
+            "Name the lane's tree of the primary repository first.",
+        ));
+    }
+    let mut out = vec![RepoTree {
+        repo: first.repo.clone(),
+        path: primary.path.clone(),
+        branch: primary.branch.clone(),
+    }];
+    for tree in rest {
+        if out.iter().any(|seen| seen.repo == tree.repo) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!("The run names the tree of {} twice.", tree.repo),
+                "Name each repository's tree once.",
+            ));
+        }
+        if !tree.path.is_dir() {
+            return Err(worktree_refusal(WorktreeError::Io {
+                path: tree.path.clone(),
+                message: format!("the lane's tree of {} is missing", tree.repo),
+            }));
+        }
+        out.push(tree.clone());
+    }
+    Ok(out)
+}
+
 /// The refusal of a start whose run worktree was not made.
 fn worktree_refusal(error: WorktreeError) -> Refusal {
     match error {
@@ -884,6 +968,18 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             unattended: record.unattended.is_some_and(|choice| choice.value),
             started_by: Some(record.started_by),
         },
+        trees: record
+            .current_attempt()
+            .map(|attempt| attempt.trees.clone())
+            .unwrap_or_default(),
+        repositories: record
+            .subject
+            .task_id()
+            .and_then(|id| tree.task_by_id(id))
+            .and_then(|task| task.file.as_ref())
+            .map(bongos_graph_model::repos::task_repositories)
+            .unwrap_or_default(),
+        repos: record.repos.clone(),
     }
 }
 
@@ -1110,6 +1206,30 @@ pub struct Lifecycle<R: Runner> {
     observed: Vec<ObservedRun>,
     /// The wall clock an answer to a sandbox ask is timed by; tests set a fixed one.
     clock: WallClock,
+    /// Whether a start of a checked run is held until its start preflight passed.
+    gating: bool,
+    /// The runs held for their start preflight, with what the start left to make.
+    gated: BTreeMap<RunId, Gated>,
+}
+
+/// A run held for its start preflight ([`Lifecycle::set_gating`]).
+struct Gated {
+    /// The run waits Queued for an instance slot too: the gate leaves that hold.
+    held_back: bool,
+    /// The trees the start left unmade.
+    trees: Option<DeferredTrees>,
+}
+
+/// What a gated start leaves to make once its preflight passed.
+enum DeferredTrees {
+    Task {
+        checkout: TaskCheckout,
+        primary_repo: String,
+        repos: Vec<RepoTree>,
+    },
+    Project {
+        checkout: TaskCheckout,
+    },
 }
 
 /// A run another process drives, as its records on disk say.
@@ -1152,6 +1272,8 @@ impl<R: Runner> Lifecycle<R> {
             moving: Vec::new(),
             observed: Vec::new(),
             clock: consent::system_clock(),
+            gating: false,
+            gated: BTreeMap::new(),
         }
     }
 
@@ -1249,6 +1371,21 @@ impl<R: Runner> Lifecycle<R> {
             self.note_all();
         }
         changed
+    }
+
+    /// Ends the landing of a field of held key `key` of `run` with `receipt`
+    /// ([`Runtime::graph_edits_ended`]), then ticks so the run goes on at once. Whether the key
+    /// was held.
+    pub fn graph_edits_ended(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        receipt: crate::graph_edits::GraphEditReceipt,
+    ) -> bool {
+        let held = self.runtime.graph_edits_ended(run, key, receipt);
+        self.tick();
+        self.note_all();
+        held
     }
 
     /// The replayed state of the current attempt of `run`.
@@ -1590,12 +1727,40 @@ impl<R: Runner> Lifecycle<R> {
 
     /// Ends or holds a run taken with [`Lifecycle::take_settling`].
     pub fn settle(&mut self, run: &str, settlement: Settlement) -> Result<(), Refusal> {
+        self.settle_noted(run, settlement, None)
+    }
+
+    /// [`Self::settle`], with `note` on the run's `Ended` ([`Runtime::settle_noted`]).
+    pub fn settle_noted(
+        &mut self,
+        run: &str,
+        settlement: Settlement,
+        note: Option<String>,
+    ) -> Result<(), Refusal> {
         self.entry(run)?;
         self.runtime
-            .settle(run, settlement)
+            .settle_noted(run, settlement, note)
             .map_err(Refusal::runtime)?;
         self.note(run);
         Ok(())
+    }
+
+    /// Holds `run`, taken with [`Lifecycle::take_settling`], at its end while its staged graph
+    /// edits land ([`Runtime::begin_ending`]): it shows Waiting on you until it is settled.
+    pub fn begin_ending(&mut self, run: &str) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime.begin_ending(run).map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Records the change the run-end graph edits of `run` were made into
+    /// ([`Runtime::record_ending`]).
+    pub fn record_ending(&mut self, run: &str, change_id: &str) -> Result<(), Refusal> {
+        self.entry(run)?;
+        self.runtime
+            .record_ending(run, change_id)
+            .map_err(Refusal::runtime)
     }
 
     /// Records the engine's final merge of `run` ([`Runtime::record_merge`]).
@@ -1692,6 +1857,13 @@ impl<R: Runner> Lifecycle<R> {
             Some(context.checks),
         )?;
         refuse_dispatcher(&name, &definition)?;
+        if is_rebalancer(&definition) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "the rebalancer runs on a project, not a task: use graph: rebalance",
+                "",
+            ));
+        }
         let inputs = start_inputs(
             &name,
             &definition,
@@ -1711,7 +1883,25 @@ impl<R: Runner> Lifecycle<R> {
                 "Start the task first (task: start).",
             )
         })?;
+        let repositories = bongos_graph_model::repos::task_repositories(file);
+        crate::repo_trees::check_worktree_variables(&repositories)?;
+        crate::merge_repos::check_definition(&definition, &repositories).map_err(|message| {
+            Refusal::new(
+                RefusalKind::Invalid,
+                format!("The workflow {name} cannot merge this task: {message}."),
+                "Name only the task's repositories in the merge node's with.repos.",
+            )
+        })?;
         let checkout = TaskCheckout::from_task(task.slug.clone(), file);
+        let gate = self.gates(&request, &definition);
+        let deferred = gate.then(|| DeferredTrees::Task {
+            checkout: checkout.clone(),
+            primary_repo: bongos_graph_model::repos::task_repositories(file)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            repos: context.repos.clone(),
+        });
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
             RunTree::Lane {
@@ -1724,7 +1914,25 @@ impl<R: Runner> Lifecycle<R> {
                 };
                 (worktree, Some(record))
             }
-            _ => (self.create_worktree(&checkout, &id, 1)?, None),
+            _ => {
+                check_repo_sources(&context.repos)?;
+                if gate {
+                    (RunWorktree::pending(), None)
+                } else {
+                    (self.create_worktree(&checkout, &id, 1)?, None)
+                }
+            }
+        };
+        let primary_repo = bongos_graph_model::repos::task_repositories(file)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let trees = match &request.tree {
+            RunTree::Lane { .. } => lane_repo_trees(&request.trees, &worktree)?,
+            _ if gate => Vec::new(),
+            _ => {
+                self.fresh_repo_trees(&checkout, &id, 1, &primary_repo, &worktree, &context.repos)?
+            }
         };
         let dir = task.dir.join(RUNS_DIR).join(&id);
         let created = now().to_string();
@@ -1751,6 +1959,7 @@ impl<R: Runner> Lifecycle<R> {
                 index: todo_index,
                 name: todo.name.clone(),
             }),
+            repos: context.repos.clone(),
             inputs: inputs
                 .into_iter()
                 .map(|input| RecordedInput {
@@ -1761,7 +1970,8 @@ impl<R: Runner> Lifecycle<R> {
                 .collect(),
             attempts: Vec::new(),
         };
-        let setup = setup_of(&record, tree, &task.dir);
+        let mut setup = setup_of(&record, tree, &task.dir);
+        setup.trees = trees;
         let mut entry = RunEntry {
             id: id.clone(),
             task_id,
@@ -1778,12 +1988,201 @@ impl<R: Runner> Lifecycle<R> {
             .clone()
             .filter(|_| resolved.layer == Layer::Project);
         self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)?;
-        if held_back {
-            self.runtime.hold_back(&id);
-        }
+        self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
+    }
+
+    /// Whether the start of `request` of `definition` waits for its start preflight: gating is on
+    /// and the run is none of another source's (a lane's, a trigger's, a landing check's, the
+    /// dispatcher's), which that source checks itself.
+    fn gates(&self, request: &StartRequest, definition: &Definition) -> bool {
+        self.gating
+            && !definition.dispatcher
+            && !matches!(request.tree, RunTree::Lane { .. })
+            && !matches!(
+                request.started_by,
+                StartedBy::Lane | StartedBy::Trigger | StartedBy::Landing
+            )
+    }
+
+    /// Holds a new run `id` back: for its instance slot when `held_back`, and for its start
+    /// preflight when `gate`.
+    fn hold_for_start(
+        &mut self,
+        id: &str,
+        held_back: bool,
+        gate: bool,
+        trees: Option<DeferredTrees>,
+    ) {
+        if held_back || gate {
+            self.runtime.hold_back(id);
+        }
+        if gate {
+            self.gated
+                .insert(id.to_string(), Gated { held_back, trees });
+        }
+    }
+
+    /// Makes start preflights hold the starts that are checked from now on.
+    pub fn set_gating(&mut self, gating: bool) {
+        self.gating = gating;
+    }
+
+    /// The project slug and the record of run `id` while it waits for its start preflight.
+    pub fn gate_subject(&self, run: &str) -> Option<(String, RunToml)> {
+        if !self.gated.contains_key(run) {
+            return None;
+        }
+        let entry = self.entry(run).ok()?;
+        Some((entry.project.clone()?, entry.record.clone()))
+    }
+
+    /// Whether run `id` waits for its start preflight.
+    pub fn is_gated(&self, run: &str) -> bool {
+        self.gated.contains_key(run)
+    }
+
+    /// The start preflight of `run` passed: makes the trees the start left, then lets the run
+    /// start. A tree that cannot be made refuses the start instead.
+    pub fn release_gate(&mut self, run: &str) {
+        let Some(gated) = self.gated.remove(run) else {
+            return;
+        };
+        // A run cancelled while its preflight ran gets no tree and never starts.
+        if !self.status(run).is_some_and(RunStatus::is_active) {
+            return;
+        }
+        if let Some(trees) = gated.trees
+            && let Err(refusal) = self.make_deferred(run, trees)
+        {
+            self.refuse_start_of(
+                run,
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                refusal.message,
+            );
+            return;
+        }
+        if !gated.held_back {
+            self.runtime.let_start(run);
+        }
+        self.note(run);
+    }
+
+    /// The start preflight of `run` refused it with `detail`: the run ends failed with `reason`
+    /// and is cancelled, so it never counts as active and no tree, branch or process is made.
+    pub fn refuse_gate(
+        &mut self,
+        run: &str,
+        reason: bongos_workflow_model::FailureReason,
+        detail: String,
+    ) {
+        // A run no longer gated (cancelled or restarted meanwhile) is left alone.
+        if self.gated.remove(run).is_none() {
+            return;
+        }
+        self.refuse_start_of(run, reason, detail);
+    }
+
+    fn refuse_start_of(
+        &mut self,
+        run: &str,
+        reason: bongos_workflow_model::FailureReason,
+        detail: String,
+    ) {
+        // A run cancelled while its preflight ran has ended already.
+        if !self.status(run).is_some_and(RunStatus::is_active) {
+            return;
+        }
+        let failure = bongos_workflow_model::Failure::new(reason, None, detail);
+        if let Err(error) = self.runtime.refuse_start(run, failure) {
+            log::warn!("workflows: could not refuse the start of run {run}: {error}");
+        }
+        self.note(run);
+    }
+
+    /// Makes the trees a gated start of `run` left and records them on its first attempt. A
+    /// refusal removes every tree made for it, so nothing is left behind.
+    fn make_deferred(&mut self, run: &str, trees: DeferredTrees) -> Result<(), Refusal> {
+        let mut made = Vec::new();
+        let result = self
+            .deferred_trees(run, trees, &mut made)
+            .and_then(|(worktree, repo_trees)| self.record_deferred(run, worktree, repo_trees));
+        if result.is_err() {
+            for (task, tree) in made.iter().rev() {
+                if let Err(error) = self.worktrees.discard(task, tree) {
+                    log::warn!(
+                        "removing the run worktree {} of a refused start: {error}",
+                        tree.path.display()
+                    );
+                }
+            }
+        }
+        result
+    }
+
+    /// The trees of [`Self::make_deferred`]; each one made is pushed to `made` with the checkout
+    /// it was made from.
+    fn deferred_trees(
+        &mut self,
+        run: &str,
+        trees: DeferredTrees,
+        made: &mut Vec<(TaskCheckout, RunWorktree)>,
+    ) -> Result<(RunWorktree, Vec<RepoTree>), Refusal> {
+        match trees {
+            DeferredTrees::Task {
+                checkout,
+                primary_repo,
+                repos,
+            } => {
+                let worktree = self.create_worktree(&checkout, run, 1)?;
+                made.push((checkout.clone(), worktree.clone()));
+                if repos.is_empty() {
+                    return Ok((worktree, Vec::new()));
+                }
+                let further = self.further_repo_trees(&checkout, run, 1, &repos, made)?;
+                let mut trees = vec![RepoTree {
+                    repo: primary_repo,
+                    path: worktree.path.clone(),
+                    branch: worktree.branch.clone(),
+                }];
+                trees.extend(further);
+                Ok((worktree, trees))
+            }
+            DeferredTrees::Project { checkout } => {
+                let worktree = self.create_project_worktree(&checkout, run)?;
+                made.push((checkout, worktree.clone()));
+                Ok((worktree, Vec::new()))
+            }
+        }
+    }
+
+    /// Records the trees [`Self::deferred_trees`] made on the first attempt of `run`.
+    fn record_deferred(
+        &mut self,
+        run: &str,
+        worktree: RunWorktree,
+        repo_trees: Vec<RepoTree>,
+    ) -> Result<(), Refusal> {
+        let entry = self
+            .runs
+            .iter_mut()
+            .find(|entry| entry.id == run)
+            .ok_or_else(|| Refusal::io(format!("No run {run}.")))?;
+        if let Some(attempt) = entry.record.attempts.last_mut() {
+            attempt.worktree = worktree.path.to_string_lossy().into_owned();
+            attempt.branch = worktree.branch.clone();
+            attempt.git_dir = Some(worktree.git_dir.to_string_lossy().into_owned())
+                .filter(|git_dir| !git_dir.is_empty());
+            attempt.trees = repo_trees.clone();
+        }
+        write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;
+        entry.worktree = worktree;
+        entry.setup.trees = repo_trees;
+        let binding = entry.binding();
+        self.runtime.bind(run, binding);
+        Ok(())
     }
 
     /// The active runs of workflow `name` in `project`, in start order. Active is what holds a
@@ -1853,7 +2252,10 @@ impl<R: Runner> Lifecycle<R> {
             .runs
             .iter()
             .filter(|entry| {
-                self.runtime.is_held_back(&entry.id) && self.runtime.is_queued(&entry.id)
+                // A run waiting for its start preflight is let start by the gate alone.
+                !self.gated.contains_key(&entry.id)
+                    && self.runtime.is_held_back(&entry.id)
+                    && self.runtime.is_queued(&entry.id)
             })
             .map(|entry| entry.id.clone())
             .collect();
@@ -1869,7 +2271,14 @@ impl<R: Runner> Lifecycle<R> {
             let running = self
                 .active_instances(&entry.record.workflow, entry.project.as_deref())
                 .iter()
-                .filter(|other| !self.runtime.is_held_back(&other.id))
+                .filter(|other| {
+                    // A run waiting for its preflight that was not held back for a slot has one.
+                    !self.runtime.is_held_back(&other.id)
+                        || self
+                            .gated
+                            .get(&other.id)
+                            .is_some_and(|gated| !gated.held_back)
+                })
                 .count();
             if limit.is_none_or(|limit| running < limit as usize) {
                 self.runtime.let_start(&id);
@@ -1940,6 +2349,13 @@ impl<R: Runner> Lifecycle<R> {
                     "A task run works in its own run worktree, not on a snapshot.",
                 ));
             }
+        }
+        if !request.trees.is_empty() && !matches!(request.tree, RunTree::Lane { .. }) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "The run names the trees of its repositories but no lane tree.",
+                "Name the lane's tree too, or no trees.",
+            ));
         }
         if !request.lane_dirs.is_empty() && request.lane.is_none() {
             return Err(Refusal::new(
@@ -2037,12 +2453,33 @@ impl<R: Runner> Lifecycle<R> {
                 "Start it on a task, or pick a workflow that does not read one.",
             ));
         }
+        let on_snapshot = matches!(request.tree, RunTree::Snapshot { .. });
+        // A rebalancer always runs on a snapshot of the tree it rebalances (the engine gives a
+        // start that names none the snapshot of its pinned master); a snapshot is never merged.
+        if is_rebalancer(&definition) && !on_snapshot {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "the rebalancer runs on a snapshot of the project's master, and this start has none",
+                "Start it with graph: rebalance.",
+            ));
+        }
+        if on_snapshot && has_merge_node(&definition) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!(
+                    "Workflow '{name}' has a merge node, and a run on a snapshot has nothing to merge."
+                ),
+                "Pick a workflow with no merge node.",
+            ));
+        }
         let inputs = start_inputs(&name, &definition, None, tree, None, &request.overrides)?;
         check_machine(&definition, context.checks)?;
         let slug = project.slug.clone();
         let held_back = self.check_instances(&name, &definition, Some(&slug), &request)?;
 
         let project_dir = project.task.dir.clone();
+        let gate = self.gates(&request, &definition);
+        let mut deferred = None;
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (checkout, worktree, record_tree) = match &request.tree {
             RunTree::Snapshot { path } => {
@@ -2106,7 +2543,14 @@ impl<R: Runner> Lifecycle<R> {
                     worktree: Some(repo.clone()),
                     branch: Some(base.clone()),
                 };
-                let worktree = self.create_project_worktree(&checkout, &id)?;
+                let worktree = if gate {
+                    deferred = Some(DeferredTrees::Project {
+                        checkout: checkout.clone(),
+                    });
+                    RunWorktree::pending()
+                } else {
+                    self.create_project_worktree(&checkout, &id)?
+                };
                 let record = RunTreeRecord::Repository {
                     repo: repo.clone(),
                     base,
@@ -2200,6 +2644,7 @@ impl<R: Runner> Lifecycle<R> {
             env: request.env.clone(),
             lane_dirs: request.lane_dirs,
             todo: None,
+            repos: Vec::new(),
             inputs: inputs
                 .into_iter()
                 .map(|input| RecordedInput {
@@ -2225,7 +2670,8 @@ impl<R: Runner> Lifecycle<R> {
         let commit = context
             .definition_commit
             .clone()
-            .filter(|_| resolved.layer == Layer::Project);
+            // A rebalancer reads the master its start pinned whatever layer defines it.
+            .filter(|_| resolved.layer == Layer::Project || is_rebalancer(&definition));
         if let Err(refusal) =
             self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)
         {
@@ -2235,9 +2681,7 @@ impl<R: Runner> Lifecycle<R> {
             }
             return Err(refusal);
         }
-        if held_back {
-            self.runtime.hold_back(&id);
-        }
+        self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
@@ -2390,6 +2834,38 @@ impl<R: Runner> Lifecycle<R> {
         // A run this process drives now is no longer shown from its records.
         self.observed
             .retain(|observed| !report.loaded.contains(&observed.entry.id));
+        // A run the app quit with while its start preflight ran has no tree: it never starts in
+        // an empty one, but ends failed and cancelled so it holds nothing.
+        let unmade: Vec<RunId> = self
+            .runs
+            .iter()
+            .filter(|entry| {
+                report.loaded.contains(&entry.id)
+                    && entry.worktree.path.as_os_str().is_empty()
+                    && !self.runtime.has_begun(&entry.id)
+                    && self.status(&entry.id).is_some_and(RunStatus::is_active)
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        for id in unmade {
+            // A crash between the two appends of a refusal left the run ended: only cancel it.
+            if self.state(&id).is_some_and(|state| state.ended.is_some()) {
+                if let Err(error) = self.runtime.cancel(&id) {
+                    log::warn!("workflows: could not close out the unstarted run {id}: {error}");
+                }
+                continue;
+            }
+            let failure = bongos_workflow_model::Failure::new(
+                bongos_workflow_model::FailureReason::WorktreeUnavailable,
+                None,
+                "The app quit before the start check of this run answered, so its worktree was \
+                 never made. Start it again."
+                    .to_string(),
+            );
+            if let Err(error) = self.runtime.refuse_start(&id, failure) {
+                log::warn!("workflows: could not close out the unstarted run {id}: {error}");
+            }
+        }
         // A run queued at its workflow's instance limit waits again: every active loaded run that
         // has not begun (queued, or halted before it began) is held back, then the queued ones
         // are let start while their workflow has room, oldest first.
@@ -2858,6 +3334,8 @@ impl<R: Runner> Lifecycle<R> {
             return Err(wrong_state(status, "cancel"));
         }
         self.runtime.cancel(run).map_err(Refusal::runtime)?;
+        // Its start preflight, if it still runs, no longer makes trees or lets it start.
+        self.gated.remove(run);
         self.note(run);
         Ok(())
     }
@@ -2958,7 +3436,22 @@ impl<R: Runner> Lifecycle<R> {
         let worktree = if self.runs[index].setup.branchless() {
             self.runs[index].worktree.clone()
         } else {
+            check_repo_sources(&self.runs[index].record.repos)?;
             self.create_worktree(&checkout, run, attempt)?
+        };
+        // The further repositories get fresh run worktrees too, from the task's own trees the
+        // first attempt recorded; the primary keeps its name.
+        let primary_repo = self.runs[index]
+            .setup
+            .trees
+            .first()
+            .map(|tree| tree.repo.clone())
+            .unwrap_or_default();
+        let repos = self.runs[index].record.repos.clone();
+        let trees = if self.runs[index].setup.branchless() {
+            Vec::new()
+        } else {
+            self.fresh_repo_trees(&checkout, run, attempt, &primary_repo, &worktree, &repos)?
         };
         let old_definition = self.runtime.definition(run).cloned();
         let old_loop_bound = self.runtime.run_limits(run).loop_bound;
@@ -2966,13 +3459,22 @@ impl<R: Runner> Lifecycle<R> {
         if status.is_active() {
             self.runtime.cancel(run).map_err(Refusal::runtime)?;
         }
+        // A restarted run is no longer waiting for its start check.
+        self.gated.remove(run);
         self.runtime.remove(run);
         let mut entry = self.runs.remove(index);
-        let (old_record, old_worktree, old_rev) =
-            (entry.record.clone(), entry.worktree.clone(), entry.rev);
+        let (old_record, old_worktree, old_rev, old_trees) = (
+            entry.record.clone(),
+            entry.worktree.clone(),
+            entry.rev,
+            entry.setup.trees.clone(),
+        );
         entry.worktree = worktree;
+        entry.setup.trees = trees;
         entry.record.layer = resolved.layer.label().to_string();
-        let commit = commit.filter(|_| resolved.layer == Layer::Project);
+        // A rebalancer reads the master its start pinned whatever layer defines it.
+        let commit =
+            commit.filter(|_| resolved.layer == Layer::Project || is_rebalancer(&definition));
         let result = self.begin_attempt(
             &mut entry,
             attempt,
@@ -2986,6 +3488,7 @@ impl<R: Runner> Lifecycle<R> {
             entry.record = old_record;
             entry.worktree = old_worktree;
             entry.rev = old_rev;
+            entry.setup.trees = old_trees;
             self.runtime.remove(run);
             if let Some(definition) = old_definition {
                 self.runtime
@@ -3132,6 +3635,92 @@ impl<R: Runner> Lifecycle<R> {
             .map_err(worktree_refusal)
     }
 
+    /// The trees of attempt `attempt` of a task run in fresh worktrees: none for a task in one
+    /// repository (`repos` empty); else the run worktree `primary` of `primary_repo`, then a run
+    /// worktree of each repository of `repos`, made from the task's own tree there as the
+    /// primary's is ([`worktrees::create_run`]), in a run directory of its own named for the
+    /// repository. A refusal removes every tree made for the attempt, the primary's included, so
+    /// nothing is left behind ([`RunWorktrees::discard`]).
+    fn fresh_repo_trees(
+        &mut self,
+        checkout: &TaskCheckout,
+        run: &str,
+        attempt: u32,
+        primary_repo: &str,
+        primary: &RunWorktree,
+        repos: &[RepoTree],
+    ) -> Result<Vec<RepoTree>, Refusal> {
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut made = vec![(checkout.clone(), primary.clone())];
+        let result = self.further_repo_trees(checkout, run, attempt, repos, &mut made);
+        match result {
+            Ok(further) => {
+                let mut trees = vec![RepoTree {
+                    repo: primary_repo.to_string(),
+                    path: primary.path.clone(),
+                    branch: primary.branch.clone(),
+                }];
+                trees.extend(further);
+                Ok(trees)
+            }
+            Err(refusal) => {
+                for (task, tree) in made.iter().rev() {
+                    if let Err(error) = self.worktrees.discard(task, tree) {
+                        log::warn!(
+                            "removing the run worktree {} of a refused start: {error}",
+                            tree.path.display()
+                        );
+                    }
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    /// The run worktree of each repository of `repos` for [`Self::fresh_repo_trees`]; each one
+    /// made is pushed to `made` with the task checkout it was made from.
+    fn further_repo_trees(
+        &mut self,
+        checkout: &TaskCheckout,
+        run: &str,
+        attempt: u32,
+        repos: &[RepoTree],
+        made: &mut Vec<(TaskCheckout, RunWorktree)>,
+    ) -> Result<Vec<RepoTree>, Refusal> {
+        let mut trees = Vec::new();
+        for source in repos {
+            let task = TaskCheckout {
+                slug: format!("{}-{}", checkout.slug, source.repo),
+                worktree: Some(source.path.clone()),
+                branch: Some(source.branch.clone()),
+            };
+            let tree = self
+                .worktrees
+                .create(&task, run, attempt, &self.settings)
+                .map_err(|error| match error {
+                    WorktreeError::NotStarted => Refusal::new(
+                        RefusalKind::NoTaskWorktree,
+                        format!("This task has no worktree in {}.", source.repo),
+                        "Start the task again so each of its repositories gets its worktree.",
+                    ),
+                    error => {
+                        let mut refusal = worktree_refusal(error);
+                        refusal.message = format!("{}: {}", source.repo, refusal.message);
+                        refusal
+                    }
+                })?;
+            trees.push(RepoTree {
+                repo: source.repo.clone(),
+                path: tree.path.clone(),
+                branch: tree.branch.clone(),
+            });
+            made.push((task, tree));
+        }
+        Ok(trees)
+    }
+
     /// The first attempt's run worktree in the lane's tree at `path`.
     fn lane_worktree(
         &mut self,
@@ -3171,6 +3760,7 @@ impl<R: Runner> Lifecycle<R> {
             git_dir: Some(entry.worktree.git_dir.to_string_lossy().into_owned())
                 .filter(|git_dir| !git_dir.is_empty()),
             loop_bound: Some(loop_bound),
+            trees: entry.setup.trees.clone(),
         });
         entry.rev = 0;
         write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;
@@ -3413,6 +4003,38 @@ fn project_of(tree: &WorkTree, task_id: &str) -> Option<String> {
                 .any(|task| task.id() == Some(task_id))
         })
         .map(|project| project.slug.clone())
+}
+
+/// Whether a node of `definition` uses the rebalancer's verify built-in: such a definition is the
+/// rebalancer, however it is named and whoever starts it.
+pub(crate) fn is_rebalancer(definition: &Definition) -> bool {
+    definition.nodes.iter().any(|node| {
+        node.use_node
+            .as_ref()
+            .is_some_and(|used| used.value == bongos_workflow_model::validate::REBALANCE_VERIFY)
+    })
+}
+
+/// Whether a node of `definition` uses the `merge` built-in.
+fn has_merge_node(definition: &Definition) -> bool {
+    definition.nodes.iter().any(|node| {
+        node.use_node
+            .as_ref()
+            .is_some_and(|used| used.value == "merge")
+    })
+}
+
+/// Whether the workflow a project start names is a rebalancer, resolved from `dirs` as the start
+/// will resolve it (an unreadable definition is the start's own refusal, so `false` here).
+pub(crate) fn names_rebalancer(
+    dirs: &LayerDirs,
+    request: &StartRequest,
+    checks: &dyn StartChecks,
+) -> bool {
+    request.workflow.as_deref().is_some_and(|name| {
+        load_definition(dirs, name, checks.validation(), Some(checks))
+            .is_ok_and(|(_, definition)| is_rebalancer(&definition))
+    })
 }
 
 /// A dispatcher is never started as a task run: it has no nodes for the scheduler to drive, and
@@ -3749,7 +4371,19 @@ pub(crate) fn hash_dir(dir: &Path) -> String {
     }
     let mut files = Vec::new();
     walk(dir, dir, &mut files);
-    files.sort();
+    let files = files
+        .into_iter()
+        .map(|file| {
+            let bytes = fs::read(dir.join(&file)).unwrap_or_default();
+            (file, bytes)
+        })
+        .collect();
+    hash_files(files)
+}
+
+/// [`hash_dir`] of a directory holding `files` (relative paths and contents), in any order.
+pub(crate) fn hash_files(mut files: Vec<(PathBuf, Vec<u8>)>) -> String {
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for byte in bytes {
@@ -3757,10 +4391,10 @@ pub(crate) fn hash_dir(dir: &Path) -> String {
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
-    for file in files {
+    for (file, bytes) in files {
         feed(file.to_string_lossy().as_bytes());
         feed(&[0]);
-        feed(&fs::read(dir.join(&file)).unwrap_or_default());
+        feed(&bytes);
         feed(&[0]);
     }
     format!("fnv1a64:{hash:016x}")

@@ -10,7 +10,7 @@ use crate::grammar::{
 };
 use bongos_work_model::rules::EdgeKind;
 
-const HEADER_WORDS: [&str; 5] = ["format", "proposal", "for", "by", "why"];
+const HEADER_WORDS: [&str; 6] = ["format", "proposal", "for", "by", "why", "edges"];
 const PROPOSAL_RANK: usize = 1;
 
 pub fn parse(text: &str) -> Parsed {
@@ -29,7 +29,7 @@ struct Parser {
     problems: Vec<Problem>,
     /// The open tasks, outermost first; the task at index `n` is at indentation level `n`.
     stack: Vec<Node>,
-    seen: [bool; 5],
+    seen: [bool; 6],
     last_rank: usize,
     body_started: bool,
     /// Lines indented deeper than this belong to a line that was reported and dropped.
@@ -125,7 +125,7 @@ impl Parser {
                 number,
                 format!(
                     "unknown line '{word}': a top-level line is a header line \
-                     (proposal, for, by, why) or the root task"
+                     (proposal, for, by, why, edges) or the root task"
                 ),
             );
             self.skip_deeper_than = Some(0);
@@ -176,7 +176,7 @@ impl Parser {
                 number,
                 format!(
                     "header line '{word}' is out of order: the order is format, proposal, \
-                     for, by, why"
+                     for, by, why, edges"
                 ),
             );
         }
@@ -209,6 +209,16 @@ impl Parser {
                     ),
                 ),
             },
+            "edges" => {
+                if rest == "across" {
+                    self.header.edges_across = Some(number);
+                } else {
+                    self.error(
+                        number,
+                        format!("bad 'edges' line '{rest}': write 'edges across'"),
+                    );
+                }
+            }
             _ => {
                 self.header.why = Some(Located {
                     value: rest.to_string(),

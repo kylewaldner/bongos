@@ -312,6 +312,18 @@ pub struct RunWorktree {
     pub git_dir: PathBuf,
 }
 
+impl RunWorktree {
+    /// The tree of a run whose start waits for its preflight: nothing is made yet.
+    pub fn pending() -> Self {
+        Self {
+            run_dir: PathBuf::new(),
+            path: PathBuf::new(),
+            branch: String::new(),
+            git_dir: PathBuf::new(),
+        }
+    }
+}
+
 /// The last 8 hex digits of a run id.
 pub fn short_id(run_id: &str) -> String {
     let hex: Vec<char> = run_id
@@ -632,6 +644,39 @@ pub async fn create_run(
         branch,
         git_dir,
     })
+}
+
+/// Undoes a [`create_run`] whose start was then refused, before anything ran in it: removes the
+/// run worktree `made` and its branch with git from the task's own worktree, then the run
+/// directory ([`remove_run_dir`]). Each step is tried; the first failure is returned.
+pub async fn discard_run(
+    git: &Git,
+    task: &TaskCheckout,
+    made: &RunWorktree,
+) -> Result<(), WorktreeError> {
+    let Some(task_worktree) = &task.worktree else {
+        return Err(WorktreeError::NotStarted);
+    };
+    let path = made.path.to_string_lossy();
+    let removed = git
+        .run(
+            task_worktree,
+            &["worktree", "remove", "--force", "--end-of-options", &path],
+        )
+        .await;
+    let deleted = git
+        .run(
+            task_worktree,
+            &["branch", "-D", "--end-of-options", &made.branch],
+        )
+        .await;
+    let cleared = remove_run_dir(&made.run_dir).map_err(|error| WorktreeError::Io {
+        path: made.run_dir.clone(),
+        message: error.to_string(),
+    });
+    removed?;
+    deleted?;
+    cleared
 }
 
 /// The run worktree of attempt `attempt` of run `run_id` in a lane's tree at `path`, which the

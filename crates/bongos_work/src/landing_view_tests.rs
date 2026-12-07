@@ -37,6 +37,7 @@ fn listed(row: ChangeRow, summary: &str) -> ListedChange {
         subject: (row.state == ChangeState::Landed).then(|| format!("subject of {}", row.name)),
         row,
         summary: summary.to_string(),
+        findings: Vec::new(),
         not_landed: None,
         landing: None,
         checks: Vec::new(),
@@ -504,4 +505,19 @@ fn the_verify_warning_shows_after_a_failing_run_and_clears_after_a_clean_one() {
     assert_eq!(failed[0], "Master (1)");
     assert!(failed[1].starts_with("  2 approvals failed the last verify"));
     assert!(run(0, 5).is_empty());
+}
+
+#[test]
+fn each_finding_shows_as_a_warning_line_under_the_change_row() {
+    let mut change = listed(
+        row("c1", "alpha", ChangeState::Open, 1),
+        "adds 1 edge; 2 warnings",
+    );
+    change.findings = vec!["a mentions b".to_string(), "c depends on d".to_string()];
+    let view = LandingView::build(&listing(vec![change]), start(), 14);
+    let rows = &view.sections[0].rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].text, "  warning: a mentions b");
+    assert_eq!(rows[2].text, "  warning: c depends on d");
+    assert_eq!(rows[1].target, rows[0].target);
 }

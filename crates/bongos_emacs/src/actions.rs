@@ -21,6 +21,8 @@ actions!(
         DeleteBlankLines,
         /// Moves the cursor to the middle, top or bottom visible line, cycling.
         Reposition,
+        /// Switches the Meta key on macOS between Option and Command. Only macOS lists it.
+        ToggleMetaKey,
     ]
 );
 
@@ -156,6 +158,8 @@ no_count!(
     StringRectangle,
     YankRectangle,
     KeepRectangle,
+    DabbrevExpand,
+    Ignore,
 );
 
 /// Starts or extends the prefix argument: C-u.
@@ -199,6 +203,47 @@ motion_action!(
 motion_action!(
     /// Moves backward over N words.
     BackwardWord
+);
+motion_action!(
+    /// Moves forward over N sentences.
+    ForwardSentence
+);
+motion_action!(
+    /// Moves backward over N sentences.
+    BackwardSentence
+);
+count_action!(
+    /// Kills to the end of the Nth sentence after the cursor.
+    KillSentence
+);
+motion_action!(
+    /// Moves forward over N balanced expressions.
+    ForwardSexp
+);
+motion_action!(
+    /// Moves backward over N balanced expressions.
+    BackwardSexp
+);
+count_action!(
+    /// Sets the mark and selects the paragraph; repeated, extends over the next one.
+    MarkParagraph
+);
+count_action!(
+    /// Sets the mark and selects the next word; repeated, extends over the next one.
+    MarkWord
+);
+count_action!(
+    /// Sets the mark and selects the next expression; repeated, extends over the next one.
+    MarkSexp
+);
+actions!(
+    emacs,
+    [
+        /// Completes the word before the cursor from other words; repeated, tries the next one.
+        DabbrevExpand,
+        /// Does nothing and consumes the key.
+        Ignore,
+    ]
 );
 count_action!(
     /// Kills to the end of the Nth word after the cursor.

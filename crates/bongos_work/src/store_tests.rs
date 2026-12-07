@@ -8,18 +8,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bongos_work_model::PersonAtKeyboard;
+use bongos_project_repo::LoadedProject;
 use bongos_work_model::activity::activity_time;
+use bongos_work_model::artifacts::task_artifacts;
 use bongos_work_model::commands::{self, Context, NewTodo};
 use bongos_work_model::layout;
 use bongos_work_model::read_task;
-use bongos_work_model::store::{Task as WorkTask, WorkTree};
+use bongos_work_model::store::{NEEDS_CONVERSION, Task as WorkTask, WorkTree};
+use bongos_work_model::{Artifact, PersonAtKeyboard, Visibility};
 use fs::RealFs;
 use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use crate::{Stats, WorkDirs, WorkSettings, WorkStore, WriteError};
+use crate::seam_tests::{new_store as new_repo_store, project_repo, wait_until as wait_tree};
+use crate::{Stats, WorkDirs, WorkSettings, WorkStore, WriteError, WriteOutcome};
 
 /// Long enough for the watcher latency, a reload and slack on a loaded machine.
 const SETTLE: Duration = Duration::from_millis(1000);
@@ -659,6 +662,296 @@ async fn a_root_reached_through_a_symbolic_link_is_watched(cx: &mut TestAppConte
         snapshot_task(store, &canonical).is_some_and(|task| task.goal() == "Through the link")
     })
     .await;
+}
+
+fn set_entry(
+    id: &'static str,
+    key: &'static str,
+    visibility: Visibility,
+) -> impl Fn(&WorkTree, &Context) -> commands::Outcome + Send + 'static {
+    move |tree, ctx| commands::artifact_set_entry(tree, ctx, id, key, visibility, "The plan")
+}
+
+fn keyboard() -> Context {
+    Context::at_keyboard(PersonAtKeyboard::for_test())
+}
+
+/// The merged artifact `key` of the task `id` in the snapshot.
+fn snapshot_artifact(
+    cx: &mut TestAppContext,
+    store: &Entity<WorkStore>,
+    id: &str,
+    key: &str,
+) -> Option<Artifact> {
+    store.read_with(cx, |store, _| {
+        let tree = store.snapshot()?;
+        let task = tree.task_by_id(id)?;
+        task_artifacts(task)
+            .artifacts
+            .into_iter()
+            .find(|artifact| artifact.path == key)
+    })
+}
+
+/// A store with the project repository of `seam_tests::project_repo` registered and shown; the
+/// registration must be kept alive. Returns the files folder of its leaf `r1`.
+async fn repo_store(
+    cx: &mut TestAppContext,
+    temp: &TempDir,
+) -> (Entity<WorkStore>, gpui::Task<()>, PathBuf) {
+    let store = new_repo_store(cx, &canonical(temp).join("work"));
+    let repo = project_repo(&canonical(temp).join("project"));
+    let registration = cx.update(|cx| crate::register_project_repo(LoadedProject::new(repo), cx));
+    wait_tree(cx, &store, "the repository's project", |tree| {
+        tree.task_by_id("r1").is_some()
+    })
+    .await;
+    let dir = store.read_with(cx, |store, _| {
+        store
+            .snapshot()
+            .unwrap()
+            .task_by_id("r1")
+            .unwrap()
+            .dir
+            .clone()
+    });
+    (store, registration, dir)
+}
+
+#[gpui::test]
+async fn write_with_files_shows_the_entry_and_the_file_when_it_resolves(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp);
+    let backfill = seed(&root);
+    let store = new_store(cx, &root, true);
+
+    // Queued before the first load finished: the writer loads the tree first.
+    let file = backfill.join("docs/plan.md");
+    let (outcome, value) = store
+        .update(cx, |store, cx| {
+            store.write_with_files(
+                keyboard(),
+                set_entry("l1", "docs/plan.md", Visibility::HumanOnly),
+                move || {
+                    write(&file, "plan");
+                    Ok::<_, WriteError>(7)
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    assert!(matches!(outcome, WriteOutcome::Applied(_)), "{outcome:?}");
+    assert_eq!(value, Some(7));
+    let artifact = snapshot_artifact(cx, &store, "l1", "docs/plan.md").expect("the file shows");
+    assert_eq!(artifact.visibility, Some(Visibility::HumanOnly));
+    assert_eq!(artifact.description, "The plan");
+}
+
+#[gpui::test]
+async fn a_share_queued_right_after_write_with_files_keeps_the_entry(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (store, _registration, dir) = repo_store(cx, &temp).await;
+
+    let file = dir.join("docs/plan.md");
+    let (with_files, share) = store.update(cx, |store, cx| {
+        let with_files = store.write_with_files(
+            keyboard(),
+            set_entry("r1", "docs/plan.md", Visibility::HumanOnly),
+            move || {
+                write(&file, "plan");
+                Ok::<_, WriteError>(())
+            },
+            cx,
+        );
+        let share = store.write(
+            keyboard(),
+            |tree, ctx| commands::artifact_share(tree, ctx, "r1", "docs/plan.md"),
+            cx,
+        );
+        (with_files, share)
+    });
+    let (outcome, value) = with_files.await.unwrap();
+    assert!(matches!(outcome, WriteOutcome::Applied(_)), "{outcome:?}");
+    assert_eq!(value, Some(()));
+    share.await.expect("the share sees the file");
+
+    let artifact = snapshot_artifact(cx, &store, "r1", "docs/plan.md").unwrap();
+    assert_eq!(artifact.visibility, Some(Visibility::Shared));
+    assert_eq!(artifact.description, "The plan", "the entry is kept");
+    let manifest = store.read_with(cx, |store, _| {
+        store
+            .snapshot()
+            .unwrap()
+            .task_by_id("r1")
+            .unwrap()
+            .artifacts
+            .clone()
+            .expect("a manifest")
+    });
+    assert_eq!(manifest.artifacts.len(), 1);
+    assert_eq!(manifest.artifacts[0].path, "docs/plan.md");
+}
+
+#[gpui::test]
+async fn hiding_a_file_made_by_write_files_succeeds_at_once(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (store, _registration, dir) = repo_store(cx, &temp).await;
+
+    let file = dir.join("docs/plan.md");
+    let (made, hide) = store.update(cx, |store, cx| {
+        let made = store.write_files(
+            keyboard(),
+            "r1",
+            move || {
+                write(&file, "plan");
+                Ok::<_, WriteError>("made")
+            },
+            cx,
+        );
+        let hide = store.write(
+            keyboard(),
+            |tree, ctx| commands::artifact_hide(tree, ctx, "r1", "docs/plan.md"),
+            cx,
+        );
+        (made, hide)
+    });
+    assert_eq!(made.await, Ok("made"));
+    hide.await.expect("the hide sees the file");
+    let artifact = snapshot_artifact(cx, &store, "r1", "docs/plan.md").unwrap();
+    assert_eq!(artifact.visibility, Some(Visibility::HumanOnly));
+}
+
+#[gpui::test]
+async fn write_files_refuses_an_old_format_task_that_needs_conversion(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp).join("work");
+    let backfill = seed(&root);
+    let store = new_repo_store(cx, &root);
+    set_repositories_enabled(cx, true);
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let result = store
+        .update(cx, |store, cx| {
+            let ran = ran.clone();
+            store.write_files(
+                keyboard(),
+                "l1",
+                move || {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, WriteError>(())
+                },
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(
+        result,
+        Err(WriteError::Refused(format!(
+            "{}: {NEEDS_CONVERSION}",
+            backfill.display()
+        )))
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+async fn a_refused_command_never_runs_the_files_op(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp);
+    seed(&root);
+    let store = new_store(cx, &root, true);
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let result = store
+        .update(cx, |store, cx| {
+            let ran = ran.clone();
+            store.write_with_files(
+                keyboard(),
+                |tree, ctx| commands::artifact_share(tree, ctx, "l1", "docs/missing.md"),
+                move || {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, WriteError>(())
+                },
+                cx,
+            )
+        })
+        .await;
+    assert!(matches!(result, Err(WriteError::Refused(_))), "{result:?}");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+async fn a_files_op_error_is_returned_and_the_tree_reloads(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp);
+    let backfill = seed(&root);
+    let store = new_store(cx, &root, true);
+
+    let file = backfill.join("docs/plan.md");
+    let result = store
+        .update(cx, |store, cx| {
+            store.write_with_files(
+                keyboard(),
+                set_entry("l1", "docs/plan.md", Visibility::HumanOnly),
+                move || -> Result<(), WriteError> {
+                    write(&file, "half a plan");
+                    Err(WriteError::Failed("the disk is full".to_string()))
+                },
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(
+        result,
+        Err(WriteError::Failed("the disk is full".to_string()))
+    );
+    // The snapshot was read after the op, and the applied entry is kept.
+    let artifact = snapshot_artifact(cx, &store, "l1", "docs/plan.md").expect("the file shows");
+    assert_eq!(artifact.visibility, Some(Visibility::HumanOnly));
+    assert_eq!(artifact.description, "The plan");
+    assert_eq!(stats(cx, &store).writes, 1);
+}
+
+#[gpui::test]
+async fn a_change_waiting_to_land_skips_the_files_op(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (store, _registration, _dir) = repo_store(cx, &temp).await;
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let (outcome, value) = store
+        .update(cx, |store, cx| {
+            let ran = ran.clone();
+            store.write_with_files(
+                keyboard(),
+                |tree, ctx| {
+                    commands::edit(
+                        tree,
+                        ctx,
+                        "r1",
+                        commands::TaskEdit {
+                            goal: Some("Renamed leaf".to_string()),
+                            kind: None,
+                            repository: None,
+                            work_kind: None,
+                        },
+                    )
+                },
+                move || {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, WriteError>(())
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, WriteOutcome::Landing { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(value, None);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
 #[test]

@@ -732,7 +732,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   Each command goes to whichever process holds the writer. With no writer, `lanes start` and `run`
   start a host; `status`, `dry-run` and `pick` read the project's state without one; the others say
   nothing is running. `bongos run` starts a hand-started run, never a lane run, in a window or a
-  host. `profile` is a reserved word for a later feature; `trigger`, `queue` and `pool` are described under "Pools, queues and triggers".
+  host. `trigger`, `queue` and `pool` are described under "Pools, queues and triggers"; `profile` is described under "Project profiles".
 - **`status --json`.** A document with `schema` (`"lanes-status 1"`), `project`, `header` and
   `lanes`. `header` has `dispatcher` (`not started`, `running`, `pausing` or `ended`), `lanes`,
   `running`, `idle`, `waiting`, `paused`, `stopped`, `halted`, `table_commit` and `table_wait`. Each
@@ -754,6 +754,69 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by
   whichever process holds the writer (a running host answers them), and `lanes start` carries
   `--until`, `--max-jobs` and `--unattended` to the host.
+
+## Graph edits and the rebalancer
+
+A workflow can change the task graph of a project: create, change, move and remove tasks, and add
+or remove the edges between them. Everything here is on by default; set `graph_edits.enabled` to
+false in user settings to turn it off.
+
+- **The declaration.** A workflow that edits the graph says so in its `workflow.toml`, in a
+  `[graph_edits]` table with `scope`, `land_at` and `projects`. `scope` is `none` (the default when
+  the table is absent), `own-subtree` (the run's task and what is under it), `own-project` or
+  `projects`. `land_at` is `step` (the default: each edit lands when its node ends) or `run-end` (the
+  edits are staged and land as one change when the run succeeds). `projects = ["website"]` is
+  allowed only with `scope = "projects"`. A node that returns an edit has an output field of type
+  `graph_edits`; a workflow with no declared scope that has such a field is refused when it loads,
+  and an edit returned without a declaration fails the node with "graph edits not declared".
+- **A scope that reaches another project** shows `<workflow>: <scope>` and one line per project
+  (`can edit the task graph of: <name> (<why>)`) in the summary before the run starts; Enter
+  confirms, and the confirmation is kept for that definition.
+- **The operation format.** A `graph_edits` value is `{ "project": <id>, "ops": [ ... ] }`
+  (`project` is optional). Each op has an `op` of `create` (`parent`, `goal`, and optionally `ref`,
+  `work_kind`, `areas`, `size`, `repositories`, `todos`), `set` (`task` and any of `goal`,
+  `work_kind`, `size`, `areas`), `move` (`task`, `parent`), `remove` (`task`, with its subtree),
+  `add_edge` or `remove_edge` (`from`, `to`, `kind` of `after` or `stacked_on`; `add_edge` also takes
+  `unblock`). A task is named by its id or by `"@<ref>"`, the `ref` of an earlier `create`. Edges
+  join siblings only. An edit that is refused (outside the declared scope, a cycle, a task that has
+  runs, an unknown task) writes nothing and fails the node, and the failure is not retried; a cycle
+  names its chain (`cycle: a -> b -> a`). An accepted edit is made in a working copy and landed
+  like any project change.
+- **The rebalancer.** When a change lands in a project that has a lane table, a `rebalance` check
+  compares the graph with `definitions/lanes/stamp.toml`. A graph with nothing to fix takes the
+  fast path: no agent runs, and the stamp is refreshed in the same change. Untagged tasks (no area,
+  own or inherited, while a lane kind uses areas), leaf tasks with no size and leaves above
+  `max_size` run the `rebalance` workflow instead: it analyzes, proposes through an agent node and
+  checks the proposal with the `rebalance-verify` node, which answers `ok` or `revise` (every
+  problem listed; at most two passes). `bongos lanes dry-run` says "graph changed since the stamp:
+  ..." (naming what was added, changed or removed) while the stamp is stale.
+- **The override.** `project.toml` has a `[rebalance]` table: `max_size` (unset), `report_top_tags`
+  (5), `on_landing` (true; false turns the check off) and `workflow` (`rebalance`; name another
+  workflow, which must have a `rebalance-verify` node, and which needs `workflows.enabled`).
+- **Several repositories.** A task lists its `repositories`. A run's node sees each tree as
+  `BONGOS_WORKTREE_<REPO>` (the name upper-cased, other characters `_`; two names that give the same
+  variable are refused). The `merge` node merges the task's repositories, or those in `with.repos`.
+  When one fails after another has merged, the node takes its `partial` route (`result = "partial"`,
+  with `merged` and `failed` when the node declares them) or else fails as "partly landed" (for
+  example "app merged, docs failed"). `repository: show trees` shows each tree of the task.
+- **Keys.** `C-c f L b` `graph: rebalance` runs the rebalancer now; `C-c f L e` `graph: show edits`
+  lists pending and landed edits, newest first (`enter` opens the run, `g` refreshes, `l` the landing
+  view); `C-c f L r` `repository: show trees`. `graph: dump` is a debug command with no key.
+
+## Dependencies across tasks
+
+A task can wait on a leaf or a step of another task, not only on a sibling.
+
+- **Adding an edge.** `task: add edge` (`C-c w e`) picks the task to wait on, and a step of it if
+  you want one. The waiting task shows `needs <task> / step N`. `task: remove edge` (`C-c w E`)
+  takes it away.
+- **Blockers.** `task: show blockers` (`C-c w W`) lists what a task is waiting on.
+- **Lanes.** The lane picker holds a leaf behind its blockers and reports the reason, a
+  dependency or a shared area, so you can see why it has not started.
+- **Landings.** A landing that would remove a blocker is refused.
+- **Cycles.** An edge that would close a cycle is refused, and the message names the chain.
+- **Setting.** `work.cross_task_edges` is on by default. Set it to `false` to allow edges between
+  siblings only.
 
 ## Pools, queues and triggers
 
@@ -862,11 +925,84 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
 
+## Project profiles
+
+A project profile says what one machine needs for a project: where its drives are mounted, where its
+lane directories and worktrees live, how many lanes of each kind it runs, its pools and timers, the
+variables, tools and checks a run needs, and the steps that set the machine up. The project's
+repository holds the profiles; nothing about a machine is in the app. A project can have several
+(one per machine), and this machine runs one of them, the active profile. Turn the feature off with
+`project_profile.enabled` (true by default).
+
+- **Format.** `definitions/profiles/<name>/profile.toml` on master, with its scripts, templates and
+  optional scheduler adapters beside it. Sections: `[expects]` (host pattern, `os`, drive labels,
+  `scheduler`), `[drives.<name>]` (`mount`, `label`, `role`, `floor_gb`, `hint`), `[links.<name>]`,
+  `[locations]` (named paths, `drive`, `max_bytes`, `separate` groups), `[lanes.<kind>]` (`count` and
+  `[[lanes.<kind>.lane]]` rows with `match`, `drive`, `dirs`, `trees`, `floors_gb` and `env`),
+  `[pools.<name>]` (`size`, `guard`), `[timers.<name>]` (`at`, `days`, `every`, `catch_up`,
+  `logged_out`), `[[variable]]` (`scope`, then one of `value`, `path_add`, `unset` or `secret`),
+  `[secrets.<name>]` (`from` the environment, the keychain or a `file:` path), `[tools.<name>]`
+  (`version` command, `pattern`, `hint`), `[values]`, `[hooks]`, `[settings]` (only the project
+  settings that may be overridden), `[[requirement]]` (a `probe` script, `advisory`, `deep`,
+  `timeout_seconds`) and `[[install]]`. The file names its own schema (`schema = 1`); an unknown key
+  is an error that names the file and line.
+- **Tokens.** Paths, commands and values may hold `{home}`, `{project}`, `{profile}`, `{host}`,
+  `{lane}`, `{lane_index}`, `{drive.<name>}`, `{loc.<name>}` and `{value.<name>}`. A token that
+  does not exist in its place is an error with its line. Scheduler adapters also see `{unit}`,
+  `{trigger}`, `{project_name}`, `{xdg_config_home}` and the slots of a timer.
+- **Install actions.** Six kinds: `make_directory`, `make_link`, `set_variable` (writes an
+  environment file for a scope, never a secret value), `install_timer`, `run_command` (a script from
+  the profile's folder, with `skip_if` and `undo` scripts) and `write_file` (from a template). An
+  install shows every line, command, path and variable name first, runs only after you confirm, and
+  records what it made. Uninstall reverses only what the record says bongos made, lists what it
+  keeps and what it cannot reverse, and refuses while the project's lanes run. What you confirmed is
+  copied: probes, tool checks and scripts run from that copy, never from a later edit on master, and
+  the settings view says how many scripts changed since.
+- **Commands.** All are in the palette as `project profile: ...`: `install` (with a prefix argument:
+  show only), `uninstall`, `verify`, `deep verify`, `show`, `new` (a working copy, from the active
+  profile or an empty skeleton), `switch`, `validate`, `show changes`, `show installed`, `status`
+  and `dump`. With the Emacs keymap they are `C-c w p i`, `u`, `v`, `V`, `s`, `c`, `w`, `d`, `r`, `l`
+  and `t`; `dump` has no key. In the install view `y` confirms, `A` installs although the machine
+  check failed, `q` closes, and `r`, `b` and `l` choose, on the line at point, to replace a different
+  file, to record items that exist as made by bongos and to leave a timer's logged-out running off.
+  In the status view `v` verifies again. A start of lanes, a hand-started run or a trigger firing is
+  refused, with the problem and its hint, when the active profile's drives or locations are not
+  there.
+- **Adapters.** A timer is installed through a scheduler adapter, a small TOML file with the files
+  to write, the slot syntax and the commands to activate, deactivate, query and (for running while
+  logged out) enable it. `systemd-user` (Linux) and `launchd-agent` (macOS) ship with the app; a
+  profile may carry its own in `schedulers/<name>.toml` and name it in `[expects]`. The timer runs
+  `bongos trigger fire <name> --scheduled`.
+- **`bongos profile`.** `install [--profile <name>]`, `uninstall [--confirm <code>]` and `verify
+  [--deep] [--json]`, each with `--project <name|id|path>`, read the project's state with no host
+  and no window. `install` installs only a profile identical to the copy you confirmed in a window,
+  with nothing to review, and otherwise says to run `project profile: install` in a window; it
+  never offers to replace or adopt anything. `uninstall` prints the lines it would run and "run
+  again with --confirm 3f9a2c to remove these" (the code is the first six hex digits of the sha256 of
+  the printed list); it removes only when given the matching code. `verify` prints the report.
+  Exit codes: 0 done (for `verify`, every required requirement is ok; a failed advisory one still
+  exits 0), 1 refused or failed (for `verify`, a required requirement failed), 2 usage error.
+- **`verify --json`.** `schema` is `"project-profile-verify 1"`, with `project`, `profile` (the
+  active profile's folder name, null with none), `scope` (`fast` or `deep`), `at` (RFC 3339, null when no
+  check ran), `note` (a line about the whole run, such as that no profile is active), `passed`
+  (true when no required requirement failed), `counts` (`ok`, `failed`, `skipped`) and `results`.
+  A result has `id` (`drive:fast`, `secret:API_TOKEN` and so on), `status` (`ok`, `failed` or
+  `skipped`), `advisory`, `message` (the note of an ok, the failure, or why it was skipped) and
+  `hint`. A report never holds a secret value. New fields may be added without a new schema name.
+- **Settings.** User level `project_profile`: `enabled` true, `confirm_unchanged` true (a profile
+  identical to the confirmed copy still asks again; false installs it without asking), `preflight_budget_ms` 2000,
+  `probe_timeout_seconds` 5, `deep_probe_timeout_seconds` 300, `command_timeout_seconds` 3600,
+  `output_tail_kb` 16 and `secret_name_patterns` (`token`, `secret`, `password`, `key`). The
+  local record of what is active, confirmed and installed lives in the app's state folder, never in
+  a repository.
+
 ## Emacs keys
 
 Emacs is the default base keymap, so a fresh install has these keys with no setting. They work in
 editors; terminals keep their own keys except C-c, C-g and the C-x chords C-x C-c, C-x C-f,
-C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS Command keys stay as they are in Zed.
+C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS, Command is Meta by default; see [Command or Option as Meta on macOS](docs/macos-meta-key.md).
+
+Chords that macOS or the app swallow are different under Command as Meta: a Command chord runs the Meta command instead of its macOS action, and the macOS action moves to an Emacs key or `M-x` (the doc above lists each). Full screen (`ctrl-cmd-f`) is reachable as `fn-f` or `M-x`, and recent branches (`cmd-ctrl-b`) is reachable through `M-x` only.
 
 | Key | Command |
 |---|---|
@@ -876,7 +1012,12 @@ C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere 
 | M-<, M->, C-x [, C-x ] | beginning and end of the buffer (M-< and M-> push the mark first) |
 | C-v, M-v | scroll down, scroll up |
 | M-{, M-} | backward and forward paragraph |
-| M-g | goto-line (a prompt in the minibuffer, with a preview) |
+| M-g g, M-g M-g | goto-line (a prompt in the minibuffer, with a preview); M-g is a prefix |
+| M-g n, M-g p | next-error, previous-error (the next and previous diagnostic) |
+| M-a, M-e | backward-sentence, forward-sentence (with the region active they extend it) |
+| C-M-f, C-M-b | forward-sexp, backward-sexp |
+| M-, | xref-go-back |
+| C-M-v, C-M-S-v | scroll-other-window, scroll-other-window-down |
 | C-l, M-r | recenter, reposition |
 | C-s, C-r | isearch |
 | M-%, C-M-% | query-replace, query-replace-regexp |
@@ -890,6 +1031,12 @@ C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere 
 | C-k, C-w, M-w, C-y | kill line, kill region or line, copy, yank |
 | M-y | yank-pop: right after a yank, replace the yanked text with the previous entry of the kill ring |
 | M-Y | browse-kill-ring: pick an entry from the kill ring in the minibuffer strip |
+| M-k | kill-sentence |
+| M-/ | dabbrev-expand: complete the word before the cursor from words in the buffer |
+| M-h, M-@, C-M-@ | mark-paragraph (on macOS, `C-c h` is the stand-in), mark-word, mark-sexp |
+| M-\ | delete-horizontal-space |
+| M-j, C-M-j | default-indent-new-line (continues a comment) |
+| C-M-\ | indent-region |
 | C-M-k | kill-whole-line |
 | C-M-w | append-next-kill: the next kill is added to the last entry |
 | C-o | open line: insert a newline after the cursor and stay before it |
@@ -938,6 +1085,33 @@ bar.
 
 ```json
 { "base_keymap": "VSCode", "emacs": { "cursor_style": "auto" } }
+```
+
+### Zed keys that an Emacs key shadows
+
+Under the Emacs keymap, a Zed key that an Emacs key would shadow, or fall through to, is dropped, so
+no Zed command hides behind an Emacs key. `C-n` in the terminal goes to the shell, and `C-x` waits
+for the next key in editors and panels instead of cutting after a pause.
+
+- Rows that are shadowed only in some views (the arrows, Enter, Escape and Tab in pickers and menus)
+  are kept.
+- A small allow list keeps the inherited rows whose Zed meaning matches Emacs.
+- The kept chords (`C-g`, `C-k`, `C-c`, `C-h`, `Cmd-K` on macOS, and `M-g` in some views) make a key hint wait for the
+  pending-key timeout, about one second, before its command runs.
+- A test checks that no dropped ghost comes back, and that the key a menu or the command palette
+  shows for a command is the first binding to run for those keys and does not start a longer chord
+  that delays it. A command whose every binding in a view is shadowed shows no key and is not
+  checked. The kept chords above are listed in the test as known exceptions.
+- The file and save `C-x` chords in the terminal go to the shell, as the control bytes they stand
+  for.
+
+Your own `keymap.json` is never filtered, so any key, including a dropped one, can be bound there.
+For example, to bring back `C-n` for a new file:
+
+```json
+[
+  { "context": "Workspace", "bindings": { "ctrl-n": "workspace::NewFile" } }
+]
 ```
 
 ### Windows
@@ -1342,7 +1516,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1353,6 +1527,152 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Scratch buffers
+
+A scratch buffer is a buffer that belongs to no file, like `*scratch*` in Emacs. It is on by default.
+The commands are in M-x (the command palette):
+
+| Command | What it does |
+|---|---|
+| `buffer: scratch` | show `*scratch*`, making it when it does not exist; with a prefix argument it opens in the other pane, or in a pane split off to the right |
+| `buffer: new scratch` | ask for a name (`Scratch buffer name: `, filled in with the next free `*scratch-2*`, `*scratch-3*` and so on) and show the buffer of that name, making it when needed |
+| `buffer: fundamental mode` | turn fundamental mode on for the buffer, so it has no language; a file keeps its path and saves as usual |
+| `buffer: kill scratch` | kill the scratch buffer (C-x k in a scratch editor); anything else is closed as usual |
+| `buffer: toggle read only` | switch the buffer between read-only and editable |
+
+The new-file actions make scratch buffers too: a new file takes the next free numbered name.
+
+- **Close and kill.** Closing a scratch tab hides the buffer and asks nothing. Its text comes back
+  with `buffer: scratch` (or `buffer: new scratch` with its name), or from the buffer switcher (C-x b),
+  which marks an open scratch buffer `scratch` in its kind column and lists a hidden one after the open
+  items. A hidden scratch buffer with no text is dropped. Killing one (`C-x k`, `buffer: kill scratch`,
+  or C-k on its row in the switcher) discards it and asks nothing either.
+- **Quit.** Quitting shows no dialog and nothing is written to disk. The echo area says
+  `Scratch buffers with text will be discarded: *scratch*, *scratch-2*` and the same line is logged
+  once. It names the scratch buffers with more than `scratch_buffers.quit_notice_chars` characters,
+  oldest first, and there is no line when none has that many.
+- **No persistence.** Scratch text lives for the session only. After a restart `*scratch*` is empty.
+- **Saving.** C-x C-s asks for a path in the minibuffer (`Write file: `); a relative path starts from the
+  directory of the most recent file, or the first worktree, and `~` is your home. A directory that does
+  not exist is refused, and an existing file is overwritten only after you answer `yes`. Once it has a
+  file the buffer is a file buffer: its tab shows the file name, its language follows the file, and its
+  scratch name is free again.
+- **Appending from other features.** A feature that sends output over time to a named scratch buffer
+  (such as `*output*`) appends to it: a call goes in a mebibyte per turn, so typing and drawing go on,
+  calls land in order, one call is one undo step, and a cursor at the end follows the end. A buffer made
+  this way is trimmed from the top when an append would take it past `scratch_buffers.append_limit_mb`:
+  a new buffer replaces it, holding the line `[older text trimmed]` and the newest three quarters of the
+  limit, cut at the start of a line. Undo history from before a trim is lost. A buffer you made with
+  a command is never trimmed.
+- **One long line.** The cut moves forward to a line start. When no newline follows the cut point,
+  because the older text is one huge line, the trim cuts in the middle of that line (at a character
+  boundary) instead.
+
+Three settings, under `scratch_buffers`:
+
+- `scratch_buffers.enabled` (true): when false the commands are hidden from M-x (their keys only say
+  `Scratch buffers are off`), the new-file actions make ordinary untitled buffers and the switcher shows
+  no scratch rows. The append interface keeps working.
+- `scratch_buffers.append_limit_mb` (64): the size an appended buffer may reach before it is trimmed,
+  from 1 to 1024.
+- `scratch_buffers.quit_notice_chars` (200): a scratch buffer needs more than this many characters to
+  be named in the quit notice.
+
+The prompts of this feature are `scratch_buffer_name`, `scratch_write_file` and `scratch_overwrite` in
+`minibuffer.enabled_for`.
+
+## Scratch notes
+
+Scratch notes are quick Markdown notes that live outside any project, for a thought you want to keep
+without making a file for it. They are on by default; `scratch.enabled` turns them off, and while it
+is off the scratch commands are hidden from the command palette and only say `Scratch notes are off
+(scratch.enabled)`. The settings page has a "Scratch Notes" section under Editor.
+
+| Command | What it does |
+|---|---|
+| `scratch: new` | start a new note in a tab |
+| `scratch: list` | open the list of notes in a tab: a preview, the created and modified dates, and the last opened date when the list is sorted by it |
+| `scratch: sort` | ask by which field to sort the list |
+| `scratch: sort by created`, `scratch: sort by modified`, `scratch: sort by last opened` | sort by that field at once, without asking |
+| `scratch: delete` | delete the note on the list's row, or the note of the active tab |
+
+Keys under each profile (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
+
+| Profile | New | List | Sort |
+|---|---|---|---|
+| Emacs | C-c s n | C-c s l | C-c s s |
+| VS Code | `ctrl-k b s n` | `ctrl-k b s l` | `ctrl-k b s s` |
+| Vim | `space s n` | `space s l` | `space s s` |
+
+`ctrl-k b` is `cmd-k b` on macOS and also works under Vim. In the Helix keymap `space s` is the
+outline toggle; the scratch leader chords shadow it, so Helix users open the outline by command
+(`outline: toggle` in M-x).
+
+Keys inside the list (under every profile): RET opens the note on the row, `s` sorts, `d` deletes, `g`
+reads the folder again (refresh) and `q` closes the list. `j`, `k`, `n`, `p`, the arrow keys, C-n and
+C-p move the cursor, and home and end (alt-< and alt->) go to the first and last row.
+
+- **Where the notes live.** In the `scratch` folder of the bongos data directory: one Markdown file
+  per note (`<id>.md`, the id being the creation time and six random letters) and an `index.json` that
+  holds each note's dates, preview and the sort. The first non-blank line of a note, without its
+  leading `#`s, is its preview. Files you copy into the folder by hand become notes.
+- **Autosave.** A note is saved when you stop typing for `scratch.autosave_delay` milliseconds
+  (1000 by default, held between 200 and 10000), and again when bongos quits.
+- **Sorting.** The list shows the newest first, by modified date until you choose otherwise. The
+  choice is kept in `index.json`. A prefix argument (C-u) before a sort command reverses the order.
+- **Delete.** `scratch: delete` asks `Delete note "<title>"? (yes or no)` and deletes only on `yes`.
+  The file is removed, not moved to a trash.
+- **Index rebuild.** `index.json` is a cache of the files. If it is missing, or does not parse, it is
+  rebuilt from the note files; a damaged one is first kept as `index.json.damaged`.
+- **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
+  `scratch_sort` and `scratch_delete`.
+
+## Notes
+
+Notes are durable Markdown files that belong to a task or a project: they live in the `notes` folder
+of the task's or project's own directory, so they stay with the work and are never written under a
+repository. They are not [scratch notes](#scratch-notes), which are quick, project-less notes kept
+in the bongos data directory. Notes are on by default; `notes.enabled` turns them off, and while it
+is off the notes commands are hidden from the command palette and only say `Notes are off
+(notes.enabled)`. The settings page has a "Notes" section under Work, with `notes.enabled` and
+`notes.open_default_with_chat`.
+
+The commands act on the focused task. A prefix argument (C-u) makes the ones that read it work on the
+task's project instead; with no focused task they work on every project.
+
+| Command | What it does |
+|---|---|
+| `notes: list` | list the notes, with their kind and modified time; RET opens one and M-o offers more actions |
+| `notes: new` | start a new note, asking for its title |
+| `notes: add link` | add a link note (a url kept in a `.link.toml` file, for a page that lives elsewhere) |
+| `notes: open default` | open the default note: `task.md` or `project.md`, or the one the notes manifest names |
+| `notes: set default`, `notes: rename`, `notes: rename file`, `notes: delete` | change a note |
+| `notes: move to project`, `notes: move to task` | move a note to another project or task |
+| `notes: open in browser` | open a link note's url |
+| `notes: open folder`, `notes: reveal in file manager` | show the notes folder in the project panel or in the system file manager |
+| `notes: insert reference` | insert the reference to a note (`notes/<file>`) at the cursor |
+
+`notes: list`, `new`, `add link`, `open default`, `open folder` and `reveal in file manager` read the
+prefix argument; the rest ignore it.
+
+Six of the commands have keys (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
+
+| Command | Emacs | VS Code | Vim |
+|---|---|---|---|
+| `notes: new` | C-c n n | `ctrl-k b n n` | `space n n` |
+| `notes: list` | C-c n l | `ctrl-k b n l` | `space n l` |
+| `notes: add link` | C-c n a | `ctrl-k b n a` | `space n a` |
+| `notes: open default` | C-c n o | `ctrl-k b n o` | `space n o` |
+| `notes: set default` | C-c n d | `ctrl-k b n d` | `space n d` |
+| `notes: insert reference` | C-c n i | `ctrl-k b n i` | `space n i` |
+
+`ctrl-k b` is `cmd-k b` on macOS and also works under Vim. With Command as Meta on macOS, the
+toolchain picker keeps its own `C-c n` (add a toolchain).
+
+When `notes.open_default_with_chat` is true (the default), a chat that starts or resumes opens its
+task's default note beside it and keeps focus. Written note references in prompts files and notes are
+marked when they point at no note.
 
 ## Rich markdown
 

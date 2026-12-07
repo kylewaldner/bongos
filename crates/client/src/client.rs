@@ -1535,6 +1535,31 @@ mod tests {
     use http_client::FakeHttpClient;
     use parking_lot::Mutex;
     use proto::TypedEnvelope;
+
+    #[test]
+    fn linux_desktop_entry_claims_bongos_url_scheme() {
+        let template = include_str!("../../../script/bongos/packaging/bongos.desktop.in");
+        let mime_line = template
+            .lines()
+            .find(|line| line.starts_with("MimeType="))
+            .expect("bongos.desktop.in has no MimeType= line");
+        let entries: Vec<&str> = mime_line["MimeType=".len()..]
+            .split(';')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        let scheme_entry = format!("x-scheme-handler/{BONGOS_URL_SCHEME}");
+        assert!(
+            entries.contains(&scheme_entry.as_str()),
+            "MimeType= in bongos.desktop.in must claim {scheme_entry} so Linux routes {BONGOS_URL_SCHEME}:// links to the app; got {entries:?}"
+        );
+        for existing in ["text/plain", "application/x-zerosize"] {
+            assert!(
+                entries.contains(&existing),
+                "MimeType= in bongos.desktop.in must still contain {existing}; got {entries:?}"
+            );
+        }
+    }
     use settings::SettingsStore;
     use std::future;
     use std::sync::atomic::{AtomicUsize, Ordering};

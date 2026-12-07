@@ -6,6 +6,12 @@ mod engine_host;
 mod engine_host_tests;
 mod zed;
 
+#[cfg(test)]
+mod bundled_fonts_tests;
+
+#[cfg(test)]
+mod document_types_tests;
+
 #[cfg(all(test, not(target_os = "windows")))]
 mod chat_report_args_tests;
 
@@ -650,8 +656,18 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
+        bongos_scratch::init(cx);
+        bongos_notes::init(cx);
+        bongos_scratch::init_notes(
+            bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
+            Arc::new(bongos_scratch::SystemClock),
+            languages.clone(),
+            cx,
+        );
+        bongos_graph::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
+        bongos_project_profile::init(cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -755,7 +771,12 @@ fn main() {
         bongos_workflow::init_palette(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes::init_palette(cx);
+        bongos_scratch::init_palette(cx);
+        bongos_notes::init_palette(cx);
+        bongos_graph::init_palette(cx);
         bongos_pools::init_palette(cx);
+        bongos_project_profile::init_palette(cx);
+        bongos_emacs::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions
@@ -855,6 +876,7 @@ fn main() {
         bongos_emacs::init(cx);
         bongos_window::init(cx);
         bongos_navigation::init(cx);
+        bongos_buffers::init(cx);
         bongos_avy::init(cx);
         bongos_undo_tree::init(cx);
         bongos_isearch::init(cx);

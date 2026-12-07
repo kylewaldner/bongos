@@ -21,15 +21,18 @@ mod dispatch_agent;
 mod dispatch_program;
 mod engine;
 pub mod gates;
+pub mod graph_edits;
 pub mod landing;
 pub mod lifecycle;
 pub mod mcp;
+pub mod merge_repos;
 pub mod node_status;
 pub mod outcomes;
 pub mod picker;
 pub mod process;
 pub mod project_sources;
 pub mod remote;
+pub mod repo_trees;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -40,6 +43,7 @@ mod sandbox_switch;
 mod settings;
 pub mod shipped;
 pub mod sources;
+mod start_preflight;
 pub mod status_item;
 pub mod summary;
 pub mod task_link;
@@ -53,18 +57,31 @@ pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
 };
+pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
-pub use engine::{EngineRoots, EngineRunner, SharedLifecycle, WorkflowEngine};
+pub use engine::{
+    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, WorkflowEngine,
+    live_run_index,
+};
+pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
     Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
-pub use remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute};
+pub use remote::{
+    InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
+    execute_awaited,
+};
 pub use runs_panel::{RunsPanel, init_panel};
 pub use settings::WorkflowsSettings;
+pub use start_preflight::{
+    ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
+    refused_problems, summary as refusal_summary,
+};
 pub use status_item::WorkflowStatus;
+pub use summary::{SummaryFacts, SummaryLine, SummaryLines};
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].
@@ -121,6 +138,8 @@ mod dispatch_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
+mod graph_edits_tests;
+#[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
 mod instances_tests;
@@ -128,6 +147,8 @@ mod instances_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod merge_repos_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]

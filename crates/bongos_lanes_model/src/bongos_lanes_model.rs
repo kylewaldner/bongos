@@ -19,9 +19,9 @@ pub use graph::{
     EdgeKind, LiveFacts, OpenTodo, PickEdge, PickGraph, PickTask, Shape, TaskState, from_work_tree,
 };
 pub use picker::{
-    AssignedWork, Assignment, DryRun, ExtensionTree, InstanceUse, LaneHold, OwnerChange, PickBound,
-    PickOptions, PickOutcome, Refresh, Waiting, area_conflict, explain, parallel, pick,
-    table_lanes,
+    AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, InstanceUse, LaneHold,
+    OwnerChange, PickBound, PickOptions, PickOutcome, Refresh, Waiting, area_conflict, explain,
+    parallel, pick, table_lanes,
 };
 pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
@@ -39,6 +39,8 @@ pub use table::{
     prompt_lane_problems, validate_lane_table,
 };
 
+#[cfg(test)]
+mod area_order_tests;
 #[cfg(test)]
 mod binding_tests;
 #[cfg(test)]

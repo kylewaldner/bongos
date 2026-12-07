@@ -7,7 +7,7 @@ use FailureClass::{Definition, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 26] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 29] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -45,7 +45,10 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 26] = [
     (CheckNoVerdict, "check had no verdict", Task),
     (SandboxRequired, "needs an answer: no OS sandbox", Task),
     (SandboxRefused, "refused: no OS sandbox", Task),
+    (GraphEditRefused, "graph edit refused", Task),
+    (PartlyMerged, "partly merged", Task),
     (PoolRefused, "pool request refused", Definition),
+    (ProfileVerifyFailed, "project profile verify failed", Task),
 ];
 
 #[test]
@@ -76,7 +79,7 @@ fn a_cap_is_a_definition_failure_only_when_every_retry_hit_it() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 26);
+    assert_eq!(FailureReason::ALL.len(), 29);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -98,7 +101,10 @@ fn serde_names_are_stable_and_distinct() {
         (CheckNoVerdict, "check_no_verdict"),
         (SandboxRequired, "sandbox_required"),
         (SandboxRefused, "sandbox_refused"),
+        (GraphEditRefused, "graph_edit_refused"),
+        (PartlyMerged, "partly_merged"),
         (PoolRefused, "pool_refused"),
+        (ProfileVerifyFailed, "profile_verify_failed"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
@@ -123,4 +129,10 @@ fn sandbox_failures_are_task_failures_and_never_retried() {
     }
     assert_eq!(SandboxRefused.label(), crate::unsandboxed::REFUSED_TEXT);
     assert!(crate::scheduler::is_retried(ProgramExitedNonzero));
+}
+
+#[test]
+fn a_partly_merged_merge_is_a_task_failure_and_never_retried() {
+    assert_eq!(PartlyMerged.class(), Task);
+    assert!(!crate::scheduler::is_retried(PartlyMerged));
 }

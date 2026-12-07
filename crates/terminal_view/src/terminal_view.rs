@@ -606,7 +606,7 @@ impl TerminalView {
             self.terminal.update(cx, |term, cx| {
                 term.try_keystroke(
                     &Keystroke::parse("ctrl-cmd-space").unwrap(),
-                    TerminalSettings::get_global(cx).option_as_meta,
+                    terminal::terminal_settings::terminal_meta(cx),
                 )
             });
         } else {
@@ -1259,7 +1259,7 @@ impl TerminalView {
     fn process_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let (handled, vi_mode_enabled) = self.terminal.update(cx, |term, cx| {
             (
-                term.try_keystroke(keystroke, TerminalSettings::get_global(cx).option_as_meta),
+                term.try_keystroke(keystroke, terminal::terminal_settings::terminal_meta(cx)),
                 term.vi_mode_enabled(),
             )
         });

@@ -21,6 +21,7 @@
 mod accept_graph;
 mod actions;
 mod adopt;
+mod blocker_source;
 mod create;
 mod definitions;
 mod dispatch_job;
@@ -102,9 +103,9 @@ pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
-    HOST_PREFIX, HostDispatcher, LanesPayload, ProjectLanesHost, WINDOW_PREFIX, dispatcher_running,
-    drain_dispatcher, ensure_window_lanes, live_facts, live_facts_on_disk, pick_now_in,
-    register_host,
+    HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
+    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes, live_facts,
+    live_facts_on_disk, pick_now_in, register_host,
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
@@ -165,12 +166,12 @@ pub use store::{
     read_state, read_state_in, write_state,
 };
 pub use summary::{
-    HandoverNote, KindCount, SummaryInputs, SummarySection, SummarySections, UnattendedChoice,
-    WorkflowSummary, summary_text,
+    HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
+    SummarySections, UnattendedChoice, WorkflowSummary, summary_text,
 };
 pub use surfaces::{
     DRY_RUN_TITLE, START_CHOICES, SUMMARY_TITLE, SummaryContext, open_text_buffer,
-    summarize_then_start, summary_inputs, ungated_steps,
+    startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
 };
 pub use task_trees::{
     LaneLease, LaneTaskTrees, LaneTreeSetup, OwedTasks, ProcessEnv, SecondTreeLeases, TopLevelOf,
@@ -193,6 +194,10 @@ pub fn init(cx: &mut App) {
     LiveSources::register(Arc::new(LaneLiveSource { runs: runs.clone() }), cx);
     ActivitySources::global().register(Arc::new(LaneActivity { runs: runs.clone() }));
     LaneRunScope::register(runs.clone(), cx);
+    bongos_work::BlockerSources::register(
+        Rc::new(blocker_source::LaneBlockers::new(runs.clone())),
+        cx,
+    );
     cx.set_global(runs.clone());
     bongos_work::WorktreeRootResolvers::register(Arc::new(LaneRootResolver), cx);
     bongos_work::RootLayers::register(roots::open_project_root_layer, cx);
@@ -217,6 +222,10 @@ pub fn init(cx: &mut App) {
 mod accept_graph_tests;
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod area_exemption_view_tests;
+#[cfg(test)]
+mod blocker_source_tests;
 #[cfg(test)]
 mod create_tests;
 #[cfg(test)]

@@ -263,6 +263,8 @@ pub struct SettingsContent {
     pub navigation: Option<NavigationSettingsContent>,
     /// Settings for the undo tree: a view of a buffer's undo history as a tree.
     pub undo_tree: Option<UndoTreeSettingsContent>,
+    /// Settings for scratch buffers: buffers that belong to no file.
+    pub scratch_buffers: Option<ScratchBuffersSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
@@ -292,6 +294,15 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for scratch notes: quick notes kept outside any project.
+    pub scratch: Option<ScratchSettingsContent>,
+
+    /// Settings for task notes: notes attached to tasks and projects.
+    pub notes: Option<NotesSettingsContent>,
+
+    /// Settings for graph edits: workflow steps that change the task graph.
+    pub graph_edits: Option<GraphEditsSettingsContent>,
+
     /// Settings for pools: named limits on how much work runs at once.
     pub pools: Option<PoolsSettingsContent>,
 
@@ -303,6 +314,10 @@ pub struct SettingsContent {
 
     /// Settings for the lane job hooks: scripts run around a lane's jobs.
     pub hooks: Option<HooksSettingsContent>,
+
+    /// Settings for project profiles: the per-machine values of a project (drives, locations,
+    /// lane sizes, timers, variables) kept in a profile of the project.
+    pub project_profile: Option<ProjectProfileSettingsContent>,
 
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
@@ -1535,6 +1550,25 @@ pub struct UndoTreeSettingsContent {
     pub grouping: Option<UndoGroupingContent>,
 }
 
+/// Settings for scratch buffers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchBuffersSettingsContent {
+    /// Whether scratch buffers are on. While it is off their commands are hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept
+    /// between 1 and 1024.
+    ///
+    /// Default: 64
+    pub append_limit_mb: Option<u64>,
+    /// A scratch buffer with more characters than this is named in the quit notice.
+    ///
+    /// Default: 200
+    pub quit_notice_chars: Option<usize>,
+}
+
 /// Settings for the inbox.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1582,6 +1616,10 @@ pub struct WorkSettingsContent {
     ///
     /// Default: null, the central directory
     pub default_worktree_root: Option<String>,
+    /// Whether dependency edges between tasks that are not siblings are read and written.
+    ///
+    /// Default: true
+    pub cross_task_edges: Option<bool>,
 }
 
 /// Where each part of a project folder goes. `{folder}` is the project folder.
@@ -1733,6 +1771,37 @@ pub struct LinearSettingsContent {
     pub enabled: Option<bool>,
 }
 
+/// Settings for scratch notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchSettingsContent {
+    /// Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    /// say "Scratch notes are off (scratch.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Milliseconds after the last edit before a scratch note is saved. Values outside 200 to
+    /// 10000 are clamped.
+    ///
+    /// Default: 1000
+    pub autosave_delay: Option<u64>,
+}
+
+/// Settings for task notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotesSettingsContent {
+    /// Whether task notes are on. While it is off, the notes commands are hidden and only say
+    /// "Notes are off (notes.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether opening a chat also opens the task's or project's default note beside it.
+    ///
+    /// Default: true
+    pub open_default_with_chat: Option<bool>,
+}
+
 /// Settings for lanes.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1779,6 +1848,21 @@ pub struct LanesSettingsContent {
     pub save_max_file_bytes: Option<u64>,
     /// How the engine host that runs lanes behaves.
     pub host: Option<LanesHostSettingsContent>,
+}
+
+/// Settings for graph edits: workflow steps that create, change, move and remove tasks.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GraphEditsSettingsContent {
+    /// Whether a workflow step may change the task graph. While it is off, a step that returns
+    /// graph edits fails with "graph edits are off (graph_edits.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The most landed graph edits `graph: show edits` lists.
+    ///
+    /// Default: 50
+    pub show_limit: Option<u32>,
 }
 
 /// What happens to a lane run that an interruption stopped.
@@ -1923,6 +2007,47 @@ pub struct HooksSettingsContent {
     ///
     /// Default: 16
     pub output_tail_kb: Option<u64>,
+}
+
+/// Settings for project profiles.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectProfileSettingsContent {
+    /// Whether project profiles are on. While it is off, nothing reads or applies a profile and
+    /// the app behaves as if the project had none.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether a profile that is the same as the one you confirmed asks again before it is
+    /// installed. False installs it without asking.
+    ///
+    /// Default: true
+    pub confirm_unchanged: Option<bool>,
+    /// Milliseconds the checks before a hand start may take.
+    ///
+    /// Default: 2000
+    pub preflight_budget_ms: Option<u64>,
+    /// Seconds a probe script may run.
+    ///
+    /// Default: 5
+    pub probe_timeout_seconds: Option<u64>,
+    /// Seconds a deep probe script may run.
+    ///
+    /// Default: 300
+    pub deep_probe_timeout_seconds: Option<u64>,
+    /// Seconds an install command may run.
+    ///
+    /// Default: 3600
+    pub command_timeout_seconds: Option<u64>,
+    /// Kilobytes of an install command's output kept at its end.
+    ///
+    /// Default: 16
+    pub output_tail_kb: Option<u64>,
+    /// Names whose parts (split at `_`, `-` and `.`) mark a variable as a secret, so it may not
+    /// hold a literal value in a profile.
+    ///
+    /// Default: ["token", "secret", "password", "key"]
+    pub secret_name_patterns: Option<Vec<String>>,
 }
 
 /// Settings for workflows.

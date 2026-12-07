@@ -21,8 +21,22 @@ const ALLOWED: &[&str] = &[
     "bongos_checks/src/actions.rs",
     // `lanes: accept graph` lands the graph stamp, and `lanes: adopt` records who adopted.
     "bongos_lanes/src/actions.rs",
+    // Enter on "Start lanes" confirms what the summary's sections showed the person.
+    "bongos_lanes/src/surfaces.rs",
+    // Enter on Start of `workflow: run` confirms what the summary's lines showed the person.
+    "bongos_workflow/src/picker.rs",
     // The pool, queue and trigger actions run work as the person who pressed the key.
     "bongos_pools/src/actions.rs",
+    // `y` and `A` of `project profile: install` confirm the profile the view showed the person.
+    "bongos_project_profile/src/install_view.rs",
+    // `project profile: new` makes a working copy as the person who pressed the key.
+    "bongos_project_profile/src/actions.rs",
+    // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
+    "bongos_notes/src/commands.rs",
+    // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
+    "bongos_notes/src/move_commands.rs",
+    // The note edit actions write the note as the person who pressed the key.
+    "bongos_notes/src/edit_commands.rs",
 ];
 
 /// The one file that defines `from_action`.

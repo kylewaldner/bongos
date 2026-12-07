@@ -1324,6 +1324,19 @@ type PromptForNewPath = Box<
     ) -> oneshot::Receiver<Option<Vec<PathBuf>>>,
 >;
 
+/// Asks for the path to save the given item to in place of the usual prompt, given the
+/// suggested name. The item is `None` when the caller saves no particular item. `None` lets the
+/// usual prompt ask.
+pub type NewPathPromptOverride = Box<
+    dyn Fn(
+        &mut Workspace,
+        Option<&dyn ItemHandle>,
+        Option<String>,
+        &mut Window,
+        &mut Context<Workspace>,
+    ) -> Option<oneshot::Receiver<Option<Vec<PathBuf>>>>,
+>;
+
 type PromptForOpenPath = Box<
     dyn Fn(
         &mut Workspace,
@@ -1397,6 +1410,7 @@ pub struct Workspace {
     pub centered_layout: bool,
     bounds_save_task_queued: Option<Task<()>>,
     on_prompt_for_new_path: Option<PromptForNewPath>,
+    new_path_prompt_override: Option<NewPathPromptOverride>,
     on_prompt_for_open_path: Option<PromptForOpenPath>,
     terminal_provider: Option<Box<dyn TerminalProvider>>,
     debugger_provider: Option<Arc<dyn DebuggerProvider>>,
@@ -1823,6 +1837,7 @@ impl Workspace {
             centered_layout: false,
             bounds_save_task_queued: None,
             on_prompt_for_new_path: None,
+            new_path_prompt_override: None,
             on_prompt_for_open_path: None,
             terminal_provider: None,
             debugger_provider: None,
@@ -3086,6 +3101,11 @@ impl Workspace {
         self.on_prompt_for_new_path = Some(prompt)
     }
 
+    /// Installs a prompt that [`Self::prompt_for_new_path`] consults before its own.
+    pub fn set_new_path_prompt_override(&mut self, prompt: NewPathPromptOverride) {
+        self.new_path_prompt_override = Some(prompt)
+    }
+
     pub fn set_prompt_for_open_path(&mut self, prompt: PromptForOpenPath) {
         self.on_prompt_for_open_path = Some(prompt)
     }
@@ -3164,7 +3184,50 @@ impl Workspace {
         }
     }
 
+    /// Asks for the path to save `item` to (`None` when no particular item is saved).
     pub fn prompt_for_new_path(
+        &mut self,
+        lister: DirectoryLister,
+        suggested_name: Option<String>,
+        item: Option<Box<dyn ItemHandle>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Option<Vec<PathBuf>>> {
+        if self.new_path_prompt_override.is_none() {
+            return self.prompt_for_new_path_without_override(lister, suggested_name, window, cx);
+        }
+        // The override runs once the caller's update ends, so it can read the pane that asked.
+        let (tx, rx) = oneshot::channel();
+        cx.defer_in(window, move |workspace, window, cx| {
+            let answer = workspace
+                .new_path_prompt_override
+                .take()
+                .and_then(|prompt| {
+                    let answer = prompt(
+                        workspace,
+                        item.as_deref(),
+                        suggested_name.clone(),
+                        window,
+                        cx,
+                    );
+                    workspace.new_path_prompt_override = Some(prompt);
+                    answer
+                });
+            let answer = answer.unwrap_or_else(|| {
+                workspace.prompt_for_new_path_without_override(lister, suggested_name, window, cx)
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    if let Ok(paths) = answer.await {
+                        tx.send(paths).ok();
+                    }
+                })
+                .detach();
+        });
+        rx
+    }
+
+    fn prompt_for_new_path_without_override(
         &mut self,
         lister: DirectoryLister,
         suggested_name: Option<String>,
@@ -4056,6 +4119,59 @@ impl Workspace {
                 Ok(())
             }
         })
+    }
+
+    /// Saves the active item as the save commands do. A failure is shown in a dialog, except for
+    /// an item that had no path, whose failure goes to the echo area when there is one.
+    fn save_active_item_reporting_errors(
+        &mut self,
+        save_intent: SaveIntent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let untitled = self
+            .active_pane()
+            .read(cx)
+            .active_item()
+            .is_some_and(|item| item.project_path(cx).is_none());
+        let task = self.save_active_item(save_intent, window, cx);
+        if !untitled {
+            task.detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+            return;
+        }
+        window
+            .spawn(cx, async move |cx| {
+                let Err(err) = task.await else {
+                    return;
+                };
+                log::error!("{err:#}");
+                let prompt = cx
+                    .update(|window, cx| {
+                        let text = format!("Failed to save: {err:#}");
+                        let outcome = MinibufferRouting::message(
+                            window,
+                            cx,
+                            &text,
+                            MinibufferMessageKind::Error,
+                        );
+                        (outcome == MinibufferMessageOutcome::Logged).then(|| {
+                            let detail = format!("{err:#}");
+                            window.prompt(
+                                PromptLevel::Critical,
+                                "Failed to save",
+                                Some(&detail),
+                                &["OK"],
+                                cx,
+                            )
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(prompt) = prompt {
+                    prompt.await.ok();
+                }
+            })
+            .detach();
     }
 
     pub fn close_inactive_items_and_panes(
@@ -7470,9 +7586,11 @@ impl Workspace {
                 workspace.unfollow_in_pane(&pane, window, cx);
             }))
             .on_action(cx.listener(|workspace, action: &Save, window, cx| {
-                workspace
-                    .save_active_item(action.save_intent.unwrap_or(SaveIntent::Save), window, cx)
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                workspace.save_active_item_reporting_errors(
+                    action.save_intent.unwrap_or(SaveIntent::Save),
+                    window,
+                    cx,
+                );
             }))
             .on_action(cx.listener(|workspace, _: &FormatAndSave, window, cx| {
                 workspace
@@ -7485,9 +7603,7 @@ impl Workspace {
                     .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
             }))
             .on_action(cx.listener(|workspace, _: &SaveAs, window, cx| {
-                workspace
-                    .save_active_item(SaveIntent::SaveAs, window, cx)
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                workspace.save_active_item_reporting_errors(SaveIntent::SaveAs, window, cx);
             }))
             .on_action(
                 cx.listener(|workspace, _: &ActivatePreviousPane, window, cx| {
@@ -16403,8 +16519,8 @@ mod tests {
             parsed["theme"],
             serde_json::json!({
                 "mode": "system",
-                "light": "One Light",
-                "dark": "One Dark"
+                "light": "The Inner Light",
+                "dark": "True Dark"
             })
         );
 

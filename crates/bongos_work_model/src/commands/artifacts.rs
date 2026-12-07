@@ -7,12 +7,12 @@
 
 use super::{Change, Context, Outcome, Write, edit_task, writable};
 use crate::LinkFile;
-use crate::artifacts::task_artifacts;
+use crate::artifacts::{artifact_key, normalize, task_artifacts};
 use crate::layout::LINK_SUFFIX;
 use crate::rules::Place;
 use crate::slug::{slugify, unique_slug};
 use crate::store::WorkTree;
-use crate::types::{ArtifactsFile, Visibility};
+use crate::types::{Artifact, ArtifactsFile, Extra, Visibility};
 
 pub fn visibility_name(visibility: Visibility) -> &'static str {
     match visibility {
@@ -122,6 +122,56 @@ pub fn artifact_hide_all(tree: &WorkTree, ctx: &Context, id: &str) -> Outcome {
 /// `artifact: share all`: every artifact of the task with `id` becomes shared.
 pub fn artifact_share_all(tree: &WorkTree, ctx: &Context, id: &str) -> Outcome {
     set_all(tree, ctx, id, Visibility::Shared)
+}
+
+/// Sets the manifest entry for `key` of the task with `id` to `visibility` and `description`,
+/// whether or not the file is on disk yet; the file takes that visibility when it appears. It
+/// edits the raw `artifacts.toml` rather than the merged list, which drops entries whose file is
+/// missing. The entry is created when absent; repeated entries for the key collapse into one.
+/// Refused for a key that can never be an artifact (a reserved name, a private notes path).
+pub fn artifact_set_entry(
+    tree: &WorkTree,
+    ctx: &Context,
+    id: &str,
+    key: &str,
+    visibility: Visibility,
+    description: &str,
+) -> Outcome {
+    let (place, _) = writable(tree, id)?;
+    let key = normalize(key);
+    if artifact_key(std::path::Path::new(&key)).as_deref() != Some(key.as_str()) {
+        return Err(format!("{key} cannot be an artifact"));
+    }
+    let mut manifest = place.task.artifacts.clone().unwrap_or_default();
+    let mut seen = false;
+    manifest.artifacts.retain_mut(|entry| {
+        if normalize(&entry.path) != key {
+            return true;
+        }
+        if seen {
+            return false;
+        }
+        seen = true;
+        entry.path = key.clone();
+        entry.visibility = Some(visibility);
+        entry.description = description.to_string();
+        true
+    });
+    if !seen {
+        manifest.artifacts.push(Artifact {
+            path: key.clone(),
+            description: description.to_string(),
+            visibility: Some(visibility),
+            extra: Extra::new(),
+        });
+    }
+    Ok(manifest_change(
+        ctx,
+        &place,
+        manifest,
+        "artifact entry set",
+        Some(key),
+    ))
 }
 
 /// `artifact: link`: a link to a document that lives elsewhere (such as a Notion page), written as

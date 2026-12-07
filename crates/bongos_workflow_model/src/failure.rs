@@ -57,13 +57,22 @@ pub enum FailureReason {
     /// A program start found no OS sandbox and was refused (by the setting, the project, the
     /// person, or because the run is unattended). Never retried.
     SandboxRefused,
+    /// A node's graph edits were refused (out of scope, a cycle, a started task, a conflict or a
+    /// failed check), or graph edits are off. The change was abandoned; never retried
+    /// automatically, a retry step submits anew.
+    GraphEditRefused,
+    /// A merge in several repositories failed after merging at least one of them, and the node
+    /// declares no `partial` route. What merged stays merged; a retry step merges the rest.
+    PartlyMerged,
     /// The node's `needs` can never be granted: an undeclared pool, a kind clash, a request that
     /// would deadlock. Recorded like a runner's start failure.
     PoolRefused,
+    /// A run's start was refused by the project profile's check of the machine.
+    ProfileVerifyFailed,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 26] = [
+    pub const ALL: [FailureReason; 29] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -89,7 +98,10 @@ impl FailureReason {
         Self::CheckNoVerdict,
         Self::SandboxRequired,
         Self::SandboxRefused,
+        Self::GraphEditRefused,
+        Self::PartlyMerged,
         Self::PoolRefused,
+        Self::ProfileVerifyFailed,
     ];
 
     /// The text the run view and the run record show.
@@ -120,7 +132,10 @@ impl FailureReason {
             Self::CheckNoVerdict => "check had no verdict",
             Self::SandboxRequired => "needs an answer: no OS sandbox",
             Self::SandboxRefused => crate::unsandboxed::REFUSED_TEXT,
+            Self::GraphEditRefused => "graph edit refused",
+            Self::PartlyMerged => "partly merged",
             Self::PoolRefused => "pool request refused",
+            Self::ProfileVerifyFailed => "project profile verify failed",
         }
     }
 
@@ -156,7 +171,10 @@ impl FailureReason {
             | Self::GateCancelled
             | Self::InterruptedNotResumed
             | Self::FailureEndReached
-            | Self::CheckNoVerdict => FailureClass::Task,
+            | Self::CheckNoVerdict
+            | Self::GraphEditRefused
+            | Self::PartlyMerged
+            | Self::ProfileVerifyFailed => FailureClass::Task,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,

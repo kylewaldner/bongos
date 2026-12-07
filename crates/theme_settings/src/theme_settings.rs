@@ -5,8 +5,16 @@
 //! This crate provides theme settings integration for Zed,
 //! bridging the theme system with the settings infrastructure.
 
+#[cfg(test)]
+mod inner_light_tests;
+#[cfg(test)]
+mod look_defaults_tests;
 mod schema;
 mod settings;
+#[cfg(test)]
+mod true_dark_tests;
+#[cfg(test)]
+mod worker_bee_tests;
 
 use std::sync::Arc;
 

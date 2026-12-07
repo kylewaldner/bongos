@@ -55,6 +55,8 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod fundamental_tests;
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -75,6 +77,8 @@ mod navigation;
 mod perf_tests;
 mod rewrap;
 mod selection;
+#[cfg(test)]
+mod untitled_hook_tests;
 
 pub(crate) use actions::*;
 pub use clipboard::ClipboardSelection;
@@ -2680,7 +2684,11 @@ impl Editor {
         }
 
         if let Some(singleton_buffer) = self.buffer.read(cx).as_singleton() {
-            if let Some(extension) = singleton_buffer.read(cx).file().and_then(|file| {
+            // A fundamental buffer is plain text, so bindings keyed on its
+            // file extension do not apply.
+            if singleton_buffer.read(cx).is_fundamental() {
+                key_context.add("fundamental");
+            } else if let Some(extension) = singleton_buffer.read(cx).file().and_then(|file| {
                 Some(
                     file.full_path(cx)
                         .extension()?
@@ -2830,6 +2838,7 @@ impl Editor {
                 let editor =
                     cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
                 workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+                run_untitled_hook(&editor, UntitledOrigin::New, window, cx);
                 editor
             })
         })
@@ -2874,14 +2883,10 @@ impl Editor {
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
             workspace.update_in(cx, move |workspace, window, cx| {
-                workspace.split_item(
-                    direction,
-                    Box::new(
-                        cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx)),
-                    ),
-                    window,
-                    cx,
-                )
+                let editor =
+                    cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+                workspace.split_item(direction, Box::new(editor.clone()), window, cx);
+                run_untitled_hook(&editor, UntitledOrigin::New, window, cx);
             })?;
             anyhow::Ok(())
         })
@@ -12639,4 +12644,49 @@ pub fn multibuffer_context_lines(cx: &App) -> u32 {
         .map(|settings| settings.excerpt_context_lines)
         .unwrap_or(2)
         .min(32)
+}
+
+/// Why an untitled editor (one whose buffer has no file) came into being.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UntitledOrigin {
+    /// Created by a new-file action.
+    New,
+    /// Restored from a saved workspace session.
+    Restored,
+}
+
+type UntitledHookFn = dyn Fn(&Entity<Editor>, UntitledOrigin, &mut Window, &mut App);
+
+struct UntitledHook(Rc<UntitledHookFn>);
+
+impl gpui::Global for UntitledHook {}
+
+/// Sets the function called each time an untitled editor is created by a
+/// new-file action or restored from a session. Replaces any earlier hook. The
+/// hook runs for `New` after the editor is added to a pane, and for `Restored`
+/// before the item is added to a pane.
+pub fn set_untitled_hook(
+    cx: &mut App,
+    hook: impl Fn(&Entity<Editor>, UntitledOrigin, &mut Window, &mut App) + 'static,
+) {
+    cx.set_global(UntitledHook(Rc::new(hook)));
+}
+
+/// Removes the hook set with [`set_untitled_hook`].
+pub fn clear_untitled_hook(cx: &mut App) {
+    if cx.has_global::<UntitledHook>() {
+        cx.remove_global::<UntitledHook>();
+    }
+}
+
+pub(crate) fn run_untitled_hook(
+    editor: &Entity<Editor>,
+    origin: UntitledOrigin,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(hook) = cx.try_global::<UntitledHook>().map(|hook| hook.0.clone()) else {
+        return;
+    };
+    hook(editor, origin, window, cx);
 }

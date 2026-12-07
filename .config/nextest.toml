@@ -24,6 +24,8 @@ perf-timing = { max-threads = 1 }
 #     best of three runs.
 #   bongos_navigation perf_tests: the first batch of find in files must arrive within 100 ms on a
 #     20,000-file project, best of three runs.
+#   bongos_graph perf_tests: the rebalance check's fast path on a 200-task graph must take under
+#     5 s in all over one landing.
 #   bongos_markdown_model perf_tests: parsing a generated 5 MB document must stay under 500 ms,
 #     best of three runs.
 #   bongos_markdown perf_tests: a keystroke in a live buffer at the 5 MB limit must stay under 8 ms,
@@ -34,6 +36,8 @@ perf-timing = { max-threads = 1 }
 #     scales, best of several runs.
 #   bongos_inbox_model perf_tests: scanning 2,000 items in an inbox directory stays within a
 #     generous budget.
+#   bongos_scratch perf_tests: on a 1 MB note, the edit handler, the autosave timer callback and
+#     the foreground part of opening each stay under 16 ms.
 #   bongos_workflow: stopping a process group that ignores SIGTERM must take at least the 2 s grace
 #     and less than 5 s; the gate test asserts a 1 s budget.
 # Wall-clock budgets flake on a loaded machine; the retry waits 1 s first (an immediate retry would
@@ -45,10 +49,12 @@ filter = '''
 | (package(=bongos_navigation) & test(perf_tests::))
 | (package(=bongos_isearch) & test(perf_tests::))
 | (package(=bongos_query_replace) & test(perf_tests::))
+| (package(=bongos_graph) & test(perf_tests::))
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
 | (package(=bongos_inbox_model) & test(perf_tests::))
+| (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 '''
 test-group = "perf-timing"
@@ -94,13 +100,21 @@ not (
 | (package(=bongos_navigation) & test(perf_tests::))
 | (package(=bongos_isearch) & test(perf_tests::))
 | (package(=bongos_query_replace) & test(perf_tests::))
+| (package(=bongos_graph) & test(perf_tests::))
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
 | (package(=bongos_inbox_model) & test(perf_tests::))
+| (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 )
 '''
+
+# The gate also writes a JUnit report (target/nextest/gate/junit.xml under the repository root; nextest keeps it
+# there even when CARGO_TARGET_DIR points elsewhere) so a hosted job can print which tests ran and the slowest ones.
+# Output of passing tests is not stored, which keeps the file small.
+[profile.gate.junit]
+path = "junit.xml"
 
 # `cargo nextest run --profile perf` (or BONGOS_NEXTEST_PROFILE=perf with test-all) runs only the perf
 # set, one test at a time. The `perf-timing` group above still applies (a custom profile inherits the
@@ -118,10 +132,12 @@ default-filter = '''
 | (package(=bongos_navigation) & test(perf_tests::))
 | (package(=bongos_isearch) & test(perf_tests::))
 | (package(=bongos_query_replace) & test(perf_tests::))
+| (package(=bongos_graph) & test(perf_tests::))
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
 | (package(=bongos_inbox_model) & test(perf_tests::))
+| (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 '''
 test-threads = 1

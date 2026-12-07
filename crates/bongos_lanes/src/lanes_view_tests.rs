@@ -262,6 +262,7 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
         &RowFacts {
             goal: &|_| Some("Usage events".to_string()),
             run_lifecycle: &|_| None,
+            exemption: &|_| String::new(),
         },
         None,
         &formatters,
@@ -321,6 +322,7 @@ fn the_rows_have_a_header_idle_reason_and_a_needs_you_listing() {
         &RowFacts {
             goal: &|task| Some(format!("goal {task}")),
             run_lifecycle: &|_| None,
+            exemption: &|_| String::new(),
         },
         Some(&dry),
         &formatters,
@@ -357,7 +359,7 @@ fn the_summary_lists_the_table_sections_and_the_handover_note(cx: &mut TestAppCo
     cx.update(|cx| {
         SummarySections::register(Arc::new(PoolSection), cx);
         let sections = SummarySections::sections(cx);
-        let none = summary_text(&SummaryInputs::default(), &[], cx);
+        let none = summary_text(&SummaryInputs::default(), &[], &Default::default(), cx);
         assert!(none.starts_with("no lane table: one lane takes every eligible task"));
 
         let inputs = SummaryInputs {
@@ -372,7 +374,7 @@ fn the_summary_lists_the_table_sections_and_the_handover_note(cx: &mut TestAppCo
             },
             ..SummaryInputs::default()
         };
-        let text = summary_text(&inputs, &sections, cx);
+        let text = summary_text(&inputs, &sections, &Default::default(), cx);
         assert!(text.contains("  3 build, from project profile invoicing"));
         assert!(text.contains("pools:\n  gpu: 2 slots"));
         assert!(text.contains("this window becomes its client"));
