@@ -224,7 +224,7 @@ impl GitHub for CountingAuth {
         commit: String,
         verdict: bongos_review_model::Verdict,
         body: String,
-    ) -> BoxFuture<'static, Result<(), GhError>> {
+    ) -> BoxFuture<'static, Result<String, GhError>> {
         self.inner.submit_review(key, commit, verdict, body)
     }
 }
@@ -444,9 +444,11 @@ mod cli {
                 }),
             ),
             (
-                "{}",
+                COMMENT_JSON,
                 Box::new(|cli| {
                     cli.submit_review(key(), "abc123".into(), Verdict::Comment, BODY.into())
+                        .map(|r| r.map(drop))
+                        .boxed()
                 }),
             ),
             (

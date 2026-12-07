@@ -55,7 +55,8 @@ fn call(fake: &FakeGitHub, operation: Operation) -> Result<(), GhError> {
             "3f2c1a9b".to_string(),
             Verdict::Approve,
             "Looks good".to_string(),
-        )),
+        ))
+        .map(drop),
     }
 }
 

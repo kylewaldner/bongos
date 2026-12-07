@@ -130,7 +130,7 @@ impl GitHub for Counted {
         commit: String,
         verdict: Verdict,
         body: String,
-    ) -> BoxFuture<'static, Result<(), GhError>> {
+    ) -> BoxFuture<'static, Result<String, GhError>> {
         self.inner.submit_review(key, commit, verdict, body)
     }
 }

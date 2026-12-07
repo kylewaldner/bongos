@@ -140,13 +140,14 @@ pub trait GitHub: Send + Sync {
     ) -> BoxFuture<'static, Result<String, GhError>>;
     /// Comments on the pull request's conversation and returns the comment's address.
     fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<String, GhError>>;
+    /// Submits a review of the pull request on `commit` and returns the review's address.
     fn submit_review(
         &self,
         key: PrKey,
         commit: String,
         verdict: Verdict,
         body: String,
-    ) -> BoxFuture<'static, Result<(), GhError>>;
+    ) -> BoxFuture<'static, Result<String, GhError>>;
 }
 
 /// Turns a failed `gh` run into an error, from its exit code (`None` when a signal stopped it)
