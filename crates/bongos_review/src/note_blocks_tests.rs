@@ -244,6 +244,12 @@ fn init_test(cx: &mut TestAppContext) {
             ),
             KeyBinding::new("s", review::PostNote, Some("ReviewDiff && !ReviewInput")),
             KeyBinding::new("d", review::DeleteNote, Some("ReviewDiff && !ReviewInput")),
+            KeyBinding::new("enter", editor::actions::Newline, Some("Editor")),
+            KeyBinding::new(
+                "enter",
+                review::LoadFile,
+                Some("ReviewDiff > Editor && !ReviewInput"),
+            ),
             KeyBinding::new("ctrl-c ctrl-c", review::SaveInput, Some("ReviewInput")),
             KeyBinding::new("ctrl-c ctrl-k", review::CancelInput, Some("ReviewInput")),
         ]);
@@ -527,6 +533,22 @@ async fn typing_n_s_d_and_e_in_a_note_inserts_letters_but_e_in_the_diff_edits(
         input_text(&rig.diff, cx).as_deref(),
         Some("Use half-even here.")
     );
+}
+
+#[gpui::test]
+async fn enter_in_a_note_inserts_a_newline_despite_the_diff_load_file_binding(
+    cx: &mut TestAppContext,
+) {
+    let (rig, cx) = rig(Some(ONE_NOTE), cx).await;
+    select(&rig.diff, Point::new(3, 0), Point::new(3, 0), cx);
+    cx.simulate_keystrokes("ctrl-c r a");
+    cx.run_until_parked();
+    assert_eq!(input_text(&rig.diff, cx), Some(String::new()));
+
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("b");
+    assert_eq!(input_text(&rig.diff, cx).as_deref(), Some("a\nb"));
 }
 
 #[gpui::test]
