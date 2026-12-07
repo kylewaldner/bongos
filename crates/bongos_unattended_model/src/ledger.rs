@@ -174,6 +174,9 @@ pub struct JobRow {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified: Option<Verified>,
+    /// Whether the run was a test-mode run; such rows stay out of the reports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_mode: bool,
 }
 
 /// One try of one step of a job.
@@ -988,6 +991,7 @@ pub fn rows_for(
                 reason: failure.reason.label().to_string(),
             },
         }),
+        test_mode: run.is_test_mode(),
     };
 
     let mut rows = vec![Row::Job(job)];

@@ -231,6 +231,7 @@ fn job(run: &str, started: &str, outcome: JobOutcome) -> JobRow {
         tier_max: None,
         model: None,
         verified: None,
+        test_mode: false,
     }
 }
 
@@ -455,6 +456,36 @@ async fn a_client_window_renders_the_jobs_and_expands_their_steps(cx: &mut TestA
 
     view.update(cx, |view, cx| view.open(cx));
     assert_eq!(texts(&view, cx).len(), 2);
+}
+
+// A test-mode job shows with a "test" mark; an ordinary job does not.
+#[gpui::test]
+async fn a_test_mode_job_shows_with_a_test_mark(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let mut test_job = job(
+        "0190cccc-0000-7000-8000-000000000003",
+        "2026-12-01T12:00:00Z",
+        JobOutcome::Running,
+    );
+    test_job.test_mode = true;
+    put_row(&fixture._writer, Row::Job(test_job));
+    let repo = client_repo(&fixture.location);
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(StoreLedger::new(repo));
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        show_ledger_view(source, workspace, window, cx)
+    });
+    let lines = texts(&view, cx);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    // Newest first: the test job, then the two ordinary ones.
+    assert!(
+        lines[0].contains("0190cccc") && lines[0].contains("[test]"),
+        "{lines:?}"
+    );
+    assert!(
+        !lines[1].contains("test") && !lines[2].contains("test"),
+        "{lines:?}"
+    );
 }
 
 // A lane's environment wait and a judge-halted run show on the Waits tab, read from the rows the

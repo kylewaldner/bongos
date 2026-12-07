@@ -431,14 +431,18 @@ fn job_text(job: &JobRow, open: bool) -> String {
     } else {
         job.goal.as_str()
     };
-    format!(
+    let mut text = format!(
         "{} {}  {}  {}  {}",
         if open { "v" } else { ">" },
         short_run(&job.run),
         job.workflow,
         job.outcome.label(),
         what
-    )
+    );
+    if job.test_mode {
+        text.push_str("  [test]");
+    }
+    text
 }
 
 fn step_text(step: &StepRow) -> String {

@@ -71,7 +71,7 @@ pub fn summary(input: &SummaryInput<'_>) -> String {
     let in_window: Vec<&JobRow> = input
         .jobs
         .iter()
-        .filter(|job| !is_report(job))
+        .filter(|job| !is_report(job) && !job.test_mode)
         .filter(|job| {
             DateTime::parse_from_rfc3339(&job.started).is_ok_and(|started| started >= input.since)
         })
