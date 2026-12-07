@@ -1,0 +1,5 @@
+# fixture allowlist
+crates/a/src/a.rs 1 permanent: a stored id
+crates/b/src/b.rs 2 service: a service key
+crates/c/src/c.rs 3 queued-fix: a queued fix
+crates/d/src/d.rs 4 pending-step-7: removed by step 7

@@ -1,27 +1,206 @@
-# Visible "Zed" strings allowed per file, as "<path> <max>". Measured by script/bongos/check-strings --list.
+# Visible "zed" words allowed per file, as "<path> <max> <kind>: <reason>". Measured by script/bongos/check-strings --list.
 # A count above its max, or a counted file not listed, fails gate 1. Lower a max when its count drops; delete the line at zero.
-# Every line below is permanent; its "# permanent:" comment says why. Anything else says bongos.
-assets/settings/default.json 2  # permanent: "Zed (Default)" is the stored default icon theme id, and the glob matches Zed's own config dirs
-crates/agent/src/agent.rs 1  # permanent: "Zed Agent" is the stored native agent id in saved threads
-crates/agent_ui/src/agent_panel.rs 1  # permanent: a doc comment naming the native "Zed Agent" by its stored id
-crates/bongos_app/src/bongos_app.rs 13  # permanent: the import-from-Zed feature names the Zed files it reads (and its test fixtures)
-crates/bongos/src/zed/app_menus.rs 1  # permanent: the "Import Zed Settings" menu item (import from Zed)
-crates/bongos/src/zed.rs 3  # permanent: the import-from-Zed confirmation and error text
-crates/bongos_version/src/bongos_version.rs 4  # permanent: provenance, "forked from Zed" version text and its test
-crates/context_server/src/context_server.rs 1  # permanent: MCP clientInfo name sent to servers, which may key on it
-crates/context_server/src/oauth.rs 2  # permanent: OAuth client_name registered with the hosted client metadata (CIMD) identity, and its test
-crates/copilot_chat/src/copilot_chat.rs 1  # permanent: the Editor-Version header GitHub Copilot validates
-crates/dap/src/client.rs 1  # permanent: DAP clientName next to clientID "zed" (test mirror of dap_command.rs)
-crates/project/src/debugger/dap_command.rs 1  # permanent: DAP clientName next to clientID "zed"
-crates/etw_tracing/etw_tracing.rs 2  # permanent: Windows ETW session instance name, and the Zed Industries author credit (provenance); Windows only, not testable here
-crates/explorer_command_injector/src/explorer_command_injector.rs 1  # permanent: the Windows installer (zed.iss) and AppxManifest still name the binary Zed.exe
-crates/git/src/repository.rs 2  # permanent: .git/info/exclude block markers are stored in user repos and must match to be removed
-crates/gpui/src/text_system.rs 4  # permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
-crates/keymap_editor/src/keymap_editor.rs 4  # permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context)
-crates/markdown/src/mermaid.rs 1  # permanent: test of the legacy "Zed Plex Sans" font alias
-crates/release_channel/src/lib.rs 4  # permanent: Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest
-crates/settings_content/src/language.rs 1  # permanent: "zed" is accepted for settings written for Zed (declared permanent)
-crates/settings_ui/src/settings_ui.rs 4  # permanent: "Zed Keybind Context" language name and .zed/settings.json test paths (declared permanent)
-crates/theme/src/fallback_themes.rs 1  # permanent: "Zed Default" is the fallback theme family name that stored themes may reference
-crates/theme/src/icon_theme.rs 1  # permanent: "Zed (Default)" default icon theme id, matching default.json
-crates/windows_resources/src/windows_resources.rs 2  # permanent: CompanyName and LegalCopyright credit Zed Industries (provenance and license)
+# Kinds: permanent (a stored id, wire name, ABI or provenance, or a test fixture), service (a value a service stops working
+# without), queued-fix (owned by a fix already queued), pending-step-<N> (removed by step N of the leftovers removal).
+# An entry without a kind and a reason, or with an unknown kind, fails the check.
+assets/keymaps/default-linux.json 11 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/default-macos.json 15 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/default-windows.json 11 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/initial.json 1 pending-step-13: starter file header names the Zed documentation
+assets/keymaps/linux/emacs.json 3 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/linux/vscode.json 1 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/macos/emacs.json 3 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/macos/vscode.json 1 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind keeps its name
+assets/keymaps/vim.json 8 pending-step-20: bundled keymap rows and header comments of the zed namespace
+assets/licenses.md 17 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
+assets/settings/default.json 12 queued-fix: "Zed (Default)" stored icon theme id (step 5 removes it), the zed config globs and the "zed" undo grouping value are queued; examples and "zed:" action names in comments follow step 20
+assets/settings/initial_debug_tasks.json 1 pending-step-13: starter file header names the Zed documentation
+assets/settings/initial_local_debug_tasks.json 1 pending-step-13: starter file header names the Zed documentation
+assets/settings/initial_local_settings.json 1 pending-step-13: starter file header names the Zed documentation
+assets/settings/initial_server_settings.json 1 pending-step-13: starter file header names the Zed documentation
+assets/settings/initial_tasks.json 1 pending-step-13: starter file header names the Zed documentation
+assets/settings/initial_user_settings.json 1 pending-step-13: starter file header names the Zed documentation
+crates/acp_thread/src/mention.rs 28 permanent: the zed:/// mention URI scheme stored in saved threads
+crates/acp_thread/src/terminal.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
+crates/agent/src/db.rs 2 permanent: internal temp directory prefix
+crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
+crates/agent_servers/src/acp.rs 4 pending-step-21: ACP client names "zed" and the SURFACE env value
+crates/agent_servers/src/custom.rs 1 pending-step-21: ACP client names "zed" and the SURFACE env value
+crates/agent_skills/builtin/create-skill/SKILL.md 4 pending-step-23: create-skill SKILL.md text
+crates/agent_ui/src/agent_panel.rs 3 permanent: a doc comment naming the native "Zed Agent" by its stored id, and the stored zed:/// mention scheme in a test
+crates/agent_ui/src/buffer_codegen.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/agent_ui/src/conversation_view.rs 1 service: the codex-acp release download URL
+crates/agent_ui/src/conversation_view/thread_view.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/agent_ui/src/language_model_selector.rs 38 permanent: test fixtures with the stored provider id "zed"
+crates/agent_ui/src/message_editor.rs 14 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/agent_ui/src/model_selector.rs 25 permanent: test fixtures with the stored provider id "zed"
+crates/agent_ui/src/thread_metadata_store.rs 18 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/agent_ui/src/ui/mention_crease.rs 1 pending-step-15: docs link
+crates/askpass/src/askpass.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/auto_update/src/auto_update.rs 7 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/bongos/src/main.rs 5 pending-step-13: troubleshooting docs link (step 13), the dev.zed.Oops notification id, the clap name and a startup log line
+crates/bongos/src/visual_test_runner.rs 17 permanent: visual test fixture paths
+crates/bongos/src/zed.rs 15 pending-step-13: the Zed documentation links (step 13) and the import-from-Zed confirmation and error text (step 6); the zed namespace in test_action_namespaces stays
+crates/bongos/src/zed/app_menus.rs 2 pending-step-13: the "Import Zed Settings" menu item (step 6 removes it) and the Help > Documentation link
+crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a settings file with the old "zed" provider still loads
+crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
+crates/bongos/src/zed/quick_action_bar/repl_menu.rs 1 pending-step-11: REPL toolbar menu docs link; deleted with the repl crate
+crates/bongos_app/src/bongos_app.rs 16 pending-step-6: the import-from-Zed feature names the Zed files it reads (and its test fixtures); step 6 removes it whole
+crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests
+crates/bongos_version/src/bongos_version.rs 4 permanent: provenance, "forked from Zed" version text and its test
+crates/client/src/client.rs 5 permanent: x-zed-* protocol header names of the cloud wire format
+crates/client/src/telemetry.rs 1 pending-step-18: telemetry event_source "zed"; telemetry settings and readers are removed
+crates/client/src/zed_urls.rs 3 pending-step-15: Zed site URLs; the module is removed
+crates/cloud_api_client/src/cloud_api_client.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
+crates/cloud_api_types/src/cloud_api_types.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
+crates/cloud_api_types/src/websocket_protocol.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
+crates/command_palette/src/command_palette.rs 4 pending-step-20: strips the "zed:" namespace display and its test
+crates/component_preview/src/component_preview.rs 1 pending-step-19: the component_preview crate is deleted
+crates/context_server/src/context_server.rs 1 pending-step-21: MCP clientInfo name sent to servers
+crates/context_server/src/listener.rs 1 permanent: internal temp prefix and provider name
+crates/context_server/src/oauth.rs 5 pending-step-21: OAuth client_name and CIMD_URL registered with the hosted client metadata (CIMD) identity, and its test
+crates/copilot/src/copilot.rs 2 service: Copilot editorInfo and editorPluginInfo names the sign-in is validated against
+crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header GitHub Copilot validates
+crates/dap/src/client.rs 2 pending-step-21: DAP clientName next to clientID "zed" (test mirror of dap_command.rs)
+crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve shim that is downloaded
+crates/debugger_ui/src/debugger_panel.rs 2 pending-step-14: "Debugger Docs" links
+crates/dev_container/src/devcontainer_api.rs 1 pending-step-8: the dev_container crate is deleted
+crates/dev_container/src/devcontainer_json.rs 7 pending-step-8: the dev_container crate is deleted
+crates/dev_container/src/devcontainer_manifest.rs 7 pending-step-8: the dev_container crate is deleted
+crates/edit_prediction/src/mercury.rs 1 permanent: internal provider name "zed" and id "zed-predict"
+crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal provider name "zed" and id "zed-predict"
+crates/edit_prediction_ui/src/edit_prediction_button.rs 2 pending-step-23: edit prediction menu line and element id
+crates/editor/src/edit_prediction.rs 1 pending-step-15: docs link
+crates/editor/src/editor.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/editor/src/hover_links.rs 16 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/etw_tracing/etw_tracing.rs 5 permanent: Windows ETW session instance name, trace file and socket names, and the Zed Industries author credit (provenance); Windows only, not testable here
+crates/explorer_command_injector/src/explorer_command_injector.rs 1 permanent: the Windows installer (zed.iss) and AppxManifest still name the binary Zed.exe
+crates/extension/src/extension.rs 3 permanent: extension ABI: the zed:api-version wasm section
+crates/extension/src/extension_builder.rs 2 permanent: extension ABI: the zed:api-version wasm section
+crates/extension_api/src/extension_api.rs 1 permanent: extension ABI: the zed:api-version wasm section
+crates/extension_host/src/wasm_host.rs 3 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_0_1.rs 2 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_0_4.rs 2 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_0_6.rs 4 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_1_0.rs 5 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_2_0.rs 6 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_3_0.rs 8 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_4_0.rs 8 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_5_0.rs 9 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_6_0.rs 6 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extension_host/src/wasm_host/wit/since_v0_8_0.rs 1 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
+crates/extensions_ui/src/extensions_ui.rs 1 pending-step-20: zed::InstallDevExtension action name
+crates/git/src/remote.rs 12 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git/src/repository.rs 11 permanent: .git/info/exclude block markers are stored in user repos and must match to be removed; test fixtures name real zed-industries remotes
+crates/git_hosting_providers/src/git_hosting_providers.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/bitbucket.rs 58 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/forgejo.rs 30 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/gitea.rs 30 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/gitee.rs 15 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/github.rs 44 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/gitlab.rs 47 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_hosting_providers/src/providers/sourcehut.rs 46 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_ui/src/git_panel.rs 9 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/git_ui/src/worktree_service.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/gpui/README.md 2 permanent: provenance: the README says gpui comes from the Zed editor
+crates/gpui/examples/image/image.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/gpui/examples/text_wrapper.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/gpui/src/app/entity_map.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/gpui/src/platform/test/platform.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/gpui/src/text_system.rs 4 permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
+crates/gpui/src/text_system/line_wrapper.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/gpui_linux/src/linux/platform.rs 1 pending-step-22: keyring label zed-github-account
+crates/gpui_wgpu/src/wgpu_renderer.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/gpui_windows/src/util.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/http_client/src/http_client.rs 4 permanent: the zed.dev to cloud.zed.dev host mapping, and its tests
+crates/http_proxy/src/proxy.rs 1 permanent: internal temp name prefix
+crates/http_proxy/src/proxy/connection.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/inspector_ui/src/div_inspector.rs 1 permanent: internal file name zed-inspector-style.json
+crates/inspector_ui/src/inspector.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/install_cli/src/install_cli_binary.rs 2 permanent: tests assert the detail text does not say zed
+crates/json_schema_store/src/json_schema_store.rs 1 permanent: internal schema file name zed-inspector-style.json
+crates/keymap_editor/src/keymap_editor.rs 4 permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context)
+crates/language_models/src/provider/anthropic/telemetry.rs 1 service: Anthropic's /v1/log/zed endpoint path
+crates/language_models/src/provider/bedrock.rs 1 permanent: internal temp prefix and provider name
+crates/language_models/src/provider/open_ai.rs 1 pending-step-15: docs link
+crates/language_models/src/provider/openai_subscribed.rs 2 service: ChatGPT originator value sent with the Codex CLI client id
+crates/language_onboarding/src/python.rs 1 pending-step-14: basedpyright banner docs link; crate deleted if empty
+crates/language_tools/src/key_context_view.rs 3 pending-step-20: compares with the literal "zed::NoAction" (step 20); docs link goes in step 15
+crates/language_tools/src/lsp_button.rs 1 permanent: internal element id
+crates/languages/src/json.rs 1 service: the package-version-server package name that is downloaded
+crates/languages/src/lib.rs 1 permanent: the zed-keybind-context grammar name
+crates/languages/src/rust.rs 9 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/languages/src/typescript.rs 2 service: tsserver hostInfo and an upstream issue link in a comment-like string
+crates/markdown/src/markdown.rs 3 pending-step-20: the image error text names the zed: log action; parser test fixtures stay
+crates/markdown/src/mermaid.rs 1 permanent: test of the legacy "Zed Plex Sans" font alias
+crates/markdown/src/parser.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/mermaid_render/src/postprocess/accent_colors.rs 16 permanent: internal zed-accent-N and zed-chart-N CSS class names
+crates/mermaid_render/src/postprocess/inject_css.rs 2 permanent: internal zed-accent-N and zed-chart-N CSS class names
+crates/migrator/src/migrations/m_2026_02_03/settings.rs 1 permanent: migration of stored settings: old provider value "zed" and its tests
+crates/migrator/src/migrator.rs 11 permanent: migration of stored settings: old provider value "zed" and its tests
+crates/node_runtime/src/node_runtime.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/notifications/src/status_toast.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/platform_title_bar/src/system_window_tabs.rs 1 permanent: internal macOS tabbing identifier
+crates/prettier/src/prettier.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/project/src/debugger/dap_command.rs 2 pending-step-21: DAP clientName next to clientID "zed"
+crates/project/src/debugger/session.rs 1 service: the @zed-industries/js-debug-companion-cli npm package name
+crates/project/src/project.rs 1 pending-step-15: docs link
+crates/proto/build.rs 1 permanent: the zed.proto file and zed.messages package name
+crates/proto/src/proto.rs 1 permanent: the zed.proto file and zed.messages package name
+crates/recent_projects/src/recent_projects.rs 1 pending-step-8: remote modules of recent_projects are deleted (docs link, WSL text)
+crates/recent_projects/src/remote_servers.rs 1 pending-step-8: remote modules of recent_projects are deleted (docs link, WSL text)
+crates/release_channel/src/lib.rs 9 pending-step-15: docs_url links to the Zed documentation (step 15); the Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest stay
+crates/remote/src/remote_identity.rs 2 permanent: remote-server binary and test identifiers (the remote crate stays)
+crates/remote/src/transport.rs 2 pending-step-15: remote transport docs link
+crates/remote/src/transport/docker.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
+crates/remote/src/transport/ssh.rs 5 pending-step-15: remote transport docs link; remote-server temp names and env test stay
+crates/remote/src/transport/wsl.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
+crates/remote_server/build.rs 1 pending-step-10: the remote_server crate is deleted
+crates/remote_server/src/server.rs 7 pending-step-10: the remote_server crate is deleted
+crates/repl/src/kernels/native_kernel.rs 3 pending-step-11: the repl crate is deleted
+crates/repl/src/kernels/wsl_kernel.rs 2 pending-step-11: the repl crate is deleted
+crates/repl/src/repl.rs 1 pending-step-11: the repl crate is deleted
+crates/repl/src/repl_sessions_ui.rs 1 pending-step-11: the repl crate is deleted
+crates/reqwest_client/src/reqwest_client.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/sandbox/src/linux_bubblewrap.rs 28 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
+crates/sandbox/src/macos_seatbelt.rs 5 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
+crates/sandbox/src/sandbox.rs 1 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
+crates/sandbox/src/windows_wsl.rs 9 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
+crates/sandbox/src/wsl_sandbox_test_helper.rs 12 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
+crates/settings/src/keymap_file.rs 58 pending-step-15: docs link (step 15); zed::Unbind and zed::NoAction test strings stay (gpui's built-in names)
+crates/settings/src/settings_file.rs 5 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/settings_content/src/language.rs 2 permanent: "zed" is accepted for settings written for Zed (declared permanent)
+crates/settings_content/src/project.rs 3 pending-step-18: schema description text, in a crate step 18 edits
+crates/settings_content/src/settings_content.rs 3 pending-step-20: doc comment names the zed: open performance profiler action; the "zed" undo grouping value is a stored value
+crates/settings_content/src/theme.rs 1 pending-step-18: schema description text, in a crate step 18 edits
+crates/settings_ui/src/page_data.rs 2 pending-step-20: executor profiler row text names the zed: action; the Server URL placeholder goes in step 18
+crates/settings_ui/src/settings_ui.rs 5 permanent: "Zed Keybind Context" language name and .zed/settings.json test paths (declared permanent)
+crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/terminal/src/terminal.rs 4 pending-step-21: TERM_PROGRAM=zed, ZED_TERM and test links
+crates/theme/src/fallback_themes.rs 2 pending-step-3: "Zed Default" is the fallback theme family name; step 3 renames the fallback to a bundled name
+crates/theme/src/icon_theme.rs 2 pending-step-5: "Zed (Default)" default icon theme id, matching default.json; step 5 names it bongos
+crates/theme_selector/src/icon_theme_selector.rs 1 pending-step-4: icon theme docs link; the icon theme selector is removed
+crates/theme_selector/src/theme_selector.rs 1 pending-step-14: "View Theme Docs" link
+crates/ui/src/components/ai/skills_illustration.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/ui/src/components/ai/thread_item.rs 15 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/ui/src/components/button/button_link.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/ui/src/components/button/icon_button.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/ui/src/components/collab/collab_notification.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/ui/src/components/label/label.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/ui/src/components/list/list_bullet_item.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/util/src/command/darwin.rs 8 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/util/src/disambiguate.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/util/src/paths.rs 7 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/util/src/shell_env.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/util/src/util.rs 6 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/vim/src/command.rs 1 pending-step-20: zed::OpenDefaultSettings action name
+crates/vim/src/test/neovim_backed_test_context.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/windows_resources/src/windows_resources.rs 2 permanent: CompanyName and LegalCopyright credit Zed Industries (provenance and license)
+crates/workspace/src/notifications.rs 2 pending-step-15: docs and releases links in notifications
+crates/workspace/src/pane.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/workspace/src/workspace.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/workspace/src/workspace_error.rs 1 pending-step-15: docs and releases links in notifications

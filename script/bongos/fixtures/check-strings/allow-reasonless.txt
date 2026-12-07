@@ -1,0 +1,2 @@
+crates/a/src/a.rs 1
+crates/b/src/b.rs 1 permanent:
