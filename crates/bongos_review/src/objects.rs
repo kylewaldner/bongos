@@ -146,6 +146,7 @@ impl Locks {
 struct Shared {
     locks: Locks,
     clones: AtomicUsize,
+    blob_reads: AtomicUsize,
 }
 
 /// Runs git on the stores of review mode.
@@ -196,6 +197,11 @@ impl ObjectStore {
     pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
         self
+    }
+
+    /// How many blobs readers of this store have been asked for.
+    pub fn blob_read_count(&self) -> usize {
+        self.shared.blob_reads.load(Ordering::SeqCst)
     }
 
     /// How many mirrors this store has cloned.
@@ -684,6 +690,7 @@ impl ObjectStore {
             stdin: Box::new(stdin),
             stdout: BufReader::new(Box::new(stdout)),
             broken: false,
+            shared: self.shared.clone(),
         })
     }
 
@@ -880,6 +887,7 @@ pub struct BlobReader {
     stdin: Box<dyn AsyncWrite + Unpin + Send>,
     stdout: BufReader<Box<dyn AsyncRead + Unpin + Send>>,
     broken: bool,
+    shared: Arc<Shared>,
 }
 
 impl BlobReader {
@@ -887,6 +895,7 @@ impl BlobReader {
     /// larger than `max_bytes`.
     pub async fn read(&mut self, oid: &str, max_bytes: u64) -> Result<Blob, ObjectsError> {
         let oid = check_oid(oid)?;
+        self.shared.blob_reads.fetch_add(1, Ordering::SeqCst);
         if self.broken {
             return Err(ObjectsError::ReaderBroken);
         }

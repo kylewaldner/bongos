@@ -28,6 +28,7 @@ use ui::{Label, LabelCommon as _, LabelSize, h_flex, v_flex};
 use workspace::item::{Item, ItemEvent, SerializableItem};
 use workspace::{ItemId, Workspace, WorkspaceId};
 
+use crate::files::FileList;
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
 use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
@@ -264,6 +265,7 @@ pub struct ReviewView {
     session: Entity<PrSession>,
     state: ViewState,
     state_store: ViewStateStore,
+    files: Entity<FileList>,
     clock: Arc<dyn Clock>,
     focus_handle: FocusHandle,
     _session_subscription: Subscription,
@@ -294,11 +296,13 @@ impl ReviewView {
             cx.emit(ReviewViewEvent::Updated);
             cx.notify();
         });
+        let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
         Self {
             task_id,
             session,
             state,
             state_store,
+            files,
             clock,
             focus_handle: cx.focus_handle(),
             _session_subscription: subscription,
@@ -368,6 +372,11 @@ impl ReviewView {
         self.session.read(cx).key().clone()
     }
 
+    /// The files column.
+    pub fn files(&self) -> &Entity<FileList> {
+        &self.files
+    }
+
     pub fn layout(&self) -> ReviewLayout {
         self.state.layout
     }
@@ -389,7 +398,12 @@ impl ReviewView {
     /// `review: toggle layout`: moves the right column and saves the view state.
     pub fn toggle_layout(&mut self, cx: &mut gpui::Context<Self>) {
         self.state.layout = flipped(self.state.layout);
-        if let Err(error) = self.state_store.save(&self.task_id, &self.state) {
+        // Read the state again: the files column keeps its own marks in the same file.
+        let mut saved = self
+            .state_store
+            .load(&self.task_id, ReviewSettings::get_global(cx));
+        saved.layout = self.state.layout;
+        if let Err(error) = self.state_store.save(&self.task_id, &saved) {
             log::warn!(
                 "could not save the review view state of {}: {error}",
                 self.task_id
@@ -397,6 +411,11 @@ impl ReviewView {
         }
         cx.emit(ReviewViewEvent::LayoutChanged);
         cx.notify();
+    }
+
+    /// `review: toggle file tree`: switches the files column between the list and the tree.
+    pub fn toggle_file_tree(&mut self, cx: &mut gpui::Context<Self>) {
+        self.files.update(cx, |files, cx| files.toggle_tree(cx));
     }
 
     /// The text of `review: dump state`.
@@ -515,7 +534,7 @@ impl ReviewView {
         )
     }
 
-    /// The slot later steps fill with the file list.
+    /// The files column.
     fn files_slot(&self, cx: &App) -> gpui::Div {
         div()
             .w(px(LEFT_COLUMN_WIDTH))
@@ -523,6 +542,7 @@ impl ReviewView {
             .flex_none()
             .border_r_1()
             .border_color(cx.theme().colors().border_variant)
+            .child(self.files.clone())
     }
 
     /// The slot later steps fill with the diff.
