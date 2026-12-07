@@ -29,6 +29,27 @@ pub struct OpenFile {
     pub line: Option<u32>,
 }
 
+/// Where an artifact a review workflow made came from: the run, the pull request and the head it
+/// was made against, so the artifact can be told stale when the head moves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactProvenance {
+    pub run: String,
+    pub workflow: String,
+    pub pr: PrKey,
+    /// The head of the pull request when the run finished.
+    pub head: String,
+    /// The kind of the artifact: `explanation`, `findings` or one a feature registered.
+    pub kind: String,
+    /// The artifact's key in the task's directory, such as `pr-explanation.md`.
+    pub file: String,
+    /// The head the pull request moved to after the artifact was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_head: Option<String>,
+    /// Whether a newer run of the same workflow replaced the artifact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
+}
+
 /// What a review task shows, as it was left.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,6 +70,10 @@ pub struct ViewState {
     /// The files marked viewed, by path, each with the blob pair it was viewed at,
     /// `<old oid>..<new oid>`.
     pub viewed: BTreeMap<String, String>,
+    /// The artifacts review workflows made, with where they came from.
+    pub artifacts: Vec<ArtifactProvenance>,
+    /// The runs whose outputs were taken: recorded here and their findings imported into the notes.
+    pub handled_runs: Vec<String>,
 }
 
 impl Default for ViewState {
@@ -63,6 +88,8 @@ impl Default for ViewState {
             description_collapsed: false,
             trunk_diff: false,
             viewed: BTreeMap::new(),
+            artifacts: Vec::new(),
+            handled_runs: Vec::new(),
         }
     }
 }
