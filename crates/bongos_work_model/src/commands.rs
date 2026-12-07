@@ -309,6 +309,7 @@ pub fn kind_name(kind: Kind) -> &'static str {
         Kind::Document => "document",
         Kind::Spike => "spike",
         Kind::Babysit => "babysit",
+        Kind::Review => "review",
         Kind::Other => "other",
     }
 }
