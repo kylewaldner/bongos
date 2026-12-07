@@ -269,3 +269,26 @@ fn the_default_settings_leave_supervision_off(cx: &mut TestAppContext) {
         assert_eq!(settings.roll.canary_jobs, 1);
     });
 }
+
+#[gpui::test]
+fn the_model_thresholds_default_to_the_settings_defaults(cx: &mut TestAppContext) {
+    use bongos_supervision_model::pass::Thresholds;
+    use settings::Settings as _;
+
+    cx.update(|cx| {
+        let store = SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        crate::init(cx);
+        let watch = &crate::SupervisionSettings::get_global(cx).watch;
+        let th = Thresholds::default();
+        assert_eq!(th.interval_seconds, watch.interval.as_secs());
+        assert_eq!(th.stall_minutes, watch.stall_minutes);
+        assert_eq!(th.heartbeat_minutes, watch.heartbeat_minutes);
+        assert_eq!(th.repeat_minutes, watch.repeat_minutes);
+        assert_eq!(th.debounce_seconds, watch.debounce.as_secs());
+        assert_eq!(th.linger_minutes, watch.linger_minutes);
+        assert_eq!(th.disk_min_bytes, watch.disk_floor.min_bytes);
+        assert_eq!(th.disk_min_percent, u64::from(watch.disk_floor.min_percent));
+        assert_eq!(th.disk_rearm_percent, u64::from(watch.disk_rearm_percent));
+    });
+}

@@ -18,7 +18,9 @@ pub fn decide(
     let Some(snapshot) = last_snapshot else {
         return Decision::Stay;
     };
-    if snapshot.handover.is_some() && now - snapshot.at < handover_timeout_seconds as i64 * 1000 {
+    if let Some(handover) = &snapshot.handover
+        && now - handover.since.unwrap_or(snapshot.at) < handover_timeout_seconds as i64 * 1000
+    {
         return Decision::Stay;
     }
     if snapshot.live {
