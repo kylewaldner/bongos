@@ -1,0 +1,48 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "title": "Retry failed invoice exports",
+        "state": "OPEN",
+        "isDraft": false,
+        "author": { "login": "octo-dev" },
+        "body": "Retries exports.\n\n--flag @/etc/passwd\n\nCloses #17",
+        "baseRefName": "main",
+        "headRefName": "feature/retry-exports",
+        "headRefOid": "3f2c1a9b8e7d6c5b4a39281706f5e4d3c2b1a090",
+        "isCrossRepository": false,
+        "labels": { "nodes": [ { "name": "billing" }, { "name": "needs review" } ] },
+        "reviewRequests": {
+          "nodes": [
+            { "requestedReviewer": { "login": "mona" } },
+            { "requestedReviewer": { "name": "payments-team" } },
+            { "requestedReviewer": {} }
+          ]
+        },
+        "closingIssuesReferences": { "nodes": [ { "number": 17 }, { "number": 23 } ] },
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "nodes": [
+                      { "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS" },
+                      { "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "NEUTRAL" },
+                      { "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED" },
+                      { "__typename": "StatusContext", "state": "SUCCESS" },
+                      { "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE" },
+                      { "__typename": "StatusContext", "state": "ERROR" },
+                      { "__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": null },
+                      { "__typename": "StatusContext", "state": "PENDING" }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
