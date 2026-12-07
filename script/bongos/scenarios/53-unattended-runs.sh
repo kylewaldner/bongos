@@ -619,6 +619,10 @@ text = prompt + " " + " ".join(args)
 resume = value("--resume") or value("-r")
 session = resume or value("--session-id") or "00000000-0000-4000-8000-000530000099"
 mode = next((word for word in ["LIMIT", "POLICY", "QUESTION", "CLAIM", "PREREQ"] if word in text), "PLAIN")
+# The progress report's prompt lists the night's jobs, so it names the other modes' words: its own
+# closing sentence decides first.
+if "Answer in at most ten lines." in prompt:
+    mode = "REPORT"
 # A resumed session is told only to go on, so its mode is the session's.
 mode = {limit_session: "LIMIT", prereq_session: "PREREQ"}.get(resume, mode)
 call = {"mode": mode, "resume": resume, "session": session, "at": time.time()}
@@ -674,6 +678,10 @@ elif mode == "QUESTION":
     success({"done": "used the default", "bongos_decisions": [{
         "question": "Which label printer format should shipping labels use?",
         "options": ["zpl", "pdf"], "default": "pdf", "why": "the recommended default"}]})
+    code = 0
+elif mode == "REPORT":
+    # More than ten lines: the report is cut to ten.
+    success({"answer": "".join("report line %d\n" % n for n in range(1, 14))})
     code = 0
 elif mode == "CLAIM":
     success({"done": "opened a pull request", "merged": "https://github.com/example/storefront/pull/53"})

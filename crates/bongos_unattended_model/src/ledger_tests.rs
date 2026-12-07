@@ -765,3 +765,29 @@ fn the_snapshot_files_rebuild_job_step_and_wait_rows() {
     let broken = vec![("waits.tsv".to_string(), "wait\tx\n".to_string())];
     assert!(import_rows(&broken).is_err());
 }
+
+#[test]
+fn the_agent_step_of_a_progress_report_is_a_report_step() {
+    let events = succeeded_run();
+    let state = replay(&events);
+    let mut run = run_toml();
+    run.workflow = crate::progress::WORKFLOW.to_string();
+    let tiers = vec!["light".to_string()];
+    let rows = rows_for(
+        &run,
+        &state,
+        &events,
+        &RowsContext {
+            now: now(),
+            patterns: &patterns(),
+            tier_order: &tiers,
+            policy_logs: &BTreeMap::new(),
+            prior: &[],
+            refusal_retention_days: 90,
+        },
+    );
+    let steps = steps(&rows);
+    let work = steps.iter().find(|step| step.node == "work").unwrap();
+    assert_eq!(work.kind, StepKind::Report);
+    assert!((work.cost_usd - 0.5).abs() < 1e-9);
+}

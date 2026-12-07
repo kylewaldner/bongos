@@ -72,6 +72,7 @@ pub mod mounts;
 pub mod participant;
 pub mod policy;
 pub mod prereq_waits;
+pub mod progress_report;
 pub mod project_default;
 pub mod routing;
 pub mod run_checks;
@@ -100,6 +101,7 @@ pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
     WaitInfo,
 };
+pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
@@ -161,6 +163,7 @@ pub fn init(cx: &mut App) {
     decision_command::register_host_command(cx);
     inbox_bridge::register_actions(cx);
     throughput_command::declare_prefix(cx);
+    progress_report::declare_prefix(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();

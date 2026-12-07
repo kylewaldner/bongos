@@ -85,6 +85,12 @@ pub enum WaitCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
+    /// Build the progress report of the project's ledger over the last `hours` (with none, since
+    /// the last report) and answer with its text as the message.
+    ProgressReport {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hours: Option<i64>,
+    },
 }
 
 /// Who a command is recorded as coming from when no person is attested (the command line, or a
@@ -120,6 +126,7 @@ pub fn action_types() -> Vec<TypeId> {
     let mut types = vec![TypeId::of::<ProbeNow>()];
     types.extend(crate::decision_command::action_types());
     types.extend(crate::throughput_command::action_types());
+    types.extend(crate::progress_report::action_types());
     types
 }
 
@@ -223,6 +230,14 @@ fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Valu
             )
             .map(|message| json!({ "message": message })),
         ),
+        WaitCommand::ProgressReport { hours } => {
+            let project = match serving_project(cx) {
+                Ok(project) => project,
+                Err(error) => return Task::ready(Err(error)),
+            };
+            let report = crate::progress_report::run_report(&project, hours, cx);
+            cx.background_spawn(async move { Ok(json!({ "message": report.await? })) })
+        }
         WaitCommand::PassJudge { run, person } => Task::ready(
             pass_judge(&run, person.as_deref(), peer, cx)
                 .map(|message| json!({ "message": message })),
@@ -374,6 +389,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(probe_now_action);
     crate::decision_command::register(workspace);
     crate::throughput_command::register(workspace);
+    crate::progress_report::register(workspace);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {

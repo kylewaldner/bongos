@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod node_policy;
 pub mod policy;
 pub mod prereq;
+pub mod progress;
 pub mod routing;
 pub mod secrets;
 pub mod stop_list;
@@ -36,6 +37,8 @@ mod perf_tests;
 mod policy_tests;
 #[cfg(test)]
 mod prereq_tests;
+#[cfg(test)]
+mod progress_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]

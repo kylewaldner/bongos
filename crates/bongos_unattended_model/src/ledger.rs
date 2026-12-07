@@ -631,6 +631,8 @@ pub fn rows_for(
         let agent = route.is_some() || finished.tokens.is_some() || finished.session_id.is_some();
         let kind = if finished.key.is_verify() {
             StepKind::Check
+        } else if agent && run.workflow == crate::progress::WORKFLOW {
+            StepKind::Report
         } else if agent {
             StepKind::Agent
         } else {
