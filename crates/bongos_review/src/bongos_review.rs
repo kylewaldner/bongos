@@ -5,6 +5,7 @@
 //! false every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
+pub mod diff;
 pub mod files;
 pub mod gh;
 pub mod notes_file;
@@ -37,6 +38,8 @@ pub fn init(cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
