@@ -14,7 +14,7 @@ use gpui::TestAppContext;
 
 use crate::routing::{
     FileAtCommit, ROUTING_FOLDER, RoutingSource, RoutingSources, RoutingTables, TEMPLATE,
-    validate_folder,
+    defaults_from, layer_from, repository_path, validate_folder,
 };
 use crate::usage_waits::probe_model;
 
@@ -194,4 +194,58 @@ fn the_usage_probe_asks_the_lightest_tiers_model() {
     // No table landed: the default.
     routing.insert("run-1".to_string(), LandedRouting::default());
     assert_eq!(probe_model(&routing, default), default);
+}
+
+#[test]
+fn a_landed_table_is_read_where_the_add_action_writes_it() {
+    let copy = tempfile::tempdir().expect("a folder");
+    let definitions = copy
+        .path()
+        .join(bongos_project_repo_model::layout::DEFINITIONS_DIR);
+    let written = crate::routing_command::write_template(&definitions, "routing/routing.toml")
+        .expect("written");
+    // The repository path the reader asks git for is the written file's path in the copy.
+    assert_eq!(
+        copy.path().join(repository_path("routing/routing.toml")),
+        written
+    );
+    assert!(written.is_file());
+}
+
+#[test]
+fn the_project_routing_layer_sits_between_the_table_and_the_app() {
+    use bongos_unattended_model::routing::Settings;
+    let project_toml: toml::Table = "[routing]\nceiling = \"heavy\"\nescalate = false\n"
+        .parse()
+        .unwrap();
+    let project = layer_from(|key| {
+        let mut parts = key.split('.');
+        let mut value = project_toml.get(parts.next()?)?;
+        for part in parts {
+            value = value.as_table()?.get(part)?;
+        }
+        Some(value.clone())
+    });
+    assert_eq!(project.ceiling.as_deref(), Some("heavy"));
+    assert_eq!(project.escalate, Some(false));
+    let app = Settings {
+        ceiling: Some("light".to_string()),
+        escalate: Some(true),
+    };
+    // The project beats the app.
+    assert_eq!(defaults_from(&project, &app), project);
+    // A project without the keys leaves the app's.
+    assert_eq!(defaults_from(&layer_from(|_| None), &app), app);
+    // The table's own settings, applied where a step is routed, beat both.
+    let table = Settings {
+        ceiling: Some("mid".to_string()),
+        escalate: None,
+    };
+    let effective = bongos_unattended_model::routing::effective(
+        &table,
+        &defaults_from(&project, &app),
+        &Settings::default(),
+    );
+    assert_eq!(effective.ceiling.as_deref(), Some("mid"));
+    assert_eq!(effective.escalate, Some(false));
 }

@@ -65,6 +65,7 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
             Box::new(crate::decision_command::Accept),
             Box::new(crate::decision_command::Overturn),
             Box::new(crate::progress_report::ProgressReport),
+            Box::new(crate::routing_command::AddTable),
         ];
         commands
             .iter()
@@ -78,7 +79,7 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
         command_palette_hooks::init(cx);
         crate::init(cx);
         crate::init_palette(cx);
-        assert_eq!(hidden(cx), vec![false; 6]);
+        assert_eq!(hidden(cx), vec![false; 7]);
     });
     for (enabled, hidden_now) in [(false, true), (true, false)] {
         cx.update(|cx| {
@@ -88,6 +89,6 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
                 });
             });
         });
-        cx.update(|cx| assert_eq!(hidden(cx), vec![hidden_now; 6]));
+        cx.update(|cx| assert_eq!(hidden(cx), vec![hidden_now; 7]));
     }
 }

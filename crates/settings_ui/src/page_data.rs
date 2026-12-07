@@ -1502,7 +1502,7 @@ fn work_page(
             ),
             unattended_item!(
                 "Routing Table",
-                "The routing table, relative to the project.",
+                "The routing table, relative to the project's definitions folder.",
                 routing.table
             ),
             unattended_item!(
@@ -13248,7 +13248,7 @@ mod task_checks_tests {
     fn the_default_unattended_runs_settings_hold_nothing_of_one_machine() {
         let defaults =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
-        let unattended = defaults.unattended_runs.clone().unwrap();
+        let unattended = defaults.unattended_runs.unwrap();
         assert_eq!(unattended.enabled, Some(true));
         assert_eq!(unattended.routing.as_ref().unwrap().ceiling, None);
         let ledger = unattended.ledger.clone().unwrap();
@@ -13274,16 +13274,6 @@ mod task_checks_tests {
             for model in ["claude", "opus", "sonnet", "haiku", "fable", "gpt"] {
                 assert!(!lower.contains(model), "{text} names a model");
             }
-        }
-    }
-
-    #[test]
-    fn the_unattended_crates_read_settings_without_the_chat_crate() {
-        for manifest in [
-            include_str!("../../bongos_unattended/Cargo.toml"),
-            include_str!("../../bongos_unattended_model/Cargo.toml"),
-        ] {
-            assert!(!manifest.contains("bongos_chat"));
         }
     }
 

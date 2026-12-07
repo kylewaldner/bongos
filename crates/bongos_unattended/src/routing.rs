@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use bongos_project_repo::{DefinitionFolders, ProjectRepo};
 use bongos_project_repo_model::Problem;
+use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_unattended_model::history::TryStats;
 use bongos_unattended_model::routing::{self, RoutingTable, validate_routing_table};
 use bongos_workflow::{LandedRouting, RoutingSeam};
@@ -71,13 +72,16 @@ impl RoutingSources {
 /// Reads the text of `path` in `repo` at `commit`; `None` when there is none.
 pub type FileAtCommit = Rc<dyn Fn(&ProjectRepo, &str, &str) -> Option<String>>;
 
+/// The path in the repository of a table named relative to the definitions folder, as the
+/// `routing::AddTable` action writes it.
+pub(crate) fn repository_path(table: &str) -> PathBuf {
+    Path::new(DEFINITIONS_DIR).join(table)
+}
+
 fn git_file_at(repo: &ProjectRepo, commit: &str, path: &str) -> Option<String> {
     let repository = &repo.location().repository;
-    futures::executor::block_on(
-        repo.git()
-            .run(repository, &["show", &format!("{commit}:{path}")]),
-    )
-    .ok()
+    let object = format!("{commit}:{}", repository_path(path).to_string_lossy());
+    futures::executor::block_on(repo.git().run(repository, &["show", &object])).ok()
 }
 
 /// What was parsed at one commit of one project; `None` when that commit has no (sound) table.
@@ -119,8 +123,7 @@ impl RoutingTables {
         });
         // The table's own settings win over the project's `[routing]`, which wins over the app's;
         // the table's are applied where a step is routed.
-        let defaults =
-            routing::effective(&routing::Settings::default(), &project_layer(repo), &app);
+        let defaults = defaults_from(&project_layer(repo), &app);
         let tries = ledger_tries(repo);
         let Some(commit) = RoutingSources::commit_for(repo, cx) else {
             return LandedRouting {
@@ -153,16 +156,23 @@ impl RoutingTables {
 
 /// The `ceiling` and `escalate` of the project's `[routing]` table in its `project.toml`.
 fn project_layer(repo: &ProjectRepo) -> routing::Settings {
+    layer_from(|key| repo.project_value(key).value)
+}
+
+/// The routing settings `value` finds under `routing.ceiling` and `routing.escalate`.
+pub(crate) fn layer_from(value: impl Fn(&str) -> Option<toml::Value>) -> routing::Settings {
     routing::Settings {
-        ceiling: repo
-            .project_value("routing.ceiling")
-            .value
-            .and_then(|value| value.as_str().map(str::to_string)),
-        escalate: repo
-            .project_value("routing.escalate")
-            .value
-            .and_then(|value| value.as_bool()),
+        ceiling: value("routing.ceiling").and_then(|value| value.as_str().map(str::to_string)),
+        escalate: value("routing.escalate").and_then(|value| value.as_bool()),
     }
+}
+
+/// The defaults a table's own settings are applied over: the project's layer, then the app's.
+pub(crate) fn defaults_from(
+    project: &routing::Settings,
+    app: &routing::Settings,
+) -> routing::Settings {
+    routing::effective(&routing::Settings::default(), project, app)
 }
 
 /// How long the first-try results read from a project's ledger are kept before they are read
