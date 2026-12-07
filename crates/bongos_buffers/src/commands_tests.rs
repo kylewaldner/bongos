@@ -532,6 +532,53 @@ async fn every_command_only_echoes_while_scratch_buffers_are_off(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn the_switcher_creates_a_scratch_buffer_for_a_name_that_matches_no_row(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    world.open("notes.txt").await;
+    world.run(SwitchBuffer);
+
+    world.answer("my-notes-xyz");
+
+    assert_eq!(world.names(), ["my-notes-xyz"]);
+    let pane = world.active_pane();
+    assert_eq!(world.titles(&pane), ["notes.txt", "my-notes-xyz"]);
+    assert!(world.active_editor().is_some());
+    assert!(world.active_text().is_empty());
+    assert!(!world.prompt_open());
+    assert!(world.messages().is_empty());
+}
+
+#[gpui::test]
+async fn the_switcher_creates_nothing_for_a_blank_name(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    world.run(SwitchBuffer);
+
+    world.answer("   ");
+
+    assert!(world.names().is_empty());
+    let pane = world.active_pane();
+    assert!(world.titles(&pane).is_empty());
+}
+
+#[gpui::test]
+async fn the_switcher_creates_nothing_for_a_new_name_while_scratch_buffers_are_off(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    world.set_enabled(false);
+    world.run(SwitchBuffer);
+
+    world.answer("my-notes-xyz");
+
+    assert_eq!(world.messages(), [OFF_MESSAGE]);
+    assert!(world.names().is_empty());
+    let pane = world.active_pane();
+    assert!(world.titles(&pane).is_empty());
+}
+
+#[gpui::test]
 async fn the_switcher_marks_a_scratch_buffer_with_scratch(cx: &mut TestAppContext) {
     let mut world = setup(cx).await;
     world.open("notes.txt").await;

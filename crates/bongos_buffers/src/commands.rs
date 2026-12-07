@@ -136,22 +136,43 @@ fn new_scratch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             let Outcome::Input(input) = outcome else {
                 return;
             };
-            let Ok(name) = names::validate(&input) else {
-                return;
-            };
             weak_workspace
                 .update(cx, |workspace, cx| {
-                    let known = ScratchBuffers::global(cx)
-                        .is_some_and(|registry| registry.read(cx).get(&name).is_some());
-                    if !known && file_buffer_titled(workspace, &name, cx) {
-                        echo(window, cx, &name_taken_message(&name));
-                        return;
-                    }
-                    open_scratch(workspace, &name, false, window, cx);
+                    let pane = workspace.active_pane().clone();
+                    open_named_scratch(workspace, &input, &pane, window, cx);
                 })
                 .ok();
         });
     bongos_minibuffer::open(workspace, session, window, cx);
+}
+
+/// Reveals the scratch buffer called `input` (validated as a name) in `pane`, creating it first.
+/// Echoes why when the scratch buffers are off, the name is a file buffer's tab title, or the
+/// project cannot hold scratch buffers. Shared by `buffer: new scratch` and the buffer switcher.
+pub(crate) fn open_named_scratch(
+    workspace: &mut Workspace,
+    input: &str,
+    pane: &Entity<workspace::Pane>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !enabled(window, cx) {
+        return;
+    }
+    let Ok(name) = names::validate(input) else {
+        return;
+    };
+    let known =
+        ScratchBuffers::global(cx).is_some_and(|registry| registry.read(cx).get(&name).is_some());
+    if !known && file_buffer_titled(workspace, &name, cx) {
+        echo(window, cx, &name_taken_message(&name));
+        return;
+    }
+    if ScratchBuffers::create(workspace, &name, Origin::User, window, cx).is_none() {
+        echo(window, cx, UNAVAILABLE_MESSAGE);
+        return;
+    }
+    ScratchBuffers::reveal(&name, workspace, pane, window, cx);
 }
 
 /// Whether a pane of `workspace` holds a file buffer whose tab title is `name`.

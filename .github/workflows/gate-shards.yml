@@ -1,0 +1,299 @@
+# One run tests one tree of this repository as parallel shard jobs, one per crate set, for the finish job of a ticket.
+# Started only by hand-off (`gh workflow run gate-shards.yml ...`) from the finish run, never by an event. The run name
+# ends with the ticket as its last word: triage ties a run to its ticket by it.
+#
+# Each shard job checks out the gated commit, builds and tests only its crate set, and pushes one result ref under
+# the request's own directory of refs/gate-shards/ (one directory per finish run, `driver-<run id>-<attempt>`, so a
+# later finish never reads an earlier one's results). The `done` job pushes a last ref when every shard job has
+# ended (also when one was cancelled or lost), so the finish run learns that the run is over. The setup steps below are copies of the pipeline-job action's
+# (the cache key depends on the environment they build), with the same pinned actions.
+name: gate-shards
+run-name: gate-shards ${{ inputs.tree12 }} ${{ inputs.ticket }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: "The feature directory, for example 17-navigation-pickers"
+        required: true
+        type: string
+      request:
+        description: "Ref holding the request: refs/gate-shards/<prefix>driver-<finish run id>-<run attempt>/<tree>/<plan>/request-<attempt>"
+        required: true
+        type: string
+      head:
+        description: "The gated commit (40 hex)"
+        required: true
+        type: string
+      tree12:
+        description: "First 12 hex of the gated tree"
+        required: true
+        type: string
+      shards:
+        description: "JSON list of the shard numbers to run, for example [1,2,5]"
+        required: true
+        type: string
+      n:
+        description: "Number of shards of the plan"
+        required: true
+        type: string
+      coord_sha:
+        description: "Commit of the pipeline code the finish run uses"
+        required: true
+        type: string
+      coord_ref:
+        description: "Branch of the pipeline code (main in production)"
+        default: main
+        type: string
+      state_prefix:
+        description: "Prefix of state refs (empty in production)"
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-shards-${{ inputs.request }}
+  cancel-in-progress: false
+
+jobs:
+  shard:
+    name: shard ${{ matrix.shard }}/${{ inputs.n }}
+    runs-on: ubuntu-24.04
+    # SHARD_BUDGET_S is 3600; setup takes 5 to 12 minutes.
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    permissions:
+      contents: read
+    env:
+      IN_REQUEST: ${{ inputs.request }}
+      IN_HEAD: ${{ inputs.head }}
+      IN_N: ${{ inputs.n }}
+      IN_SHARDS: ${{ inputs.shards }}
+      IN_COORD_SHA: ${{ inputs.coord_sha }}
+      IN_COORD_REF: ${{ inputs.coord_ref }}
+      IN_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Check the inputs
+        shell: bash
+        env:
+          IN_STATE_PREFIX: ${{ inputs.state_prefix }}
+          IN_TICKET: ${{ inputs.ticket }}
+          IN_TREE12: ${{ inputs.tree12 }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "::error::an API key is set; shard jobs never use one"
+            exit 1
+          fi
+          check() {
+            if ! printf '%s' "$2" | grep -Eq "$3"; then
+              echo "::error::input $1 is malformed"
+              exit 1
+            fi
+          }
+          check head "$IN_HEAD" '^[0-9a-f]{40}$'
+          check coord_sha "$IN_COORD_SHA" '^[0-9a-f]{40}$'
+          check tree12 "$IN_TREE12" '^[0-9a-f]{12}$'
+          check n "$IN_N" '^[0-9]+$'
+          check shard "$IN_SHARD" '^[0-9]+$'
+          check shards "$IN_SHARDS" '^\[[0-9]+(,[0-9]+)*\]$'
+          check state_prefix "$IN_STATE_PREFIX" '^([A-Za-z0-9._-]+/)*$'
+          check ticket "$IN_TICKET" '^[A-Za-z0-9._-]+$'
+          check coord_ref "$IN_COORD_REF" '^[A-Za-z0-9._/-]+$'
+          check request "$IN_REQUEST" '^refs/gate-shards/([A-Za-z0-9._-]+/)*driver-[0-9]+-[0-9]+/[0-9a-f]{40}/[0-9a-f]{12}/request-[0-9]+$'
+
+      - name: Start removing preinstalled software
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          cat > "$RUNNER_TEMP/remove-software.sh" <<'EOF'
+          set -u
+          start=$(date +%s)
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/lib/jvm \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk \
+            /opt/az /opt/microsoft /usr/lib/firefox /opt/google /usr/local/share/chromium /home/linuxbrew \
+            /usr/local/aws-cli /usr/local/julia*
+          sudo docker system prune -af > /dev/null 2>&1 || true
+          echo "removal took $(( $(date +%s) - start )) s"
+          touch "$RUNNER_TEMP/disk-removal.done"
+          EOF
+          nohup bash "$RUNNER_TEMP/remove-software.sh" > "$RUNNER_TEMP/disk-removal.log" 2>&1 &
+
+      - name: Install packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The finish job's list (dev-unified variant: mold included), so tests see the same machine.
+          extra='mesa-vulkan-drivers zstd mold'
+          extra="$extra xvfb xdotool imagemagick bubblewrap strace pipewire xdg-desktop-portal"
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc g++ libasound2-dev libfontconfig-dev libgit2-dev libglib2.0-dev libssl-dev libva-dev \
+            libvulkan1 libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev make cmake clang lld \
+            llvm jq git curl gettext-base elfutils libsqlite3-dev musl-tools musl-dev build-essential \
+            pkg-config python3 $extra > /dev/null
+          if ! command -v llvm-objcopy > /dev/null; then
+            sudo ln -s "$(ls /usr/bin/llvm-objcopy-* | sort -V | tail -n1)" /usr/local/bin/llvm-objcopy
+          fi
+
+      - name: Check out the gated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The same commands and environment as the pipeline-job action's step of the same name, so the cache key matches.
+      - name: Install the Rust toolchain and set the build environment
+        id: target
+        shell: bash
+        env:
+          BONGOS_WORKSPACE: /mnt/bongos-workspace
+          BONGOS_UNIFIED_FEATURES: '1'
+          BONGOS_NO_DEBUGINFO: '1'
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "$BONGOS_WORKSPACE"
+          sudo chown "$USER" "$BONGOS_WORKSPACE"
+          export RUSTUP_HOME="$BONGOS_WORKSPACE/rustup" CARGO_HOME="$BONGOS_WORKSPACE/cargo"
+          mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
+          rustup toolchain install
+          # shellcheck disable=SC1091
+          . script/bongos/env.sh
+          mkdir -p "$BONGOS_SMOKE_SCRATCH" "$BONGOS_TMPDIR" "${BONGOS_LOG_DIR:-$BONGOS_WORKSPACE/scratch/logs}"
+          env | grep -E '^(CARGO_|RUSTUP_HOME=|RUSTC_BOOTSTRAP=|BONGOS_|CC=|CXX=)' | grep -v '^CARGO_BUILD_JOBS=' >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          echo "rel=$(realpath -m --relative-to="$GITHUB_WORKSPACE" "$CARGO_TARGET_DIR")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the dependency cache (read only)
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: ". -> ${{ steps.target.outputs.rel }}"
+          shared-key: dev-unified-ubuntu-24.04
+          add-job-id-key: false
+          # Only cache-warm on main writes a cache.
+          save-if: 'false'
+
+      - name: Turn incremental builds off and install nextest
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          echo "AUTOPILOT_RUNNER_TARGET=$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
+          ver=$(sed -n 's/^nextest-version = { required = "\([0-9.]*\)" }.*/\1/p' .config/nextest.toml)
+          if [ -z "$ver" ]; then
+            echo "::error::no required nextest version in .config/nextest.toml"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/nextest" "$CARGO_HOME/bin"
+          curl -fsSL -o "$RUNNER_TEMP/nextest/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$ver/cargo-nextest-$ver-x86_64-unknown-linux-gnu.tar.gz"
+          tar xzf "$RUNNER_TEMP/nextest/nextest.tar.gz" -C "$CARGO_HOME/bin"
+          rm -rf "$RUNNER_TEMP/nextest"
+          cargo nextest --version
+
+      - name: Clone the pipeline code
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: |
+          set -euo pipefail
+          # git asks gh for credentials, and gh reads GH_TOKEN from each step's environment: no token is written to disk.
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          git config --global user.name 'bongos runner'
+          git config --global user.email 'runner@users.noreply.github.com'
+          coord="$RUNNER_TEMP/coord"
+          rm -rf "$coord"
+          git clone --quiet --branch "$IN_COORD_REF" "https://github.com/$COORD_REPO.git" "$coord"
+          git -C "$coord" checkout --quiet --detach "$IN_COORD_SHA"
+          test -f "$coord/autopilot/runner/gate_shard_job.py"
+          echo "AUTOPILOT_PRIVATE=$coord" >> "$GITHUB_ENV"
+          git -C "$coord" log -1 --format='pipeline code at %h'
+
+      - name: Wait for the removal of preinstalled software
+        shell: bash
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 120); do
+            if [ -e "$RUNNER_TEMP/disk-removal.done" ]; then break; fi
+            sleep 10
+          done
+          cat "$RUNNER_TEMP/disk-removal.log" || true
+          if [ ! -e "$RUNNER_TEMP/disk-removal.done" ]; then
+            echo "::warning::the removal of preinstalled software has not finished after 20 minutes"
+          fi
+          df -h /
+
+      - name: Test the shard
+        id: run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: |
+          set -euo pipefail
+          BONGOS_EXCLUDE=$(python3 "$AUTOPILOT_PRIVATE/autopilot/runner/frame.py" exclusions)
+          export BONGOS_TEST_EXCLUDE="$BONGOS_EXCLUDE"
+          exec python3 "$AUTOPILOT_PRIVATE/autopilot/runner/gate_shard_job.py" run \
+            --repo "$GITHUB_WORKSPACE" --request "$IN_REQUEST" --shard "$IN_SHARD"
+
+      # Pushes an error result when the step above pushed none (cancelled, crashed, timed out before the push).
+      - name: Record a lost shard
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUTOPILOT_PRIVATE:-}" ] || [ ! -f "$AUTOPILOT_PRIVATE/autopilot/runner/gate_shard_job.py" ]; then
+            echo "::warning::the pipeline code was not cloned; no result is recorded"
+            exit 0
+          fi
+          python3 "$AUTOPILOT_PRIVATE/autopilot/runner/gate_shard_job.py" ensure \
+            --repo "$GITHUB_WORKSPACE" --request "$IN_REQUEST" --shard "$IN_SHARD"
+
+  # Ends the run's story for the finish run even when a shard job was cancelled or lost: one ref, no checkout of the
+  # feature.
+  done:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Push the done ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+          IN_REQUEST: ${{ inputs.request }}
+          IN_CONCLUSION: ${{ needs.shard.result }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$IN_REQUEST" | grep -Eq '^refs/gate-shards/([A-Za-z0-9._-]+/)*driver-[0-9]+-[0-9]+/[0-9a-f]{40}/[0-9a-f]{12}/request-[0-9]+$'
+          root="${IN_REQUEST%/request-*}"
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          export GIT_AUTHOR_NAME='bongos shards' GIT_AUTHOR_EMAIL='shards@localhost'
+          export GIT_COMMITTER_NAME='bongos shards' GIT_COMMITTER_EMAIL='shards@localhost'
+          dir="$RUNNER_TEMP/done"
+          git init --quiet "$dir"
+          tree=$(git -C "$dir" hash-object -t tree -w /dev/null)
+          commit=$(git -C "$dir" commit-tree "$tree" -m "shards $IN_CONCLUSION run $RUN_ID")
+          git -C "$dir" push --quiet "https://github.com/$REPO.git" "$commit:$root/done-$RUN_ID"

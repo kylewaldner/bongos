@@ -1,5 +1,7 @@
 mod base_keymap_setting;
 mod content_into_gpui;
+#[cfg(test)]
+mod default_globs_tests;
 mod editable_setting_control;
 mod editorconfig_store;
 pub mod emacs_ghosts;

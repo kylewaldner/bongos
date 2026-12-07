@@ -4,12 +4,12 @@
 use std::{collections::HashSet, rc::Rc};
 
 use bongos_navigation::switcher::extensions::{self, HiddenRow, SwitcherExtension};
-use gpui::{App, SharedString, Window};
+use gpui::{App, Context, Entity, SharedString, Window};
 use settings::Settings as _;
-use workspace::{ItemHandle, Workspace};
+use workspace::{ItemHandle, Pane, Workspace};
 
 use crate::ScratchBuffersSettings;
-use crate::commands::singleton_buffer;
+use crate::commands::{open_named_scratch, singleton_buffer};
 use crate::registry::ScratchBuffers;
 
 /// The kind column of a scratch row.
@@ -79,6 +79,18 @@ impl SwitcherExtension for ScratchSwitcher {
                 }
             })
             .collect()
+    }
+
+    fn create_buffer(
+        &self,
+        name: &str,
+        pane: &Entity<Pane>,
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        open_named_scratch(workspace, name, pane, window, cx);
+        true
     }
 
     fn kill(&self, item: &dyn ItemHandle, _: &mut Window, cx: &mut App) -> bool {
