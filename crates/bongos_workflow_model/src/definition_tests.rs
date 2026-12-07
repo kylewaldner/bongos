@@ -268,7 +268,11 @@ fn unknown_keys_are_warnings_with_lines() {
     assert_eq!(
         found,
         [
-            (None, line_of(UNKNOWN, "heal = true"), "unknown key 'heal'"),
+            (
+                None,
+                line_of(UNKNOWN, "healing = true"),
+                "unknown key 'healing'"
+            ),
             (None, line_of(UNKNOWN, "[extras]"), "unknown key 'extras'"),
             (
                 Some("work"),
@@ -454,4 +458,57 @@ fn result_defaults_to_structured_and_parses_fenced() {
         error.message.contains("unknown result 'loose'"),
         "{error:?}"
     );
+}
+
+const HEAL: &str =
+    "[heal]\nmax_per_job = 1\nenabled = true\n\n[heal.review]\nrounds = 2\ntier = \"review\"\n";
+
+fn with_heal(extra: &str) -> String {
+    format!("{MINIMAL}\n{extra}")
+}
+
+#[test]
+fn heal_values_carry_their_lines() {
+    let text = with_heal(HEAL);
+    let definition = parse(&text).unwrap();
+    let heal = definition.heal.unwrap();
+    let max = heal.max_per_job.unwrap();
+    assert_eq!(max.value, 1);
+    assert_eq!(max.line, line_of(&text, "max_per_job"));
+    assert_eq!(heal.enabled.unwrap().value, true);
+    assert_eq!(heal.same_key_limit, None);
+    let review = heal.review.unwrap();
+    assert_eq!(review.line, line_of(&text, "[heal.review]"));
+    assert_eq!(review.value.rounds.unwrap().value, 2);
+    assert_eq!(review.value.tier.unwrap().value, "review");
+}
+
+#[test]
+fn unknown_heal_keys_are_warnings_with_lines() {
+    let text = with_heal("[heal]\nmax_per_job = 1\nbogus = 1\n\n[heal.review]\nodd = 2\n");
+    let definition = parse(&text).unwrap();
+    let found = definition
+        .warnings()
+        .into_iter()
+        .map(|warning| (warning.line, warning.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                line_of(&text, "bogus"),
+                "unknown key 'bogus' in 'heal'".to_string()
+            ),
+            (
+                line_of(&text, "odd"),
+                "unknown key 'odd' in 'heal.review'".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_definition_without_heal_has_none() {
+    assert!(parse(MINIMAL).unwrap().heal.is_none());
+    assert!(parse(FULL).unwrap().heal.is_none());
 }

@@ -378,6 +378,21 @@ impl<'a> Validator<'a> {
             );
         }
 
+        if let Some(heal) = &definition.heal {
+            let review = heal.review.as_ref().map(|review| &review.value);
+            for (name, bound) in [
+                ("max_per_job", heal.max_per_job.as_ref()),
+                ("same_key_limit", heal.same_key_limit.as_ref()),
+                ("fix_rounds", heal.fix_rounds.as_ref()),
+                ("timeout_minutes", heal.timeout_minutes.as_ref()),
+                ("review.rounds", review.and_then(|r| r.rounds.as_ref())),
+            ] {
+                if let Some(bound) = bound.filter(|bound| bound.value == 0) {
+                    self.error(None, bound.line, format!("heal {name} must be at least 1"));
+                }
+            }
+        }
+
         if definition.dispatcher {
             self.check_dispatcher();
             return;
