@@ -156,11 +156,13 @@ every landing on `main` again. Enforcement is always on; there is no setting for
 - **Weaker verification.** A row is labeled weaker when the approval came through pairing or a
   debug build's test key store, or when the approving process could not keep the key from
   agents: `weaker (unconfined agents can reach the key)`.
-- **Platform promise.** On Linux with Bubblewrap, confined agent steps cannot reach the signing
-  key, the engine sockets, the session bus or the keyring, and cannot write the project's
-  repository or run state, so the guarantee holds for them. On other platforms, or when agents
-  run unconfined, an agent could reach the key, so those rows carry the weaker label. The
-  settings page says which case applies.
+- **Platform promise.** On Linux with Bubblewrap, confined jobs cannot write the run-state
+  database, the master repository or the approval keys, and cannot reach the engine host or the
+  keyring. On macOS confinement is best effort, and where jobs are not confined a job could read
+  the approval key. Agent steps are confined only when `confinement.agent_steps` is on, and an
+  agent in a chat is never confined, so today every approval row carries the weaker label
+  `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
+  the settings window states which case applies on this machine.
 
 ## Chat sessions
 
