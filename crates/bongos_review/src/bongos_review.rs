@@ -14,6 +14,7 @@ pub mod notes_file;
 pub mod objects;
 mod settings;
 pub mod snapshots;
+pub mod start_dialog;
 pub mod state;
 pub mod store;
 pub mod surface;
@@ -61,6 +62,8 @@ mod notes_file_tests;
 mod objects_tests;
 #[cfg(test)]
 mod snapshots_tests;
+#[cfg(test)]
+mod start_dialog_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
