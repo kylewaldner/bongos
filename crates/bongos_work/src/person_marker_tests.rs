@@ -37,6 +37,10 @@ const ALLOWED: &[&str] = &[
     "bongos_notes/src/move_commands.rs",
     // The note edit actions write the note as the person who pressed the key.
     "bongos_notes/src/edit_commands.rs",
+    // The Notion pull, push and new page commands write the note as the person who ran them.
+    "bongos_notion/src/bridge.rs",
+    // `docs home` writes the setting as the person who chose the home.
+    "bongos_notion/src/docs_home.rs",
 ];
 
 /// The one file that defines `from_action`.
