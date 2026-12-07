@@ -154,15 +154,13 @@ async fn review_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn review_actions_have_their_human_names(cx: &mut TestAppContext) {
+async fn review_actions_are_named_in_their_namespace(cx: &mut TestAppContext) {
     use_default_settings(cx);
     cx.update(|cx| {
-        let humanize = |name: &str| {
+        for name in NAMES {
             let action = cx.build_action(name, None).unwrap();
-            gpui::humanize_action_name(action.name())
-        };
-        assert_eq!(humanize("review::NextHunk"), "review: next hunk");
-        assert_eq!(humanize("task::NewReview"), "task: new review");
+            assert_eq!(action.name(), *name);
+        }
     });
 }
 
