@@ -12,18 +12,22 @@
 //! writes through the [`NotesFile`] (one note for an add, one body for an edit); a write that fails
 //! shows the error in the editor and keeps its text. A note changed in `notes.md` while it is being
 //! edited makes the save fail with a notice, and the text is kept.
+//!
+//! `review: reply` opens the same kind of editor block under the block of a thread; its `C-c C-c`
+//! posts the reply through [`crate::writes::post_with_confirm`] and, once posted, the thread shows
+//! the reply in place. Anything short of a post keeps the typed text in the editor.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_review_model::{
     NewNote, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NoteStatus,
-    SNIPPET_MAX_LINES, Side, effective_status, side_word,
+    SNIPPET_MAX_LINES, Side, Thread, effective_status, side_word,
 };
 use collections::HashSet;
 use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId};
 use editor::{Anchor, MultiBufferSnapshot, ToPoint as _};
-use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use language::Point;
 use multi_buffer::MultiBufferRow;
 
@@ -32,6 +36,7 @@ use crate::note_blocks::{
     NoteBlockData, NoteInputEvent, NoteInputView, heading_of, render_note_block,
 };
 use crate::notes_file::{NotesFile, NotesFileError, NotesFileEvent};
+use crate::writes::{WriteOutcome, post_with_confirm, reply_title, reply_write};
 
 /// What a note being added is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +50,8 @@ pub(crate) struct NewNoteTarget {
 pub(crate) enum InputKind {
     Add(NewNoteTarget),
     Edit(NoteRef),
+    /// A reply to the thread with this id, posted to GitHub.
+    Reply(String),
 }
 
 /// The editor block that is open.
@@ -510,14 +517,27 @@ impl DiffSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| NoteInputView::new(title, text, "Type the note", window, cx));
+        let reply = matches!(kind, InputKind::Reply(_));
+        let placeholder = if reply {
+            "Type the reply"
+        } else {
+            "Type the note"
+        };
+        let view = cx.new(|cx| {
+            let mut view = NoteInputView::new(title, text, placeholder, window, cx);
+            if reply {
+                view.set_save_label("post");
+            }
+            view
+        });
         let height = view.read(cx).height(cx);
         let render_view = view.clone();
         let properties = BlockProperties {
             placement,
             height: Some(height),
             style: BlockStyle::Flex,
-            priority: 0,
+            // A reply editor sits under the block of its thread, which has the same placement.
+            priority: usize::from(reply),
             render: Arc::new(move |cx| NoteInputView::render_block(&render_view, cx)),
         };
         let rhs = self.editor.read(cx).rhs_editor().clone();
@@ -576,6 +596,11 @@ impl DiffSurface {
         let Some(input) = &self.notes_ui.input else {
             return;
         };
+        if let InputKind::Reply(thread_id) = &input.kind {
+            let thread_id = thread_id.clone();
+            self.post_reply(thread_id, window, cx);
+            return;
+        }
         let view = input.view.clone();
         if view.read(cx).is_saving() {
             return;
@@ -609,6 +634,7 @@ impl DiffSurface {
                 target: target.clone(),
                 body: text,
             },
+            InputKind::Reply(_) => return,
         };
         view.update(cx, |view, cx| {
             view.set_error(None, cx);
@@ -623,6 +649,104 @@ impl DiffSurface {
                     view.set_saving(false, cx);
                     view.set_error(Some(describe_error(&error)), cx);
                 }),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `review: reply`: opens an editor block under the block of the thread `thread_id`. Gives
+    /// whether one opened; with an editor already open it only moves the focus back to it.
+    pub fn open_reply(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.shown, Shown::Diff) {
+            return false;
+        }
+        if self.refocus_open_input(window, cx) {
+            return false;
+        }
+        let Some(placement) = self.thread_spots.get(thread_id).cloned() else {
+            return false;
+        };
+        let Some(thread) = self.thread(thread_id, cx) else {
+            return false;
+        };
+        let title = reply_title(&thread);
+        self.open_input(
+            InputKind::Reply(thread_id.to_string()),
+            title,
+            "",
+            placement,
+            window,
+            cx,
+        );
+        true
+    }
+
+    /// The thread `thread_id` of the session's copy.
+    fn thread(&self, thread_id: &str, cx: &App) -> Option<Thread> {
+        self.session
+            .read(cx)
+            .data()?
+            .threads
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .cloned()
+    }
+
+    /// Posts the typed reply through [`post_with_confirm`]. Whatever happens short of a post, the
+    /// editor keeps its text; a refusal or a failure shows in it.
+    fn post_reply(&mut self, thread_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.note_input().cloned() else {
+            return;
+        };
+        let text = view.read(cx).text(cx);
+        let show = |message: &str, cx: &mut Context<Self>| {
+            view.update(cx, |view, cx| view.set_error(Some(message.to_string()), cx));
+        };
+        if text.trim().is_empty() {
+            show(
+                "The reply is empty. Type something, or C-c C-k to cancel.",
+                cx,
+            );
+            return;
+        }
+        let Some(thread) = self.thread(&thread_id, cx) else {
+            show(
+                "This thread is no longer on the pull request. Your text is kept.",
+                cx,
+            );
+            return;
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let key = self.session.read(cx).key().clone();
+        view.update(cx, |view, cx| view.set_error(None, cx));
+        let write = reply_write(key, thread, text);
+        let posted = workspace.update(cx, |workspace, cx| {
+            post_with_confirm(write, workspace, window, cx)
+        });
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = posted.await;
+            this.update_in(cx, |this, window, cx| match outcome {
+                WriteOutcome::Posted(thread) => {
+                    session.update(cx, |session, cx| session.replace_thread(thread, cx));
+                    if this.note_input() == Some(&view) {
+                        this.close_input(window, cx);
+                    }
+                }
+                WriteOutcome::Declined => {}
+                WriteOutcome::Refused(message)
+                | WriteOutcome::Failed(message)
+                | WriteOutcome::Unknown(message) => {
+                    view.update(cx, |view, cx| view.set_error(Some(message), cx));
+                }
             })
             .ok();
         })

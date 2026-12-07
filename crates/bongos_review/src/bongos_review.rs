@@ -1,9 +1,9 @@
 //! Review mode: reviewing a pull request in the editor. This crate holds the settings, the
 //! actions, the GitHub CLI runner, the git object store of a review, the store of review
 //! sessions with their fetch cache and the snapshots it writes for chat sessions, the view
-//! state of each review task, the notes file of a pull request and the note blocks of the diff;
-//! while `review.enabled` is false every action is hidden from the command palette and only says
-//! that Review mode is off.
+//! state of each review task, the notes file of a pull request and the note blocks of the diff,
+//! and the writes to GitHub, each asked for first ([`writes`]); while `review.enabled` is false
+//! every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
 pub mod collapse;
@@ -25,6 +25,7 @@ pub mod surface;
 pub mod thread_blocks;
 pub mod threads_list;
 pub mod view;
+pub mod writes;
 
 pub use actions::{ReviewToast, action_types, init_palette, register, review, task};
 pub use files::{FileChosen, FileList, FileListEvent};
@@ -83,3 +84,5 @@ mod thread_blocks_tests;
 mod threads_list_tests;
 #[cfg(test)]
 mod view_tests;
+#[cfg(test)]
+mod writes_tests;

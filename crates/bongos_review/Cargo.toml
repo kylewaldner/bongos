@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_minibuffer.workspace = true
 bongos_review_model.workspace = true
 bongos_work.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
