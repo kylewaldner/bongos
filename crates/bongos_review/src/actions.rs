@@ -6,7 +6,9 @@
 //! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
 //! `review: next thread` and `review: previous thread` walk the threads of the diff, and
 //! `review: reply` opens a reply editor under a thread, and `review: post note` posts the note
-//! nearest to the cursor after a question;
+//! nearest to the cursor after a question; `review: next hunk`, `review: previous hunk`,
+//! `review: next file` and `review: previous file` move through the diff, `review: toggle viewed`
+//! marks the file at the cursor and `review: open in editor` opens it at the cursor line;
 //! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
 //! on the artifacts strip; the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
 //! editor blocks the diff is typed in (context `ReviewInput`); the editor handles them itself.
@@ -439,6 +441,82 @@ fn register_thread_navigation(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: next hunk`, `review: previous hunk`, `review: next file` and `review:
+/// previous file`: the off toast while `review.enabled` is false, else they move the cursor of the
+/// active Review tab's diff by `count` hunks or files, loading the file they move into.
+fn register_diff_navigation(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, action: &review::NextHunk, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_hunk(count, window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &review::PreviousHunk,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_hunk(-count, window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, action: &review::NextFile, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_file(count, window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &review::PreviousFile,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1).max(1) as isize;
+                view.update(cx, |view, cx| view.step_file(-count, window, cx));
+            }
+        },
+    );
+}
+
+/// Registers `review: toggle viewed` and `review: open in editor`: the off toast while
+/// `review.enabled` is false, else they act on the file and line at the cursor of the active
+/// Review tab.
+fn register_viewed_and_editor(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::ToggleViewed, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.toggle_viewed_at_point(cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::OpenInEditor, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.open_in_editor(window, cx));
+            }
+        },
+    );
+}
+
 /// Registers `review: run workflow`: the off toast while `review.enabled` is false, else it opens
 /// the start dialog of the active Review tab, if the active item is one.
 fn register_run_workflow(workspace: &mut Workspace) {
@@ -602,8 +680,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::SwitchPr>(workspace);
     register_action::<review::DiffAgainstTrunk>(workspace);
     register_toggle_layout(workspace);
-    register_action::<review::ToggleViewed>(workspace);
-    register_action::<review::OpenInEditor>(workspace);
+    register_viewed_and_editor(workspace);
     register_details_actions(workspace);
     register_reply(workspace);
     register_action::<review::ResolveThread>(workspace);
@@ -622,10 +699,7 @@ pub fn register(workspace: &mut Workspace) {
     register_toggle_file_tree(workspace);
     register_diff_actions(workspace);
     register_dump_state(workspace);
-    register_action::<review::NextHunk>(workspace);
-    register_action::<review::PreviousHunk>(workspace);
-    register_action::<review::NextFile>(workspace);
-    register_action::<review::PreviousFile>(workspace);
+    register_diff_navigation(workspace);
     register_thread_navigation(workspace);
     register_action::<review::NextNote>(workspace);
     register_action::<review::PreviousNote>(workspace);

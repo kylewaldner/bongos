@@ -12,10 +12,12 @@ pub mod diff;
 mod diff_notes;
 pub mod files;
 pub mod gh;
+pub mod nav;
 pub mod note_blocks;
 pub mod notes_file;
 pub mod notes_relocation;
 pub mod objects;
+pub mod open_editor;
 mod settings;
 pub mod snapshots;
 pub mod start_dialog;
@@ -65,6 +67,8 @@ mod diff_tests;
 mod files_tests;
 #[cfg(test)]
 mod gh_tests;
+#[cfg(test)]
+mod nav_tests;
 #[cfg(test)]
 mod note_blocks_tests;
 #[cfg(test)]
