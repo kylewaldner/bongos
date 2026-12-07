@@ -214,11 +214,11 @@ def self_test(fixtures):
     def fx(name):
         return read(os.path.join(fixtures, name))
 
-    expect(scan_rust(fx("multiline.rs"), False) == {5, 6}, "multi-line literal hits (got %s)" % sorted(scan_rust(fx("multiline.rs"), False)))
-    expect(scan_rust(fx("raw.rs"), False) == {3, 4}, "raw string hits (got %s)" % sorted(scan_rust(fx("raw.rs"), False)))
-    expect(scan_rust(fx("lower.rs"), False) == {3, 9}, "lowercase hits only (got %s)" % sorted(scan_rust(fx("lower.rs"), False)))
-    expect(scan_rust(fx("docs.rs"), False) == set(), "doc comments are not counted outside the doc crates")
-    expect(scan_rust(fx("docs.rs"), True) == {1, 2}, "doc comments count in the doc crates")
+    expect(scan_rust(fx("multiline.rs.txt"), False) == {5, 6}, "multi-line literal hits (got %s)" % sorted(scan_rust(fx("multiline.rs.txt"), False)))
+    expect(scan_rust(fx("raw.rs.txt"), False) == {3, 4}, "raw string hits (got %s)" % sorted(scan_rust(fx("raw.rs.txt"), False)))
+    expect(scan_rust(fx("lower.rs.txt"), False) == {3, 9}, "lowercase hits only (got %s)" % sorted(scan_rust(fx("lower.rs.txt"), False)))
+    expect(scan_rust(fx("docs.rs.txt"), False) == set(), "doc comments are not counted outside the doc crates")
+    expect(scan_rust(fx("docs.rs.txt"), True) == {1, 2}, "doc comments count in the doc crates")
     expect(scan_lines(fx("shipped.md")) == {2}, "markdown hit")
     expect(not WORD.search("zed_actions ZED_TERM zeditor") and WORD.search("zed.dev") and WORD.search(".zed/"), "word pattern")
     entries, errors = parse_allow(fx("allow-good.txt"))
