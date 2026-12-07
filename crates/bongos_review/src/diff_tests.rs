@@ -19,7 +19,7 @@ use crate::store_tests::TASK;
 const BASE_TEXT: &str = "fn total() {\n    sum.round(HALF_UP)\n}\n";
 const HEAD_TEXT: &str = "fn total() {\n    sum.round(HALF_EVEN)\n}\n";
 
-fn modified(path: &str) -> PrFile {
+pub(crate) fn modified(path: &str) -> PrFile {
     PrFile {
         path: path.to_string(),
         old_path: None,
@@ -122,7 +122,7 @@ fn a_binary_file_has_no_text_and_a_notice() {
     });
 }
 
-fn init_test(cx: &mut TestAppContext) {
+pub(crate) fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = SettingsStore::test(cx);
         cx.set_global(store);
@@ -140,7 +140,9 @@ fn init_test(cx: &mut TestAppContext) {
     });
 }
 
-async fn surface(cx: &mut TestAppContext) -> (Entity<DiffSurface>, &mut VisualTestContext) {
+pub(crate) async fn surface(
+    cx: &mut TestAppContext,
+) -> (Entity<DiffSurface>, &mut VisualTestContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
     fs.insert_tree("/root", serde_json::json!({ "a.rs": "" }))

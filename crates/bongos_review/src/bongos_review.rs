@@ -5,6 +5,7 @@
 //! false every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
+pub mod collapse;
 pub mod description;
 pub mod diff;
 pub mod files;
@@ -15,6 +16,7 @@ mod settings;
 pub mod snapshots;
 pub mod state;
 pub mod store;
+pub mod surface;
 pub mod threads_list;
 pub mod view;
 
@@ -30,6 +32,9 @@ pub use state::{OpenFile, ViewState, ViewStateStore};
 pub use store::{
     HeadMoved, PrData, PrSession, PrSessionEvent, Refreshed, ReviewStore, ReviewStoreEvent,
 };
+pub use surface::{
+    HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface,
+};
 pub use view::ReviewView;
 
 /// Starts Review mode: makes the Review tab restorable. A saved tab restores only while
@@ -40,6 +45,8 @@ pub fn init(cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod collapse_tests;
 #[cfg(test)]
 mod description_tests;
 #[cfg(test)]
@@ -58,6 +65,8 @@ mod snapshots_tests;
 mod state_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod threads_list_tests;
 #[cfg(test)]

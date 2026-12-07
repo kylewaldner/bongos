@@ -3165,7 +3165,7 @@
     // A file with more changed lines than this starts collapsed.
     "collapse_changed_lines": 1500,
     // A file with more bytes than this starts collapsed.
-    "collapse_file_bytes": 1000000,
+    "collapse_file_bytes": 1048576,
     // Glob patterns of generated files, which start collapsed.
     "generated_patterns": ["*.lock", "package-lock.json", "*.min.js", "*.snap"],
     // Names of the workflows offered to run on a review.

@@ -2,7 +2,7 @@
 //! false, and their handlers. While it is false each handler only says that Review mode is off.
 //! While it is true `review: toggle layout`, `review: dump state`, `review: toggle file tree`,
 //! `review: toggle description`, `review: show threads` and `review: open in browser` act on the
-//! active Review tab;
+//! active Review tab, as do `review: toggle all files` and `review: expand context`;
 //! the others do nothing yet.
 
 use std::any::TypeId;
@@ -103,6 +103,8 @@ pub mod review {
             ToggleFileTree,
             /// Review: toggle all files.
             ToggleAllFiles,
+            /// Review: load file, the file of a collapsed placeholder line.
+            LoadFile,
             /// Review: dump state.
             DumpState,
         ]
@@ -235,6 +237,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<review::Refresh>(),
         TypeId::of::<review::ToggleFileTree>(),
         TypeId::of::<review::ToggleAllFiles>(),
+        TypeId::of::<review::LoadFile>(),
         TypeId::of::<review::DumpState>(),
         TypeId::of::<review::ExpandContext>(),
         TypeId::of::<review::NextHunk>(),
@@ -360,6 +363,38 @@ fn register_toggle_file_tree(workspace: &mut Workspace) {
     );
 }
 
+/// Registers the actions of the diff on the active Review tab: `review: toggle all files`,
+/// `review: expand context` and `review: load file`. While `review.enabled` is false each one only
+/// shows the off toast.
+fn register_diff_actions(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace,
+         _: &review::ToggleAllFiles,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.toggle_all_files(window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &review::ExpandContext,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let count = action.count.unwrap_or(1);
+                view.update(cx, |view, cx| view.expand_context(count, window, cx));
+            }
+        },
+    );
+    register_action::<review::LoadFile>(workspace);
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -408,9 +443,8 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::SaveDraftBody>(workspace);
     register_action::<review::Refresh>(workspace);
     register_toggle_file_tree(workspace);
-    register_action::<review::ToggleAllFiles>(workspace);
+    register_diff_actions(workspace);
     register_dump_state(workspace);
-    register_action::<review::ExpandContext>(workspace);
     register_action::<review::NextHunk>(workspace);
     register_action::<review::PreviousHunk>(workspace);
     register_action::<review::NextFile>(workspace);
