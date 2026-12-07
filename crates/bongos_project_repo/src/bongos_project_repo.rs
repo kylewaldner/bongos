@@ -93,7 +93,7 @@ pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     RebaseOutcome, TreeEntry, TreeId, TreeRef,
 };
-pub use grants::{APPROVAL_GRANTS_NAMESPACE, GRANTS_NEED_ENFORCEMENT};
+pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
 pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
@@ -133,7 +133,7 @@ pub use restore::{
     RestoreOutcome, RestorePreview, RestoreSource, SourceKind, WORKTREE_MISSING, WithheldNote,
 };
 pub use script_check::ScriptCheck;
-pub use settings::{ApprovalIntegritySettings, ProjectRepositorySettings};
+pub use settings::ProjectRepositorySettings;
 pub use sink::{LocalSink, PersonClaim, RefusingSink, RepoCommand, RepoReply, StateSink};
 pub use snapshot::{
     FORMAT_FILE, FORMAT_LINE, RESERVED_NAMES, RUNS_FILE, RUNS_NAMESPACE, Snapshot, TASKS_DIR,
@@ -154,7 +154,6 @@ pub use working_copies::{
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
-    ApprovalIntegritySettings::register(cx);
 }
 
 #[cfg(test)]

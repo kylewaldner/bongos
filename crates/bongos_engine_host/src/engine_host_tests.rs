@@ -489,7 +489,6 @@ async fn a_window_of_an_old_protocol_is_refused_and_its_quick_edit_writes_nothin
 ) {
     cx.executor().allow_parking();
     let fixture = fixture();
-    fixture.repo.set_approval_integrity_enforced(true);
     let host = start_writer(&fixture, true, cx);
     let socket = host.server().unwrap().socket().to_path_buf();
     let repository = fixture.location().repository.clone();

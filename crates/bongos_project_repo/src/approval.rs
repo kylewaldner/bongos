@@ -525,26 +525,13 @@ impl ProjectRepo {
     }
 
     /// Signs `statement` with the registered signer and returns the signed line. With no signer
-    /// or no key store this is [`NeedsSignature`] while signed approvals are enforced, and an
-    /// unsigned row (`None`) otherwise, as before rows were signed. A failed signing is returned.
+    /// or no key store this is [`NeedsSignature`]. A failed signing is returned.
     pub(crate) async fn sign_approval(
         &self,
         statement: ApprovalStatement,
     ) -> Result<Option<String>> {
-        let enforced = self.approval_integrity_enforced();
-        let unsigned = |statement: ApprovalStatement, why: &str| -> Result<Option<String>> {
-            if enforced {
-                return Err(NeedsSignature { statement }.into());
-            }
-            log::info!(
-                "approval of change {} by {} written unsigned: {why}",
-                statement.change_id,
-                statement.approver
-            );
-            Ok(None)
-        };
         let Some(signer) = self.approval_signer() else {
-            return unsigned(statement, "no approval signer in this process");
+            return Err(NeedsSignature { statement }.into());
         };
         match signer.sign(statement.clone()).await {
             Ok(signed) => {
@@ -553,7 +540,7 @@ impl ProjectRepo {
                 }
                 Ok(Some(signed.to_line()))
             }
-            Err(SignError::NoKeyStore(reason)) => unsigned(statement, &reason),
+            Err(SignError::NoKeyStore(_)) => Err(NeedsSignature { statement }.into()),
             Err(error @ SignError::Failed(_)) => Err(error.into()),
         }
     }
@@ -647,7 +634,7 @@ impl ProjectRepo {
     /// context still holds the attestation of a person at a window, `signed` names that person,
     /// and it is taken here as the host takes a window's line ([`Self::signed_line_refusal`]): it
     /// states the approval as the change is now, is dated within the window around `now` and
-    /// verifies against the trusted approvers, whether or not signed approvals are enforced. A
+    /// verifies against the trusted approvers. A
     /// refusal is a [`PresignedRefused`]. It then goes where [`Self::approve`]'s signed line goes:
     /// the row is written by this process when it holds the writer, else the line is sent to the
     /// process that does. Nothing is written or sent before the line is accepted.
@@ -679,7 +666,6 @@ impl ProjectRepo {
                 &signed,
                 &line,
                 now,
-                true,
             )
             .await?;
         if let Some(refused) = refused {
@@ -722,12 +708,10 @@ impl ProjectRepo {
     /// `change_id` with `basis`, signed by the window as `line`.
     ///
     /// A line is taken only when it reads, states the approval the host computes now (project,
-    /// change, author part, amendments, branch tip, basis and approver) and, while signed
-    /// approvals are enforced, verifies against the trusted approvers, and is dated near `now`
-    /// ([`Self::peer_line`]); the row then carries it.
-    /// Anything else is refused with [`NEEDS_A_SIGNED_APPROVAL`], and while enforced the claim
-    /// is kept as an unsigned row, which counts for nothing. With enforcement off a claim with
-    /// no line is written unsigned, as before approvals were signed.
+    /// change, author part, amendments, branch tip, basis and approver), verifies against the
+    /// trusted approvers, and is dated near `now` ([`Self::peer_line`]); the row then carries it.
+    /// Anything else is refused with [`NEEDS_A_SIGNED_APPROVAL`], and the claim is kept as an
+    /// unsigned row, which counts for nothing.
     pub(crate) async fn approve_for_peer(
         &self,
         change_id: &str,
@@ -746,13 +730,11 @@ impl ProjectRepo {
         if basis == ApprovalBasis::Grant {
             bail!("a grant's row is written only by the landing check");
         }
-        let enforced = self.approval_integrity_enforced();
         let grant = match line {
             Some(line) => self
                 .peer_line(&row, basis, &name, line, now)
                 .await?
                 .map(|signed| PersonGrant::for_signed_peer(name.clone(), signed)),
-            None if !enforced => Some(PersonGrant::for_verified_peer(name.clone())),
             None => None,
         };
         if let Some(grant) = grant {
@@ -760,19 +742,17 @@ impl ProjectRepo {
                 .record_peer_approval(&writer, &row, basis, grant, now)
                 .await;
         }
-        if enforced {
-            log::info!(
-                "keeping the unverified approval claim of {name} on change {change_id}: it carries no signed approval the host accepts"
-            );
-            self.record_peer_approval(
-                &writer,
-                &row,
-                basis,
-                PersonGrant::for_verified_peer(name),
-                now,
-            )
-            .await?;
-        }
+        log::info!(
+            "keeping the unverified approval claim of {name} on change {change_id}: it carries no signed approval the host accepts"
+        );
+        self.record_peer_approval(
+            &writer,
+            &row,
+            basis,
+            PersonGrant::for_verified_peer(name),
+            now,
+        )
+        .await?;
         bail!(NEEDS_A_SIGNED_APPROVAL)
     }
 
@@ -795,8 +775,7 @@ impl ProjectRepo {
 
     /// `line` read as a signed approval, when it states `name`'s approval of `row` with `basis`
     /// as the change is now, is dated within [`SIGNED_LINE_SKEW`] after and [`SIGNED_LINE_MAX_AGE`]
-    /// before `now` (the host's clock) and, while signed approvals are enforced, verifies; else
-    /// `None`.
+    /// before `now` (the host's clock) and verifies; else `None`.
     async fn peer_line(
         &self,
         row: &ChangeRow,
@@ -813,15 +792,7 @@ impl ProjectRepo {
             return Ok(None);
         };
         let refused = self
-            .signed_line_refusal(
-                row,
-                basis,
-                name,
-                &signed,
-                line,
-                now,
-                self.approval_integrity_enforced(),
-            )
+            .signed_line_refusal(row, basis, name, &signed, line, now)
             .await?;
         if let Some(refused) = refused {
             log::info!(
@@ -835,7 +806,7 @@ impl ProjectRepo {
 
     /// Why `signed` (read from `line`), `name`'s approval of `row` with `basis`, is not taken at
     /// `now`: dated more than [`SIGNED_LINE_SKEW`] after or [`SIGNED_LINE_MAX_AGE`] before `now`,
-    /// not of the change as it is now, or, when `verify`, not verifying against the trusted
+    /// not of the change as it is now, or not verifying against the trusted
     /// approvers as `name`'s. `None` when it is taken.
     pub(crate) async fn signed_line_refusal(
         &self,
@@ -845,7 +816,6 @@ impl ProjectRepo {
         signed: &SignedApproval,
         line: &str,
         now: DateTime<Utc>,
-        verify: bool,
     ) -> Result<Option<PresignedRefused>> {
         let at = signed.statement.at;
         if at > now + SIGNED_LINE_SKEW {
@@ -858,26 +828,24 @@ impl ProjectRepo {
         if !same_approval(&signed.statement, &statement) {
             return Ok(Some(PresignedRefused::OtherChange(row.change_id.clone())));
         }
-        if verify {
-            let expected = Expected {
-                project_id: statement.project_id.clone(),
-                change_id: statement.change_id.clone(),
-                author_patch_id: part.patch_id.clone(),
-                basis: statement.basis,
-            };
-            let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
-            let state = row_state(
-                Some(line),
-                name,
-                &part.amend_patch_id,
-                now,
-                self.approval_verifiers().as_deref(),
-                pinned_root.as_deref(),
-                &expected,
-            );
-            if let RowState::Unverified { reason, .. } = state {
-                return Ok(Some(PresignedRefused::Unverified(reason.text())));
-            }
+        let expected = Expected {
+            project_id: statement.project_id.clone(),
+            change_id: statement.change_id.clone(),
+            author_patch_id: part.patch_id.clone(),
+            basis: statement.basis,
+        };
+        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
+        let state = row_state(
+            Some(line),
+            name,
+            &part.amend_patch_id,
+            now,
+            self.approval_verifiers().as_deref(),
+            pinned_root.as_deref(),
+            &expected,
+        );
+        if let RowState::Unverified { reason, .. } = state {
+            return Ok(Some(PresignedRefused::Unverified(reason.text())));
         }
         Ok(None)
     }
@@ -885,8 +853,7 @@ impl ProjectRepo {
     /// Approves `change_id` with `basis` from a window of this process that does not hold the
     /// writer: the statement the host computes is checked against this process's own view of
     /// the change, signed here by the registered signer and sent with the person's claim. With
-    /// no signer or no key store the claim goes unsigned while signed approvals are not
-    /// enforced, as before approvals were signed, and is [`NeedsSignature`] while they are.
+    /// no signer or no key store this is [`NeedsSignature`].
     /// The grant is consumed.
     pub(crate) async fn approve_through_host(
         &self,
@@ -1128,10 +1095,9 @@ impl ProjectRepo {
     }
 
     /// The approval rows of `row`'s current author part that count, and the waiting reason of
-    /// each one that does not. While signed approvals are enforced, a row counts only when its
-    /// signature verifies against the trusted approvers, a weaker one unless the policy refuses
-    /// weaker ones, and its signed statement names the row's amendments; otherwise every row of
-    /// the author part counts, as before rows were signed. Once the project pinned a root key, a
+    /// each one that does not. A row counts only when its signature verifies against the trusted
+    /// approvers, a weaker one unless the policy refuses weaker ones, and its signed statement
+    /// names the row's amendments. Once the project pinned a root key, a
     /// trusted approvers file with another root verifies no row. `now` is the landing check's
     /// clock. The second list holds each counted row's signed line, in the same order.
     fn counted_rows(
@@ -1141,15 +1107,8 @@ impl ProjectRepo {
         policy: &ApprovalPolicy,
         now: DateTime<Utc>,
     ) -> Result<(Vec<PersonApproval>, Vec<Option<String>>, Vec<String>)> {
-        let enforced = self.approval_integrity_enforced();
-        let (trusted, pinned_root) = if enforced {
-            (
-                self.approval_verifiers(),
-                self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?,
-            )
-        } else {
-            (None, None)
-        };
+        let trusted = self.approval_verifiers();
+        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
         let mut counted = Vec::new();
         let mut signed = Vec::new();
         let mut not_counted = Vec::new();
@@ -1158,31 +1117,29 @@ impl ProjectRepo {
             if approval.author_patch_id != part.patch_id || approval.basis == ApprovalBasis::Grant {
                 continue;
             }
-            if enforced {
-                let expected = Expected {
-                    project_id: self.location.id.clone(),
-                    change_id: row.change_id.clone(),
-                    author_patch_id: part.patch_id.clone(),
-                    basis: statement_basis(approval.basis),
-                };
-                let state = row_state(
-                    approval.signed.as_deref(),
-                    &approval.name,
-                    &approval.amend_patch_id,
-                    now,
-                    trusted.as_deref(),
-                    pinned_root.as_deref(),
-                    &expected,
-                );
-                let counts = match &state {
-                    RowState::Verified { .. } => true,
-                    RowState::Weaker { .. } => policy.weaker == WeakerRule::Count,
-                    RowState::Unverified { .. } => false,
-                };
-                if !counts {
-                    not_counted.push(not_counted_reason(&state));
-                    continue;
-                }
+            let expected = Expected {
+                project_id: self.location.id.clone(),
+                change_id: row.change_id.clone(),
+                author_patch_id: part.patch_id.clone(),
+                basis: statement_basis(approval.basis),
+            };
+            let state = row_state(
+                approval.signed.as_deref(),
+                &approval.name,
+                &approval.amend_patch_id,
+                now,
+                trusted.as_deref(),
+                pinned_root.as_deref(),
+                &expected,
+            );
+            let counts = match &state {
+                RowState::Verified { .. } => true,
+                RowState::Weaker { .. } => policy.weaker == WeakerRule::Count,
+                RowState::Unverified { .. } => false,
+            };
+            if !counts {
+                not_counted.push(not_counted_reason(&state));
+                continue;
             }
             counted.push(PersonApproval {
                 basis: approval.basis,
@@ -1228,7 +1185,6 @@ impl ProjectRepo {
         let active = policy.rule_for(kind);
         let mut rule_opinions = Vec::new();
         let mut hook_opinions = Vec::new();
-        let enforced = self.approval_integrity_enforced();
         let mut granted = None;
         let verdict = match (&run.facts.master.definitions, &run.facts.new.definitions) {
             (Ok(master_tree), Ok(change_tree)) => {
@@ -1277,9 +1233,9 @@ impl ProjectRepo {
                     rollback,
                 });
                 // With no person's row that counts, a person's earlier grant may stand in for
-                // one, while signed approvals are enforced.
+                // one.
                 match verdict {
-                    ApprovalVerdict::NeedsPerson { reasons } if enforced && !held => {
+                    ApprovalVerdict::NeedsPerson { reasons } if !held => {
                         match self.covering_grant(
                             &row.change_id,
                             kind,
@@ -1335,7 +1291,7 @@ impl ProjectRepo {
                 })
             }
             (ApprovalVerdict::Approved { line }, None) => {
-                Some(landed_approval(line, &rows, &signed, enforced))
+                Some(landed_approval(line, &rows, &signed))
             }
             (ApprovalVerdict::NeedsPerson { .. }, _) => None,
         };
@@ -1345,27 +1301,19 @@ impl ProjectRepo {
 
 /// What a landing records as the approval of the approved verdict `line`, judged from the counted
 /// `rows` (whose signed lines are `signed`). A person's approval records every counted row: their
-/// signed lines while signatures are enforced (only verified rows count then), their names
-/// otherwise. Anything else approved by a rule records the verdict's line.
+/// signed lines (only verified rows count). Anything else approved by a rule records the verdict's line.
 fn landed_approval(
     line: &str,
     rows: &[PersonApproval],
     signed: &[Option<String>],
-    enforced: bool,
 ) -> LandedApproval {
     if !rows.iter().any(|row| person_line(row) == line) {
         return LandedApproval::Automatic {
             line: line.to_string(),
         };
     }
-    if enforced {
-        LandedApproval::Person {
-            rows: signed.iter().flatten().cloned().collect(),
-        }
-    } else {
-        LandedApproval::Unsigned {
-            names: rows.iter().map(|row| row.name.clone()).collect(),
-        }
+    LandedApproval::Person {
+        rows: signed.iter().flatten().cloned().collect(),
     }
 }
 

@@ -130,7 +130,7 @@ fn forgetting_a_project_removes_its_locations_from_the_list() {
 fn a_missing_runtime_directory_hides_only_the_hosts_directory() {
     let machine = Machine::new();
 
-    let hidden = hidden_paths(&machine.state(), None, None, true);
+    let hidden = hidden_paths(&machine.state(), None, None);
 
     assert_eq!(hidden, vec![hosts_dir(&machine.state())]);
 }
@@ -148,7 +148,6 @@ fn every_listed_path_is_a_fixture_location() {
         &machine.state(),
         Some(&address),
         Some(&machine.runtime()),
-        true,
     );
 
     assert_eq!(
@@ -173,28 +172,8 @@ fn every_listed_path_is_a_fixture_location() {
         &machine.state(),
         Some("unix:abstract=/x"),
         Some(&machine.runtime()),
-        true,
     );
     assert!(fallback.contains(&machine.runtime().join("bus")));
-}
-
-#[test]
-fn with_enforce_off_nothing_is_hidden_and_locations_are_still_protected() {
-    let machine = Machine::new();
-    let project = machine.location("project");
-    machine.record().record(project.clone()).unwrap();
-
-    let hidden = hidden_paths(&machine.state(), None, Some(&machine.runtime()), false);
-    let protected = machine.protected(&machine.record());
-
-    assert!(hidden.is_empty());
-    assert!(protected.contains(&at(&project.state, ProtectedKind::RunState)));
-    assert!(protected.contains(&at(&project.repository, ProtectedKind::Master)));
-    assert!(protected.contains(&at(&hosts_dir(&machine.state()), ProtectedKind::HostSocket)));
-    assert!(protected.contains(&at(
-        &approvals_dir(&machine.data()),
-        ProtectedKind::Approvals
-    )));
 }
 
 mod key_store {
@@ -415,4 +394,44 @@ fn an_unreadable_record_keeps_the_last_list() {
     );
 
     assert_eq!(list, last);
+}
+
+#[gpui::test]
+fn a_leftover_enforce_setting_is_ignored_with_a_warning(cx: &mut gpui::TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use settings::{ParseStatus, SettingsStore};
+
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        let mut warned = false;
+        crate::check_removed_enforce(cx, &mut warned);
+        assert!(!warned, "nothing is set yet");
+
+        for leftover in [false, true] {
+            let json = format!(r#"{{ "approval_integrity": {{ "enforce": {leftover} }} }}"#);
+            let result = cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.set_user_settings(&json, cx)
+            });
+            // The file loads: the leftover is no error.
+            assert!(
+                matches!(result.parse_status, ParseStatus::Success),
+                "{:?}",
+                result.parse_status
+            );
+            let user = cx.global::<SettingsStore>().raw_user_settings().unwrap();
+            assert!(crate::sets_removed_enforce(&user.content));
+            assert!(crate::warn_about_ignored_enforce(&user.content));
+            let mut warned = false;
+            crate::check_removed_enforce(cx, &mut warned);
+            assert!(warned);
+        }
+
+        let result = cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_user_settings("{}", cx)
+        });
+        assert!(matches!(result.parse_status, ParseStatus::Success));
+        let user = cx.global::<SettingsStore>().raw_user_settings().unwrap();
+        assert!(!crate::warn_about_ignored_enforce(&user.content));
+    });
 }

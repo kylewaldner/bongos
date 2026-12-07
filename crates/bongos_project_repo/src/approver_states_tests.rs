@@ -43,7 +43,6 @@ fn approved_and_landed(
 
 fn enforced_project(root: &TempDir) -> ProjectRepo {
     let repo = bare_fixture_project(root);
-    repo.set_approval_integrity_enforced(true);
     repo
 }
 
@@ -325,9 +324,7 @@ fn a_landing_without_evidence_before_evidence_started_is_pre_feature() {
     let root = TempDir::new().unwrap();
     let repo = enforced_project(&root);
     // Landed before anything pinned a root, so evidence never started.
-    repo.set_approval_integrity_enforced(false);
     let (change_id, _) = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
-    repo.set_approval_integrity_enforced(true);
 
     set_evidence(&repo, &change_id, None);
 

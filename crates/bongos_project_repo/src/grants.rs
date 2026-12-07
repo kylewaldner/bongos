@@ -5,8 +5,7 @@
 //! A grant is taken (`RepoCommand::AddGrant`) only after it verifies against the trusted approvers,
 //! names this project and is valid on the engine's clock; anyone may revoke one
 //! (`RepoCommand::RevokeGrant`), which is one write. Both live in the engine's `kv` namespace
-//! [`APPROVAL_GRANTS_NAMESPACE`], which no state op or state hook can write. Grants are taken and
-//! consulted only while signed approvals are enforced; a revocation is always taken.
+//! [`APPROVAL_GRANTS_NAMESPACE`], which no state op or state hook can write.
 //!
 //! Check 9, with no person's row that counts, looks for a grant that verifies, is not revoked, is
 //! valid at the landing check's time and covers the change ([`ProjectRepo::covering_grant`]), and
@@ -38,10 +37,6 @@ use crate::state::{StateTx, StateWriter};
 /// The `kv` namespace of the grants and their revocations, keyed by grant id. Only the engine
 /// writes it.
 pub const APPROVAL_GRANTS_NAMESPACE: &str = "approval-grants";
-
-/// Why a grant is refused while signed approvals are not enforced.
-pub const GRANTS_NEED_ENFORCEMENT: &str =
-    "approval grants are taken only while approval integrity is enforced";
 
 /// How far past the engine's clock a grant may be created when it is taken: the window that
 /// signed it and the host read the clock a moment apart.
@@ -168,9 +163,6 @@ impl ProjectRepo {
     /// [`Self::add_grant`] on this process's writer. Returns the grant's id.
     pub(crate) fn add_grant_here(&self, line: &str, now: DateTime<Utc>) -> Result<String> {
         let writer = self.writer_or_error()?;
-        if !self.approval_integrity_enforced() {
-            bail!(GRANTS_NEED_ENFORCEMENT);
-        }
         let signed = SignedGrant::from_line(line)
             .map_err(|error| anyhow!("the approval grant does not read: {error}"))?;
         let grant = &signed.grant;

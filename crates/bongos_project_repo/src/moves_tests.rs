@@ -1220,13 +1220,12 @@ fn a_crash_after_the_target_landed_but_before_the_source_row_followed_resumes_to
 }
 
 /// Both projects of `pair` signing with the fake signer and verifying against the fake approvers,
-/// with signed approvals enforced as `enforce` says, and one clock reading `start()` until a
+/// and one clock reading `start()` until a
 /// test moves it.
-fn signing(pair: &Pair, enforce: bool) -> Arc<Mutex<DateTime<Utc>>> {
+fn signing(pair: &Pair) -> Arc<Mutex<DateTime<Utc>>> {
     let clock = Arc::new(Mutex::new(start()));
     for repo in [&pair.source, &pair.target] {
         with_test_signer(repo.clone());
-        repo.set_approval_integrity_enforced(enforce);
         let read = clock.clone();
         repo.set_clock(Arc::new(move || *read.lock()));
     }
@@ -1297,7 +1296,7 @@ async fn until_approval_wait(
 fn a_move_confirmed_by_a_person_lands_both_changes_under_enforcement() {
     let pair = pair(false);
     let (source, target) = (&pair.source, &pair.target);
-    signing(&pair, true);
+    signing(&pair);
 
     // A signer that fails ends the confirmation with its error, and nothing is written.
     let before = (fingerprint(source), fingerprint(target));
@@ -1356,7 +1355,7 @@ fn a_move_confirmed_by_a_person_lands_both_changes_under_enforcement() {
 fn the_grant_of_a_confirmed_move_covers_only_its_two_changes() {
     let pair = pair(false);
     let (source, target) = (&pair.source, &pair.target);
-    signing(&pair, true);
+    signing(&pair);
     let coordinator = confirmed_by_person(source, target).unwrap();
     let record = coordinator.record().unwrap();
     assert_eq!(record.planned_changes.len(), 2);
@@ -1425,7 +1424,7 @@ fn the_grant_of_a_confirmed_move_covers_only_its_two_changes() {
 fn a_move_whose_grant_lapses_while_it_waits_asks_for_confirmation_again() {
     let pair = pair(false);
     let (source, target) = (&pair.source, &pair.target);
-    let clock = signing(&pair, true);
+    let clock = signing(&pair);
     let coordinator = confirmed_by_person(source, target).unwrap();
     block_on(coordinator.prepare(start())).unwrap();
     let first = move_grants(&coordinator.record().unwrap());
@@ -1476,7 +1475,7 @@ fn a_move_whose_grant_lapses_while_it_waits_asks_for_confirmation_again() {
 fn a_move_with_no_confirming_person_waits() {
     let pair = pair(false);
     let (source, target) = (&pair.source, &pair.target);
-    signing(&pair, true);
+    signing(&pair);
     let coordinator = block_on(MoveCoordinator::confirm(
         source,
         target,
@@ -1512,12 +1511,11 @@ fn a_move_with_no_confirming_person_waits() {
 }
 
 #[test]
-fn neither_a_quick_edit_nor_a_confirmed_move_builds_an_unsigned_person_grant() {
+fn a_quick_edit_builds_no_unsigned_person_grant() {
     UNSIGNED_PEER_GRANTS.with(|count| count.set(0));
-    // A person's quick edit at a window, with signed approvals not enforced.
+    // A person's quick edit at a window.
     let root = TempDir::new().unwrap();
     let repo = crate::test_support::fixture_project(&root);
-    repo.set_approval_integrity_enforced(false);
     repo.set_clock(Arc::new(start));
     let loaded = crate::quick_edit_tests::loaded(&repo);
     let started = crate::quick_edit_tests::start_edit(
@@ -1531,26 +1529,5 @@ fn neither_a_quick_edit_nor_a_confirmed_move_builds_an_unsigned_person_grant() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].signed.is_some(), "{rows:?}");
 
-    // A move a person confirmed, with signed approvals not enforced: each side's row is the
-    // person's own, signed here.
-    let pair = pair(false);
-    let (source, target) = (&pair.source, &pair.target);
-    signing(&pair, false);
-    let coordinator = confirmed_by_person(source, target).unwrap();
-    assert!(coordinator.record().unwrap().grants.is_empty());
-    assert_eq!(run(&coordinator), MoveOutcome::Moved);
-    let record = coordinator.record().unwrap();
-    for (repo, change) in [
-        (source, record.source_change.unwrap()),
-        (target, record.target_change.unwrap()),
-    ] {
-        let rows = repo.approvals(&change).unwrap();
-        assert!(!rows.is_empty());
-        assert!(
-            rows.iter()
-                .all(|row| row.basis == ApprovalBasis::PersonLand && row.signed.is_some()),
-            "{rows:?}"
-        );
-    }
     assert_eq!(UNSIGNED_PEER_GRANTS.with(|count| count.get()), 0);
 }

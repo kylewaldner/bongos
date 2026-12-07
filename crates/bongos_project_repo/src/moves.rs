@@ -97,7 +97,7 @@ pub struct MoveRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planned_changes: Vec<String>,
     /// The one-shot grants (signed lines) of the person who confirmed the move, one for each
-    /// project whose approvals are enforced, each naming exactly the move's two changes. Each
+    /// project, each naming exactly the move's two changes. Each
     /// side's landing presents its project's; a lapsed one approves nothing, and the move asks
     /// the person to confirm it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

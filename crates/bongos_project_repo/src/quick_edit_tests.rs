@@ -244,7 +244,6 @@ fn a_person_quick_edit_lands_with_no_further_action() {
 fn a_local_quick_edit_is_signed_and_lands_under_enforcement() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     repo.set_clock(Arc::new(start));
     let loaded = loaded(&repo);
 

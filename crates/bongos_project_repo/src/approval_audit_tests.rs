@@ -31,7 +31,6 @@ use crate::{
 
 fn enforced_project(root: &TempDir) -> ProjectRepo {
     let repo = bare_fixture_project(root);
-    repo.set_approval_integrity_enforced(true);
     repo
 }
 
@@ -144,7 +143,6 @@ fn a_pre_feature_landing_groups_apart_and_does_not_fail() {
     let old = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
     set_evidence(&repo, &old, None);
 
-    repo.set_approval_integrity_enforced(true);
     repo.set_land_options(LandOptions::default());
     let new = approved_and_landed(
         &repo,
@@ -533,7 +531,6 @@ fn an_adopted_tip_and_an_intermediate_commit_of_its_range_pass() {
 fn a_splits_merge_commit_passes_and_one_with_other_parents_fails() {
     let root = TempDir::new().unwrap();
     let (repo, remote) = landed_project(&root, &StateApplyHooks::new());
-    repo.set_approval_integrity_enforced(true);
     let (_old, _new, outside) = split_by_outside_commit(&repo, &remote);
     let merge = block_on(repo.resolve_split(
         SplitResolution::KeepBongos,

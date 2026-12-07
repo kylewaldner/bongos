@@ -64,7 +64,6 @@ fn test_root() -> String {
 fn a_person_landing_records_its_signed_line_trailers_root_pin_and_approvers_fingerprint() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
     let row = block_on(repo.approve(&change_id, keyboard(), start())).unwrap();
     let line = row.signed.expect("a signed row");
@@ -92,7 +91,6 @@ fn a_person_landing_records_its_signed_line_trailers_root_pin_and_approvers_fing
 fn a_replaced_root_makes_every_row_unverified_as_root_changed() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let (agent, first) = agent_change(&repo, "amber-otter-0001", "alpha");
     block_on(repo.approve(&first, keyboard(), start())).unwrap();
     land_agent_at(&repo, &first, &agent, start());
@@ -121,7 +119,6 @@ fn a_replaced_root_makes_every_row_unverified_as_root_changed() {
 fn an_automatic_landing_records_its_approval_line() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
 
     let commit = land_agent_at(&repo, &change_id, &agent, start());
@@ -142,7 +139,6 @@ fn an_automatic_landing_records_its_approval_line() {
 fn approval_evidence_since_is_set_by_the_first_landing_only() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let first_at = start();
     let (agent, first) = agent_change(&repo, "amber-otter-0001", "alpha");
     land_agent_at(&repo, &first, &agent, first_at);
@@ -168,7 +164,6 @@ fn approval_evidence_since_is_set_by_the_first_landing_only() {
 fn forged_approval_lines_in_a_callers_body_are_stripped() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let author = person();
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     add_task(&copy, "alpha", "a1");
@@ -207,7 +202,6 @@ fn forged_approval_lines_in_a_callers_body_are_stripped() {
 fn a_landing_without_squash_records_evidence_and_writes_no_trailers() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     repo.set_land_options(LandOptions {
         squash: false,
         ..LandOptions::default()
@@ -239,7 +233,6 @@ fn a_failing_state_hook_rolls_the_evidence_back_with_the_landing() {
     let root = TempDir::new().unwrap();
     let hook = CountingHook::new("failing-hook", true);
     let repo = fixture_project_with_hooks(&root, &CountingHook::registry(&hook));
-    repo.set_approval_integrity_enforced(true);
     let author = person();
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     add_task(&copy, "alpha", "a1");
@@ -263,36 +256,3 @@ fn a_failing_state_hook_rolls_the_evidence_back_with_the_landing() {
     assert_eq!(meta(&repo, APPROVAL_ROOT_KEY_ID_KEY), None);
 }
 
-#[test]
-fn with_enforce_off_a_landing_records_unsigned_names_and_pins_no_root() {
-    let root = TempDir::new().unwrap();
-    let repo = bare_fixture_project(&root);
-    assert!(!repo.approval_integrity_enforced());
-    repo.set_approval_signer(None);
-    let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
-    assert_eq!(
-        block_on(repo.approve(&change_id, keyboard(), start()))
-            .unwrap()
-            .signed,
-        None
-    );
-
-    let commit = land_agent_at(&repo, &change_id, &agent, start());
-
-    let evidence = record(&repo, &change_id)
-        .unwrap()
-        .evidence()
-        .expect("the evidence");
-    assert_eq!(
-        evidence.approval,
-        Some(LandedApproval::Unsigned {
-            names: vec![person().name]
-        })
-    );
-    assert_eq!(
-        from_trailer(&parse_trailers(&message(&repo, &commit))),
-        Ok(evidence)
-    );
-    assert_eq!(meta(&repo, APPROVAL_INTEGRITY_SINCE_KEY), None);
-    assert_eq!(meta(&repo, APPROVAL_ROOT_KEY_ID_KEY), None);
-}

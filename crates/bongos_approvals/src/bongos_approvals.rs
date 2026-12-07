@@ -5,7 +5,7 @@
 //! approval keys' directory. The list is computed again whenever the per-machine record of
 //! project locations changes; a record that cannot be read keeps the last list.
 //!
-//! While `approval_integrity.enforce` is on, the sockets a job could reach the user's session
+//! The sockets a job could reach the user's session
 //! through are hidden from sandboxed jobs ([`sandbox::hidden`]): the engine host sockets'
 //! directory, the session bus and the keyring's directory. Turning it off hides nothing again.
 //!
@@ -21,7 +21,7 @@ use bongos_project_repo::{Location, RepositoryLocations};
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _};
-use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
+use settings::{SettingsContent, SettingsStore};
 
 pub mod approvers;
 pub mod grants;
@@ -101,23 +101,25 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<
     std::fs::File::open(dir)?.sync_all()
 }
 
-/// The `approval_integrity` settings this crate reads.
-#[derive(Clone, Debug, PartialEq, RegisterSetting)]
-pub struct ApprovalIntegritySettings {
-    /// Whether approvals are enforced; while on, session sockets are hidden from jobs.
-    pub enforce: bool,
+/// Whether `content` still sets `approval_integrity.enforce`, a removed setting: signed
+/// approvals are always enforced and the value is ignored.
+pub fn sets_removed_enforce(content: &SettingsContent) -> bool {
+    content
+        .approval_integrity
+        .as_ref()
+        .is_some_and(|settings| settings.enforce.is_some())
 }
 
-impl Settings for ApprovalIntegritySettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        Self {
-            enforce: content
-                .approval_integrity
-                .as_ref()
-                .and_then(|settings| settings.enforce)
-                .unwrap_or(false),
-        }
+/// Logs a warning when `content` still sets the removed `approval_integrity.enforce`. Returns
+/// whether it did.
+pub fn warn_about_ignored_enforce(content: &SettingsContent) -> bool {
+    let present = sets_removed_enforce(content);
+    if present {
+        log::warn!(
+            "settings: `approval_integrity.enforce` is ignored; signed approvals are always enforced. Remove it from your settings file."
+        );
     }
+    present
 }
 
 /// The directory of the engine host sockets below the per-machine state directory.
@@ -186,19 +188,14 @@ pub fn protected_after_read<E: std::fmt::Display>(
     }
 }
 
-/// The paths hidden from sandboxed jobs. Nothing while `enforce` is off. Otherwise the hosts
-/// directory below `state_dir`; the session bus, by the path of a `unix:path=` entry of
+/// The paths hidden from sandboxed jobs: the hosts directory below `state_dir`; the session bus, by the path of a `unix:path=` entry of
 /// `session_bus_address`, else `bus` in `runtime_dir`; and `keyring` in `runtime_dir`. With no
 /// `runtime_dir` only the hosts directory and a bus named by its path are hidden.
 pub fn hidden_paths(
     state_dir: &Path,
     session_bus_address: Option<&str>,
     runtime_dir: Option<&Path>,
-    enforce: bool,
 ) -> Vec<PathBuf> {
-    if !enforce {
-        return Vec::new();
-    }
     let mut paths = vec![hosts_dir(state_dir)];
     let bus_paths = session_bus_address.map(bus_paths).unwrap_or_default();
     if bus_paths.is_empty() {
@@ -274,18 +271,28 @@ impl Dirs {
         protected::set(list);
     }
 
-    /// Replaces the hidden paths for `enforce`, making the hosts directory when it is hidden.
-    fn apply_hidden(&self, enforce: bool) {
+    /// Replaces the hidden paths, making the hosts directory.
+    fn apply_hidden(&self) {
         let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from);
-        let hidden = hidden_paths(&self.state, bus.as_deref(), runtime.as_deref(), enforce);
-        if enforce && let Err(error) = make_private_dir(&hosts_dir(&self.state)) {
+        let hidden = hidden_paths(&self.state, bus.as_deref(), runtime.as_deref());
+        if let Err(error) = make_private_dir(&hosts_dir(&self.state)) {
             log::error!("approvals: cannot make the engine host sockets' directory: {error}");
         }
         sandbox::hidden::set(hidden);
     }
+}
+
+/// Warns once per appearance when the user's settings file sets the removed enforce setting.
+fn check_removed_enforce(cx: &App, warned: &mut bool) {
+    let user = cx.global::<SettingsStore>().raw_user_settings();
+    let now = user.is_some_and(|user| sets_removed_enforce(&user.content));
+    if now && !*warned {
+        user.map(|user| warn_about_ignored_enforce(&user.content));
+    }
+    *warned = now;
 }
 
 /// Makes `dir` (and its parents), owner-only on unix.
@@ -326,22 +333,17 @@ pub fn register_verifiers(data_dir: &Path) {
 }
 
 /// Keeps the lists current in a running app: the protected locations whenever the record of
-/// project locations changes, the hidden paths whenever `approval_integrity.enforce` changes.
+/// project locations changes. The hidden paths are set once; a leftover `approval_integrity.enforce`
+/// in the user's settings is warned about and ignored.
 /// Needs the settings store and the global [`Fs`].
 pub fn watch(cx: &mut App) {
     let dirs = Arc::new(Dirs::of_process());
 
-    let mut enforce = ApprovalIntegritySettings::get_global(cx).enforce;
-    dirs.apply_hidden(enforce);
-    let settings_dirs = dirs.clone();
-    cx.observe_global::<SettingsStore>(move |cx| {
-        let now = ApprovalIntegritySettings::get_global(cx).enforce;
-        if now != enforce {
-            enforce = now;
-            settings_dirs.apply_hidden(now);
-        }
-    })
-    .detach();
+    dirs.apply_hidden();
+    let mut warned = false;
+    check_removed_enforce(cx, &mut warned);
+    cx.observe_global::<SettingsStore>(move |cx| check_removed_enforce(cx, &mut warned))
+        .detach();
 
     let fs = <dyn Fs>::global(cx);
     cx.background_spawn(async move {

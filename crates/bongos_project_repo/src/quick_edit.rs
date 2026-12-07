@@ -628,7 +628,6 @@ impl ProjectRepo {
                 &signed,
                 line,
                 now,
-                true,
             )
             .await?;
         if let Some(refused) = refused {

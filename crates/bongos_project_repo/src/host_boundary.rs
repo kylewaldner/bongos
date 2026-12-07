@@ -176,9 +176,7 @@ impl HostBoundary {
                     )
                 });
                 let grant = grant(person, peer);
-                if self.repo.approval_integrity_enforced()
-                    && let Some(grant) = grant
-                {
+                if let Some(grant) = grant {
                     // The host never signs: the person's edit waits for the line the window
                     // signs over the statement, and nothing of it is written until then.
                     let (token, statement) = self

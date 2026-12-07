@@ -67,25 +67,6 @@ impl ProjectRepositorySettings {
     }
 }
 
-/// The `approval_integrity` settings the landing check reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
-pub struct ApprovalIntegritySettings {
-    /// Whether only approval rows whose signature verifies count.
-    pub enforce: bool,
-}
-
-impl Settings for ApprovalIntegritySettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        Self {
-            enforce: content
-                .approval_integrity
-                .as_ref()
-                .and_then(|integrity| integrity.enforce)
-                .unwrap_or(false),
-        }
-    }
-}
-
 impl Settings for ProjectRepositorySettings {
     fn from_settings(content: &SettingsContent) -> Self {
         let settings = content

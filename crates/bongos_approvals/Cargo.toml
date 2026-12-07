@@ -39,6 +39,7 @@ bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 libc.workspace = true
 serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }
 sqlez.workspace = true
 tempfile.workspace = true
 util.workspace = true

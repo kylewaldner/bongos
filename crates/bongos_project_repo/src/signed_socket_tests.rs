@@ -34,7 +34,6 @@ fn verified_window() -> PeerIdentity {
 fn host(root: &TempDir) -> ProjectRepo {
     let host = bare_fixture_project(root);
     host.set_approval_signer(None);
-    host.set_approval_integrity_enforced(true);
     host.set_clock(Arc::new(start));
     host
 }
@@ -42,7 +41,6 @@ fn host(root: &TempDir) -> ProjectRepo {
 /// A window of another process on `host`'s project, verified by the host, enforcing too.
 fn window(host: &ProjectRepo) -> ProjectRepo {
     let window = client_of(host, verified_window(), start());
-    window.set_approval_integrity_enforced(true);
     window
 }
 
@@ -154,12 +152,7 @@ fn a_valid_signed_line_for_another_change_is_refused() {
     let rows = host.approvals(&second).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].signed, None);
-    // With signed approvals not enforced, the line is still refused and nothing is written.
-    host.set_approval_integrity_enforced(false);
-    assert_eq!(send(&boundary), NEEDS_A_SIGNED_APPROVAL);
-    assert_eq!(host.approvals(&second).unwrap().len(), 1);
 
-    host.set_approval_integrity_enforced(true);
     waits_for_a_person(&host, &second, engine_request("agent", &agent));
     assert_eq!(main_commit(&host), before);
 }
