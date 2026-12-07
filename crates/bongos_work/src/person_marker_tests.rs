@@ -37,6 +37,9 @@ const ALLOWED: &[&str] = &[
     "bongos_notes/src/move_commands.rs",
     // Enter on Start of the review start dialog skips `prepare` as the person who pressed it.
     "bongos_review/src/start_dialog.rs",
+    // `y` to the question after `review: submit` marks the review todo done as the person who
+    // answered it.
+    "bongos_review/src/submit.rs",
     // The note edit actions write the note as the person who pressed the key.
     "bongos_notes/src/edit_commands.rs",
 ];
