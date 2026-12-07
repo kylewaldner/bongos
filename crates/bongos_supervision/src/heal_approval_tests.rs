@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bongos_project_repo::{
-    ApprovalHook, ApprovalInput, ApprovalOpinion, ApprovalPolicy, AutomaticRule, Location,
-    RepositoryLocations, StateApplyHooks, StateStore,
+    ApprovalInput, ApprovalOpinion, ApprovalPolicy, AutomaticRule, Location, RepositoryLocations,
+    StateApplyHooks, StateStore,
 };
 use bongos_project_repo_model::checks::{Judgment, LiveFacts, judge};
 use bongos_project_repo_model::{
