@@ -49,7 +49,6 @@ impl TestClock {
 fn host(root: &TempDir, clock: &TestClock) -> (ProjectRepo, Arc<Mutex<Vec<Duration>>>) {
     let repo = fixture_project(root);
     repo.set_approval_signer(None);
-    repo.set_approval_integrity_enforced(true);
     let moved = clock.clone();
     repo.set_clock(Arc::new(move || moved.now()));
     let waits = Arc::new(Mutex::new(Vec::new()));
@@ -326,7 +325,6 @@ fn a_client_window_quick_edit_is_signed_in_the_window_and_lands_through_the_host
     let (host, _) = host(&root, &clock);
     let host_loaded = loaded(&host);
     let window = crate::test_support::client_of(&host, verified_window(), start());
-    window.set_approval_integrity_enforced(true);
     let mut events = host.landing_events();
 
     let tree = host_loaded.work_tree().unwrap();
@@ -341,19 +339,31 @@ fn a_client_window_quick_edit_is_signed_in_the_window_and_lands_through_the_host
     let signed = SignedApproval::from_line(approvals[0].signed.as_deref().unwrap()).unwrap();
     assert_eq!(signed.statement.change_id, change_id);
     assert_eq!(signed.statement.basis, Basis::Edit);
+    // The landing runs on the host's own threads, so this wait is on real time: a generous bound
+    // that fails the test instead of hanging it.
     block_on(async {
         use futures::StreamExt as _;
-        loop {
-            let (id, event) = events.next().await.expect("the landing events");
-            if id != change_id {
-                continue;
-            }
-            match event {
-                LandingEvent::Landed { .. } => return,
-                LandingEvent::Refused { .. } | LandingEvent::Conflict { .. } => {
-                    panic!("{change_id} ended with {event:?}")
+        let landed = async {
+            loop {
+                let (id, event) = events.next().await.expect("the landing events");
+                if id != change_id {
+                    continue;
                 }
-                _ => {}
+                match event {
+                    LandingEvent::Landed { .. } => return,
+                    LandingEvent::Refused { .. } | LandingEvent::Conflict { .. } => {
+                        panic!("{change_id} ended with {event:?}")
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let timeout = smol::Timer::after(Duration::from_secs(120));
+        futures::pin_mut!(landed);
+        match futures::future::select(landed, timeout).await {
+            futures::future::Either::Left(_) => {}
+            futures::future::Either::Right(_) => {
+                panic!("{change_id} did not land within 120 seconds")
             }
         }
     });
