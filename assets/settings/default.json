@@ -2777,6 +2777,8 @@
     "append_limit_mb": 64,
     // A scratch buffer with more characters than this is named in the quit notice.
     "quit_notice_chars": 200,
+    // Whether saving a scratch buffer asks for a name and keeps it as a note.
+    "save_flow": false,
   },
   // Settings for the Work view: projects and tasks kept as files under ~/.bongos.
   "work": {
