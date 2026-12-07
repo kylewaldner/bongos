@@ -47,7 +47,7 @@ use crate::note_blocks::{
 };
 use crate::notes_file::{NotesFile, NotesFileError, NotesFileEvent};
 use crate::settings::ReviewSettings;
-use crate::store::PrData;
+use crate::store::{PrData, PrSession};
 use crate::surface::RevealTarget;
 use crate::view::ReviewView;
 use crate::writes::PROMPT_HOST;
@@ -1018,12 +1018,29 @@ impl DiffSurface {
         let Some(index) = self.note_near_cursor(&doc, false, cx) else {
             return Some(Err("There is no note here to post.".to_string()));
         };
+        note_post_at(notes, index, &self.session, clock, cx)
+    }
+}
+
+/// The post of the note at `index` of `notes`, a note of the pull request of `session`, or why
+/// it cannot be posted now (checked before any question). `None` when there is no note at
+/// `index`. The note is not marked yet: the write's [`Write::prepare`] marks it `posting <time>`
+/// (time from `clock`) once `y` was answered. Draft and checked notes are posted alike.
+pub(crate) fn note_post_at(
+    notes: Entity<NotesFile>,
+    index: usize,
+    session: &Entity<PrSession>,
+    clock: Arc<dyn Clock>,
+    cx: &App,
+) -> Option<Result<NotePost, String>> {
+    {
+        let doc = notes.read(cx).doc();
         let (note, note_ref) = (doc.note(index)?, doc.note_ref(index)?);
-        let data = self.session.read(cx).data();
+        let data = session.read(cx).data();
         if let Some(reason) = post_refusal(note, data.as_deref()) {
             return Some(Err(reason));
         }
-        let key = self.session.read(cx).key().clone();
+        let key = session.read(cx).key().clone();
         let name = match note.id() {
             Some(id) => id.to_string(),
             None => format!("#{index} {}", note.heading()),
@@ -1107,6 +1124,18 @@ pub(crate) fn post_note(
         }
         Some(Ok(post)) => post,
     };
+    post_prepared(post, workspace, window, cx).detach();
+}
+
+/// Asks the question of `post` and, on `y`, posts it once and records the outcome in the note,
+/// as [`post_note`] describes; refusals, failures and the address are shown as toasts. The task
+/// ends once the note was updated.
+pub(crate) fn post_prepared(
+    post: NotePost,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<()> {
     let NotePost {
         write,
         notes,
@@ -1167,7 +1196,6 @@ pub(crate) fn post_note(
             show(message, cx);
         }
     })
-    .detach();
 }
 
 /// The note a local command acts on: the nearest to the cursor.
