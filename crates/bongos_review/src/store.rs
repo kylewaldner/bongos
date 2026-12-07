@@ -273,6 +273,19 @@ impl PrSession {
         &self.key
     }
 
+    /// Replaces the copy, for tests of the views.
+    #[cfg(test)]
+    pub(crate) fn set_data_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
+        self.data = Some(Arc::new(data));
+        cx.emit(PrSessionEvent::Updated);
+        cx.notify();
+    }
+
+    /// The project's clone of the pull request's repository, or `None` for the mirror.
+    pub fn repository(&self) -> Option<&PathBuf> {
+        self.repository.as_ref()
+    }
+
     /// The last good copy, from a refresh or the cache.
     pub fn data(&self) -> Option<Arc<PrData>> {
         self.data.clone()

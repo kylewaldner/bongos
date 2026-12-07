@@ -3335,6 +3335,8 @@ dependencies = [
  "futures 0.3.32",
  "gpui",
  "log",
+ "markdown",
+ "menu",
  "paths",
  "project",
  "release_channel",
