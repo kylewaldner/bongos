@@ -1635,7 +1635,7 @@
   },
   {
     // The diff of the Review tab: RET on a collapsed file's placeholder line loads the file.
-    "context": "ReviewDiff > Editor",
+    "context": "ReviewDiff > Editor && !ReviewInput",
     "bindings": {
       "enter": "review::LoadFile",
     },

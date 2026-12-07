@@ -169,6 +169,15 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `repository::ShowTrees` (`f shift-l r`) | `ctrl-c f shift-l r` / `ctrl-c f shift-l r` | `ctrl-k b f shift-l r`, `space f shift-l r` / `cmd-k b f shift-l r`, `space f shift-l r` | `ctrl-k b f shift-l r` / `cmd-k b f shift-l r` |
 
+## review
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `review::AddNote` (`r a`) | `ctrl-c r a` / `ctrl-c r a` | `ctrl-k b r a`, `space r a` / `cmd-k b r a`, `space r a` | `ctrl-k b r a` / `cmd-k b r a` |
+| `review::AddPrNote` (`r shift-a`) | `ctrl-c r shift-a` / `ctrl-c r shift-a` | `ctrl-k b r shift-a`, `space r shift-a` / `cmd-k b r shift-a`, `space r shift-a` | `ctrl-k b r shift-a` / `cmd-k b r shift-a` |
+| `review::CancelInput` (`ctrl-k`, in `ReviewInput`) | `ctrl-c ctrl-k` / `ctrl-c ctrl-k` | `ctrl-k b ctrl-k`, `space ctrl-k` / `cmd-k b ctrl-k`, `space ctrl-k` | `ctrl-k b ctrl-k` / `cmd-k b ctrl-k` |
+| `review::SaveInput` (`ctrl-c`, in `ReviewInput`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
+
 ## scratch
 
 | Command | Emacs | Vim | VS Code |
