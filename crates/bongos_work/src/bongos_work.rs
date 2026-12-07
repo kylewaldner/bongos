@@ -73,6 +73,7 @@ pub use overview::{
     old_root_tasks,
 };
 pub use panel::{WorkPanel, init_panel, task_at_point};
+pub use projects::{ProjectRef, create_quick, new_project_then};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, register_project_repo, register_project_repo_following,
@@ -241,6 +242,8 @@ mod panel_tests;
 mod person_marker_tests;
 #[cfg(test)]
 mod privacy_tests;
+#[cfg(test)]
+mod projects_tests;
 #[cfg(test)]
 mod rebase_tests;
 #[cfg(test)]
