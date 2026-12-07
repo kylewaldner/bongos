@@ -57,7 +57,6 @@ impl ApprovalSigner for DamagingSigner {
 fn a_signed_approval_lands_while_enforced() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
 
     let row = approve(&repo, &change_id);
@@ -77,10 +76,22 @@ fn a_planted_unsigned_row_waits_and_names_the_claimed_approver() {
     let repo = bare_fixture_project(&root);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
     // A row written with no signature, as anything that can write the store could.
-    repo.set_approval_signer(None);
-    assert_eq!(approve(&repo, &change_id).signed, None);
+    // The host keeps a verified window's claim that carries no signed line as an unsigned row.
+    let window = crate::PeerIdentity::for_test(4242, crate::ClientKind::Window, true);
+    let claim = crate::RepoCommand::Approve {
+        change_id: change_id.clone(),
+        person: crate::PersonClaim {
+            name: person().name,
+        },
+        basis: bongos_project_repo_model::checks::ApprovalBasis::PersonApprove,
+        signed: None,
+    };
+    assert!(
+        block_on(crate::HostBoundary::new(repo.clone()).accept_now(claim, &window, start()))
+            .is_err()
+    );
+    assert_eq!(repo.approvals(&change_id).unwrap()[0].signed, None);
 
-    repo.set_approval_integrity_enforced(true);
     let reason = waits_for_a_person(&repo, &change_id, engine_request("agent", &agent));
     assert_eq!(
         reason,
@@ -96,7 +107,6 @@ fn a_planted_unsigned_row_waits_and_names_the_claimed_approver() {
 fn a_row_whose_signature_does_not_match_waits() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     repo.set_approval_signer(Some(Arc::new(DamagingSigner)));
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
     assert!(approve(&repo, &change_id).signed.is_some());
@@ -123,7 +133,6 @@ fn a_weaker_approval_lands_and_waits_when_the_policy_refuses_weaker_ones() {
             ..FakeSigner::new()
         })
     };
-    repo.set_approval_integrity_enforced(true);
     repo.set_approval_signer(Some(paired()));
     let (agent, first) = agent_change(&repo, "amber-otter-0001", "alpha");
     approve(&repo, &first);
@@ -165,43 +174,9 @@ fn a_weaker_approval_lands_and_waits_when_the_policy_refuses_weaker_ones() {
 }
 
 #[test]
-fn with_enforce_off_rows_count_as_they_always_did() {
-    let root = TempDir::new().unwrap();
-    let repo = bare_fixture_project(&root);
-    assert!(!repo.approval_integrity_enforced());
-
-    // No rows: the same reason, enforced or not.
-    let author = person();
-    let today = "waiting for approval: no person approved this version of the change; \
-                 run project: approve";
-    for (name, enforce) in [("amber-otter-0001", false), ("bold-wren-0004", true)] {
-        repo.set_approval_integrity_enforced(enforce);
-        let copy = new_copy(&repo, name, &author);
-        add_task(&copy, "alpha", "a1");
-        commit(&repo, &copy, "add alpha");
-        assert_eq!(
-            waits_for_a_person(&repo, &copy.change_id, engine_request("edit", &author)),
-            today
-        );
-    }
-    repo.set_approval_integrity_enforced(false);
-
-    // An unsigned row and a badly signed one count while not enforced.
-    repo.set_approval_signer(None);
-    let (agent, unsigned) = agent_change(&repo, "calm-heron-0002", "beta");
-    assert_eq!(approve(&repo, &unsigned).signed, None);
-    landed(land_now(&repo, &unsigned, &agent));
-    repo.set_approval_signer(Some(Arc::new(DamagingSigner)));
-    let (agent, damaged) = agent_change(&repo, "dry-finch-0003", "gamma");
-    approve(&repo, &damaged);
-    landed(land_now(&repo, &damaged, &agent));
-}
-
-#[test]
 fn an_approval_signed_with_a_retired_key_waits() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     repo.set_approval_verifiers(fake_approvers(|keys| {
         keys[0].retired_at = Some(start() - chrono::Duration::hours(1));
     }));
@@ -264,7 +239,6 @@ fn plant(
 fn a_planted_row_whose_amendments_differ_from_its_signed_statement_waits() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     repo.add_amending_check(Arc::new(edge_and_stamp(1)));
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
     // The person signed the author part alone, before any amendment existed.
@@ -330,7 +304,6 @@ fn a_planted_row_whose_amendments_differ_from_its_signed_statement_waits() {
 fn a_planted_row_signed_with_a_retired_key_before_it_retired_waits() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let retired_at = start() - chrono::Duration::hours(1);
     repo.set_approval_verifiers(fake_approvers(|keys| {
         keys[0].retired_at = Some(retired_at);
@@ -362,7 +335,6 @@ fn a_planted_row_signed_with_a_retired_key_before_it_retired_waits() {
 fn a_key_retired_while_the_change_waits_no_longer_verifies_its_approval() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let retired_at = start() + chrono::Duration::hours(1);
     repo.set_approval_verifiers(fake_approvers(|keys| {
         keys[0].retired_at = Some(retired_at);
@@ -410,7 +382,6 @@ fn a_key_retired_while_the_change_waits_no_longer_verifies_its_approval() {
 fn with_no_signer_approving_returns_the_statement_to_sign_and_writes_no_row() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
 
     repo.set_approval_signer(None);
@@ -475,7 +446,6 @@ fn with_no_signer_approving_returns_the_statement_to_sign_and_writes_no_row() {
 fn a_signed_approval_still_counts_after_its_change_is_rebased() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
     let row = approve(&repo, &change_id);
     let before = main_commit(&repo);

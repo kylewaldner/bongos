@@ -130,10 +130,8 @@ fn verify(
         window,
         cx,
     );
-    let caveat = crate::approval_rows::approval_caveat(
-        &repo,
-        crate::approval_rows::agent_steps_confined(cx),
-    );
+    let caveat =
+        crate::approval_rows::approval_caveat(crate::approval_rows::agent_steps_confined(cx));
     let progress = shown.clone();
     let walking = cx.background_spawn(async move {
         // Dropped when the walk ends, even if the window that started it is gone.

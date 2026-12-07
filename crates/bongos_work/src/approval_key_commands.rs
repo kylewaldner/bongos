@@ -1,15 +1,21 @@
 //! The approval key commands: a person at a window shows the line naming this machine's approval
 //! key, pastes another machine's line to trust its key, enrolls this machine's key as the root,
 //! re-enrolls the root, and retires a key. `project: confirm pairing` signs, on this machine, an
-//! approval another machine without a key store asked for. All are unbound; the work lives in
-//! `bongos_approvals::window` and `bongos_approvals::pairing`.
+//! approval another machine without a key store asked for. `project: grant approval` and
+//! `project: revoke approval grant` pick a scope, or a live grant, and sign or revoke it. The
+//! work lives in `bongos_approvals::window`, `bongos_approvals::pairing` and
+//! `bongos_approvals::grants`.
 
 use std::any::TypeId;
 use std::rc::Rc;
 
+use bongos_approvals::grants::{
+    self, GRANT_PAIRING_OFFER, GrantError, GrantRequest, OpenChange, RevokeMenu, SystemClock,
+};
 use bongos_approvals::pairing::{self, ConfirmScreen};
 use bongos_approvals::window::{self as approval_keys, Enrollment, Retired, Trusted};
 use bongos_approvals_model::ApprovalStatement;
+use bongos_project_repo::ChangeFilter;
 use gpui::{App, AppContext as _, ClipboardItem, Context, Task, Window};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -18,6 +24,7 @@ use crate::actions::project;
 use crate::commands::{keyboard_author, keyboard_context, show_toast};
 use crate::modals;
 use crate::project_repos::open_repos;
+use crate::working_copy_commands::with_repo;
 
 pub fn register(workspace: &mut Workspace) {
     workspace
@@ -38,6 +45,12 @@ pub fn register(workspace: &mut Workspace) {
         })
         .register_action(|w, _: &project::ConfirmPairing, window, cx| {
             confirm_pairing(w, window, cx)
+        })
+        .register_action(|w, _: &project::GrantApproval, window, cx| {
+            with_repo(w, window, cx, grant_approval)
+        })
+        .register_action(|w, _: &project::RevokeApprovalGrant, window, cx| {
+            with_repo(w, window, cx, revoke_approval_grant)
         });
 }
 
@@ -50,6 +63,8 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project::ReEnrollApprovalRoot>(),
         TypeId::of::<project::RetireApprovalKey>(),
         TypeId::of::<project::ConfirmPairing>(),
+        TypeId::of::<project::GrantApproval>(),
+        TypeId::of::<project::RevokeApprovalGrant>(),
     ]
 }
 
@@ -249,19 +264,22 @@ fn re_enroll_approval_root(_: &mut Workspace, window: &mut Window, cx: &mut Cont
         match re_enrolling.await {
             Ok(re_enrolled) => {
                 let mut message = format!(
-                    "The approval root {} is now the pinned root",
+                    "The approval root {} is enrolled as the trusted root",
                     re_enrolled.root_key_id
                 );
                 let Some(previous) = re_enrolled.previous.as_deref() else {
                     return message;
                 };
                 for repo in &repos {
-                    if let Err(error) = repo.repin_approval_root(previous, &re_enrolled.root_key_id)
-                    {
-                        message.push_str(&format!(
-                            "; the project {} keeps its pinned root: {error:#}",
-                            repo.location().id
-                        ));
+                    let project = &repo.location().id;
+                    match repo.repin_approval_root(previous, &re_enrolled.root_key_id) {
+                        Ok(true) => message.push_str(&format!("; the project {project} pins it")),
+                        Ok(false) => message.push_str(&format!(
+                            "; the project {project} keeps its pinned root, which is not the previous one"
+                        )),
+                        Err(error) => message.push_str(&format!(
+                            "; the project {project} keeps its pinned root: {error:#}"
+                        )),
                     }
                 }
                 message
@@ -310,6 +328,169 @@ fn retire_approval_key(
                 }
             });
             toast_when_done(message, window, cx);
+        }),
+        window,
+        cx,
+    );
+}
+
+/// `project: grant approval`: the person picks what to grant (one open change, or every change by
+/// a person or an agent), signs the grant with this machine's key and the host takes it. With no
+/// key for the person here, offers to pair instead.
+fn grant_approval(
+    repo: bongos_project_repo::ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let open: Vec<OpenChange> = repo
+        .changes(&ChangeFilter::default())
+        .log_err()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| OpenChange {
+            change_id: row.change_id,
+            name: row.name,
+        })
+        .collect();
+    let options = grants::scope_options(&open, None);
+    let labels = options.iter().map(|option| option.label.clone()).collect();
+    modals::pick(
+        workspace,
+        "Grant approval for",
+        labels,
+        0,
+        Box::new(move |index, _, window, cx| {
+            let Some(option) = options.get(index) else {
+                return;
+            };
+            let mut person = keyboard_context(window, cx);
+            let approver = person.author.name.clone();
+            let Some(marker) = person.take_attestation() else {
+                no_person_at_keyboard(window, cx);
+                return;
+            };
+            let grant_id = match grants::fresh_grant_id() {
+                Ok(grant_id) => grant_id,
+                Err(error) => {
+                    toast_when_done(
+                        Task::ready(format!("Cannot make a grant id: {error}")),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+            };
+            let request = GrantRequest {
+                grant_id,
+                project_id: repo.location().id.clone(),
+                approver,
+                scope: option.scope.clone(),
+                expires_at: None,
+            };
+            let label = option.label.clone();
+            let granting = grants::grant_approval_in_window(marker, repo, request, cx);
+            cx.spawn_in(window, async move |workspace, cx| match granting.await {
+                Ok(signed) => {
+                    let message = format!(
+                        "Granted approval ({label}) until {}",
+                        signed
+                            .grant
+                            .expires_at
+                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                    );
+                    workspace
+                        .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                        .log_err();
+                }
+                Err(GrantError::OfferPairing) => {
+                    workspace
+                        .update_in(cx, |workspace, window, cx| {
+                            offer_grant_pairing(workspace, window, cx)
+                        })
+                        .log_err();
+                }
+                Err(error) => {
+                    let message = format!("Cannot grant approval: {error}");
+                    workspace
+                        .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                        .log_err();
+                }
+            })
+            .detach();
+        }),
+        window,
+        cx,
+    );
+}
+
+/// This machine has no approval key for the person, so it cannot sign a grant: offers the pairing
+/// flow, which starts at showing this machine's approval key (the line to trust on a machine that
+/// holds the person's key, with `project: trust approval key`). Declining does nothing.
+fn offer_grant_pairing(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    modals::pick(
+        workspace,
+        GRANT_PAIRING_OFFER,
+        vec!["Yes, pair this machine".to_string(), "No".to_string()],
+        1,
+        Box::new(|choice, _, window, cx| {
+            if choice == 0 {
+                window.dispatch_action(Box::new(project::ShowApprovalKey), cx);
+            }
+        }),
+        window,
+        cx,
+    );
+}
+
+/// `project: revoke approval grant`: the person picks one of the project's live grants and it is
+/// revoked on the host. With none live it says so.
+fn revoke_approval_grant(
+    repo: bongos_project_repo::ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let live = match grants::read_live_grants(&repo, &SystemClock) {
+        Ok(live) => live,
+        Err(error) => {
+            return show_toast(
+                workspace,
+                format!("Cannot read the approval grants: {error:#}"),
+                cx,
+            );
+        }
+    };
+    let live = match grants::revoke_menu(live) {
+        RevokeMenu::Empty(message) => return show_toast(workspace, message.to_string(), cx),
+        RevokeMenu::Pick(live) => live,
+    };
+    let labels = live.iter().map(|grant| grant.label()).collect();
+    modals::pick(
+        workspace,
+        "Revoke which approval grant",
+        labels,
+        0,
+        Box::new(move |index, _, window, cx| {
+            let Some(grant) = live.get(index) else {
+                return;
+            };
+            let revoking =
+                grants::revoke_approval_grant_in_window(repo, grant.grant_id.clone(), cx);
+            cx.spawn_in(window, async move |workspace, cx| {
+                let message = match revoking.await {
+                    Ok(()) => "Revoked the approval grant".to_string(),
+                    Err(error) => format!("Cannot revoke the approval grant: {error}"),
+                };
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                    .log_err();
+            })
+            .detach();
         }),
         window,
         cx,

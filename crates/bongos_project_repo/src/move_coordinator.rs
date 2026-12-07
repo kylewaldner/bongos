@@ -62,13 +62,11 @@ pub(crate) enum Claimed {
     Stale,
 }
 
-/// What a person's confirmation of a move brings: the person, and, for each project whose
-/// approvals are enforced, the one-shot grant the person signed of the move's two changes, whose
+/// What a person's confirmation of a move brings: for each project, the one-shot grant the person signed of the move's two changes, whose
 /// ids (`planned_changes`: the source's removal, then the target's addition) were chosen for it.
 /// Empty when no person confirmed the move.
 #[derive(Default)]
 pub(crate) struct Confirmation {
-    person: Option<String>,
     planned_changes: Vec<String>,
     grants: Vec<SignedGrant>,
 }
@@ -79,10 +77,6 @@ pub struct MoveCoordinator {
     target: ProjectRepo,
     move_id: String,
     author: Author,
-    /// The person who confirmed the move at a window, in this process only: each side's landing
-    /// is that person's own change. A coordinator rebuilt after a restart has none, and a
-    /// person's side waits for `project: approve`.
-    person: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -348,15 +342,13 @@ impl MoveCoordinator {
         let (planned_changes, grants) =
             Self::sign_move_grants(source, target, &person, None, Utc::now()).await?;
         Ok(Confirmation {
-            person: Some(person),
             planned_changes,
             grants,
         })
     }
 
     /// The change ids (`changes`, or two new ones) and the grants `person` signs of them, one for
-    /// each of `source` and `target` whose approvals are enforced (none when neither is), at the
-    /// source's clock (`now` when it has none).
+    /// each of `source` and `target`, at the source's clock (`now` when it has none).
     async fn sign_move_grants(
         source: &ProjectRepo,
         target: &ProjectRepo,
@@ -364,17 +356,10 @@ impl MoveCoordinator {
         changes: Option<Vec<String>>,
         now: DateTime<Utc>,
     ) -> Result<(Vec<String>, Vec<SignedGrant>)> {
-        let enforced: Vec<&ProjectRepo> = [source, target]
-            .into_iter()
-            .filter(|repo| repo.approval_integrity_enforced())
-            .collect();
-        if enforced.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
-        }
         let changes = changes.unwrap_or_else(|| vec![new_id(), new_id()]);
         let now = source.engine.clock_or(now);
         let mut grants = Vec::new();
-        for repo in enforced {
+        for repo in [source, target] {
             grants.push(repo.sign_changes_grant(person, &changes, now).await?);
         }
         Ok((changes, grants))
@@ -453,7 +438,6 @@ impl MoveCoordinator {
             target: target.clone(),
             move_id: move_id.clone(),
             author,
-            person: confirmation.person.clone(),
         };
         // Each side's landing stores its grant again before it lands, so one not stored here
         // (a write that failed, a crash) is stored then.
@@ -489,7 +473,6 @@ impl MoveCoordinator {
             target: target.clone(),
             move_id: move_id.to_string(),
             author: record.author,
-            person: None,
         })
     }
 
@@ -525,15 +508,10 @@ impl MoveCoordinator {
         Ok(())
     }
 
-    /// What the landing of a side of the move in `repo` presents for the person who confirmed it.
-    /// While `repo`'s approvals are enforced, nothing: the grant the person signed at the
+    /// Readies the landing of a side of the move in `repo`: the grant the person signed at the
     /// confirmation (stored again here) stands in for the person at the landing check, and with
-    /// none that covers the change it waits. Otherwise the person who confirmed the move in this
-    /// process approves both of its changes as their own, signed here when this process can sign.
-    fn side_grant(&self, repo: &ProjectRepo, now: DateTime<Utc>) -> Result<Option<PersonGrant>> {
-        if !repo.approval_integrity_enforced() {
-            return Ok(self.person.clone().map(PersonGrant::attested));
-        }
+    /// none that covers the change it waits.
+    fn ready_side(&self, repo: &ProjectRepo, now: DateTime<Utc>) -> Result<()> {
         let record = self.record()?;
         for signed in self.move_grants(&record, repo) {
             repo.store_signed_grant(&signed)?;
@@ -541,12 +519,11 @@ impl MoveCoordinator {
         if let Some(reason) = self.confirmation_request(now)? {
             log::info!("{reason}");
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Why the move asks the person who confirmed it to confirm it again (see [`Self::reconfirm`]),
-    /// at `now` on the projects' clocks: a side that has not landed, in a project whose approvals
-    /// are enforced, has no grant of the move that covers its change, because the grant lapsed
+    /// at `now` on the projects' clocks: a side that has not landed has no grant of the move that covers its change, because the grant lapsed
     /// or was revoked. `None` when nothing is asked, and for a move no person confirmed, which
     /// waits for `project: approve`.
     pub fn confirmation_request(&self, now: DateTime<Utc>) -> Result<Option<String>> {
@@ -565,9 +542,6 @@ impl MoveCoordinator {
             _ => Vec::new(),
         };
         for (repo, change) in pending {
-            if !repo.approval_integrity_enforced() {
-                continue;
-            }
             let at = repo.engine.clock_or(now);
             let revoked = repo.revoked_grants()?;
             let covered = change.as_ref().is_some_and(|change_id| {
@@ -593,7 +567,7 @@ impl MoveCoordinator {
     }
 
     /// The person whose context `ctx` is confirms the move again: a new one-shot grant of the
-    /// move's two changes, signed now for each project whose approvals are enforced, replaces the
+    /// move's two changes, signed now for each project, replaces the
     /// lapsed one in the move's row and is stored, and the landings waiting for it are judged
     /// again. Refused unless `ctx` still holds the attestation of a person at a window. A signer
     /// that is missing or fails ends it with its error, and nothing is written.
@@ -615,12 +589,6 @@ impl MoveCoordinator {
         };
         let (changes, grants) =
             Self::sign_move_grants(&self.source, &self.target, &person, changes, now).await?;
-        if grants.is_empty() {
-            bail!(
-                "move {} needs no new confirmation: approvals are not enforced in its projects",
-                self.move_id
-            );
-        }
         let lines: Vec<String> = grants.iter().map(SignedGrant::to_line).collect();
         let planned = if record.source_change.is_none() {
             changes
@@ -961,9 +929,9 @@ impl MoveCoordinator {
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
         loop {
-            let grant = self.side_grant(repo, now)?;
+            self.ready_side(repo, now)?;
             let result = repo
-                .land_granted(change_id, request.clone(), grant, now)
+                .land_granted(change_id, request.clone(), None, now)
                 .await?;
             if !matches!(&result, LandingResult::NoVerdict { reason } if reason == ALREADY_LANDING)
             {

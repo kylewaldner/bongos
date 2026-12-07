@@ -29,9 +29,21 @@ use crate::{
     ROOT_CHANGED_SINCE_FIRST_LANDING, SplitResolution, StateApplyHooks,
 };
 
+/// Starts evidence at `at`, as the first landing with evidence does.
+fn start_evidence_at(repo: &ProjectRepo, at: DateTime<Utc>) {
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.set_meta(
+                crate::integrity::APPROVAL_INTEGRITY_SINCE_KEY,
+                &at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            )
+        })
+        .unwrap();
+}
+
 fn enforced_project(root: &TempDir) -> ProjectRepo {
     let repo = bare_fixture_project(root);
-    repo.set_approval_integrity_enforced(true);
     repo
 }
 
@@ -143,8 +155,9 @@ fn a_pre_feature_landing_groups_apart_and_does_not_fail() {
     without_squash(&repo);
     let old = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
     set_evidence(&repo, &old, None);
+    // Evidence started with the second landing, an hour later.
+    start_evidence_at(&repo, start() + Duration::hours(1));
 
-    repo.set_approval_integrity_enforced(true);
     repo.set_land_options(LandOptions::default());
     let new = approved_and_landed(
         &repo,
@@ -530,10 +543,46 @@ fn an_adopted_tip_and_an_intermediate_commit_of_its_range_pass() {
 }
 
 #[test]
+fn an_adoption_row_with_no_signature_fails() {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    let tip = outside_document(&repo, "one.md", "an edit made with git");
+    block_on(repo.check_master()).unwrap();
+    block_on(repo.approve_outside(
+        bongos_project_repo_model::PersonAtKeyboard::for_test(),
+        start(),
+    ))
+    .unwrap();
+    let mut row = repo.adopted_approval(&tip).unwrap().expect("the row");
+    let claimed = row.name.clone();
+    row.signed = None;
+    let value = toml::Value::try_from(&row).unwrap();
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.kv(crate::adoption::ADOPTED_APPROVALS_NAMESPACE)
+                .put(&tip, value.clone())
+        })
+        .unwrap();
+
+    let audit = audit(&repo);
+    assert_eq!(
+        main_entries(&audit),
+        vec![(
+            tip,
+            LandingState::Failing {
+                claimed,
+                reason: "no signature".to_string(),
+            }
+        )]
+    );
+}
+
+#[test]
 fn a_splits_merge_commit_passes_and_one_with_other_parents_fails() {
     let root = TempDir::new().unwrap();
     let (repo, remote) = landed_project(&root, &StateApplyHooks::new());
-    repo.set_approval_integrity_enforced(true);
     let (_old, _new, outside) = split_by_outside_commit(&repo, &remote);
     let merge = block_on(repo.resolve_split(
         SplitResolution::KeepBongos,

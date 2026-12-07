@@ -31,15 +31,10 @@ pub const UNAVAILABLE: &str = "approval state unavailable";
 /// Chat agents are never confined.
 pub const CHAT_AGENTS_CONFINED: bool = false;
 
-/// The caveat the views show beside verified approvals: only while `repo` enforces signed
-/// approvals, and then while an agent that can reach the key may run. `None` leaves every row
-/// as it reads without the caveat.
-pub fn approval_caveat(repo: &ProjectRepo, agent_steps_confined: bool) -> Option<&'static str> {
-    if repo.approval_integrity_enforced() {
-        caveat(agent_steps_confined, CHAT_AGENTS_CONFINED)
-    } else {
-        None
-    }
+/// The caveat the views show beside verified approvals: while an agent that can reach the key
+/// may run. `None` leaves every row as it reads without the caveat.
+pub fn approval_caveat(agent_steps_confined: bool) -> Option<&'static str> {
+    caveat(agent_steps_confined, CHAT_AGENTS_CONFINED)
 }
 
 /// Whether `confinement.agent_steps` is on, as the settings now stand (off by default).
@@ -152,19 +147,14 @@ pub fn history_label_with_caveat(
 pub type ApprovalsByChange = HashMap<String, ApprovalRead>;
 
 /// Reads the approvers of each change in `change_ids` from `repo`, read only. A change the
-/// repository has nothing to show for (signed approvals not enforced, an abandoned change) has no
-/// entry, so its row reads as before. A state that cannot be read is
-/// [`ApprovalRead::Unavailable`], never an approval.
+/// repository has nothing to show for (an abandoned change) has no entry. A state that cannot
+/// be read is [`ApprovalRead::Unavailable`], never an approval.
 pub async fn read_approvals(
     repo: &ProjectRepo,
     change_ids: impl IntoIterator<Item = String>,
     now: DateTime<Utc>,
 ) -> ApprovalsByChange {
     let mut approvals = ApprovalsByChange::new();
-    // Nothing is read while signed approvals are not enforced: every row reads as before.
-    if !repo.approval_integrity_enforced() {
-        return approvals;
-    }
     for change_id in change_ids {
         let read = match repo.change(&change_id) {
             Ok(Some(row)) => match repo.approver_states(&row, now).await {

@@ -476,8 +476,8 @@ impl ProjectRepo {
 
     /// `project: approve` of an outside commit: once its checks passed, it becomes the verified
     /// commit in one state transaction that runs the state apply hooks and records the person's
-    /// approval of the adoption. A hook error or a signer failure adopts nothing; while signed
-    /// approvals are enforced, so does the lack of a signature. Needs a person at the keyboard.
+    /// approval of the adoption. A hook error, a signer failure or the lack of a signature adopts
+    /// nothing. Needs a person at the keyboard.
     /// From a window that does not hold the writer, the adoption is signed here and sent to the
     /// process that does.
     pub async fn approve_outside(

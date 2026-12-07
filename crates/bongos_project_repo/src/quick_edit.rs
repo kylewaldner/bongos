@@ -7,10 +7,9 @@
 //! action; anyone else's waits for `project: approve`. A refused landing drops the staged state,
 //! and a change that did not land is checked out as a working copy for the person to repair.
 //!
-//! A person's quick edit from a window of another process, while signed approvals are enforced,
-//! takes two rounds: the host makes the branch and answers with the statement the person signs
-//! and a token, writing nothing else; the window sends the signed line back with the token, and
-//! the host writes the row, the staged state, the record and the approval in the one
+//! A person's quick edit from a window of another process takes two rounds: the host makes the
+//! branch and answers with the statement the person signs and a token, writing nothing else; the window
+//! sends the signed line back with the token, and the host writes the row, the staged state, the record and the approval in the one
 //! transaction. A token is kept in memory only, and one left unfinished for
 //! [`QUICK_EDIT_APPROVAL_WAIT`] (or finished with a line that is refused) is discarded: its
 //! branch is deleted and nothing was written.
@@ -621,15 +620,7 @@ impl ProjectRepo {
             bail!("the signed approval is not of this quick edit's statement");
         }
         let refused = self
-            .signed_line_refusal(
-                row,
-                ApprovalBasis::PersonEdit,
-                approver,
-                &signed,
-                line,
-                now,
-                true,
-            )
+            .signed_line_refusal(row, ApprovalBasis::PersonEdit, approver, &signed, line, now)
             .await?;
         if let Some(refused) = refused {
             return Err(refused.into());

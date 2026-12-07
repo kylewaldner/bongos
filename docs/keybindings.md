@@ -100,6 +100,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::Revert` (`w g r`) | `ctrl-c w g r` / `ctrl-c w g r` | `ctrl-k b w g r`, `space w g r` / `cmd-k b w g r`, `space w g r` | `ctrl-k b w g r` / `cmd-k b w g r` |
 | `project::ShowChanges` (`w g v`) | `ctrl-c w g v` / `ctrl-c w g v` | `ctrl-k b w g v`, `space w g v` / `cmd-k b w g v`, `space w g v` | `ctrl-k b w g v` / `cmd-k b w g v` |
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
+| `project::VerifyApprovals` (`w g shift-v`) | `ctrl-c w g shift-v` / `ctrl-c w g shift-v` | `ctrl-k b w g shift-v`, `space w g shift-v` / `cmd-k b w g shift-v`, `space w g shift-v` | `ctrl-k b w g shift-v` / `cmd-k b w g shift-v` |
 
 ## prompts
 

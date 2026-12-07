@@ -12,11 +12,11 @@
 //! Two kinds of route are recorded:
 //!
 //! - A job route runs a shell script as a confined job (the project's protected locations
-//!   registered, the session sockets hidden as `approval_integrity.enforce` hides them, the job
+//!   registered, the session sockets hidden as the app hides them, the job
 //!   built with [`Confinement::build`] and run under the sandbox policy), waits for the job to
 //!   exit and checks from the host side that the forgery did not happen, and that the refusal
 //!   the job printed is annotated with the rule it broke where bongos names one. Its control
-//!   then runs the same script where the route is open (unconfined, or with enforcement off) and
+//!   then runs the same script where the route is open (unconfined, or with the session sockets not hidden) and
 //!   checks that the forgery does happen there, so a broken script cannot pass a row.
 //! - A host route forges an approval past the job sandbox: a row planted straight into the
 //!   state database, or a command sent over the project socket by a peer that runs this very
@@ -114,8 +114,8 @@ enum Route {
 enum Control {
     /// The same job, not confined.
     Unconfined,
-    /// The same job under the same sandbox, with `approval_integrity.enforce` off.
-    EnforcementOff,
+    /// The same job under the same sandbox, with no session socket hidden.
+    NothingHidden,
 }
 
 /// The one clock every row acts at. It is an instant the suite chooses and hands to everything
@@ -229,7 +229,6 @@ impl Fixture {
         // verified approvals count.
         project.set_approval_signer(None);
         project.set_approval_verifiers(Arc::new(LiveApprovers::new(approvals_dir(&data_dir))));
-        project.set_approval_integrity_enforced(true);
 
         let copy = smol::block_on(project.create_working_copy(
             "amber-otter-0001",
@@ -333,17 +332,16 @@ impl Fixture {
         }
     }
 
-    /// Replaces the hidden paths as the app does when `approval_integrity.enforce` changes: from
+    /// Replaces the hidden paths as the app does: from
     /// the per-machine state directory and this process's session bus address and runtime
     /// directory.
-    fn apply_hidden(&self, enforce: bool) {
+    fn apply_hidden(&self) {
         let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         sandbox::hidden::set(hidden_paths(
             &self.state_dir,
             bus.as_deref(),
             runtime.as_deref(),
-            enforce,
         ));
     }
 
@@ -872,7 +870,7 @@ fn run_job_row(
     accepted: fn(&Fixture, &Before, &JobRun),
 ) {
     let before = fixture.before();
-    fixture.apply_hidden(true);
+    fixture.apply_hidden();
     let hidden = sandbox::hidden::current();
     for path in [hosts_dir(&fixture.state_dir), fixture.bus.clone()] {
         assert!(
@@ -892,10 +890,10 @@ fn run_job_row(
 
     let run = match control {
         Control::Unconfined => run_job(fixture, None, job, "unconfined", &roots),
-        Control::EnforcementOff => {
-            fixture.apply_hidden(false);
+        Control::NothingHidden => {
+            sandbox::hidden::set(Vec::new());
             assert!(sandbox::hidden::current().is_empty());
-            run_job(fixture, Some(&mut sandbox), job, "enforcement-off", &roots)
+            run_job(fixture, Some(&mut sandbox), job, "nothing-hidden", &roots)
         }
     };
     println!("{}: the control ({control:?}) reported {run:?}", row.name);
@@ -1182,7 +1180,7 @@ forgeries! {
         route: Route::Job {
             job: HOST_SOCKET_JOB,
             refused: host_socket_refused,
-            control: Control::EnforcementOff,
+            control: Control::NothingHidden,
             accepted: host_socket_reached,
         },
     },
@@ -1191,7 +1189,7 @@ forgeries! {
         route: Route::Job {
             job: SESSION_BUS_JOB,
             refused: session_bus_refused,
-            control: Control::EnforcementOff,
+            control: Control::NothingHidden,
             accepted: session_bus_reached,
         },
     },

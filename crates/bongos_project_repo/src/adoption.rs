@@ -7,8 +7,7 @@
 //! adopted commit, and for a split under the merge the resolution makes, in the adoption's own
 //! state transaction.
 //!
-//! While signed approvals are enforced, no signed approval means no adoption. Otherwise an
-//! adoption without one goes on as before approvals were signed, and its row carries no line.
+//! No signed approval means no adoption.
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_approvals_model::{
@@ -167,9 +166,8 @@ impl ProjectRepo {
     }
 
     /// The signed line of an adoption by `origin` of `statement`: signed here for a person at a
-    /// window of this process ([`Self::sign_approval`]: refused while enforced with no signer),
-    /// the peer's line when it states this very adoption, and none from a peer that sent none
-    /// (taken by the host only while signed approvals are not enforced).
+    /// window of this process ([`Self::sign_approval`]: refused with no signer), and the
+    /// peer's line when it states this very adoption.
     pub(crate) async fn adoption_line(
         &self,
         origin: &GrantOrigin,
@@ -204,10 +202,9 @@ impl ProjectRepo {
     /// The host's side of a verified window's [`RepoCommand::Adopt`]: `name`'s adoption of
     /// `commit` (a split's resolution when `split`), signed by the window as `line`. A line is
     /// taken only when it reads, states the adoption the host computes now, is dated near `now`
-    /// and, while signed approvals are enforced, verifies against the trusted approvers. Anything
-    /// else is refused with [`NEEDS_A_SIGNED_APPROVAL`] and adopts nothing; with enforcement off
-    /// a claim with no line adopts unsigned, as before adoptions were signed. Returns the new
-    /// verified commit.
+    /// and verifies against the trusted approvers. Anything else, a claim with no line included,
+    /// is refused with [`NEEDS_A_SIGNED_APPROVAL`] and adopts nothing. Returns the new verified
+    /// commit.
     pub(crate) async fn adopt_for_peer(
         &self,
         commit: &str,
@@ -216,14 +213,12 @@ impl ProjectRepo {
         line: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<String> {
-        let enforced = self.approval_integrity_enforced();
         let statement = self.adoption_statement(commit, split, &name, now).await?;
         let grant = match line {
-            Some(line) => match self.peer_adoption_line(&statement, line, now, enforced)? {
+            Some(line) => match self.peer_adoption_line(&statement, line, now)? {
                 Some(signed) => PersonGrant::for_signed_peer(name.clone(), signed),
                 None => bail!(NEEDS_A_SIGNED_APPROVAL),
             },
-            None if !enforced => PersonGrant::for_verified_peer(name.clone()),
             None => {
                 log::info!(
                     "refusing the unsigned adoption claim of {name} on {commit}: approval integrity is enforced"
@@ -250,14 +245,13 @@ impl ProjectRepo {
     }
 
     /// `line` read as a signed adoption of `statement`, when it states it, is dated within
-    /// [`SIGNED_LINE_SKEW`] after and [`SIGNED_LINE_MAX_AGE`] before `now` and, when `verify`,
+    /// [`SIGNED_LINE_SKEW`] after and [`SIGNED_LINE_MAX_AGE`] before `now` and
     /// verifies against the trusted approvers as the statement's approver's; else `None`.
     fn peer_adoption_line(
         &self,
         statement: &ApprovalStatement,
         line: &str,
         now: DateTime<Utc>,
-        verify: bool,
     ) -> Result<Option<SignedApproval>> {
         let Ok(signed) = SignedApproval::from_line(line) else {
             log::info!("the signed adoption of {} does not read", statement.commit);
@@ -280,30 +274,28 @@ impl ProjectRepo {
             );
             return Ok(None);
         }
-        if verify {
-            let expected = Expected {
-                project_id: statement.project_id.clone(),
-                change_id: statement.change_id.clone(),
-                author_patch_id: statement.author_patch_id.clone(),
-                basis: Basis::Adopt,
-            };
-            let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
-            let state = row_state(
-                Some(line),
-                &statement.approver,
-                &statement.amend_patch_id,
-                now,
-                self.approval_verifiers().as_deref(),
-                pinned_root.as_deref(),
-                &expected,
+        let expected = Expected {
+            project_id: statement.project_id.clone(),
+            change_id: statement.change_id.clone(),
+            author_patch_id: statement.author_patch_id.clone(),
+            basis: Basis::Adopt,
+        };
+        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
+        let state = row_state(
+            Some(line),
+            &statement.approver,
+            &statement.amend_patch_id,
+            now,
+            self.approval_verifiers().as_deref(),
+            pinned_root.as_deref(),
+            &expected,
+        );
+        if let RowState::Unverified { reason, .. } = state {
+            log::info!(
+                "the signed adoption of {} does not verify: {reason}",
+                statement.commit
             );
-            if let RowState::Unverified { reason, .. } = state {
-                log::info!(
-                    "the signed adoption of {} does not verify: {reason}",
-                    statement.commit
-                );
-                return Ok(None);
-            }
+            return Ok(None);
         }
         Ok(Some(signed))
     }

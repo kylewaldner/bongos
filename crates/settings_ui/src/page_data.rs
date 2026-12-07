@@ -2012,6 +2012,11 @@ const PROJECT_REPOSITORY_KEYS: &[(&str, &str, &str)] = &[
     ("project: check", "C-c w g c", "project::Check"),
     ("project: show changes", "C-c w g v", "project::ShowChanges"),
     ("project: approve", "C-c w g A", "project::Approve"),
+    (
+        "project: verify approvals",
+        "C-c w g V",
+        "project::VerifyApprovals",
+    ),
     ("project: abandon", "C-c w g k", "project::Abandon"),
     ("project: show history", "C-c w g h", "project::ShowHistory"),
     ("project: revert", "C-c w g r", "project::Revert"),
@@ -12439,6 +12444,46 @@ mod tests {
         assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
     }
 
+    /// Approvals are always enforced: no setting for it is shipped or shown, and the confinement
+    /// section still carries its promise and the approval statement.
+    #[test]
+    fn test_confinement_section_renders_without_an_enforce_setting() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        assert!(
+            default
+                .get("approval_integrity")
+                .is_none_or(|block| block.is_null()),
+            "{default:?}"
+        );
+        for switches in [(false, true), (true, true), (true, false)] {
+            let page = work_page(false, switches, None);
+            let mut in_confinement = false;
+            let mut notes = 0;
+            for item in page.items.iter() {
+                match item {
+                    SettingsPageItem::SectionHeader(title) => {
+                        in_confinement = *title == "Confinement";
+                    }
+                    SettingsPageItem::ActionLink(link) if in_confinement => {
+                        notes += 1;
+                        assert!(!link.title.is_empty());
+                    }
+                    SettingsPageItem::SettingItem(item) => {
+                        let path = item.field.json_path().unwrap_or_default();
+                        assert!(!path.starts_with("approval_integrity"), "{path}");
+                    }
+                    _ => {}
+                }
+            }
+            assert!(notes >= 2, "the promise and the statement: {notes}");
+        }
+        assert!(
+            !platform_statement(bongos_confine::Platform::Linux, true, false).is_empty(),
+            "the approval statement is not empty"
+        );
+    }
+
     /// The page has an item for every scalar user value and lists every key.
     #[test]
     fn test_project_repository_page_lists_fields_and_keys() {
@@ -12480,13 +12525,14 @@ mod tests {
             "C-c w g o",
             "C-c w g a",
             "C-c w g l",
+            "C-c w g V",
             "C-c w g R",
             "C-c w g C",
             "C-c w g m",
         ] {
             assert!(keys.iter().any(|listed| listed == key), "{key}");
         }
-        assert_eq!(keys.len(), 16);
+        assert_eq!(keys.len(), 17);
     }
 
     #[test]

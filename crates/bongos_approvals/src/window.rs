@@ -8,7 +8,7 @@
 //! key as the self-signed root of the trusted approvers when they have no root yet
 //! ([`enroll_root`]). A failed enrollment does not stop the approval; the next approve tries
 //! again. A key store that cannot be used is [`SignError::NoKeyStore`], which the engine turns
-//! into a request for a signature while signed approvals are enforced.
+//! into a request for a signature.
 //!
 //! `project: show approval key` prints [`key_line`]; `project: trust approval key` takes that
 //! line, pasted at a window of another machine, checks it ([`parse_key_line`]) and only then

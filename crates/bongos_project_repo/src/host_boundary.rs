@@ -7,11 +7,11 @@
 //!
 //! The host never signs. A window's `Approve` carries the line the window signed over the
 //! statement `ApprovalStatement` returned, which the host checks against the statement it
-//! computes now. A line for any other approval is refused, and so, while signed approvals are
-//! enforced, is an approval without a line or with one that does not verify. An adoption
-//! (`AdoptStatement`, `Adopt`) is checked the same way, and a refused one adopts nothing. While
-//! enforced, a person's `QuickEdit` from a verified window is answered with the statement to sign
-//! and a token, and written only when `QuickEditFinish` brings a line the host takes.
+//! computes now. A line for any other approval is refused, and so is an approval without a line
+//! or with one that does not verify. An adoption (`AdoptStatement`, `Adopt`) is checked the same
+//! way, and a refused one adopts nothing. A person's `QuickEdit` from a verified window is
+//! answered with the statement to sign and a token, and written only when `QuickEditFinish`
+//! brings a line the host takes.
 
 use anyhow::{Result, anyhow, bail};
 use bongos_project_repo_model::{Author, AuthorKind};
@@ -176,9 +176,7 @@ impl HostBoundary {
                     )
                 });
                 let grant = grant(person, peer);
-                if self.repo.approval_integrity_enforced()
-                    && let Some(grant) = grant
-                {
+                if let Some(grant) = grant {
                     // The host never signs: the person's edit waits for the line the window
                     // signs over the statement, and nothing of it is written until then.
                     let (token, statement) = self

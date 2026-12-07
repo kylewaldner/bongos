@@ -94,7 +94,6 @@ fn an_approve_action_in_a_window_signs_through_the_key_store_and_lands() {
     let store = Arc::new(FakeKeyStore::new());
     let shared: SharedKeyStore = store.clone();
     repo.set_approval_signer(process_signer(ProcessKind::Window, shared, &approvals));
-    repo.set_approval_integrity_enforced(true);
 
     let person = keyboard().author;
     let copy = block_on(repo.create_working_copy("plan", "work/", &person, now)).unwrap();

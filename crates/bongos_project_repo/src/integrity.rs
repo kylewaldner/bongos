@@ -73,10 +73,6 @@ pub(crate) struct IntegritySources {
     /// `Some(None)`: this project has no signer whatever the process registered.
     pub(crate) signer: Option<Option<Arc<dyn ApprovalSigner>>>,
     pub(crate) verifiers: Option<Arc<dyn TrustedApprovers>>,
-    /// The `approval_integrity.enforce` setting as the last landing with an app read it.
-    pub(crate) enforce_setting: bool,
-    /// Overrides the setting.
-    pub(crate) enforce: Option<bool>,
 }
 
 /// Approving needs a person's signature and this process cannot make one: no signer is
@@ -201,12 +197,6 @@ impl ProjectRepo {
         local.or_else(ApprovalVerifiers::get)
     }
 
-    /// Whether only verified approval rows count (`approval_integrity.enforce`).
-    pub fn approval_integrity_enforced(&self) -> bool {
-        let sources = self.engine.integrity.lock();
-        sources.enforce.unwrap_or(sources.enforce_setting)
-    }
-
     /// Makes this project's approvals use `signer` instead of the process's (`None`: no signer).
     pub fn set_approval_signer(&self, signer: Option<Arc<dyn ApprovalSigner>>) {
         self.engine.integrity.lock().signer = Some(signer);
@@ -223,14 +213,8 @@ impl ProjectRepo {
         self.engine.integrity.lock().verifiers = None;
     }
 
-    /// Overrides the `approval_integrity.enforce` setting for this project.
-    pub fn set_approval_integrity_enforced(&self, enforce: bool) {
-        self.engine.integrity.lock().enforce = Some(enforce);
-    }
-
     /// What the views show beside `row` about who approved it, read only (nothing is written).
-    /// `None` while signed approvals are not enforced and for an abandoned change: there is
-    /// nothing to show, and the rows read as they did before. A waiting change lists the state of
+    /// `None` for an abandoned change: there is nothing to show. A waiting change lists the state of
     /// each approval row of its current author part. A landed one lists what its landing record
     /// holds, verified again against the trusted approvers; a landing with no record of evidence
     /// is pre-feature. An error means the state could not be read: show it as unavailable, never
@@ -240,9 +224,6 @@ impl ProjectRepo {
         row: &ChangeRow,
         now: DateTime<Utc>,
     ) -> anyhow::Result<Option<Vec<ApproverState>>> {
-        if !self.approval_integrity_enforced() {
-            return Ok(None);
-        }
         let trusted = self.approval_verifiers();
         let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
         let project_id = &self.location.id;
@@ -526,13 +507,5 @@ impl ProjectRepo {
             }
             _ => Ok(false),
         })
-    }
-
-    /// Reads the `approval_integrity.enforce` setting, when the app has it.
-    pub(crate) fn read_integrity_setting(&self, cx: &gpui::App) {
-        use ::settings::Settings as _;
-        if let Some(settings) = crate::settings::ApprovalIntegritySettings::try_get(cx) {
-            self.engine.integrity.lock().enforce_setting = settings.enforce;
-        }
     }
 }

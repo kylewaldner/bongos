@@ -244,7 +244,6 @@ fn a_person_quick_edit_lands_with_no_further_action() {
 fn a_local_quick_edit_is_signed_and_lands_under_enforcement() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.set_approval_integrity_enforced(true);
     repo.set_clock(Arc::new(start));
     let loaded = loaded(&repo);
 
@@ -1062,23 +1061,6 @@ fn until_landing_event(
             }
         }
     });
-}
-
-#[test]
-fn a_person_quick_edit_from_a_verified_window_is_approved_and_lands() {
-    let root = TempDir::new().unwrap();
-    let repo = fixture_project(&root);
-    let loaded = loaded(&repo);
-    let mut events = repo.landing_events();
-    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
-    let change_id = sent_quick_edit(&repo, &loaded, &keyboard().author, &window);
-    let approvals = repo.approvals(&change_id).unwrap();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0].basis, ApprovalBasis::PersonEdit);
-    until_landing_event(&mut events, &change_id, |event| {
-        matches!(event, LandingEvent::Landed { .. })
-    });
-    assert_eq!(goal(&loaded, "l1"), "Backfill events");
 }
 
 #[test]

@@ -242,6 +242,12 @@ pub mod project {
             /// the approval with this machine's key (made the first time) and shows the response
             /// line to paste back there.
             ConfirmPairing,
+            /// Asks what to grant (one open change, or every change by a person or by an
+            /// agent), signs the grant with this machine's key, valid for a day, and sends it to
+            /// the host. With no key for the person here it offers to pair. Unbound.
+            GrantApproval,
+            /// Lists the project's live approval grants and revokes the one picked. Unbound.
+            RevokeApprovalGrant,
             /// Walks every landing of the project again in the background, with a progress
             /// line, and opens a read-only buffer with the counts, the failing approvals, then
             /// the weaker and the pre-feature ones. Keeps the result for the landing view's

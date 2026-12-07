@@ -88,7 +88,6 @@ fn statement_from_host(repo: &ProjectRepo, commit: &str, split: bool) -> Approva
 fn an_adoption_with_a_signed_approval_records_its_line_under_the_tip_and_each_adopted_commit() {
     let root = TempDir::new().unwrap();
     let (repo, base, middle, tip) = outside_change(&root);
-    repo.set_approval_integrity_enforced(true);
 
     let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
     assert_eq!(adopted, tip);
@@ -113,11 +112,10 @@ fn an_adoption_with_a_signed_approval_records_its_line_under_the_tip_and_each_ad
 }
 
 #[test]
-fn with_signed_approvals_enforced_an_adoption_without_a_signature_is_refused() {
+fn an_adoption_without_a_signature_is_refused() {
     let root = TempDir::new().unwrap();
     let (repo, base, middle, tip) = outside_change(&root);
     repo.set_approval_signer(None);
-    repo.set_approval_integrity_enforced(true);
 
     let error = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap_err();
     assert!(error.is::<NeedsSignature>(), "{error:#}");
@@ -131,29 +129,10 @@ fn with_signed_approvals_enforced_an_adoption_without_a_signature_is_refused() {
 }
 
 #[test]
-fn with_signed_approvals_not_enforced_an_adoption_without_a_signer_goes_on_unsigned() {
-    let root = TempDir::new().unwrap();
-    let (repo, _, middle, tip) = outside_change(&root);
-    repo.set_approval_signer(None);
-    assert!(!repo.approval_integrity_enforced());
-
-    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
-    assert_eq!(adopted, tip);
-    assert_eq!(verified(&repo).as_deref(), Some(tip.as_str()));
-    assert!(repo.outside_change().unwrap().is_none());
-    for commit in [&middle, &tip] {
-        let row = repo.adopted_approval(commit).unwrap().expect("a row");
-        assert_eq!(row.signed, None);
-        assert_eq!(row.name, person().name);
-    }
-}
-
-#[test]
 fn a_split_resolution_records_its_signed_line_under_the_merge() {
     let root = TempDir::new().unwrap();
     let (repo, remote) = landed_project(&root, &StateApplyHooks::new());
     let (_old, new, outside) = split_by_outside_commit(&repo, &remote);
-    repo.set_approval_integrity_enforced(true);
 
     let resolved = block_on(repo.resolve_split(
         SplitResolution::KeepBongos,
@@ -188,7 +167,6 @@ fn a_peers_unsigned_adoption_claim_over_the_socket_is_refused() {
     let root = TempDir::new().unwrap();
     let (host, base, _, tip) = outside_change(&root);
     host.set_approval_signer(None);
-    host.set_approval_integrity_enforced(true);
     let boundary = HostBoundary::new(host.clone());
 
     let error =
@@ -238,7 +216,6 @@ fn a_signed_line_for_another_commit_is_refused() {
     let root = TempDir::new().unwrap();
     let (host, base, middle, tip) = outside_change(&root);
     host.set_approval_signer(None);
-    host.set_approval_integrity_enforced(true);
     // A line the person really signed, adopting only the first outside commit.
     let other =
         block_on(host.adoption_statement_over(&base, &middle, &person().name, start())).unwrap();
@@ -258,9 +235,6 @@ fn a_signed_line_for_another_commit_is_refused() {
     assert_eq!(send(&tip), NEEDS_A_SIGNED_APPROVAL);
     // Its own commit is no longer master's tip.
     assert_ne!(send(&middle), "");
-    // With signed approvals not enforced, the line is still refused.
-    host.set_approval_integrity_enforced(false);
-    assert_eq!(send(&tip), NEEDS_A_SIGNED_APPROVAL);
 
     assert_eq!(verified(&host).as_deref(), Some(base.as_str()));
     assert_eq!(host.adopted_approval(&tip).unwrap(), None);
@@ -272,9 +246,7 @@ fn a_client_window_adopts_through_the_adoption_statement_and_adopt() {
     let root = TempDir::new().unwrap();
     let (host, base, middle, tip) = outside_change(&root);
     host.set_approval_signer(None);
-    host.set_approval_integrity_enforced(true);
     let window = client_of(&host, verified_window(), start());
-    window.set_approval_integrity_enforced(true);
 
     let adopted = block_on(window.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
     assert_eq!(adopted, tip);

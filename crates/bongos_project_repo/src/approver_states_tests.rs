@@ -41,9 +41,21 @@ fn approved_and_landed(
     (copy.change_id, line)
 }
 
+/// Starts evidence at `at`, as the first landing with evidence does.
+fn start_evidence_at(repo: &ProjectRepo, at: chrono::DateTime<chrono::Utc>) {
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.set_meta(
+                crate::integrity::APPROVAL_INTEGRITY_SINCE_KEY,
+                &at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            )
+        })
+        .unwrap();
+}
+
 fn enforced_project(root: &TempDir) -> ProjectRepo {
     let repo = bare_fixture_project(root);
-    repo.set_approval_integrity_enforced(true);
     repo
 }
 
@@ -324,10 +336,9 @@ fn a_landing_without_evidence_after_evidence_started_is_unverified_not_pre_featu
 fn a_landing_without_evidence_before_evidence_started_is_pre_feature() {
     let root = TempDir::new().unwrap();
     let repo = enforced_project(&root);
-    // Landed before anything pinned a root, so evidence never started.
-    repo.set_approval_integrity_enforced(false);
+    // Landed with its evidence taken away, before the time evidence started.
     let (change_id, _) = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
-    repo.set_approval_integrity_enforced(true);
+    start_evidence_at(&repo, start() + chrono::Duration::hours(1));
 
     set_evidence(&repo, &change_id, None);
 

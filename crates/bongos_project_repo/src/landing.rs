@@ -877,7 +877,6 @@ impl ProjectRepo {
                 drop(slot);
                 continue;
             };
-            let enforced = self.approval_integrity_enforced();
             let evidence = self.landing_evidence(landed_approval);
             // The in-queue checks run under the lock, so they get what is left of the queue
             // limit: a check still running then is dropped, the change waits with no verdict,
@@ -963,7 +962,7 @@ impl ProjectRepo {
                     &meta,
                     (&based_on, &new),
                     approval_line,
-                    (&evidence, enforced),
+                    &evidence,
                     options.squash,
                     now,
                 )
@@ -1192,8 +1191,7 @@ impl ProjectRepo {
 
     /// Steps 8 and 9: state first, then the ref. The landing record carries `evidence`, in the
     /// same transaction, so it lands or rolls back with the landing. The first landing that
-    /// records evidence while signed approvals are `enforced`, against trusted approvers with a
-    /// root, sets when evidence started and pins that root; nothing changes either afterwards.
+    /// records evidence against trusted approvers with a root, sets when evidence started and pins that root; nothing changes either afterwards.
     /// `None` when a grant approved it and the transaction finds that grant revoked: nothing
     /// changed, and approval is to be judged again.
     #[allow(clippy::too_many_arguments)]
@@ -1205,7 +1203,7 @@ impl ProjectRepo {
         meta: &ChangeMeta,
         (old, new): (&str, &str),
         approval: String,
-        (evidence, enforced): (&LandedEvidence, bool),
+        evidence: &LandedEvidence,
         squash: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<LandingResult>> {
@@ -1304,9 +1302,7 @@ impl ProjectRepo {
                 &change_id,
                 &toml::to_string(&record).context("serializing a landing")?,
             )?;
-            if enforced
-                && !evidence.root_key_id.is_empty()
-                && tx.meta(APPROVAL_INTEGRITY_SINCE_KEY)?.is_none()
+            if !evidence.root_key_id.is_empty() && tx.meta(APPROVAL_INTEGRITY_SINCE_KEY)?.is_none()
             {
                 tx.set_meta(
                     APPROVAL_INTEGRITY_SINCE_KEY,

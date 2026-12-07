@@ -37,7 +37,6 @@ use crate::{
 fn headless_host(root: &TempDir) -> (ProjectRepo, Arc<Mutex<DateTime<Utc>>>) {
     let host = bare_fixture_project(root);
     host.set_approval_signer(None);
-    host.set_approval_integrity_enforced(true);
     let clock = Arc::new(Mutex::new(start()));
     let read = clock.clone();
     host.set_clock(Arc::new(move || *read.lock()));

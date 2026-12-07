@@ -504,8 +504,8 @@ impl ProjectRepo {
     /// The state of `commit` on `main`, adopted by `row`. The row being there passes: an
     /// adoption records it under the adopted tip and each commit of its range, and a split's
     /// resolution under its merge too, whose parents must then be the row's base and tip. A
-    /// signed line (an unsigned row was written while signed approvals were not enforced) must
-    /// verify for this adoption, as when it was taken.
+    /// signed line must verify for this adoption, as when it was taken; a row with no signed line
+    /// fails as "no signature".
     fn adopted_state(
         &self,
         snapshot: &AuditSnapshot,
@@ -535,7 +535,7 @@ impl ProjectRepo {
             return failing(ADOPTED_MERGE_DIFFERS);
         }
         let Some(line) = row.signed.as_deref() else {
-            return LandingState::Ok;
+            return failing(UnverifiedReason::NoSignature.text());
         };
         let expected = Expected {
             project_id: self.location.id.clone(),

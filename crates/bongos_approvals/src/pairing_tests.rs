@@ -54,7 +54,6 @@ fn requesting(root: &TempDir, policy: &str) -> Requesting {
         shared,
         &root.path().join("requesting-approvals"),
     ));
-    repo.set_approval_integrity_enforced(true);
     let person = keyboard().author;
     let copy = block_on(repo.create_working_copy("plan", "work/", &person, now)).unwrap();
     std::fs::write(copy.path.join("definitions/plan.md"), "the plan\n").unwrap();
@@ -421,7 +420,6 @@ fn window_of(host: &ProjectRepo, failures: usize, trusted: FixedApprovers) -> Pr
         failures: AtomicUsize::new(failures),
     }));
     window.set_approval_verifiers(Arc::new(trusted));
-    window.set_approval_integrity_enforced(true);
     window
 }
 

@@ -534,7 +534,7 @@ fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                 paths::data_dir(),
                 &reading.location().id,
             );
-            let caveat = approval_caveat(&reading, agent_steps);
+            let caveat = approval_caveat(agent_steps);
             anyhow::Ok((listing, approvals, warning, caveat))
         });
         cx.spawn_in(window, async move |workspace, cx| match listing.await {
@@ -862,7 +862,7 @@ fn pick_entry(
             .map(|entry| entry.change_id.clone())
             .collect::<Vec<_>>();
         let approvals = read_approvals(&reading, ids, at).await;
-        let caveat = approval_caveat(&reading, agent_steps);
+        let caveat = approval_caveat(agent_steps);
         anyhow::Ok((entries, approvals, caveat))
     });
     cx.spawn_in(window, async move |workspace, cx| match history.await {

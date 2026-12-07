@@ -2226,11 +2226,8 @@ pub struct ConfinementSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct ApprovalIntegritySettingsContent {
-    /// Count only approvals whose signature verifies (and weaker ones, such as pairing) when
-    /// deciding whether a change may land. Off means approval rows count as they always have;
-    /// their verification state is still shown.
-    ///
-    /// Default: false
+    /// Removed: signed approvals are always enforced. A value here is ignored, with a warning in
+    /// the log.
     pub enforce: Option<bool>,
 }
 
