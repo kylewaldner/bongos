@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bongos_review_model::{
@@ -319,16 +320,21 @@ impl PrSession {
                 if let Some(previous) = previous {
                     previous.await;
                 }
-                let ended = Refreshed::Failed {
-                    cached: None,
+                let ended = |cached| Refreshed::Failed {
+                    cached,
                     error: RefreshError::Ended,
                 };
                 let Ok(Some(inputs)) = this.update(cx, |this, cx| this.begin_run(number, cx))
                 else {
-                    return ended;
+                    return ended(
+                        this.read_with(cx, |this, _| this.data.clone())
+                            .ok()
+                            .flatten(),
+                    );
                 };
                 let result = fetch_all(&inputs, cx).await;
-                if let Ok(fetched) = &result {
+                let still_open = this.read_with(cx, |this, _| !this.ended).unwrap_or(false);
+                if let (Ok(fetched), true) = (&result, still_open) {
                     let cache_dir = inputs.cache_dir.clone();
                     let data = fetched.data.clone();
                     let written = cx
@@ -343,7 +349,7 @@ impl PrSession {
                     }
                 }
                 this.update(cx, |this, cx| this.finish_run(number, result, cx))
-                    .unwrap_or(ended)
+                    .unwrap_or_else(|_| ended(None))
             })
             .shared();
         let run = Run {
@@ -556,7 +562,9 @@ fn changed_between_lists(old: &[PrFile], new: &[PrFile]) -> Vec<String> {
 fn session_cache_dir(cache_root: &Path, task_id: &str, key: &PrKey) -> PathBuf {
     cache_root
         .join(task_id)
-        .join(format!("{}-{}-{}", key.owner(), key.repo(), key.number()))
+        .join(key.owner())
+        .join(key.repo())
+        .join(key.number().to_string())
 }
 
 fn read_json<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> {
@@ -617,7 +625,9 @@ fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Resul
 /// Writes `name` in `dir` through a temporary file and a rename, so a reader sees the old file or
 /// the new one, never a part.
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = dir.join(format!(".{name}.tmp"));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let temporary = dir.join(format!(".{name}.{}.{unique}.tmp", std::process::id()));
     let mut file = std::fs::File::create(&temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -767,6 +777,13 @@ impl ReviewStore {
         }
     }
 
+    /// Whether a session of any task still reviews `key` in the same store as `repository`.
+    fn still_reviewed(&self, key: &PrKey, repository: &Option<PathBuf>, cx: &App) -> bool {
+        self.sessions
+            .iter()
+            .any(|((_, other), session)| other == key && session.read(cx).repository == *repository)
+    }
+
     /// Ends the sessions of `task_id` and deletes every `refs/bongos/review/<n>/` ref of their
     /// pull requests that no other task still reviews, once their refreshes in flight ended.
     pub fn end_task(&mut self, task_id: &str, cx: &mut Context<Self>) -> Task<()> {
@@ -780,7 +797,7 @@ impl ReviewStore {
         let mut in_flight = Vec::new();
         for (entry, session) in ending {
             self.sessions.remove(&entry);
-            let repository = session.update(cx, |session, _| {
+            session.update(cx, |session, _| {
                 session.end();
                 in_flight.extend(
                     [&session.running, &session.queued]
@@ -788,11 +805,10 @@ impl ReviewStore {
                         .flatten()
                         .map(|run| run.task.clone()),
                 );
-                session.repository.clone()
             });
+            let repository = session.read(cx).repository.clone();
             let key = entry.1;
-            let still_reviewed = self.sessions.keys().any(|(_, other)| *other == key);
-            if !still_reviewed {
+            if !self.still_reviewed(&key, &repository, cx) {
                 cleanups.push((key, repository));
             }
         }
@@ -801,6 +817,15 @@ impl ReviewStore {
         cx.spawn(async move |this, cx| {
             // A fetch that already started would write the refs again after they were deleted.
             futures::future::join_all(in_flight).await;
+            // A session for the same pull request may have started while the fetches ended.
+            let Ok(cleanups) = this.update(cx, |this, cx| {
+                cleanups
+                    .into_iter()
+                    .filter(|(key, repository)| !this.still_reviewed(key, repository, cx))
+                    .collect::<Vec<_>>()
+            }) else {
+                return;
+            };
             let errors = cx
                 .background_executor()
                 .spawn(async move {

@@ -220,7 +220,12 @@ impl Setup {
     }
 
     fn cache_dir(&self) -> PathBuf {
-        self.cache.path().join(TASK).join("acme-widgets-2")
+        self.cache
+            .path()
+            .join(TASK)
+            .join("acme")
+            .join("widgets")
+            .join("2")
     }
 
     fn review_refs(&self) -> String {
@@ -601,7 +606,12 @@ async fn an_interrupted_cache_write_is_refetched(cx: &mut TestAppContext) {
     assert_eq!(data.threads, vec![thread("second")]);
     assert_eq!(setup.client.calls(Operation::FetchPr), 2);
     assert!(dir.join("fetched_at").exists());
-    assert!(!dir.join(".threads.json.tmp").exists());
+    let leftovers = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".tmp") && name != ".threads.json.tmp")
+        .collect::<Vec<_>>();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 
     let again = new_store(
         &setup.fixture,
@@ -671,6 +681,38 @@ async fn a_refetch_after_a_write_wins_over_the_refresh_in_flight(cx: &mut TestAp
         Some(vec![thread("first"), thread("reply")])
     );
     assert!(!session.read_with(cx, |session, _| session.is_refreshing()));
+}
+
+#[gpui::test]
+async fn a_session_started_while_a_task_ends_keeps_the_refs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let head = simple_pr(&fixture);
+    let setup = Setup::new(fixture, cx);
+    setup.fake.set_pr(pull_request(&head, "main"));
+    let (arrived, has_arrived) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    *setup.client.gate.lock().unwrap() = Some(Gate {
+        arrived: Some(arrived),
+        release: released.shared(),
+    });
+    let session = setup.session(cx);
+    let in_flight = session.update(cx, |session, cx| session.refresh(cx));
+    has_arrived.await.unwrap();
+
+    let ending = setup.store.update(cx, |store, cx| store.end_task(TASK, cx));
+    // A new session for the same pull request starts before the cleanup runs.
+    let replacement = setup.session(cx);
+    assert_ne!(replacement.entity_id(), session.entity_id());
+    release.send(()).unwrap();
+    in_flight.await;
+    ending.await;
+
+    assert!(
+        setup
+            .review_refs()
+            .contains(&review_ref(PR, ReviewRef::Head)),
+        "the new session's refs stay"
+    );
 }
 
 mod work {
