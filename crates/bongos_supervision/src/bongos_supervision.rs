@@ -5,11 +5,14 @@
 pub mod heal_guard;
 mod heal_tiers;
 mod supervision_settings;
+pub mod test_mode;
 
 #[cfg(test)]
 mod heal_guard_tests;
 #[cfg(test)]
 mod heal_tiers_tests;
+#[cfg(test)]
+mod test_mode_tests;
 
 use std::sync::Arc;
 
