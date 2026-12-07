@@ -25,7 +25,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bongos_review_model::{
-    Comment, GhError, GhStatus, GitHub, NewThread, NoteAnchor, PrKey, Thread, side_word,
+    Comment, GhError, GhStatus, GitHub, NewThread, NoteAnchor, PrKey, Thread, ThreadState,
+    side_word,
 };
 use collections::HashSet;
 use futures::FutureExt as _;
@@ -48,7 +49,8 @@ pub const MAY_NOT_BE_POSTED: &str = "The write did not finish and GitHub could n
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WriteTarget {
     pub key: PrKey,
-    /// What in the pull request: `thread:<id>` for a thread.
+    /// What in the pull request: `thread:<id>` for a thread, `new-thread:<place>` for a new
+    /// thread on a line or a range, `note:<name>` for a note.
     pub object: String,
 }
 
@@ -81,6 +83,22 @@ impl WriteTarget {
 
 /// The [`WriteTarget::object`] of the review of a pull request.
 const REVIEW_OBJECT: &str = "review";
+
+impl WriteTarget {
+    /// The new thread `new` of the pull request `key`: one per place, side and range.
+    pub fn new_thread(key: PrKey, new: &NewThread) -> Self {
+        let start = new.start_line.unwrap_or(new.line);
+        Self {
+            key,
+            object: format!(
+                "new-thread:{}:{}:{start}-{}",
+                new.path,
+                side_word(new.side),
+                new.line
+            ),
+        }
+    }
+}
 
 /// The targets with a write in flight, in the whole app.
 #[derive(Default)]
@@ -320,6 +338,120 @@ pub fn reply_write(key: PrKey, thread: Thread, body: String) -> Write<Thread> {
                                 .any(|comment| is_viewers_comment_with(comment, &body))
                     })
                 })
+            })
+            .boxed()
+    });
+    Write {
+        target,
+        prompt,
+        prepare: None,
+        call,
+        verify,
+    }
+}
+
+/// The question of a resolve or an unresolve: `Resolve the thread by alice on src/money.rs:42? `.
+pub fn resolve_prompt(thread: &Thread, resolved: bool) -> String {
+    let verb = if resolved { "Resolve" } else { "Unresolve" };
+    format!("{verb} the thread by {}? ", thread_place(thread))
+}
+
+/// The write that resolves (`resolved` true) or reopens `thread` of the pull request `key`. It
+/// gives the thread with its new state, to put in place of the old one. After an unknown outcome
+/// the refetch counts as done when the thread has the wanted state.
+pub fn resolve_write(key: PrKey, thread: Thread, resolved: bool) -> Write<Thread> {
+    let target = WriteTarget::thread(key.clone(), &thread.id);
+    let prompt = resolve_prompt(&thread, resolved);
+    let wanted = if resolved {
+        ThreadState::Resolved
+    } else {
+        ThreadState::Open
+    };
+    let thread_id = thread.id.clone();
+    let call: WriteCall<Thread> = Box::new(move |client| {
+        let mut thread = thread;
+        client
+            .set_resolved(thread.id.clone(), resolved)
+            .map(move |result| {
+                result.map(|()| {
+                    thread.state = wanted;
+                    thread
+                })
+            })
+            .boxed()
+    });
+    let verify: WriteCall<Option<Thread>> = Box::new(move |client| {
+        client
+            .fetch_threads(key)
+            .map(move |result| {
+                result.map(|threads| {
+                    threads
+                        .into_iter()
+                        .find(|thread| thread.id == thread_id && thread.state == wanted)
+                })
+            })
+            .boxed()
+    });
+    Write {
+        target,
+        prompt,
+        prepare: None,
+        call,
+        verify,
+    }
+}
+
+/// The question of a new thread: `Start a new thread on src/money.rs:42 (new side)? “First line”`.
+pub fn new_thread_prompt(new: &NewThread) -> String {
+    let range = match new.start_line {
+        Some(start) => format!("{start}-{}", new.line),
+        None => new.line.to_string(),
+    };
+    format!(
+        "Start a new thread on {}:{range} ({} side)? “{}” ",
+        new.path,
+        side_word(new.side),
+        heading_of(&new.body)
+    )
+}
+
+/// The thread of `threads` that is new (not one of `known`) and starts with the viewer's comment
+/// with the body of `new`, on its file.
+fn find_new_thread(threads: Vec<Thread>, new: &NewThread, known: &[String]) -> Option<Thread> {
+    threads.into_iter().find(|thread| {
+        thread.path == new.path
+            && !known.contains(&thread.id)
+            && thread
+                .comments
+                .first()
+                .is_some_and(|comment| is_viewers_comment_with(comment, &new.body))
+    })
+}
+
+/// The write of a new thread `new` on the pull request `key`, whose threads so far are `known`.
+/// The call sends it once, then reads the threads to give the new thread; it gives `None` when
+/// the thread was sent but the read could not show it, which the next refresh repairs. After an
+/// unknown outcome the refetch counts as done when a new thread by the viewer with the same body
+/// is there.
+pub fn new_thread_write(key: PrKey, new: NewThread, known: Vec<String>) -> Write<Option<Thread>> {
+    let target = WriteTarget::new_thread(key.clone(), &new);
+    let prompt = new_thread_prompt(&new);
+    let (call_key, call_new, call_known) = (key.clone(), new.clone(), known.clone());
+    let call: WriteCall<Option<Thread>> = Box::new(move |client| {
+        async move {
+            client
+                .new_thread(call_key.clone(), call_new.clone())
+                .await?;
+            let threads = client.fetch_threads(call_key).await.ok();
+            Ok(threads.and_then(|threads| find_new_thread(threads, &call_new, &call_known)))
+        }
+        .boxed()
+    });
+    let verify: WriteCall<Option<Option<Thread>>> = Box::new(move |client| {
+        client
+            .fetch_threads(key)
+            .map(move |result| {
+                result.map(|threads| find_new_thread(threads, &new, &known).map(Some))
             })
             .boxed()
     });

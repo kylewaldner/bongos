@@ -25,8 +25,9 @@ use std::sync::{Arc, Mutex};
 
 use bongos_minibuffer::{ReadKey, read_key, yes_or_no};
 use bongos_review_model::{
-    Clock, NewNote, Note, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NoteStatus,
-    NotesDoc, SNIPPET_MAX_LINES, Side, Thread, TransitionError, effective_status, side_word,
+    Clock, NewNote, NewThread, Note, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState,
+    NoteStatus, NotesDoc, SNIPPET_MAX_LINES, Side, Thread, TransitionError, effective_status,
+    side_word,
 };
 use collections::HashSet;
 use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId};
@@ -52,8 +53,8 @@ use crate::surface::RevealTarget;
 use crate::view::ReviewView;
 use crate::writes::PROMPT_HOST;
 use crate::writes::{
-    Write, WriteOutcome, WritePrepare, WriteTarget, note_write, post_with_confirm, posting_time,
-    reply_title, reply_write,
+    Write, WriteOutcome, WritePrepare, WriteTarget, new_thread_write, note_write,
+    post_with_confirm, posting_time, reply_title, reply_write, resolve_write,
 };
 
 /// What a note being added is on.
@@ -70,6 +71,8 @@ pub(crate) enum InputKind {
     Edit(NoteRef),
     /// A reply to the thread with this id, posted to GitHub.
     Reply(String),
+    /// A new thread on a line or a range, posted to GitHub; the body is the typed text.
+    NewThread(NewThread),
 }
 
 /// The editor block that is open.
@@ -687,14 +690,15 @@ impl DiffSurface {
         cx: &mut Context<Self>,
     ) {
         let reply = matches!(kind, InputKind::Reply(_));
-        let placeholder = if reply {
-            "Type the reply"
-        } else {
-            "Type the note"
+        let posts = reply || matches!(kind, InputKind::NewThread(_));
+        let placeholder = match kind {
+            InputKind::Reply(_) => "Type the reply",
+            InputKind::NewThread(_) => "Type the comment",
+            _ => "Type the note",
         };
         let view = cx.new(|cx| {
             let mut view = NoteInputView::new(title, text, placeholder, window, cx);
-            if reply {
+            if posts {
                 view.set_save_label("post");
             }
             view
@@ -706,7 +710,7 @@ impl DiffSurface {
             height: Some(height),
             style: BlockStyle::Flex,
             // A reply editor sits under the block of its thread, which has the same placement.
-            priority: usize::from(reply),
+            priority: usize::from(posts),
             render: Arc::new(move |cx| NoteInputView::render_block(&render_view, cx)),
         };
         let rhs = self.editor.read(cx).rhs_editor().clone();
@@ -770,6 +774,11 @@ impl DiffSurface {
             self.post_reply(thread_id, window, cx);
             return;
         }
+        if let InputKind::NewThread(new) = &input.kind {
+            let new = new.clone();
+            self.post_new_thread(new, window, cx);
+            return;
+        }
         let view = input.view.clone();
         if view.read(cx).is_saving() {
             return;
@@ -803,7 +812,7 @@ impl DiffSurface {
                 target: target.clone(),
                 body: text,
             },
-            InputKind::Reply(_) => return,
+            InputKind::Reply(_) | InputKind::NewThread(_) => return,
         };
         view.update(cx, |view, cx| {
             view.set_error(None, cx);
@@ -874,23 +883,40 @@ impl DiffSurface {
             return;
         };
         let text = view.read(cx).text(cx);
-        let show = |message: &str, cx: &mut Context<Self>| {
-            view.update(cx, |view, cx| view.set_error(Some(message.to_string()), cx));
-        };
         if text.trim().is_empty() {
-            show(
+            show_in_input(
+                &view,
                 "The reply is empty. Type something, or C-c C-k to cancel.",
                 cx,
             );
             return;
         }
         let Some(thread) = self.thread(&thread_id, cx) else {
-            show(
+            show_in_input(
+                &view,
                 "This thread is no longer on the pull request. Your text is kept.",
                 cx,
             );
             return;
         };
+        let key = self.session.read(cx).key().clone();
+        let write = reply_write(key, thread, text);
+        self.post_typed(view, write, window, cx, |session, thread, cx| {
+            session.replace_thread(thread, cx);
+        });
+    }
+
+    /// Sends the typed text of the editor `view` as `write`, through [`post_with_confirm`]. Once
+    /// posted `apply` updates the session's copy and the editor closes; whatever else happens, the
+    /// editor keeps its text and shows the refusal or the failure.
+    fn post_typed<T: Send + 'static>(
+        &mut self,
+        view: Entity<NoteInputView>,
+        write: Write<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut PrSession, T, &mut Context<PrSession>) + 'static,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -898,12 +924,10 @@ impl DiffSurface {
             workspace.update(cx, |workspace, cx| {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx)
             });
-            show(OFF_MESSAGE, cx);
+            show_in_input(&view, OFF_MESSAGE, cx);
             return;
         }
-        let key = self.session.read(cx).key().clone();
         view.update(cx, |view, cx| view.set_error(None, cx));
-        let write = reply_write(key, thread, text);
         let posted = workspace.update(cx, |workspace, cx| {
             post_with_confirm(write, workspace, window, cx)
         });
@@ -911,8 +935,8 @@ impl DiffSurface {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = posted.await;
             this.update_in(cx, |this, window, cx| match outcome {
-                WriteOutcome::Posted(thread) => {
-                    session.update(cx, |session, cx| session.replace_thread(thread, cx));
+                WriteOutcome::Posted(value) => {
+                    session.update(cx, |session, cx| apply(session, value, cx));
                     if this.note_input() == Some(&view) {
                         this.close_input(window, cx);
                     }
@@ -920,14 +944,148 @@ impl DiffSurface {
                 WriteOutcome::Declined => {}
                 WriteOutcome::Refused(message)
                 | WriteOutcome::Failed(message)
-                | WriteOutcome::Unknown(message) => {
-                    view.update(cx, |view, cx| view.set_error(Some(message), cx));
-                }
+                | WriteOutcome::Unknown(message) => show_in_input(&view, &message, cx),
             })
             .ok();
         })
         .detach();
     }
+
+    /// `review: new thread`: opens an editor block under the cursor line (or the last line of the
+    /// selection), on either side of the diff. Gives whether one opened; with an editor already
+    /// open it only moves the focus back to that editor and gives `false`. The thread is started
+    /// on GitHub from that editor, after a question.
+    pub fn open_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.shown, Shown::Diff) {
+            return false;
+        }
+        if self.refocus_open_input(window, cx) {
+            return false;
+        }
+        let (Some(path), Some(commit)) = (self.path.clone(), self.head_sha(cx)) else {
+            return false;
+        };
+        let Some(lines) = self.cursor_lines(cx) else {
+            return false;
+        };
+        // A single line has no start line; a range ends at `line`.
+        let (start_line, line) = match lines.end_line {
+            Some(end) => (Some(lines.line), end),
+            None => (None, lines.line),
+        };
+        let range = match start_line {
+            Some(start) => format!("{start}-{line}"),
+            None => line.to_string(),
+        };
+        let title = format!("new thread on {path}:{range} ({})", side_word(lines.side));
+        let new = NewThread {
+            commit,
+            path,
+            line,
+            side: lines.side,
+            start_line,
+            body: String::new(),
+        };
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let end = Point::new(lines.last_row.0, snapshot.line_len(lines.last_row));
+        let placement = BlockPlacement::Below(snapshot.anchor_after(end));
+        self.open_input(InputKind::NewThread(new), title, "", placement, window, cx);
+        true
+    }
+
+    /// Posts the typed text as a new thread through [`post_with_confirm`]. Whatever happens short
+    /// of a post, the editor keeps its text.
+    fn post_new_thread(&mut self, new: NewThread, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.note_input().cloned() else {
+            return;
+        };
+        let body = view.read(cx).text(cx);
+        if body.trim().is_empty() {
+            show_in_input(
+                &view,
+                "The comment is empty. Type something, or C-c C-k to cancel.",
+                cx,
+            );
+            return;
+        }
+        let known: Vec<String> = self
+            .session
+            .read(cx)
+            .data()
+            .map(|data| {
+                data.threads
+                    .iter()
+                    .map(|thread| thread.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let key = self.session.read(cx).key().clone();
+        let write = new_thread_write(key, NewThread { body, ..new }, known);
+        self.post_typed(view, write, window, cx, |session, thread, cx| {
+            if let Some(thread) = thread {
+                session.add_thread(thread, cx);
+            }
+        });
+    }
+
+    /// `review: resolve thread` (`resolved` true) and `review: unresolve thread`: asks, then sets
+    /// the state of the thread `thread_id` on GitHub once, and shows it in place. A refusal or a
+    /// failure shows in a toast; nothing is typed, so nothing needs keeping. The question opens
+    /// once the action that ran this is done, since it updates the workspace.
+    pub fn set_thread_resolved(
+        &mut self,
+        thread_id: &str,
+        resolved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread_id = thread_id.to_string();
+        cx.defer_in(window, move |this, window, cx| {
+            this.resolve_now(&thread_id, resolved, window, cx)
+        });
+    }
+
+    fn resolve_now(
+        &mut self,
+        thread_id: &str,
+        resolved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(thread) = self.thread(thread_id, cx) else {
+            return;
+        };
+        let key = self.session.read(cx).key().clone();
+        let write = resolve_write(key, thread, resolved);
+        let posted = workspace.update(cx, |workspace, cx| {
+            post_with_confirm(write, workspace, window, cx)
+        });
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let message = match posted.await {
+                WriteOutcome::Posted(thread) => {
+                    session.update(cx, |session, cx| session.replace_thread(thread, cx));
+                    return;
+                }
+                WriteOutcome::Declined => return,
+                WriteOutcome::Refused(message)
+                | WriteOutcome::Failed(message)
+                | WriteOutcome::Unknown(message) => message,
+            };
+            // The text of a write is only kept when one was typed.
+            let message = message.replace(" Your text is kept.", "");
+            workspace.update(cx, |workspace, cx| show_toast(workspace, message, cx));
+        })
+        .detach();
+    }
+}
+
+/// Shows `message` in the editor block `view`, which keeps its text.
+fn show_in_input(view: &Entity<NoteInputView>, message: &str, cx: &mut Context<DiffSurface>) {
+    view.update(cx, |view, cx| view.set_error(Some(message.to_string()), cx));
 }
 
 /// What `review: post note` says about an empty note.

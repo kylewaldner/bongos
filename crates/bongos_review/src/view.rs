@@ -641,20 +641,51 @@ impl ReviewView {
         }
     }
 
-    /// `review: reply`: opens a reply editor under the thread last visited with `]` and `[` (or
-    /// revealed from the threads list), else under the thread nearest to the cursor.
-    pub fn reply(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
-        let Some(diff) = self.diff.clone() else {
-            return;
-        };
+    /// The thread the thread commands act on: the one last visited with `]` and `[` (or revealed
+    /// from the threads list), else the thread nearest to the cursor.
+    fn target_thread(&self, diff: &Entity<DiffSurface>, cx: &App) -> Option<String> {
         let current = self
             .current_thread
             .clone()
             .filter(|id| diff.read(cx).thread_plan(id).is_some());
-        let Some(thread_id) = current.or_else(|| diff.read(cx).thread_near_cursor(cx)) else {
+        current.or_else(|| diff.read(cx).thread_near_cursor(cx))
+    }
+
+    /// `review: reply`: opens a reply editor under the thread the thread commands act on.
+    pub fn reply(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        let Some(thread_id) = self.target_thread(&diff, cx) else {
             return;
         };
         diff.update(cx, |diff, cx| diff.open_reply(&thread_id, window, cx));
+    }
+
+    /// `review: resolve thread` (`resolved` true) and `review: unresolve thread`: asks, then sets
+    /// the state of the thread the thread commands act on.
+    pub fn set_thread_resolved(
+        &mut self,
+        resolved: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        let Some(thread_id) = self.target_thread(&diff, cx) else {
+            return;
+        };
+        diff.update(cx, |diff, cx| {
+            diff.set_thread_resolved(&thread_id, resolved, window, cx)
+        });
+    }
+
+    /// `review: new thread`: opens an editor for a new thread at the cursor line or the selection.
+    pub fn new_thread(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if let Some(diff) = self.diff.clone() {
+            diff.update(cx, |diff, cx| diff.open_new_thread(window, cx));
+        }
     }
 
     /// The address `review: open in browser` opens: rebuilt from the pull request's key alone,

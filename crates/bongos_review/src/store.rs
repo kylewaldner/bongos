@@ -350,6 +350,24 @@ impl PrSession {
         true
     }
 
+    /// Adds `thread`, as a write started it, to the copy. Gives whether it was added: not when
+    /// there is no copy or it already has a thread with that id. The next refresh replaces the
+    /// copy anyway.
+    pub fn add_thread(&mut self, thread: Thread, cx: &mut Context<Self>) -> bool {
+        let Some(data) = &self.data else {
+            return false;
+        };
+        if data.threads.iter().any(|old| old.id == thread.id) {
+            return false;
+        }
+        let mut data = PrData::clone(data);
+        data.threads.push(thread);
+        self.data = Some(Arc::new(data));
+        cx.emit(PrSessionEvent::Updated);
+        cx.notify();
+        true
+    }
+
     /// Refreshes the copy, or joins the refresh that is already running.
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> RefreshTask {
         if let Some(run) = self.running.as_ref().or(self.queued.as_ref()) {

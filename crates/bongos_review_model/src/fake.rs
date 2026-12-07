@@ -74,8 +74,10 @@ struct State {
 ///   [`GhError::NotFound`] when nothing was. `fetch_stack` ignores its refs.
 /// - Every write succeeds and is appended to [`FakeGitHub::writes`]. A reply also adds its
 ///   comment, by the viewer, to the thread it answers when a set thread list holds it, and a new
-///   thread is added to the thread list set for its key, so a later `fetch_threads` sees them. A
-///   new thread, a pull request comment and a submitted review answer a made-up address.
+///   thread is added, with its comment by the viewer, to the thread list set for its key, so a
+///   later `fetch_threads` sees them. A resolve or unresolve sets the state of that thread the
+///   same way. A new thread, a pull request comment and a submitted review answer a made-up
+///   address.
 /// - [`FakeGitHub::fail_next`] queues an error for an operation; the next call of that operation
 ///   takes it and fails with it. A failed write is not recorded, since it was not applied.
 /// - [`FakeGitHub::fail_next_after_applying`] queues an error that the next write of that
@@ -233,6 +235,20 @@ fn add_reply(state: &mut State, thread_id: &str, body: String) -> Comment {
     comment
 }
 
+/// Sets the state of the thread `thread_id`, wherever a set thread list holds it.
+fn set_thread_state(state: &mut State, thread_id: &str, resolved: bool) {
+    let wanted = if resolved {
+        ThreadState::Resolved
+    } else {
+        ThreadState::Open
+    };
+    for threads in state.threads.values_mut() {
+        if let Some(thread) = threads.iter_mut().find(|thread| thread.id == thread_id) {
+            thread.state = wanted;
+        }
+    }
+}
+
 /// Adds a thread with one comment by the viewer for `new` to the thread list set for `key`, when
 /// one is set, and returns the comment's address.
 fn add_thread(state: &mut State, key: &PrKey, new: NewThread) -> String {
@@ -317,9 +333,12 @@ impl GitHub for FakeGitHub {
         thread_id: String,
         resolved: bool,
     ) -> BoxFuture<'static, Result<(), GhError>> {
-        self.write(RecordedWrite::SetResolved {
-            thread_id,
+        let write = RecordedWrite::SetResolved {
+            thread_id: thread_id.clone(),
             resolved,
+        };
+        self.write_with(write, move |state| {
+            set_thread_state(state, &thread_id, resolved)
         })
     }
 
