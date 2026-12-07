@@ -64,6 +64,8 @@ use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 
 /// The name of the checkpoint log in an attempt directory (D5).
 pub const EVENTS_FILE: &str = "events.jsonl";
+/// Who closes a start gate the built-in lifted ([`BuiltinNode::start_gate_lifted`]).
+pub const BY_LIFTED: &str = "lifted";
 
 /// Creates the run worktree of a run with the app's settings and the real free-space check
 /// ([`worktrees::disk_free_bytes`]); when the free space cannot be read the start goes ahead with
@@ -925,10 +927,11 @@ impl<R: Runner> Runtime<R> {
         let mut changed = self.take_finishes();
         changed |= self.check_caps();
         for _ in 0..MAX_ROUNDS {
+            let lifted = self.lift_start_gates();
             let woken = self.wake_parked();
             let admitted = self.admit_queued();
             let stepped = self.step_runs();
-            if !woken && !admitted && !stepped {
+            if !lifted && !woken && !admitted && !stepped {
                 return changed;
             }
             changed = true;
@@ -1406,6 +1409,52 @@ impl<R: Runner> Runtime<R> {
                 && !run.has_begun()
             {
                 run.append(Event::Queued);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Closes every open start gate whose built-in says it no longer needs a person (a channel
+    /// was allowed since it asked), so the key starts as if it had never asked. A run waiting on
+    /// such a gate is parked; once the gate is closed it has work again and [`Self::wake_parked`]
+    /// queues it.
+    fn lift_start_gates(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.runs.len() {
+            if !matches!(self.runs[index].status, Status::Executing | Status::Parked) {
+                continue;
+            }
+            let state = self.runs[index].state();
+            let run = &self.runs[index];
+            let lifted: Vec<NodeKey> = state
+                .person_only_gates
+                .iter()
+                .filter(|key| state.open_gates.contains_key(*key))
+                .filter(|key| {
+                    self.builtins
+                        .for_key(&run.definition, key)
+                        .is_some_and(|builtin| {
+                            builtin.start_gate_lifted(&BuiltinStart {
+                                run: &run.id,
+                                definition: &run.definition,
+                                state: &state,
+                                key,
+                                try_number: run.next_try(key),
+                                binding: run.binding.as_ref(),
+                                facts: run.facts(),
+                            })
+                        })
+                })
+                .cloned()
+                .collect();
+            for key in lifted {
+                self.runs[index].append(Event::GateClosed {
+                    key,
+                    by: BY_LIFTED.to_string(),
+                    edit: None,
+                    comment: None,
+                });
                 changed = true;
             }
         }

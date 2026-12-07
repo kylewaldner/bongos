@@ -72,7 +72,9 @@ async fn connected_shows_the_item_and_the_waiting_posts(cx: &mut TestAppContext)
     assert!(text.contains("status item: Slack: "), "{text}");
     assert!(text.contains("wait: none\n"), "{text}");
     assert!(
-        text.contains("pending posts: 1\n  s1-1 task=task-1 reason=slack: post to #team waits for you\n"),
+        text.contains(
+            "pending posts: 1\n  s1-1 task=task-1 reason=slack: post to #team waits for you\n"
+        ),
         "{text}"
     );
     assert!(!text.contains(TOKEN), "{text}");

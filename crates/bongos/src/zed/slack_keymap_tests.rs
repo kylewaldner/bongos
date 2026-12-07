@@ -15,10 +15,7 @@ const PROFILES: &[(&str, &[&str])] = &[
         "emacs (macOS)",
         &["keymaps/default-macos.json", "keymaps/macos/emacs.json"],
     ),
-    (
-        "vim",
-        &["keymaps/default-linux.json", "keymaps/vim.json"],
-    ),
+    ("vim", &["keymaps/default-linux.json", "keymaps/vim.json"]),
     (
         "vscode",
         &[

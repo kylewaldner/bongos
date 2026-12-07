@@ -63,6 +63,13 @@ pub trait BuiltinNode: Send + Sync + 'static {
         None
     }
 
+    /// Whether the start gate this built-in opened on `start.key` no longer needs a person: what
+    /// made it ask has changed (a channel was allowed since), so the key may start without an
+    /// answer. Only a positive answer lifts the gate; the default never does.
+    fn start_gate_lifted(&self, _start: &BuiltinStart<'_>) -> bool {
+        false
+    }
+
     /// Starts a try of `start.key`, or says why it cannot start (the try then fails with it).
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure>;
 

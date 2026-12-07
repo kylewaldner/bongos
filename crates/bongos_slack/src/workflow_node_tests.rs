@@ -437,6 +437,45 @@ async fn a_slack_post_to_an_allowed_channel_posts_unattended(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn an_unattended_slack_post_waiting_at_its_gate_posts_once_its_channel_is_allowed(
+    cx: &mut TestAppContext,
+) {
+    // A fresh process (an engine host) has read no conversation list: once #releases is allowed
+    // the gate has the list read, finds the channel allowed and lifts itself.
+    let mut world = world(Some(PROJECT), cx);
+    push_channels(world.fake());
+    push_posted(world.fake());
+    world.add(&post_only("#releases", GREEN), true);
+    world.drive(cx);
+    assert_eq!(world.gates().len(), 1);
+    assert!(
+        posts(world.fake()).is_empty(),
+        "nothing is sent while it asks"
+    );
+
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    world.drive(cx);
+
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+    assert_eq!(world.gates().len(), 1, "it did not ask again");
+    assert_eq!(world.state().ended, Some((EndState::Succeeded, None)));
+}
+
+#[gpui::test]
+async fn a_slack_post_by_name_that_is_not_allowed_still_asks_after_the_list_is_read(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0INC"), None).unwrap();
+    push_channels(world.fake());
+    world.add(&post_only("#releases", GREEN), true);
+    world.drive(cx);
+
+    assert_eq!(world.gates().len(), 1);
+    assert!(posts(world.fake()).is_empty(), "nothing is sent unasked");
+}
+
+#[gpui::test]
 async fn a_slack_post_interrupted_asks_on_its_next_try_even_when_allowed(cx: &mut TestAppContext) {
     let world = world(Some(PROJECT), cx);
     allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();

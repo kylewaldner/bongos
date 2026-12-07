@@ -45,7 +45,9 @@ pub fn render(cx: &App) -> String {
     let service = SlackService::global(cx);
     let state = service
         .as_ref()
-        .map_or(SlackState::NotConnected, |service| service.read(cx).state(cx));
+        .map_or(SlackState::NotConnected, |service| {
+            service.read(cx).state(cx)
+        });
     match &state {
         SlackState::NotConnected => text.push_str("state: not connected\n"),
         SlackState::Connected(connection) => {
@@ -119,11 +121,7 @@ pub fn write_into(dir: &Path, text: &str) -> std::io::Result<PathBuf> {
 }
 
 /// `slack: dump state`.
-pub(crate) fn dump_state(
-    workspace: &mut Workspace,
-    _: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
+pub(crate) fn dump_state(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     let message = match write_into(&logs_dir(cx), &render(cx)) {
         Ok(path) => format!("Slack state written to {}", path.display()),
         Err(error) => format!("Could not write the Slack state: {error}"),
