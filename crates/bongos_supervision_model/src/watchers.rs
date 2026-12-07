@@ -197,11 +197,15 @@ fn find_line(text: &str, key: &str, from: usize) -> Option<usize> {
         .enumerate()
         .skip(from)
         .find_map(|(index, line)| {
-            let line = line.trim_start();
-            let rest = line.strip_prefix(key)?;
-            let rest = rest.trim_start();
-            (rest.starts_with('=') || (rest.starts_with(']') && line.starts_with('[')))
-                .then_some(index + 1)
+            let line = line.trim();
+            let header = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                .is_some_and(|(name, _)| name.trim() == key);
+            let assignment = line
+                .strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start().starts_with('='));
+            (header || assignment).then_some(index + 1)
         })
 }
 

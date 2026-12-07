@@ -17,6 +17,9 @@ fn th() -> Thresholds {
         debounce_seconds: 60,
         repeat_minutes: 30,
         interval_seconds: 30,
+        long_hours: 4,
+        disk_rearm_percent: 1,
+        handover_timeout_seconds: 120,
         ..Thresholds::default()
     }
 }
@@ -78,6 +81,48 @@ fn stall_fires_once_after_debounce() {
     let quiet = snap(vec![run("r1", vec![node(NodeWaiting::None, 0)])]);
     assert!(go(Builtin::Stall, &quiet, &mut st, &i, T0 + 300_000).is_empty());
     assert!(go(Builtin::Stall, &s, &mut st, &i, T0 + 400_000).is_empty());
+}
+
+#[test]
+fn a_held_stall_fires_again_after_the_repeat_window() {
+    let s = snap(vec![run("r1", vec![node(NodeWaiting::None, 30)])]);
+    let mut st = WatcherState::default();
+    let i = Inputs::default();
+    let t = th();
+    assert!(go(Builtin::Stall, &s, &mut st, &i, T0).is_empty());
+    let first = go(Builtin::Stall, &s, &mut st, &i, T0 + 61_000);
+    assert_eq!(first.len(), 1);
+    let a = finalize(first, &mut st, &t, T0 + 61_000);
+    assert!(!a[0].again);
+    assert!(go(Builtin::Stall, &s, &mut st, &i, T0 + 29 * MIN).is_empty());
+    let again = go(Builtin::Stall, &s, &mut st, &i, T0 + 61_000 + 30 * MIN);
+    assert_eq!(again.len(), 1);
+    let b = finalize(again, &mut st, &t, T0 + 61_000 + 30 * MIN);
+    assert!(!b[0].again);
+    assert_eq!(b[0].seq, 2);
+}
+
+#[test]
+fn a_held_low_disk_repeats_but_a_dip_after_it_does_not() {
+    let s = disk_snap();
+    let mut st = WatcherState::default();
+    go(Builtin::LowDisk, &s, &mut st, &free(500), T0);
+    assert_eq!(
+        go(Builtin::LowDisk, &s, &mut st, &free(500), T0 + 61_000).len(),
+        1
+    );
+    assert!(go(Builtin::LowDisk, &s, &mut st, &free(500), T0 + 10 * MIN).is_empty());
+    assert_eq!(
+        go(
+            Builtin::LowDisk,
+            &s,
+            &mut st,
+            &free(500),
+            T0 + 61_000 + 30 * MIN
+        )
+        .len(),
+        1
+    );
 }
 
 #[test]
@@ -215,12 +260,12 @@ fn low_disk_rearms_only_above_margin() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].key, "disk:work");
     assert_eq!(lines[0].to, To::Environment);
-    // above the floor but under floor + 20 percent: quiet, and a dip does not alert again
+    // above the floor but under floor + 1 percent of capacity: quiet, and a dip does not alert
     assert!(go(Builtin::LowDisk, &s, &mut st, &free(1100), T0 + 120_000).is_empty());
     go(Builtin::LowDisk, &s, &mut st, &free(900), T0 + 200_000);
     assert!(go(Builtin::LowDisk, &s, &mut st, &free(900), T0 + 300_000).is_empty());
-    // re-armed above 1200
-    assert!(go(Builtin::LowDisk, &s, &mut st, &free(1300), T0 + 400_000).is_empty());
+    // re-armed at 2000
+    assert!(go(Builtin::LowDisk, &s, &mut st, &free(2100), T0 + 400_000).is_empty());
     go(Builtin::LowDisk, &s, &mut st, &free(500), T0 + 500_000);
     assert_eq!(
         go(Builtin::LowDisk, &s, &mut st, &free(500), T0 + 600_000).len(),
@@ -401,31 +446,45 @@ fn host_exit_rules() {
             to_alive: true,
             since: None,
         }),
-        ..old
+        ..old.clone()
     };
     assert_eq!(d(Some(&hand), false, T0 + 60_000), Decision::Stay);
     assert_eq!(d(Some(&hand), false, T0 + 121_000), Decision::Exit);
+    // the timeout counts from the handover's own start when it has one
+    let begun = Snapshot {
+        handover: Some(Handover {
+            to_pid: 3,
+            to_alive: true,
+            since: Some(T0 + 100_000),
+        }),
+        ..old
+    };
+    assert_eq!(d(Some(&begun), false, T0 + 200_000), Decision::Stay);
+    assert_eq!(d(Some(&begun), false, T0 + 221_000), Decision::Exit);
 }
 
 #[test]
 fn debounce_observe_and_clear() {
     let mut s = Default::default();
-    assert_eq!(debounce::observe(&mut s, "k", T0, 1000), Observation::Hold);
     assert_eq!(
-        debounce::observe(&mut s, "k", T0 + 999, 1000),
+        debounce::observe(&mut s, "k", T0, 1000, 60_000),
         Observation::Hold
     );
     assert_eq!(
-        debounce::observe(&mut s, "k", T0 + 1000, 1000),
+        debounce::observe(&mut s, "k", T0 + 999, 1000, 60_000),
+        Observation::Hold
+    );
+    assert_eq!(
+        debounce::observe(&mut s, "k", T0 + 1000, 1000, 60_000),
         Observation::Fire
     );
     assert_eq!(
-        debounce::observe(&mut s, "k", T0 + 5000, 1000),
+        debounce::observe(&mut s, "k", T0 + 5000, 1000, 60_000),
         Observation::Hold
     );
     debounce::clear(&mut s, "k");
     assert_eq!(
-        debounce::observe(&mut s, "k", T0 + 6000, 1000),
+        debounce::observe(&mut s, "k", T0 + 6000, 1000, 60_000),
         Observation::Hold
     );
 }
@@ -481,6 +540,10 @@ fn declaration_errors_carry_file_and_line() {
             }
         )
     );
+    let e = only("use = \"stall\"\n\n[bogus]\nx = 1\n");
+    assert_eq!(e.line, 3);
+    let e = only("use = \"stall\"\nenabled = true\n\n[only]\nmystery = 1\n");
+    assert_eq!(e.line, 5);
     let e = errs("use = \n");
     assert!(matches!(e[0].kind, ErrorKind::Syntax(_)) && e[0].line == 1);
 }

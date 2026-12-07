@@ -23,5 +23,6 @@ settings.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+bongos_supervision_model.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

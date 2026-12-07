@@ -29,17 +29,17 @@ pub struct Thresholds {
 impl Default for Thresholds {
     fn default() -> Self {
         Self {
-            stall_minutes: 20,
+            stall_minutes: 30,
             heartbeat_minutes: 60,
-            repeat_minutes: 60,
-            debounce_seconds: 60,
-            linger_minutes: 10,
-            long_hours: 4,
-            disk_min_bytes: 20 * 1024 * 1024 * 1024,
+            repeat_minutes: 30,
+            debounce_seconds: 30,
+            linger_minutes: 5,
+            long_hours: 6,
+            disk_min_bytes: 5_368_709_120,
             disk_min_percent: 5,
-            disk_rearm_percent: 20,
-            interval_seconds: 30,
-            handover_timeout_seconds: 120,
+            disk_rearm_percent: 10,
+            interval_seconds: 60,
+            handover_timeout_seconds: 1800,
         }
     }
 }
@@ -190,6 +190,7 @@ fn debounced(
             &state_key,
             ctx.now,
             ctx.th.debounce_seconds as i64 * 1000,
+            minutes(ctx.th.repeat_minutes),
         ) == Observation::Fire
         {
             lines.push(ctx.line(Severity::Alert, key, target, to, text));
@@ -383,19 +384,27 @@ fn low_disk(ctx: &Ctx, state: &mut WatcherState, inputs: &Inputs) -> Vec<Line> {
                 .disk_min_bytes
                 .max(total / 100 * ctx.th.disk_min_percent)
         });
-        let rearm_at = floor + floor / 100 * ctx.th.disk_rearm_percent;
+        // A disk regains `disk_rearm_percent` of its capacity above the floor to re-arm.
+        let rearm_at = floor + total / 100 * ctx.th.disk_rearm_percent;
+        let target = Target::Location(location.name.clone());
+        let held = state.debounce.contains_key(&format!(
+            "{}@{}",
+            normalize_key(&format!("disk:{}", location.name)),
+            target.id()
+        ));
         let unarmed = state.disk_unarmed.contains(&location.name);
         if unarmed && free >= rearm_at {
             state.disk_unarmed.remove(&location.name);
         }
-        if free < floor && !state.disk_unarmed.contains(&location.name) {
+        // A dip after an alert stays quiet until re-armed; a shortage that never ended repeats.
+        if free < floor && (held || !state.disk_unarmed.contains(&location.name)) {
             let text = format!(
                 "{} has {} bytes free, under its floor of {floor}",
                 location.name, free
             );
             seen.push((
                 format!("disk:{}", location.name),
-                Target::Location(location.name.clone()),
+                target,
                 To::Environment,
                 text,
             ));
