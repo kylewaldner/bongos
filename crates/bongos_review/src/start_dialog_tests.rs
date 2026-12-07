@@ -28,7 +28,7 @@ use tempfile::TempDir;
 
 use crate::start_dialog::{
     NONE_LABEL, Row, StartDialog, StartInput, Started, WorktreeCheck, WorktreeMove, check_worktree,
-    move_worktree, rows,
+    move_back, move_worktree, rows,
 };
 use crate::store::PrData;
 use crate::store_tests::pull_request;
@@ -710,4 +710,34 @@ fn uncommitted_changes_stop_the_move_but_a_current_worktree_needs_none() {
             from: repo.first.clone()
         }
     );
+}
+
+#[test]
+fn a_crash_after_the_reset_before_the_record_is_caught_up_by_the_next_check() {
+    let repo = Repo::new();
+    repo.git(&["reset", "-q", "--keep", &repo.second]);
+    assert_eq!(repo.recorded(), repo.first);
+
+    assert_eq!(
+        check_worktree(&repo.worktree, &repo.second),
+        WorktreeCheck::Current
+    );
+    assert_eq!(repo.recorded(), repo.second);
+}
+
+#[test]
+fn moving_back_leaves_a_worktree_that_left_the_head_or_has_changes() {
+    let repo = Repo::new();
+    assert!(matches!(
+        move_worktree(&repo.worktree, &repo.second),
+        WorktreeMove::Moved { .. }
+    ));
+    repo.make_dirty();
+    move_back(&repo.worktree, &repo.first, &repo.second).unwrap();
+    assert_eq!(repo.head(), repo.second);
+
+    repo.git(&["checkout", "--", "a.txt"]);
+    move_back(&repo.worktree, &repo.first, &repo.second).unwrap();
+    assert_eq!(repo.head(), repo.first);
+    assert_eq!(repo.recorded(), repo.first);
 }
