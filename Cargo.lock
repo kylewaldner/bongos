@@ -2076,6 +2076,7 @@ dependencies = [
  "bongos_project_repo",
  "bongos_prompts",
  "bongos_query_replace",
+ "bongos_review",
  "bongos_scratch",
  "bongos_terraform",
  "bongos_undo_tree",
@@ -3317,6 +3318,22 @@ name = "bongos_query_replace_model"
 version = "0.1.0"
 dependencies = [
  "regex",
+]
+
+[[package]]
+name = "bongos_review"
+version = "0.1.0"
+dependencies = [
+ "bongos_emacs",
+ "command_palette_hooks",
+ "gpui",
+ "project",
+ "release_channel",
+ "schemars 1.0.4",
+ "semver",
+ "serde",
+ "settings",
+ "workspace",
 ]
 
 [[package]]

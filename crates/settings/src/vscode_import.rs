@@ -246,6 +246,7 @@ impl VsCodeSettings {
             hooks: None,
             project_profile: None,
             task_checks: None,
+            review: None,
             confinement: None,
             modeline_lines: None,
             feature_flags: None,

@@ -3144,6 +3144,35 @@
     // Name parts that mark a variable as a secret, so a profile may not give it a literal value.
     "secret_name_patterns": ["token", "secret", "password", "key"],
   },
+  "review": {
+    // Whether Review mode is on. While false every review command is hidden and only says
+    // "Review mode is off (review.enabled)".
+    "enabled": false,
+    // The GitHub command line program.
+    "gh_command": "gh",
+    // Seconds a gh call may run.
+    "gh_timeout_seconds": 30,
+    // Where the review panes sit: "right" or "bottom".
+    "layout": "right",
+    // How the file list shows files: "list" or "tree".
+    "file_list": "list",
+    // Whether the artifacts strip is shown.
+    "show_artifacts_strip": true,
+    // Seconds after which an open review refreshes itself.
+    "refresh_after_seconds": 60,
+    // How many changed files are loaded ahead of being viewed.
+    "eager_load_files": 40,
+    // A file with more changed lines than this starts collapsed.
+    "collapse_changed_lines": 1500,
+    // A file with more bytes than this starts collapsed.
+    "collapse_file_bytes": 1000000,
+    // Glob patterns of generated files, which start collapsed.
+    "generated_patterns": ["*.lock", "package-lock.json", "*.min.js", "*.snap"],
+    // Names of the workflows offered to run on a review.
+    "workflows": ["explain PR", "PR risk findings", "full PR review"],
+    // Where the notes are mirrored. Null means nowhere.
+    "mirror_dir": null,
+  },
   "task_checks": {
     // Whether task checks are on. It is on by default; set it to false and no check runs,
     // no record is written and every task check command is hidden and only says "Task
