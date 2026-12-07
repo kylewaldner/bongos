@@ -44,6 +44,22 @@ async fn open_picker_shows_the_modal_with_the_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn rows_carry_a_checks_label_when_fetched(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(false, cx).await;
+    let picker = open(&rig, PickerPurpose::Switch, cx).expect("the picker is shown");
+    picker.read_with(cx, |picker, _| {
+        for item in picker.model().items() {
+            assert_eq!(item.checks.is_some(), !item.checks_label.is_empty());
+            if item.checks.is_some() {
+                assert!(
+                    item.checks_label.starts_with("checks ") || item.checks_label == "no checks"
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
 async fn typing_filters_and_the_count_updates(cx: &mut TestAppContext) {
     let (rig, cx) = rig(false, cx).await;
     let picker = open(&rig, PickerPurpose::Start, cx).expect("the picker is shown");

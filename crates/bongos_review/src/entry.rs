@@ -128,6 +128,8 @@ pub struct PrPickerItem {
     pub draft: bool,
     /// `None` until fetched.
     pub checks: Option<ChecksTone>,
+    /// `checks 5/6`, or `no checks`; empty until fetched.
+    pub checks_label: String,
     /// "3 minutes ago"; empty until fetched.
     pub age: String,
     /// Whether the open Review tab shows this pull request.
@@ -207,6 +209,7 @@ impl PrPickerItem {
             head_branch: String::new(),
             draft: false,
             checks: None,
+            checks_label: String::new(),
             age: String::new(),
             this_tab,
             stack_position: None,
@@ -238,6 +241,7 @@ impl PrPickerItem {
             head_branch: pr.head_ref.to_string(),
             draft: pr.is_draft,
             checks: Some(crate::view::ChecksBadge::new(pr.checks).tone()),
+            checks_label: crate::view::ChecksBadge::new(pr.checks).text(),
             age: format_age(data.fetched_at, now),
             this_tab,
             stack_position,
