@@ -1,11 +1,12 @@
 //! Review mode: reviewing a pull request in the editor. This crate holds the settings, the
 //! actions, the GitHub CLI runner, the git object store of a review, the store of review
-//! sessions with their fetch cache and the snapshots it writes for chat sessions, and the view
-//! state of each review task; while `review.enabled` is false every action is hidden from
-//! the command palette and only says that Review mode is off.
+//! sessions with their fetch cache and the snapshots it writes for chat sessions, the view
+//! state of each review task and the notes file of a pull request; while `review.enabled` is
+//! false every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
 pub mod gh;
+pub mod notes_file;
 pub mod objects;
 mod settings;
 pub mod snapshots;
@@ -14,6 +15,10 @@ pub mod store;
 
 pub use actions::{ReviewToast, action_types, init_palette, register, review, task};
 pub use gh::{GhCli, GhStatusChanged, GhStatusModel, gh_client, set_gh_client, track};
+pub use notes_file::{
+    NotesFile, NotesFileError, NotesFileEvent, PostingReconciled, PrevHeadMarker, Relocated,
+    RelocationSources, ReviewRefPrevHead, SideTexts,
+};
 pub use settings::ReviewSettings;
 pub use state::{OpenFile, ViewState, ViewStateStore};
 pub use store::{
@@ -27,6 +32,8 @@ pub fn init(_cx: &mut gpui::App) {}
 mod actions_tests;
 #[cfg(test)]
 mod gh_tests;
+#[cfg(test)]
+mod notes_file_tests;
 #[cfg(test)]
 mod objects_tests;
 #[cfg(test)]
