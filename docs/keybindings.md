@@ -37,6 +37,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## decision
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `decision::Accept` (`f shift-s y`) | `ctrl-c f shift-s y` / `ctrl-c f shift-s y` | `ctrl-k b f shift-s y`, `space f shift-s y` / `cmd-k b f shift-s y`, `space f shift-s y` | `ctrl-k b f shift-s y` / `cmd-k b f shift-s y` |
+| `decision::Overturn` (`f shift-s shift-y`) | `ctrl-c f shift-s shift-y` / `ctrl-c f shift-s shift-y` | `ctrl-k b f shift-s shift-y`, `space f shift-s shift-y` / `cmd-k b f shift-s shift-y`, `space f shift-s shift-y` | `ctrl-k b f shift-s shift-y` / `cmd-k b f shift-s shift-y` |
+
 ## graph
 
 | Command | Emacs | Vim | VS Code |
@@ -69,6 +76,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `lanes::Show` (`f shift-l shift-l`) | `ctrl-c f shift-l shift-l` / `ctrl-c f shift-l shift-l` | `ctrl-k b f shift-l shift-l`, `space f shift-l shift-l` / `cmd-k b f shift-l shift-l`, `space f shift-l shift-l` | `ctrl-k b f shift-l shift-l` / `cmd-k b f shift-l shift-l` |
 | `lanes::Start` (`f shift-l s`) | `ctrl-c f shift-l s` / `ctrl-c f shift-l s` | `ctrl-k b f shift-l s`, `space f shift-l s` / `cmd-k b f shift-l s`, `space f shift-l s` | `ctrl-k b f shift-l s` / `cmd-k b f shift-l s` |
 | `lanes::Stop` (`f shift-l shift-s`) | `ctrl-c f shift-l shift-s` / `ctrl-c f shift-l shift-s` | `ctrl-k b f shift-l shift-s`, `space f shift-l shift-s` / `cmd-k b f shift-l shift-s`, `space f shift-l shift-s` | `ctrl-k b f shift-l shift-s` / `cmd-k b f shift-l shift-s` |
+
+## ledger
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `ledger::Show` (`f shift-s g`) | `ctrl-c f shift-s g` / `ctrl-c f shift-s g` | `ctrl-k b f shift-s g`, `space f shift-s g` / `cmd-k b f shift-s g`, `space f shift-s g` | `ctrl-k b f shift-s g` / `cmd-k b f shift-s g` |
+| `ledger::ThroughputReport` (`f shift-s shift-t`) | `ctrl-c f shift-s shift-t` / `ctrl-c f shift-s shift-t` | `ctrl-k b f shift-s shift-t`, `space f shift-s shift-t` / `cmd-k b f shift-s shift-t`, `space f shift-s shift-t` | `ctrl-k b f shift-s shift-t` / `cmd-k b f shift-s shift-t` |
 
 ## markdown
 
@@ -166,6 +180,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `scratch::New` (`s n`) | `ctrl-c s n` / `ctrl-c s n` | `ctrl-k b s n`, `space s n` / `cmd-k b s n`, `space s n` | `ctrl-k b s n` / `cmd-k b s n` |
 | `scratch::Sort` (`s s`) | `ctrl-c s s` / `ctrl-c s s` | `ctrl-k b s s`, `space s s` / `cmd-k b s s`, `space s s` | `ctrl-k b s s` / `cmd-k b s s` |
 
+## supervision
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `supervision::ProgressReport` (`f shift-s i`) | `ctrl-c f shift-s i` / `ctrl-c f shift-s i` | `ctrl-k b f shift-s i`, `space f shift-s i` / `cmd-k b f shift-s i`, `space f shift-s i` | `ctrl-k b f shift-s i` / `cmd-k b f shift-s i` |
+
 ## task
 
 | Command | Emacs | Vim | VS Code |
@@ -224,6 +244,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `trigger::Fire` (`f shift-l f`) | `ctrl-c f shift-l f` / `ctrl-c f shift-l f` | `ctrl-k b f shift-l f`, `space f shift-l f` / `cmd-k b f shift-l f`, `space f shift-l f` | `ctrl-k b f shift-l f` / `cmd-k b f shift-l f` |
 | `trigger::Show` (`f shift-l t`) | `ctrl-c f shift-l t` / `ctrl-c f shift-l t` | `ctrl-k b f shift-l t`, `space f shift-l t` / `cmd-k b f shift-l t`, `space f shift-l t` | `ctrl-k b f shift-l t` / `cmd-k b f shift-l t` |
 
+## wait
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `wait::ProbeNow` (`f shift-s e`) | `ctrl-c f shift-s e` / `ctrl-c f shift-s e` | `ctrl-k b f shift-s e`, `space f shift-s e` / `cmd-k b f shift-s e`, `space f shift-s e` | `ctrl-k b f shift-s e` / `cmd-k b f shift-s e` |
+
 ## window
 
 | Command | Emacs | Vim | VS Code |
@@ -258,6 +284,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `workflow::ShowRun` (`f s`) | `ctrl-c f s` / `ctrl-c f s` | `ctrl-k b f s`, `space f s` / `cmd-k b f s`, `space f s` | `ctrl-k b f s` / `cmd-k b f s` |
 | `workflow::ShowRunDiff` (`f d`) | `ctrl-c f d` / `ctrl-c f d` | `ctrl-k b f d`, `space f d` / `cmd-k b f d`, `space f d` | `ctrl-k b f d` / `cmd-k b f d` |
 | `workflow::ShowRuns` (`f w`) | `ctrl-c f w` / `ctrl-c f w` | `ctrl-k b f w`, `space f w` / `cmd-k b f w`, `space f w` | `ctrl-k b f w` / `cmd-k b f w` |
+| `workflow::ToolPolicy` (`f shift-s o`) | `ctrl-c f shift-s o` / `ctrl-c f shift-s o` | `ctrl-k b f shift-s o`, `space f shift-s o` / `cmd-k b f shift-s o`, `space f shift-s o` | `ctrl-k b f shift-s o` / `cmd-k b f shift-s o` |
 | `workflow::Validate` (`f shift-v`) | `ctrl-c f shift-v` / `ctrl-c f shift-v` | `ctrl-k b f shift-v`, `space f shift-v` / `cmd-k b f shift-v`, `space f shift-v` | `ctrl-k b f shift-v` / `cmd-k b f shift-v` |
 
 ## Profile rules
@@ -291,6 +318,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `LanesView` | `o` | `lanes::Adopt` |
 | `LanesView` | `p` | `lanes_view::PauseLane` |
 | `LanesView` | `t` | `lanes_view::OpenTask` |
+| `LedgerView` | `Y` | `ledger_view::Overturn` |
+| `LedgerView` | `a` | `ledger_view::Answer` |
+| `LedgerView` | `e` | `ledger_view::ProbeNow` |
+| `LedgerView` | `enter` | `ledger_view::Open` |
+| `LedgerView` | `g` | `ledger_view::Refresh` |
+| `LedgerView` | `tab` | `ledger_view::NextTab` |
+| `LedgerView` | `y` | `ledger_view::Accept` |
 | `ProjectProfileInstall` | `A` | `project_profile_install::InstallAnyway` |
 | `ProjectProfileInstall` | `b` | `project_profile_install::ToggleCreated` |
 | `ProjectProfileInstall` | `enter` | `project_profile_install::OpenFile` |

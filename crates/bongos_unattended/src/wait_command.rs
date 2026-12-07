@@ -127,6 +127,7 @@ pub fn action_types() -> Vec<TypeId> {
     types.extend(crate::decision_command::action_types());
     types.extend(crate::throughput_command::action_types());
     types.extend(crate::progress_report::action_types());
+    types.extend(crate::ledger_view::action_types());
     types
 }
 
@@ -390,6 +391,7 @@ pub fn register(workspace: &mut Workspace) {
     crate::decision_command::register(workspace);
     crate::throughput_command::register(workspace);
     crate::progress_report::register(workspace);
+    crate::ledger_view::register(workspace);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
@@ -438,6 +440,11 @@ fn probe_now_action(
 ) {
     if !crate::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    // In the Ledger view the row at point is the target.
+    if let Some(view) = workspace.active_item_as::<crate::LedgerView>(cx) {
+        view.update(cx, |view, cx| view.probe_now(cx));
         return;
     }
     let Some((project, run)) = target_run(workspace, cx) else {
