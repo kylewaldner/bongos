@@ -581,3 +581,111 @@ fn with_no_writer_live_each_person_alert_is_one_desktop_notice() {
         "a live writer's router delivers instead"
     );
 }
+
+#[test]
+fn a_torn_last_line_is_cut_at_start_and_no_later_line_is_lost() {
+    for existing in [true, false] {
+        let fixture = Fixture::new();
+        fixture.write_snapshot(&halted_run(T0));
+        let mut first = fixture.start();
+        if existing {
+            first.pass(T0).expect("a pass");
+        }
+        drop(first);
+        let mut text = std::fs::read_to_string(fixture.paths.alerts()).unwrap_or_default();
+        let whole = text.lines().count();
+        text.push_str("{\"seq\":99,\"watcher\":\"ha");
+        std::fs::write(fixture.paths.alerts(), &text).expect("a torn log");
+
+        let mut other = snapshot(T0);
+        other.queues_exhausted.push(QueueExhausted {
+            queue: "nightly".to_string(),
+            item: "item-3".to_string(),
+            at: T0,
+        });
+        fixture.write_snapshot(&other);
+        let mut host = fixture.start();
+        host.pass(T0 + 2 * MINUTE).expect("a pass");
+        let alerts = fixture.alerts();
+        assert!(alerts.len() > whole, "the new line is a line of its own");
+        assert!(alerts.iter().all(|line| line.seq != 99));
+        let last = alerts.last().expect("a line");
+        assert!(last.seq > whole as u64);
+    }
+}
+
+#[test]
+fn the_notice_is_sent_before_the_state_is_saved_and_not_again_after_a_crash() {
+    let fixture = Fixture::new();
+    let mut quiet = snapshot(T0);
+    quiet.live = false;
+    quiet.queues_exhausted.push(QueueExhausted {
+        queue: "nightly".to_string(),
+        item: "item-3".to_string(),
+        at: T0,
+    });
+    fixture.write_snapshot(&quiet);
+    fixture.writer_alive.set(false);
+    let mut crashing = fixture
+        .start()
+        .with_fault(Box::new(|watcher| watcher == "queue-exhausted"));
+    crashing.pass(T0).expect_err("the fault stops the pass");
+    assert_eq!(fixture.notices.borrow().len(), 1);
+    drop(crashing);
+    let mut restarted = fixture.start();
+    restarted.pass(T0 + MINUTE).expect("a pass");
+    assert_eq!(
+        fixture.notices.borrow().len(),
+        1,
+        "the repeat is not announced again"
+    );
+}
+
+#[test]
+fn a_failure_repeat_survives_a_restart() {
+    let fixture = Fixture::new();
+    let mut quiet = snapshot(T0);
+    quiet.live = false;
+    fixture.write_snapshot(&quiet);
+    fixture.writer_alive.set(false);
+    let breaking = |host: WatcherHost| {
+        host.with_builtin_pass(Box::new(
+            |builtin, snapshot, state, thresholds, inputs, now| {
+                if builtin == Builtin::Heartbeat {
+                    panic!("heartbeat broke");
+                }
+                pass::pass(builtin, snapshot, state, thresholds, inputs, now)
+            },
+        ))
+    };
+    let mut host = breaking(fixture.start());
+    host.pass(T0).expect("a pass");
+    drop(host);
+    let before = fixture.notices.borrow().len();
+    let mut host = breaking(fixture.start());
+    let report = host.pass(T0 + MINUTE).expect("a pass");
+    let failed: Vec<&AlertLine> = report
+        .lines
+        .iter()
+        .filter(|line| line.key == "watcher:heartbeat")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].again, "the repeat inside the window is again");
+    assert_eq!(fixture.notices.borrow().len(), before);
+}
+
+#[test]
+fn the_wait_is_until_the_next_watcher_is_due_within_a_floor_and_the_default() {
+    let fixture = Fixture::new();
+    fixture.write_snapshot(&snapshot(T0));
+    fixture.declare(
+        "watchers/quick.toml",
+        &format!("{}interval_seconds = 5\n", script_declaration("quick")),
+    );
+    let mut host = fixture.start();
+    let floor = Duration::from_secs(1);
+    host.pass(T0).expect("a pass");
+    let wait = host.next_wait(T0, floor);
+    assert!(wait >= floor && wait <= Duration::from_secs(5), "{wait:?}");
+    assert_eq!(host.next_wait(T0 + 60 * 60 * 1000, floor), floor);
+}

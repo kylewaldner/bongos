@@ -137,7 +137,6 @@ fn init_log(project_id: &str, max_bytes: u64) {
 struct Started {
     location: Location,
     config: HostConfig,
-    interval: Duration,
 }
 
 /// Runs the watcher host of `project_id` and never returns.
@@ -175,8 +174,12 @@ pub fn run(project_id: String) -> ! {
         }
         let lanes = LanesSettings::get_global(cx).host.clone();
         init_log(&project_id, lanes.log_max_bytes);
-        let long_hours = UnattendedRunsSettings::try_get(cx)
-            .map_or(6, |settings| settings.waits.long.num_hours().max(0) as u64);
+        UnattendedRunsSettings::register(cx);
+        let long_hours = UnattendedRunsSettings::get_global(cx)
+            .waits
+            .long
+            .num_hours()
+            .max(0) as u64;
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let location = match find_location(&project_id, dirs.locations.as_deref()) {
             Ok(location) => location,
@@ -199,21 +202,28 @@ pub fn run(project_id: String) -> ! {
                 start_time: bongos_workflow::process::start_time(pid).unwrap_or(0),
                 bongos_version: version.clone(),
             },
-            interval: supervision.watch.interval,
         };
         log::info!("watcher host of {project_id} starting (pid {pid})");
         // The passes block on files, git and scripts, so they run on a thread of their own.
-        std::thread::spawn(move || pass_loop(started));
+        // A panic that escapes the guarded calls would end this thread and leave the process
+        // holding the lock with nothing running, so it ends the process instead.
+        std::thread::spawn(move || {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass_loop(started)))
+                .is_err()
+            {
+                log::error!("watchers: the pass thread panicked; the watcher host exits");
+                process::exit(1)
+            }
+        });
     });
     process::exit(0)
 }
 
-fn pass_loop(started: Started) -> ! {
-    let Started {
-        location,
-        config,
-        interval,
-    } = started;
+/// The shortest wait between two passes.
+const MIN_WAIT: Duration = Duration::from_secs(1);
+
+fn pass_loop(started: Started) {
+    let Started { location, config } = started;
     let git = match Git::locate() {
         Ok(git) => git,
         Err(error) => fail(1, error),
@@ -235,7 +245,8 @@ fn pass_loop(started: Started) -> ! {
         Err(error) => fail(1, error),
     };
     loop {
-        match host.pass(now_ms()) {
+        let now = now_ms();
+        match host.pass(now) {
             Ok(report) if report.decision == Decision::Exit => {
                 log::info!("watchers: the work is over; the watcher host exits");
                 process::exit(0)
@@ -243,6 +254,6 @@ fn pass_loop(started: Started) -> ! {
             Ok(_) => {}
             Err(error) => log::error!("watchers: the pass stopped: {error}"),
         }
-        std::thread::sleep(interval);
+        std::thread::sleep(host.next_wait(now_ms(), MIN_WAIT));
     }
 }

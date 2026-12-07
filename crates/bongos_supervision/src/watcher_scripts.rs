@@ -261,3 +261,34 @@ impl ScriptRunner for ProgramScripts {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_node_has_no_permissions_and_only_its_scratch_directory_writable() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let job = ScriptJob {
+            watcher: "x".to_string(),
+            program: "watchers/scripts/x.py".to_string(),
+            script: "print(1)\n".to_string(),
+            input: json!({ "now": 1 }),
+            dir: dir.path().to_path_buf(),
+            timeout: Duration::from_secs(5),
+        };
+        let node = script_node(&job).expect("the node");
+        assert!(node.permissions.commands.is_empty());
+        assert!(node.permissions.network.is_empty());
+        assert!(node.permissions.mcp.is_empty());
+        assert!(node.declared_dirs.is_empty());
+        assert!(matches!(node.tree_access, TreeAccess::ReadOnly));
+        assert!(matches!(node.permit, Permit::Refuse));
+        assert!(matches!(node.mode, Mode::Refuse));
+        assert_eq!(node.scratch, dir.path().join("scratch"));
+        assert!(node.trees.is_empty());
+        assert!(node.node_result.starts_with(&node.scratch));
+        assert_eq!(node.worktree, dir.path().join("tree"));
+        assert!(node.script.starts_with(&node.worktree));
+    }
+}

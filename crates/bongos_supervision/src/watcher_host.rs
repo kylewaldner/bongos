@@ -255,6 +255,8 @@ pub struct WatcherHost {
     /// The repeat state of the host's own lines ("watcher <name> failed").
     failures: WatcherState,
     last_run: BTreeMap<String, Timestamp>,
+    /// Each declared watcher's interval in milliseconds, as of the last pass.
+    intervals: BTreeMap<String, Timestamp>,
     /// The last watcher files read, kept when a later read fails.
     last_files: Option<BTreeMap<String, String>>,
 }
@@ -285,7 +287,9 @@ impl WatcherHost {
                 }
             }
         }
+        trim_torn_line(&paths.alerts())?;
         let mut seq = 0;
+        let mut failures = WatcherState::default();
         if let Ok(file) = File::open(paths.alerts()) {
             for text in BufReader::new(file).lines().map_while(Result::ok) {
                 // A line cut short by a crash is not a line.
@@ -293,6 +297,11 @@ impl WatcherHost {
                     continue;
                 };
                 seq = seq.max(line.seq);
+                if line.key == format!("watcher:{}", line.watcher) {
+                    // The host's own "watcher <name> failed" line repeats from its own state.
+                    replay(&mut failures, &line);
+                    continue;
+                }
                 let record: &mut WatcherRecord = records.entry(line.watcher.clone()).or_default();
                 if line.seq > record.state.seq {
                     replay(&mut record.state, &line);
@@ -308,8 +317,9 @@ impl WatcherHost {
             fault: None,
             records,
             seq,
-            failures: WatcherState::default(),
+            failures,
             last_run: BTreeMap::new(),
+            intervals: BTreeMap::new(),
             last_files: None,
         })
     }
@@ -356,9 +366,34 @@ impl WatcherHost {
         }
     }
 
+    fn interval_ms(&self, declaration: &Declaration) -> Timestamp {
+        declaration
+            .interval_seconds
+            .unwrap_or(self.config.thresholds.interval_seconds) as Timestamp
+            * 1000
+    }
+
+    /// How long to wait after a pass at `now` before the next: until the first watcher is due,
+    /// never below `floor` and never above the default interval (so the definitions are re-read).
+    pub fn next_wait(&self, now: Timestamp, floor: Duration) -> Duration {
+        let cap = Duration::from_secs(self.config.thresholds.interval_seconds).max(floor);
+        self.intervals
+            .iter()
+            .map(|(name, interval)| {
+                let due = self.last_run.get(name).map_or(now, |last| last + interval);
+                Duration::from_millis((due - now).max(0) as u64)
+            })
+            .min()
+            .map_or(cap, |wait| wait.clamp(floor, cap))
+    }
+
     /// One pass at `now`.
     pub fn pass(&mut self, now: Timestamp) -> Result<PassReport, PassError> {
         let (declarations, files) = self.declarations();
+        self.intervals = declarations
+            .iter()
+            .map(|(name, declaration)| (name.clone(), self.interval_ms(declaration)))
+            .collect();
         let mut snapshot = self.read_snapshot();
         let writer_alive = snapshot
             .as_ref()
@@ -377,11 +412,7 @@ impl WatcherHost {
         };
         if let Some(snapshot) = &snapshot {
             for (name, declaration) in &declarations {
-                let interval = declaration
-                    .interval_seconds
-                    .unwrap_or(self.config.thresholds.interval_seconds)
-                    as i64
-                    * 1000;
+                let interval = self.interval_ms(declaration);
                 if self
                     .last_run
                     .get(name)
@@ -411,6 +442,7 @@ impl WatcherHost {
                             pass::finalize(lines, &mut record.state, &self.config.thresholds, now);
                         self.seq = record.state.seq;
                         self.append(&alerts)?;
+                        self.notify(&alerts, writer_alive);
                         if let Some(fault) = self.fault.as_mut()
                             && fault(name)
                         {
@@ -418,7 +450,6 @@ impl WatcherHost {
                         }
                         self.save_state(name, &record)?;
                         self.records.insert(name.clone(), record);
-                        self.notify(&alerts, writer_alive);
                         report.lines.extend(alerts);
                     }
                     Err(reason) => {
@@ -599,6 +630,28 @@ impl WatcherHost {
             (self.seams.notify)(&format!("bongos watcher {}", line.watcher), &line.text);
         }
     }
+}
+
+/// Cuts a last line a crash left without its newline, so the next append starts a fresh line
+/// instead of gluing onto it.
+fn trim_torn_line(path: &Path) -> Result<(), StartError> {
+    let Ok(bytes) = fs::read(path) else {
+        return Ok(());
+    };
+    if bytes.is_empty() || bytes.ends_with(b"\n") {
+        return Ok(());
+    }
+    let keep = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| io_error(path, error))?;
+    file.set_len(keep as u64)
+        .and_then(|()| file.sync_data())
+        .map_err(|error| io_error(path, error))
 }
 
 /// Records in `state` a line appended after the state was saved, so the same wake within the
