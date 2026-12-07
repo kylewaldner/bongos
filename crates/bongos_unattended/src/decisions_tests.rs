@@ -442,3 +442,35 @@ fn the_hook_holds_an_overturn_change_that_an_automatic_rule_approves() {
         "{reason}"
     );
 }
+
+#[test]
+fn a_secret_in_a_recorded_decision_is_redacted_in_every_field() {
+    use bongos_unattended_model::secrets::{PatternList, SecretPatterns};
+    use bongos_workflow::NewDecision;
+    use bongos_workflow_model::record::{DecisionEntry, NodeKey, RecordedDecision};
+
+    let patterns = SecretPatterns::compile(&[PatternList::new(
+        "unattended.secret_patterns",
+        &["tok_[a-z0-9]+".to_string()],
+    )]);
+    let new = NewDecision {
+        run: "run-7".to_string(),
+        task_id: "l1".to_string(),
+        decision: RecordedDecision {
+            key: NodeKey::new("build", 1),
+            id: "d-1".to_string(),
+            decision: DecisionEntry {
+                question: "Use tok_abc1 for the call?".to_string(),
+                options: vec!["tok_abc2".to_string(), "none".to_string()],
+                default: "tok_abc3".to_string(),
+                why: "tok_abc4 is what the host has".to_string(),
+            },
+        },
+    };
+    let decision = crate::decisions::decision_of(&new, now(), &patterns);
+    let redacted = "[redacted: secret pattern 1 (unattended.secret_patterns)]";
+    assert_eq!(decision.question, format!("Use {redacted} for the call?"));
+    assert_eq!(decision.options, [redacted.to_string(), "none".to_string()]);
+    assert_eq!(decision.default, redacted);
+    assert_eq!(decision.why, format!("{redacted} is what the host has"));
+}

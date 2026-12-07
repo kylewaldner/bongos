@@ -670,9 +670,11 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
             let Some(writer) = weak.upgrade() else {
                 return;
             };
-            let patterns = cx.update(|cx| crate::judge::secret_patterns(cx));
-            if lanes && let Err(error) = (Ledger { writer }).sync_lanes(Utc::now(), &patterns) {
-                log::error!("ledger: recording a lane's state: {error:#}");
+            if lanes {
+                let patterns = cx.update(|cx| crate::judge::secret_patterns(cx));
+                if let Err(error) = (Ledger { writer }).sync_lanes(Utc::now(), &patterns) {
+                    log::error!("ledger: recording a lane's state: {error:#}");
+                }
             }
             // The waiting rows and the ledger's environment waits follow the rows the waits
             // keep. Each writes only what changed, so their own writes end the loop.

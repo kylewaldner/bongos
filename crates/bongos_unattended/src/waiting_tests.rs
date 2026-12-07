@@ -421,3 +421,27 @@ fn a_run_with_an_environment_wait_is_listed_once_in_its_group(cx: &mut TestAppCo
         .update(|cx| runs_over(&[Event::Created]).decisions("project-1", DecisionFilter::All, cx));
     assert!(none.is_empty());
 }
+
+#[test]
+fn a_secret_in_a_wait_text_is_redacted_in_the_row_and_the_ledger_wait() {
+    use bongos_unattended_model::secrets::PatternList;
+
+    let temp = TempDir::new().unwrap();
+    let writer = writer(&location(&temp));
+    let patterns = SecretPatterns::compile(&[PatternList::new(
+        "unattended.secret_patterns",
+        &["tok_[a-z0-9]+".to_string()],
+    )]);
+    put(
+        &writer,
+        &trigger_wait_key("nightly"),
+        &trigger_row("2026-12-01T11:00:00Z", "refused with tok_abc1", None),
+    );
+    assert!(sync_environment_waits(&writer, now(), &patterns).unwrap());
+    let waits = item_waits(&writer);
+    assert_eq!(waits.len(), 1);
+    assert_eq!(
+        waits[0].waits_for,
+        "refused with [redacted: secret pattern 1 (unattended.secret_patterns)]"
+    );
+}

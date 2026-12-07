@@ -201,3 +201,16 @@ fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
     let text = crate::runs_panel::env_wait_text(&state).expect("a held question shows");
     assert!(text.contains("Which parser?"), "{text}");
 }
+
+#[test]
+fn a_cancelled_run_at_a_gate_shows_no_attention_text() {
+    use bongos_workflow_model::record::NodeKey;
+
+    let mut state = bongos_workflow_model::RunState::default();
+    state
+        .open_gates
+        .insert(NodeKey::new("review", 1), "Ship it?".to_string());
+    assert!(crate::runs_panel::env_wait_text(&state).is_some());
+    state.cancelled = true;
+    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+}

@@ -661,8 +661,8 @@ impl NodeStartGate for UsageGate {
     }
 }
 
-/// The usage probe through the checked Claude CLI: `claude -p --max-turns 1 --output-format
-/// json --model <the lightest tier's model, else the runner's default model> "Reply with ok"`, in the record's directory, with
+/// The usage probe through the checked Claude CLI: `claude -p --max-turns 1 --tools ""
+/// --output-format json --model <the lightest tier's model, else the runner's default model> "Reply with ok"`, in the record's directory, with
 /// only the variables an agent try gets from the base environment, stopped after
 /// [`PROBE_TIMEOUT`].
 pub struct CliProber {

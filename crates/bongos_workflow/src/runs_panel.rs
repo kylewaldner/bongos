@@ -163,6 +163,9 @@ impl RunRow {
 /// prerequisite, a held question, a blocked step or a judge halt. `None` for any other run, whose
 /// status says what it waits for.
 pub fn env_wait_text(state: &RunState) -> Option<String> {
+    if state.cancelled || state.ended.is_some() {
+        return None;
+    }
     state
         .attention()
         .map(|attention| attention.text().to_string())
