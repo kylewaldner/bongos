@@ -390,20 +390,32 @@ fn lane_rows_are_written_when_a_lane_changes_and_the_dispatcher_is_noted() {
     let ledger = Ledger::new(writer(&location(&temp)));
     assert_eq!(
         ledger
-            .record_lanes(&lanes(LaneState::Idle), at("2026-12-01T10:00:00Z"))
+            .record_lanes(
+                &lanes(LaneState::Idle),
+                at("2026-12-01T10:00:00Z"),
+                &SecretPatterns::default()
+            )
             .unwrap(),
         1
     );
     // The same state again is no new row.
     assert_eq!(
         ledger
-            .record_lanes(&lanes(LaneState::Idle), at("2026-12-01T10:05:00Z"))
+            .record_lanes(
+                &lanes(LaneState::Idle),
+                at("2026-12-01T10:05:00Z"),
+                &SecretPatterns::default()
+            )
             .unwrap(),
         0
     );
     assert_eq!(
         ledger
-            .record_lanes(&lanes(LaneState::Running), at("2026-12-01T10:10:00Z"))
+            .record_lanes(
+                &lanes(LaneState::Running),
+                at("2026-12-01T10:10:00Z"),
+                &SecretPatterns::default()
+            )
             .unwrap(),
         1
     );

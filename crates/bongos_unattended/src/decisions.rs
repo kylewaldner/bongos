@@ -31,6 +31,7 @@ use bongos_unattended_model::decisions::{
     OVERTURN_PREFIX, OVERTURNED_DECISION_HOOK, decision_key, overturn_key, overturn_reason,
     render_markdown,
 };
+use bongos_unattended_model::secrets::{self, SecretPatterns};
 use bongos_work::OpenProjectRepos;
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow::{NewDecision, WorkflowEngine};
@@ -287,14 +288,15 @@ fn overturn_row(read: &StateRead, change_id: &str) -> Result<Option<String>> {
 }
 
 /// The decision of a run's `DecisionRecorded` as the store keeps it, seen at `at`.
-pub fn decision_of(new: &NewDecision, at: DateTime<Utc>) -> Decision {
+pub fn decision_of(new: &NewDecision, at: DateTime<Utc>, patterns: &SecretPatterns) -> Decision {
+    let redact = |text: &str| secrets::redact(text, patterns);
     let entry = &new.decision.decision;
     Decision {
         id: new.decision.id.clone(),
-        question: entry.question.clone(),
-        options: entry.options.clone(),
-        default: entry.default.clone(),
-        why: entry.why.clone(),
+        question: redact(&entry.question),
+        options: entry.options.iter().map(|option| redact(option)).collect(),
+        default: redact(&entry.default),
+        why: redact(&entry.why),
         run: new.run.clone(),
         node: new.decision.key.to_string(),
         task: new.task_id.clone(),
@@ -709,7 +711,7 @@ fn on_decision(new: &NewDecision, cx: &mut App) {
     keep(
         &store,
         &repo.location().id,
-        decision_of(new, Utc::now()),
+        decision_of(new, Utc::now(), &crate::judge::secret_patterns(cx)),
         cx,
     );
 }

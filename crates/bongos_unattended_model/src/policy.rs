@@ -842,18 +842,29 @@ impl ToolCall {
     }
 
     /// The text a secret pattern is checked against: a Bash command, the content a `Write`
-    /// writes and the new text of an `Edit`.
+    /// writes, the new text of an `Edit`, of each edit of a `MultiEdit` and of a `NotebookEdit`.
     pub fn checked_texts(&self) -> Vec<&str> {
         let fields: &[&str] = match self.tool_name.as_str() {
             BASH_TOOL => &["command"],
             WRITE_TOOL => &["content"],
             EDIT_TOOL => &["new_string"],
+            "NotebookEdit" => &["new_source"],
             _ => &[],
         };
-        fields
+        let mut texts: Vec<&str> = fields
             .iter()
             .filter_map(|field| self.input_text(field))
-            .collect()
+            .collect();
+        if self.tool_name == "MultiEdit"
+            && let Some(edits) = self.tool_input.get("edits").and_then(Value::as_array)
+        {
+            texts.extend(
+                edits
+                    .iter()
+                    .filter_map(|edit| edit.get("new_string").and_then(Value::as_str)),
+            );
+        }
+        texts
     }
 
     /// What a log line shows of the call before redaction: a Bash command, the path a

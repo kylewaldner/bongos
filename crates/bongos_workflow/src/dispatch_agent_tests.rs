@@ -119,6 +119,7 @@ fn world() -> World {
         )]),
         mcp_exclude: Vec::new(),
         base_env: env(root.path()),
+        prerequisite: true,
         ..RunnerSnapshot::default()
     };
     World {
@@ -425,6 +426,26 @@ fn the_prerequisite_text_is_appended_only_while_the_setting_is_on() {
         let (argv, _) = run(&world, &RunState::default(), None).unwrap();
         let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
         assert_eq!(system.contains("ABOUT-PREREQ"), enabled, "{system}");
+    }
+}
+
+#[test]
+fn with_the_setting_off_neither_the_texts_nor_the_engine_fields_are_added() {
+    let mut world = world();
+    world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
+        unattended: "TEXT-ON".to_string(),
+        attended: "TEXT-OFF".to_string(),
+        prerequisite: "ABOUT-PREREQ".to_string(),
+    };
+    world.snapshot.prerequisite = false;
+    let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+    let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
+    for text in ["TEXT-ON", "TEXT-OFF", "ABOUT-PREREQ"] {
+        assert!(!system.contains(text), "{text}: {system}");
+    }
+    let schema: serde_json::Value = serde_json::from_str(after(&argv, "--json-schema")).unwrap();
+    for name in ["bongos_decisions", "bongos_question", "bongos_stop"] {
+        assert!(schema["properties"].get(name).is_none(), "{name}");
     }
 }
 

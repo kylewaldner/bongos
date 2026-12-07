@@ -47,8 +47,8 @@ const DISPATCHER_OWNER: &str = "dispatcher";
 /// The key of an environment item's single waiting row.
 const ITEM_KEY: &str = "wait";
 
-fn short(text: &str) -> String {
-    secrets::redact_short(text, &SecretPatterns::default())
+fn short(text: &str, patterns: &SecretPatterns) -> String {
+    secrets::redact_short(text, patterns)
 }
 
 /// Which decisions [`UnattendedRuns::decisions`] lists.
@@ -137,7 +137,7 @@ struct Item {
     row: WaitingRow,
 }
 
-fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
+fn environment_items(read: &StateRead, patterns: &SecretPatterns) -> Result<Vec<Item>> {
     let kv = read.kv(UNATTENDED_NAMESPACE);
     let mut items = Vec::new();
     for (key, value) in kv.scan(TRIGGER_WAIT_PREFIX)? {
@@ -155,7 +155,7 @@ fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
                 reason: "trigger refused".to_string(),
                 class: "definition".to_string(),
                 action: if row.ask.is_some() { "ask" } else { "wait" }.to_string(),
-                waits_for: short(&row.text),
+                waits_for: short(&row.text, patterns),
                 since: row.since.clone(),
                 until: None,
                 next_check: None,
@@ -166,7 +166,7 @@ fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
                 &owner,
                 ITEM_KEY,
                 WaitingKind::Trigger,
-                short(row.ask.as_deref().unwrap_or(&row.text)),
+                short(row.ask.as_deref().unwrap_or(&row.text), patterns),
                 &row.since,
                 None,
                 row.ask.is_some(),
@@ -192,7 +192,7 @@ fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
                 reason: "lane environment".to_string(),
                 class: "environment".to_string(),
                 action: if row.ask.is_some() { "ask" } else { "wait" }.to_string(),
-                waits_for: short(&row.reason),
+                waits_for: short(&row.reason, patterns),
                 since: row.since.clone(),
                 until: None,
                 next_check: row.next_check.clone(),
@@ -203,7 +203,7 @@ fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
                 &owner,
                 ITEM_KEY,
                 WaitingKind::Lane,
-                short(&text),
+                short(&text, patterns),
                 &row.since,
                 row.next_check.clone(),
                 row.ask.is_some(),
@@ -221,7 +221,7 @@ fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
                 reason: "lanes not started".to_string(),
                 class: "definition".to_string(),
                 action: "wait".to_string(),
-                waits_for: short(&row.text),
+                waits_for: short(&row.text, patterns),
                 since: row.since.clone(),
                 until: None,
                 next_check: None,
@@ -232,7 +232,7 @@ fn environment_items(read: &StateRead) -> Result<Vec<Item>> {
                 DISPATCHER_OWNER,
                 ITEM_KEY,
                 WaitingKind::Dispatcher,
-                short(&row.text),
+                short(&row.text, patterns),
                 &row.since,
                 None,
                 false,
@@ -251,9 +251,13 @@ fn is_item_run(run: &str) -> bool {
 /// time its row appears in the `unattended` rows until it goes, whatever is rechecked meanwhile
 /// (the row's text, next check and tries are updated in place); a later wait of the same target
 /// is another row. Rows are written only when they changed. Whether anything was written.
-pub fn sync_environment_waits(writer: &StateWriter, now: DateTime<Utc>) -> Result<bool> {
+pub fn sync_environment_waits(
+    writer: &StateWriter,
+    now: DateTime<Utc>,
+    patterns: &SecretPatterns,
+) -> Result<bool> {
     let (items, kept) = writer.read(|read| {
-        let items = environment_items(read)?;
+        let items = environment_items(read, patterns)?;
         let kept: Vec<WaitRow> = read
             .kv(LEDGER_NAMESPACE)
             .scan(WAIT_PREFIX)?
@@ -326,7 +330,7 @@ pub fn sync_environment_waits(writer: &StateWriter, now: DateTime<Utc>) -> Resul
 }
 
 /// The waiting rows of the changes of runs (overturns included) that wait for a person.
-fn change_rows(project: &str, cx: &App) -> Vec<WaitingRow> {
+fn change_rows(project: &str, patterns: &SecretPatterns, cx: &App) -> Vec<WaitingRow> {
     let Some(repo) = repo_of(project, cx) else {
         return Vec::new();
     };
@@ -381,7 +385,7 @@ fn change_rows(project: &str, cx: &App) -> Vec<WaitingRow> {
                 &format!("change:{}", change.change_id),
                 "landing",
                 WaitingKind::Change,
-                short(&text),
+                short(&text, patterns),
                 &rfc3339(change.updated),
             ))
         })
@@ -418,6 +422,7 @@ impl UnattendedRuns {
     /// dispatcher, the changes of runs waiting for a person, and the pending decisions.
     pub fn waiting_list(&self, project: &str, cx: &App) -> Vec<WaitingRow> {
         let waits = self.waits();
+        let patterns = crate::judge::secret_patterns(cx);
         let mut rows: Vec<WaitingRow> = waits
             .sources()
             .runs(project, cx)
@@ -429,7 +434,9 @@ impl UnattendedRuns {
             })
             .collect();
         if let Some(writer) = crate::env::repo_writer(project, cx) {
-            match writer.read(|read| Ok((environment_items(read)?, decision_row(read)?))) {
+            let read =
+                |read: &StateRead| Ok((environment_items(read, &patterns)?, decision_row(read)?));
+            match writer.read(read) {
                 Ok((items, decisions)) => {
                     rows.extend(items.into_iter().map(|item| item.row));
                     rows.extend(decisions);
@@ -437,7 +444,7 @@ impl UnattendedRuns {
                 Err(error) => log::warn!("unattended: reading the waiting items: {error:#}"),
             }
         }
-        rows.extend(change_rows(project, cx));
+        rows.extend(change_rows(project, &patterns, cx));
         rows
     }
 
@@ -467,7 +474,8 @@ pub(crate) fn refresh_waiting(project: &str, cx: &mut App) {
     let Some(writer) = crate::env::repo_writer(project, cx) else {
         return;
     };
-    if let Err(error) = sync_environment_waits(&writer, Utc::now()) {
+    let patterns = crate::judge::secret_patterns(cx);
+    if let Err(error) = sync_environment_waits(&writer, Utc::now(), &patterns) {
         log::error!("ledger: recording the environment waits of {project}: {error:#}");
     }
     let Some(runs) = UnattendedRuns::global(cx) else {

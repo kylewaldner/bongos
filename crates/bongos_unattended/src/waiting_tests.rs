@@ -9,6 +9,7 @@ use bongos_project_repo::{Location, StateReader, StateStore, StateWriter};
 use bongos_unattended_model::decisions::{DECISIONS_NAMESPACE, Decision, DecisionStatus};
 use bongos_unattended_model::ledger::{WaitKind, WaitRow};
 use bongos_unattended_model::prereq::CannotArrive;
+use bongos_unattended_model::secrets::SecretPatterns;
 use bongos_unattended_model::waiting::{
     GROUP_ENVIRONMENT, GROUP_WORK, GROUP_YOU, WaitingKind, WaitingRow, waiting_key,
 };
@@ -65,9 +66,9 @@ fn a_refused_trigger_is_listed_once_as_an_environment_wait() {
         &key,
         &trigger_row("2026-12-01T11:00:00Z", "did not fire", None),
     );
-    assert!(sync_environment_waits(&writer, now()).unwrap());
+    assert!(sync_environment_waits(&writer, now(), &SecretPatterns::default()).unwrap());
     // Nothing changed: nothing is written, and a second sync lists nothing again.
-    assert!(!sync_environment_waits(&writer, now()).unwrap());
+    assert!(!sync_environment_waits(&writer, now(), &SecretPatterns::default()).unwrap());
     let waits = item_waits(&writer);
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].run, "trigger:nightly");
@@ -86,7 +87,7 @@ fn a_refused_trigger_is_listed_once_as_an_environment_wait() {
             Some("fire it by hand"),
         ),
     );
-    assert!(sync_environment_waits(&writer, now()).unwrap());
+    assert!(sync_environment_waits(&writer, now(), &SecretPatterns::default()).unwrap());
     let waits = item_waits(&writer);
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].action, "ask");
@@ -94,8 +95,15 @@ fn a_refused_trigger_is_listed_once_as_an_environment_wait() {
     // The wait ends when its row goes, and keeps the time it ended.
     remove(&writer, &key);
     let ended = now() + Duration::minutes(5);
-    assert!(sync_environment_waits(&writer, ended).unwrap());
-    assert!(!sync_environment_waits(&writer, ended + Duration::hours(1)).unwrap());
+    assert!(sync_environment_waits(&writer, ended, &SecretPatterns::default()).unwrap());
+    assert!(
+        !sync_environment_waits(
+            &writer,
+            ended + Duration::hours(1),
+            &SecretPatterns::default()
+        )
+        .unwrap()
+    );
     let waits = item_waits(&writer);
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].until.as_deref(), Some("2026-12-01T12:05:00Z"));
@@ -106,7 +114,7 @@ fn a_refused_trigger_is_listed_once_as_an_environment_wait() {
         &key,
         &trigger_row("2026-12-02T01:00:00Z", "did not fire", None),
     );
-    sync_environment_waits(&writer, ended).unwrap();
+    sync_environment_waits(&writer, ended, &SecretPatterns::default()).unwrap();
     let waits = item_waits(&writer);
     assert_eq!(waits.iter().map(|wait| wait.n).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(waits[1].until, None);
@@ -138,7 +146,7 @@ fn a_lane_refusal_and_the_dispatcher_are_each_listed_once() {
         },
     );
     for _ in 0..3 {
-        sync_environment_waits(&writer, now()).unwrap();
+        sync_environment_waits(&writer, now(), &SecretPatterns::default()).unwrap();
     }
     let waits = item_waits(&writer);
     let runs: Vec<&str> = waits.iter().map(|wait| wait.run.as_str()).collect();

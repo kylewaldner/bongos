@@ -840,6 +840,21 @@ fn a_secret_in_a_command_or_a_written_file_stops_with_the_pattern_name() {
         cwd: None,
     };
     assert_eq!(decide(&rules, &edit), stop);
+    let multi = ToolCall {
+        tool_name: "MultiEdit".to_string(),
+        tool_input: json!({ "file_path": "a", "edits": [
+            { "old_string": "x", "new_string": "y" },
+            { "old_string": "z", "new_string": token },
+        ] }),
+        cwd: None,
+    };
+    assert_eq!(decide(&rules, &multi), stop);
+    let notebook = ToolCall {
+        tool_name: "NotebookEdit".to_string(),
+        tool_input: json!({ "notebook_path": "a.ipynb", "new_source": token }),
+        cwd: None,
+    };
+    assert_eq!(decide(&rules, &notebook), stop);
     assert_eq!(
         decide(&rules, &ToolCall::bash(&format!("export T={token}"))),
         stop

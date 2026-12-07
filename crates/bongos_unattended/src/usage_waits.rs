@@ -684,7 +684,7 @@ pub fn probe_model(
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// The arguments of the usage probe's call: one turn of JSON output on `model`, the CLI's own
+/// The arguments of the usage probe's call: one turn of JSON output on `model` with no tools, the CLI's own
 /// extra arguments, then the prompt.
 pub fn probe_args(model: &str, extra_args: &[String]) -> Vec<String> {
     let mut args: Vec<String> = [
@@ -695,6 +695,9 @@ pub fn probe_args(model: &str, extra_args: &[String]) -> Vec<String> {
         "json",
         "--model",
         model,
+        // The probe needs no tool at all.
+        "--tools",
+        "",
     ]
     .iter()
     .map(ToString::to_string)

@@ -45,7 +45,7 @@ pub struct WorkflowsSettings {
     /// Whether agent steps run confined, and the state paths of each CLI (`confinement.*`).
     pub agent_confinement: AgentConfinementSettings,
     /// `unattended_runs.enabled`, read here for the engine's environment waits: while on, a
-    /// node's environment failure waits instead of failing or being retried. Off by default.
+    /// node's environment failure waits instead of failing or being retried. On by default.
     pub env_waits: bool,
     /// `unattended_runs.usage_limit_patterns`: the wording of an agent's error result that marks
     /// a usage limit.

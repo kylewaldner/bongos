@@ -1184,6 +1184,8 @@ async fn a_usage_recheck_that_probed_records_the_probe(cx: &mut TestAppContext) 
             "json",
             "--model",
             "claude-sonnet-5-5",
+            "--tools",
+            "",
             "--verbose",
             "Reply with ok"
         ]

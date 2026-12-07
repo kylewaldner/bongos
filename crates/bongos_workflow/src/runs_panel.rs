@@ -159,13 +159,10 @@ impl RunRow {
     }
 }
 
-/// The attention text of a run that waits on the environment ([`RunState::attention`]): no
-/// session, no tokens, the reason and what it waits for. `None` for any other run, whose status
-/// says what it waits for.
+/// The attention text of a run that waits ([`RunState::attention`]): on the environment, a
+/// prerequisite, a held question, a blocked step or a judge halt. `None` for any other run, whose
+/// status says what it waits for.
 pub fn env_wait_text(state: &RunState) -> Option<String> {
-    if state.env_waits.is_empty() {
-        return None;
-    }
     state
         .attention()
         .map(|attention| attention.text().to_string())

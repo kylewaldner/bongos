@@ -120,13 +120,18 @@ impl NodeKind for AgentNodes {
         };
         let mut system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        // The engine-owned texts and schema fields belong to `unattended_runs.enabled`: with it
+        // off nothing of them reaches the agent.
         let texts = inputs.texts_for(node.run);
-        let prerequisite = if inputs.prerequisite {
-            texts.prerequisite.as_str()
+        let engine_texts = if inputs.prerequisite {
+            [
+                texts.for_run(binding.setup.facts.unattended),
+                texts.prerequisite.as_str(),
+            ]
         } else {
-            ""
+            ["", ""]
         };
-        for engine_text in [texts.for_run(binding.setup.facts.unattended), prerequisite] {
+        for engine_text in engine_texts {
             if !engine_text.trim().is_empty() {
                 system = format!("{}\n\n{}\n", system.trim_end(), engine_text.trim_end());
             }
@@ -210,8 +215,9 @@ impl NodeKind for AgentNodes {
     }
 }
 
-/// The schema in `text`, compiled with the declared `fields` and the engine-owned agent fields,
-/// `bongos_prerequisite` among them when `prerequisite`.
+/// The schema in `text`, compiled with the declared `fields`; while `prerequisite` (the setting
+/// `unattended_runs.enabled` is on) also the engine-owned agent fields, `bongos_prerequisite`
+/// among them.
 fn with_engine_fields(
     text: &str,
     fields: &[OutputField],
@@ -219,7 +225,12 @@ fn with_engine_fields(
 ) -> Result<OutputSchema, String> {
     let document: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("the node's schema file: {error}"))?;
-    OutputSchema::compile(document, fields.to_vec())?.with_engine_fields_for(false, prerequisite)
+    let schema = OutputSchema::compile(document, fields.to_vec())?;
+    if prerequisite {
+        schema.with_engine_fields_for(false, true)
+    } else {
+        Ok(schema)
+    }
 }
 
 /// The prompt of a `result = "fenced"` node: the prompt, then the schema and the instruction to

@@ -220,10 +220,6 @@ fn time_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn short(text: &str) -> String {
-    secrets::redact_short(text, &SecretPatterns::default())
-}
-
 /// What a rebuild of a run's rows reads besides the run's records.
 pub struct Rebuild<'a> {
     pub now: DateTime<Utc>,
@@ -458,7 +454,12 @@ impl Ledger {
 
     /// Writes a lane state row for each lane whose state or reason differs from its last row.
     /// How many rows were written.
-    pub fn record_lanes(&self, state: &LanesState, at: DateTime<Utc>) -> Result<usize> {
+    pub fn record_lanes(
+        &self,
+        state: &LanesState,
+        at: DateTime<Utc>,
+        patterns: &SecretPatterns,
+    ) -> Result<usize> {
         let at = time_text(at);
         self.writer.transact(|tx| {
             let mut kv = tx.kv(LEDGER_NAMESPACE);
@@ -472,7 +473,7 @@ impl Ledger {
                     reason: record
                         .reason
                         .as_ref()
-                        .map(|reason| short(&reason.to_string())),
+                        .map(|reason| secrets::redact_short(&reason.to_string(), patterns)),
                 };
                 let mut last: Option<LaneStateRow> = None;
                 for (key, value) in kv.scan(&format!("{LANE_PREFIX}{lane}/"))? {
@@ -495,9 +496,9 @@ impl Ledger {
     }
 
     /// Reads the lanes' state and records what changed since the last row of each lane.
-    pub fn sync_lanes(&self, at: DateTime<Utc>) -> Result<usize> {
+    pub fn sync_lanes(&self, at: DateTime<Utc>, patterns: &SecretPatterns) -> Result<usize> {
         let state = self.writer.read(read_state)?;
-        self.record_lanes(&state, at)
+        self.record_lanes(&state, at, patterns)
     }
 
     /// Records the dispatcher starting or ending at `at`.
@@ -648,7 +649,7 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
     if cx.default_global::<Following>().0.contains_key(project) {
         return;
     }
-    if let Err(error) = ledger.sync_lanes(Utc::now()) {
+    if let Err(error) = ledger.sync_lanes(Utc::now(), &crate::judge::secret_patterns(cx)) {
         log::error!("ledger: reading the lanes of {project}: {error:#}");
     }
     let mut events = ledger.writer.subscribe();
@@ -669,7 +670,8 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
             let Some(writer) = weak.upgrade() else {
                 return;
             };
-            if lanes && let Err(error) = (Ledger { writer }).sync_lanes(Utc::now()) {
+            let patterns = cx.update(|cx| crate::judge::secret_patterns(cx));
+            if lanes && let Err(error) = (Ledger { writer }).sync_lanes(Utc::now(), &patterns) {
                 log::error!("ledger: recording a lane's state: {error:#}");
             }
             // The waiting rows and the ledger's environment waits follow the rows the waits
