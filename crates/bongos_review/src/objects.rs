@@ -519,6 +519,34 @@ impl ObjectStore {
         Err(git_failure("rev-parse", &output))
     }
 
+    /// The name of the repository's default branch: what `origin/HEAD` names in a clone, else what
+    /// `HEAD` names (a mirror is cloned bare, so its `HEAD` is the default branch).
+    pub async fn default_branch(&self, store: &Store) -> Result<String, ObjectsError> {
+        let lock = self.shared.locks.get(&store.path);
+        let _guard = lock.lock().await;
+        for (reference, prefix) in [("refs/remotes/origin/HEAD", "origin/"), ("HEAD", "")] {
+            let output = self
+                .run(
+                    Some(&store.path),
+                    ["symbolic-ref", "--quiet", "--short", reference],
+                    None,
+                )
+                .await?;
+            if !output.success {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let name = text.trim().strip_prefix(prefix).unwrap_or(text.trim());
+            if !name.is_empty() {
+                return Ok(check_ref(name)?.as_str().to_string());
+            }
+        }
+        Err(ObjectsError::Git {
+            command: "symbolic-ref".to_string(),
+            message: "the default branch is not known".to_string(),
+        })
+    }
+
     /// Runs git in the store and returns standard output; a failure is an error.
     async fn git<I, S>(&self, store: &Store, args: I) -> Result<Vec<u8>, ObjectsError>
     where
