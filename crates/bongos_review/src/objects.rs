@@ -259,6 +259,23 @@ impl ObjectStore {
         Ok(Store { path, mirror: true })
     }
 
+    /// The store of `pr` if it exists already: `repository`, or else the mirror when it has been
+    /// cloned. Never clones.
+    pub async fn existing_store(
+        &self,
+        pr: &PrKey,
+        repository: Option<PathBuf>,
+    ) -> Result<Option<Store>, ObjectsError> {
+        if repository.is_some() {
+            return self.resolve_store(pr, repository).await.map(Some);
+        }
+        let path = self.mirror_path(pr)?;
+        if smol::fs::metadata(path.join("HEAD")).await.is_err() {
+            return Ok(None);
+        }
+        Ok(Some(Store { path, mirror: true }))
+    }
+
     async fn clone_mirror(&self, url: &str, path: &Path) -> Result<(), ObjectsError> {
         let parent = path.parent().ok_or(ObjectsError::MirrorEscapes)?;
         smol::fs::create_dir_all(parent)
@@ -561,6 +578,48 @@ impl ObjectStore {
             )
             .await?;
         Ok(parse_diff_list(&listing)?)
+    }
+
+    /// The paths that differ between the commits `old` and `new`, sorted. Renames are not
+    /// followed, so a renamed file gives both its paths and no blob has to be read.
+    pub async fn changed_paths(
+        &self,
+        store: &Store,
+        old: &str,
+        new: &str,
+    ) -> Result<Vec<String>, ObjectsError> {
+        let old = check_oid(old)?;
+        let new = check_oid(new)?;
+        let lock = self.shared.locks.get(&store.path);
+        let _guard = lock.lock().await;
+        let listing = self
+            .git(
+                store,
+                [
+                    "-c",
+                    "diff.external=",
+                    "diff",
+                    "-z",
+                    "--name-only",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    &old,
+                    &new,
+                    "--",
+                ],
+            )
+            .await?;
+        let mut paths: Vec<String> = listing
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 
     /// The paths among `paths` (as they are at the head of `pr`) that carry the

@@ -11,15 +11,15 @@ use crate::objects::{
     Blob, DiffBase, FetchRequest, ObjectStore, ObjectsError, ReviewRef, Store, review_ref,
 };
 
-const PR: u64 = 2;
+pub(crate) const PR: u64 = 2;
 
-struct Fixture {
+pub(crate) struct Fixture {
     root: TempDir,
     config: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("gitconfig");
         std::fs::write(&config, "").unwrap();
@@ -48,7 +48,7 @@ impl Fixture {
         fixture
     }
 
-    fn envs(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn envs(&self) -> Vec<(&'static str, String)> {
         vec![
             ("GIT_CONFIG_GLOBAL", self.config.display().to_string()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
@@ -61,28 +61,28 @@ impl Fixture {
     }
 
     /// The "GitHub": `<base>/acme/widgets.git`.
-    fn base(&self) -> PathBuf {
+    pub(crate) fn base(&self) -> PathBuf {
         self.root.path().join("github")
     }
 
-    fn remote(&self) -> PathBuf {
+    pub(crate) fn remote(&self) -> PathBuf {
         self.base().join("acme").join("widgets.git")
     }
 
     /// A clone the commits are made in, pushed to the remote.
-    fn seed(&self) -> PathBuf {
+    pub(crate) fn seed(&self) -> PathBuf {
         self.root.path().join("seed")
     }
 
-    fn mirrors(&self) -> PathBuf {
+    pub(crate) fn mirrors(&self) -> PathBuf {
         self.root.path().join("mirrors")
     }
 
-    fn git(&self, dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> String {
         run_git(&self.config, dir, args)
     }
 
-    fn commit(&self, files: &[(&str, &[u8])], message: &str) -> String {
+    pub(crate) fn commit(&self, files: &[(&str, &[u8])], message: &str) -> String {
         for (path, content) in files {
             let full = self.seed().join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -93,7 +93,7 @@ impl Fixture {
         self.git(&self.seed(), &["rev-parse", "HEAD"])
     }
 
-    fn push(&self, commit: &str, reference: &str) {
+    pub(crate) fn push(&self, commit: &str, reference: &str) {
         let spec = format!("+{commit}:{reference}");
         self.git(
             &self.seed(),
@@ -103,7 +103,7 @@ impl Fixture {
 
     /// `main` with `base.txt`, `parent` adding `parent.txt`, and pull request 2 on `parent`
     /// adding `child.txt`. Returns the head of the pull request.
-    fn stack(&self) -> String {
+    pub(crate) fn stack(&self) -> String {
         let main = self.commit(&[("base.txt", b"base\n")], "base");
         self.push(&main, "refs/heads/main");
         self.git(&self.seed(), &["checkout", "-b", "parent"]);
@@ -115,7 +115,7 @@ impl Fixture {
         child
     }
 
-    fn store(&self) -> ObjectStore {
+    pub(crate) fn store(&self) -> ObjectStore {
         let mut store = ObjectStore::new("git", self.mirrors())
             .with_clone_base(format!("file://{}", self.base().display()));
         for (key, value) in self.envs() {
@@ -124,7 +124,7 @@ impl Fixture {
         store
     }
 
-    fn mirror_path(&self) -> PathBuf {
+    pub(crate) fn mirror_path(&self) -> PathBuf {
         self.mirrors().join("acme").join("widgets.git")
     }
 }
@@ -156,7 +156,7 @@ fn run_git(config: &Path, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn pr() -> PrKey {
+pub(crate) fn pr() -> PrKey {
     parse_pr_ref(&format!("acme/widgets#{PR}")).unwrap()
 }
 
