@@ -44,6 +44,7 @@ use workspace::Workspace;
 
 use crate::actions::review::LoadFile;
 use crate::collapse::{CollapsePolicy, CollapseReason, NOT_LOADED_TEXT, collapse_decision};
+use crate::diff_notes::NotesUi;
 use crate::objects::{Blob, ObjectStore, ObjectsError, Store};
 use crate::store::PrSession;
 use crate::surface::{
@@ -52,6 +53,10 @@ use crate::surface::{
 use crate::thread_blocks::{
     BlockSpot, ThreadBlockPlan, is_outdated_only, plan_blocks, render_thread_block,
 };
+
+/// The key context of the diff: the keys that act on the diff are bound under it, not under
+/// `ReviewInput`, the context of the editors that are typed in.
+pub const KEY_CONTEXT: &str = "ReviewDiff";
 
 /// The largest blob the diff loads, in bytes. A larger one shows a notice.
 pub const MAX_BLOB_BYTES: u64 = 5 * 1024 * 1024;
@@ -182,7 +187,7 @@ impl FileSource for StoreSource {
 }
 
 /// What the centre region shows.
-enum Shown {
+pub(crate) enum Shown {
     Nothing,
     Loading,
     Notice(SharedString),
@@ -234,13 +239,13 @@ struct Loaded {
 
 /// The diff of the open file, or of every file.
 pub struct DiffSurface {
-    session: Entity<PrSession>,
-    editor: Entity<SplittableEditor>,
-    multibuffer: Entity<MultiBuffer>,
+    pub(crate) session: Entity<PrSession>,
+    pub(crate) editor: Entity<SplittableEditor>,
+    pub(crate) multibuffer: Entity<MultiBuffer>,
     project: Entity<Project>,
     source: Option<Rc<dyn FileSource>>,
-    path: Option<String>,
-    shown: Shown,
+    pub(crate) path: Option<String>,
+    pub(crate) shown: Shown,
     diff: Option<Entity<BufferDiff>>,
     all: Option<AllFiles>,
     loaded: HashMap<String, Loaded>,
@@ -256,6 +261,7 @@ pub struct DiffSurface {
     loads: HashMap<String, Task<()>>,
     load: Task<()>,
     eager: Task<()>,
+    pub(crate) notes_ui: NotesUi,
     _editor_subscription: Subscription,
 }
 
@@ -315,6 +321,7 @@ impl DiffSurface {
             loads: HashMap::new(),
             load: Task::ready(()),
             eager: Task::ready(()),
+            notes_ui: NotesUi::default(),
             _editor_subscription: subscription,
         }
     }
@@ -454,6 +461,7 @@ impl DiffSurface {
         self.source = None;
         self.load = Task::ready(());
         self.clear_excerpts(cx);
+        self.notes_ui = NotesUi::default();
         self.pending_thread = None;
         self.path = None;
         self.shown = Shown::Nothing;
@@ -477,6 +485,7 @@ impl DiffSurface {
     }
 
     fn clear_excerpts(&mut self, cx: &mut Context<Self>) {
+        self.drop_note_blocks(cx);
         self.clear_thread_blocks(cx);
         self.diff = None;
         self.all = None;
@@ -713,6 +722,7 @@ impl DiffSurface {
         {
             log::warn!("could not reveal {path}: {error}");
         }
+        self.rebuild_note_blocks(cx);
         self.take_pending_thread(&path, window, cx);
         cx.notify();
     }
@@ -1296,7 +1306,7 @@ impl Render for DiffSurface {
             Shown::ThreadsOnly => self.render_threads_only(cx),
         };
         let mut surface = v_flex()
-            .key_context("ReviewDiff")
+            .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &LoadFile, window, cx| {
                 this.load_at_cursor(window, cx);
             }))

@@ -2,10 +2,11 @@
 //! false, and their handlers. While it is false each handler only says that Review mode is off.
 //! While it is true `review: toggle layout`, `review: dump state`, `review: toggle file tree`,
 //! `review: toggle description`, `review: show threads`, `review: open in browser` and
-//! `review: run workflow` act on the active Review tab, as do `review: toggle all files` and
-//! `review: expand context`, and `review: next thread` and `review: previous thread` walk the
-//! threads of the diff;
-//! the others do nothing yet.
+//! `review: run workflow`, `review: add note`, `review: add pr note` and `review: edit note` act on
+//! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
+//! `review: next thread` and `review: previous thread` walk the threads of the diff;
+//! the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
+//! editor blocks the diff is typed in (context `ReviewInput`); the editor handles them itself.
 
 use std::any::TypeId;
 
@@ -109,6 +110,10 @@ pub mod review {
             LoadFile,
             /// Review: dump state.
             DumpState,
+            /// Review: save input.
+            SaveInput,
+            /// Review: cancel input.
+            CancelInput,
         ]
     );
 
@@ -241,6 +246,8 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<review::ToggleAllFiles>(),
         TypeId::of::<review::LoadFile>(),
         TypeId::of::<review::DumpState>(),
+        TypeId::of::<review::SaveInput>(),
+        TypeId::of::<review::CancelInput>(),
         TypeId::of::<review::ExpandContext>(),
         TypeId::of::<review::NextHunk>(),
         TypeId::of::<review::PreviousHunk>(),
@@ -443,6 +450,38 @@ fn register_run_workflow(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: add note`, `review: add pr note` and `review: edit note`: the off toast while
+/// `review.enabled` is false, else each opens an editor block in the diff of the active Review tab.
+fn register_note_actions(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::AddNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.add_note(window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::AddPrNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.add_pr_note(window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::EditNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.edit_note(window, cx));
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -480,9 +519,9 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::ResolveThread>(workspace);
     register_action::<review::UnresolveThread>(workspace);
     register_action::<review::NewThread>(workspace);
-    register_action::<review::AddNote>(workspace);
-    register_action::<review::AddPrNote>(workspace);
-    register_action::<review::EditNote>(workspace);
+    register_note_actions(workspace);
+    register_action::<review::SaveInput>(workspace);
+    register_action::<review::CancelInput>(workspace);
     register_action::<review::DeleteNote>(workspace);
     register_action::<review::OpenNotesFile>(workspace);
     register_action::<review::PostNote>(workspace);
