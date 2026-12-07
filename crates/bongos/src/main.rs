@@ -649,6 +649,7 @@ fn main() {
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
+        bongos_mcp::init(cx);
         bongos_notes::init(cx);
         bongos_scratch::init_notes(
             bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),

@@ -239,6 +239,7 @@ impl VsCodeSettings {
             lanes: None,
             scratch: None,
             notes: None,
+            mcp: None,
             graph_edits: None,
             pools: None,
             queues: None,
