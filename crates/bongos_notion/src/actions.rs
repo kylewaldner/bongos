@@ -1,7 +1,7 @@
 //! The `notion` actions and `project: set docs home`, hidden from the command palette while
 //! `notion.enabled` is false, and their handlers. While it is false each handler only says that
-//! the sync is off; while it is true `notion: pull` asks which page to pull and the other
-//! handlers do nothing yet beyond the gate. The actions have no key bindings and are reachable
+//! the sync is off; while it is true `notion: pull` asks which page to pull, `notion: push` which
+//! note to push, and the other handlers do nothing yet beyond the gate. The actions have no key bindings and are reachable
 //! from the command palette.
 
 use std::any::TypeId;
@@ -191,7 +191,7 @@ pub fn register(workspace: &mut Workspace) {
     register_direct::<notion::SetToken>(workspace, "notion::SetToken", token::set_token);
     register_direct::<notion::ClearToken>(workspace, "notion::ClearToken", token::clear_token);
     register_direct_in_home::<notion::Pull>(workspace, "notion::Pull", bridge::pull_command);
-    register_notion_home::<notion::Push>(workspace, "notion::Push");
+    register_direct_in_home::<notion::Push>(workspace, "notion::Push", bridge::push_command);
     register_notion_home::<notion::NewPage>(workspace, "notion::NewPage");
     register_gated::<notion::DumpState>(workspace, "notion::DumpState");
     register_direct::<project_actions::SetDocsHome>(

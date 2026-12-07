@@ -1,5 +1,6 @@
-//! What the notes list and the `notion: pull` command use to pull: [`NotionBridgeImpl`], the
-//! implementation of the notes crate's `NotionBridge`, and the command that runs a pull.
+//! What the notes list and the `notion: pull` and `notion: push` commands use to sync:
+//! [`NotionBridgeImpl`], the implementation of the notes crate's `NotionBridge`, and the commands
+//! that run a pull or a push.
 //!
 //! The bridge reads `notion.enabled` at every call. While it is false the bridge has no token,
 //! fetches no title and a pull only says that the sync is off; nothing is sent. The bridge and the
@@ -9,7 +10,8 @@
 //! A pull fetches everything first and writes after. Any failed request ends the command with a
 //! message and nothing written, so a half-read page never reaches a file. The plan (with its crash
 //! recovery) runs on the Work store's writer, and the files are written there in the order
-//! [`crate::pull`] describes, after the editors and the note's markdown are checked again.
+//! [`crate::pull`] describes, after the editors and the note's markdown are checked again. A push
+//! ([`crate::push`]) shares the claim on the document, the Work store's writer and the echo area.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -36,6 +38,7 @@ use workspace::{OpenOptions, Workspace};
 use crate::actions::OFF_MESSAGE;
 use crate::errors::api_message;
 use crate::pull::{self, FirstPull, Mode, Plan, Repull};
+use crate::push;
 use crate::settings::notion_enabled;
 use crate::sync::{CommandKind, GateError, NotionSync};
 use crate::token::{
@@ -48,8 +51,11 @@ pub const PULL_HOST: &str = "notion_pull";
 /// What `notion: pull` says when there is nothing to pull in the focused scope.
 pub const NOTHING_TO_PULL_MESSAGE: &str = "No Notion links or pulled notes here.";
 
-/// What a push says until pushing exists.
-pub const PUSH_UNAVAILABLE_MESSAGE: &str = "Pushing to Notion is not available yet.";
+/// The host of the picker of `notion: push`, listed in `minibuffer.enabled_for`.
+pub const PUSH_HOST: &str = "notion_push";
+
+/// What `notion: push` says when there is no pulled note in the focused scope.
+pub const NOTHING_TO_PUSH_NOTES_MESSAGE: &str = "No pulled notes here.";
 
 /// The time a pull records as `pulled_at`, for display only.
 pub type Clock = Arc<dyn Fn() -> String + Send + Sync>;
@@ -98,7 +104,7 @@ impl NotionBridge for NotionBridgeImpl {
             let token = read_command_token(cx)
                 .await
                 .ok_or_else(|| anyhow!(NO_TOKEN_MESSAGE))?;
-            let (_command, api) = cx.update(|cx| open_command(&token, cx))?;
+            let (_command, api) = cx.update(|cx| open_command(&token, CommandKind::Pull, cx))?;
             match api.page(&page).await {
                 Ok(page) if !page.title.trim().is_empty() => Ok(page.title),
                 Ok(_) => Err(anyhow!("The page has no title.")),
@@ -117,32 +123,28 @@ impl NotionBridge for NotionBridgeImpl {
         );
     }
 
-    fn push(&self, _scope_dir: &Path, _note_path: &Path, window: &mut Window, cx: &mut App) {
-        let message = if notion_enabled(cx) {
-            PUSH_UNAVAILABLE_MESSAGE
-        } else {
-            OFF_MESSAGE
-        };
-        bongos_minibuffer::message(window, cx, message);
+    fn push(&self, scope_dir: &Path, note_path: &Path, window: &mut Window, cx: &mut App) {
+        start_push(scope_dir.to_path_buf(), note_path.to_path_buf(), window, cx);
     }
 }
 
 /// Opens the gate for a command and builds the API it talks to.
-fn open_command(
+pub(crate) fn open_command(
     token: &Token,
+    kind: CommandKind,
     cx: &App,
 ) -> anyhow::Result<(
     crate::sync::CommandGuard,
     Arc<dyn bongos_notion_model::NotionApi>,
 )> {
     let sync = NotionSync::try_global(cx).ok_or_else(|| anyhow!("Notion is not available."))?;
-    let guard =
-        sync.read(cx)
-            .begin_command(cx, CommandKind::Pull)
-            .map_err(|error| match error {
-                GateError::NoToken => anyhow!(NO_TOKEN_MESSAGE),
-                other => anyhow!(other.to_string()),
-            })?;
+    let guard = sync
+        .read(cx)
+        .begin_command(cx, kind)
+        .map_err(|error| match error {
+            GateError::NoToken => anyhow!(NO_TOKEN_MESSAGE),
+            other => anyhow!(other.to_string()),
+        })?;
     let api = client_for(token, cx).ok_or_else(|| anyhow!("Notion is not available."))?;
     Ok((guard, api))
 }
@@ -224,7 +226,44 @@ pub(crate) fn start_pull(
         .detach();
 }
 
-fn closed<T>(result: anyhow::Result<T>) -> Result<T, String> {
+/// Starts the push of `path`, a pulled note of `scope_dir`. Every outcome ends in one line in the
+/// echo area.
+pub(crate) fn start_push(scope_dir: PathBuf, path: PathBuf, window: &mut Window, cx: &mut App) {
+    if !notion_enabled(cx) {
+        bongos_minibuffer::message(window, cx, OFF_MESSAGE);
+        return;
+    }
+    let Some(sync) = NotionSync::try_global(cx) else {
+        bongos_minibuffer::error(window, cx, "Notion is not available.");
+        return;
+    };
+    let Some(workspace) = window_workspace(window, cx) else {
+        return;
+    };
+    let claim = match sync
+        .read(cx)
+        .claim_document(&path, &pull::quick_title(&path))
+    {
+        Ok(claim) => claim,
+        Err(busy) => {
+            bongos_minibuffer::message(window, cx, busy.to_string());
+            return;
+        }
+    };
+    window
+        .spawn(cx, async move |cx| {
+            let result = push::run(&scope_dir, &path, &workspace, &sync, cx).await;
+            drop(claim);
+            cx.update(|window, cx| match result {
+                Ok(message) => bongos_minibuffer::message(window, cx, message),
+                Err(message) => bongos_minibuffer::error(window, cx, message),
+            })
+            .ok();
+        })
+        .detach();
+}
+
+pub(crate) fn closed<T>(result: anyhow::Result<T>) -> Result<T, String> {
     result.map_err(|_| "The window closed.".to_string())
 }
 
@@ -257,8 +296,8 @@ async fn run_with_token(
     sync: &Entity<NotionSync>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Done, String> {
-    let (_command, api) =
-        closed(cx.update(|_, cx| open_command(token, cx)))?.map_err(|error| error.to_string())?;
+    let (_command, api) = closed(cx.update(|_, cx| open_command(token, CommandKind::Pull, cx)))?
+        .map_err(|error| error.to_string())?;
 
     let plan = closed(cx.update(|window, cx| start_plan(scope_dir, path, window, cx)))??;
     let plan = plan.await.map_err(|error| error.to_string())??;
@@ -358,6 +397,20 @@ fn task_id(store: &Entity<WorkStore>, scope_dir: &Path, cx: &App) -> Result<Stri
         .ok_or_else(|| "This task has no id.".to_string())
 }
 
+/// Queues `op` on the Work store's writer for the task of `scope_dir`. The writer runs one
+/// operation's file writes with nothing in between, and reads the tree again after it.
+pub(crate) fn start_on_writer<T: Send + 'static>(
+    scope_dir: &Path,
+    op: impl FnOnce() -> Result<T, WriteError> + Send + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Task<Result<T, WriteError>>, String> {
+    let store = WorkStore::global(cx).ok_or_else(|| WriteError::Off.to_string())?;
+    let id = task_id(&store, scope_dir, cx)?;
+    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+    Ok(store.update(cx, |store, cx| store.write_files(ctx, &id, op, cx)))
+}
+
 /// Plans the pull of `path` on the Work store's writer. The plan runs the crash recovery of the
 /// scope, which must never run while another pull of the scope is between its writes, and the
 /// writer runs one pull's writes with nothing in between.
@@ -367,12 +420,13 @@ fn start_plan(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Task<Result<Result<Plan, String>, WriteError>>, String> {
-    let store = WorkStore::global(cx).ok_or_else(|| WriteError::Off.to_string())?;
-    let id = task_id(&store, scope_dir, cx)?;
-    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
-    let (scope_dir, path) = (scope_dir.to_path_buf(), path.to_path_buf());
-    let op = move || Ok::<_, WriteError>(pull::plan(&scope_dir, &path));
-    Ok(store.update(cx, |store, cx| store.write_files(ctx, &id, op, cx)))
+    let (dir, path) = (scope_dir.to_path_buf(), path.to_path_buf());
+    start_on_writer(
+        scope_dir,
+        move || Ok::<_, WriteError>(pull::plan(&dir, &path)),
+        window,
+        cx,
+    )
 }
 
 /// Refuses a pull while the document pulled (`path`) or the note it writes into has unsaved
@@ -591,7 +645,7 @@ fn repull_op(
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -614,7 +668,7 @@ fn open_items(workspace: &Workspace, path: &Path, cx: &App) -> Vec<Box<dyn ItemH
     found
 }
 
-fn is_dirty(workspace: &Workspace, path: &Path, cx: &App) -> bool {
+pub(crate) fn is_dirty(workspace: &Workspace, path: &Path, cx: &App) -> bool {
     open_items(workspace, path, cx)
         .iter()
         .any(|item| item.is_dirty(cx))
@@ -658,14 +712,79 @@ fn finish(workspace: &Entity<Workspace>, done: Done, window: &mut Window, cx: &m
     );
 }
 
-/// One row of the picker of `notion: pull`.
-struct PullTarget {
+/// One row of the picker of `notion: pull` or `notion: push`.
+struct SyncTarget {
     scope_dir: PathBuf,
     path: PathBuf,
 }
 
+/// What a picker row is for: the kinds of note it lists, its prompt and host, and what it does
+/// with the note chosen.
+struct Picker {
+    host: &'static str,
+    prompt: &'static str,
+    empty_message: &'static str,
+    lists: fn(&NoteKind) -> bool,
+    start: fn(PathBuf, PathBuf, &mut Window, &mut App),
+}
+
+fn lists_for_pull(kind: &NoteKind) -> bool {
+    matches!(
+        kind,
+        NoteKind::NotionPage | NoteKind::NotionDatabase | NoteKind::NotionLocal { .. }
+    )
+}
+
+fn lists_for_push(kind: &NoteKind) -> bool {
+    matches!(kind, NoteKind::NotionLocal { .. })
+}
+
+fn pull_start(scope_dir: PathBuf, path: PathBuf, window: &mut Window, cx: &mut App) {
+    start_pull(system_clock(), scope_dir, path, window, cx);
+}
+
 /// `notion: pull`: asks which Notion link or pulled note of the focused scope to pull.
 pub(crate) fn pull_command(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    pick(
+        Picker {
+            host: PULL_HOST,
+            prompt: "Pull from Notion: ",
+            empty_message: NOTHING_TO_PULL_MESSAGE,
+            lists: lists_for_pull,
+            start: pull_start,
+        },
+        workspace,
+        window,
+        cx,
+    );
+}
+
+/// `notion: push`: asks which pulled note of the focused scope to push.
+pub(crate) fn push_command(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    pick(
+        Picker {
+            host: PUSH_HOST,
+            prompt: "Push to Notion: ",
+            empty_message: NOTHING_TO_PUSH_NOTES_MESSAGE,
+            lists: lists_for_push,
+            start: start_push,
+        },
+        workspace,
+        window,
+        cx,
+    );
+}
+
+fn pick(
+    picker: Picker,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -684,12 +803,10 @@ pub(crate) fn pull_command(
     for scope in &scopes.chosen {
         let dir = scope.directory.parent().unwrap_or(&scope.directory);
         for entry in scan(dir).entries {
-            let word = match entry.kind {
-                NoteKind::NotionPage | NoteKind::NotionDatabase | NoteKind::NotionLocal { .. } => {
-                    entry.kind.word()
-                }
-                _ => continue,
-            };
+            if !(picker.lists)(&entry.kind) {
+                continue;
+            }
+            let word = entry.kind.word();
             let secondary = if several {
                 format!("{word} · {}", scope.title)
             } else {
@@ -698,7 +815,7 @@ pub(crate) fn pull_command(
             candidates.push(
                 Candidate::new(
                     entry.title.clone(),
-                    PullTarget {
+                    SyncTarget {
                         scope_dir: dir.to_path_buf(),
                         path: dir.join(&entry.path),
                     },
@@ -708,22 +825,17 @@ pub(crate) fn pull_command(
         }
     }
     if candidates.is_empty() {
-        bongos_minibuffer::message(window, cx, NOTHING_TO_PULL_MESSAGE);
+        bongos_minibuffer::message(window, cx, picker.empty_message);
         return;
     }
-    let session = Session::completing_read(PULL_HOST, "Pull from Notion: ")
+    let start = picker.start;
+    let session = Session::completing_read(picker.host, picker.prompt)
         .source(Source::Fixed(candidates))
         .on_confirm(move |outcome, window, cx| {
             if let PromptOutcome::Candidate(value) = outcome
-                && let Some(target) = value.downcast_ref::<PullTarget>()
+                && let Some(target) = value.downcast_ref::<SyncTarget>()
             {
-                start_pull(
-                    system_clock(),
-                    target.scope_dir.clone(),
-                    target.path.clone(),
-                    window,
-                    cx,
-                );
+                start(target.scope_dir.clone(), target.path.clone(), window, cx);
             }
         });
     bongos_minibuffer::open(workspace, session, window, cx);
