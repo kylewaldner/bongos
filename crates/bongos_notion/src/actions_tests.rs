@@ -84,39 +84,46 @@ pub(crate) fn dispatch(name: &str, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn default_settings_are_off(cx: &mut TestAppContext) {
+fn default_settings_are_on(cx: &mut TestAppContext) {
     use_default_settings(cx);
     cx.update(|cx| {
-        assert!(!notion_enabled(cx));
-        assert!(!<NotionSettings as settings::Settings>::get_global(cx).enabled);
+        assert!(notion_enabled(cx));
+        assert!(<NotionSettings as settings::Settings>::get_global(cx).enabled);
     });
 }
 
 #[gpui::test]
-async fn actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppContext) {
+async fn actions_are_shown_by_default_and_hidden_while_off(cx: &mut TestAppContext) {
     cx.update(|cx| command_palette_hooks::init(cx));
     use_default_settings(cx);
     cx.update(crate::init_palette);
 
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden by default");
-    }
-
-    set_enabled(cx, true);
-    for name in NAMES {
-        assert!(!palette_hidden(name, cx), "{name} shows while on");
+        assert!(!palette_hidden(name, cx), "{name} shows by default");
     }
 
     set_enabled(cx, false);
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden again while off");
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+
+    set_enabled(cx, true);
+    for name in NAMES {
+        assert!(!palette_hidden(name, cx), "{name} shows again while on");
     }
 }
 
 #[gpui::test]
 async fn actions_toast_while_off(cx: &mut TestAppContext) {
     let (_workspace, cx) = workspace_with_actions(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.notion.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
     for name in NAMES {
         dispatch(name, cx);
         cx.update(|_, cx| {
@@ -163,5 +170,66 @@ async fn each_action_reaches_its_handler_while_on(cx: &mut TestAppContext) {
                 cx.remove_global::<LastToast>();
             }
         });
+    }
+}
+
+fn keymap_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("the keymaps directory reads") {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            keymap_files(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "json") {
+            found.push(path);
+        }
+    }
+}
+
+/// The sync's commands are palette-only: no shipped keymap binds one, and every one of them is a
+/// registered action.
+#[gpui::test]
+fn no_shipped_keymap_binds_a_notion_command(cx: &mut TestAppContext) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    let mut files = Vec::new();
+    keymap_files(&dir, &mut files);
+    assert!(files.len() >= 5, "the keymaps were found: {files:?}");
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("a keymap reads");
+        for name in NAMES {
+            assert!(!text.contains(name), "{} binds {name}", file.display());
+        }
+        assert!(
+            !text.to_lowercase().contains("notion"),
+            "{} mentions notion",
+            file.display()
+        );
+    }
+    use_default_settings(cx);
+    cx.update(|cx| {
+        for name in NAMES {
+            assert!(cx.build_action(name, None).is_ok(), "{name} is an action");
+        }
+    });
+}
+
+/// The prompts of the sync open in the minibuffer strip by default, the merge question and the
+/// human-only confirmation included.
+#[gpui::test]
+fn the_sync_prompts_are_in_the_minibuffer_by_default(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    let enabled_for = cx.update(|cx| {
+        cx.global::<SettingsStore>()
+            .raw_default_settings()
+            .minibuffer
+            .clone()
+            .and_then(|minibuffer| minibuffer.enabled_for)
+            .expect("default.json lists minibuffer.enabled_for")
+    });
+    for host in [
+        crate::PULL_HOST,
+        crate::PUSH_HOST,
+        crate::CONFIRM_HOST,
+        crate::NEW_PAGE_HOST,
+    ] {
+        assert!(enabled_for.iter().any(|name| name == host), "{host}");
     }
 }
