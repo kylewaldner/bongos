@@ -4,6 +4,7 @@
 mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
+mod watcher_host;
 mod zed;
 
 #[cfg(test)]
@@ -322,6 +323,11 @@ fn main() {
             None => engine_host::Mode::Host,
         };
         engine_host::run(project_id, mode);
+    }
+
+    // The watcher host never opens a window either, and runs beside the app.
+    if let Some(project_id) = args.watcher_host.clone() {
+        watcher_host::run(project_id);
     }
 
     if args.system_specs {
@@ -1792,6 +1798,15 @@ struct Args {
     /// Runs a headless host of the workflow engine for one project, with no window.
     #[arg(long, hide = true, value_name = "PROJECT_ID")]
     engine_host: Option<String>,
+
+    /// Runs the watchers of one project over its writer's snapshot, with no window.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PROJECT_ID",
+        conflicts_with = "engine_host"
+    )]
+    watcher_host: Option<String>,
 
     /// With `--engine-host`, exits 0 once the engine is initialized and its settings are on.
     #[arg(long, hide = true, requires = "engine_host")]

@@ -3473,6 +3473,7 @@ dependencies = [
 name = "bongos_supervision"
 version = "0.1.0"
 dependencies = [
+ "bongos_confine",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_supervision_model",
@@ -3483,10 +3484,14 @@ dependencies = [
  "futures 0.3.32",
  "globset",
  "gpui",
+ "libc",
+ "log",
+ "serde",
  "serde_json",
  "settings",
  "tempfile",
  "toml 0.8.23",
+ "util",
 ]
 
 [[package]]
