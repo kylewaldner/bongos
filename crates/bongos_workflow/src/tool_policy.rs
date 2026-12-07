@@ -153,7 +153,8 @@ impl ExtraPolicyRules {
 /// ([`bongos_unattended_model::policy::parse_policy_file`]: `[[rules]]` tables) with
 /// [`TestModeRules::set`], which registers them as an [`ExtraRuleSource`] for test-mode runs. The
 /// engine hands the same rules to the runtime, which records each refusal under one of them as
-/// `TestModeRefused` with the rule's id. Unset, a test-mode run's steps get no added rule.
+/// `TestModeRefused` with the rule's id. While none are set, a test-mode start is refused and the
+/// runtime runs no `command` wait of a test-mode run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TestModeRules {
     rules: Vec<Rule>,

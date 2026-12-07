@@ -309,7 +309,8 @@ pub struct CaseRun<'a> {
     pub for_heal: bool,
 }
 
-/// Runs `case` in `lifecycle` and judges it.
+/// Runs `case` in `lifecycle` and judges it. A case [`CaseFile::validate`] finds problems with
+/// against its definition fails with them and starts nothing.
 ///
 /// The lifecycle should be one of the case's own: a success end held for settling
 /// ([`Lifecycle::take_settling`]) is settled here as succeeded, merging nothing. The run is ticked
@@ -321,6 +322,21 @@ pub fn run_case<R: Runner>(
     run: &CaseRun<'_>,
     wait: &mut dyn FnMut() -> bool,
 ) -> CaseOutcome {
+    // A case that does not fit its definition never runs: an unscripted agent node of a case
+    // that is not live would run for real.
+    let definition = crate::definitions::find_definition(run.dirs, Some(&run.workflow))
+        .map_err(|error| error.to_string())
+        .and_then(|resolved| crate::lifecycle::read_definition(&resolved.dir));
+    let problems = match definition {
+        Ok(definition) => case.validate(&definition),
+        Err(why) => vec![format!("the workflow could not be read: {why}")],
+    };
+    if !problems.is_empty() {
+        return CaseOutcome::new(
+            CaseVerdict::Failed,
+            format!("the case is invalid: {}", problems.join("; ")),
+        );
+    }
     if case.live && run.for_heal {
         return CaseOutcome::new(CaseVerdict::Skipped, "a live case is not run for a heal");
     }

@@ -7,7 +7,8 @@
 //!   field, so no output schema rejects it and nothing routes on it;
 //! - a `wait` on `pr_merged`, `ci_green` or `deploy` runs nothing and is satisfied
 //!   (`wait:<condition>`); a `command` wait runs its command unless one of the test-mode rules
-//!   refuses it, when it is recorded under the rule's id and satisfied without running;
+//!   refuses it, when it is recorded under the rule's id and satisfied without running; with no
+//!   test-mode rules loaded no command wait runs (`no-test-mode-rules`);
 //! - a program node's network denial is recorded (`network`) and still fails the node;
 //! - each call the test-mode tool-call rules refused in an agent step is recorded under the
 //!   rule's id ([`Runtime::set_test_mode_rules`]);
@@ -38,6 +39,8 @@ pub const NETWORK: &str = "network";
 pub const GRAPH_EDITS: &str = "graph-edits";
 /// The prefix of `what` for a refused wait: `wait:<condition>`.
 pub const WAIT_PREFIX: &str = "wait:";
+/// `what` of a `command` wait not run because no test-mode rules are loaded.
+pub const NO_RULES: &str = "no-test-mode-rules";
 
 /// The `use` of the `wait` built-in.
 const WAIT_USE: &str = "wait";
@@ -208,7 +211,15 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
                 .filter_map(|item| item.as_str().map(str::to_string))
                 .collect();
             let command = command_text(&argv);
-            let (rule, message) = command_refusal(rules, &command)?;
+            // Fail closed: with no rules loaded nothing says the command stays on the machine.
+            let (rule, message) = if rules.is_empty() {
+                (
+                    NO_RULES.to_string(),
+                    "no test-mode rules are loaded".to_string(),
+                )
+            } else {
+                command_refusal(rules, &command)?
+            };
             Some(Shortcut::Refused {
                 what: rule,
                 detail: format!("wait command `{command}` not run: {message}"),

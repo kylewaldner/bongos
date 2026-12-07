@@ -422,6 +422,38 @@ fn a_command_wait_of_a_test_run_runs_unless_a_test_mode_rule_refuses_it() {
     );
 }
 
+#[test]
+fn a_command_wait_of_a_test_run_with_no_test_mode_rules_is_recorded_and_not_run() {
+    let temp = temp();
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner.script("checks", json!({ "result": "satisfied" }));
+    let mut runtime = Runtime::new(Limits::default(), runner);
+    assert!(runtime.test_mode_rules().is_empty());
+    add(&mut runtime, temp.path(), RUN, COMMAND_WAITS);
+    runtime.set_test_mode(RUN, true);
+    settle(&mut runtime);
+
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(
+        state.ended.as_ref().map(|end| end.0),
+        Some(EndState::Succeeded),
+        "{:?}",
+        state.ended
+    );
+    assert_eq!(
+        refused(&state),
+        vec!["no-test-mode-rules", "no-test-mode-rules"]
+    );
+    assert!(
+        state.test_mode_refusals[0]
+            .detail
+            .contains("git push origin main")
+    );
+    // Neither command ran, not even the harmless one.
+    assert!(runtime.runner().started.is_empty());
+}
+
 const PLANNER: &str = r#"
 schema = 1
 name = "planner"

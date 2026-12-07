@@ -2821,6 +2821,15 @@ impl<R: Runner> Lifecycle<R> {
                     "Start it with no lane and no branch to merge into.",
                 ));
             }
+            // Test mode fails closed: with no test-mode rules its agents and command waits
+            // would be refused nothing.
+            if self.runtime.test_mode_rules().is_empty() {
+                return Err(Refusal::new(
+                    RefusalKind::BadRequest,
+                    "No test-mode rules are loaded, so a test run cannot be kept on this machine.",
+                    "Turn supervision on so its test-mode rules load, then start the test run again.",
+                ));
+            }
         }
         match (&request.tree, &request.subject) {
             (
@@ -4776,7 +4785,7 @@ fn load_definition(
     Ok((resolved, definition))
 }
 
-fn read_definition(dir: &Path) -> Result<Definition, String> {
+pub(crate) fn read_definition(dir: &Path) -> Result<Definition, String> {
     let file = dir.join(DEFINITION_FILE);
     let text = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mut definition = parse(&text).map_err(|error| error.to_string())?;

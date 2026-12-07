@@ -8,6 +8,8 @@
 
 use super::*;
 use crate::gates::{Announced, needs_you, run_notices};
+use crate::test_mode_tests::TEST_RULES;
+use crate::tool_policy::TestModeRules;
 use crate::workflow_tests::{
     CaseFile, CaseRun, CaseVerdict, Discovery, ExpectedEnd, TESTS_DIR, discover, run_case,
 };
@@ -72,6 +74,13 @@ fn review_loop(world: &World) -> PathBuf {
     dir
 }
 
+/// Loads the test-mode rules, without which no test run starts.
+fn with_test_rules<R: crate::runtime::Runner>(lifecycle: &mut Lifecycle<R>) {
+    lifecycle
+        .runtime_mut()
+        .set_test_mode_rules(TestModeRules::parse(TEST_RULES).unwrap());
+}
+
 /// Runs `case` of `workflow` (in `definition_dir`) in a lifecycle of its own over real git.
 fn run(
     world: &mut World,
@@ -83,6 +92,7 @@ fn run(
 ) -> (crate::workflow_tests::CaseOutcome, Lifecycle<FakeRunner>) {
     let worktrees = real_git(world);
     let mut lifecycle = Lifecycle::new(runner, Box::new(worktrees), world.settings());
+    with_test_rules(&mut lifecycle);
     let scratch = world.root.join(format!("scratch-{workflow}"));
     fs::create_dir_all(&scratch).unwrap();
     let context = StartContext {
@@ -305,6 +315,7 @@ fn a_case_whose_program_cannot_run_in_the_sandbox_gets_no_verdict() {
 fn a_test_run_sends_no_notification_and_no_lane_sees_it() {
     let world = World::new();
     let mut lifecycle = world.lifecycle();
+    with_test_rules(&mut lifecycle);
     let snapshot = world.root.join("snapshot");
     fs::create_dir_all(&snapshot).unwrap();
     let gated = |test_mode| StartRequest {
@@ -353,4 +364,56 @@ fn a_test_run_sends_no_notification_and_no_lane_sees_it() {
         )
         .unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::BadRequest);
+}
+
+#[test]
+fn a_test_run_is_refused_while_no_test_mode_rules_are_loaded() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let snapshot = world.root.join("snapshot");
+    fs::create_dir_all(&snapshot).unwrap();
+    let request = |test_mode| StartRequest {
+        test_mode,
+        tree: RunTree::Snapshot {
+            path: snapshot.clone(),
+        },
+        ..project_request("reviewed")
+    };
+    let refusal = world.start(&mut lifecycle, request(true)).unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::BadRequest);
+    assert!(
+        refusal
+            .to_string()
+            .contains("No test-mode rules are loaded"),
+        "{refusal}"
+    );
+    assert!(lifecycle.all_runs().is_empty());
+    // A run that is not a test run starts as before.
+    world.start(&mut lifecycle, request(false)).unwrap();
+}
+
+#[test]
+fn a_case_that_leaves_an_agent_unscripted_fails_and_runs_nothing() {
+    let mut case = CaseFile::parse(PASSING_CASE).unwrap();
+    case.script.remove("review");
+    for for_heal in [false, true] {
+        let mut world = World::new();
+        let dir = review_loop(&world);
+        let (outcome, lifecycle) = run(
+            &mut world,
+            "review-loop",
+            &dir,
+            &case,
+            for_heal,
+            FakeRunner::new(),
+        );
+        assert_eq!(outcome.verdict, CaseVerdict::Failed);
+        assert_eq!(
+            outcome.why,
+            "the case is invalid: agent node 'review' has no script; script it or set live = true"
+        );
+        assert_eq!(outcome.run, None);
+        assert!(lifecycle.all_runs().is_empty());
+        assert!(lifecycle.runtime().runner().started.is_empty());
+    }
 }

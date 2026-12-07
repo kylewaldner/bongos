@@ -1441,6 +1441,13 @@ impl WorkflowEngine {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
             lifecycle.set_gating(StartPreflights::any(cx));
+            // A test run starts only under the rules loaded now (refused while there are none).
+            if request.test_mode {
+                let test_rules = crate::tool_policy::TestModeRules::rules(cx);
+                if lifecycle.runtime().test_mode_rules() != test_rules.as_slice() {
+                    lifecycle.runtime_mut().set_test_mode_rules(test_rules);
+                }
+            }
             let context = StartContext {
                 tree,
                 active_run,
