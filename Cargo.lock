@@ -2968,10 +2968,12 @@ dependencies = [
 name = "bongos_mcp_model"
 version = "0.1.0"
 dependencies = [
+ "nix 0.29.0",
  "schemars 1.0.4",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "tempfile",
 ]
 
 [[package]]
