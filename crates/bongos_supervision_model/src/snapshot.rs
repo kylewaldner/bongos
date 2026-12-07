@@ -1,0 +1,227 @@
+//! The watch snapshot: what the writer saw at one moment, as plain data for the watchers.
+
+use serde::{Deserialize, Serialize};
+
+/// Unix milliseconds. The clock is always injected; nothing here reads the system time.
+pub type Timestamp = i64;
+
+pub const SNAPSHOT_SCHEMA: &str = "watch-snapshot 1";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snapshot {
+    pub schema: String,
+    pub at: Timestamp,
+    pub writer: Writer,
+    /// The record says work is live (a run or lane is active).
+    pub live: bool,
+    pub handover: Option<Handover>,
+    pub runs: Vec<Run>,
+    pub lanes: Vec<Lane>,
+    pub queues_exhausted: Vec<QueueExhausted>,
+    pub waits: Vec<Wait>,
+    pub checks_waiting: Vec<CheckWaiting>,
+    pub locations: Vec<Location>,
+    pub drives: Vec<Drive>,
+    pub stop_requested: bool,
+    pub last_job: Option<String>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            schema: SNAPSHOT_SCHEMA.into(),
+            at: 0,
+            writer: Writer::default(),
+            live: false,
+            handover: None,
+            runs: Vec::new(),
+            lanes: Vec::new(),
+            queues_exhausted: Vec::new(),
+            waits: Vec::new(),
+            checks_waiting: Vec::new(),
+            locations: Vec::new(),
+            drives: Vec::new(),
+            stop_requested: false,
+            last_job: None,
+        }
+    }
+}
+
+impl Snapshot {
+    /// Parses one snapshot, ignoring unknown fields and rejecting another schema.
+    pub fn from_json(text: &str) -> Result<Snapshot, String> {
+        let snapshot: Snapshot = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if snapshot.schema != SNAPSHOT_SCHEMA {
+            return Err(format!("unknown schema `{}`", snapshot.schema));
+        }
+        Ok(snapshot)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Writer {
+    pub pid: u32,
+    pub start_time: i64,
+    pub mode: String,
+    /// The snapshot builder's verdict: the writer process no longer exists.
+    pub gone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Handover {
+    pub to_pid: u32,
+    /// Whether the receiving process is alive.
+    pub to_alive: bool,
+    /// When the handover began; the snapshot time if absent.
+    pub since: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lifecycle {
+    #[default]
+    Queued,
+    Running,
+    Failed,
+    Halted,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attention {
+    #[default]
+    None,
+    Failure,
+    Prerequisite,
+    Waiting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeWaiting {
+    #[default]
+    None,
+    Pool,
+    Wait,
+    Gate,
+    Environment,
+    Check,
+    Parked,
+    Prerequisite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Failure {
+    pub class: String,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Run {
+    pub id: String,
+    pub workflow: String,
+    pub lane: String,
+    pub lifecycle: Lifecycle,
+    pub attention: Attention,
+    pub test_mode: bool,
+    pub failure: Option<Failure>,
+    /// When the failure happened, for catch-up after a gap.
+    pub failed_at: Option<Timestamp>,
+    pub nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Node {
+    pub key: String,
+    /// The try number; `None` while the node has not started.
+    #[serde(rename = "try")]
+    pub attempt: Option<u32>,
+    pub pid: Option<u32>,
+    pub start_time: Option<i64>,
+    pub last_output_at: Option<Timestamp>,
+    pub waiting: NodeWaiting,
+    /// The snapshot builder's liveness verdict for `pid` and `start_time`.
+    pub process_gone: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneState {
+    #[default]
+    Idle,
+    Running,
+    Halted,
+    Paused,
+    Waiting,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lane {
+    pub id: String,
+    pub kind: String,
+    pub state: LaneState,
+    pub halt_reason: Option<String>,
+    pub halted_at: Option<Timestamp>,
+    pub host_pid: Option<u32>,
+    /// The lane's host process no longer exists.
+    pub host_gone: bool,
+    /// The record says the lane's host is live.
+    pub recorded_live: bool,
+    pub stopped_by_request: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueExhausted {
+    pub queue: String,
+    pub item: String,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wait {
+    pub run: String,
+    /// `environment`, `prerequisite` and so on.
+    pub reason: String,
+    pub since: Timestamp,
+    pub long: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CheckWaiting {
+    pub task: String,
+    pub check: String,
+    pub pool: String,
+    pub since: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Location {
+    pub name: String,
+    pub path: String,
+    pub floor: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drive {
+    pub name: String,
+    pub mount: String,
+}
