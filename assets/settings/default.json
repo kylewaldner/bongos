@@ -1786,8 +1786,8 @@
       "**/.dev.vars",
       "**/secrets.yml",
       "**/.bongos/settings.json", // bongos project settings
-      "/**/zed/settings.json", // zed user settings
-      "/**/zed/keymap.json",
+      "/**/bongos/settings.json", // bongos user settings
+      "/**/bongos/keymap.json",
     ],
     // When to show edit predictions previews in buffer.
     // This setting takes two possible values:
@@ -2124,7 +2124,7 @@
     "JSONC": [
       "**/.bongos/*.json",
       "**/.vscode/**/*.json",
-      "**/{zed,Zed}/{settings,keymap,tasks,debug}.json",
+      "**/{bongos,Bongos}/{settings,keymap,tasks,debug}.json",
       "tsconfig*.json",
     ],
     "Markdown": [".rules", ".cursorrules", ".windsurfrules", ".clinerules"],
