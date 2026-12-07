@@ -273,6 +273,16 @@ impl PrSession {
         &self.key
     }
 
+    /// The object store the session reads commits and blobs with.
+    pub fn objects(&self) -> &ObjectStore {
+        &self.objects
+    }
+
+    /// The project's clone of the pull request's repository, when it has one.
+    pub fn repository(&self) -> Option<&PathBuf> {
+        self.repository.as_ref()
+    }
+
     /// The last good copy, from a refresh or the cache.
     pub fn data(&self) -> Option<Arc<PrData>> {
         self.data.clone()
