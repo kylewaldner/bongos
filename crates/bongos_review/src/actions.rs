@@ -5,9 +5,14 @@
 //! `review: run workflow`, `review: add note`, `review: add pr note` and `review: edit note` act on
 //! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
 //! `review: next thread` and `review: previous thread` walk the threads of the diff, and
+<<<<<<< HEAD
 //! `review: reply` opens a reply editor under a thread, `review: new thread` one at the cursor line
 //! or the selection, and `review: resolve thread` and `review: unresolve thread` set the state of a
 //! thread, each after a question; `review: next hunk`, `review: previous hunk`,
+=======
+//! `review: reply` opens a reply editor under a thread, and `review: post note` posts the note
+//! nearest to the cursor after a question; `review: next hunk`, `review: previous hunk`,
+>>>>>>> origin/topic/19-review-surface
 //! `review: next file` and `review: previous file` move through the diff, `review: toggle viewed`
 //! marks the file at the cursor and `review: open in editor` opens it at the cursor line;
 //! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
@@ -594,6 +599,27 @@ fn register_thread_writes(workspace: &mut Workspace) {
     register_write::<review::NewThread>(workspace, ReviewView::new_thread);
 }
 
+/// Registers `review: post note`: the off toast while `review.enabled` is false, else it posts the
+/// note nearest to the cursor in the active Review tab, after a question, through
+/// [`crate::writes::post_with_confirm`].
+fn register_post_note(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::PostNote, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let (diff, clock) = {
+                    let view = view.read(cx);
+                    (view.diff().cloned(), view.clock())
+                };
+                if let Some(diff) = diff {
+                    crate::diff_notes::post_note(workspace, &diff, clock, window, cx);
+                }
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -683,7 +709,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::CancelInput>(workspace);
     register_action::<review::DeleteNote>(workspace);
     register_action::<review::OpenNotesFile>(workspace);
-    register_action::<review::PostNote>(workspace);
+    register_post_note(workspace);
     register_action::<review::PruneNotes>(workspace);
     register_action::<review::Submit>(workspace);
     register_action::<review::SaveDraftBody>(workspace);

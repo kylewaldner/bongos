@@ -32,6 +32,7 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use markdown::Markdown;
 
+use crate::actions::show_toast;
 use crate::collapse::CollapsePolicy;
 use crate::description::{Description, dump_description};
 use crate::diff::DiffSurface;
@@ -280,6 +281,9 @@ pub enum ReviewViewEvent {
     },
 }
 
+/// What a refresh says when a note whose post was interrupted went back to draft.
+pub const POSTING_INTERRUPTED: &str = "A note's posting was interrupted and it is a draft again; check GitHub before posting it again.";
+
 /// The Review tab of one pull request of a review task.
 pub struct ReviewView {
     pub(crate) task_id: String,
@@ -439,6 +443,10 @@ impl ReviewView {
         cx: &mut gpui::Context<Self>,
     ) -> Subscription {
         cx.subscribe(session, |this, _, event: &PrSessionEvent, cx| {
+            if *event == PrSessionEvent::Fetched {
+                this.reconcile_posting(cx);
+                return;
+            }
             if let PrSessionEvent::HeadMoved(moved) = event {
                 cx.emit(ReviewEvent::HeadMoved {
                     old: moved.old.clone(),
@@ -576,6 +584,40 @@ impl ReviewView {
                 log::warn!("could not move the notes to the new head: {error}");
             }
         });
+    }
+
+    /// After a refresh read GitHub: settles the notes left `posting` by an interrupted post
+    /// against the threads just read, posted when their thread is there and draft otherwise, and
+    /// says so when a note went back to draft.
+    fn reconcile_posting(&mut self, cx: &mut gpui::Context<Self>) {
+        let (Some(notes), Some(data)) = (self.notes.clone(), self.session.read(cx).data()) else {
+            return;
+        };
+        let threads = data.threads.clone();
+        let workspace = self
+            .diff
+            .as_ref()
+            .map(|diff| diff.read(cx).workspace.clone());
+        let reconciled = notes.update(cx, |notes, cx| notes.reconcile_posting(threads, cx));
+        cx.spawn(async move |_, cx| match reconciled.await {
+            Ok(reconciled) if reconciled.back_to_draft > 0 => {
+                if let Some(workspace) = workspace {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            show_toast(workspace, POSTING_INTERRUPTED.to_string(), cx)
+                        })
+                        .ok();
+                }
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("could not settle the notes being posted: {error}"),
+        })
+        .detach();
+    }
+
+    /// The clock of the tab: ages, and the time a note's post started.
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
     }
 
     /// `review: add note`.

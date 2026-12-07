@@ -19,19 +19,22 @@
 //!
 //! On top of the edits, [`NotesFile::relocate`] finds the notes of the changed files again after
 //! the head of the pull request moved, moving the notes it finds and marking the others stale in
-//! one write, then removes the `prev-head` marker. [`NotesFile::reconcile_posting`] settles notes
-//! left `posting` (by a crash during a post): posted when the review host has their thread, back
-//! to draft otherwise. A deleted file is written again by the next edit, with its title line.
+//! one write, then removes the `prev-head` marker. [`NotesFile::begin_posting`] and
+//! [`NotesFile::finish_posting`] bracket the post of a note: `posting <time>` is written before the
+//! request leaves and `posted <url>` (or `draft` again) after it. [`NotesFile::reconcile_posting`]
+//! settles the notes left `posting` by a crash during a post: posted when the review host has their
+//! thread, back to draft otherwise; a note whose post is still running here is left alone. A
+//! deleted file is written again by the next edit, with its title line.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bongos_review_model::{
-    NoteAnchor, NoteEdit, NoteEditError, NoteState, NotesDoc, PrKey, Relocation, Side, Thread,
-    effective_status, relocate,
+    NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NotesDoc, PrKey, Relocation, Side,
+    Thread, effective_status, relocate,
 };
 use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::future::BoxFuture;
@@ -168,6 +171,8 @@ pub struct NotesFile {
     /// Held across each whole write, so the writes of this file run one at a time.
     write_lock: Arc<futures::lock::Mutex<()>>,
     applied: u64,
+    /// The ids of the notes whose post runs now, from the `posting` mark to the last write.
+    posting: Arc<Mutex<BTreeSet<String>>>,
     pending_reload: Option<Task<()>>,
     _watch: Task<()>,
     before_compare: Option<BeforeCompare>,
@@ -224,6 +229,7 @@ impl NotesFile {
             sequence: Arc::new(AtomicU64::new(0)),
             write_lock: Arc::new(futures::lock::Mutex::new(())),
             applied: 0,
+            posting: Arc::default(),
             pending_reload: None,
             _watch: watch,
             before_compare: None,
@@ -383,13 +389,99 @@ impl NotesFile {
     /// Settles every `posting` note against the review threads of a refresh: posted, at its
     /// comment's address, when a thread on its file and side starts with a comment of the viewer
     /// whose text is the note's body; back to draft otherwise. A pull request note has no thread,
-    /// so it goes back to draft. No note is dropped.
+    /// so it goes back to draft. A note whose post is still running (between
+    /// [`Self::begin_posting`] and [`Self::finish_posting`]) is left as it is. No note is dropped.
     pub fn reconcile_posting(
         &mut self,
         threads: Vec<Thread>,
         cx: &mut Context<Self>,
     ) -> Task<Result<PostingReconciled, NotesFileError>> {
-        self.apply_edit(move |doc| reconcile_notes(doc, &threads), cx)
+        let posting = self.posting.clone();
+        self.apply_edit(
+            move |doc| {
+                let running = lock(&posting).clone();
+                reconcile_notes(doc, &threads, &running)
+            },
+            cx,
+        )
+    }
+
+    /// Whether the post of the note with id `id` runs now.
+    pub fn is_posting(&self, id: &str) -> bool {
+        lock(&self.posting).contains(id)
+    }
+
+    /// Marks the note `target` `posting <time>` before its post, giving it an id when it has none,
+    /// and gives that id. The note must be the one `target` was taken from, unchanged; otherwise
+    /// nothing is written. Until [`Self::finish_posting`], a refresh leaves the note alone.
+    pub fn begin_posting(
+        &mut self,
+        target: NoteRef,
+        time: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, NotesFileError>> {
+        let posting = self.posting.clone();
+        // The ids an attempt registered, so the ids of attempts that were not kept are removed.
+        let registered: Arc<Mutex<Vec<String>>> = Arc::default();
+        let written = self.apply_edit(
+            {
+                let posting = posting.clone();
+                let registered = registered.clone();
+                move |doc| {
+                    doc.apply(NoteEdit::SetState {
+                        target: target.clone(),
+                        state: NoteState::Posting(time.clone()),
+                    })?;
+                    let id = doc
+                        .note(target.index)
+                        .and_then(|note| note.id())
+                        .ok_or(NoteEditError::NoSuchNote {
+                            index: target.index,
+                        })?
+                        .to_string();
+                    // Registered before the write is renamed into place, so no reconcile that
+                    // runs after it can see the mark without seeing the post running.
+                    lock(&posting).insert(id.clone());
+                    lock(&registered).push(id.clone());
+                    Ok(id)
+                }
+            },
+            cx,
+        );
+        cx.spawn(async move |_, _| {
+            let result = written.await;
+            let kept = result.as_ref().ok();
+            let mut running = lock(&posting);
+            for id in lock(&registered).drain(..) {
+                if Some(&id) != kept {
+                    running.remove(&id);
+                }
+            }
+            drop(running);
+            result
+        })
+    }
+
+    /// Ends the post of the note `id` begun at `time`: writes `state` (`posted <url>`, or `draft`
+    /// after a failure). Gives whether the note was found. A note no longer `posting <time>` is
+    /// left as it is, except that a post that succeeded is recorded on the note with that id
+    /// whatever its state, unless it is already posted. Afterwards a refresh treats the note like
+    /// any other, also when this write failed.
+    pub fn finish_posting(
+        &mut self,
+        id: String,
+        time: String,
+        state: NoteState,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool, NotesFileError>> {
+        let posting = self.posting.clone();
+        let done = id.clone();
+        let written = self.apply_edit(move |doc| settle_post(doc, &id, &time, &state), cx);
+        cx.spawn(async move |_, _| {
+            let result = written.await;
+            lock(&posting).remove(&done);
+            result
+        })
     }
 }
 
@@ -557,8 +649,50 @@ fn relocate_notes(
     Ok((moved, stale))
 }
 
-/// The address of the comment a `posting` note was posted as, when the threads have it.
-fn posted_url(anchor: &NoteAnchor, body: &str, threads: &[Thread]) -> Option<String> {
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Writes the end of the post of the note `id` begun at `time`; see [`NotesFile::finish_posting`].
+fn settle_post(
+    doc: &mut NotesDoc,
+    id: &str,
+    time: &str,
+    state: &NoteState,
+) -> Result<bool, NoteEditError> {
+    let marked = NoteState::Posting(time.to_string());
+    let found = doc
+        .notes()
+        .iter()
+        .position(|note| note.id() == Some(id) && note.state() == Some(&marked))
+        .or_else(|| {
+            matches!(state, NoteState::Posted(_))
+                .then(|| {
+                    doc.notes().iter().position(|note| {
+                        note.id() == Some(id) && !matches!(note.state(), Some(NoteState::Posted(_)))
+                    })
+                })
+                .flatten()
+        });
+    let Some(index) = found else {
+        return Ok(false);
+    };
+    let target = doc
+        .note_ref(index)
+        .ok_or(NoteEditError::NoSuchNote { index })?;
+    doc.apply(NoteEdit::SetState {
+        target,
+        state: state.clone(),
+    })?;
+    Ok(true)
+}
+
+/// The address of the comment a `posting` note was posted as, when the threads have it: the
+/// first comment of a thread on its file and side, by the viewer, whose text is the note's body
+/// (line endings and surrounding blank space aside). A pull request note has none.
+pub(crate) fn posted_url(anchor: &NoteAnchor, body: &str, threads: &[Thread]) -> Option<String> {
     let NoteAnchor::Line { path, side, .. } = anchor else {
         return None;
     };
@@ -575,13 +709,16 @@ fn posted_url(anchor: &NoteAnchor, body: &str, threads: &[Thread]) -> Option<Str
 fn reconcile_notes(
     doc: &mut NotesDoc,
     threads: &[Thread],
+    running: &BTreeSet<String>,
 ) -> Result<PostingReconciled, NoteEditError> {
     let mut reconciled = PostingReconciled::default();
     for index in 0..doc.notes().len() {
         let Some(note) = doc.note(index) else {
             continue;
         };
-        if !matches!(note.state(), Some(NoteState::Posting(_))) {
+        if !matches!(note.state(), Some(NoteState::Posting(_)))
+            || note.id().is_some_and(|id| running.contains(id))
+        {
             continue;
         }
         let state = match posted_url(note.anchor(), note.body(), threads) {
