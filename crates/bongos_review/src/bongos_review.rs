@@ -19,6 +19,7 @@ pub mod notes_file;
 pub mod notes_relocation;
 pub mod objects;
 pub mod open_editor;
+pub mod pr_picker;
 mod settings;
 pub mod snapshots;
 pub mod start_dialog;
@@ -55,6 +56,7 @@ pub fn init(cx: &mut gpui::App) {
     workspace::register_serializable_item::<ReviewView>(cx);
     strip::init(cx);
     entry::init(cx);
+    pr_picker::init(cx);
 }
 
 #[cfg(test)]
@@ -83,6 +85,8 @@ mod notes_file_tests;
 mod objects_tests;
 #[cfg(test)]
 mod post_note_tests;
+#[cfg(test)]
+mod pr_picker_tests;
 #[cfg(test)]
 mod snapshots_tests;
 #[cfg(test)]

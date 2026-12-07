@@ -134,6 +134,64 @@ pub struct PrPickerItem {
     pub this_tab: bool,
     /// Where the pull request is in its stack, from the bottom (1), and how long the stack is.
     pub stack_position: Option<(usize, usize)>,
+    /// What the preview says; `None` until fetched.
+    pub detail: Option<PrDetail>,
+}
+
+/// What the preview of a fetched pull request shows beyond its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrDetail {
+    pub author: String,
+    pub files: usize,
+    pub added: u64,
+    pub removed: u64,
+    /// The branch the pull request merges into.
+    pub base: String,
+    /// The number of the pull request this one is stacked on.
+    pub stacked_on: Option<u64>,
+    /// The whole stack from the bottom: number and title; empty when not stacked.
+    pub stack: Vec<(u64, String)>,
+}
+
+/// The stack `pr` is in, from the bottom, `pr` included. Empty when it is not stacked.
+fn stack_chain(
+    pr: &bongos_review_model::PullRequest,
+    stack: &[bongos_review_model::StackEntry],
+) -> Vec<(u64, String)> {
+    if stack.is_empty() {
+        return Vec::new();
+    }
+    let mut chain = vec![(pr.key.number(), pr.title.clone())];
+    let mut base = pr.base_ref.clone();
+    // The bound guards a cycle of branch names.
+    for _ in 0..=stack.len() {
+        match stack.iter().find(|entry| entry.head_ref == base) {
+            Some(entry)
+                if !chain
+                    .iter()
+                    .any(|(number, _)| *number == entry.key.number()) =>
+            {
+                chain.insert(0, (entry.key.number(), entry.title.clone()));
+                base = entry.base_ref.clone();
+            }
+            _ => break,
+        }
+    }
+    let mut head = pr.head_ref.clone();
+    for _ in 0..=stack.len() {
+        match stack.iter().find(|entry| entry.base_ref == head) {
+            Some(entry)
+                if !chain
+                    .iter()
+                    .any(|(number, _)| *number == entry.key.number()) =>
+            {
+                chain.push((entry.key.number(), entry.title.clone()));
+                head = entry.head_ref.clone();
+            }
+            _ => break,
+        }
+    }
+    chain
 }
 
 /// What the picker marks the pull request of the open tab with.
@@ -152,6 +210,7 @@ impl PrPickerItem {
             age: String::new(),
             this_tab,
             stack_position: None,
+            detail: None,
         }
     }
 
@@ -182,6 +241,15 @@ impl PrPickerItem {
             age: format_age(data.fetched_at, now),
             this_tab,
             stack_position,
+            detail: Some(PrDetail {
+                author: pr.author.clone(),
+                files: data.files.len(),
+                added: data.files.iter().map(|file| file.added).sum(),
+                removed: data.files.iter().map(|file| file.removed).sum(),
+                base: pr.base_ref.to_string(),
+                stacked_on: stacked_parent(pr, &data.stack).map(|entry| entry.key.number()),
+                stack: stack_chain(pr, &data.stack),
+            }),
         }
     }
 
@@ -220,6 +288,8 @@ pub struct PrPickerModel {
     selected: usize,
     /// The label of the diff against trunk, `against <default> (cumulative)`, when it is on.
     trunk: Option<String>,
+    /// The task the pull requests belong to; empty when the model was made by hand.
+    task_id: String,
 }
 
 /// The footer of the picker while the diff is against the trunk.
@@ -237,7 +307,18 @@ impl PrPickerModel {
             visible,
             selected,
             trunk,
+            task_id: String::new(),
         }
+    }
+
+    /// The same picker, for the task `task_id`.
+    pub fn for_task(mut self, task_id: &str) -> Self {
+        self.task_id = task_id.to_string();
+        self
+    }
+
+    pub fn task_id(&self) -> &str {
+        &self.task_id
     }
 
     pub fn items(&self) -> &[PrPickerItem] {
@@ -376,7 +457,7 @@ pub fn picker_model(task_id: &str, keys: &[PrKey], now: SystemTime, cx: &App) ->
             }
         })
         .collect();
-    PrPickerModel::new(items, tab.and_then(|tab| trunk_label(&tab, cx)))
+    PrPickerModel::new(items, tab.and_then(|tab| trunk_label(&tab, cx))).for_task(task_id)
 }
 
 /// `against <default> (cumulative)` while `view` diffs against the trunk.

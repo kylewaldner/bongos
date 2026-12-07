@@ -73,17 +73,20 @@ fn start_work(root: &Path, cx: &mut TestAppContext) -> Entity<WorkStore> {
     })
 }
 
-struct Rig {
+pub(crate) struct Rig {
     setup: Setup,
     work: Entity<WorkStore>,
-    workspace: Entity<Workspace>,
+    pub(crate) workspace: Entity<Workspace>,
     head: String,
     _root: tempfile::TempDir,
 }
 
 /// A window, the work store holding the seeded project (or none), the counting fake GitHub knowing
 /// `acme/widgets#2`, and the review store over a temporary repository.
-async fn rig(with_project: bool, cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+pub(crate) async fn rig(
+    with_project: bool,
+    cx: &mut TestAppContext,
+) -> (Rig, &mut VisualTestContext) {
     init_test(cx);
     let fixture = Fixture::new();
     let head = simple_pr(&fixture);
@@ -151,13 +154,13 @@ fn dispatched(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|_, cx| cx.default_global::<Dispatched>().0.clone())
 }
 
-fn active_review(rig: &Rig, cx: &mut VisualTestContext) -> Option<Entity<ReviewView>> {
+pub(crate) fn active_review(rig: &Rig, cx: &mut VisualTestContext) -> Option<Entity<ReviewView>> {
     rig.workspace.read_with(cx, |workspace, cx| {
         workspace.active_item_as::<ReviewView>(cx)
     })
 }
 
-fn key(text: &str) -> PrKey {
+pub(crate) fn key(text: &str) -> PrKey {
     parse_pr_ref(text).unwrap()
 }
 
