@@ -3469,6 +3469,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_supervision_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_workflow_model",
+]
+
+[[package]]
 name = "bongos_terraform"
 version = "0.1.0"
 dependencies = [
