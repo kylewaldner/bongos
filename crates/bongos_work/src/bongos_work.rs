@@ -78,6 +78,7 @@ pub use project_repos::{
     approve_proposal, project_repo_of, register_project_repo, register_project_repo_following,
     watch_landings,
 };
+pub use projects::{ProjectRef, create_quick, new_project_then};
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
@@ -241,6 +242,8 @@ mod panel_tests;
 mod person_marker_tests;
 #[cfg(test)]
 mod privacy_tests;
+#[cfg(test)]
+mod projects_tests;
 #[cfg(test)]
 mod rebase_tests;
 #[cfg(test)]
