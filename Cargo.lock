@@ -3329,6 +3329,8 @@ dependencies = [
  "bongos_review_model",
  "bongos_work",
  "bongos_work_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
  "command_palette_hooks",
  "db",
  "fs",

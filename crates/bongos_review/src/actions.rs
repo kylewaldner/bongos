@@ -1,7 +1,8 @@
 //! The `review` actions of Review mode, hidden from the command palette while `review.enabled` is
 //! false, and their handlers. While it is false each handler only says that Review mode is off.
 //! While it is true `review: toggle layout`, `review: dump state`, `review: toggle file tree`,
-//! `review: toggle description`, `review: show threads` and `review: open in browser` act on the
+//! `review: toggle description`, `review: show threads`, `review: open in browser` and
+//! `review: run workflow` act on the
 //! active Review tab;
 //! the others do nothing yet.
 
@@ -360,6 +361,20 @@ fn register_toggle_file_tree(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: run workflow`: the off toast while `review.enabled` is false, else it opens
+/// the start dialog of the active Review tab, if the active item is one.
+fn register_run_workflow(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::RunWorkflow, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                crate::start_dialog::open(workspace, &view, window, cx);
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -382,7 +397,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::Start>(workspace);
     register_action::<review::Open>(workspace);
     register_action::<review::Exit>(workspace);
-    register_action::<review::RunWorkflow>(workspace);
+    register_run_workflow(workspace);
     register_action::<review::RegenerateArtifact>(workspace);
     register_action::<review::ShowArtifacts>(workspace);
     register_action::<review::ToggleArtifactsStrip>(workspace);
