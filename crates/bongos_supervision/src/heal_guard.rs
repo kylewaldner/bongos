@@ -1,9 +1,12 @@
-//! The tool-call guard of heal runs: the `fix` step of a run the healer started gets three rules
+//! The tool-call guard of heal runs: the `fix` step of a run the healer started gets four rules
 //! added to its tool-call policy, and the run's policy is forced to `enforce`.
 //!
 //! - `healer-protected` refuses an edit of the protected section
 //!   ([`bongos_supervision_model::protected`]): its whole files as `edit_paths`, its TOML keys as
-//!   `edit_keys`, each anchored at the heal's working copy and at its `definitions/` folder.
+//!   `edit_keys`, each anchored at the heal's working copy and at its `definitions/` folder, both
+//!   as recorded and with symbolic links resolved.
+//! - `healer-repo-config` refuses an edit of a `.git` file or folder at any depth of the copy and
+//!   of its `.claude` folder, under both forms of the copy.
 //! - `healer-outside-copy` refuses an edit of any path outside the working copy.
 //! - `healer-no-shell` refuses the Bash tool.
 //!
@@ -34,6 +37,11 @@ pub const HEALER_PROTECTED: &str = "healer-protected";
 pub const HEALER_OUTSIDE_COPY: &str = "healer-outside-copy";
 /// The rule that refuses the shell on the fix node.
 pub const HEALER_NO_SHELL: &str = "healer-no-shell";
+/// The rule that refuses an edit of the copy's repository data or tool configuration.
+pub const HEALER_REPO_CONFIG: &str = "healer-repo-config";
+/// What `healer-repo-config` tells the agent.
+pub const REPO_CONFIG_MESSAGE: &str =
+    "repository and tool configuration are outside what a heal may edit; file a proposal instead";
 /// What `healer-protected` tells the agent.
 pub const PROTECTED_MESSAGE: &str = "caps are in the protected section; file a proposal instead";
 /// The source the guard's rules are shown with.
@@ -68,7 +76,7 @@ pub fn heal_mode(run: &PolicyRun) -> Option<Mode> {
     is_heal(run).then_some(Mode::Enforce)
 }
 
-/// The rules the guard adds to node `node` of `run`: the three heal rules on a heal run's `fix`
+/// The rules the guard adds to node `node` of `run`: the four heal rules on a heal run's `fix`
 /// node, none anywhere else.
 pub fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
     if !is_heal(run) || node != FIX_NODE {
@@ -80,6 +88,7 @@ pub fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
         .filter(|copy| copy.is_absolute());
     vec![
         protected_rule(copy),
+        repo_config_rule(copy),
         outside_rule(copy),
         rule(
             HEALER_NO_SHELL,
@@ -111,9 +120,27 @@ fn every_edit() -> Match {
     }
 }
 
-/// The folders the protected globs are read under: the working copy and its `definitions/`.
+/// The working copy as recorded and, when it differs, with its symbolic links resolved, so an
+/// edit through either form is matched.
+fn copy_forms(copy: &Path) -> Vec<PathBuf> {
+    let mut forms = vec![copy.to_path_buf()];
+    match std::fs::canonicalize(copy) {
+        Ok(canonical) if canonical != copy => forms.push(canonical),
+        _ => {}
+    }
+    forms
+}
+
+/// The folders the protected globs are read under: each form of the working copy and its
+/// `definitions/`.
 fn anchors(copy: &Path) -> Vec<PathBuf> {
-    vec![copy.to_path_buf(), copy.join(DEFINITIONS_DIR)]
+    copy_forms(copy)
+        .into_iter()
+        .flat_map(|form| {
+            let definitions = form.join(DEFINITIONS_DIR);
+            [form, definitions]
+        })
+        .collect()
 }
 
 fn anchored(anchors: &[PathBuf], globs: &[String]) -> Vec<String> {
@@ -176,6 +203,35 @@ fn protected_rule(copy: Option<&Path>) -> Rule {
         matcher,
         PROTECTED_MESSAGE.to_string(),
         format!("{GUARD_SOURCE}: the protected section ({})", ids.join(", ")),
+    )
+}
+
+/// The paths under the working copy `healer-repo-config` refuses: the repository's own folder
+/// (or a gitdir pointer file) at any depth, and the tool configuration folder.
+pub const REPO_CONFIG_GLOBS: [&str; 6] = [
+    ".git",
+    ".git/**",
+    "**/.git",
+    "**/.git/**",
+    ".claude",
+    ".claude/**",
+];
+
+/// `healer-repo-config`: an edit of the copy's repository data or tool configuration, under each
+/// form of the copy.
+fn repo_config_rule(copy: Option<&Path>) -> Rule {
+    let matcher = match copy {
+        Some(copy) => Match {
+            edit_paths: anchored(&copy_forms(copy), &REPO_CONFIG_GLOBS.map(str::to_string)),
+            ..Match::default()
+        },
+        None => every_edit(),
+    };
+    rule(
+        HEALER_REPO_CONFIG,
+        matcher,
+        REPO_CONFIG_MESSAGE.to_string(),
+        GUARD_SOURCE.to_string(),
     )
 }
 

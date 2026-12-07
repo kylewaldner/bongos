@@ -183,8 +183,8 @@ pub fn step_policy(
 /// [`step_policy`] with the rules and forced mode the registered sources add (`extra`): their
 /// rules are appended to the node's own, a forced `enforce` overrides the layered mode, turns
 /// the policy on while `unattended_runs.enabled` is off and drops the run's consents. A run
-/// started by the healer whose additions were not read yet while a source is registered refuses
-/// the start (fail closed).
+/// started by the healer, or by nobody the binding's facts name, whose additions were not read
+/// yet while a source is registered refuses the start (fail closed).
 pub fn step_policy_with(
     node: &NodeStart<'_>,
     binding: &RunBinding,
@@ -200,11 +200,24 @@ pub fn step_policy_with(
         )
     };
     let added = extra.runs.get(node.run);
-    if added.is_none() && extra.sources && binding.setup.facts.started_by == Some(StartedBy::Healer)
-    {
-        return Err(refuse(
-            "the rules added to this heal run's steps were not read yet".to_string(),
-        ));
+    // Who started the run is read from its facts here; with none recorded it may be the healer
+    // (the runtime and the engine fall back to the run record), so it is treated as one.
+    if added.is_none() && extra.sources {
+        match binding.setup.facts.started_by {
+            Some(StartedBy::Healer) => {
+                return Err(refuse(
+                    "the rules added to this heal run's steps were not read yet".to_string(),
+                ));
+            }
+            None => {
+                return Err(refuse(
+                    "the rules added to this run's steps were not read yet, and who started it \
+                     is not known (it may be a heal run)"
+                        .to_string(),
+                ));
+            }
+            Some(_) => {}
+        }
     }
     let forced = added
         .and_then(|added| added.forced_mode)

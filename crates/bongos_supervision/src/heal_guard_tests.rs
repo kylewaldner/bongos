@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::heal_guard::{
-    FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, heal_mode, heal_rules,
-    register_heal_guard,
+    FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, HEALER_REPO_CONFIG,
+    PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, heal_mode, heal_rules, register_heal_guard,
 };
 
 const WORKFLOW: &str = r#"schema = 1
@@ -83,22 +83,31 @@ impl Heal {
 
     /// The fix node's `policy.json`, as the runner compiles it for a heal run.
     fn policy(&self) -> PolicyFile {
-        let run = self.run(StartedBy::Healer);
-        PolicyFile {
-            mode: heal_mode(&run).unwrap(),
-            unattended: true,
-            rules: heal_rules(&run, FIX_NODE),
-            ..PolicyFile::default()
-        }
+        policy_of(&self.run(StartedBy::Healer))
     }
 
     /// The hook's answer to `tool` with `input`, called from the working copy.
     fn hook(&self, tool: &str, input: Value) -> HookOutput {
+        self.hook_of(&self.run(StartedBy::Healer), tool, input)
+    }
+
+    /// The hook's answer to `tool` with `input` on the fix node of `run`, called from its
+    /// working copy.
+    fn hook_of(&self, run: &PolicyRun, tool: &str, input: Value) -> HookOutput {
         let path = self.policy_path();
-        fs::write(&path, serde_json::to_string(&self.policy()).unwrap()).unwrap();
-        let call = json!({ "tool_name": tool, "tool_input": input, "cwd": self.copy() });
+        fs::write(&path, serde_json::to_string(&policy_of(run)).unwrap()).unwrap();
+        let call = json!({ "tool_name": tool, "tool_input": input, "cwd": run.working_copy });
         let now = Utc.with_ymd_and_hms(2026, 12, 7, 10, 0, 0).unwrap();
         hook::run(&path, &call.to_string(), now)
+    }
+}
+
+fn policy_of(run: &PolicyRun) -> PolicyFile {
+    PolicyFile {
+        mode: heal_mode(run).unwrap(),
+        unattended: true,
+        rules: heal_rules(run, FIX_NODE),
+        ..PolicyFile::default()
     }
 }
 
@@ -255,7 +264,12 @@ fn only_the_fix_node_of_a_heal_run_gets_the_rules() {
         .collect();
     assert_eq!(
         ids,
-        [HEALER_PROTECTED, HEALER_OUTSIDE_COPY, HEALER_NO_SHELL]
+        [
+            HEALER_PROTECTED,
+            HEALER_REPO_CONFIG,
+            HEALER_OUTSIDE_COPY,
+            HEALER_NO_SHELL
+        ]
     );
     for node in ["triage", "review"] {
         assert!(heal_rules(&run, node).is_empty(), "{node}");
@@ -354,8 +368,83 @@ fn the_registered_guard_forces_enforce_and_adds_the_fix_rules(cx: &mut TestAppCo
     let extra = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Healer), &nodes, cx));
     assert_eq!(extra.forced_mode, Some(Mode::Enforce));
     assert_eq!(extra.nodes.keys().collect::<Vec<_>>(), [FIX_NODE]);
-    assert_eq!(extra.nodes[FIX_NODE].len(), 3);
+    assert_eq!(extra.nodes[FIX_NODE].len(), 4);
     let other = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Lane), &nodes, cx));
     assert_eq!(other.forced_mode, None);
     assert!(other.nodes.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_recorded_through_a_link_is_protected_at_its_real_path_too() {
+    let heal = Heal::new();
+    let link = heal.root.path().join("link");
+    std::os::unix::fs::symlink(heal.copy(), &link).unwrap();
+    let run = PolicyRun {
+        working_copy: Some(link.clone()),
+        ..heal.run(StartedBy::Healer)
+    };
+    let real = fs::canonicalize(heal.copy()).unwrap();
+    for copy in [&link, &real] {
+        let file = copy.join("definitions/workflows/flow/workflow.toml");
+        let output = heal.hook_of(
+            &run,
+            "Edit",
+            edit(&file, "max_turns = 10", "max_turns = 50"),
+        );
+        assert_eq!(
+            output,
+            refused(HEALER_PROTECTED, PROTECTED_MESSAGE),
+            "{}",
+            file.display()
+        );
+        let output = heal.hook_of(
+            &run,
+            "Write",
+            json!({ "file_path": copy.join(".git/config"), "content": "x" }),
+        );
+        assert_eq!(
+            output,
+            refused(HEALER_REPO_CONFIG, REPO_CONFIG_MESSAGE),
+            "{}",
+            copy.display()
+        );
+    }
+    // A prompt through the link stays editable.
+    let prompt = link.join("definitions/workflows/flow/work.md");
+    let output = heal.hook_of(&run, "Edit", edit(&prompt, "Do the work.", "Do it well."));
+    assert_eq!(output, HookOutput::default());
+}
+
+#[test]
+fn repository_data_and_tool_configuration_in_the_copy_are_refused() {
+    let heal = Heal::new();
+    let copy = heal.copy();
+    for path in [
+        ".git",
+        ".git/config",
+        ".git/hooks/pre-commit",
+        "definitions/.git",
+        "vendor/lib/.git/HEAD",
+        ".claude/settings.json",
+        ".claude/agents/fix.md",
+    ] {
+        let output = heal.hook(
+            "Write",
+            json!({ "file_path": copy.join(path), "content": "x" }),
+        );
+        assert_eq!(
+            output,
+            refused(HEALER_REPO_CONFIG, REPO_CONFIG_MESSAGE),
+            "{path}"
+        );
+    }
+    // A name that only starts like one is an ordinary file.
+    for path in [".gitignore", "notes/.github/x.md", "claude.md"] {
+        let output = heal.hook(
+            "Write",
+            json!({ "file_path": copy.join(path), "content": "x" }),
+        );
+        assert_eq!(output, HookOutput::default(), "{path}");
+    }
 }

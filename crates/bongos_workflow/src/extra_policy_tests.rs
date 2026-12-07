@@ -261,6 +261,56 @@ fn a_heal_run_whose_additions_were_not_read_refuses_its_start() {
     assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
 }
 
+#[test]
+fn a_run_whose_starter_is_not_known_and_whose_additions_were_not_read_refuses_its_start() {
+    let world = world("");
+    let definition = parse(FLOW).unwrap();
+    let key = NodeKey::new("work", 1);
+    let state = RunState::default();
+    let unread = ExtraPolicies {
+        sources: true,
+        runs: BTreeMap::new(),
+    };
+    let mut unknown = world.binding.clone();
+    unknown.setup.facts.started_by = None;
+    let node = start(&definition, &key, &state, &unknown);
+    let failure = step_policy_with(
+        &node,
+        &unknown,
+        &world.inputs(false),
+        &unread,
+        Some("claude"),
+    )
+    .unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    // A run a person started has nothing added to wait for.
+    let mut person = world.binding.clone();
+    person.setup.facts.started_by = Some(StartedBy::Person);
+    let node = start(&definition, &key, &state, &person);
+    assert_eq!(
+        step_policy_with(
+            &node,
+            &person,
+            &world.inputs(false),
+            &unread,
+            Some("claude")
+        ),
+        Ok(None)
+    );
+    // With no source registered, nothing is waited for either.
+    let node = start(&definition, &key, &state, &unknown);
+    assert_eq!(
+        step_policy_with(
+            &node,
+            &unknown,
+            &world.inputs(false),
+            &ExtraPolicies::default(),
+            Some("claude")
+        ),
+        Ok(None)
+    );
+}
+
 struct Fixed {
     mode: Option<Mode>,
     node: &'static str,
