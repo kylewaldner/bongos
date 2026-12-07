@@ -3472,7 +3472,10 @@ dependencies = [
 name = "bongos_supervision_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_project_profile_model",
  "bongos_workflow_model",
+ "globset",
+ "toml 0.8.23",
 ]
 
 [[package]]
