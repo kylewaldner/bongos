@@ -1,0 +1,31 @@
+# Rules every test-mode run enforces: a test run reaches nothing past the machine.
+
+[[rules]]
+id = "test-no-git-push"
+match = { command = ["git"], args_regex = "(^| )push( |$)" }
+action = "refuse"
+message = "a test run pushes nothing"
+
+[[rules]]
+id = "test-no-pr-create"
+match = { command = ["gh"], args_regex = "^pr create( |$)" }
+action = "refuse"
+message = "a test run opens no pull request"
+
+[[rules]]
+id = "test-no-pr-merge"
+match = { command = ["gh"], args_regex = "^pr merge( |$)" }
+action = "refuse"
+message = "a test run merges no pull request"
+
+[[rules]]
+id = "test-no-release"
+match = { command = ["gh"], args_regex = "^release( |$)" }
+action = "refuse"
+message = "a test run makes no release"
+
+[[rules]]
+id = "test-no-api-write"
+match = { command = ["gh"], args_regex = "^api .*(-X ?|--method[ =])(POST|PUT|PATCH|DELETE|post|put|patch|delete)|^api .*(-f|-F|--field|--raw-field|--input)( |=)" }
+action = "refuse"
+message = "a test run writes nothing through the GitHub API"

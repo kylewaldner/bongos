@@ -169,7 +169,8 @@ pub fn report(
     }
     let mut counted_jobs = Vec::new();
     for job in jobs {
-        if job.outcome == JobOutcome::Succeeded
+        if !job.test_mode
+            && job.outcome == JobOutcome::Succeeded
             && in_window(job.ended.as_deref().and_then(time))
             && counted(job, kinds)
         {
