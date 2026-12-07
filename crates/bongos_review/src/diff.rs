@@ -17,8 +17,8 @@ use editor::{MultiBuffer, SplittableEditor, multibuffer_context_lines};
 use git::repository::{RepoPath, is_binary_content};
 use git_ui::blob_diff::{GitBlob, build_buffer, build_buffer_diff};
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Task, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use language::{Capability, OffsetRangeExt as _};
 use multi_buffer::PathKey;
@@ -29,8 +29,13 @@ use ui::{StyledTypography as _, h_flex, v_flex};
 use util::rel_path::RelPath;
 use workspace::Workspace;
 
+use crate::diff_notes::NotesUi;
 use crate::objects::{Blob, ObjectStore, ObjectsError, Store};
 use crate::store::PrSession;
+
+/// The key context of the diff: the keys that act on the diff are bound under it, not under
+/// `ReviewInput`, the context of the editors that are typed in.
+pub const KEY_CONTEXT: &str = "ReviewDiff";
 
 /// The largest blob the diff loads, in bytes. A larger one shows a notice.
 pub const MAX_BLOB_BYTES: u64 = 5 * 1024 * 1024;
@@ -108,7 +113,7 @@ pub async fn load_blob_pair(
 }
 
 /// What the centre region shows.
-enum Shown {
+pub(crate) enum Shown {
     Nothing,
     Loading,
     Notice(SharedString),
@@ -117,15 +122,16 @@ enum Shown {
 
 /// The diff of the open file.
 pub struct DiffSurface {
-    session: Entity<PrSession>,
-    editor: Entity<SplittableEditor>,
-    multibuffer: Entity<MultiBuffer>,
+    pub(crate) session: Entity<PrSession>,
+    pub(crate) editor: Entity<SplittableEditor>,
+    pub(crate) multibuffer: Entity<MultiBuffer>,
     project: Entity<Project>,
-    path: Option<String>,
-    shown: Shown,
+    pub(crate) path: Option<String>,
+    pub(crate) shown: Shown,
     diff: Option<Entity<BufferDiff>>,
     shown_key: Option<PathKey>,
     load: Task<()>,
+    pub(crate) notes_ui: NotesUi,
     _editor_subscription: Subscription,
 }
 
@@ -175,6 +181,7 @@ impl DiffSurface {
             diff: None,
             shown_key: None,
             load: Task::ready(()),
+            notes_ui: NotesUi::default(),
             _editor_subscription: subscription,
         }
     }
@@ -247,6 +254,7 @@ impl DiffSurface {
         self.session = session;
         self.load = Task::ready(());
         self.clear_excerpts(cx);
+        self.notes_ui = NotesUi::default();
         self.path = None;
         self.shown = Shown::Nothing;
         cx.notify();
@@ -260,6 +268,7 @@ impl DiffSurface {
     }
 
     fn clear_excerpts(&mut self, cx: &mut Context<Self>) {
+        self.drop_note_blocks(cx);
         self.diff = None;
         if let Some(key) = self.shown_key.take() {
             self.editor
@@ -332,6 +341,7 @@ impl DiffSurface {
                 this.shown_key = Some(key);
                 this.diff = Some(diff);
                 this.shown = Shown::Diff;
+                this.rebuild_note_blocks(cx);
                 cx.notify();
             })?;
             Ok(())
@@ -380,6 +390,7 @@ impl Render for DiffSurface {
             Shown::Diff => div().size_full().child(self.editor.clone()),
         };
         let mut surface = v_flex()
+            .key_context(KEY_CONTEXT)
             .size_full()
             .bg(colors.editor_background)
             .overflow_hidden();

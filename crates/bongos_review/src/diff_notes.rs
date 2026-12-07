@@ -1,0 +1,641 @@
+//! The notes of the diff surface: the blocks of the notes of the open file, and the editor blocks
+//! a note is added or edited in.
+//!
+//! A note on lines sits in a block under the last line of its range, on its side of the diff (the
+//! removed rows of a hunk are the old side). A stale note and a note on the whole pull request sit
+//! at the top of the file. The blocks are made again whenever the notes file changes or another
+//! file is shown, so a note an agent appends shows up at once.
+//!
+//! `review: add note` opens an editor block under the line the cursor is on, or under the last line
+//! of the selection; `review: add pr note` opens one at the top of the file and `review: edit note`
+//! opens one in place of the note nearest to the cursor. Only one editor is open at a time. A save
+//! writes through the [`NotesFile`] (one note for an add, one body for an edit); a write that fails
+//! shows the error in the editor and keeps its text. A note changed in `notes.md` while it is being
+//! edited makes the save fail with a notice, and the text is kept.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bongos_review_model::{
+    NewNote, NoteAnchor, NoteEdit, NoteEditError, NoteRef, NoteState, NoteStatus,
+    SNIPPET_MAX_LINES, Side, effective_status, side_word,
+};
+use collections::HashSet;
+use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId};
+use editor::{Anchor, MultiBufferSnapshot, ToPoint as _};
+use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use language::Point;
+use multi_buffer::MultiBufferRow;
+
+use crate::diff::{DiffSurface, Shown};
+use crate::note_blocks::{
+    NoteBlockData, NoteInputEvent, NoteInputView, heading_of, render_note_block,
+};
+use crate::notes_file::{NotesFile, NotesFileError, NotesFileEvent};
+
+/// What a note being added is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewNoteTarget {
+    pub anchor: NoteAnchor,
+    pub snippet: Option<Vec<String>>,
+}
+
+/// What an editor block does when it is saved.
+#[derive(Clone, Debug)]
+pub(crate) enum InputKind {
+    Add(NewNoteTarget),
+    Edit(NoteRef),
+}
+
+/// The editor block that is open.
+pub(crate) struct OpenInput {
+    view: Entity<NoteInputView>,
+    block: CustomBlockId,
+    kind: InputKind,
+    /// The index of the note being edited; its block is not shown meanwhile.
+    edit_index: Option<usize>,
+    _subscription: Subscription,
+}
+
+/// The notes state of a diff surface.
+#[derive(Default)]
+pub(crate) struct NotesUi {
+    notes: Option<Entity<NotesFile>>,
+    blocks: Vec<CustomBlockId>,
+    input: Option<OpenInput>,
+    author: Option<String>,
+    _subscription: Option<Subscription>,
+}
+
+/// The author written on the notes of this machine's user: `$USER`, else `me`.
+fn default_author() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "me".to_string())
+}
+
+/// The rows of the multibuffer by side and buffer line.
+struct RowMap {
+    right: BTreeMap<u32, MultiBufferRow>,
+    left: BTreeMap<u32, MultiBufferRow>,
+}
+
+impl RowMap {
+    fn new(snapshot: &MultiBufferSnapshot) -> Self {
+        let mut map = Self {
+            right: BTreeMap::new(),
+            left: BTreeMap::new(),
+        };
+        for info in snapshot.row_infos(MultiBufferRow(0)) {
+            let (Some(buffer_row), Some(row)) = (info.buffer_row, info.multibuffer_row) else {
+                continue;
+            };
+            if info.diff_status.is_some_and(|status| status.is_deleted()) {
+                map.left.entry(buffer_row).or_insert(row);
+            } else {
+                map.right.entry(buffer_row).or_insert(row);
+            }
+        }
+        map
+    }
+
+    /// The row of the line `line` (from 1) of `side`, or of the nearest line before it that is
+    /// shown.
+    fn row_at_or_before(&self, side: Side, line: u32) -> Option<MultiBufferRow> {
+        let rows = match side {
+            Side::Right => &self.right,
+            Side::Left => &self.left,
+        };
+        rows.range(..line).next_back().map(|(_, row)| *row)
+    }
+}
+
+/// What the cursor is on, as a note sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CursorLines {
+    pub side: Side,
+    /// The first line, from 1.
+    pub line: u32,
+    /// The last line of a range, when it is below `line`.
+    pub end_line: Option<u32>,
+    /// The text of the lines, at most [`SNIPPET_MAX_LINES`] of them.
+    pub snippet: Vec<String>,
+    /// The row the block goes under.
+    pub last_row: MultiBufferRow,
+}
+
+fn row_side(snapshot: &MultiBufferSnapshot, row: u32) -> Option<(Side, u32)> {
+    let info = snapshot.row_infos(MultiBufferRow(row)).next()?;
+    let line = info.buffer_row? + 1;
+    let side = if info.diff_status.is_some_and(|status| status.is_deleted()) {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    Some((side, line))
+}
+
+fn row_text(snapshot: &MultiBufferSnapshot, row: u32) -> String {
+    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+    snapshot
+        .text_for_range(Point::new(row, 0)..end)
+        .collect::<String>()
+}
+
+/// The lines of the diff between the rows `first` and `last` (inclusive) that are on the side of
+/// the first row that has a line.
+fn lines_between(snapshot: &MultiBufferSnapshot, first: u32, last: u32) -> Option<CursorLines> {
+    let (side, line) = (first..=last).find_map(|row| row_side(snapshot, row))?;
+    let mut end_line = line;
+    let mut snippet = Vec::new();
+    let mut last_row = MultiBufferRow(first);
+    for row in first..=last {
+        let Some((row_side, row_line)) = row_side(snapshot, row) else {
+            continue;
+        };
+        if row_side != side {
+            continue;
+        }
+        end_line = row_line;
+        last_row = MultiBufferRow(row);
+        if snippet.len() < SNIPPET_MAX_LINES {
+            snippet.push(row_text(snapshot, row));
+        }
+    }
+    Some(CursorLines {
+        side,
+        line,
+        end_line: (end_line > line).then_some(end_line),
+        snippet,
+        last_row,
+    })
+}
+
+/// The message a failed save shows.
+pub fn describe_error(error: &NotesFileError) -> String {
+    match error {
+        NotesFileError::Edit(NoteEditError::TargetMismatch { .. })
+        | NotesFileError::Edit(NoteEditError::NoSuchNote { .. }) => {
+            "This note changed in notes.md while you were editing it. Your text is kept; \
+             C-c C-k closes the editor and shows the new note."
+                .to_string()
+        }
+        other => format!("Could not save the note: {other}. Your text is kept."),
+    }
+}
+
+impl DiffSurface {
+    /// Shows the notes of `notes` in the diff, and keeps them in step with the file.
+    pub fn set_notes_file(&mut self, notes: Entity<NotesFile>, cx: &mut Context<Self>) {
+        self.notes_ui._subscription = Some(cx.subscribe(&notes, |this, _, event, cx| {
+            if matches!(event, NotesFileEvent::Changed) {
+                this.rebuild_note_blocks(cx);
+            }
+        }));
+        self.notes_ui.notes = Some(notes);
+        self.rebuild_note_blocks(cx);
+    }
+
+    /// The name written as the author of the notes added here.
+    pub fn set_author(&mut self, author: impl Into<String>) {
+        self.notes_ui.author = Some(author.into());
+    }
+
+    pub fn notes_file(&self) -> Option<&Entity<NotesFile>> {
+        self.notes_ui.notes.as_ref()
+    }
+
+    /// How many note blocks are in the diff now (not counting an editor block).
+    pub fn note_block_count(&self) -> usize {
+        self.notes_ui.blocks.len()
+    }
+
+    /// The editor block that is open, if any.
+    pub fn note_input(&self) -> Option<&Entity<NoteInputView>> {
+        self.notes_ui.input.as_ref().map(|input| &input.view)
+    }
+
+    /// Removes the note blocks and the open editor block; the excerpts they sit in go away.
+    pub(crate) fn drop_note_blocks(&mut self, cx: &mut Context<Self>) {
+        let mut ids: HashSet<CustomBlockId> = self.notes_ui.blocks.drain(..).collect();
+        if let Some(input) = self.notes_ui.input.take() {
+            ids.insert(input.block);
+        }
+        if !ids.is_empty() {
+            let rhs = self.editor.read(cx).rhs_editor().clone();
+            rhs.update(cx, |editor, cx| editor.remove_blocks(ids, None, cx));
+        }
+    }
+
+    fn top_anchor(&self, cx: &Context<Self>) -> Anchor {
+        self.multibuffer
+            .read(cx)
+            .snapshot(cx)
+            .anchor_before(Point::zero())
+    }
+
+    fn placement_of(
+        &self,
+        anchor: &NoteAnchor,
+        stale: bool,
+        snapshot: &MultiBufferSnapshot,
+        rows: &RowMap,
+        cx: &Context<Self>,
+    ) -> Option<BlockPlacement<Anchor>> {
+        let top = || BlockPlacement::Above(self.top_anchor(cx));
+        match anchor {
+            NoteAnchor::Pr => Some(top()),
+            NoteAnchor::Line {
+                path,
+                line,
+                end_line,
+                side,
+                ..
+            } => {
+                if Some(path.as_str()) != self.path.as_deref() {
+                    return None;
+                }
+                if stale {
+                    return Some(top());
+                }
+                let last = end_line.unwrap_or(*line);
+                Some(match rows.row_at_or_before(*side, last) {
+                    Some(row) => {
+                        let end = Point::new(row.0, snapshot.line_len(row));
+                        BlockPlacement::Below(snapshot.anchor_after(end))
+                    }
+                    None => top(),
+                })
+            }
+        }
+    }
+
+    /// Makes the blocks of the notes of the open file again.
+    pub(crate) fn rebuild_note_blocks(&mut self, cx: &mut Context<Self>) {
+        let old: HashSet<CustomBlockId> = self.notes_ui.blocks.drain(..).collect();
+        let rhs = self.editor.read(cx).rhs_editor().clone();
+        if !old.is_empty() {
+            rhs.update(cx, |editor, cx| editor.remove_blocks(old, None, cx));
+        }
+        if !matches!(self.shown, Shown::Diff) {
+            return;
+        }
+        let Some(notes) = self.notes_ui.notes.clone() else {
+            return;
+        };
+        let doc = notes.read(cx).doc();
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let rows = RowMap::new(&snapshot);
+        let editing = self
+            .notes_ui
+            .input
+            .as_ref()
+            .and_then(|input| input.edit_index);
+        let mut blocks = Vec::new();
+        for (index, note) in doc.notes().iter().enumerate() {
+            if Some(index) == editing {
+                continue;
+            }
+            let stale = effective_status(note) == NoteStatus::Stale;
+            let Some(placement) = self.placement_of(note.anchor(), stale, &snapshot, &rows, cx)
+            else {
+                continue;
+            };
+            let data = NoteBlockData::from_note(index, note);
+            blocks.push(BlockProperties {
+                placement,
+                height: Some(data.height()),
+                style: BlockStyle::Flex,
+                priority: 0,
+                render: Arc::new(move |cx| render_note_block(&data, cx)),
+            });
+        }
+        if blocks.is_empty() {
+            return;
+        }
+        self.notes_ui.blocks = rhs.update(cx, |editor, cx| editor.insert_blocks(blocks, None, cx));
+    }
+
+    /// The lines the selection (or the cursor) covers, on the side of its first line.
+    pub(crate) fn cursor_lines(&self, cx: &mut Context<Self>) -> Option<CursorLines> {
+        let rhs = self.editor.read(cx).rhs_editor().clone();
+        let (snapshot, head, tail) = rhs.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let selection = editor.selections.newest_anchor();
+            let head = selection.head().to_point(&snapshot);
+            let tail = selection.tail().to_point(&snapshot);
+            (snapshot, head, tail)
+        });
+        let (start, end) = if head <= tail {
+            (head, tail)
+        } else {
+            (tail, head)
+        };
+        let mut last = end.row;
+        if end.column == 0 && end.row > start.row {
+            last -= 1;
+        }
+        lines_between(&snapshot, start.row, last)
+    }
+
+    /// `review: add note`: opens an editor block under the cursor line (or the last line of the
+    /// selection). Gives whether one opened.
+    pub fn add_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.shown, Shown::Diff) {
+            return false;
+        }
+        if self.refocus_open_input(window, cx) {
+            return false;
+        }
+        let (Some(path), Some(sha)) = (self.path.clone(), self.head_sha(cx)) else {
+            return false;
+        };
+        let Some(lines) = self.cursor_lines(cx) else {
+            return false;
+        };
+        let anchor = NoteAnchor::Line {
+            path: path.clone(),
+            line: lines.line,
+            end_line: lines.end_line,
+            side: lines.side,
+            sha,
+        };
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let end = Point::new(lines.last_row.0, snapshot.line_len(lines.last_row));
+        let placement = BlockPlacement::Below(snapshot.anchor_after(end));
+        let range = match lines.end_line {
+            Some(end) => format!("{}-{end}", lines.line),
+            None => lines.line.to_string(),
+        };
+        let title = format!("new note on {path}:{range} ({})", side_word(lines.side));
+        let target = NewNoteTarget {
+            anchor,
+            snippet: Some(lines.snippet),
+        };
+        self.open_input(
+            InputKind::Add(target),
+            title,
+            "",
+            placement,
+            None,
+            window,
+            cx,
+        );
+        true
+    }
+
+    /// `review: add pr note`: opens an editor block at the top of the file for a note on the whole
+    /// pull request. Gives whether one opened.
+    pub fn add_pr_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.shown, Shown::Diff) {
+            return false;
+        }
+        if self.refocus_open_input(window, cx) {
+            return false;
+        }
+        let placement = BlockPlacement::Above(self.top_anchor(cx));
+        let target = NewNoteTarget {
+            anchor: NoteAnchor::Pr,
+            snippet: None,
+        };
+        self.open_input(
+            InputKind::Add(target),
+            "new note on the pull request".to_string(),
+            "",
+            placement,
+            None,
+            window,
+            cx,
+        );
+        true
+    }
+
+    /// `review: edit note`: opens an editor block holding the body of the note nearest to the
+    /// cursor, in place of the note's block. A posted or posting note is not edited. Gives whether
+    /// an editor opened.
+    pub fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.shown, Shown::Diff) {
+            return false;
+        }
+        if self.refocus_open_input(window, cx) {
+            return false;
+        }
+        let Some(notes) = self.notes_ui.notes.clone() else {
+            return false;
+        };
+        let doc = notes.read(cx).doc();
+        let cursor = self.cursor_lines(cx);
+        let mut best: Option<(u32, usize)> = None;
+        for (index, note) in doc.notes().iter().enumerate() {
+            let status = effective_status(note);
+            if matches!(status, NoteStatus::Posted(_) | NoteStatus::Posting(_)) {
+                continue;
+            }
+            let distance = match (note.anchor(), &cursor) {
+                (
+                    NoteAnchor::Line {
+                        path,
+                        line,
+                        end_line,
+                        side,
+                        ..
+                    },
+                    Some(cursor),
+                ) if Some(path.as_str()) == self.path.as_deref() => {
+                    let last = end_line.unwrap_or(*line);
+                    if *side != cursor.side {
+                        u32::MAX / 2
+                    } else if (*line..=last).contains(&cursor.line) {
+                        0
+                    } else {
+                        cursor.line.abs_diff(*line).min(cursor.line.abs_diff(last))
+                    }
+                }
+                (NoteAnchor::Line { path, .. }, _)
+                    if Some(path.as_str()) != self.path.as_deref() =>
+                {
+                    continue;
+                }
+                _ => u32::MAX / 2,
+            };
+            if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                best = Some((distance, index));
+            }
+        }
+        let Some((_, index)) = best else {
+            return false;
+        };
+        let (Some(note), Some(target)) = (doc.note(index), doc.note_ref(index)) else {
+            return false;
+        };
+        let snapshot = self.multibuffer.read(cx).snapshot(cx);
+        let rows = RowMap::new(&snapshot);
+        let stale = effective_status(note) == NoteStatus::Stale;
+        let Some(placement) = self.placement_of(note.anchor(), stale, &snapshot, &rows, cx) else {
+            return false;
+        };
+        let title = match note.anchor() {
+            NoteAnchor::Pr => "edit the note on the pull request".to_string(),
+            anchor => format!("edit note on {anchor}"),
+        };
+        self.open_input(
+            InputKind::Edit(target),
+            title,
+            note.body(),
+            placement,
+            Some(index),
+            window,
+            cx,
+        );
+        true
+    }
+
+    fn head_sha(&self, cx: &Context<Self>) -> Option<String> {
+        self.session
+            .read(cx)
+            .data()
+            .map(|data| data.pr.head_oid.clone())
+    }
+
+    /// Moves the focus to the open editor block, if there is one. Gives whether there was one.
+    fn refocus_open_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(input) = &self.notes_ui.input else {
+            return false;
+        };
+        let handle = gpui::Focusable::focus_handle(input.view.read(cx), cx);
+        window.focus(&handle, cx);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_input(
+        &mut self,
+        kind: InputKind,
+        title: String,
+        text: &str,
+        placement: BlockPlacement<Anchor>,
+        edit_index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| NoteInputView::new(title, text, "Type the note", window, cx));
+        let height = view.read(cx).height(cx);
+        let render_view = view.clone();
+        let properties = BlockProperties {
+            placement,
+            height: Some(height),
+            style: BlockStyle::Flex,
+            priority: 0,
+            render: Arc::new(move |cx| NoteInputView::render_block(&render_view, cx)),
+        };
+        let rhs = self.editor.read(cx).rhs_editor().clone();
+        let ids = rhs.update(cx, |editor, cx| {
+            editor.insert_blocks([properties], None, cx)
+        });
+        let Some(block) = ids.first().copied() else {
+            return;
+        };
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                NoteInputEvent::Save => this.save_input(window, cx),
+                NoteInputEvent::Cancel => this.close_input(window, cx),
+                NoteInputEvent::Resized(height) => {
+                    if let Some(input) = &this.notes_ui.input {
+                        let heights = [(input.block, *height)].into_iter().collect();
+                        let rhs = this.editor.read(cx).rhs_editor().clone();
+                        rhs.update(cx, |editor, cx| editor.resize_blocks(heights, None, cx));
+                    }
+                }
+            });
+        let handle = gpui::Focusable::focus_handle(view.read(cx), cx);
+        self.notes_ui.input = Some(OpenInput {
+            view,
+            block,
+            kind,
+            edit_index,
+            _subscription: subscription,
+        });
+        if edit_index.is_some() {
+            self.rebuild_note_blocks(cx);
+        }
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Closes the editor block without writing, and gives the focus back to the diff.
+    pub fn close_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.notes_ui.input.take() else {
+            return;
+        };
+        let rhs = self.editor.read(cx).rhs_editor().clone();
+        let ids: HashSet<CustomBlockId> = [input.block].into_iter().collect();
+        rhs.update(cx, |editor, cx| editor.remove_blocks(ids, None, cx));
+        if input.edit_index.is_some() {
+            self.rebuild_note_blocks(cx);
+        }
+        let handle = gpui::Focusable::focus_handle(self, cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Writes the typed text through the notes file: one new note for an add, the body of the
+    /// note for an edit. On an error the editor stays open with its text and shows the error.
+    pub fn save_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = &self.notes_ui.input else {
+            return;
+        };
+        let view = input.view.clone();
+        if view.read(cx).is_saving() {
+            return;
+        }
+        let text = view.read(cx).text(cx);
+        if text.trim().is_empty() {
+            view.update(cx, |view, cx| {
+                view.set_error(
+                    Some("The note is empty. Type something, or C-c C-k to cancel.".into()),
+                    cx,
+                )
+            });
+            return;
+        }
+        let Some(notes) = self.notes_ui.notes.clone() else {
+            view.update(cx, |view, cx| {
+                view.set_error(Some("There is no notes file to write to.".into()), cx)
+            });
+            return;
+        };
+        let edit = match &input.kind {
+            InputKind::Add(target) => NoteEdit::Add(NewNote {
+                author: self.notes_ui.author.clone().unwrap_or_else(default_author),
+                heading: heading_of(&text),
+                anchor: target.anchor.clone(),
+                snippet: target.snippet.clone(),
+                state: Some(NoteState::Draft),
+                body: text,
+            }),
+            InputKind::Edit(target) => NoteEdit::SetBody {
+                target: target.clone(),
+                body: text,
+            },
+        };
+        view.update(cx, |view, cx| {
+            view.set_error(None, cx);
+            view.set_saving(true, cx);
+        });
+        let written = notes.update(cx, |notes, cx| notes.apply(edit, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = written.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => this.close_input(window, cx),
+                Err(error) => view.update(cx, |view, cx| {
+                    view.set_saving(false, cx);
+                    view.set_error(Some(describe_error(&error)), cx);
+                }),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

@@ -18,6 +18,7 @@ use bongos_review_model::{
     Checks, ChecksState, Clock, PrFile, PrKey, PrState, PullRequest, StackEntry, SystemClock,
     parse_pr_ref,
 };
+use fs::Fs;
 use gpui::{
     App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Subscription, Task,
     WeakEntity, Window, div, prelude::*, px,
@@ -34,9 +35,11 @@ use markdown::Markdown;
 use crate::description::{Description, dump_description};
 use crate::diff::DiffSurface;
 use crate::files::{FileList, FileListEvent};
+use crate::notes_file::NotesFile;
+use crate::notes_relocation::{GitRelocator, Relocator};
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
-use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
+use crate::store::{HeadMoved, PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
 use crate::threads_list::{ThreadsList, dump_threads};
 
 /// The width of the files column, in pixels.
@@ -283,6 +286,13 @@ pub struct ReviewView {
     /// A file chosen that the diff has not been told about yet.
     pending_file: Option<PrFile>,
     clock: Arc<dyn Clock>,
+    /// Where the notes of the pull request are kept, when the work store knows the task.
+    notes_path: Option<PathBuf>,
+    /// The notes of the pull request, once a file system is known (the tab is in a workspace).
+    notes: Option<Entity<NotesFile>>,
+    fs: Option<Arc<dyn Fs>>,
+    relocator: Option<Arc<dyn Relocator>>,
+    relocation: Task<()>,
     focus_handle: FocusHandle,
     pub(crate) threads_focus: FocusHandle,
     pub(crate) threads_list: ThreadsList,
@@ -340,7 +350,10 @@ impl ReviewView {
         let subscription = Self::subscribe_session(&session, cx);
         let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
         let files_subscription = Self::subscribe_files(&files, cx);
-        if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+        if let Some(text) = notes_file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        {
             files.update(cx, |files, cx| files.set_notes_text(&text, cx));
         }
         let mut this = Self {
@@ -352,6 +365,11 @@ impl ReviewView {
             diff: None,
             pending_file: None,
             clock,
+            notes_path: notes_file,
+            notes: None,
+            fs: None,
+            relocator: None,
+            relocation: Task::ready(()),
             focus_handle: cx.focus_handle(),
             threads_focus: cx.focus_handle(),
             threads_list: ThreadsList::default(),
@@ -378,7 +396,9 @@ impl ReviewView {
         cx: &mut gpui::Context<Self>,
     ) -> Subscription {
         cx.subscribe(session, |this, _, event: &PrSessionEvent, cx| {
-            let _ = event;
+            if let PrSessionEvent::HeadMoved(moved) = event {
+                this.relocate_notes(moved.clone(), cx);
+            }
             this.sync_description_markdown(cx);
             cx.emit(ReviewViewEvent::Updated);
             cx.notify();
@@ -402,7 +422,10 @@ impl ReviewView {
         let notes_file = notes_file_of(&session, cx);
         let state_store = self.state_store.clone();
         let files = cx.new(|cx| FileList::new(session.clone(), state_store, cx));
-        if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+        if let Some(text) = notes_file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        {
             files.update(cx, |files, cx| files.set_notes_text(&text, cx));
         }
         self._files_subscription = Self::subscribe_files(&files, cx);
@@ -412,6 +435,11 @@ impl ReviewView {
             diff.update(cx, |diff, cx| diff.set_session(session.clone(), cx));
         }
         self.session = session;
+        self.notes_path = notes_file;
+        self.notes = None;
+        self.relocator = None;
+        self.relocation = Task::ready(());
+        self.start_notes(cx);
         self.state.open_pr = Some(key);
         self.threads_list = ThreadsList::default();
         self.sync_description_markdown(cx);
@@ -419,6 +447,102 @@ impl ReviewView {
         cx.emit(ReviewViewEvent::Updated);
         cx.notify();
         Ok(())
+    }
+
+    /// The notes file of the pull request, once the tab has a file system.
+    pub fn notes(&self) -> Option<&Entity<NotesFile>> {
+        self.notes.as_ref()
+    }
+
+    /// Gives the tab the file system its notes file is read and written through. Makes the notes
+    /// file of the pull request (when the task's directory is known), lets the file list count
+    /// its notes as they change and shows them in the diff. Does nothing when it was done already.
+    pub fn open_notes(&mut self, fs: Arc<dyn Fs>, cx: &mut gpui::Context<Self>) {
+        if self.fs.is_none() {
+            self.fs = Some(fs);
+        }
+        self.start_notes(cx);
+    }
+
+    fn start_notes(&mut self, cx: &mut gpui::Context<Self>) {
+        let (Some(fs), Some(path)) = (self.fs.clone(), self.notes_path.clone()) else {
+            return;
+        };
+        if self.notes.is_some() {
+            return;
+        }
+        let key = self.session.read(cx).key().clone();
+        let notes = cx.new(|cx| NotesFile::new(fs, path, key, cx));
+        self.files
+            .update(cx, |files, cx| files.attach_notes_file(notes.clone(), cx));
+        if let Some(diff) = &self.diff {
+            diff.update(cx, |diff, cx| diff.set_notes_file(notes.clone(), cx));
+        }
+        self.notes = Some(notes);
+    }
+
+    /// Replaces what reads the blobs for the notes after the head moved; a test supplies its own.
+    pub fn set_relocator(&mut self, relocator: Arc<dyn Relocator>) {
+        self.relocator = Some(relocator);
+    }
+
+    /// The head of the pull request moved: finds the notes of the changed files again in the new
+    /// head (and merge base), moves them or marks them stale in one write, then removes the
+    /// `prev-head` marker.
+    fn relocate_notes(&mut self, moved: HeadMoved, cx: &mut gpui::Context<Self>) {
+        let Some(notes) = self.notes.clone() else {
+            return;
+        };
+        let (relocator, files) = {
+            let session = self.session.read(cx);
+            let relocator = self.relocator.clone().unwrap_or_else(|| {
+                Arc::new(GitRelocator {
+                    objects: session.objects().clone(),
+                    key: session.key().clone(),
+                    repository: session.repository().cloned(),
+                })
+            });
+            let files = session
+                .data()
+                .map(|data| data.files.clone())
+                .unwrap_or_default();
+            (relocator, files)
+        };
+        self.relocation = cx.spawn(async move |_, cx| {
+            let (sources, marker) = match relocator.prepare(moved.clone(), files).await {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    log::warn!("could not read the files the notes move in: {error}");
+                    return;
+                }
+            };
+            let relocated =
+                notes.update(cx, |notes, cx| notes.relocate(&moved, sources, marker, cx));
+            if let Err(error) = relocated.await {
+                log::warn!("could not move the notes to the new head: {error}");
+            }
+        });
+    }
+
+    /// `review: add note`.
+    pub fn add_note(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if let Some(diff) = self.diff.clone() {
+            diff.update(cx, |diff, cx| diff.add_note(window, cx));
+        }
+    }
+
+    /// `review: add pr note`.
+    pub fn add_pr_note(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if let Some(diff) = self.diff.clone() {
+            diff.update(cx, |diff, cx| diff.add_pr_note(window, cx));
+        }
+    }
+
+    /// `review: edit note`.
+    pub fn edit_note(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if let Some(diff) = self.diff.clone() {
+            diff.update(cx, |diff, cx| diff.edit_note(window, cx));
+        }
     }
 
     /// The address `review: open in browser` opens: rebuilt from the pull request's key alone,
@@ -803,8 +927,10 @@ impl Item for ReviewView {
         }
         let session = self.session.clone();
         let project = workspace.project().clone();
+        let fs = project.read(cx).fs().clone();
         let workspace = workspace.weak_handle();
         let this = cx.weak_entity();
+        self.open_notes(fs, cx);
         // The workspace is being updated now; the diff needs its handle, so it is made after.
         window.defer(cx, move |window, cx| {
             let Some(workspace) = workspace.upgrade() else {
@@ -812,6 +938,9 @@ impl Item for ReviewView {
             };
             let diff = cx.new(|cx| DiffSurface::new(session, project, workspace, window, cx));
             this.update(cx, |this, cx| {
+                if let Some(notes) = this.notes.clone() {
+                    diff.update(cx, |diff, cx| diff.set_notes_file(notes, cx));
+                }
                 this.diff = Some(diff);
                 cx.notify();
             })

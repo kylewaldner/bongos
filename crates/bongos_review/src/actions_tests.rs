@@ -48,6 +48,8 @@ const NAMES: &[&str] = &[
     "review::ToggleFileTree",
     "review::ToggleAllFiles",
     "review::DumpState",
+    "review::SaveInput",
+    "review::CancelInput",
     "review::ExpandContext",
     "review::NextHunk",
     "review::PreviousHunk",
