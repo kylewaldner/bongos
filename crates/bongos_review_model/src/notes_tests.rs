@@ -342,7 +342,7 @@ fn body_hash_is_stable() {
 fn adding_skips_past_the_highest_id() {
     let text = "## A\nid: n2\nOne.\n\n## B\nid: n2 · by: kyle\nTwo.\n\n## C\nid: n7x\nThree.\n\n## D\nid: n1\nFour.\n";
     let mut doc = NotesDoc::parse(text);
-    assert_eq!(doc.next_id(), "n3");
+    assert_eq!(doc.next_id(), Ok("n3".to_string()));
     doc.apply(NoteEdit::Add(pr_note("kyle", "E", "Five.")))
         .unwrap();
     let rendered = doc.render();
@@ -366,8 +366,11 @@ fn adding_skips_past_the_highest_id() {
             Some("n3".to_string())
         ]
     );
-    assert_eq!(NotesDoc::parse("## A\nid: n41\n").next_id(), "n42");
-    assert_eq!(NotesDoc::parse("## A\n").next_id(), "n1");
+    assert_eq!(
+        NotesDoc::parse("## A\nid: n41\n").next_id(),
+        Ok("n42".to_string())
+    );
+    assert_eq!(NotesDoc::parse("## A\n").next_id(), Ok("n1".to_string()));
 }
 
 #[test]
@@ -605,16 +608,19 @@ fn a_stale_target_is_rejected() {
         index: 1,
         id: Some("n9".to_string()),
         heading: "Second".to_string(),
+        fingerprint: 0,
     };
     let wrong_heading = NoteRef {
         index: 1,
         id: Some("n2".to_string()),
         heading: "First".to_string(),
+        fingerprint: 0,
     };
     let missing = NoteRef {
         index: 3,
         id: None,
         heading: "Third".to_string(),
+        fingerprint: 0,
     };
     for target in [wrong_id, wrong_heading] {
         assert_eq!(
@@ -767,4 +773,51 @@ fn states_anchors_and_sides_read_back() {
     ] {
         assert_eq!(NoteAnchor::parse(anchor).unwrap().to_string(), anchor);
     }
+}
+
+#[test]
+fn a_stale_target_with_a_twin_note_is_rejected() {
+    let mut doc = NotesDoc::parse("## Nit\n\nFirst.\n\n## Nit\n\nSecond.\n\n## C\n\nThird.\n");
+    let stale = doc.note_ref(0).unwrap();
+    doc.apply(NoteEdit::Remove {
+        target: stale.clone(),
+    })
+    .unwrap();
+    // The second `## Nit` is now at index 0 with the same heading and no id.
+    let before = doc.render();
+    assert_eq!(
+        doc.apply(NoteEdit::Remove { target: stale }),
+        Err(NoteEditError::TargetMismatch { index: 0 })
+    );
+    assert_eq!(doc.render(), before);
+
+    // Same index, same heading, but the text changed since the ref was taken.
+    let target = doc.note_ref(0).unwrap();
+    doc.apply(NoteEdit::SetBody {
+        target: target.clone(),
+        body: "Changed.".to_string(),
+    })
+    .unwrap();
+    assert_eq!(
+        doc.apply(NoteEdit::Remove { target }),
+        Err(NoteEditError::TargetMismatch { index: 0 })
+    );
+}
+
+#[test]
+fn the_next_id_overflow_is_an_error() {
+    let mut doc = NotesDoc::parse("## A\nid: n18446744073709551615\n");
+    assert_eq!(doc.next_id(), Err(NoteEditError::IdOverflow));
+    assert_eq!(
+        doc.apply(NoteEdit::Add(pr_note("kyle", "New", "x"))),
+        Err(NoteEditError::IdOverflow)
+    );
+    let target = doc.note_ref(0).unwrap();
+    assert_eq!(
+        doc.apply(NoteEdit::SetState {
+            target,
+            state: NoteState::Draft,
+        }),
+        Err(NoteEditError::IdOverflow)
+    );
 }

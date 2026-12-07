@@ -681,6 +681,14 @@ pub struct NoteRef {
     pub index: usize,
     pub id: Option<String>,
     pub heading: String,
+    /// FNV-1a of the note's exact text, so two notes with the same id and heading differ.
+    pub(crate) fingerprint: u64,
+}
+
+fn fingerprint(raw: &str) -> u64 {
+    raw.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// A note bongos adds at the end of the file. It gets the next id.
@@ -730,6 +738,8 @@ pub enum NoteEditError {
     SnippetTooLong,
     #[error("the note cannot be written so that it reads back the same")]
     NotRepresentable,
+    #[error("the highest note id is the largest number, so there is no next id")]
+    IdOverflow,
     #[error("the notes file ends inside an unclosed code fence")]
     OpenFence,
 }
@@ -826,12 +836,14 @@ impl NotesDoc {
             index,
             id: note.fields.id.clone(),
             heading: note.fields.heading.clone(),
+            fingerprint: fingerprint(&note.raw),
         })
     }
 
     /// The id the next note bongos writes gets: `n<k>`, `k` one above the highest `n<digits>` id
-    /// in the file (other ids are ignored), `n1` when there is none.
-    pub fn next_id(&self) -> String {
+    /// in the file (other ids are ignored), `n1` when there is none. Fails with
+    /// [`NoteEditError::IdOverflow`] when the highest id is `u64::MAX`.
+    pub fn next_id(&self) -> Result<String, NoteEditError> {
         let highest = self
             .notes
             .iter()
@@ -845,7 +857,8 @@ impl NotesDoc {
             })
             .max()
             .unwrap_or(0);
-        format!("n{}", highest.saturating_add(1))
+        let next = highest.checked_add(1).ok_or(NoteEditError::IdOverflow)?;
+        Ok(format!("n{next}"))
     }
 
     /// Applies an edit; on an error the file is unchanged. Only the touched note's bytes change,
@@ -858,7 +871,7 @@ impl NotesDoc {
                 self.change(&target, |fields| fields.body = normalize_block(&body))
             }
             NoteEdit::SetState { target, state } => {
-                let id = self.next_id();
+                let id = self.next_id()?;
                 self.change(&target, |fields| {
                     fields.id.get_or_insert(id);
                     fields.state = Some(state);
@@ -882,7 +895,10 @@ impl NotesDoc {
             .ok_or(NoteEditError::NoSuchNote {
                 index: target.index,
             })?;
-        if note.fields.id != target.id || note.fields.heading != target.heading {
+        if note.fields.id != target.id
+            || note.fields.heading != target.heading
+            || fingerprint(&note.raw) != target.fingerprint
+        {
             return Err(NoteEditError::TargetMismatch {
                 index: target.index,
             });
@@ -923,7 +939,7 @@ impl NotesDoc {
         let fields = Fields {
             heading: new.heading,
             file: Some(new.anchor),
-            id: Some(self.next_id()),
+            id: Some(self.next_id()?),
             by: Some(new.author),
             state: new.state,
             snippet: new.snippet,
