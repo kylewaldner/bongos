@@ -300,6 +300,10 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
         "commit message modal is covered through the CommitEditor stack",
     ),
     (
+        "ReviewDiff",
+        "review surface diff view; its single Enter row is read-only navigation, not a focus path users type Emacs keys in",
+    ),
+    (
         "agent_diff",
         "named only negated (`!agent_diff`); every stack models it absent, as in a plain editor",
     ),
