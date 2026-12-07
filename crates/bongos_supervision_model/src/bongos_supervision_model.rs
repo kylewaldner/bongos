@@ -12,13 +12,25 @@
 //!
 //! Paths in a [`FileSet`] are relative to the project's definitions folder (`project.toml`,
 //! `workflows/<dir>/workflow.toml`, `tasks/<slug>/task.toml`, ...), with forward slashes.
+//!
+//! The watcher model is pure as well: [`watchers`] reads declarations, [`pass`] runs the
+//! built-in watchers over a [`snapshot`] with an injected clock, [`debounce`] and
+//! [`alert`] settle when a condition wakes someone, and [`host_exit`] decides when the
+//! watcher host leaves.
 
 use std::collections::BTreeMap;
 
+pub mod alert;
 pub mod bounds;
 pub mod compat;
+pub mod debounce;
 mod glob;
+pub mod host_exit;
+pub mod key;
+pub mod pass;
 pub mod protected;
+pub mod snapshot;
+pub mod watchers;
 
 #[cfg(test)]
 #[path = "compat_tests.rs"]
@@ -26,6 +38,8 @@ mod compat_tests;
 #[cfg(test)]
 #[path = "protected_tests.rs"]
 mod protected_tests;
+#[cfg(test)]
+mod tests;
 
 /// The files of one tree: content by relative path. A path absent from a tree is a file that
 /// tree does not have.

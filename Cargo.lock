@@ -3475,6 +3475,7 @@ version = "0.1.0"
 dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_supervision_model",
  "bongos_unattended_model",
  "bongos_workflow_model",
  "futures 0.3.32",
@@ -3490,6 +3491,8 @@ dependencies = [
  "bongos_project_profile_model",
  "bongos_workflow_model",
  "globset",
+ "serde",
+ "serde_json",
  "toml 0.8.23",
 ]
 

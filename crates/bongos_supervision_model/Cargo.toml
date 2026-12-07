@@ -16,4 +16,6 @@ doctest = false
 bongos_project_profile_model.workspace = true
 bongos_workflow_model.workspace = true
 globset.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
