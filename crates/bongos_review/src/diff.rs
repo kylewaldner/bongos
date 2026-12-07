@@ -420,6 +420,7 @@ impl DiffSurface {
             self.show_threads_only(&file.path, cx);
             return;
         }
+        self.pending_thread = None;
         self.begin(&file, cx);
         let source = self.source(cx);
         self.load = cx.spawn_in(window, async move |this, cx| {
@@ -437,6 +438,7 @@ impl DiffSurface {
                 log::warn!("could not show the diff: {error:#}");
                 this.update(cx, |this, cx| {
                     this.clear_excerpts(cx);
+                    this.pending_thread = None;
                     this.shown =
                         Shown::Notice(format!("(could not load this file: {error})").into());
                     cx.notify();
@@ -452,6 +454,7 @@ impl DiffSurface {
         self.source = None;
         self.load = Task::ready(());
         self.clear_excerpts(cx);
+        self.pending_thread = None;
         self.path = None;
         self.shown = Shown::Nothing;
         cx.notify();
@@ -467,6 +470,7 @@ impl DiffSurface {
     /// Shows the threads of `path` alone: the file is no longer in the diff.
     fn show_threads_only(&mut self, path: &str, cx: &mut Context<Self>) {
         self.clear_excerpts(cx);
+        self.pending_thread = None;
         self.path = Some(path.to_string());
         self.shown = Shown::ThreadsOnly;
         cx.notify();
@@ -474,7 +478,6 @@ impl DiffSurface {
 
     fn clear_excerpts(&mut self, cx: &mut Context<Self>) {
         self.clear_thread_blocks(cx);
-        self.pending_thread = None;
         self.diff = None;
         self.all = None;
         self.eager = Task::ready(());
@@ -850,7 +853,7 @@ impl DiffSurface {
         if self.all.is_some() {
             self.load_file(&path, window, cx);
         } else if self.path.as_deref() != Some(path.as_str()) {
-            // `open_file` clears the excerpts and with them the pending thread: set it after.
+            // `open_file` forgets the pending thread: set it after. The load keeps it.
             self.open_file(file, window, cx);
         }
         self.pending_thread = Some(thread_id.to_string());
@@ -901,6 +904,7 @@ impl DiffSurface {
         cx: &mut Context<Self>,
     ) {
         self.clear_excerpts(cx);
+        self.pending_thread = None;
         self.load = Task::ready(());
         self.path = None;
         self.shown = Shown::Diff;

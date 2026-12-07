@@ -37,14 +37,14 @@ impl FileSource for FakeSource {
     }
 }
 
-fn pair(base: &str, head: &str) -> BlobPair {
+pub(crate) fn pair(base: &str, head: &str) -> BlobPair {
     BlobPair {
         base: SideText::Text(base.to_string()),
         head: SideText::Text(head.to_string()),
     }
 }
 
-fn install_source(
+pub(crate) fn install_source(
     surface: &Entity<DiffSurface>,
     pairs: Vec<(&str, BlobPair)>,
     generated: &[&str],

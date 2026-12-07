@@ -8,6 +8,7 @@ use bongos_review_model::{
     NotesDoc, OUTDATED_THREADS_ONLY, PrFile, Side, Thread, ThreadState, anchor_thread,
 };
 use gpui::TestAppContext;
+use language::Point;
 use settings::ReviewFileList;
 
 use crate::diff::{BlobPair, SideText};
@@ -16,6 +17,7 @@ use crate::files::{Row, build_rows};
 use crate::state::ViewState;
 use crate::store::PrData;
 use crate::store_tests::{pull_request, thread};
+use crate::surface_tests::{install_source, pair};
 use crate::thread_blocks::{
     At, BlockSpot, is_outdated_only, navigation_order, outdated_only_files, parse_rfc3339,
     plan_blocks, replies_text, short_age, step,
@@ -340,7 +342,9 @@ async fn revealing_a_thread_of_another_file_keeps_it_pending_while_the_file_open
         session.set_data_for_test(data(fixture(), files()), cx)
     });
 
-    // `open_file` clears the excerpts; the thread must survive that and wait for the load.
+    install_source(&surface, vec![("a.kt", pair(BASE, HEAD))], &[], cx);
+
+    // The load clears the excerpts; the thread must survive that and wait for the install.
     surface.update_in(cx, |surface, window, cx| {
         surface.reveal_thread(modified("a.kt"), "open", window, cx)
     });
@@ -348,6 +352,18 @@ async fn revealing_a_thread_of_another_file_keeps_it_pending_while_the_file_open
     surface.read_with(cx, |surface, _| {
         assert_eq!(surface.path(), Some("a.kt"));
         assert_eq!(surface.pending_thread(), Some("open"));
+    });
+
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let surface = surface.read(cx);
+        assert_eq!(surface.pending_thread(), None);
+        // The thread "open" is on line 4 of the head.
+        assert_eq!(
+            surface.cursor(cx),
+            Some(("a.kt".to_string(), Point::new(3, 0)))
+        );
     });
 }
 
