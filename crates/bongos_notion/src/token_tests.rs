@@ -588,6 +588,12 @@ async fn a_default_workspace_makes_no_notion_request(cx: &mut TestAppContext) {
         crate::init_client(cx);
     });
     cx.run_until_parked();
-    assert!(requests.load(Ordering::SeqCst) == 0, "startup sends nothing");
-    assert!(cx.update(|_, cx| token_is_set(cx)), "the token was only read");
+    assert!(
+        requests.load(Ordering::SeqCst) == 0,
+        "startup sends nothing"
+    );
+    assert!(
+        cx.update(|_, cx| token_is_set(cx)),
+        "the token was only read"
+    );
 }

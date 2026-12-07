@@ -13007,12 +13007,15 @@ mod tests {
             let header = |name: &str| {
                 page.items
                     .iter()
-                    .position(|item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name))
+                    .position(
+                        |item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name),
+                    )
                     .unwrap_or_else(|| panic!("{name} section"))
             };
             assert_eq!(header("Notion"), header("Linear") + 4);
             assert!(page.items.iter().any(|item| match item {
-                SettingsPageItem::SettingItem(item) => item.field.json_path() == Some("notion.enabled"),
+                SettingsPageItem::SettingItem(item) =>
+                    item.field.json_path() == Some("notion.enabled"),
                 _ => false,
             }));
         }

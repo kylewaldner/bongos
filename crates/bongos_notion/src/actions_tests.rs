@@ -178,7 +178,10 @@ fn keymap_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         let path = entry.expect("a directory entry").path();
         if path.is_dir() {
             keymap_files(&path, found);
-        } else if path.extension().is_some_and(|extension| extension == "json") {
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
             found.push(path);
         }
     }
