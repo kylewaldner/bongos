@@ -1,7 +1,8 @@
 //! The `review` actions of Review mode, hidden from the command palette while `review.enabled` is
 //! false, and their handlers. While it is false each handler only says that Review mode is off.
-//! While it is true `review: toggle layout`, `review: dump state`, `review: toggle description`,
-//! `review: show threads` and `review: open in browser` act on the active Review tab;
+//! While it is true `review: toggle layout`, `review: dump state`, `review: toggle file tree`,
+//! `review: toggle description`, `review: show threads` and `review: open in browser` act on the
+//! active Review tab;
 //! the others do nothing yet.
 
 use std::any::TypeId;
@@ -345,6 +346,20 @@ fn register_details_actions(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: toggle file tree`: the off toast while `review.enabled` is false, else it
+/// switches the files column of the active Review tab between the list and the tree.
+fn register_toggle_file_tree(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::ToggleFileTree, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.toggle_file_tree(cx));
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -392,7 +407,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::Submit>(workspace);
     register_action::<review::SaveDraftBody>(workspace);
     register_action::<review::Refresh>(workspace);
-    register_action::<review::ToggleFileTree>(workspace);
+    register_toggle_file_tree(workspace);
     register_action::<review::ToggleAllFiles>(workspace);
     register_dump_state(workspace);
     register_action::<review::ExpandContext>(workspace);

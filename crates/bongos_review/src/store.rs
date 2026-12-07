@@ -308,6 +308,14 @@ impl PrSession {
         }
     }
 
+    /// Replaces the copy, as a refresh would.
+    #[cfg(test)]
+    pub(crate) fn set_data(&mut self, data: PrData, cx: &mut Context<Self>) {
+        self.data = Some(Arc::new(data));
+        cx.emit(PrSessionEvent::Updated);
+        cx.notify();
+    }
+
     /// Refreshes the copy, or joins the refresh that is already running.
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> RefreshTask {
         if let Some(run) = self.running.as_ref().or(self.queued.as_ref()) {
