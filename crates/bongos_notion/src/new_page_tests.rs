@@ -465,15 +465,6 @@ impl Scene {
             .update(|window, cx| bridge.push(&leaf, &note, window, cx));
     }
 
-    async fn pull_and_say(&mut self, note: &Path) -> String {
-        let seen = self.messages.borrow().len();
-        let bridge = NotionBridgeImpl::new();
-        let (leaf, note) = (self.leaf.clone(), note.to_path_buf());
-        self.cx
-            .update(|window, cx| bridge.pull(&leaf, &note, window, cx));
-        self.wait_message_after(seen).await
-    }
-
     async fn push_and_say(&mut self, note: &Path) -> String {
         let seen = self.messages.borrow().len();
         self.push(note);
@@ -777,8 +768,16 @@ async fn a_pull_of_a_linked_partial_page_refuses_and_keeps_the_note(cx: &mut Tes
     );
 
     let calls = scene.calls();
-    let said = scene.pull_and_say(&path).await;
-    assert!(said.contains("has local edits"), "{said}");
+    let seen = scene.messages.borrow().len();
+    let bridge = NotionBridgeImpl::new();
+    let (leaf, pulled) = (scene.leaf.clone(), path.clone());
+    scene
+        .cx
+        .update(|window, cx| bridge.pull(&leaf, &pulled, window, cx));
+    let asked = scene.wait_prompt().await;
+    assert!(asked.contains("Merge the Notion changes"), "{asked:?}");
+    scene.answer("no");
+    scene.wait_message_after(seen).await;
     assert_eq!(read(&path), note, "the unsent tail is kept");
     assert!(scene.writes_since(calls).is_empty());
 }
