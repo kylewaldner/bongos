@@ -39,7 +39,7 @@ use crate::wait_keeping::{
 };
 use crate::wait_keeping_tests::{FakePools, hold, row};
 
-const SESSION: &str = "sess-prereq-0001";
+pub(crate) const SESSION: &str = "sess-prereq-0001";
 const TOP: &str = "00000000-0000-7000-8000-000000000001";
 const OWN: &str = "00000000-0000-7000-8000-000000000002";
 const TARGET: &str = "00000000-0000-7000-8000-000000000003";
@@ -48,7 +48,7 @@ const LEAF_A: &str = "00000000-0000-7000-8000-000000000005";
 const LEAF_B: &str = "00000000-0000-7000-8000-000000000006";
 const TODO: &str = "00000000-0000-7000-8000-000000000007";
 
-fn work() -> NodeKey {
+pub(crate) fn work() -> NodeKey {
     NodeKey::new("work", 1)
 }
 
@@ -156,15 +156,15 @@ fn open_tree() -> WorkTree {
 }
 
 /// The runtime, the work tree and the lanes the re-evaluation reads.
-struct Fake {
-    runtime: Rc<RefCell<Runtime<FakeRunner>>>,
-    tree: RefCell<Option<Arc<WorkTree>>>,
-    lanes: RefCell<Option<LanesState>>,
+pub(crate) struct Fake {
+    pub(crate) runtime: Rc<RefCell<Runtime<FakeRunner>>>,
+    pub(crate) tree: RefCell<Option<Arc<WorkTree>>>,
+    pub(crate) lanes: RefCell<Option<LanesState>>,
     /// Each run with its task.
-    runs: RefCell<Vec<(String, String)>>,
+    pub(crate) runs: RefCell<Vec<(String, String)>>,
     /// The lane of each lane job's run.
-    run_lanes: RefCell<BTreeMap<String, String>>,
-    clears: RefCell<u32>,
+    pub(crate) run_lanes: RefCell<BTreeMap<String, String>>,
+    pub(crate) clears: RefCell<u32>,
 }
 
 impl PrereqSources for Fake {
@@ -225,16 +225,16 @@ impl PrereqSources for Fake {
     }
 }
 
-struct World {
-    temp: TempDir,
-    state: Arc<StateWriter>,
-    pools: Rc<FakePools>,
-    keeper: WaitKeeper,
-    fake: Rc<Fake>,
-    waits: PrereqWaits,
+pub(crate) struct World {
+    pub(crate) temp: TempDir,
+    pub(crate) state: Arc<StateWriter>,
+    pub(crate) pools: Rc<FakePools>,
+    pub(crate) keeper: WaitKeeper,
+    pub(crate) fake: Rc<Fake>,
+    pub(crate) waits: PrereqWaits,
 }
 
-fn world(cx: &mut TestAppContext) -> World {
+pub(crate) fn world(cx: &mut TestAppContext) -> World {
     setup(cx);
     let temp = TempDir::new().unwrap();
     let state = writer(&temp);
@@ -268,12 +268,12 @@ fn world(cx: &mut TestAppContext) -> World {
 
 impl World {
     /// Adds run `n` of the own task, its `work` node reporting `target` once, then done.
-    fn park(&self, n: u32, target: &str) {
+    pub(crate) fn park(&self, n: u32, target: &str) {
         self.add_run(n, OWN, report(target));
     }
 
     /// Adds run `n` of `task`, its `work` node first finishing with `first`, then done.
-    fn add_run(&self, n: u32, task: &str, first: Value) {
+    pub(crate) fn add_run(&self, n: u32, task: &str, first: Value) {
         let mut runtime = self.fake.runtime.borrow_mut();
         runtime
             .runner_mut()
@@ -296,7 +296,7 @@ impl World {
     }
 
     /// Ticks the runtime and appends the waits the runs call for, as the engine does.
-    fn settle(&self) {
+    pub(crate) fn settle(&self) {
         let since = rfc3339(base());
         for _ in 0..8 {
             let mut runtime = self.fake.runtime.borrow_mut();
@@ -307,38 +307,38 @@ impl World {
         }
     }
 
-    fn state(&self, n: u32) -> RunState {
+    pub(crate) fn state(&self, n: u32) -> RunState {
         self.fake.runtime.borrow().state(&run_id(n)).unwrap()
     }
 
-    fn parked(&self, n: u32) -> bool {
+    pub(crate) fn parked(&self, n: u32) -> bool {
         self.state(n).prereq_waits.contains_key(&work())
     }
 
-    fn set_tree(&self, tree: Option<WorkTree>) {
+    pub(crate) fn set_tree(&self, tree: Option<WorkTree>) {
         *self.fake.tree.borrow_mut() = tree.map(Arc::new);
     }
 
     /// Keeps run `n`'s waits as the writer does at their start and at every tick.
-    fn keep(&self, n: u32, cx: &mut TestAppContext) {
+    pub(crate) fn keep(&self, n: u32, cx: &mut TestAppContext) {
         let state = self.state(n);
         cx.update(|cx| self.keeper.keep_run_state(PROJECT, &run_id(n), &state, cx));
     }
 
-    fn reevaluate(&self, cx: &mut TestAppContext) {
+    pub(crate) fn reevaluate(&self, cx: &mut TestAppContext) {
         let task = cx.update(|cx| self.waits.reevaluate_project(PROJECT, cx));
         cx.run_until_parked();
         drop(task);
     }
 
-    fn released(&self, n: u32) -> Option<ReleasedRow> {
+    pub(crate) fn released(&self, n: u32) -> Option<ReleasedRow> {
         row(
             &self.state,
             &row_key(RELEASED_PREFIX, &run_id(n), &Some(work())),
         )
     }
 
-    fn resumes(&self) -> Vec<(NodeKey, Option<String>)> {
+    pub(crate) fn resumes(&self) -> Vec<(NodeKey, Option<String>)> {
         self.fake.runtime.borrow().runner().resumes.clone()
     }
 }
@@ -601,7 +601,7 @@ fn the_fourth_report_of_a_node_resolves_too_many_reports(cx: &mut TestAppContext
 // A prerequisite that cannot arrive
 // ---------------------------------------------------------------------------------------------
 
-const NOBODY: &str = "00000000-0000-7000-8000-0000000000ff";
+pub(crate) const NOBODY: &str = "00000000-0000-7000-8000-0000000000ff";
 
 fn build_2() -> LaneId {
     LaneId::new("build", 2)
@@ -627,7 +627,7 @@ fn owned_top(state: OwnerState) -> LanesState {
 }
 
 impl World {
-    fn events(&self, n: u32) -> Vec<Event> {
+    pub(crate) fn events(&self, n: u32) -> Vec<Event> {
         self.fake
             .runtime
             .borrow()
@@ -637,7 +637,7 @@ impl World {
     }
 
     /// The `PrereqCannotArrive` records of run `n`'s log, in order.
-    fn cannot_arrive(&self, n: u32) -> Vec<CannotArrive> {
+    pub(crate) fn cannot_arrive(&self, n: u32) -> Vec<CannotArrive> {
         self.events(n)
             .into_iter()
             .filter_map(|event| match event {
@@ -647,36 +647,41 @@ impl World {
             .collect()
     }
 
-    fn notices(&self) -> Vec<(String, String)> {
+    pub(crate) fn notices(&self) -> Vec<(String, String)> {
         self.pools.notices.borrow().clone()
     }
 
-    fn notice_row(&self, n: u32) -> Option<NoticeRow> {
+    pub(crate) fn notice_row(&self, n: u32) -> Option<NoticeRow> {
         row(
             &self.state,
             &row_key(NOTIFIED_PREFIX, &run_id(n), &Some(work())),
         )
     }
 
-    fn runs(&self) -> UnattendedRuns {
+    pub(crate) fn runs(&self) -> UnattendedRuns {
         UnattendedRuns::new(self.waits.clone())
     }
 
-    fn attention(&self, n: u32, cx: &mut TestAppContext) -> Option<Attention> {
+    pub(crate) fn attention(&self, n: u32, cx: &mut TestAppContext) -> Option<Attention> {
         cx.update(|cx| self.runs().attention(&run_id(n), cx))
     }
 
-    fn waiting(&self, n: u32, cx: &mut TestAppContext) -> Option<WaitInfo> {
+    pub(crate) fn waiting(&self, n: u32, cx: &mut TestAppContext) -> Option<WaitInfo> {
         cx.update(|cx| self.runs().waiting(&run_id(n), cx))
     }
 
-    fn wait(&self, n: u32) -> PrereqWait {
+    pub(crate) fn wait(&self, n: u32) -> PrereqWait {
         self.state(n).prereq_waits[&work()].clone()
     }
 
     /// Run `n` is parked (not failed, not ended) and shows "Waiting on you: cannot arrive" for
     /// `why`, recorded once in its log with one notice, also after more re-evaluations.
-    fn assert_cannot_arrive_once(&self, n: u32, why: CannotArrive, cx: &mut TestAppContext) {
+    pub(crate) fn assert_cannot_arrive_once(
+        &self,
+        n: u32,
+        why: CannotArrive,
+        cx: &mut TestAppContext,
+    ) {
         for _ in 0..3 {
             self.reevaluate(cx);
         }
