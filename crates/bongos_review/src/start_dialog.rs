@@ -144,7 +144,7 @@ fn write_record(worktree: &Path, oid: &str) -> Result<(), String> {
 }
 
 /// Whether the worktree at `worktree` may move to `head`: its status is empty and its `HEAD` is
-/// the head recorded at its last move. Nothing is changed.
+/// the head recorded at its last move. Only a record that lags a finished move is rewritten.
 pub fn check_worktree(worktree: &Path, head: &str) -> WorktreeCheck {
     let stays = |reason: &str| WorktreeCheck::Stays(reason.to_string());
     if !is_object_id(head) {
@@ -166,15 +166,21 @@ pub fn check_worktree(worktree: &Path, head: &str) -> WorktreeCheck {
         Ok(_) => return stays("it has uncommitted changes"),
         Err(error) => return WorktreeCheck::Stays(error),
     }
+    if current == head {
+        // The record is behind a move that finished (a crash or a failed write): catch it up.
+        if recorded != head
+            && let Err(error) = write_record(worktree, head)
+        {
+            log::warn!("could not record the review worktree head: {error}");
+        }
+        return WorktreeCheck::Current;
+    }
     if current != recorded {
         return WorktreeCheck::Stays(format!(
             "it is at {}, not at {} where the review left it",
             short(&current),
             short(&recorded)
         ));
-    }
-    if current == head {
-        return WorktreeCheck::Current;
     }
     WorktreeCheck::Moves { from: current }
 }
@@ -191,14 +197,24 @@ pub fn move_worktree(worktree: &Path, head: &str) -> WorktreeMove {
             }
             match write_record(worktree, head) {
                 Ok(()) => WorktreeMove::Moved { from },
-                Err(error) => WorktreeMove::Stays(error),
+                Err(error) => {
+                    // The worktree did move, so report it: a refusal then moves it back.
+                    log::warn!("could not record the review worktree head: {error}");
+                    WorktreeMove::Moved { from }
+                }
             }
         }
     }
 }
 
-/// Puts a worktree that [`move_worktree`] moved from `from` back there.
-pub fn move_back(worktree: &Path, from: &str) -> Result<(), String> {
+/// Puts a worktree that [`move_worktree`] moved from `from` to `head` back there, unless it has
+/// left `head` or has changes since.
+pub fn move_back(worktree: &Path, from: &str, head: &str) -> Result<(), String> {
+    if git(worktree, &["rev-parse", "HEAD"])?.trim() != head
+        || !git(worktree, &["status", "--porcelain"])?.trim().is_empty()
+    {
+        return Ok(());
+    }
     git(worktree, &["reset", "--keep", from])?;
     write_record(worktree, from)
 }
@@ -522,6 +538,7 @@ impl StartDialog {
             let moved = cx
                 .background_spawn({
                     let worktree = worktree.clone();
+                    let head = head.clone();
                     async move {
                         if head.is_empty() {
                             WorktreeMove::Stays(
@@ -547,6 +564,7 @@ impl StartDialog {
                         };
                         this.note = match &moved {
                             WorktreeMove::Stays(reason) => {
+                                log::warn!("the review worktree stays where it is: {reason}");
                                 Some(format!("The worktree stays where it is: {reason}."))
                             }
                             _ => None,
@@ -560,7 +578,7 @@ impl StartDialog {
                     if let WorktreeMove::Moved { from } = &moved {
                         let from = from.clone();
                         let back = cx
-                            .background_spawn(async move { move_back(&worktree, &from) })
+                            .background_spawn(async move { move_back(&worktree, &from, &head) })
                             .await;
                         if let Err(error) = back {
                             log::warn!("could not put the review worktree back: {error}");
