@@ -128,6 +128,7 @@ pub fn action_types() -> Vec<TypeId> {
     types.extend(crate::throughput_command::action_types());
     types.extend(crate::progress_report::action_types());
     types.extend(crate::ledger_view::action_types());
+    types.extend(crate::routing_command::action_types());
     types
 }
 
@@ -392,6 +393,7 @@ pub fn register(workspace: &mut Workspace) {
     crate::throughput_command::register(workspace);
     crate::progress_report::register(workspace);
     crate::ledger_view::register(workspace);
+    crate::routing_command::register(workspace);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {

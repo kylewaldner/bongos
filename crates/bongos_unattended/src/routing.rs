@@ -113,11 +113,14 @@ impl RoutingTables {
         let path = settings
             .as_ref()
             .map_or_else(|| "routing/routing.toml".to_string(), |s| s.table.clone());
+        let app = settings.map_or_else(routing::Settings::default, |settings| routing::Settings {
+            ceiling: settings.ceiling,
+            escalate: settings.escalate,
+        });
+        // The table's own settings win over the project's `[routing]`, which wins over the app's;
+        // the table's are applied where a step is routed.
         let defaults =
-            settings.map_or_else(routing::Settings::default, |settings| routing::Settings {
-                ceiling: settings.ceiling,
-                escalate: settings.escalate,
-            });
+            routing::effective(&routing::Settings::default(), &project_layer(repo), &app);
         let tries = ledger_tries(repo);
         let Some(commit) = RoutingSources::commit_for(repo, cx) else {
             return LandedRouting {
@@ -145,6 +148,20 @@ impl RoutingTables {
             defaults,
             tries,
         }
+    }
+}
+
+/// The `ceiling` and `escalate` of the project's `[routing]` table in its `project.toml`.
+fn project_layer(repo: &ProjectRepo) -> routing::Settings {
+    routing::Settings {
+        ceiling: repo
+            .project_value("routing.ceiling")
+            .value
+            .and_then(|value| value.as_str().map(str::to_string)),
+        escalate: repo
+            .project_value("routing.escalate")
+            .value
+            .and_then(|value| value.as_bool()),
     }
 }
 

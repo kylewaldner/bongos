@@ -78,6 +78,7 @@ pub mod prereq_waits;
 pub mod progress_report;
 pub mod project_default;
 pub mod routing;
+pub mod routing_command;
 pub mod run_checks;
 pub mod samples;
 pub mod summary_choice;

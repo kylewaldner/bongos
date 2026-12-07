@@ -1123,7 +1123,7 @@ fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspa
     );
 }
 
-/// `ledger_view: show`: opens the Ledger view of the only project repository open.
+/// `ledger::Show`: opens the Ledger view of the only project repository open.
 fn show_action(
     workspace: &mut Workspace,
     _: &ledger_view::Show,
@@ -1143,7 +1143,7 @@ fn show_action(
     show_ledger_view(source, workspace, window, cx);
 }
 
-/// Registers `ledger_view: show` on a workspace.
+/// Registers `ledger::Show` on a workspace.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(show_action);
 }
