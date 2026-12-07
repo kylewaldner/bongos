@@ -16,7 +16,8 @@
 //! `review: next file` and `review: previous file` move through the diff, `review: toggle viewed`
 //! marks the file at the cursor and `review: open in editor` opens it at the cursor line;
 //! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
-//! on the artifacts strip; the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
+//! on the artifacts strip; `review: submit` opens the submit dialog and `review: save draft body`
+//! saves its summary; the others do nothing yet. `review: save input` and `review: cancel input` are the keys of the
 //! editor blocks the diff is typed in (context `ReviewInput`); the editor handles them itself.
 
 use std::any::TypeId;
@@ -678,6 +679,30 @@ fn register_post_note(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: submit` and `review: save draft body`: the off toast while `review.enabled`
+/// is false, else `review: submit` opens the submit dialog of the active Review tab and
+/// `review: save draft body` saves the summary of the open submit dialog.
+fn register_submit(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::Submit, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                crate::submit::open(workspace, &view, window, cx);
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::SaveDraftBody, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else {
+                crate::submit::save_draft_body(workspace, cx);
+            }
+        },
+    );
+}
+
 /// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
 /// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
 fn register_dump_state(workspace: &mut Workspace) {
@@ -766,8 +791,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::SaveInput>(workspace);
     register_action::<review::CancelInput>(workspace);
     register_post_note(workspace);
-    register_action::<review::Submit>(workspace);
-    register_action::<review::SaveDraftBody>(workspace);
+    register_submit(workspace);
     register_action::<review::Refresh>(workspace);
     register_toggle_file_tree(workspace);
     register_diff_actions(workspace);

@@ -2,7 +2,7 @@
 //! actions, the GitHub CLI runner, the git object store of a review, the store of review
 //! sessions with their fetch cache and the snapshots it writes for chat sessions, the view
 //! state of each review task, the notes file of a pull request and the note blocks of the diff,
-//! and the writes to GitHub, each asked for first ([`writes`]); while `review.enabled` is false
+//! the writes to GitHub, each asked for first ([`writes`]), and the submit dialog ([`submit`]); while `review.enabled` is false
 //! every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
@@ -24,6 +24,7 @@ pub mod start_dialog;
 pub mod state;
 pub mod store;
 pub mod strip;
+pub mod submit;
 pub mod surface;
 pub mod thread_blocks;
 pub mod threads_list;
@@ -89,6 +90,8 @@ mod state_tests;
 mod store_tests;
 #[cfg(test)]
 mod strip_tests;
+#[cfg(test)]
+mod submit_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
