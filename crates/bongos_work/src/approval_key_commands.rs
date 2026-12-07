@@ -390,33 +390,31 @@ fn grant_approval(
             };
             let label = option.label.clone();
             let granting = grants::grant_approval_in_window(marker, repo, request, cx);
-            cx.spawn_in(window, async move |workspace, cx| {
-                match granting.await {
-                    Ok(signed) => {
-                        let message = format!(
-                            "Granted approval ({label}) until {}",
-                            signed
-                                .grant
-                                .expires_at
-                                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-                        );
-                        workspace
-                            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
-                            .log_err();
-                    }
-                    Err(GrantError::OfferPairing) => {
-                        workspace
-                            .update_in(cx, |workspace, window, cx| {
-                                offer_grant_pairing(workspace, window, cx)
-                            })
-                            .log_err();
-                    }
-                    Err(error) => {
-                        let message = format!("Cannot grant approval: {error}");
-                        workspace
-                            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
-                            .log_err();
-                    }
+            cx.spawn_in(window, async move |workspace, cx| match granting.await {
+                Ok(signed) => {
+                    let message = format!(
+                        "Granted approval ({label}) until {}",
+                        signed
+                            .grant
+                            .expires_at
+                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                    );
+                    workspace
+                        .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                        .log_err();
+                }
+                Err(GrantError::OfferPairing) => {
+                    workspace
+                        .update_in(cx, |workspace, window, cx| {
+                            offer_grant_pairing(workspace, window, cx)
+                        })
+                        .log_err();
+                }
+                Err(error) => {
+                    let message = format!("Cannot grant approval: {error}");
+                    workspace
+                        .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                        .log_err();
                 }
             })
             .detach();
@@ -481,7 +479,8 @@ fn revoke_approval_grant(
             let Some(grant) = live.get(index) else {
                 return;
             };
-            let revoking = grants::revoke_approval_grant_in_window(repo, grant.grant_id.clone(), cx);
+            let revoking =
+                grants::revoke_approval_grant_in_window(repo, grant.grant_id.clone(), cx);
             cx.spawn_in(window, async move |workspace, cx| {
                 let message = match revoking.await {
                     Ok(()) => "Revoked the approval grant".to_string(),

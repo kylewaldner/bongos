@@ -255,4 +255,3 @@ fn a_failing_state_hook_rolls_the_evidence_back_with_the_landing() {
     assert_eq!(meta(&repo, APPROVAL_INTEGRITY_SINCE_KEY), None);
     assert_eq!(meta(&repo, APPROVAL_ROOT_KEY_ID_KEY), None);
 }
-

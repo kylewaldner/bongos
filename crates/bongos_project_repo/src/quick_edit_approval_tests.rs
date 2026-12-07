@@ -358,7 +358,11 @@ fn a_client_window_quick_edit_is_signed_in_the_window_and_lands_through_the_host
                 }
             }
         };
-        let timeout = smol::Timer::after(Duration::from_secs(120));
+        let (give_up, timeout) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(120));
+            give_up.send(()).ok();
+        });
         futures::pin_mut!(landed);
         match futures::future::select(landed, timeout).await {
             futures::future::Either::Left(_) => {}

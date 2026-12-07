@@ -973,7 +973,10 @@ fn a_land_command_waits_from_an_unverified_peer_and_from_a_window_that_signed_no
     add_task(&copy, "beta", "b1");
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
     let reply = block_on(boundary.accept_now(land(&copy.change_id), &window, start())).unwrap();
-    assert!(matches!(reply, crate::RepoReply::Waiting { .. }), "{reply:?}");
+    assert!(
+        matches!(reply, crate::RepoReply::Waiting { .. }),
+        "{reply:?}"
+    );
     assert_eq!(main_commit(&repo), before);
     block_on(repo.abandon_now(&copy.change_id, start())).unwrap();
 }

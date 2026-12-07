@@ -144,11 +144,7 @@ fn every_listed_path_is_a_fixture_location() {
     let address = format!("unix:path={},guid=0123", bus.display());
 
     let protected = machine.protected(&machine.record());
-    let hidden = hidden_paths(
-        &machine.state(),
-        Some(&address),
-        Some(&machine.runtime()),
-    );
+    let hidden = hidden_paths(&machine.state(), Some(&address), Some(&machine.runtime()));
 
     assert_eq!(
         hidden,
@@ -410,9 +406,8 @@ fn a_leftover_enforce_setting_is_ignored_with_a_warning(cx: &mut gpui::TestAppCo
 
         for leftover in [false, true] {
             let json = format!(r#"{{ "approval_integrity": {{ "enforce": {leftover} }} }}"#);
-            let result = cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.set_user_settings(&json, cx)
-            });
+            let result = cx
+                .update_global::<SettingsStore, _>(|store, cx| store.set_user_settings(&json, cx));
             // The file loads: the leftover is no error.
             assert!(
                 matches!(result.parse_status, ParseStatus::Success),
@@ -427,9 +422,8 @@ fn a_leftover_enforce_setting_is_ignored_with_a_warning(cx: &mut gpui::TestAppCo
             assert!(warned);
         }
 
-        let result = cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.set_user_settings("{}", cx)
-        });
+        let result =
+            cx.update_global::<SettingsStore, _>(|store, cx| store.set_user_settings("{}", cx));
         assert!(matches!(result.parse_status, ParseStatus::Success));
         let user = cx.global::<SettingsStore>().raw_user_settings().unwrap();
         assert!(!crate::warn_about_ignored_enforce(&user.content));

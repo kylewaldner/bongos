@@ -621,14 +621,7 @@ impl ProjectRepo {
             bail!("the signed approval is not of this quick edit's statement");
         }
         let refused = self
-            .signed_line_refusal(
-                row,
-                ApprovalBasis::PersonEdit,
-                approver,
-                &signed,
-                line,
-                now,
-            )
+            .signed_line_refusal(row, ApprovalBasis::PersonEdit, approver, &signed, line, now)
             .await?;
         if let Some(refused) = refused {
             return Err(refused.into());

@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use bongos_approvals_model::{
-    ApprovalGrant, ApprovalSigner, ApprovalStatement, FixedApprovers, FixedKey, Method, SignError, SignedApproval,
-    SignedGrant, Tone, generate_pkcs8, public_key, sign_grant_with, sign_with,
+    ApprovalGrant, ApprovalSigner, ApprovalStatement, FixedApprovers, FixedKey, Method, SignError,
+    SignedApproval, SignedGrant, Tone, generate_pkcs8, public_key, sign_grant_with, sign_with,
 };
 use bongos_project_repo::{
     HistoryFilter, Identity, LandMode, LandRequest, ProjectRepo, WorkingCopy,
@@ -262,9 +262,7 @@ async fn a_change_with_no_approval_keeps_its_waiting_text(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn an_unreadable_store_shows_as_unavailable(
-    cx: &mut TestAppContext,
-) {
+async fn an_unreadable_store_shows_as_unavailable(cx: &mut TestAppContext) {
     let (fixture, _) = fixture(cx).await;
     // The same project with its state store not open: every read of it fails.
     let unopened = ProjectRepo::new(fixture.repo.location().clone(), fixture.repo.git().clone());
@@ -316,4 +314,3 @@ async fn the_landing_view_carries_each_approvers_tone_to_its_color(cx: &mut Test
     assert_eq!(tone_color(Tone::Warning), ui::Color::Warning);
     assert_eq!(tone_color(Tone::Muted), ui::Color::Muted);
 }
-

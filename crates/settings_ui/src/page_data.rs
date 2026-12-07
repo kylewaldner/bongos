@@ -12451,7 +12451,9 @@ mod tests {
         let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
         let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
         assert!(
-            default.get("approval_integrity").is_none_or(|block| block.is_null()),
+            default
+                .get("approval_integrity")
+                .is_none_or(|block| block.is_null()),
             "{default:?}"
         );
         for switches in [(false, true), (true, true), (true, false)] {
