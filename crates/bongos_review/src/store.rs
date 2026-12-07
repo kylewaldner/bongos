@@ -17,6 +17,10 @@
 //! [`PrSessionEvent::HeadMoved`] with both commits and the files that changed between them. When a
 //! review task is done or cancelled, its sessions end and the hidden refs of their pull requests
 //! are deleted.
+//!
+//! Each time the copy changes, the store writes the review's snapshots for chat sessions
+//! (`pr.md` and `threads.md`, see [`crate::snapshots`]) into the task's directory, when it follows
+//! a work store that knows the task. A failed write is logged and leaves the previous snapshots.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -25,21 +29,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use bongos_review_model::snapshot::{artifact_dir, render_pr, render_threads};
 use bongos_review_model::{
     Clock, GhError, GitHub, PrFile, PrKey, PullRequest, RefName, StackEntry, SystemClock, Thread,
 };
-use bongos_work::{WorkStore, WorkStoreEvent};
+use bongos_work::{WorkStore, WorkStoreEvent, WriteError};
 use bongos_work_model::Status;
 use futures::FutureExt as _;
 use futures::future::Shared;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
+    WeakEntity,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::gh::{gh_client, track};
 use crate::objects::{DiffBase, FetchRequest, ObjectStore, default_mirror_dir};
+use crate::snapshots::{
+    ALREADY_DESCRIBED, SNAPSHOT_AUTHOR, SnapshotWriter, atomic_writer, describe_snapshots,
+    needs_descriptions, write_snapshot_files,
+};
 
 /// What a refresh says about a pull request that was never fetched while GitHub is unreachable.
 pub const NOTHING_FETCHED_YET: &str = "nothing fetched yet";
@@ -636,7 +646,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// A task id that names exactly one directory under the cache directory.
-fn check_task_id(task_id: &str) -> Result<(), StoreError> {
+pub(crate) fn check_task_id(task_id: &str) -> Result<(), StoreError> {
     let mut components = Path::new(task_id).components();
     match (components.next(), components.next()) {
         (Some(Component::Normal(_)), None) if !task_id.contains(['/', '\\']) => Ok(()),
@@ -660,6 +670,13 @@ pub enum ReviewStoreEvent {
         task_id: String,
         errors: Vec<String>,
     },
+    /// The snapshots of a pull request of a task were written (with their descriptions when they
+    /// had none), or `error` says what failed.
+    SnapshotsWritten {
+        task_id: String,
+        key: PrKey,
+        error: Option<String>,
+    },
 }
 
 /// The sessions of every review task.
@@ -668,6 +685,11 @@ pub struct ReviewStore {
     cache_root: PathBuf,
     clock: Arc<dyn Clock>,
     sessions: BTreeMap<(String, PrKey), Entity<PrSession>>,
+    session_subscriptions: BTreeMap<(String, PrKey), Subscription>,
+    /// The last snapshot write of each session; the next one waits for it.
+    snapshot_writes: BTreeMap<(String, PrKey), Shared<Task<()>>>,
+    snapshot_writer: SnapshotWriter,
+    work: Option<WeakEntity<WorkStore>>,
     _work_subscription: Option<Subscription>,
 }
 
@@ -685,6 +707,10 @@ impl ReviewStore {
             cache_root,
             clock,
             sessions: BTreeMap::new(),
+            session_subscriptions: BTreeMap::new(),
+            snapshot_writes: BTreeMap::new(),
+            snapshot_writer: atomic_writer(),
+            work: None,
             _work_subscription: None,
         }
     }
@@ -744,12 +770,109 @@ impl ReviewStore {
                 cx,
             )
         });
+        let subscription = cx.subscribe(&session, |this, session, event, cx| {
+            if *event == PrSessionEvent::Updated {
+                this.write_snapshots(&session, cx);
+            }
+        });
+        self.session_subscriptions
+            .insert(entry.clone(), subscription);
         self.sessions.insert(entry, session.clone());
         Ok(session)
     }
 
-    /// Ends the sessions of review tasks that `work` says are done or cancelled.
+    /// Replaces how snapshot files are written, so a test can make a write fail.
+    #[cfg(test)]
+    pub(crate) fn set_snapshot_writer(&mut self, writer: SnapshotWriter) {
+        self.snapshot_writer = writer;
+    }
+
+    /// Writes the snapshots of `session`'s copy into its task's directory, after the previous
+    /// write of the session ended, then gives them descriptions when they have none. Does nothing
+    /// without a work store that knows the task.
+    fn write_snapshots(&mut self, session: &Entity<PrSession>, cx: &mut Context<Self>) {
+        let Some(work) = self.work.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let session = session.read(cx);
+        let (task_id, key) = (session.task_id.clone(), session.key.clone());
+        let Some(data) = session.data() else {
+            return;
+        };
+        let Some(tree) = work.read(cx).snapshot() else {
+            return;
+        };
+        let Some(task) = tree.task_by_id(&task_id) else {
+            log::info!("not writing the review snapshots of {key}: no task {task_id} is loaded");
+            return;
+        };
+        let dir = task.dir.join(artifact_dir(&key));
+        let describe = needs_descriptions(task.artifacts.as_ref(), &key);
+        let pr_text = render_pr(&data.pr, &data.stack, &data.files);
+        let threads_text = render_threads(&key, &data.threads);
+        let writer = self.snapshot_writer.clone();
+        let entry = (task_id.clone(), key.clone());
+        let previous = self.snapshot_writes.get(&entry).cloned();
+        let write = cx
+            .spawn(async move |this, cx| {
+                if let Some(previous) = previous {
+                    previous.await;
+                }
+                let written = cx
+                    .background_executor()
+                    .spawn(
+                        async move { write_snapshot_files(&writer, &dir, &pr_text, &threads_text) },
+                    )
+                    .await;
+                let error = match written {
+                    Err(error) => {
+                        log::warn!("could not write the review snapshots of {key}: {error}");
+                        Some(format!("could not write the snapshots: {error}"))
+                    }
+                    Ok(()) if describe => {
+                        let (id, pr) = (task_id.clone(), key.clone());
+                        let described = cx.update(|cx| {
+                            work.update(cx, |work, cx| {
+                                work.write(
+                                    bongos_work_model::commands::Context::new(
+                                        SNAPSHOT_AUTHOR,
+                                        bongos_work_model::now(),
+                                    ),
+                                    move |tree, ctx| describe_snapshots(tree, ctx, &id, &pr),
+                                    cx,
+                                )
+                            })
+                        });
+                        match described.await {
+                            Ok(_) => None,
+                            Err(WriteError::Refused(reason)) if reason == ALREADY_DESCRIBED => None,
+                            Err(error) => {
+                                log::warn!(
+                                    "could not describe the review snapshots of {key}: {error}"
+                                );
+                                Some(format!("could not describe the snapshots: {error}"))
+                            }
+                        }
+                    }
+                    Ok(()) => None,
+                };
+                this.update(cx, |_, cx| {
+                    cx.emit(ReviewStoreEvent::SnapshotsWritten {
+                        task_id,
+                        key,
+                        error,
+                    });
+                })
+                .ok();
+            })
+            .shared();
+        self.snapshot_writes.insert(entry, write);
+    }
+
+    /// Ends the sessions of review tasks that `work` says are done or cancelled, and writes the
+    /// snapshots of each session into its task's directory.
     pub fn observe_work_store(&mut self, work: &Entity<WorkStore>, cx: &mut Context<Self>) {
+        self.work = Some(work.downgrade());
         self._work_subscription = Some(cx.subscribe(work, |this, work, event, cx| {
             if *event == WorkStoreEvent::Changed {
                 this.work_changed(&work, cx);
@@ -796,6 +919,8 @@ impl ReviewStore {
         let mut in_flight = Vec::new();
         for (entry, session) in ending {
             self.sessions.remove(&entry);
+            self.session_subscriptions.remove(&entry);
+            self.snapshot_writes.remove(&entry);
             session.update(cx, |session, _| {
                 session.end();
                 in_flight.extend(

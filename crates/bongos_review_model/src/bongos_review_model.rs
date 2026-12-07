@@ -3,8 +3,9 @@
 //! ages and timestamps read ([`clock`]), and the GitHub contract with the `gh` command lines
 //! that carry it out ([`github`]), the readers of GitHub's answers ([`github_parse`]) and a
 //! scripted GitHub for tests ([`fake`]), the review notes file format ([`notes`]) with the life
-//! of a note ([`lifecycle`]) and the reader of a `git diff` file list ([`diff_list`]). Pure data
-//! and functions; no UI, no processes and no file access.
+//! of a note ([`lifecycle`]), the reader of a `git diff` file list ([`diff_list`]) and the
+//! snapshots written for chat sessions ([`snapshot`]). Pure data and functions; no UI, no
+//! processes and no file access.
 
 pub mod clock;
 pub mod diff_list;
@@ -14,6 +15,7 @@ pub mod github_parse;
 pub mod key;
 pub mod lifecycle;
 pub mod notes;
+pub mod snapshot;
 pub mod types;
 
 pub use clock::{Clock, FakeClock, SystemClock};
@@ -61,5 +63,7 @@ mod key_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod notes_tests;
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod types_tests;
