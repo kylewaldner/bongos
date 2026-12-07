@@ -298,6 +298,134 @@ fn a_fix_whose_files_differ_from_the_reviewed_ones_waits_for_a_person() {
 }
 
 #[test]
+fn session_ids_are_trimmed_before_the_independence_check() {
+    let trees = prompt_fix();
+    let digest = digest_of(&trees, &[PROMPT]);
+    let mut own = review_row(&digest);
+    own.reviewer_session = " session-fix-2\n".to_string();
+    let all = opinions(
+        true,
+        rows(Some(change_row(HealChangeKind::Fix)), Some(own)),
+        &trees,
+        &[PROMPT],
+        Author::healer("heal h1"),
+    );
+    assert_eq!(
+        opinion(&all, HEALER_REVIEW_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
+}
+
+#[cfg(unix)]
+fn review_opinion(trees: &Trees, digest: &str, paths: &[&str]) -> ApprovalOpinion {
+    let all = opinions(
+        true,
+        rows(
+            Some(change_row(HealChangeKind::Fix)),
+            Some(review_row(digest)),
+        ),
+        trees,
+        paths,
+        Author::healer("heal h1"),
+    );
+    opinion(&all, HEALER_REVIEW_HOOK)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reviewed_file_swapped_for_a_same_content_symlink_is_not_approved() {
+    let trees = prompt_fix();
+    let digest = digest_of(&trees, &[PROMPT]);
+    assert!(matches!(
+        review_opinion(&trees, &digest, &[PROMPT]),
+        ApprovalOpinion::Approve(_)
+    ));
+    let target = trees.change.path().join("definitions/real.md");
+    std::fs::write(&target, "new prompt\n").unwrap();
+    let link = trees.change.path().join("definitions").join(PROMPT);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_ne!(digest_of(&trees, &[PROMPT]), digest);
+    assert_eq!(
+        review_opinion(&trees, &digest, &[PROMPT]),
+        ApprovalOpinion::NoOpinion
+    );
+    // Even a digest taken of the symlink itself is not approved.
+    let linked = digest_of(&trees, &[PROMPT]);
+    assert_eq!(
+        review_opinion(&trees, &linked, &[PROMPT]),
+        ApprovalOpinion::NoOpinion
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_only_change_is_not_approved() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let trees = prompt_fix();
+    let digest = digest_of(&trees, &[PROMPT]);
+    let file = trees.change.path().join("definitions").join(PROMPT);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ne!(digest_of(&trees, &[PROMPT]), digest);
+    assert_eq!(
+        review_opinion(&trees, &digest, &[PROMPT]),
+        ApprovalOpinion::NoOpinion
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_parent_directory_is_not_approved_and_needs_a_person() {
+    let trees = Trees::new().change("elsewhere/fix.md", "new prompt\n");
+    let definitions = trees.change.path().join("definitions");
+    std::os::unix::fs::symlink(definitions.join("elsewhere"), definitions.join("workflows"))
+        .unwrap();
+    let path = "workflows/fix.md";
+    let digest = digest_of(&trees, &[path]);
+    assert_eq!(
+        review_opinion(&trees, &digest, &[path]),
+        ApprovalOpinion::NoOpinion
+    );
+    let all = opinions(
+        true,
+        MapRows::default(),
+        &trees,
+        &[path],
+        Author::healer("heal h1"),
+    );
+    assert!(matches!(
+        opinion(&all, HEALER_PROTECTED_HOOK),
+        ApprovalOpinion::NeedsPerson(_)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_protected_path_that_is_a_symlink_needs_a_person() {
+    let trees = Trees::new()
+        .master("policy/network.toml", "allow = []\n")
+        .change("real.toml", "allow = []\n");
+    let definitions = trees.change.path().join("definitions");
+    std::fs::create_dir_all(definitions.join("policy")).unwrap();
+    std::os::unix::fs::symlink(
+        definitions.join("real.toml"),
+        definitions.join("policy/network.toml"),
+    )
+    .unwrap();
+    let all = opinions(
+        true,
+        MapRows::default(),
+        &trees,
+        &["policy/network.toml"],
+        Author::healer("heal h1"),
+    );
+    let ApprovalOpinion::NeedsPerson(reason) = opinion(&all, HEALER_PROTECTED_HOOK) else {
+        panic!("{all:?}");
+    };
+    assert!(reason.contains("symlink"), "{reason}");
+}
+
+#[test]
 fn the_digest_leaves_out_the_task_tree() {
     let trees = prompt_fix().change("tasks/a/task.toml", "first\n");
     let paths = [PROMPT, "tasks/a/task.toml"];
@@ -377,7 +505,9 @@ fn a_healer_change_touching_the_protected_section_waits_for_a_person_even_with_a
         "{reason}"
     );
     assert!(
-        reason.contains("touches the protected section: workflow-heal: heal"),
+        reason.contains(
+            "touches the protected section: workflow-heal: workflows/build/workflow.toml: heal"
+        ),
         "{reason}"
     );
     // The review approves, but the protected violation wins.

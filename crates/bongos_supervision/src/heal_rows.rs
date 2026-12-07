@@ -99,9 +99,12 @@ pub fn in_task_tree(path: &str) -> bool {
 }
 
 /// The digest a review row records: sha256, in lowercase hex, over the changed files outside the
-/// task tree sorted by path, each as its path, a NUL, then `0` for a file the change removes or
-/// `1`, its length as 8 little-endian bytes and its bytes. `root` is the change's checkout (with
-/// `definitions/` under it); `files` are relative to `definitions/`.
+/// task tree sorted by path, each as its path, a NUL, then a kind byte and what follows it: `0`
+/// for a file the change removes (or that cannot be read); `1` for a regular file, then its
+/// executable bit (`0` or `1`, always `0` off unix), its length as 8 little-endian bytes and its
+/// bytes; `2` for a symlink, then the length of its target text as 8 little-endian bytes and that
+/// text (the link is never followed); `3` for a path under a symlinked directory. `root` is the
+/// change's checkout (with `definitions/` under it); `files` are relative to `definitions/`.
 pub fn change_digest(root: &Path, files: &[(String, FileChange)]) -> String {
     let mut paths: Vec<&str> = files
         .iter()
@@ -115,17 +118,70 @@ pub fn change_digest(root: &Path, files: &[(String, FileChange)]) -> String {
     for path in paths {
         hasher.update(path.as_bytes());
         hasher.update([0u8]);
-        let blob = safe_relative(path).then(|| std::fs::read(definitions.join(path)).ok());
-        match blob.flatten() {
-            Some(bytes) => {
-                hasher.update([1u8]);
-                hasher.update((bytes.len() as u64).to_le_bytes());
-                hasher.update(&bytes);
-            }
-            None => hasher.update([0u8]),
+        if !safe_relative(path) {
+            hasher.update([0u8]);
+            continue;
+        }
+        if has_symlink_parent(&definitions, path) {
+            hasher.update([3u8]);
+            continue;
+        }
+        let full = definitions.join(path);
+        let Ok(metadata) = std::fs::symlink_metadata(&full) else {
+            hasher.update([0u8]);
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            let target = std::fs::read_link(&full)
+                .map(|target| target.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            hasher.update([2u8]);
+            hasher.update((target.len() as u64).to_le_bytes());
+            hasher.update(target.as_bytes());
+        } else if let Ok(bytes) = std::fs::read(&full) {
+            hasher.update([1u8]);
+            hasher.update([is_executable(&metadata) as u8]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        } else {
+            hasher.update([0u8]);
         }
     }
     hex::encode(hasher.finalize())
+}
+
+#[cfg(unix)]
+fn is_executable(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Whether a directory above `path` (relative to `definitions`) is a symlink.
+fn has_symlink_parent(definitions: &Path, path: &str) -> bool {
+    let mut current = definitions.to_path_buf();
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        current.push(part);
+        if std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the file at `path` (relative to `definitions/` under the checkout `root`) or any
+/// directory above it is a symlink.
+pub(crate) fn has_symlink(root: &Path, path: &str) -> bool {
+    let definitions = root.join(DEFINITIONS_DIR);
+    safe_relative(path)
+        && (has_symlink_parent(&definitions, path)
+            || std::fs::symlink_metadata(definitions.join(path))
+                .is_ok_and(|m| m.file_type().is_symlink()))
 }
 
 /// Whether `path` stays inside the folder it is relative to.

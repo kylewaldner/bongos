@@ -28,7 +28,7 @@ use bongos_supervision_model::FileSet;
 use bongos_supervision_model::protected::{self, ProtectedSection, violations};
 use gpui::App;
 
-use crate::heal_rows::{HealChangeKind, HealRows, SHIP, change_digest, safe_relative};
+use crate::heal_rows::{HealChangeKind, HealRows, SHIP, change_digest, has_symlink, safe_relative};
 
 /// The name of the hook that holds a healer's protected change for a person.
 pub const HEALER_PROTECTED_HOOK: &str = "healer-protected";
@@ -86,7 +86,7 @@ pub(crate) fn read_files<'a>(root: &Path, paths: impl IntoIterator<Item = &'a st
     let definitions = root.join(DEFINITIONS_DIR);
     let mut set = FileSet::new(Vec::<(String, String)>::new());
     for path in paths {
-        if !safe_relative(path) {
+        if !safe_relative(path) || has_symlink(root, path) {
             continue;
         }
         if let Ok(bytes) = std::fs::read(definitions.join(path)) {
@@ -135,19 +135,25 @@ impl ApprovalHook for HealerProtected {
         let master = read_files(input.master_root, paths.iter().copied());
         let change = read_files(input.change_root, paths.iter().copied());
         let found = violations(&master, &change, &section);
-        if found.is_empty() {
+        let mut shown: Vec<String> = paths
+            .iter()
+            .filter(|path| has_symlink(input.change_root, path))
+            .map(|path| format!("contains a symlink on a changed path: {path}"))
+            .collect();
+        shown.extend(found.iter().map(|violation| {
+            let mut text = format!(
+                "touches the protected section: {}: {}",
+                violation.rule, violation.path
+            );
+            if let Some(key) = &violation.key {
+                text.push_str(": ");
+                text.push_str(key);
+            }
+            text
+        }));
+        if shown.is_empty() {
             return ApprovalOpinion::NoOpinion;
         }
-        let shown: Vec<String> = found
-            .iter()
-            .map(|violation| {
-                format!(
-                    "touches the protected section: {}: {}",
-                    violation.rule,
-                    violation.key.as_deref().unwrap_or(&violation.path)
-                )
-            })
-            .collect();
         ApprovalOpinion::NeedsPerson(shown.join("; "))
     }
 }
@@ -181,9 +187,21 @@ impl ApprovalHook for HealerReview {
         let Some(review) = self.rows.review(input.project_id, input.change_id) else {
             return ApprovalOpinion::NoOpinion;
         };
-        let independent = !review.reviewer_session.trim().is_empty()
-            && !review.fix_sessions.contains(&review.reviewer_session);
+        let reviewer = review.reviewer_session.trim();
+        let independent = !reviewer.is_empty()
+            && !review
+                .fix_sessions
+                .iter()
+                .any(|session| session.trim() == reviewer);
         if review.heal_id != change.heal_id || review.verdict != SHIP || !independent {
+            return ApprovalOpinion::NoOpinion;
+        }
+        if input
+            .summary
+            .files
+            .iter()
+            .any(|(path, _)| has_symlink(input.change_root, path))
+        {
             return ApprovalOpinion::NoOpinion;
         }
         if change_digest(input.change_root, &input.summary.files) != review.reviewed_digest {
