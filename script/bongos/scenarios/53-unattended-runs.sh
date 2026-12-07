@@ -34,8 +34,7 @@
 #      on work", and the run resumes the same session when that task's fake run merges.
 #   8. `bongos ledger jobs` and `bongos ledger throughput` print the night's rows.
 #   9. `supervision: progress report` runs on the fake runner and prints at most ten lines.
-# Known missing today, so the run fails at stage 5: decisions, verification and prerequisite waits
-# (stages 5 to 7); the ledger and the progress report (stages 8 and 9).
+# Every stage passes; nothing is known missing.
 # Fakes of the machine: the mount table and the free space the probes read come from the files
 # $RUN/mountinfo-53 and $RUN/free-53, named to the host by BONGOS_TEST_MOUNTINFO and
 # BONGOS_TEST_FREE_BYTES; nothing is mounted and no disk fills. A debug build reads them instead of
