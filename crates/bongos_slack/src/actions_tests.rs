@@ -1,5 +1,5 @@
 //! The `slack` actions are hidden while `slack.enabled` is false and shown while it is true
-//! (the default).
+//! (the default). `slack: dump state` is shown only in dev builds (debug assertions).
 
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{BorrowAppContext as _, TestAppContext};
@@ -33,6 +33,11 @@ fn set_enabled(cx: &mut TestAppContext, enabled: Option<bool>) {
     });
 }
 
+/// Whether `name` is hidden while Slack is on: only the dump, and only outside dev builds.
+fn hidden_while_on(name: &str) -> bool {
+    name == "slack::DumpState" && !crate::dump::available()
+}
+
 fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| {
         let action = cx
@@ -57,12 +62,12 @@ fn actions_show_by_default_and_hide_while_off(cx: &mut TestAppContext) {
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
     cx.update(|cx| assert!(SlackSettings::get_global(cx).enabled, "on by default"));
     for name in NAMES {
-        assert!(!palette_hidden(name, cx), "{name} shows by default");
+        assert_eq!(palette_hidden(name, cx), hidden_while_on(name), "{name} by default");
     }
 
     set_enabled(cx, Some(true));
     for name in NAMES {
-        assert!(!palette_hidden(name, cx), "{name} shows while on");
+        assert_eq!(palette_hidden(name, cx), hidden_while_on(name), "{name} while on");
     }
 
     set_enabled(cx, Some(false));

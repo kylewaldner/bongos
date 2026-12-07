@@ -837,3 +837,59 @@ async fn a_host_that_started_with_slack_off_posts_once_the_settings_file_turns_i
     assert_eq!(posts(world.fake()), [post_of(GREEN)]);
     assert_eq!(world.result("post")["channel"], "C0REL");
 }
+
+fn list_reads(fake: &FakeSlack) -> usize {
+    fake.calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::Conversations { .. }))
+        .count()
+}
+
+#[gpui::test]
+async fn a_failed_conversation_list_read_for_a_start_gate_is_not_repeated_every_round(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0INC"), None).unwrap();
+    world.fixture.fake.push_conversations(Err(ApiError::Network));
+    world.add(&post_only("#releases", GREEN), true);
+    for _ in 0..3 {
+        world.drive(cx);
+    }
+
+    assert_eq!(list_reads(world.fake()), 1, "the failed read was not repeated");
+    assert_eq!(world.gates().len(), 1, "the post still asks");
+    assert!(posts(world.fake()).is_empty());
+}
+
+#[gpui::test]
+async fn a_start_gate_opened_for_an_interrupted_post_is_never_lifted_without_an_answer(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    // The run was interrupted while the post was in flight; the channel is allowed.
+    let key = NodeKey::new("post", 1);
+    world.nodes.post.recover(RUN, std::slice::from_ref(&key));
+    world.add(&post_only("C0REL", GREEN), true);
+    for _ in 0..3 {
+        world.drive(cx);
+    }
+    assert_eq!(world.gates().len(), 1, "it asks first");
+    assert!(question_starts_with_warning(world.gates().pop()));
+    assert!(posts(world.fake()).is_empty(), "the allowed list did not lift the gate");
+    assert_eq!(world.state().ended, None);
+
+    // Recovered again (a restart while the gate is open): still not lifted.
+    world.nodes.post.recover(RUN, std::slice::from_ref(&key));
+    for _ in 0..3 {
+        world.drive(cx);
+    }
+    assert!(posts(world.fake()).is_empty(), "a second load did not lift it either");
+    assert_eq!(world.state().ended, None);
+
+    push_posted(world.fake());
+    world.approve("post");
+    world.drive(cx);
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+}

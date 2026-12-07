@@ -439,6 +439,9 @@ struct Shared {
     interrupted: BTreeSet<(RunId, NodeKey)>,
     /// The worker is reading the conversation list for a start gate.
     listing: bool,
+    /// The last read of the conversation list failed; no new one is asked for until the
+    /// connection changes (a failed read repeated every round would hammer Slack).
+    list_failed: bool,
 }
 
 impl Shared {
@@ -516,7 +519,7 @@ impl Core {
 
     /// Asks the worker to read the conversation list, unless it is already reading it.
     fn request_list(&self, shared: &mut Shared) {
-        if shared.listing {
+        if shared.listing || shared.list_failed {
             return;
         }
         shared.listing = self.jobs.unbounded_send(Job::List).is_ok();
@@ -558,11 +561,19 @@ impl SlackNodes {
             lines: BTreeMap::new(),
             interrupted: BTreeSet::new(),
             listing: false,
+            list_failed: false,
         }));
         let watched = Arc::downgrade(&shared);
         cx.observe(service, move |service, cx| {
             if let Some(shared) = watched.upgrade() {
-                lock(&shared).facts = Facts::of(&service, cx);
+                let facts = Facts::of(&service, cx);
+                {
+                    let mut shared = lock(&shared);
+                    if shared.facts.ready != facts.ready {
+                        shared.list_failed = false;
+                    }
+                    shared.facts = facts;
+                }
                 // The wait line follows the service's rate-limit wait.
                 if !lock(&shared).lines.is_empty() {
                     NodeStatusSources::changed(cx);
@@ -605,15 +616,18 @@ impl SlackNodes {
                         let host = read_host.clone();
                         cx.spawn(async move |cx| {
                             if let Some(service) = service.upgrade() {
+                                let mut failed = true;
                                 if refresh(host.as_ref(), cx).is_ok() {
                                     let entries =
                                         cx.update(|cx| conversation_entries(service.clone(), cx));
-                                    if let Err(error) = entries.await {
-                                        log::warn!(
+                                    match entries.await {
+                                        Ok(_) => failed = false,
+                                        Err(error) => log::warn!(
                                             "slack: could not read the conversations for a start gate: {error}"
-                                        );
+                                        ),
                                     }
                                 }
+                                lock(&shared).list_failed = failed;
                                 // The list is cached by the service, which does not notify for
                                 // it: the gate's facts are taken again here.
                                 cx.update(|cx| lock(&shared).facts = Facts::of(&service, cx));
