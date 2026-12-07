@@ -171,7 +171,7 @@ pub fn builtin() -> Builtin {
             "tasks/**",
             "watchers/**",
             "supervision/**",
-            "healing/notes/**",
+            "healing/**",
         ]),
         pinned: strings(&["checks/**"]),
         never_safe: [

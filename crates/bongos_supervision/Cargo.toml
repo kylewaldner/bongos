@@ -23,11 +23,13 @@ bongos_workflow_model.workspace = true
 futures.workspace = true
 globset.workspace = true
 gpui.workspace = true
+hex.workspace = true
 libc.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
+sha2.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

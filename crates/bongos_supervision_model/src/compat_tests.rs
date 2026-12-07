@@ -195,7 +195,7 @@ fn outside_and_live_files_combine() {
         changed("tasks/a/notes.md"),
         changed("watchers/ci.toml"),
         changed("supervision/compatibility.toml"),
-        changed("healing/notes/build.md"),
+        changed("healing/build.md"),
     ];
     let decl = live(&["workflows/**"]);
     let all_outside = run(&outside, &[], &decl, Mark::None);
