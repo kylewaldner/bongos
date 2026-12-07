@@ -241,6 +241,7 @@ fn every_kind_round_trips() {
         Kind::Document,
         Kind::Spike,
         Kind::Babysit,
+        Kind::Review,
         Kind::Other,
     ];
     let children = kinds
