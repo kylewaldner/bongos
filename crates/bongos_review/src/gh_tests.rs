@@ -194,7 +194,11 @@ impl GitHub for CountingAuth {
     ) -> BoxFuture<'static, Result<Vec<bongos_review_model::StackEntry>, GhError>> {
         self.inner.fetch_stack(key, base_ref, head_ref)
     }
-    fn reply(&self, thread_id: String, body: String) -> BoxFuture<'static, Result<(), GhError>> {
+    fn reply(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<bongos_review_model::Comment, GhError>> {
         self.inner.reply(thread_id, body)
     }
     fn set_resolved(
@@ -423,7 +427,7 @@ mod cli {
         )> = vec![
             (
                 REPLY_JSON,
-                Box::new(|cli| cli.reply("PRRT_1".into(), BODY.into())),
+                Box::new(|cli| cli.reply("PRRT_1".into(), BODY.into()).map(|r| r.map(drop)).boxed()),
             ),
             ("{}", Box::new(|cli| cli.pr_comment(key(), BODY.into()))),
             (

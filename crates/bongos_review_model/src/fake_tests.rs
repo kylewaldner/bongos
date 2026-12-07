@@ -44,7 +44,9 @@ fn call(fake: &FakeGitHub, operation: Operation) -> Result<(), GhError> {
         Operation::FetchStack => {
             block_on(fake.fetch_stack(key(), ref_name("main"), ref_name("feature"))).map(drop)
         }
-        Operation::Reply => block_on(fake.reply("PRRT_1".to_string(), "@/etc/passwd".to_string())),
+        Operation::Reply => {
+            block_on(fake.reply("PRRT_1".to_string(), "@/etc/passwd".to_string())).map(drop)
+        }
         Operation::SetResolved => block_on(fake.set_resolved("PRRT_1".to_string(), true)),
         Operation::NewThread => block_on(fake.new_thread(key(), new_thread())),
         Operation::PrComment => block_on(fake.pr_comment(key(), "--flag".to_string())),

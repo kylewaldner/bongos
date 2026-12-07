@@ -20,7 +20,7 @@ pub mod types;
 
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use diff_list::{DiffListError, parse_diff_list};
-pub use fake::{FakeGitHub, RecordedWrite};
+pub use fake::{FAKE_VIEWER, FakeGitHub, RecordedWrite};
 pub use github::{
     GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, auth_status_request, classify,
     classify_spawn_error, fetch_pr_request, fetch_stack_requests, fetch_threads_request,

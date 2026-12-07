@@ -27,7 +27,7 @@ use bongos_review_model::github_parse::{
     ParseError, parse_pr, parse_reply, parse_set_resolved, parse_stack, parse_threads,
 };
 use bongos_review_model::{
-    GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, PrKey, PullRequest, RefName,
+    Comment, GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, PrKey, PullRequest, RefName,
     StackEntry, Thread, Verdict, classify, classify_spawn_error,
 };
 use futures::future::{BoxFuture, Either, select};
@@ -209,10 +209,12 @@ impl GitHub for GhCli {
         .boxed()
     }
 
-    fn reply(&self, thread_id: String, body: String) -> BoxFuture<'static, Result<(), GhError>> {
-        self.run_parsed(reply_request(&thread_id, &body), |json| {
-            parse_reply(json).map(|_| ())
-        })
+    fn reply(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<Comment, GhError>> {
+        self.run_parsed(reply_request(&thread_id, &body), parse_reply)
     }
 
     fn set_resolved(

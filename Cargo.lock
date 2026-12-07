@@ -3326,6 +3326,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_emacs",
+ "bongos_minibuffer",
  "bongos_review_model",
  "bongos_work",
  "bongos_work_model",
