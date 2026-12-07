@@ -541,15 +541,15 @@ impl ObjectStore {
                 store,
                 [
                     "-c",
-                    "diff.renames=true",
-                    "-c",
                     "diff.external=",
                     "diff",
                     "-z",
                     "--raw",
                     "--numstat",
                     "--no-abbrev",
+                    "--ignore-submodules=none",
                     "-M",
+                    "-l5000",
                     "--no-ext-diff",
                     "--no-textconv",
                     "-O/dev/null",
@@ -643,7 +643,7 @@ impl ObjectStore {
         command.env("GIT_TERMINAL_PROMPT", "0");
         command.env("GIT_ASKPASS", "true");
         command.env("SSH_ASKPASS", "true");
-        command.env("SSH_ASKPASS_REQUIRE", "never");
+        command.env("SSH_ASKPASS_REQUIRE", "force");
         for (key, value) in &self.env {
             command.env(key, value);
         }
@@ -706,7 +706,13 @@ impl ObjectStore {
 /// The names among `names` of inherited environment variables that would point git at another
 /// repository or change its configuration, and so must not reach a git process.
 pub(crate) fn inherited_git_vars(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
-    const FIXED: [&str; 10] = [
+    const FIXED: [&str; 16] = [
+        "GIT_NO_LAZY_FETCH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_GRAFT_FILE",
+        "GIT_SHALLOW_FILE",
+        "GIT_QUARANTINE_PATH",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_INDEX_FILE",
