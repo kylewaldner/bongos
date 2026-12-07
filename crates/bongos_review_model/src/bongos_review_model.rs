@@ -2,10 +2,12 @@
 //! refspec ([`key`]), the pull request data read from GitHub ([`types`]) and the clock that
 //! ages and timestamps read ([`clock`]), and the GitHub contract with the `gh` command lines
 //! that carry it out ([`github`]), the readers of GitHub's answers ([`github_parse`]) and a
-//! scripted GitHub for tests ([`fake`]), and the review notes file format ([`notes`]) with the life of a note ([`lifecycle`]). Pure
-//! data and functions; no UI, no processes and no file access.
+//! scripted GitHub for tests ([`fake`]), the review notes file format ([`notes`]) with the life
+//! of a note ([`lifecycle`]) and the reader of a `git diff` file list ([`diff_list`]). Pure data
+//! and functions; no UI, no processes and no file access.
 
 pub mod clock;
+pub mod diff_list;
 pub mod fake;
 pub mod github;
 pub mod github_parse;
@@ -15,6 +17,7 @@ pub mod notes;
 pub mod types;
 
 pub use clock::{Clock, FakeClock, SystemClock};
+pub use diff_list::{DiffListError, parse_diff_list};
 pub use fake::{FakeGitHub, RecordedWrite};
 pub use github::{
     GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, auth_status_request, classify,
@@ -44,6 +47,8 @@ pub use types::{
 
 #[cfg(test)]
 mod clock_tests;
+#[cfg(test)]
+mod diff_list_tests;
 #[cfg(test)]
 mod fake_tests;
 #[cfg(test)]
