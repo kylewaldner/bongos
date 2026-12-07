@@ -3337,6 +3337,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "thiserror 2.0.17",
  "util",
  "workspace",
 ]
