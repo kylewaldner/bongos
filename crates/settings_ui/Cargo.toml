@@ -26,6 +26,7 @@ bongos_confine.workspace = true
 bongos_linear.workspace = true
 bongos_notion.workspace = true
 bongos_pools.workspace = true
+bongos_unattended_model.workspace = true
 bongos_work.workspace = true
 cloud_api_types.workspace = true
 component.workspace = true

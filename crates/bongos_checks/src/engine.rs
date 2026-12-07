@@ -564,6 +564,12 @@ impl ChecksEngine {
         })
     }
 
+    /// What the task's checks are now, from the last run's keys: the `current` that
+    /// [`bongos_checks_model::evidence::satisfied`] reads. Empty before any run.
+    pub fn current(&self, task_id: &str) -> Current {
+        self.current.get(task_id).cloned().unwrap_or_default()
+    }
+
     /// Every record of the task, oldest first; none when the task is unknown.
     pub fn records(&self, task_id: &str, cx: &App) -> Vec<EvidenceRecord> {
         self.task(task_id, cx)

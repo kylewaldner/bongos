@@ -246,6 +246,7 @@ impl VsCodeSettings {
             triggers: None,
             hooks: None,
             project_profile: None,
+            unattended_runs: None,
             task_checks: None,
             confinement: None,
             approval_integrity: None,

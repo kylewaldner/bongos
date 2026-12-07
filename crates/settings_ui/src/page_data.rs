@@ -1414,6 +1414,304 @@ fn work_page(
         ]
     }
 
+    /// `description` with the layers of the `unattended_runs` setting `key` after it, kept for the
+    /// life of the app (the page is built again at every change).
+    fn with_layers(key: &'static str, description: &'static str) -> &'static str {
+        static NOTES: std::sync::Mutex<std::collections::BTreeMap<&'static str, &'static str>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let mut notes = NOTES.lock().unwrap_or_else(|error| error.into_inner());
+        notes.entry(key).or_insert_with(|| {
+            Box::leak(
+                format!(
+                    "{description} {}",
+                    bongos_unattended_model::layers::layer_note(key)
+                )
+                .into_boxed_str(),
+            )
+        })
+    }
+
+    macro_rules! unattended_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: with_layers(stringify!($key), $description),
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("unattended_runs.", stringify!($key))),
+                    pick: |settings_content| {
+                        settings_content.unattended_runs.as_ref()?.$key.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .unattended_runs
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+        ($title:expr, $description:expr, $group:ident . $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: with_layers(
+                    concat!(stringify!($group), ".", stringify!($key)),
+                    $description,
+                ),
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!(
+                        "unattended_runs.",
+                        stringify!($group),
+                        ".",
+                        stringify!($key)
+                    )),
+                    pick: |settings_content| {
+                        settings_content
+                            .unattended_runs
+                            .as_ref()?
+                            .$group
+                            .as_ref()?
+                            .$key
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .unattended_runs
+                            .get_or_insert_default()
+                            .$group
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    /// A key the settings hold as a list: shown with its layers, edited in settings.json.
+    fn unattended_list(
+        title: &'static str,
+        key: &'static str,
+        description: &'static str,
+    ) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: Some(
+                format!(
+                    "{description} {} Edited in settings.json.",
+                    bongos_unattended_model::layers::layer_note(key)
+                )
+                .into(),
+            ),
+            button_text: "".into(),
+            on_click: Arc::new(|_, _, _| {}),
+            files: USER,
+        })
+    }
+
+    fn unattended_section() -> Vec<SettingsPageItem> {
+        vec![
+            SettingsPageItem::SectionHeader("Unattended runs"),
+            unattended_item!(
+                "Enable Unattended Runs",
+                "Whether unattended runs are on. While off, runs behave as without this feature and its commands are hidden.",
+                enabled
+            ),
+            unattended_item!(
+                "Runs Unattended",
+                "Whether a project's runs are unattended unless the project says otherwise (its `runs.unattended`).",
+                runs_unattended
+            ),
+            unattended_item!(
+                "Usage Margin Seconds",
+                "Seconds added after a stated reset time before trying again.",
+                wait.usage_margin_seconds
+            ),
+            unattended_item!(
+                "Usage Retry Minutes",
+                "Minutes between tries when no reset time is stated.",
+                wait.usage_retry_minutes
+            ),
+            unattended_item!(
+                "Usage Chunk Minutes",
+                "Minutes a long usage wait is cut into.",
+                wait.usage_chunk_minutes
+            ),
+            unattended_item!(
+                "Max Resumes",
+                "Most times a run resumes after waits.",
+                wait.max_resumes
+            ),
+            unattended_item!(
+                "Usage Ceiling Hours",
+                "Hours a usage wait may last before it asks for a person.",
+                wait.usage_ceiling_hours
+            ),
+            unattended_item!(
+                "Hold Limit Minutes",
+                "Minutes a held run waits before it gives up its hold.",
+                wait.hold_limit_minutes
+            ),
+            unattended_item!(
+                "Cleanup Tries",
+                "Tries made to clean up after a failed run.",
+                wait.cleanup_tries
+            ),
+            unattended_item!(
+                "Long Wait Hours",
+                "Hours after which a wait counts as long.",
+                wait.long_hours
+            ),
+            unattended_item!(
+                "Recheck Seconds",
+                "Seconds between checks of whether a wait has cleared.",
+                wait.recheck_seconds
+            ),
+            unattended_item!(
+                "Routing Table",
+                "The routing table, relative to the project's definitions folder.",
+                routing.table
+            ),
+            unattended_item!(
+                "Routing Ceiling",
+                "The heaviest tier a step may use. Empty means the heaviest declared tier.",
+                routing.ceiling
+            ),
+            unattended_item!(
+                "Routing Escalate",
+                "Whether a failed step may be retried on a heavier tier.",
+                routing.escalate
+            ),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Add routing table".into(),
+                description: Some(
+                    "Writes the routing table template into a new working copy of the project and opens it, for you to fill in and land."
+                        .into(),
+                ),
+                button_text: "Add Routing Table".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            if let Ok(action) = cx.build_action(ROUTING_ADD_TABLE, None) {
+                                original_window.dispatch_action(action, cx);
+                            }
+                            original_window.activate_window();
+                        })
+                        .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            unattended_item!(
+                "Policy Mode",
+                "How strictly the run policy is applied.",
+                policy.mode
+            ),
+            unattended_item!(
+                "Unattended Policy",
+                "The name of the unattended policy.",
+                unattended.policy
+            ),
+            unattended_item!(
+                "Max Deletions",
+                "Most files a run may delete.",
+                unattended.max_deletions
+            ),
+            unattended_item!(
+                "Max Fix Rounds",
+                "Most rounds of fixing a failed check.",
+                unattended.max_fix_rounds
+            ),
+            unattended_item!(
+                "Max Questions Per Node",
+                "Most questions a node may ask before the run waits for a person.",
+                unattended.max_questions_per_node
+            ),
+            unattended_item!(
+                "Max Prerequisite Reports",
+                "Most missing prerequisites one node may report.",
+                unattended.max_prereq_reports
+            ),
+            unattended_list(
+                "Secret Patterns",
+                "unattended.secret_patterns",
+                "Patterns that mark text as a secret, added to the project's own.",
+            ),
+            unattended_list(
+                "Stop List Items",
+                "unattended.stop_list.items",
+                "Items a run never decides alone, added by id and text, beyond the baked-in ones.",
+            ),
+            unattended_list(
+                "Stop List Drop",
+                "unattended.stop_list.drop",
+                "Shipped stop list items to drop.",
+            ),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Graph: require review".into(),
+                description: Some(
+                    "The project's `[graph] require_review` in project.toml: while true, a change a workflow wrote starts the project's review workflow. Read-only here; set it in project.toml. Stated in: project."
+                        .into(),
+                ),
+                button_text: "".into(),
+                on_click: Arc::new(|_, _, _| {}),
+                files: USER,
+            }),
+            unattended_list(
+                "Usage Limit Patterns",
+                "usage_limit_patterns",
+                "Wording in an agent's output that marks a usage limit.",
+            ),
+            unattended_item!(
+                "Judge",
+                "Whether a judge reads the end of a run to decide whether it succeeded.",
+                judge
+            ),
+            unattended_item!(
+                "Judge Tail Lines",
+                "Lines of text events from the end of a run that the judge reads.",
+                judge_tail_lines
+            ),
+            unattended_item!(
+                "Sample Seconds",
+                "Seconds between samples of the machine while a lane is live.",
+                ledger.sample_seconds
+            ),
+            unattended_item!(
+                "Sample Retention Days",
+                "Days a sample is kept.",
+                ledger.sample_retention_days
+            ),
+            unattended_item!(
+                "Refusal Retention Days",
+                "Days a refusal is kept.",
+                ledger.refusal_retention_days
+            ),
+            unattended_item!(
+                "Throughput Offer Minutes",
+                "Minutes after a start before a throughput report is offered.",
+                ledger.throughput_offer_minutes
+            ),
+            unattended_list(
+                "Throughput Kinds",
+                "ledger.throughput_kinds",
+                "Work kinds a throughput report counts. Empty means all.",
+            ),
+            unattended_list(
+                "Samplers",
+                "ledger.samplers",
+                "Scripts added to each sample; the first line a script prints is the value.",
+            ),
+        ]
+    }
+
     SettingsPage {
         title: "Work",
         items: concat_sections![@vec,
@@ -1429,7 +1727,8 @@ fn work_page(
             lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
-            triggers_section(effective.as_ref())
+            triggers_section(effective.as_ref()),
+            unattended_section()
         ]
         .into_boxed_slice(),
     }
@@ -2323,6 +2622,7 @@ fn chats_page() -> SettingsPage {
 /// The name of the `work: add repository` action. The page runs it by name, so the settings UI
 /// does not depend on the crate that defines it.
 const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
+const ROUTING_ADD_TABLE: &str = "routing::AddTable";
 const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
@@ -13297,6 +13597,99 @@ mod task_checks_tests {
         assert_eq!(listed, expected);
     }
 
+    /// The dotted keys of the leaves of `value`; a list is one leaf.
+    fn leaf_keys(prefix: &str, value: &serde_json::Value, keys: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    leaf_keys(&path, value, keys);
+                }
+            }
+            _ => keys.push(prefix.to_string()),
+        }
+    }
+
+    #[test]
+    fn work_page_shows_every_unattended_runs_key_with_its_layer() {
+        use bongos_unattended_model::layers::{LAYERS, layer_note};
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.unattended_runs.as_ref().unwrap()).unwrap();
+        let mut keys = Vec::new();
+        leaf_keys("", &block, &mut keys);
+        assert!(keys.len() > 20, "{keys:?}");
+        for key in &keys {
+            assert!(
+                LAYERS.iter().any(|(known, _)| known == key),
+                "{key} of default.json has no layer in the table"
+            );
+        }
+        let page = work_page(false, false, (false, true), None);
+        for (key, _) in LAYERS {
+            let note = layer_note(key);
+            let shown = page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some(format!("unattended_runs.{key}").as_str())
+                        && item.description.ends_with(&note)
+                }
+                SettingsPageItem::ActionLink(link) => link
+                    .description
+                    .as_ref()
+                    .is_some_and(|description| description.contains(&note)),
+                _ => false,
+            });
+            assert!(shown, "the Work page does not show {key} with its layer");
+        }
+        let titles: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::ActionLink(link) => Some(link.title.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(titles.contains(&"Add routing table".to_string()));
+        assert!(titles.contains(&"Graph: require review".to_string()));
+    }
+
+    #[test]
+    fn the_default_unattended_runs_settings_hold_nothing_of_one_machine() {
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let unattended = defaults.unattended_runs.unwrap();
+        assert_eq!(unattended.enabled, Some(true));
+        assert_eq!(unattended.routing.as_ref().unwrap().ceiling, None);
+        let ledger = unattended.ledger.clone().unwrap();
+        assert_eq!(ledger.throughput_kinds, Some(Vec::new()));
+        assert_eq!(
+            unattended.unattended.as_ref().unwrap().secret_patterns,
+            Some(Vec::new())
+        );
+        let mut strings = Vec::new();
+        fn collect(value: &serde_json::Value, strings: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => strings.push(text.clone()),
+                serde_json::Value::Array(items) => items.iter().for_each(|i| collect(i, strings)),
+                serde_json::Value::Object(map) => map.values().for_each(|v| collect(v, strings)),
+                _ => {}
+            }
+        }
+        collect(&serde_json::to_value(&unattended).unwrap(), &mut strings);
+        for text in strings {
+            let lower = text.to_lowercase();
+            assert!(!text.starts_with('/') && !text.starts_with('~'), "{text}");
+            assert!(!text.contains(":\\"), "{text}");
+            for model in ["claude", "opus", "sonnet", "haiku", "fable", "gpt"] {
+                assert!(!lower.contains(model), "{text} names a model");
+            }
+        }
+    }
+
     #[test]
     fn work_page_confinement_notes_follow_the_switches() {
         let notes = |switches: (bool, bool)| -> Vec<String> {
@@ -13374,7 +13767,10 @@ mod pools_page_tests {
         let page = work_page(false, false, (false, true), Some(effective));
         let headers = headers(&page);
         let lanes = headers.iter().position(|title| *title == "Lanes").unwrap();
-        assert_eq!(headers[lanes..], ["Lanes", "Pools", "Queues", "Triggers"]);
+        assert_eq!(
+            headers[lanes..],
+            ["Lanes", "Pools", "Queues", "Triggers", "Unattended runs"]
+        );
         let texts = texts(&page);
         assert!(texts.contains(&"jobs: slots, project, size 2 (declaration)".to_string()));
         assert!(

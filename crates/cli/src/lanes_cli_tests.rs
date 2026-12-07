@@ -374,6 +374,16 @@ fn dry_run_pick_and_run_reach_the_writer_and_print_its_answer() {
 }
 
 #[test]
+fn run_prints_a_start_refusal_wait_and_exits_done() {
+    let line = "run 0190a0a0-0000-7000-8000-000000000001 is waiting on the environment: drive \
+                'fast' is not mounted";
+    let fake = Fake::new().replying(move |_| Ok(Value::String(line.to_string())));
+    let outcome = fake.run("run build --task t1");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(outcome.stdout, format!("{line}\n"));
+}
+
+#[test]
 fn run_with_no_writer_starts_a_host() {
     let fake = Fake::new();
     let outcome = fake.run("run build --task t1");
@@ -662,7 +672,9 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("lanes")));
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
-    for word in ["trigger", "queue", "pool", "profile"] {
+    for word in [
+        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
+    ] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
     assert!(!is_lanes_word(Some("./lanes")));
@@ -1185,6 +1197,21 @@ fn profile_reads_with_lanes_off_whatever_holds_the_writer() {
 }
 
 #[test]
+fn ledger_words_go_to_the_read_mode_whatever_holds_the_writer() {
+    let fake = Fake::new();
+    assert_eq!(fake.run("ledger jobs --since 7d --json").code, EXIT_DONE);
+    assert_eq!(
+        fake.log(),
+        vec!["read_mode p1 ledger jobs --since 7d --json".to_string()]
+    );
+    assert!(fake.sent().is_empty());
+    // A `--project` after the word still picks the project.
+    let fake = Fake::new();
+    assert_eq!(fake.run("ledger waits --project p1").code, EXIT_DONE);
+    assert_eq!(fake.log(), vec!["read_mode p1 ledger waits".to_string()]);
+}
+
+#[test]
 fn profile_needs_work_and_project_repositories_but_not_lanes() {
     let mut fake = Fake::new();
     fake.work = false;
@@ -1589,4 +1616,152 @@ fn profile_takes_project_after_the_verb() {
     let outcome = fake.run("profile verify --project=p1");
     assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
     assert_eq!(fake.log(), vec!["read_mode p1 profile verify".to_string()]);
+}
+
+// `bongos wait probe` reaches a live writer (a host or a window) as the extension command `wait`
+// with the run, `--lane` or `--trigger` as its target, and prints the writer's answer.
+#[test]
+fn wait_probe_reaches_the_writer_with_its_target() {
+    for writer in [host_writer(), window_writer()] {
+        let fake = Fake::new()
+            .with_writer(writer)
+            .replying(|_| Ok(json!({ "message": "Run r1 no longer waits on the environment." })));
+        let outcome = fake.run("wait probe r1");
+        assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+        assert_eq!(
+            outcome.stdout,
+            "Run r1 no longer waits on the environment.\n"
+        );
+        fake.run("wait probe --lane build-2");
+        fake.run("wait probe --trigger nightly");
+        assert_eq!(
+            fake.sent(),
+            [
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "probe_now", "target": { "run": "r1" } } } }),
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "probe_now", "target": { "lane": "build-2" } } } }),
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "probe_now", "target": { "trigger": "nightly" } } } }),
+            ]
+        );
+        assert!(!fake.log().iter().any(|line| line.starts_with("start_host")));
+    }
+}
+
+// With no writer, `bongos wait probe` starts a host as `bongos run` does and sends to it; the
+// writer's refusal is printed with exit 1.
+#[test]
+fn wait_probe_with_no_writer_starts_a_host_and_passes_a_refusal_on() {
+    let fake = Fake::new().replying(|_| {
+        Err(RequestError::Refused(
+            "Run r1 is not waiting on the environment.".to_string(),
+        ))
+    });
+    let outcome = fake.run("wait probe r1");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(
+        outcome.stderr,
+        "Run r1 is not waiting on the environment.\n"
+    );
+    assert_eq!(
+        fake.log(),
+        [
+            "start_host p1 bongos wait probe hand_over=false".to_string(),
+            "connect /hosts/p1.sock".to_string(),
+        ]
+    );
+}
+
+// The target is one of a run, `--lane` and `--trigger`, and a lane must look like one.
+#[test]
+fn wait_probe_takes_exactly_one_target() {
+    let fake = Fake::new().with_writer(host_writer());
+    for words in [
+        "wait probe",
+        "wait probe r1 --lane build-1",
+        "wait probe --lane build-1 --trigger nightly",
+        "wait probe --lane build",
+    ] {
+        assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
+    }
+    assert!(fake.sent().is_empty());
+}
+
+// `bongos wait answer` and `bongos decision accept|overturn` reach a live writer as the extension
+// commands `wait` and `decision`, never naming a person, and print the writer's answer.
+#[test]
+fn wait_answer_and_decision_reach_the_writer_with_no_person() {
+    for writer in [host_writer(), window_writer()] {
+        let fake = Fake::new()
+            .with_writer(writer)
+            .replying(|_| Ok(json!({ "message": "Answered" })));
+        let outcome = fake.run("wait answer r1 use the second store");
+        assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+        assert_eq!(outcome.stdout, "Answered\n");
+        assert_eq!(fake.run("decision accept d-1").code, EXIT_DONE);
+        assert_eq!(fake.run("decision overturn d-2 postgres").code, EXIT_DONE);
+        assert_eq!(
+            fake.sent(),
+            [
+                json!({ "extension": { "namespace": "wait", "payload": { "verb": "answer", "run": "r1", "text": "use the second store" } } }),
+                json!({ "extension": { "namespace": "decision", "payload": { "verb": "accept", "id": "d-1" } } }),
+                json!({ "extension": { "namespace": "decision", "payload": { "verb": "overturn", "id": "d-2", "option": "postgres" } } }),
+            ]
+        );
+        assert!(!fake.log().iter().any(|line| line.starts_with("start_host")));
+    }
+}
+
+// With no writer they start a host as `bongos run` does; a missing answer or option is a usage
+// error that sends nothing.
+#[test]
+fn wait_answer_and_decision_start_a_host_with_no_writer() {
+    let fake = Fake::new().replying(|_| Ok(json!({ "message": "Accepted" })));
+    assert_eq!(fake.run("decision accept d-1").code, EXIT_DONE);
+    assert_eq!(
+        fake.log(),
+        [
+            "start_host p1 bongos decision accept hand_over=false".to_string(),
+            "connect /hosts/p1.sock".to_string(),
+        ]
+    );
+    let fake = Fake::new().with_writer(host_writer());
+    for words in ["wait answer r1", "decision overturn d-1", "decision accept"] {
+        assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
+    }
+    assert!(fake.sent().is_empty());
+}
+
+// `bongos wait answer --key` and `bongos wait unblock [--key] <run> [text...]` reach the writer as
+// the `wait` extension command with the key and the answer only when given, and never a person.
+#[test]
+fn wait_answer_and_unblock_take_a_key_and_never_name_a_person() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Ok(json!({ "message": "Let the step go on" })));
+    for words in [
+        "wait answer --key build#1 r1 use nom",
+        "wait unblock r1",
+        "wait unblock --key build#2 r1 the plan deletes them",
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
+        assert_eq!(outcome.stdout, "Let the step go on\n");
+    }
+    assert_eq!(
+        fake.sent(),
+        [
+            json!({ "extension": { "namespace": "wait", "payload": { "verb": "answer", "run": "r1", "key": "build#1", "text": "use nom" } } }),
+            json!({ "extension": { "namespace": "wait", "payload": { "verb": "unblock", "run": "r1" } } }),
+            json!({ "extension": { "namespace": "wait", "payload": { "verb": "unblock", "run": "r1", "key": "build#2", "text": "the plan deletes them" } } }),
+        ]
+    );
+    for sent in fake.sent() {
+        assert!(
+            sent["extension"]["payload"].get("person").is_none(),
+            "{sent}"
+        );
+    }
+    // A run is needed.
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("wait unblock").code, EXIT_USAGE);
+    assert!(fake.sent().is_empty());
 }

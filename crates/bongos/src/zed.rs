@@ -36,6 +36,8 @@ mod lanes_keymap_tests;
 #[cfg(test)]
 mod lanes_view_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
 mod linear_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -825,6 +827,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
+        bongos_unattended::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5842,6 +5845,7 @@ mod tests {
                 "cursor",
                 "debug_panel",
                 "debugger",
+                "decision",
                 "dev",
                 "diagnostics",
                 "edit_prediction",
@@ -5873,6 +5877,8 @@ mod tests {
                 "languages",
                 "lanes",
                 "lanes_view",
+                "ledger",
+                "ledger_view",
                 "line_ending_selector",
                 "linear",
                 "lsp_tool",
@@ -5908,6 +5914,7 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "routing",
                 "scratch",
                 "scratch_list",
                 "search",
@@ -5917,6 +5924,7 @@ mod tests {
                 "skill_creator",
                 "snippets",
                 "stash_picker",
+                "supervision",
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",
@@ -5934,6 +5942,7 @@ mod tests {
                 "undo_tree",
                 "variable_list",
                 "vim",
+                "wait",
                 "window",
                 "work",
                 "workflow",

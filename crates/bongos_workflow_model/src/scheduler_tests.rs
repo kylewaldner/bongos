@@ -633,6 +633,7 @@ fn a_revised_gate_reruns_the_node() {
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            tokens: None,
         },
         Event::GateOpened {
             key: review.clone(),
@@ -668,6 +669,7 @@ fn finished(key: &NodeKey, result: Value) -> Event {
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: Vec::new(),
+        tokens: None,
     }
 }
 
@@ -1093,6 +1095,7 @@ kind = "success"
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            tokens: None,
         },
     ];
     let commands = step(&definition, &replay(&events), &Limits::default(), 0);

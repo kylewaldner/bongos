@@ -203,6 +203,10 @@ static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
+    // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
+    // exits, before any settings, store or UI, because the agent CLI starts it for every call.
+    bongos_unattended_model::hook::run_if_invoked();
+
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
     // args are appended verbatim and would otherwise be misinterpreted as Zed's
@@ -670,6 +674,7 @@ fn main() {
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
+        bongos_unattended::init(cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -779,6 +784,7 @@ fn main() {
         bongos_graph::init_palette(cx);
         bongos_pools::init_palette(cx);
         bongos_project_profile::init_palette(cx);
+        bongos_unattended::init_palette(cx);
         bongos_emacs::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)

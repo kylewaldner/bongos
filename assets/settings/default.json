@@ -3160,6 +3160,87 @@
     // Name parts that mark a variable as a secret, so a profile may not give it a literal value.
     "secret_name_patterns": ["token", "secret", "password", "key"],
   },
+  "unattended_runs": {
+    // Whether unattended runs are on. While false, runs behave as without this feature.
+    "enabled": true,
+    // Whether a project's runs are unattended unless the project says otherwise.
+    "runs_unattended": true,
+    "wait": {
+      // Seconds added after a stated reset time before trying again.
+      "usage_margin_seconds": 60,
+      // Minutes between tries when no reset time is stated.
+      "usage_retry_minutes": 15,
+      // Minutes a long usage wait is cut into.
+      "usage_chunk_minutes": 5,
+      // Most times a run resumes after waits.
+      "max_resumes": 12,
+      // Hours a usage wait may last before it asks for a person.
+      "usage_ceiling_hours": 24,
+      // Minutes a held run waits before it gives up its hold.
+      "hold_limit_minutes": 30,
+      // Tries made to clean up after a failed run.
+      "cleanup_tries": 3,
+      // Hours after which a wait counts as long.
+      "long_hours": 6,
+      // Seconds between checks of whether a wait has cleared.
+      "recheck_seconds": 60,
+    },
+    "routing": {
+      // The routing table, relative to the project.
+      "table": "routing/routing.toml",
+      // The heaviest tier a step may use. Null means the heaviest declared tier.
+      "ceiling": null,
+      // Whether a failed step may be retried on a heavier tier.
+      "escalate": true,
+    },
+    "policy": {
+      // How strictly the run policy is applied.
+      "mode": "enforce",
+    },
+    "unattended": {
+      // The name of the unattended policy.
+      "policy": "default",
+      // Most files a run may delete.
+      "max_deletions": 20,
+      // Most rounds of fixing a failed check.
+      "max_fix_rounds": 2,
+      // Most questions a node may ask before the run waits for a person.
+      "max_questions_per_node": 5,
+      // Most missing prerequisites one node may report; the next report cannot arrive.
+      "max_prereq_reports": 3,
+      // Patterns that mark text as a secret, added to the project's own.
+      "secret_patterns": [],
+      // What a run never decides alone, beyond the baked-in items (a secret or a purchase,
+      // a third fix round, deleting more than the task plans).
+      "stop_list": {
+        // Items added by id and text, such as {"id": "schema-change", "text": "a schema change"}.
+        "items": [],
+        // Shipped items to drop: "merge-unresolved", "permission-no-route".
+        "drop": [],
+      },
+    },
+    // Wording in an agent's output that marks a usage limit.
+    "usage_limit_patterns": ["usage limit", "rate limit", "limit reached", "resets at"],
+    // Whether a judge reads the end of a run to decide whether it succeeded.
+    "judge": false,
+    // Lines of text events from the end of a run that the judge reads.
+    "judge_tail_lines": 200,
+    "ledger": {
+      // Seconds between samples of the machine while a lane is live.
+      "sample_seconds": 60,
+      // Days a sample is kept.
+      "sample_retention_days": 30,
+      // Days a refusal is kept.
+      "refusal_retention_days": 90,
+      // Minutes after a start before a throughput report is offered.
+      "throughput_offer_minutes": 30,
+      // Work kinds a throughput report counts. Empty means all.
+      "throughput_kinds": [],
+      // Scripts added to each sample, each `{ "name": ..., "run": ... }`; the first line a script
+      // prints is the value, and a script is cut off after 10 seconds.
+      "samplers": [],
+    },
+  },
   "task_checks": {
     // Whether task checks are on. It is on by default; set it to false and no check runs,
     // no record is written and every task check command is hidden and only says "Task

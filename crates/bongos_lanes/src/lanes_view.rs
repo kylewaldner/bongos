@@ -250,10 +250,7 @@ impl LanesSource for StoreLanes {
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-        engine
-            .lifecycle()
-            .status(run)
-            .map(|status| format!("{status:?}").to_lowercase())
+        crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
