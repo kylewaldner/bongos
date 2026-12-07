@@ -182,10 +182,7 @@ impl ApprovalHook for HealerReview {
             return ApprovalOpinion::NoOpinion;
         };
         let independent = !review.reviewer_session.trim().is_empty()
-            && !review
-                .fix_sessions
-                .iter()
-                .any(|session| *session == review.reviewer_session);
+            && !review.fix_sessions.contains(&review.reviewer_session);
         if review.heal_id != change.heal_id || review.verdict != SHIP || !independent {
             return ApprovalOpinion::NoOpinion;
         }
