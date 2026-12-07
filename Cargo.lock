@@ -3475,11 +3475,17 @@ version = "0.1.0"
 dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_supervision_model",
  "bongos_unattended_model",
+ "bongos_workflow",
  "bongos_workflow_model",
+ "chrono",
  "futures 0.3.32",
+ "globset",
  "gpui",
+ "serde_json",
  "settings",
+ "tempfile",
  "toml 0.8.23",
 ]
 
@@ -3573,6 +3579,7 @@ dependencies = [
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
+ "globset",
  "regex",
  "serde",
  "serde_json",
