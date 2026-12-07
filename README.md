@@ -374,6 +374,88 @@ stops every request. The keys are for the Emacs keymap; every command is also in
 - **Not there yet.** Todos are not synced, a ticket's status is not mirrored back, and there are no
   webhooks.
 
+## Slack
+
+Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
+and post under rules. It is off by default: `slack.enabled` (user settings only) set to `true`
+shows the commands, and until you connect a token bongos makes no request to Slack. Every command
+is in the palette and bound to no key.
+
+- **Connecting.** `slack: connect` offers three choices: paste a token (in a masked box that
+  blocks copy, cut and kill), how to make the Slack app (the manifest below, in a read-only
+  buffer), or a ready-made request text to send a workspace admin who must approve apps. The token
+  is checked with one `auth.test` request and its scopes are compared with the list below before
+  anything is stored. `slack: disconnect` deletes the token and the allowed list. `slack: status`
+  shows the connection. A token of the `xoxp-` (user) or `xoxb-` (bot) kind is accepted; there is no
+  environment-variable fallback.
+- **Reading.** `slack: read channel` picks a conversation and opens a read-only `Slack: <label>`
+  buffer with its newest messages. `slack: load older messages` reads the page before the oldest
+  one shown, and `slack: read thread` opens the thread of the message at point (anywhere else, of
+  a message link you type).
+- **Posting.** `slack: post` sends the selected region (else a text you type) to a conversation
+  or to a thread shown in an open read buffer, and `slack: reply` posts in the thread at point.
+  Every post shows its first lines and asks yes or no before anything is sent. The text is sent
+  as typed with only `&`, `<` and `>` escaped, and a failed post is never resent.
+- **Allowed channels.** `slack: allow channel` and `slack: disallow channel` edit, for the
+  project of the active task, the conversations that unattended workflows and chat agents may post
+  to without asking. The list is kept in `allowed.toml` in bongos's `slack` data directory, and it
+  starts empty. `slack: review pending posts` lists the posts waiting for you and approves or
+  rejects each one.
+- **Workflow steps.** `slack-read` (`with`: `channel` as `#name`, `@user` or a conversation id;
+  `count` from 1 to 200, default 50; `thread` as a timestamp or a message link) answers
+  `messages`, `quoted`, `count` and `has_older`. `slack-post` (`with`: `channel`, `text`,
+  `thread`) posts once and answers `link`, `channel` and `ts`. `channel` and `text` are templates
+  over the run's inputs and earlier results. A failed post is never retried, and a post that a
+  crash or a quit interrupted asks again before it is tried.
+- **Chat agents.** A chat in a connected workspace is told, in its context, to use `bongos
+  --slack`: `channels` lists the conversation names, `read <channel> [--count N] [--thread TS]`
+  prints the newest messages (default 20, at most 100) quoted as data, `post <channel> [--thread
+  TS] (--text-file <path> | --text <text>)` asks to post, and `post-status <id>` says whether a
+  post is pending, posted, rejected, failed or unknown. No operation connects, disconnects, allows
+  a channel or touches the token.
+- **Approval.** You are always asked before your own post. An attended workflow run posts at
+  once. An unattended workflow run or a chat agent posts at once only to a conversation on its
+  project's allowed list, and otherwise the post waits, with its exact text, for your answer. An
+  unattended workflow waits at its start gate and the run shows the needs-you reason `slack:
+  post to #name waits for you`; run `slack: allow channel` for the destination, or approve the
+  post with `slack: review pending posts`. A chat agent's waiting post shows the same reason and
+  is held in memory only: a restart drops it unposted, and `post-status` then says so. A run with
+  no project is allowed nothing.
+- **Scopes.** Bongos asks for no admin scope: `channels:history`, `groups:history`,
+  `im:history`, `mpim:history`, `channels:read`, `groups:read`, `im:read`, `mpim:read`,
+  `users:read` and `chat:write`. They cover the calls bongos makes: `auth.test`,
+  `conversations.list`, `conversations.history`, `conversations.replies`, `users.info`,
+  `users.list` and `chat.postMessage`.
+- **Slack app manifest.** In https://api.slack.com/apps choose Create New App, From a manifest,
+  paste this, install it to your workspace and copy the User OAuth Token (it starts with `xoxp-`):
+
+  ```yaml
+  display_information:
+    name: bongos
+    description: Read and post Slack messages from the bongos editor.
+  oauth_config:
+    scopes:
+      user:
+        - channels:history
+        - groups:history
+        - im:history
+        - mpim:history
+        - channels:read
+        - groups:read
+        - im:read
+        - mpim:read
+        - users:read
+        - chat:write
+  settings:
+    token_rotation_enabled: false
+  ```
+
+- **Token.** The token is kept in the system credential store and is never written to a log, a
+  toast, the clipboard or a chat's context; `connection.toml` and `allowed.toml` hold no secret.
+  A debug build (the Dev release channel) stores it instead in a plain file, `development_credentials`
+  in the config directory, unless `ZED_DEVELOPMENT_USE_KEYCHAIN` is set. Another process running
+  as the same user can read the token.
+
 ## Workflows
 
 A workflow is a graph of steps that carries a task's todo from its goal toward a pull request: an
@@ -1329,6 +1411,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Slack: `slack.com`, only after you connect and run a Slack command, step or chat request, with your token
 
 The kill ring is saved in the app database so it survives a restart. Text marked secret on Linux
 and the contents of masked fields (passwords) are never saved, nor is an entry over 1 MiB. Setting
