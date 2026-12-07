@@ -43,6 +43,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full multibuffer"],
     &["Workspace", "Pane", "Editor mode=full scratch_buffer"],
     &["Workspace", "Pane", "AgentDiff"],
+    &["Workspace", "Pane", "ReviewDiff", "Editor mode=full"],
     &["Workspace", "Pane", "Markdown"],
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
