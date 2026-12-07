@@ -5907,6 +5907,7 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "review",
                 "scratch",
                 "scratch_list",
                 "search",
