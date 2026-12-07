@@ -987,3 +987,199 @@ async fn a_document_being_synced_refuses_a_push(cx: &mut TestAppContext) {
         "Pushed \"Spec\": 1 update."
     );
 }
+
+/// The blocks under `parent` as text, one line each, children indented two spaces per level.
+fn outline(fake: &FakeNotion, parent: &BlockId, depth: usize, out: &mut Vec<String>) {
+    let mut cursor = None;
+    loop {
+        let page = futures::executor::block_on(fake.children(parent, cursor)).unwrap();
+        for block in page.blocks {
+            let text: String = block
+                .rich_text
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect();
+            out.push(format!("{}{text}", "  ".repeat(depth)));
+            outline(fake, &block.id, depth + 1, out);
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return,
+        }
+    }
+}
+
+fn page_outline(fake: &FakeNotion, page: &PageId) -> Vec<String> {
+    let mut out = Vec::new();
+    outline(fake, &BlockId::from(page), 0, &mut out);
+    out
+}
+
+#[gpui::test]
+async fn paragraphs_past_one_append_chunk_land_in_order_after_the_previous_chunk(
+    cx: &mut TestAppContext,
+) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Alpha one", "Beta two"]);
+    let (mut scene, note) = pulled(cx, fake, &page, true).await;
+    let fresh: Vec<String> = (0..105)
+        .map(|index| format!("Fresh line {index:03}"))
+        .collect();
+    let edited = format!(
+        "# Spec\n\nAlpha one\n\n{}\n\nBeta two\n",
+        fresh.join("\n\n")
+    );
+    fs::write(&note, &edited).unwrap();
+    let calls = scene.calls();
+
+    let said = scene.push_and_say(&note).await;
+    assert_eq!(said, "Pushed \"Spec\": 2 appends.");
+    let mut expected = vec!["Alpha one".to_string()];
+    expected.extend(fresh);
+    expected.push("Beta two".to_string());
+    assert_eq!(page_outline(&scene.fake, &page), expected);
+
+    // The first chunk goes after Alpha; the second goes after the last block of the first.
+    let page_id = BlockId::from(&page).as_str().to_string();
+    let remote = scene.fake.child_ids(&BlockId::from(&page));
+    let id = |index: usize| remote[index].as_str().to_string();
+    let appends: Vec<Call> = scene
+        .writes_since(calls)
+        .into_iter()
+        .filter(|call| call.op == "append")
+        .collect();
+    assert_eq!(
+        appends,
+        [
+            Call {
+                op: "append",
+                ids: vec![page_id.clone(), id(0)],
+            },
+            Call {
+                op: "append",
+                ids: vec![page_id, id(100)],
+            },
+        ]
+    );
+
+    // The snapshot describes the page: pushing again sends nothing.
+    let calls = scene.calls();
+    assert_eq!(scene.push_and_say(&note).await, NOTHING_TO_PUSH_MESSAGE);
+    assert!(scene.writes_since(calls).is_empty());
+}
+
+#[gpui::test]
+async fn a_list_nested_deeper_than_one_append_allows_lands_under_the_right_parents(
+    cx: &mut TestAppContext,
+) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Intro"]);
+    let (mut scene, note) = pulled(cx, fake, &page, true).await;
+    let edited = "# Spec\n\nIntro\n\n\
+                  - A0\n  - A1\n    - A2\n      - A3\n        - A4\n\
+                  - B0\n  - B1\n    - B2\n      - B3\n";
+    fs::write(&note, edited).unwrap();
+    let calls = scene.calls();
+
+    let said = scene.push_and_say(&note).await;
+    assert!(said.starts_with("Pushed \"Spec\": "), "{said}");
+    assert_eq!(
+        page_outline(&scene.fake, &page),
+        [
+            "Intro",
+            "A0",
+            "  A1",
+            "    A2",
+            "      A3",
+            "        A4",
+            "B0",
+            "  B1",
+            "    B2",
+            "      B3",
+        ]
+    );
+    let appends = scene
+        .writes_since(calls)
+        .iter()
+        .filter(|call| call.op == "append")
+        .count();
+    assert!(appends > 1, "the deep children were appended on their own");
+
+    let calls = scene.calls();
+    assert_eq!(scene.push_and_say(&note).await, NOTHING_TO_PUSH_MESSAGE);
+    assert!(scene.writes_since(calls).is_empty());
+}
+
+#[gpui::test]
+async fn moving_a_paragraph_to_the_front_recreates_it_in_the_new_place(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Alpha one", "Beta two", "Gamma three"]);
+    let (mut scene, note) = pulled(cx, fake, &page, true).await;
+    fs::write(&note, "# Spec\n\nGamma three\n\nAlpha one\n\nBeta two\n").unwrap();
+    let calls = scene.calls();
+
+    let said = scene.push_and_say(&note).await;
+    assert!(said.starts_with("Pushed \"Spec\": "), "{said}");
+    assert_eq!(
+        page_outline(&scene.fake, &page),
+        ["Gamma three", "Alpha one", "Beta two"]
+    );
+    let writes = scene.writes_since(calls);
+    assert!(writes.iter().any(|call| call.op == "append"), "{writes:?}");
+    assert!(writes.iter().any(|call| call.op == "delete"), "{writes:?}");
+
+    let calls = scene.calls();
+    assert_eq!(scene.push_and_say(&note).await, NOTHING_TO_PUSH_MESSAGE);
+    assert!(scene.writes_since(calls).is_empty());
+}
+
+#[gpui::test]
+async fn a_leftover_creating_marker_is_cleaned_up_before_a_push(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Alpha one"]);
+    let (mut scene, note) = pulled(cx, fake, &page, true).await;
+    let marker = bongos_notion_model::SnapshotPaths::for_note(&note).creating;
+    fs::write(&marker, "").unwrap();
+    fs::write(&note, "# Spec\n\nAlpha one changed\n").unwrap();
+
+    let said = scene.push_and_say(&note).await;
+    assert_eq!(said, "Pushed \"Spec\": 1 update.");
+    assert!(!marker.exists(), "recovery removed the marker");
+}
+
+#[gpui::test]
+async fn a_title_changed_in_notion_refuses_and_is_not_overwritten(cx: &mut TestAppContext) {
+    let fake = FakeNotion::new();
+    let page = seed(&fake, "Spec", &["Alpha one"]);
+    let (mut scene, note) = pulled(cx, fake, &page, true).await;
+    futures::executor::block_on(scene.fake.set_title(&page, "Spec renamed in Notion")).unwrap();
+    fs::write(&note, "# Spec\n\nAlpha one changed\n").unwrap();
+    let calls = scene.calls();
+    let before = sidecar(&note);
+
+    let said = scene.push_and_say(&note).await;
+    assert_eq!(said, REMOTE_CHANGED_MESSAGE);
+    assert!(scene.writes_since(calls).is_empty(), "nothing was sent");
+    assert_eq!(sidecar(&note), before);
+
+    let workspace = scene.workspace.clone();
+    wait_until(&mut scene.cx, "the diff buffer", move |cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .is_some_and(|editor| {
+                    editor.read(cx).buffer().read(cx).title(cx) == "*Notion diff: Spec*"
+                })
+        })
+    })
+    .await;
+    let text = scene.workspace.read_with(&scene.cx, |workspace, cx| {
+        let editor = workspace.active_item_as::<Editor>(cx).unwrap();
+        editor.read(cx).text(cx)
+    });
+    assert!(
+        text.contains("remote title\n  Spec renamed in Notion"),
+        "{text}"
+    );
+    assert!(text.contains("edited: Alpha one changed"), "{text}");
+}

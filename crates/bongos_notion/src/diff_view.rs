@@ -19,10 +19,12 @@ pub struct BlockSummary {
     pub excerpt: String,
 }
 
-/// How the blocks of the page in Notion differ from the base snapshot. All empty when the trees
-/// are the same.
+/// How the title and blocks of the page in Notion differ from the base snapshot. All empty when
+/// they are the same.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemoteChanges {
+    /// The page's title in Notion when it differs from the base's.
+    pub title: Option<String>,
     /// Blocks in both whose content differs.
     pub changed: Vec<BlockSummary>,
     /// Blocks only the page has.
@@ -35,7 +37,8 @@ pub struct RemoteChanges {
 
 impl RemoteChanges {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty()
+        self.title.is_none()
+            && self.changed.is_empty()
             && self.added.is_empty()
             && self.removed.is_empty()
             && self.moved.is_empty()
@@ -201,6 +204,9 @@ pub fn diff_title(title: &str) -> String {
 /// the base, one line each. An empty section says so.
 pub fn diff_text(remote: &RemoteChanges, local: &[String]) -> String {
     let mut text = String::new();
+    if let Some(title) = &remote.title {
+        section(&mut text, "remote title", [format!("  {title}")]);
+    }
     section(
         &mut text,
         "remote changed",

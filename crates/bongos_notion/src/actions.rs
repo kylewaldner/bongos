@@ -1,8 +1,8 @@
 //! The `notion` actions and `project: set docs home`, hidden from the command palette while
 //! `notion.enabled` is false, and their handlers. While it is false each handler only says that
 //! the sync is off; while it is true `notion: pull` asks which page to pull, `notion: push` which
-//! note to push, and the other handlers do nothing yet beyond the gate. The actions have no key bindings and are reachable
-//! from the command palette.
+//! note to push, and the other handlers do nothing yet beyond the gate. The actions have no key
+//! bindings and are reachable from the command palette.
 
 use std::any::TypeId;
 

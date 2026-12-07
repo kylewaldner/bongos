@@ -462,7 +462,10 @@ async fn run_with_token(
     let tree = fetch_tree(&*api, &prepared.page)
         .await
         .map_err(|error| api_message(&error, &title, token))?;
-    let remote = remote_changes(&prepared.sidecar, &tree.blocks);
+    let mut remote = remote_changes(&prepared.sidecar, &tree.blocks);
+    if tree.page.title != prepared.sidecar.title {
+        remote.title = Some(tree.page.title.clone());
+    }
     if !remote.is_empty() {
         let local = local_changes(&prepared.sidecar, &prepared.markdown);
         closed(cx.update(|window, cx| {

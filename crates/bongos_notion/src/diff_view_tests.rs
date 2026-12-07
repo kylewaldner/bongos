@@ -180,6 +180,7 @@ fn the_text_names_every_block_under_its_heading() {
         added: vec![summary(&id(2), "heading_1", "New")],
         removed: vec![summary(&id(3), "paragraph", "")],
         moved: vec![summary(&id(4), "paragraph", "moved")],
+        ..RemoteChanges::default()
     };
     let text = diff_text(&remote, &["Intro".to_string()]);
     let expected = format!(
@@ -215,6 +216,7 @@ async fn the_diff_buffer_is_read_only_and_names_each_changed_block(cx: &mut Test
         added: vec![summary(&id(2), "heading_1", "New")],
         removed: vec![summary(&id(3), "paragraph", "gone")],
         moved: Vec::new(),
+        ..RemoteChanges::default()
     };
     let local = vec!["paragraph two edited".to_string()];
     workspace.update_in(cx, |workspace, window, cx| {
