@@ -342,10 +342,69 @@ fn a_route_edit_that_keeps_a_path_is_not_reported() {
 
     let extra = edited(
         DEFINITION,
-        "{ default = true, to = \"merge\" }",
-        "{ when = { quick = true }, to = \"done\" }, { default = true, to = \"merge\" }",
+        "{ default = true, to = \"done\" }",
+        "{ when = { quick = true }, to = \"done\" }, { default = true, to = \"done\" }",
     );
     assert_eq!(check(&extra), Vec::new());
+
+    let extra_through_gate = edited(
+        DEFINITION,
+        "routes = [ { default = true, to = \"implement\" } ]\n",
+        "routes = [ { when = { quick = true }, to = \"lint\" }, { default = true, to = \"implement\" } ]\n\n\
+         [nodes.lint]\nkind = \"agent\"\nroutes = [ { default = true, to = \"review\" } ]\n",
+    );
+    assert_eq!(check(&extra_through_gate), Vec::new());
+}
+
+fn skip_of(found: &[Violation]) -> Option<&Violation> {
+    found
+        .iter()
+        .find(|violation| violation.rule == ROUTE_SKIPS_GATE_OR_MERGE)
+}
+
+#[test]
+fn an_added_route_to_a_success_end_ahead_of_the_gate_is_reported() {
+    let found = check(&edited(
+        DEFINITION,
+        "{ default = true, to = \"review\" }",
+        "{ default = true, to = \"done\" }, { default = true, to = \"review\" }",
+    ));
+    assert!(skip_of(&found).is_some(), "{found:#?}");
+}
+
+#[test]
+fn an_added_route_around_only_the_merge_is_reported() {
+    let found = check(&edited(
+        DEFINITION,
+        "{ default = true, to = \"merge\" }",
+        "{ when = { quick = true }, to = \"done\" }, { default = true, to = \"merge\" }",
+    ));
+    assert!(skip_of(&found).is_some_and(|violation| violation.why.ends_with("merge")));
+}
+
+#[test]
+fn a_failure_end_reached_without_the_gate_is_not_a_bypass() {
+    let with_failure = WORKFLOW.replace(
+        "[ends.done]",
+        "[ends.broken]\nkind = \"failure\"\n\n[ends.done]",
+    );
+    let routed = with_failure.replacen(
+        "{ default = true, to = \"review\" }",
+        "{ when = { ok = false }, to = \"broken\" }, { default = true, to = \"review\" }",
+        1,
+    );
+    assert!(!skips_gate_or_merge(&with_failure, &routed));
+}
+
+#[test]
+fn a_bypass_the_old_definition_already_had_is_not_newly_reported() {
+    let bypassing = WORKFLOW.replacen(
+        "{ default = true, to = \"review\" }",
+        "{ default = true, to = \"done\" }, { default = true, to = \"review\" }",
+        1,
+    );
+    assert!(!skips_gate_or_merge(&bypassing, &bypassing));
+    assert!(skips_gate_or_merge(WORKFLOW, &bypassing));
 }
 
 #[test]

@@ -66,6 +66,9 @@ pub struct RunnerSnapshot {
     /// The tool-call policy of agent steps ([`crate::tool_policy`]); off until the app turns on
     /// `unattended_runs.enabled`.
     pub policy: crate::tool_policy::PolicyInputs,
+    /// The rules and forced modes other features add to runs' steps
+    /// ([`crate::tool_policy::ExtraPolicyRules`]), read whatever `unattended_runs.enabled` says.
+    pub extra_policy: crate::tool_policy::ExtraPolicies,
 }
 
 /// The two texts that explain the engine-owned result fields to an agent, one for an unattended
@@ -359,10 +362,11 @@ impl Runner for AppRunner {
                     let binding = node.binding.or_else(|| self.bindings.get(node.run));
                     if let Some(binding) = binding {
                         let snapshot = self.inputs.snapshot();
-                        let policy = crate::tool_policy::step_policy(
+                        let policy = crate::tool_policy::step_policy_with(
                             &node,
                             binding,
                             &snapshot.policy,
+                            &snapshot.extra_policy,
                             Some(crate::model_routing::CODEX_RUNNER),
                         )?;
                         if let Some(failure) = policy

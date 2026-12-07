@@ -554,6 +554,7 @@ impl WorkflowEngine {
         }
         next.routing = self.routing_of_runs(cx);
         next.policy = self.policy_inputs(cx);
+        next.extra_policy = self.extra_policy(cx);
         if next != previous {
             self.inputs.set(next);
         }
@@ -587,6 +588,61 @@ impl WorkflowEngine {
             secret_patterns: settings.policy_secret_patterns.clone(),
             definitions,
             hook_program: None,
+        }
+    }
+
+    /// What the registered [`crate::tool_policy::ExtraPolicyRules`] add to the steps of each run
+    /// that is not over, read at every refresh whatever `unattended_runs.enabled` says (a source
+    /// may force the policy on). Empty while no source is registered.
+    fn extra_policy(&self, cx: &App) -> crate::tool_policy::ExtraPolicies {
+        use crate::tool_policy::{ExtraPolicies, ExtraPolicyRules, PolicyRun};
+        if !ExtraPolicyRules::any(cx) {
+            return ExtraPolicies::default();
+        }
+        let runs: Vec<(PolicyRun, Vec<String>)> = {
+            let lifecycle = self.lifecycle();
+            lifecycle
+                .all_runs()
+                .into_iter()
+                .filter(|run| lifecycle.state(run).is_some_and(|state| !state.is_over()))
+                .filter_map(|run| {
+                    let definition = lifecycle.runtime().definition(&run)?;
+                    let nodes = definition
+                        .nodes
+                        .iter()
+                        .filter(|node| {
+                            node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
+                        })
+                        .map(|node| node.name.clone())
+                        .collect();
+                    let binding = lifecycle.binding(&run);
+                    let started_by = binding
+                        .as_ref()
+                        .and_then(|binding| binding.setup.facts.started_by)
+                        .or_else(|| lifecycle.record(&run).map(|record| record.started_by));
+                    let working_copy = binding
+                        .map(|binding| binding.worktree.path)
+                        .filter(|path| !path.as_os_str().is_empty());
+                    Some((
+                        PolicyRun {
+                            id: run,
+                            started_by,
+                            working_copy,
+                        },
+                        nodes,
+                    ))
+                })
+                .collect()
+        };
+        ExtraPolicies {
+            sources: true,
+            runs: runs
+                .into_iter()
+                .map(|(run, nodes)| {
+                    let extra = ExtraPolicyRules::of_run(&run, &nodes, cx);
+                    (run.id, extra)
+                })
+                .collect(),
         }
     }
 
