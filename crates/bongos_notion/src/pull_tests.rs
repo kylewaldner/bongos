@@ -267,6 +267,14 @@ pub(crate) async fn scene(
         bongos_emacs::init(cx);
         bongos_minibuffer::init(cx);
         bongos_notes::init(cx);
+        // The sync is on by default; keep it off until the fakes below are installed, so the
+        // bridge is installed (and reads the token) only once they are.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(r#"{ "notion": { "enabled": false } }"#, cx)
+                .result()
+                .unwrap();
+        });
         crate::init(cx);
         NotionSync::init(cx, Arc::new(fake.clone()));
         install_credentials_provider(Arc::new(FakeCredentials::default()), cx);

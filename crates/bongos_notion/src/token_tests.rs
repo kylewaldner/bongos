@@ -565,3 +565,35 @@ fn a_token_needs_content() {
     assert!(Token::new(" \n\t").is_none());
     assert!(Token::new(" abc ").unwrap().expose() == "abc");
 }
+
+/// With the default settings (the sync is on) a workspace that starts up, even with a token in the
+/// store, makes no request to Notion: a request needs a command.
+#[gpui::test]
+async fn a_default_workspace_makes_no_notion_request(cx: &mut TestAppContext) {
+    let (_workspace, cx) = workspace_with_actions(cx).await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    let credentials = Arc::new(FakeCredentials::default());
+    credentials.entries.lock().unwrap().insert(
+        CREDENTIAL_URL.to_string(),
+        (CREDENTIAL_USER.to_string(), SECRET.as_bytes().to_vec()),
+    );
+    cx.update(|_, cx| {
+        assert!(crate::notion_enabled(cx), "the default is on");
+        cx.set_http_client(http_client::FakeHttpClient::create(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move { anyhow::bail!("no request expected") }
+        }));
+        install_credentials_provider(credentials, cx);
+        crate::init_client(cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        requests.load(Ordering::SeqCst) == 0,
+        "startup sends nothing"
+    );
+    assert!(
+        cx.update(|_, cx| token_is_set(cx)),
+        "the token was only read"
+    );
+}

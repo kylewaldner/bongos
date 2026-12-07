@@ -4,7 +4,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 /// The `notion` settings (user level only: the Notion token and sync belong to the machine).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct NotionSettings {
-    /// Whether the Notion sync is on (off by default). While false, bongos makes no request to
+    /// Whether the Notion sync is on (on by default). While false, bongos makes no request to
     /// Notion and every Notion command is hidden and only says "Notion sync is off
     /// (notion.enabled)".
     pub enabled: bool,

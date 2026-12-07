@@ -174,6 +174,27 @@ fn a_block_under_another_parent_is_moved() {
 }
 
 #[test]
+fn the_subtree_of_a_placeholder_is_not_compared() {
+    let bullet = json!({
+        "object": "block", "id": id(1), "type": "bulleted_list_item",
+        "last_edited_time": "2020-01-01T00:00:00.000Z", "has_children": true,
+        "bulleted_list_item": {"rich_text": []}
+    });
+    let mut bullet = Block::from_json(&bullet).unwrap();
+    let mut base = base_of(&[bullet.clone()]);
+    base.blocks[0].opaque = true;
+    bullet.children = blocks(&[paragraph(2, "Nested child")]);
+    assert!(remote_changes(&base, &[bullet.clone()]).is_empty());
+
+    // The placeholder itself is still compared.
+    bullet.raw["bulleted_list_item"] = json!({"rich_text": [{"type": "text",
+        "text": {"content": "edited"}, "plain_text": "edited"}]});
+    let changes = remote_changes(&base, &[bullet]);
+    assert_eq!(ids(&changes.changed), [id(1)]);
+    assert!(changes.added.is_empty());
+}
+
+#[test]
 fn the_text_names_every_block_under_its_heading() {
     let remote = RemoteChanges {
         changed: vec![summary(&id(1), "paragraph", "edited words")],
