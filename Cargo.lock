@@ -3496,6 +3496,8 @@ dependencies = [
  "bongos_project_profile_model",
  "bongos_workflow_model",
  "globset",
+ "serde",
+ "serde_json",
  "toml 0.8.23",
 ]
 
