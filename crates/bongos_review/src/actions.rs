@@ -1,6 +1,7 @@
 //! The `review` actions of Review mode, hidden from the command palette while `review.enabled` is
 //! false, and their handlers. While it is false each handler only says that Review mode is off.
-//! While it is true the handlers do nothing yet.
+//! While it is true `review: toggle layout` and `review: dump state` act on the active Review tab;
+//! the others do nothing yet.
 
 use std::any::TypeId;
 
@@ -14,6 +15,7 @@ use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
 use crate::ReviewSettings;
+use crate::view::ReviewView;
 
 /// New actions in the `task` namespace, shared with other features; no name collides.
 pub mod task {
@@ -296,6 +298,36 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: toggle layout`: the off toast while `review.enabled` is false, else it flips
+/// the layout of the active Review tab, if the active item is one.
+fn register_toggle_layout(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::ToggleLayout, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.toggle_layout(cx));
+            }
+        },
+    );
+}
+
+/// Registers `review: dump state`: the off toast while `review.enabled` is false, else (in a debug
+/// build) it writes the state of the active Review tab to `<logs>/review-state.txt`.
+fn register_dump_state(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::DumpState, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx)
+                && let Err(error) = view.read(cx).write_dump(cx)
+            {
+                log::warn!("could not write the review state: {error}");
+            }
+        },
+    );
+}
+
 /// Registers the handlers of the actions of Review mode on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     register_action::<task::NewReview>(workspace);
@@ -309,7 +341,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::AskAgent>(workspace);
     register_action::<review::SwitchPr>(workspace);
     register_action::<review::DiffAgainstTrunk>(workspace);
-    register_action::<review::ToggleLayout>(workspace);
+    register_toggle_layout(workspace);
     register_action::<review::ToggleViewed>(workspace);
     register_action::<review::OpenInEditor>(workspace);
     register_action::<review::ToggleDescription>(workspace);
@@ -331,7 +363,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::Refresh>(workspace);
     register_action::<review::ToggleFileTree>(workspace);
     register_action::<review::ToggleAllFiles>(workspace);
-    register_action::<review::DumpState>(workspace);
+    register_dump_state(workspace);
     register_action::<review::ExpandContext>(workspace);
     register_action::<review::NextHunk>(workspace);
     register_action::<review::PreviousHunk>(workspace);

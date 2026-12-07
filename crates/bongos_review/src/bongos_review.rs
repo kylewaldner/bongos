@@ -12,6 +12,7 @@ mod settings;
 pub mod snapshots;
 pub mod state;
 pub mod store;
+pub mod view;
 
 pub use actions::{ReviewToast, action_types, init_palette, register, review, task};
 pub use gh::{GhCli, GhStatusChanged, GhStatusModel, gh_client, set_gh_client, track};
@@ -24,9 +25,13 @@ pub use state::{OpenFile, ViewState, ViewStateStore};
 pub use store::{
     HeadMoved, PrData, PrSession, PrSessionEvent, Refreshed, ReviewStore, ReviewStoreEvent,
 };
+pub use view::ReviewView;
 
-/// Starts Review mode. Nothing needs starting yet.
-pub fn init(_cx: &mut gpui::App) {}
+/// Starts Review mode: makes the Review tab restorable. A saved tab restores only while
+/// `review.enabled` is true.
+pub fn init(cx: &mut gpui::App) {
+    workspace::register_serializable_item::<ReviewView>(cx);
+}
 
 #[cfg(test)]
 mod actions_tests;
@@ -42,3 +47,5 @@ mod snapshots_tests;
 mod state_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod view_tests;

@@ -1,0 +1,708 @@
+//! The Review tab: a workspace item showing one pull request of a review task. This step builds
+//! the tab chrome only: the top bar and the three regions (files, diff, description and threads),
+//! each region an empty placeholder with a named slot that later steps fill.
+//!
+//! The top bar is computed by [`TopBar::from_data`], a pure function of the pull request's copy and
+//! the time, so it is tested without a window. [`dump_state`] writes the same fields as text for
+//! the `review: dump state` action. The layout (the right column beside the diff or under it) is
+//! part of the task's view state and is saved the moment it changes.
+//!
+//! While `review.enabled` is false nothing opens a Review tab and a saved tab does not restore.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use anyhow::{Context as _, Result};
+use bongos_review_model::{
+    Checks, ChecksState, Clock, PrKey, PrState, PullRequest, StackEntry, SystemClock, parse_pr_ref,
+};
+use gpui::{
+    App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Subscription, Task,
+    WeakEntity, Window, div, prelude::*, px,
+};
+use project::Project;
+use settings::{ReviewLayout, Settings as _};
+use theme::ActiveTheme as _;
+use ui::{Label, LabelCommon as _, LabelSize, h_flex, v_flex};
+use workspace::item::{Item, ItemEvent, SerializableItem};
+use workspace::{ItemId, Workspace, WorkspaceId};
+
+use crate::settings::ReviewSettings;
+use crate::state::{ViewState, ViewStateStore};
+use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
+
+/// The width of the files column, in pixels.
+pub const LEFT_COLUMN_WIDTH: f32 = 275.0;
+/// The width of the description and threads column beside the diff, in pixels.
+pub const RIGHT_COLUMN_WIDTH: f32 = 330.0;
+/// The height of the top bar, in pixels.
+pub const TOP_BAR_HEIGHT: f32 = 40.0;
+
+/// What `review: dump state` says when the pull request was never fetched.
+const NOT_LOADED: &str = "not loaded";
+
+/// The checks badge of the top bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChecksBadge {
+    pub state: ChecksState,
+    pub passed: u32,
+    pub total: u32,
+}
+
+/// How the checks badge is colored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChecksTone {
+    /// Every check passed.
+    Success,
+    /// Any check failed.
+    Error,
+    /// Pending or not run.
+    Muted,
+}
+
+impl ChecksBadge {
+    pub fn new(checks: Checks) -> Self {
+        Self {
+            state: checks.state(),
+            passed: checks.passed,
+            total: checks.passed + checks.failed + checks.pending,
+        }
+    }
+
+    pub fn tone(&self) -> ChecksTone {
+        match self.state {
+            ChecksState::Passed => ChecksTone::Success,
+            ChecksState::Failed => ChecksTone::Error,
+            ChecksState::Pending | ChecksState::None => ChecksTone::Muted,
+        }
+    }
+
+    /// `checks 5/6`, or `no checks`.
+    pub fn text(&self) -> String {
+        if self.total == 0 {
+            "no checks".to_string()
+        } else {
+            format!("checks {}/{}", self.passed, self.total)
+        }
+    }
+}
+
+/// The fields of the top bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopBar {
+    pub number: u64,
+    pub title: String,
+    pub state: PrState,
+    pub is_draft: bool,
+    /// `against <base>`, or `against <trunk> (cumulative)` for the diff against trunk.
+    pub base_label: String,
+    /// The first seven characters of the head commit.
+    pub head_sha: String,
+    /// The pull request this one is stacked on.
+    pub stacked_on: Option<PrKey>,
+    pub checks: ChecksBadge,
+    /// When the copy was fetched, as "3 minutes ago".
+    pub age: String,
+}
+
+impl TopBar {
+    /// The top bar of `data` as of `now`. `trunk_diff` is whether the diff is against the trunk.
+    pub fn from_data(data: &PrData, trunk_diff: bool, now: SystemTime) -> Self {
+        let pr = &data.pr;
+        Self {
+            number: pr.key.number(),
+            title: pr.title.clone(),
+            state: pr.state,
+            is_draft: pr.is_draft,
+            base_label: base_label(pr, &data.stack, trunk_diff),
+            head_sha: short_sha(&pr.head_oid),
+            stacked_on: stacked_parent(pr, &data.stack).map(|parent| parent.key.clone()),
+            checks: ChecksBadge::new(pr.checks),
+            age: format_age(data.fetched_at, now),
+        }
+    }
+
+    /// The state pill: `open`, `draft`, `closed` or `merged`.
+    pub fn state_word(&self) -> &'static str {
+        match (self.state, self.is_draft) {
+            (PrState::Open, true) => "draft",
+            (PrState::Open, false) => "open",
+            (PrState::Closed, _) => "closed",
+            (PrState::Merged, _) => "merged",
+        }
+    }
+}
+
+/// The stack entry `pr` is stacked on: the one whose head branch is `pr`'s base.
+pub fn stacked_parent<'a>(pr: &PullRequest, stack: &'a [StackEntry]) -> Option<&'a StackEntry> {
+    stack.iter().find(|entry| entry.head_ref == pr.base_ref)
+}
+
+/// The base label of the top bar. A stacked pull request diffed against the trunk reads
+/// `against <trunk> (cumulative)`; the trunk is the base of the bottom of the stack.
+pub fn base_label(pr: &PullRequest, stack: &[StackEntry], trunk_diff: bool) -> String {
+    if !trunk_diff {
+        return format!("against {}", pr.base_ref);
+    }
+    let mut trunk = pr.base_ref.clone();
+    let mut parent = stacked_parent(pr, stack);
+    // The stack is finite; the bound guards a cycle of branch names.
+    for _ in 0..=stack.len() {
+        let Some(entry) = parent else { break };
+        trunk = entry.base_ref.clone();
+        parent = stack
+            .iter()
+            .find(|other| other.head_ref == entry.base_ref && other.key != entry.key);
+    }
+    format!("against {trunk} (cumulative)")
+}
+
+fn short_sha(oid: &str) -> String {
+    oid.chars().take(7).collect()
+}
+
+/// `then` as an age at `now`: "just now", "3 minutes ago", "2 days ago".
+pub fn format_age(then: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(then).unwrap_or_default().as_secs();
+    let (count, unit) = if seconds < 60 {
+        return "just now".to_string();
+    } else if seconds < 3600 {
+        (seconds / 60, "minute")
+    } else if seconds < 86_400 {
+        (seconds / 3600, "hour")
+    } else if seconds < 30 * 86_400 {
+        (seconds / 86_400, "day")
+    } else if seconds < 365 * 86_400 {
+        (seconds / (30 * 86_400), "month")
+    } else {
+        (seconds / (365 * 86_400), "year")
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural} ago")
+}
+
+fn layout_name(layout: ReviewLayout) -> &'static str {
+    match layout {
+        ReviewLayout::Right => "right",
+        ReviewLayout::Bottom => "bottom",
+    }
+}
+
+/// The other layout.
+pub fn flipped(layout: ReviewLayout) -> ReviewLayout {
+    match layout {
+        ReviewLayout::Right => ReviewLayout::Bottom,
+        ReviewLayout::Bottom => ReviewLayout::Right,
+    }
+}
+
+/// The text of `review: dump state`: the pull request, its base label, head, the top bar fields and
+/// the layout, one per line.
+pub fn dump_state(key: &PrKey, top_bar: Option<&TopBar>, layout: ReviewLayout) -> String {
+    let mut out = format!("pr: {key}\n");
+    match top_bar {
+        Some(bar) => {
+            let stacked = match &bar.stacked_on {
+                Some(parent) => format!("#{}", parent.number()),
+                None => "nothing".to_string(),
+            };
+            out.push_str(&format!("base: {}\n", bar.base_label));
+            out.push_str(&format!("head: {}\n", bar.head_sha));
+            out.push_str(&format!("top bar number: #{}\n", bar.number));
+            out.push_str(&format!("top bar title: {}\n", bar.title));
+            out.push_str(&format!("top bar state: {}\n", bar.state_word()));
+            out.push_str(&format!("top bar base: {}\n", bar.base_label));
+            out.push_str(&format!("top bar head: {}\n", bar.head_sha));
+            out.push_str(&format!("top bar stacked on: {stacked}\n"));
+            out.push_str(&format!(
+                "top bar checks: {} ({:?})\n",
+                bar.checks.text(),
+                bar.checks.tone()
+            ));
+            out.push_str(&format!("top bar age: {}\n", bar.age));
+        }
+        None => {
+            out.push_str(&format!("base: {NOT_LOADED}\n"));
+            out.push_str(&format!("head: {NOT_LOADED}\n"));
+            out.push_str(&format!("top bar: {NOT_LOADED}\n"));
+        }
+    }
+    out.push_str(&format!("layout: {}\n", layout_name(layout)));
+    out
+}
+
+/// The row a Review tab is saved as: its task and its pull request, as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewRow {
+    pub task_id: String,
+    pub pr: String,
+}
+
+impl ViewRow {
+    pub fn new(task_id: &str, key: &PrKey) -> Self {
+        Self {
+            task_id: task_id.to_string(),
+            pr: key.to_string(),
+        }
+    }
+
+    pub fn key(&self) -> Result<PrKey> {
+        parse_pr_ref(&self.pr).with_context(|| format!("not a pull request: {}", self.pr))
+    }
+}
+
+/// The events of a Review tab.
+pub enum ReviewViewEvent {
+    LayoutChanged,
+    Updated,
+}
+
+/// The Review tab of one pull request of a review task.
+pub struct ReviewView {
+    task_id: String,
+    session: Entity<PrSession>,
+    state: ViewState,
+    state_store: ViewStateStore,
+    clock: Arc<dyn Clock>,
+    focus_handle: FocusHandle,
+    _session_subscription: Subscription,
+}
+
+impl EventEmitter<ReviewViewEvent> for ReviewView {}
+
+impl Focusable for ReviewView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ReviewView {
+    /// A tab on `session`, its view state read from `state_store` (the settings' defaults on first
+    /// use). `clock` ages the top bar.
+    pub fn new(
+        session: Entity<PrSession>,
+        state_store: ViewStateStore,
+        clock: Arc<dyn Clock>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let task_id = session.read(cx).task_id().to_string();
+        let mut state = state_store.load(&task_id, ReviewSettings::get_global(cx));
+        state.open_pr = Some(session.read(cx).key().clone());
+        let subscription = cx.subscribe(&session, |_, _, event: &PrSessionEvent, cx| {
+            let _ = event;
+            cx.emit(ReviewViewEvent::Updated);
+            cx.notify();
+        });
+        Self {
+            task_id,
+            session,
+            state,
+            state_store,
+            clock,
+            focus_handle: cx.focus_handle(),
+            _session_subscription: subscription,
+        }
+    }
+
+    /// The tab for `key` in the task `task_id`, on the app's review store. Refused while
+    /// `review.enabled` is false.
+    pub fn open_for(
+        task_id: &str,
+        key: PrKey,
+        repository: Option<PathBuf>,
+        cx: &mut App,
+    ) -> Result<Entity<Self>> {
+        anyhow::ensure!(
+            ReviewSettings::get_global(cx).enabled,
+            "Review mode is off (review.enabled)"
+        );
+        let store = ReviewStore::global(cx);
+        let session = store
+            .update(cx, |store, cx| store.session(task_id, key, repository, cx))
+            .map_err(|error: StoreError| anyhow::anyhow!("{error}"))?;
+        Ok(cx.new(|cx| Self::new(session, ViewStateStore::global(), Arc::new(SystemClock), cx)))
+    }
+
+    /// Opens the tab for `key` in the active pane of `workspace`.
+    pub fn open_in_workspace(
+        workspace: &mut Workspace,
+        task_id: &str,
+        key: PrKey,
+        repository: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Workspace>,
+    ) -> Result<Entity<Self>> {
+        let view = Self::open_for(task_id, key, repository, cx)?;
+        workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+        Ok(view)
+    }
+
+    /// The tab saved as `row`.
+    pub fn from_row(
+        row: &ViewRow,
+        repository: Option<PathBuf>,
+        state_store: ViewStateStore,
+        clock: Arc<dyn Clock>,
+        cx: &mut App,
+    ) -> Result<Entity<Self>> {
+        anyhow::ensure!(
+            ReviewSettings::get_global(cx).enabled,
+            "Review mode is off (review.enabled)"
+        );
+        let key = row.key()?;
+        let store = ReviewStore::global(cx);
+        let session = store
+            .update(cx, |store, cx| {
+                store.session(&row.task_id, key, repository, cx)
+            })
+            .map_err(|error: StoreError| anyhow::anyhow!("{error}"))?;
+        Ok(cx.new(|cx| Self::new(session, state_store, clock, cx)))
+    }
+
+    pub fn task_id(&self) -> &str {
+        &self.task_id
+    }
+
+    pub fn key(&self, cx: &App) -> PrKey {
+        self.session.read(cx).key().clone()
+    }
+
+    pub fn layout(&self) -> ReviewLayout {
+        self.state.layout
+    }
+
+    pub fn row(&self, cx: &App) -> ViewRow {
+        ViewRow::new(&self.task_id, self.session.read(cx).key())
+    }
+
+    /// The top bar, or `None` before the pull request was fetched.
+    pub fn top_bar(&self, cx: &App) -> Option<TopBar> {
+        let data = self.session.read(cx).data()?;
+        Some(TopBar::from_data(
+            &data,
+            self.state.trunk_diff,
+            self.clock.now(),
+        ))
+    }
+
+    /// `review: toggle layout`: moves the right column and saves the view state.
+    pub fn toggle_layout(&mut self, cx: &mut gpui::Context<Self>) {
+        self.state.layout = flipped(self.state.layout);
+        if let Err(error) = self.state_store.save(&self.task_id, &self.state) {
+            log::warn!(
+                "could not save the review view state of {}: {error}",
+                self.task_id
+            );
+        }
+        cx.emit(ReviewViewEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// The text of `review: dump state`.
+    pub fn dump(&self, cx: &App) -> String {
+        dump_state(
+            self.session.read(cx).key(),
+            self.top_bar(cx).as_ref(),
+            self.state.layout,
+        )
+    }
+
+    /// Writes [`Self::dump`] to `<logs>/review-state.txt`. Only a debug build writes.
+    pub fn write_dump(&self, cx: &App) -> Result<Option<PathBuf>> {
+        if !cfg!(debug_assertions) {
+            return Ok(None);
+        }
+        let path = paths::logs_dir().join("review-state.txt");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, self.dump(cx))?;
+        Ok(Some(path))
+    }
+}
+
+/// The tone color of a checks badge.
+fn tone_color(tone: ChecksTone, cx: &App) -> Hsla {
+    match tone {
+        ChecksTone::Success => cx.theme().status().success,
+        ChecksTone::Error => cx.theme().status().error,
+        ChecksTone::Muted => cx.theme().colors().text_muted,
+    }
+}
+
+fn pill(text: String, color: Hsla) -> gpui::Div {
+    div()
+        .px(px(6.))
+        .rounded(px(9.))
+        .bg(color.opacity(0.16))
+        .text_color(color)
+        .text_xs()
+        .child(text)
+}
+
+impl ReviewView {
+    fn render_top_bar(&self, cx: &App) -> gpui::Div {
+        let colors = cx.theme().colors();
+        let bar = h_flex()
+            .h(px(TOP_BAR_HEIGHT))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(colors.border_variant);
+        let Some(top) = self.top_bar(cx) else {
+            return bar.child(Label::new("Loading pull request").size(LabelSize::Small));
+        };
+        let state_color = match top.state {
+            PrState::Open if top.is_draft => colors.text_muted,
+            PrState::Open => cx.theme().status().info,
+            PrState::Merged => cx.theme().status().success,
+            PrState::Closed => cx.theme().status().error,
+        };
+        let mut bar = bar
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(colors.text_accent)
+                    .child(format!("#{}", top.number)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(colors.text)
+                    .child(top.title.clone()),
+            )
+            .child(pill(top.state_word().to_string(), state_color))
+            .child(
+                div()
+                    .text_color(colors.text_muted)
+                    .child(top.base_label.clone()),
+            );
+        if let Some(parent) = &top.stacked_on {
+            bar = bar.child(
+                h_flex()
+                    .gap_1()
+                    .child(div().text_color(colors.text_muted).child("stacked on"))
+                    .child(
+                        div()
+                            .text_color(colors.text_accent)
+                            .child(format!("#{}", parent.number())),
+                    ),
+            );
+        }
+        bar.child(
+            h_flex()
+                .gap_1()
+                .child(div().text_color(colors.text_muted).child("head"))
+                .child(
+                    div()
+                        .text_color(colors.text_muted)
+                        .child(top.head_sha.clone()),
+                ),
+        )
+        .child(div().flex_1())
+        .child(pill(top.checks.text(), tone_color(top.checks.tone(), cx)))
+        .child(
+            div()
+                .text_color(colors.text_muted)
+                .child(format!("updated {}", top.age)),
+        )
+    }
+
+    /// The slot later steps fill with the file list.
+    fn files_slot(&self, cx: &App) -> gpui::Div {
+        div()
+            .w(px(LEFT_COLUMN_WIDTH))
+            .h_full()
+            .flex_none()
+            .border_r_1()
+            .border_color(cx.theme().colors().border_variant)
+    }
+
+    /// The slot later steps fill with the diff.
+    fn diff_slot(&self, cx: &App) -> gpui::Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(cx.theme().colors().editor_background)
+    }
+
+    /// The slot later steps fill with the description and the threads.
+    fn details_slot(&self, cx: &App) -> gpui::Div {
+        let colors = cx.theme().colors();
+        let slot = div()
+            .flex_none()
+            .bg(colors.panel_background)
+            .border_color(colors.border_variant);
+        match self.state.layout {
+            ReviewLayout::Right => slot.w(px(RIGHT_COLUMN_WIDTH)).h_full().border_l_1(),
+            ReviewLayout::Bottom => slot.w_full().h(px(RIGHT_COLUMN_WIDTH)).border_t_1(),
+        }
+    }
+}
+
+impl Render for ReviewView {
+    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let body = match self.state.layout {
+            ReviewLayout::Right => h_flex()
+                .size_full()
+                .child(self.files_slot(cx))
+                .child(self.diff_slot(cx))
+                .child(self.details_slot(cx)),
+            ReviewLayout::Bottom => h_flex().size_full().child(self.files_slot(cx)).child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.diff_slot(cx))
+                    .child(self.details_slot(cx)),
+            ),
+        };
+        v_flex()
+            .key_context("ReviewView")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(colors.editor_background)
+            .text_color(colors.text)
+            .child(self.render_top_bar(cx))
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+impl Item for ReviewView {
+    type Event = ReviewViewEvent;
+
+    fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
+        match event {
+            ReviewViewEvent::LayoutChanged => {}
+            ReviewViewEvent::Updated => f(ItemEvent::UpdateTab),
+        }
+    }
+
+    fn tab_content_text(&self, _detail: usize, cx: &App) -> gpui::SharedString {
+        format!("Review #{}", self.session.read(cx).key().number()).into()
+    }
+}
+
+impl SerializableItem for ReviewView {
+    fn serialized_item_kind() -> &'static str {
+        "ReviewView"
+    }
+
+    fn cleanup(
+        workspace_id: WorkspaceId,
+        alive_items: Vec<ItemId>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
+        let db = persistence::ReviewViewDb::global(cx);
+        workspace::delete_unloaded_items(alive_items, workspace_id, "review_views", &db, cx)
+    }
+
+    fn deserialize(
+        _project: Entity<Project>,
+        _workspace: WeakEntity<Workspace>,
+        workspace_id: WorkspaceId,
+        item_id: ItemId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Entity<Self>>> {
+        let db = persistence::ReviewViewDb::global(cx);
+        window.spawn(cx, async move |cx| {
+            let (task_id, pr) = db
+                .get_view(item_id, workspace_id)?
+                .context("no saved Review tab")?;
+            let row = ViewRow { task_id, pr };
+            cx.update(|_, cx| {
+                Self::from_row(
+                    &row,
+                    None,
+                    ViewStateStore::global(),
+                    Arc::new(SystemClock),
+                    cx,
+                )
+            })?
+        })
+    }
+
+    fn serialize(
+        &mut self,
+        workspace: &mut Workspace,
+        item_id: ItemId,
+        _closing: bool,
+        _window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<Task<Result<()>>> {
+        let workspace_id = workspace.database_id()?;
+        let row = self.row(cx);
+        let db = persistence::ReviewViewDb::global(cx);
+        Some(cx.background_spawn(async move {
+            db.save_view(item_id, workspace_id, row.task_id, row.pr)
+                .await
+        }))
+    }
+
+    fn should_serialize(&self, event: &Self::Event) -> bool {
+        matches!(event, ReviewViewEvent::LayoutChanged)
+    }
+}
+
+mod persistence {
+    use db::{
+        query,
+        sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
+        sqlez_macros::sql,
+    };
+    use workspace::{ItemId, WorkspaceDb, WorkspaceId};
+
+    pub struct ReviewViewDb(ThreadSafeConnection);
+
+    impl Domain for ReviewViewDb {
+        const NAME: &str = stringify!(ReviewViewDb);
+
+        const MIGRATIONS: &[&str] = &[sql!(
+            CREATE TABLE review_views (
+                workspace_id INTEGER,
+                item_id INTEGER,
+                task_id TEXT NOT NULL,
+                pr TEXT NOT NULL,
+
+                PRIMARY KEY(workspace_id, item_id),
+                FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
+                ON DELETE CASCADE
+            ) STRICT;
+        )];
+    }
+
+    db::static_connection!(ReviewViewDb, [WorkspaceDb]);
+
+    impl ReviewViewDb {
+        query! {
+            pub async fn save_view(
+                item_id: ItemId,
+                workspace_id: WorkspaceId,
+                task_id: String,
+                pr: String
+            ) -> Result<()> {
+                INSERT OR REPLACE INTO review_views(item_id, workspace_id, task_id, pr)
+                VALUES (?, ?, ?, ?)
+            }
+        }
+
+        query! {
+            pub fn get_view(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<(String, String)>> {
+                SELECT task_id, pr
+                FROM review_views
+                WHERE item_id = ? AND workspace_id = ?
+            }
+        }
+    }
+}
