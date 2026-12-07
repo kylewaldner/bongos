@@ -131,7 +131,9 @@ async fn fixture(cx: &mut TestAppContext, chats: &[(&str, &str)]) -> Fixture {
         .unwrap();
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer));
+    let repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    );
     let registration =
         cx.update(|cx| bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx));
     for _ in 0..200 {

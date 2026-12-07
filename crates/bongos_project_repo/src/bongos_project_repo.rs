@@ -2,8 +2,10 @@
 //! record of where each one lives, the creation of a new one, and its live state store.
 
 mod add_existing;
+mod adoption;
 mod amending;
 mod approval;
+mod approval_audit;
 mod backup;
 mod builtin_checks;
 mod changes;
@@ -13,8 +15,10 @@ mod create;
 mod declared_checks;
 mod diffs;
 mod git;
+mod grants;
 mod history;
 mod host_boundary;
+mod integrity;
 mod landing;
 mod landing_checks;
 mod landing_queue;
@@ -40,13 +44,22 @@ mod state;
 mod state_branch;
 mod state_hooks;
 mod state_ops;
+#[cfg(feature = "test-support")]
+pub mod test_signer;
 mod working_copies;
 
 pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
+pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
-    MOVE_ROLLBACK_NAMESPACE, NEEDS_A_WINDOW, OwnSubtreeHook,
+    MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW,
+    OwnSubtreeHook, PresignedRefused,
+};
+pub use approval_audit::{
+    ADOPTED_MERGE_DIFFERS, AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding,
+    COULD_NOT_READ_COMMIT, COULD_NOT_READ_MAIN, NO_LANDING_RECORD,
+    ROOT_CHANGED_SINCE_FIRST_LANDING,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
@@ -79,11 +92,13 @@ pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::DeclaredCheck;
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use git::{
-    CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity,
+    CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     RebaseOutcome, TreeEntry, TreeId, TreeRef,
 };
+pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
+pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
 pub use landing::{
     ALREADY_LANDING, DEFAULT_SECRET_PATTERNS, LANDING_ABANDONED, LandMode, LandOptions,
     LandRequest, LandingEvent, LandingResult, MAIN_REF, MASTER_IS_SPLIT, RepoEvent, UNSAVED_EDITS,
@@ -109,7 +124,8 @@ pub use project_values::{
     SNAPSHOT_INTERVAL_KEY, ValueSource,
 };
 pub use quick_edit::{
-    LANDING_MARK, NOT_LANDED_MARK, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
+    LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
+    QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
     STALE_SNAPSHOT, check_fresh, written_tasks,
 };
 pub use registries::{ActivitySource, ActivitySources, StateExporter, StateExporters};
@@ -145,9 +161,15 @@ pub fn init(cx: &mut gpui::App) {
 #[cfg(test)]
 mod add_existing_tests;
 #[cfg(test)]
+mod adoption_tests;
+#[cfg(test)]
 mod amending_tests;
 #[cfg(test)]
+mod approval_audit_tests;
+#[cfg(test)]
 mod approval_tests;
+#[cfg(test)]
+mod approver_states_tests;
 #[cfg(test)]
 mod backup_tests;
 #[cfg(test)]
@@ -157,9 +179,15 @@ mod convert_tests;
 #[cfg(test)]
 mod create_tests;
 #[cfg(test)]
+mod evidence_tests;
+#[cfg(test)]
 mod git_tests;
 #[cfg(test)]
+mod grants_tests;
+#[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod integrity_tests;
 #[cfg(test)]
 mod landing_checks_tests;
 #[cfg(test)]
@@ -179,6 +207,8 @@ mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
 #[cfg(test)]
+mod quick_edit_approval_tests;
+#[cfg(test)]
 mod quick_edit_tests;
 #[cfg(test)]
 mod release_tests;
@@ -186,6 +216,8 @@ mod release_tests;
 mod restore_tests;
 #[cfg(test)]
 mod router_tests;
+#[cfg(test)]
+mod signed_socket_tests;
 #[cfg(test)]
 mod sink_tests;
 #[cfg(test)]

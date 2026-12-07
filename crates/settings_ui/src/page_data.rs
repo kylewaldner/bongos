@@ -91,6 +91,21 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     ]
 }
 
+/// The lines of the approval statement for a platform, whether its sandbox can run, and whether
+/// agent steps are confined.
+fn platform_statement(
+    platform: bongos_confine::Platform,
+    sandbox: bool,
+    agent_steps: bool,
+) -> Vec<&'static str> {
+    let platform = match platform {
+        bongos_confine::Platform::Linux => bongos_approvals_model::Platform::Linux,
+        bongos_confine::Platform::MacOs => bongos_approvals_model::Platform::MacOs,
+        bongos_confine::Platform::Other => bongos_approvals_model::Platform::Other,
+    };
+    bongos_approvals_model::promise(platform, sandbox, agent_steps)
+}
+
 /// `(confinement.agent_steps, confinement.task_checks)` as the settings now stand. The notes of
 /// the Confinement section follow them, so the page is rebuilt when either changes.
 pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
@@ -1297,6 +1312,12 @@ fn work_page(
             bongos_confine::Platform::current(),
             bongos_confine::sandbox_availability(),
         );
+        let statement = platform_statement(
+            bongos_confine::Platform::current(),
+            bongos_confine::sandbox_availability()
+                == bongos_confine::SandboxAvailability::Available,
+            agent_steps,
+        );
         let mut items = vec![
             SettingsPageItem::SectionHeader("Confinement"),
             text(promise.title, Some(promise.body)),
@@ -1339,8 +1360,13 @@ fn work_page(
                 files: USER,
             }),
         ];
+        items.splice(2..2, statement.into_iter().map(|line| text(line, None)));
         for note in bongos_confine::switch_off_notes(agent_steps, task_checks) {
             items.push(text(note, None));
+        }
+        // Chat agents are never confined, so the caveat holds whatever the switch says.
+        if let Some(caveat) = bongos_approvals_model::caveat(agent_steps, false) {
+            items.push(text(caveat, None));
         }
         items
     }
@@ -2075,6 +2101,11 @@ const PROJECT_REPOSITORY_KEYS: &[(&str, &str, &str)] = &[
     ("project: check", "C-c w g c", "project::Check"),
     ("project: show changes", "C-c w g v", "project::ShowChanges"),
     ("project: approve", "C-c w g A", "project::Approve"),
+    (
+        "project: verify approvals",
+        "C-c w g V",
+        "project::VerifyApprovals",
+    ),
     ("project: abandon", "C-c w g k", "project::Abandon"),
     ("project: show history", "C-c w g h", "project::ShowHistory"),
     ("project: revert", "C-c w g r", "project::Revert"),
@@ -12748,6 +12779,46 @@ mod tests {
         assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
     }
 
+    /// Approvals are always enforced: no setting for it is shipped or shown, and the confinement
+    /// section still carries its promise and the approval statement.
+    #[test]
+    fn test_confinement_section_renders_without_an_enforce_setting() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        assert!(
+            default
+                .get("approval_integrity")
+                .is_none_or(|block| block.is_null()),
+            "{default:?}"
+        );
+        for switches in [(false, true), (true, true), (true, false)] {
+            let page = work_page(false, false, switches, None);
+            let mut in_confinement = false;
+            let mut notes = 0;
+            for item in page.items.iter() {
+                match item {
+                    SettingsPageItem::SectionHeader(title) => {
+                        in_confinement = *title == "Confinement";
+                    }
+                    SettingsPageItem::ActionLink(link) if in_confinement => {
+                        notes += 1;
+                        assert!(!link.title.is_empty());
+                    }
+                    SettingsPageItem::SettingItem(item) => {
+                        let path = item.field.json_path().unwrap_or_default();
+                        assert!(!path.starts_with("approval_integrity"), "{path}");
+                    }
+                    _ => {}
+                }
+            }
+            assert!(notes >= 2, "the promise and the statement: {notes}");
+        }
+        assert!(
+            !platform_statement(bongos_confine::Platform::Linux, true, false).is_empty(),
+            "the approval statement is not empty"
+        );
+    }
+
     /// Every key of the `scratch_buffers` block of `default.json` has an item on the Editor page.
     #[test]
     fn test_editor_page_covers_the_scratch_buffers_settings() {
@@ -12816,13 +12887,14 @@ mod tests {
             "C-c w g o",
             "C-c w g a",
             "C-c w g l",
+            "C-c w g V",
             "C-c w g R",
             "C-c w g C",
             "C-c w g m",
         ] {
             assert!(keys.iter().any(|listed| listed == key), "{key}");
         }
-        assert_eq!(keys.len(), 16);
+        assert_eq!(keys.len(), 17);
     }
 
     #[test]
@@ -13248,6 +13320,20 @@ mod task_checks_tests {
         );
         assert!(notes((true, true)).is_empty());
         assert_eq!(notes((false, false)).len(), 2);
+    }
+
+    #[test]
+    fn work_page_states_the_unconfined_agents_caveat() {
+        let caveat = bongos_approvals_model::caveat(true, false).unwrap();
+        for switches in [(false, true), (true, true)] {
+            let page = work_page(false, false, switches, None);
+            assert!(page.items.iter().any(|item| matches!(
+                item,
+                SettingsPageItem::ActionLink(link) if link.title.as_ref() == caveat
+            )));
+            let dump = crate::confinement_dump_text(&[page], switches);
+            assert!(dump.contains(&format!("approval caveat: {caveat}\n")));
+        }
     }
 }
 

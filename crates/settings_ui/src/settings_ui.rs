@@ -525,6 +525,9 @@ fn confinement_dump_text(pages: &[SettingsPage], switches: (bool, bool)) -> Stri
             _ => {}
         }
     }
+    if let Some(caveat) = bongos_approvals_model::caveat(switches.0, false) {
+        text.push_str(&format!("approval caveat: {caveat}\n"));
+    }
     text.push_str(&format!("confinement.agent_steps: {}\n", switches.0));
     text.push_str(&format!("confinement.task_checks: {}\n", switches.1));
     text

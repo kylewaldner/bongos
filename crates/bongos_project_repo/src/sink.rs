@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo_model::Author;
+use bongos_project_repo_model::checks::ApprovalBasis;
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -23,24 +24,60 @@ use crate::state_ops::StateOp;
 #[serde(tag = "command", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum RepoCommand {
-    /// `project: land` of a change.
+    /// `project: land` of a change. A window sends no claim: once the host answers that the
+    /// landing waits, it sends the person's signed `PersonLand` approval with
+    /// [`RepoCommand::Approve`].
     Land {
         change_id: String,
         request: LandRequest,
         person: Option<PersonClaim>,
     },
-    /// `project: approve` of a change.
+    /// A person's approval of a change: `project: approve` (`PersonApprove`), or a person's
+    /// `project: land` of the person's own change (`PersonLand`). `signed` is the line the
+    /// window signed over the statement [`RepoCommand::ApprovalStatement`] returned; the host
+    /// checks it against the statement it computes now and never signs one itself.
     Approve {
         change_id: String,
         person: PersonClaim,
+        basis: ApprovalBasis,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed: Option<String>,
+    },
+    /// The statement a person signs to approve `change_id` with `basis`, as the host computes
+    /// it from its repository now. Changes nothing.
+    ApprovalStatement {
+        change_id: String,
+        basis: ApprovalBasis,
+    },
+    /// The statement a person signs to adopt `commit`, master's tip: an outside change, or the
+    /// outside commits of a split master when `split`, as the host computes it from its
+    /// repository now. Changes nothing.
+    AdoptStatement { commit: String, split: bool },
+    /// A person's approval of the adoption of `commit` (`project: approve` of an outside change,
+    /// or keeping bongos over a split master when `split`). `signed` is the line the window
+    /// signed over the statement [`RepoCommand::AdoptStatement`] returned; the host checks it
+    /// against the statement it computes now and never signs one itself.
+    Adopt {
+        commit: String,
+        split: bool,
+        person: PersonClaim,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed: Option<String>,
     },
     /// A quick edit, landed at once; a person's claim stands for the `PersonEdit` approval.
+    /// While signed approvals are enforced, a person's edit from a verified window is answered
+    /// with [`RepoReply::NeedsApproval`] and written only by [`RepoCommand::QuickEditFinish`].
     QuickEdit {
         edit: QuickEdit,
         person: Option<PersonClaim>,
     },
+    /// The person's signed approval (`signed`, a line) of the statement the host gave with
+    /// `token` for a quick edit; the host then writes the edit with it, or discards the edit
+    /// when the line is refused.
+    QuickEditFinish { token: String, signed: String },
     /// `project: revert` of a landed change: makes a change that undoes it and lands it. The
-    /// claim stands for the person's own landing only when `author` is a person.
+    /// claim stands for the person's own landing only when `author` is a person. A window sends
+    /// no claim and approves the revert's landing with [`RepoCommand::Approve`] once it started.
     Revert {
         change_id: String,
         author: Author,
@@ -70,6 +107,12 @@ pub enum RepoCommand {
     },
     /// Asks the project's running work to stop at its next job boundary, for a restore.
     StopAtJobBoundary { person: PersonClaim },
+    /// A person's signed approval grant, as its line (`bag1.…`). The host takes it only once it
+    /// verifies against the trusted approvers, names this project and is valid on the host's
+    /// clock.
+    AddGrant { signed: String },
+    /// Revokes an approval grant. Anyone may.
+    RevokeGrant { grant_id: String },
 }
 
 /// A window's claim that a person at its keyboard asked for a command, by the person's name.
@@ -84,9 +127,30 @@ pub struct PersonClaim {
 #[non_exhaustive]
 pub enum RepoReply {
     Done,
+    /// The statement to sign, in its signed form (`ApprovalStatement::signing_bytes`), with
+    /// no approver: the window names its person.
+    ApprovalStatement {
+        statement: String,
+    },
+    /// The verified commit an adoption made: the adopted tip, or a split resolution's merge.
+    Adopted {
+        commit: String,
+    },
+    /// The landing of a verified window's `Land` waits (`reason`) and goes on in the host.
+    Waiting {
+        change_id: String,
+        reason: String,
+    },
     /// The quick edit's change, whose landing runs on.
     Started {
         change_id: String,
+    },
+    /// A quick edit waits for the person's signed approval of `statement` (in its signed form,
+    /// naming the person), to be sent back with `token` in [`RepoCommand::QuickEditFinish`].
+    /// Nothing of the edit is written until then.
+    NeedsApproval {
+        token: String,
+        statement: String,
     },
     /// The entries of a history, newest first.
     History {

@@ -2046,6 +2046,7 @@ dependencies = [
  "assets",
  "audio",
  "bongos_app",
+ "bongos_approvals",
  "bongos_avy",
  "bongos_buffers",
  "bongos_builder",
@@ -2243,6 +2244,48 @@ dependencies = [
  "settings",
  "settings_json",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_approvals"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bongos_approvals_model",
+ "bongos_confine",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work_model",
+ "chrono",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "libc",
+ "log",
+ "paths",
+ "ring",
+ "sandbox",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "sqlez",
+ "tempfile",
+ "thiserror 2.0.17",
+ "toml 0.8.23",
+ "util",
+]
+
+[[package]]
+name = "bongos_approvals_model"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures 0.3.32",
+ "ring",
+ "thiserror 2.0.17",
 ]
 
 [[package]]
@@ -3204,6 +3247,7 @@ name = "bongos_project_profile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_confine",
  "bongos_emacs",
  "bongos_engine_host",
  "bongos_lanes",
@@ -3263,6 +3307,7 @@ name = "bongos_project_repo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_project_repo_model",
  "bongos_work_model",
@@ -3508,6 +3553,8 @@ name = "bongos_work"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
+ "bongos_approvals_model",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -15545,6 +15592,7 @@ dependencies = [
  "agent_skills",
  "anyhow",
  "audio",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
  "bongos_notion",
