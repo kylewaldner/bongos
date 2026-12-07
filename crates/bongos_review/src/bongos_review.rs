@@ -18,6 +18,7 @@ pub mod start_dialog;
 pub mod state;
 pub mod store;
 pub mod surface;
+pub mod thread_blocks;
 pub mod threads_list;
 pub mod view;
 
@@ -70,6 +71,8 @@ mod state_tests;
 mod store_tests;
 #[cfg(test)]
 mod surface_tests;
+#[cfg(test)]
+mod thread_blocks_tests;
 #[cfg(test)]
 mod threads_list_tests;
 #[cfg(test)]

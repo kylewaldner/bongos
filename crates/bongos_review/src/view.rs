@@ -41,6 +41,7 @@ use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
 use crate::surface::{
     HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface, Side,
 };
+use crate::thread_blocks::{At, is_outdated_only, navigation_order, outdated_only_files, step};
 use crate::threads_list::{ThreadsList, dump_threads};
 
 /// The width of the files column, in pixels.
@@ -292,10 +293,13 @@ pub struct ReviewView {
     focus_handle: FocusHandle,
     pub(crate) threads_focus: FocusHandle,
     pub(crate) threads_list: ThreadsList,
+    /// The thread `]` and `[` last moved to or a thread of the list revealed.
+    current_thread: Option<String>,
     pub(crate) description_open: bool,
     pub(crate) description_markdown: Option<Entity<Markdown>>,
     _session_subscription: Subscription,
     _files_subscription: Subscription,
+    _thread_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<ReviewViewEvent> for ReviewView {}
@@ -363,10 +367,12 @@ impl ReviewView {
             focus_handle: cx.focus_handle(),
             threads_focus: cx.focus_handle(),
             threads_list: ThreadsList::default(),
+            current_thread: None,
             description_open: true,
             description_markdown: None,
             _session_subscription: subscription,
             _files_subscription: files_subscription,
+            _thread_subscription: None,
         };
         this.sync_description_markdown(cx);
         let task_id = this.task_id.clone();
@@ -377,6 +383,10 @@ impl ReviewView {
     fn subscribe_files(files: &Entity<FileList>, cx: &mut gpui::Context<Self>) -> Subscription {
         cx.subscribe(files, |this, _, event: &FileListEvent, cx| {
             if let FileListEvent::FileChosen(chosen) = event {
+                this.current_thread = None;
+                if is_outdated_only(&chosen.file) {
+                    this.all_files = false;
+                }
                 this.pending_file = Some(chosen.file.clone());
                 cx.emit(ReviewEvent::FileFocused(chosen.file.path.clone()));
                 cx.notify();
@@ -396,6 +406,11 @@ impl ReviewView {
                 });
             }
             this.sync_description_markdown(cx);
+            let shown = this.visible_threads(cx).len();
+            this.threads_list.clamp(shown);
+            if let Some(diff) = this.diff.clone() {
+                diff.update(cx, |diff, cx| diff.refresh_thread_blocks(cx));
+            }
             cx.emit(ReviewViewEvent::Updated);
             cx.notify();
         })
@@ -430,6 +445,7 @@ impl ReviewView {
         self.session = session;
         self.state.open_pr = Some(key);
         self.threads_list = ThreadsList::default();
+        self.current_thread = None;
         self.sync_description_markdown(cx);
         cx.emit(ReviewViewEvent::LayoutChanged);
         cx.emit(ReviewViewEvent::Updated);
@@ -577,6 +593,73 @@ impl ReviewView {
         diff.update(cx, |diff, cx| diff.reveal(file, target, window, cx))?;
         cx.emit(ReviewEvent::FileFocused(path));
         Ok(())
+    }
+
+    /// The file of a thread: a changed file, or a synthetic one when the thread's file left the
+    /// diff (see [`is_outdated_only`]).
+    fn thread_file(&self, path: &str, cx: &App) -> Option<PrFile> {
+        let files = self.pr_files(cx);
+        if let Some(file) = files.iter().find(|file| file.path == path) {
+            return Some(file.clone());
+        }
+        let data = self.session.read(cx).data()?;
+        outdated_only_files(&files, &data.threads)
+            .into_iter()
+            .find(|file| file.path == path)
+    }
+
+    /// Shows the thread `id` of `path` in the diff: selects its file, loads it when needed,
+    /// scrolls to the thread's block and puts the cursor there. This is what `ThreadChosen` does.
+    pub fn reveal_thread(
+        &mut self,
+        id: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let (Some(file), Some(diff)) = (self.thread_file(path, cx), self.diff.clone()) else {
+            return;
+        };
+        self.current_thread = Some(id.to_string());
+        if is_outdated_only(&file) {
+            self.all_files = false;
+        }
+        self.files
+            .update(cx, |files, cx| files.select(&format!("f:{path}"), cx));
+        diff.update(cx, |diff, cx| diff.reveal_thread(file, id, window, cx));
+        cx.emit(ReviewEvent::FileFocused(path.to_string()));
+        cx.notify();
+    }
+
+    /// `review: next thread` and `review: previous thread`: moves `delta` threads on (back when
+    /// negative) from the thread last visited, else from the cursor, across files, and reveals it.
+    /// From the last thread of a file the next one is the first of the next file, which loads.
+    pub fn step_thread(&mut self, delta: isize, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let Some(data) = self.session.read(cx).data() else {
+            return;
+        };
+        let order = navigation_order(&data.threads);
+        let current = self
+            .current_thread
+            .clone()
+            .filter(|id| order.iter().any(|stop| stop.id == *id));
+        let cursor = self.diff.as_ref().and_then(|diff| diff.read(cx).cursor(cx));
+        let target = match (&current, &cursor) {
+            (Some(id), _) => step(&order, At::Thread(id), delta),
+            (None, Some((path, point))) => step(
+                &order,
+                At::Position {
+                    path,
+                    line: point.row + 1,
+                },
+                delta,
+            ),
+            (None, None) if delta > 0 => order.first(),
+            (None, None) => order.last(),
+        };
+        if let Some(stop) = target.cloned() {
+            self.reveal_thread(&stop.id, &stop.path, window, cx);
+        }
     }
 
     /// Whether the diff shows every file.
@@ -915,6 +998,16 @@ impl Item for ReviewView {
         if self.diff.is_some() {
             return;
         }
+        let this_view = cx.entity();
+        self._thread_subscription = Some(cx.subscribe_in(
+            &this_view,
+            window,
+            |this, _, event: &ReviewViewEvent, window, cx| {
+                if let ReviewViewEvent::ThreadChosen { id, path, .. } = event {
+                    this.reveal_thread(id, path, window, cx);
+                }
+            },
+        ));
         let session = self.session.clone();
         let project = workspace.project().clone();
         let workspace = workspace.weak_handle();

@@ -440,3 +440,29 @@ async fn a_stack_row_switches_the_tab_to_that_pull_request(cx: &mut TestAppConte
         "acme/widgets#1"
     );
 }
+
+#[gpui::test]
+async fn a_refresh_that_shrinks_the_list_clamps_the_selected_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = stacked_data(Checks::default());
+    data.threads = ["one", "two", "three"]
+        .into_iter()
+        .map(|id| {
+            let mut open = crate::store_tests::thread(id);
+            open.id = id.into();
+            open
+        })
+        .collect();
+    let (view, _) = view_with_data(dir.path(), data.clone(), cx);
+    view.update(cx, |view, cx| {
+        view.select_next_thread(cx);
+        view.select_next_thread(cx);
+    });
+    assert_eq!(view.read_with(cx, |view, _| view.selected_thread()), 2);
+
+    data.threads.truncate(1);
+    let session = view.read_with(cx, |view, _| view.session.clone());
+    session.update(cx, |session, cx| session.set_data_for_test(data, cx));
+
+    assert_eq!(view.read_with(cx, |view, _| view.selected_thread()), 0);
+}

@@ -10,10 +10,10 @@
 //!
 //! The column emits [`FileListEvent::FileChosen`] when a file is confirmed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use bongos_review_model::{NoteAnchor, NotesDoc, PrFile, Thread};
+use bongos_review_model::{NoteAnchor, NotesDoc, OUTDATED_THREADS_ONLY, PrFile, Thread};
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     Subscription, Window, div, prelude::*, px, uniform_list,
@@ -22,10 +22,12 @@ use settings::{ReviewFileList, Settings as _};
 use theme::ActiveTheme as _;
 use ui::{Checkbox, ToggleState, h_flex, v_flex};
 
+use crate::collapse::CollapsePolicy;
 use crate::notes_file::{NotesFile, NotesFileEvent};
 use crate::settings::ReviewSettings;
 use crate::state::{OpenFile, ViewState, ViewStateStore, blob_pair};
 use crate::store::{PrSession, PrSessionEvent};
+use crate::thread_blocks::{is_outdated_only, outdated_only_files};
 
 /// The height of a file row, in pixels.
 pub const ROW_HEIGHT: f32 = 28.0;
@@ -49,6 +51,8 @@ pub struct FileRow {
     pub threads: usize,
     /// Local notes on lines of the file.
     pub notes: usize,
+    /// The file left the diff but still has review threads: it is listed for them alone.
+    pub outdated_only: bool,
 }
 
 /// One folder row of the tree.
@@ -146,6 +150,15 @@ pub fn build_rows(
 ) -> Vec<Row> {
     let thread_counts = thread_counts(threads);
     let note_counts = note_counts(notes);
+    // A path with threads that is no longer in the diff is listed too, marked as such.
+    let extra = outdated_only_files(files, threads);
+    let merged: Vec<PrFile>;
+    let files = if extra.is_empty() {
+        files
+    } else {
+        merged = files.iter().cloned().chain(extra).collect();
+        &merged[..]
+    };
     let make = |index: usize, depth: usize| {
         let file = &files[index];
         let (name, dir) = split_path(&file.path);
@@ -157,6 +170,7 @@ pub fn build_rows(
             viewed: state.is_viewed(file),
             threads: thread_counts.get(file.path.as_str()).copied().unwrap_or(0),
             notes: note_counts.get(file.path.as_str()).copied().unwrap_or(0),
+            outdated_only: is_outdated_only(file),
         }
     };
     let mut shown: Vec<usize> = (0..files.len())
@@ -249,7 +263,7 @@ fn emit_node(
 
 /// `+N -M`, or nothing for a binary file.
 pub fn stats_text(file: &PrFile) -> (String, String) {
-    if file.binary {
+    if file.binary || is_outdated_only(file) {
         (String::new(), String::new())
     } else {
         (format!("+{}", file.added), format!("-{}", file.removed))
@@ -285,6 +299,8 @@ pub struct FileList {
     collapsed: BTreeSet<String>,
     selected: Option<String>,
     rows: Vec<Row>,
+    /// Paths whose name matches `review.generated_patterns`: drawn in the placeholder color.
+    generated: HashSet<String>,
     focus_handle: FocusHandle,
     _session_subscription: Subscription,
     notes_subscription: Option<Subscription>,
@@ -322,6 +338,7 @@ impl FileList {
             collapsed: BTreeSet::new(),
             selected: None,
             rows: Vec::new(),
+            generated: HashSet::new(),
             focus_handle: cx.focus_handle(),
             _session_subscription: subscription,
             notes_subscription: None,
@@ -374,6 +391,17 @@ impl FileList {
             ),
             None => Vec::new(),
         };
+        let policy = CollapsePolicy::from_settings(ReviewSettings::get_global(cx));
+        self.generated = self
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::File(file) if policy.is_generated_path(&file.file.path) => {
+                    Some(file.file.path.clone())
+                }
+                _ => None,
+            })
+            .collect();
         if self
             .selected
             .as_ref()
@@ -697,7 +725,9 @@ impl FileList {
             }
             Row::File(file) => {
                 let path = file.file.path.clone();
-                let name_color = if file.viewed {
+                let name_color = if self.generated.contains(&file.file.path) {
+                    colors.text_placeholder
+                } else if file.viewed {
                     colors.text_muted
                 } else {
                     colors.text
@@ -740,6 +770,14 @@ impl FileList {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .child(div().text_color(name_color).child(file.name.clone()))
+                        .when(file.outdated_only, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.text_muted)
+                                    .child(OUTDATED_THREADS_ONLY),
+                            )
+                        })
                         .when(
                             !file.dir.is_empty() && self.state.file_list == ReviewFileList::List,
                             |row| {
