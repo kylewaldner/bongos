@@ -12792,7 +12792,7 @@ mod tests {
             "{default:?}"
         );
         for switches in [(false, true), (true, true), (true, false)] {
-            let page = work_page(false, switches, None);
+            let page = work_page(false, false, switches, None);
             let mut in_confinement = false;
             let mut notes = 0;
             for item in page.items.iter() {
@@ -13326,7 +13326,7 @@ mod task_checks_tests {
     fn work_page_states_the_unconfined_agents_caveat() {
         let caveat = bongos_approvals_model::caveat(true, false).unwrap();
         for switches in [(false, true), (true, true)] {
-            let page = work_page(false, switches, None);
+            let page = work_page(false, false, switches, None);
             assert!(page.items.iter().any(|item| matches!(
                 item,
                 SettingsPageItem::ActionLink(link) if link.title.as_ref() == caveat
