@@ -453,6 +453,16 @@ pub fn violations(
                         ),
                         Some(_) => {}
                     }
+                    let skipped = newly_bypassed(before.unwrap_or(""), after.unwrap_or(""));
+                    if !skipped.is_empty() {
+                        report(
+                            None,
+                            format!(
+                                "{why}: now bypassed by a route to an end: {}",
+                                skipped.join(", ")
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -531,10 +541,37 @@ fn differing(
 
 /// Whether a route edit from `old` to `new` leaves a gate or the merge node, reached from the
 /// start node in `old`, no longer reached (or no longer a gate or the merge node, or deleted).
-/// Adding routes or nodes is never a skip. Fails closed: `true` when `new` does not parse; when
-/// `old` does not parse there is nothing known to protect, so `false`.
+/// It also reports a route edit after which some path from the start node to a success end avoids
+/// a gate or the merge node that the paths of `old` all went through. A path that already avoided
+/// the node in `old` is not newly reported, and an end that is not a success end never counts.
+/// Adding routes or nodes that keep every success path through them is not a skip. Fails closed:
+/// `true` when `new` does not parse; when `old` does not parse there is nothing known to protect,
+/// so `false`.
 pub fn skips_gate_or_merge(old: &str, new: &str) -> bool {
-    unreached(old, new).is_none_or(|lost| !lost.is_empty())
+    let Some(lost) = unreached(old, new) else {
+        return true;
+    };
+    !lost.is_empty() || bypasses(old, new)
+}
+
+/// Whether `new` has a start-to-success-end path that avoids a gate or merge node which `old` had
+/// no such path around.
+fn bypasses(old: &str, new: &str) -> bool {
+    !newly_bypassed(old, new).is_empty()
+}
+
+/// The gate and merge nodes that some success path of `new` avoids and no success path of `old`
+/// did, sorted. Empty when either side does not parse.
+fn newly_bypassed(old: &str, new: &str) -> Vec<String> {
+    let (Ok(old), Ok(new)) = (parse_toml(old), parse_toml(new)) else {
+        return Vec::new();
+    };
+    let already = Graph::of(&old).bypassed();
+    Graph::of(&new)
+        .bypassed()
+        .into_iter()
+        .filter(|name| !already.contains(name))
+        .collect()
 }
 
 /// The gate and merge nodes `new` loses, sorted; `None` when `new` does not parse.
@@ -578,6 +615,7 @@ impl GraphNode {
 struct Graph {
     start: Option<String>,
     nodes: BTreeMap<String, GraphNode>,
+    success_ends: BTreeSet<String>,
 }
 
 impl Graph {
@@ -611,7 +649,53 @@ impl Graph {
                 );
             }
         }
-        Self { start, nodes }
+        let mut success_ends = BTreeSet::new();
+        if let Some(Value::Table(table)) = document.get("ends") {
+            for (name, end) in table {
+                if end.get("kind").and_then(Value::as_str) == Some("success") {
+                    success_ends.insert(name.clone());
+                }
+            }
+        }
+        Self {
+            start,
+            nodes,
+            success_ends,
+        }
+    }
+
+    /// The reached gate and merge nodes that some start-to-success-end path avoids.
+    fn bypassed(&self) -> BTreeSet<String> {
+        self.reached()
+            .into_iter()
+            .filter(|name| {
+                self.nodes
+                    .get(name)
+                    .is_some_and(|node| node.role() != (false, false))
+            })
+            .filter(|name| self.success_without(name))
+            .collect()
+    }
+
+    /// Whether a success end is reached from the start node without passing through `avoid`.
+    fn success_without(&self, avoid: &str) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut queue: VecDeque<&str> = self.start.iter().map(String::as_str).collect();
+        while let Some(name) = queue.pop_front() {
+            if name == avoid {
+                continue;
+            }
+            if self.success_ends.contains(name) {
+                return true;
+            }
+            let Some(node) = self.nodes.get(name) else {
+                continue;
+            };
+            if seen.insert(name) {
+                queue.extend(node.targets.iter().map(String::as_str));
+            }
+        }
+        false
     }
 
     /// The nodes reached from the start node.
