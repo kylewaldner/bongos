@@ -6,6 +6,7 @@
 
 mod actions;
 pub mod description;
+pub mod diff;
 pub mod files;
 pub mod gh;
 pub mod notes_file;
@@ -42,6 +43,8 @@ pub fn init(cx: &mut gpui::App) {
 mod actions_tests;
 #[cfg(test)]
 mod description_tests;
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
