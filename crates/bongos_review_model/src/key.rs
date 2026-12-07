@@ -63,7 +63,7 @@ impl TryFrom<RawPrKey> for PrKey {
 }
 
 impl PrKey {
-    fn from_parts(owner: &str, repo: &str, number: u64) -> Result<Self, PrRefError> {
+    pub(crate) fn from_parts(owner: &str, repo: &str, number: u64) -> Result<Self, PrRefError> {
         if !valid_owner(owner) {
             return Err(PrRefError::InvalidOwner);
         }

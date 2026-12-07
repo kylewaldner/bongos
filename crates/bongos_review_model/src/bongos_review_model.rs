@@ -1,13 +1,29 @@
 //! The model of review mode: pull request references and the ref names that may reach a git
 //! refspec ([`key`]), the pull request data read from GitHub ([`types`]) and the clock that
-//! ages and timestamps read ([`clock`]). Pure data and functions; no UI, no processes and no
+//! ages and timestamps read ([`clock`]), and the GitHub contract with the `gh` command lines
+//! that carry it out ([`github`]), the readers of GitHub's answers ([`github_parse`]) and a
+//! scripted GitHub for tests ([`fake`]). Pure data and functions; no UI, no processes and no
 //! file access.
 
 pub mod clock;
+pub mod fake;
+pub mod github;
+pub mod github_parse;
 pub mod key;
 pub mod types;
 
 pub use clock::{Clock, FakeClock, SystemClock};
+pub use fake::{FakeGitHub, RecordedWrite};
+pub use github::{
+    GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, auth_status_request, classify,
+    classify_spawn_error, fetch_pr_request, fetch_stack_requests, fetch_threads_request,
+    new_thread_request, percent_encode_query_value, pr_comment_request, reply_request,
+    set_resolved_request, submit_review_request,
+};
+pub use github_parse::{
+    GHOST, Operation, ParseCause, ParseError, ResolvedThread, graphql_data, parse_pr, parse_reply,
+    parse_set_resolved, parse_stack, parse_threads,
+};
 pub use key::{ACCEPTED_FORMS, PrKey, PrRefError, RefName, RefNameError, parse_pr_ref};
 pub use types::{
     Checks, ChecksState, Comment, FileStatus, PrFile, PrState, PullRequest, Side, StackEntry,
@@ -16,6 +32,12 @@ pub use types::{
 
 #[cfg(test)]
 mod clock_tests;
+#[cfg(test)]
+mod fake_tests;
+#[cfg(test)]
+mod github_parse_tests;
+#[cfg(test)]
+mod github_tests;
 #[cfg(test)]
 mod key_tests;
 #[cfg(test)]
