@@ -416,6 +416,53 @@ fn a_copy_recorded_through_a_link_is_protected_at_its_real_path_too() {
     assert_eq!(output, HookOutput::default());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_copy_recorded_through_a_link_allows_edits_through_either_form_only() {
+    let heal = Heal::new();
+    let link = heal.root.path().join("link");
+    std::os::unix::fs::symlink(heal.copy(), &link).unwrap();
+    let run = PolicyRun {
+        working_copy: Some(link.clone()),
+        ..heal.run(StartedBy::Healer)
+    };
+    let real = fs::canonicalize(heal.copy()).unwrap();
+    for copy in [&real, &link] {
+        let prompt = copy.join("definitions/workflows/flow/work.md");
+        let output = heal.hook_of(&run, "Edit", edit(&prompt, "Do the work.", "Do it well."));
+        assert_eq!(output, HookOutput::default(), "{}", prompt.display());
+    }
+    let file = real.join("definitions/workflows/flow/workflow.toml");
+    let output = heal.hook_of(
+        &run,
+        "Edit",
+        edit(&file, "max_turns = 10", "max_turns = 50"),
+    );
+    assert_eq!(output, refused(HEALER_PROTECTED, PROTECTED_MESSAGE));
+
+    let elsewhere = real.parent().unwrap().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("notes.md"), "x\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, heal.copy().join("escape")).unwrap();
+    let escapes = [
+        elsewhere.join("notes.md"),
+        real.join("../elsewhere/notes.md"),
+        link.join("../elsewhere/notes.md"),
+        real.join("escape/notes.md"),
+        link.join("escape/notes.md"),
+    ];
+    for path in escapes {
+        let output = heal.hook_of(&run, "Edit", edit(&path, "x", "y"));
+        assert_eq!(output.code, 2, "{}", path.display());
+        assert!(
+            output.stderr.contains(HEALER_OUTSIDE_COPY),
+            "{}: {}",
+            path.display(),
+            output.stderr
+        );
+    }
+}
+
 #[test]
 fn repository_data_and_tool_configuration_in_the_copy_are_refused() {
     let heal = Heal::new();

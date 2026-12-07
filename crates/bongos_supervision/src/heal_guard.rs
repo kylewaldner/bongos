@@ -241,7 +241,10 @@ fn outside_rule(copy: Option<&Path>) -> Rule {
         Some(copy) => rule(
             HEALER_OUTSIDE_COPY,
             Match {
-                edit_outside: vec![copy.to_string_lossy().into_owned()],
+                edit_outside: copy_forms(copy)
+                    .iter()
+                    .map(|form| form.to_string_lossy().into_owned())
+                    .collect(),
                 ..Match::default()
             },
             format!(
