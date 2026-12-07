@@ -52,8 +52,6 @@ pub(crate) struct OpenInput {
     view: Entity<NoteInputView>,
     block: CustomBlockId,
     kind: InputKind,
-    /// The index of the note being edited; its block is not shown meanwhile.
-    edit_index: Option<usize>,
     _subscription: Subscription,
 }
 
@@ -288,14 +286,15 @@ impl DiffSurface {
         let doc = notes.read(cx).doc();
         let snapshot = self.multibuffer.read(cx).snapshot(cx);
         let rows = RowMap::new(&snapshot);
-        let editing = self
-            .notes_ui
-            .input
-            .as_ref()
-            .and_then(|input| input.edit_index);
+        // The note being edited has no block meanwhile; it is found by its identity, not by its
+        // position in the list.
+        let editing = match self.notes_ui.input.as_ref().map(|input| &input.kind) {
+            Some(InputKind::Edit(target)) => Some(target.clone()),
+            _ => None,
+        };
         let mut blocks = Vec::new();
         for (index, note) in doc.notes().iter().enumerate() {
-            if Some(index) == editing {
+            if editing.is_some() && doc.note_ref(index) == editing {
                 continue;
             }
             let stale = effective_status(note) == NoteStatus::Stale;
@@ -341,7 +340,8 @@ impl DiffSurface {
     }
 
     /// `review: add note`: opens an editor block under the cursor line (or the last line of the
-    /// selection). Gives whether one opened.
+    /// selection). Gives whether one opened; with an editor already open (an add or an edit) it
+    /// only moves the focus back to that editor and gives `false`.
     pub fn add_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !matches!(self.shown, Shown::Diff) {
             return false;
@@ -374,20 +374,13 @@ impl DiffSurface {
             anchor,
             snippet: Some(lines.snippet),
         };
-        self.open_input(
-            InputKind::Add(target),
-            title,
-            "",
-            placement,
-            None,
-            window,
-            cx,
-        );
+        self.open_input(InputKind::Add(target), title, "", placement, window, cx);
         true
     }
 
     /// `review: add pr note`: opens an editor block at the top of the file for a note on the whole
-    /// pull request. Gives whether one opened.
+    /// pull request. Gives whether one opened; with an editor already open it only moves the focus
+    /// back to that editor and gives `false`.
     pub fn add_pr_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !matches!(self.shown, Shown::Diff) {
             return false;
@@ -405,7 +398,6 @@ impl DiffSurface {
             "new note on the pull request".to_string(),
             "",
             placement,
-            None,
             window,
             cx,
         );
@@ -485,7 +477,6 @@ impl DiffSurface {
             title,
             note.body(),
             placement,
-            Some(index),
             window,
             cx,
         );
@@ -516,7 +507,6 @@ impl DiffSurface {
         title: String,
         text: &str,
         placement: BlockPlacement<Anchor>,
-        edit_index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -550,14 +540,14 @@ impl DiffSurface {
                 }
             });
         let handle = gpui::Focusable::focus_handle(view.read(cx), cx);
+        let editing = matches!(kind, InputKind::Edit(_));
         self.notes_ui.input = Some(OpenInput {
             view,
             block,
             kind,
-            edit_index,
             _subscription: subscription,
         });
-        if edit_index.is_some() {
+        if editing {
             self.rebuild_note_blocks(cx);
         }
         window.focus(&handle, cx);
@@ -572,7 +562,7 @@ impl DiffSurface {
         let rhs = self.editor.read(cx).rhs_editor().clone();
         let ids: HashSet<CustomBlockId> = [input.block].into_iter().collect();
         rhs.update(cx, |editor, cx| editor.remove_blocks(ids, None, cx));
-        if input.edit_index.is_some() {
+        if matches!(input.kind, InputKind::Edit(_)) {
             self.rebuild_note_blocks(cx);
         }
         let handle = gpui::Focusable::focus_handle(self, cx);

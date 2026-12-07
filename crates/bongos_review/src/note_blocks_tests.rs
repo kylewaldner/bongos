@@ -88,7 +88,7 @@ fn parse_one(text: &str) -> NoteBlockData {
 }
 
 #[test]
-fn a_checked_note_has_the_agent_badge_the_verdict_row_and_all_three_hints() {
+fn a_checked_note_has_the_agent_badge_the_verdict_row_and_the_edit_hint() {
     let hash = bongos_review_model::body_hash("tax is rounded per line");
     let data = parse_one(&CHECKED.replace("CHECKED_HASH", &hash));
     assert_eq!(data.status, NoteStatus::Checked);
@@ -99,10 +99,7 @@ fn a_checked_note_has_the_agent_badge_the_verdict_row_and_all_three_hints() {
         data.verdict.as_deref(),
         Some("confirmed, tax rounds per line.")
     );
-    assert_eq!(
-        data.hints(),
-        [("e", "edit"), ("d", "discard"), ("s", "post as thread")]
-    );
+    assert_eq!(data.hints(), [("e", "edit")]);
     assert_eq!(data.height(), 4, "header, text, verdict and hints");
     assert!(!data.struck());
 }
@@ -141,12 +138,12 @@ fn each_state_has_its_badge_tone_and_hints() {
         (stale.badge().as_str(), stale.tone()),
         ("note, stale", BadgeTone::Stale)
     );
-    assert_eq!(stale.hints(), [("e", "edit"), ("d", "discard")]);
+    assert_eq!(stale.hints(), [("e", "edit")]);
 
     let discarded = note("discarded", line);
     assert_eq!(discarded.badge(), "note, discarded");
     assert!(discarded.struck());
-    assert_eq!(discarded.hints(), [("d", "remove")]);
+    assert!(discarded.hints().is_empty());
 
     let pr_note = note("draft", "pr");
     assert_eq!(

@@ -129,15 +129,11 @@ impl NoteBlockData {
         }
     }
 
-    /// The keys that act on the note, as `(key, what it does)`.
+    /// The keys that act on the note now, as `(key, what it does)`; only keys that are bound.
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         match self.status {
-            NoteStatus::Draft | NoteStatus::Checked => {
-                vec![("e", "edit"), ("d", "discard"), ("s", "post as thread")]
-            }
-            NoteStatus::Stale => vec![("e", "edit"), ("d", "discard")],
-            NoteStatus::Discarded => vec![("d", "remove")],
-            NoteStatus::Posting(_) | NoteStatus::Posted(_) => Vec::new(),
+            NoteStatus::Draft | NoteStatus::Checked | NoteStatus::Stale => vec![("e", "edit")],
+            NoteStatus::Discarded | NoteStatus::Posting(_) | NoteStatus::Posted(_) => Vec::new(),
         }
     }
 
