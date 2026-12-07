@@ -11,20 +11,27 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use bongos_review_model::{PrFile, PrKey};
+use bongos_review_model::{OUTDATED_THREADS_ONLY, PrFile, PrKey, Thread};
 use buffer_diff::BufferDiff;
 use editor::actions::ExpandExcerpts;
+use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId};
 use editor::scroll::Autoscroll;
-use editor::{MultiBuffer, SelectionEffects, SplittableEditor, multibuffer_context_lines};
+use editor::{
+    HighlightKey, MultiBuffer, RowHighlightOptions, SelectionEffects, SplittableEditor,
+    multibuffer_context_lines,
+};
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use git::repository::{RepoPath, is_binary_content};
 use git_ui::blob_diff::{GitBlob, build_buffer, build_buffer_diff};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
 };
 use language::{Buffer, BufferId, Capability, OffsetRangeExt as _, Point};
 use multi_buffer::PathKey;
@@ -43,6 +50,9 @@ use crate::store::PrSession;
 use crate::surface::{
     HunkSummary, RevealError, RevealTarget, Side, hunk_summaries, left_line_to_head,
 };
+use crate::thread_blocks::{
+    BlockSpot, ThreadBlockPlan, is_outdated_only, plan_blocks, render_thread_block,
+};
 
 /// The key context of the diff: the keys that act on the diff are bound under it, not under
 /// `ReviewInput`, the context of the editors that are typed in.
@@ -53,6 +63,12 @@ pub const MAX_BLOB_BYTES: u64 = 5 * 1024 * 1024;
 
 /// The height of the file header, in pixels.
 pub const HEADER_HEIGHT: f32 = 34.0;
+
+/// The line height of the thread blocks of an outdated-threads-only file, in pixels.
+const THREADS_ONLY_LINE_HEIGHT: f32 = 22.0;
+
+/// Marks the rows of the collapsed-file placeholder lines for the row highlight.
+struct PlaceholderRow;
 
 /// What a blob gave, as the diff uses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +192,8 @@ pub(crate) enum Shown {
     Loading,
     Notice(SharedString),
     Diff,
+    /// The file left the diff: only its threads are shown.
+    ThreadsOnly,
 }
 
 /// Where a file of the all-files diff stands.
@@ -215,6 +233,8 @@ struct Loaded {
     hunks: Vec<HunkSummary>,
     /// Whether the excerpt is a placeholder line and not the diff.
     placeholder: bool,
+    /// The text of the base side, to anchor outdated threads on the removed side.
+    base: String,
 }
 
 /// The diff of the open file, or of every file.
@@ -232,6 +252,12 @@ pub struct DiffSurface {
     keys: HashMap<String, PathKey>,
     buffer_paths: HashMap<BufferId, String>,
     pending_reveal: Option<RevealTarget>,
+    /// A thread to scroll to once its file is loaded.
+    pending_thread: Option<String>,
+    /// The blocks of each file's threads: the thread and its block.
+    thread_blocks: HashMap<String, Vec<(String, CustomBlockId)>>,
+    /// The plan each thread's block was made from, by thread id.
+    thread_plans: HashMap<String, ThreadBlockPlan>,
     loads: HashMap<String, Task<()>>,
     load: Task<()>,
     eager: Task<()>,
@@ -289,6 +315,9 @@ impl DiffSurface {
             keys: HashMap::new(),
             buffer_paths: HashMap::new(),
             pending_reveal: None,
+            pending_thread: None,
+            thread_blocks: HashMap::new(),
+            thread_plans: HashMap::new(),
             loads: HashMap::new(),
             load: Task::ready(()),
             eager: Task::ready(()),
@@ -312,6 +341,26 @@ impl DiffSurface {
             key: session.key().clone(),
             repository: session.repository().cloned(),
         })
+    }
+
+    /// The session the surface shows.
+    pub fn session(&self) -> &Entity<PrSession> {
+        &self.session
+    }
+
+    /// How many thread blocks the editor holds for `path`.
+    pub fn thread_block_count(&self, path: &str) -> usize {
+        self.thread_blocks.get(path).map_or(0, Vec::len)
+    }
+
+    /// The plan of the block of thread `id`, when it has one in the editor.
+    pub fn thread_plan(&self, id: &str) -> Option<&ThreadBlockPlan> {
+        self.thread_plans.get(id)
+    }
+
+    /// Whether only the threads of the open file are shown, because it left the diff.
+    pub fn shows_threads_only(&self) -> bool {
+        matches!(self.shown, Shown::ThreadsOnly)
     }
 
     /// The path of the open file.
@@ -374,6 +423,11 @@ impl DiffSurface {
     /// Opens `file`: reads its two blobs (only now) and shows its diff. A file opened before the
     /// last one finished loading replaces it.
     pub fn open_file(&mut self, file: PrFile, window: &mut Window, cx: &mut Context<Self>) {
+        if is_outdated_only(&file) {
+            self.show_threads_only(&file.path, cx);
+            return;
+        }
+        self.pending_thread = None;
         self.begin(&file, cx);
         let source = self.source(cx);
         self.load = cx.spawn_in(window, async move |this, cx| {
@@ -391,6 +445,7 @@ impl DiffSurface {
                 log::warn!("could not show the diff: {error:#}");
                 this.update(cx, |this, cx| {
                     this.clear_excerpts(cx);
+                    this.pending_thread = None;
                     this.shown =
                         Shown::Notice(format!("(could not load this file: {error})").into());
                     cx.notify();
@@ -407,6 +462,7 @@ impl DiffSurface {
         self.load = Task::ready(());
         self.clear_excerpts(cx);
         self.notes_ui = NotesUi::default();
+        self.pending_thread = None;
         self.path = None;
         self.shown = Shown::Nothing;
         cx.notify();
@@ -419,8 +475,18 @@ impl DiffSurface {
         cx.notify();
     }
 
+    /// Shows the threads of `path` alone: the file is no longer in the diff.
+    fn show_threads_only(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.clear_excerpts(cx);
+        self.pending_thread = None;
+        self.path = Some(path.to_string());
+        self.shown = Shown::ThreadsOnly;
+        cx.notify();
+    }
+
     fn clear_excerpts(&mut self, cx: &mut Context<Self>) {
         self.drop_note_blocks(cx);
+        self.clear_thread_blocks(cx);
         self.diff = None;
         self.all = None;
         self.eager = Task::ready(());
@@ -431,6 +497,59 @@ impl DiffSurface {
             self.editor
                 .update(cx, |editor, cx| editor.remove_excerpts_for_path(key, cx));
         }
+        self.style_placeholders(cx);
+    }
+
+    fn clear_thread_blocks(&mut self, cx: &mut Context<Self>) {
+        self.thread_plans.clear();
+        let ids: Vec<CustomBlockId> = self
+            .thread_blocks
+            .drain()
+            .flat_map(|(_, blocks)| blocks.into_iter().map(|(_, id)| id))
+            .collect();
+        if !ids.is_empty() {
+            let editor = self.editor.read(cx).rhs_editor().clone();
+            editor.update(cx, |editor, cx| {
+                editor.remove_blocks(ids.into_iter().collect(), None, cx)
+            });
+        }
+    }
+
+    /// Draws the placeholder lines of collapsed and not yet loaded files as the design has them:
+    /// muted text on the panel background.
+    fn style_placeholders(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx).rhs_editor().clone();
+        let multibuffer = self.multibuffer.clone();
+        let mut ranges = Vec::new();
+        for loaded in self.loaded.values().filter(|loaded| loaded.placeholder) {
+            let max = loaded.buffer.read(cx).max_point();
+            let multibuffer = multibuffer.read(cx);
+            if let (Some(start), Some(end)) = (
+                multibuffer.buffer_point_to_anchor(&loaded.buffer, Point::zero(), cx),
+                multibuffer.buffer_point_to_anchor(&loaded.buffer, max, cx),
+            ) {
+                ranges.push(start..end);
+            }
+        }
+        let muted = HighlightStyle {
+            color: Some(cx.theme().colors().text_muted),
+            ..Default::default()
+        };
+        editor.update(cx, |editor, cx| {
+            editor.clear_row_highlights::<PlaceholderRow>();
+            editor.clear_highlights(HighlightKey::Editor, cx);
+            for range in &ranges {
+                editor.highlight_rows::<PlaceholderRow>(
+                    range.clone(),
+                    |cx| cx.theme().colors().panel_background,
+                    RowHighlightOptions::default(),
+                    cx,
+                );
+            }
+            if !ranges.is_empty() {
+                editor.highlight_text(HighlightKey::Editor, ranges, muted, cx);
+            }
+        });
     }
 
     /// Shows the diff of `file` between the sides of `pair`. The returned task finishes when the
@@ -584,8 +703,11 @@ impl DiffSurface {
                 buffer,
                 hunks: summaries,
                 placeholder,
+                base: base_text.to_string(),
             },
         );
+        self.style_placeholders(cx);
+        self.sync_thread_blocks(&path, cx);
         self.shown = Shown::Diff;
         if let Some(all) = &mut self.all {
             all.states.insert(path.clone(), done);
@@ -601,7 +723,183 @@ impl DiffSurface {
             log::warn!("could not reveal {path}: {error}");
         }
         self.rebuild_note_blocks(cx);
+        self.take_pending_thread(&path, window, cx);
         cx.notify();
+    }
+
+    /// Makes the thread blocks of `path` again from the threads of the session and the text of
+    /// the file: one block per thread, none dropped. A file that is not shown as a diff has none.
+    fn sync_thread_blocks(&mut self, path: &str, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx).rhs_editor().clone();
+        if let Some(old) = self.thread_blocks.remove(path) {
+            for (id, _) in &old {
+                self.thread_plans.remove(id);
+            }
+            let ids = old.into_iter().map(|(_, id)| id).collect();
+            editor.update(cx, |editor, cx| editor.remove_blocks(ids, None, cx));
+        }
+        let Some(loaded) = self.loaded.get(path).filter(|loaded| !loaded.placeholder) else {
+            return;
+        };
+        let Some(data) = self.session.read(cx).data() else {
+            return;
+        };
+        let threads: Vec<Thread> = data
+            .threads
+            .iter()
+            .filter(|thread| thread.path == path)
+            .cloned()
+            .collect();
+        if threads.is_empty() {
+            return;
+        }
+        let buffer = loaded.buffer.clone();
+        let hunks = loaded.hunks.clone();
+        let head = buffer.read(cx).text();
+        let files: Vec<_> = data
+            .files
+            .iter()
+            .filter(|file| file.path == path)
+            .cloned()
+            .collect();
+        let plans = plan_blocks(&threads, &files, |_| (head.as_str(), loaded.base.as_str()));
+        let now = SystemTime::now();
+        let multibuffer = self.multibuffer.clone();
+        let max_row = buffer.read(cx).max_point().row;
+        let first_hunk_row = hunks
+            .first()
+            .map_or(0, |hunk| hunk.new_range.start.saturating_sub(1));
+        let mut blocks = Vec::new();
+        let mut planned = Vec::new();
+        for (thread, plan) in threads.into_iter().zip(plans) {
+            let (row, above) = match &plan.spot {
+                BlockSpot::Line {
+                    line,
+                    side: Side::Right,
+                } => (line.saturating_sub(1), false),
+                BlockSpot::Line {
+                    line,
+                    side: Side::Left,
+                } => (left_line_to_head(&hunks, *line).saturating_sub(1), true),
+                BlockSpot::FileTop | BlockSpot::FileOnly => (0, true),
+            };
+            // A line outside every excerpt falls back to the first hunk, then to the top: the
+            // thread is never left without a block.
+            let anchor = [row.min(max_row), first_hunk_row.min(max_row), 0]
+                .into_iter()
+                .find_map(|row| {
+                    multibuffer
+                        .read(cx)
+                        .buffer_point_to_anchor(&buffer, Point::new(row, 0), cx)
+                })
+                .unwrap_or_else(|| {
+                    log::warn!("no place for the thread {} in {path}", plan.thread_id);
+                    multi_buffer::Anchor::Min
+                });
+            let block_plan = plan.clone();
+            blocks.push(BlockProperties {
+                placement: if above {
+                    BlockPlacement::Above(anchor)
+                } else {
+                    BlockPlacement::Below(anchor)
+                },
+                height: Some(plan.rows),
+                style: BlockStyle::Flex,
+                render: Arc::new(move |cx| {
+                    let line_height = cx.line_height;
+                    render_thread_block(&thread, &block_plan, now, line_height, &*cx.app)
+                }),
+                priority: 0,
+            });
+            planned.push(plan);
+        }
+        let ids = editor.update(cx, |editor, cx| editor.insert_blocks(blocks, None, cx));
+        let mut made = Vec::new();
+        for (plan, id) in planned.into_iter().zip(ids) {
+            made.push((plan.thread_id.clone(), id));
+            self.thread_plans.insert(plan.thread_id.clone(), plan);
+        }
+        self.thread_blocks.insert(path.to_string(), made);
+    }
+
+    /// Makes the thread blocks of every shown file again, after the session's threads changed.
+    pub fn refresh_thread_blocks(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.loaded.keys().cloned().collect();
+        for path in paths {
+            self.sync_thread_blocks(&path, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the thread `thread_id` of `file`: loads the file when it is not loaded (the cursor
+    /// moves when it is), puts the cursor on the line of the thread's block, scrolls there and
+    /// focuses the diff. A file that left the diff shows its threads alone.
+    pub fn reveal_thread(
+        &mut self,
+        file: PrFile,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_outdated_only(&file) {
+            if self.path.as_deref() != Some(file.path.as_str()) || !self.shows_threads_only() {
+                self.show_threads_only(&file.path, cx);
+            }
+            return;
+        }
+        let path = file.path.clone();
+        let shown = self
+            .loaded
+            .get(&path)
+            .is_some_and(|loaded| !loaded.placeholder);
+        if shown {
+            self.pending_thread = Some(thread_id.to_string());
+            self.take_pending_thread(&path, window, cx);
+            return;
+        }
+        if let Some(FileState::Notice(_)) = self.file_state(&path) {
+            return;
+        }
+        if self.all.is_some() {
+            self.load_file(&path, window, cx);
+        } else if self.path.as_deref() != Some(path.as_str()) {
+            // `open_file` forgets the pending thread: set it after. The load keeps it.
+            self.open_file(file, window, cx);
+        }
+        self.pending_thread = Some(thread_id.to_string());
+    }
+
+    /// The thread waiting for its file to load.
+    #[cfg(test)]
+    pub(crate) fn pending_thread(&self) -> Option<&str> {
+        self.pending_thread.as_deref()
+    }
+
+    /// Scrolls to the pending thread when it belongs to `path`, whose blocks are made.
+    fn take_pending_thread(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = self
+            .pending_thread
+            .as_deref()
+            .and_then(|id| self.thread_plans.get(id))
+            .filter(|plan| plan.path == path)
+            .cloned()
+        else {
+            return;
+        };
+        self.pending_thread = None;
+        let (line, side) = match plan.spot {
+            BlockSpot::Line { line, side } => (Some(line), side),
+            BlockSpot::FileTop | BlockSpot::FileOnly => (None, Side::Right),
+        };
+        let target = RevealTarget {
+            file: plan.path,
+            line,
+            side,
+            hunk: None,
+        };
+        if let Err(error) = self.place_cursor(&target, window, cx) {
+            log::warn!("could not reveal the thread: {error}");
+        }
     }
 
     /// Shows every file of `files`, in order, in the one editor. Each file starts as a placeholder
@@ -616,6 +914,7 @@ impl DiffSurface {
         cx: &mut Context<Self>,
     ) {
         self.clear_excerpts(cx);
+        self.pending_thread = None;
         self.load = Task::ready(());
         self.path = None;
         self.shown = Shown::Diff;
@@ -907,6 +1206,19 @@ impl DiffSurface {
             Some(all) => format!("all files ({})", all.files.len()),
             None => self.path.clone().unwrap_or_default(),
         };
+        let outdated = self.path.as_deref().map_or(0, |path| {
+            self.session.read(cx).data().map_or(0, |data| {
+                data.threads
+                    .iter()
+                    .filter(|thread| thread.path == path && thread.outdated)
+                    .count()
+            })
+        });
+        let tail = if self.shows_threads_only() {
+            OUTDATED_THREADS_ONLY
+        } else {
+            "unified"
+        };
         h_flex()
             .h(px(HEADER_HEIGHT))
             .flex_none()
@@ -927,7 +1239,53 @@ impl DiffSurface {
                     .child(title),
             )
             .child(div().flex_1())
-            .child(div().text_color(colors.text_muted).child("unified"))
+            .when(outdated > 0, |bar| {
+                let color = cx.theme().status().warning;
+                bar.child(
+                    div()
+                        .px(px(6.))
+                        .rounded(px(9.))
+                        .bg(color.opacity(0.16))
+                        .text_color(color)
+                        .text_xs()
+                        .child(if outdated == 1 {
+                            "1 outdated thread".to_string()
+                        } else {
+                            format!("{outdated} outdated threads")
+                        }),
+                )
+            })
+            .child(div().text_color(colors.text_muted).child(tail))
+    }
+}
+
+impl DiffSurface {
+    /// The threads of the open file alone, for a file that left the diff.
+    fn render_threads_only(&self, cx: &App) -> gpui::Div {
+        let path = self.path.clone().unwrap_or_default();
+        let threads: Vec<Thread> = self
+            .session
+            .read(cx)
+            .data()
+            .map(|data| {
+                data.threads
+                    .iter()
+                    .filter(|thread| thread.path == path)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let plans = plan_blocks(&threads, &[], |_| ("", ""));
+        let now = SystemTime::now();
+        let line_height = px(THREADS_ONLY_LINE_HEIGHT);
+        let mut list = v_flex()
+            .id("review-threads-only")
+            .size_full()
+            .overflow_y_scroll();
+        for (thread, plan) in threads.iter().zip(&plans) {
+            list = list.child(render_thread_block(thread, plan, now, line_height, cx));
+        }
+        div().size_full().child(list)
     }
 }
 
@@ -945,6 +1303,7 @@ impl Render for DiffSurface {
                 .text_color(colors.text_muted)
                 .child(text.clone()),
             Shown::Diff => div().size_full().child(self.editor.clone()),
+            Shown::ThreadsOnly => self.render_threads_only(cx),
         };
         let mut surface = v_flex()
             .key_context(KEY_CONTEXT)

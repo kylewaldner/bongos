@@ -101,3 +101,22 @@ fn the_selection_stays_inside_the_list_and_resets_with_the_filter() {
     list.select_next(0);
     assert_eq!(list.selected, 0);
 }
+
+#[test]
+fn a_shorter_list_clamps_the_selected_row() {
+    let mut list = ThreadsList {
+        selected: 4,
+        ..ThreadsList::default()
+    };
+
+    list.clamp(3);
+    assert_eq!(list.selected, 2);
+
+    // A list that did not shrink below the row keeps it.
+    list.clamp(10);
+    assert_eq!(list.selected, 2);
+
+    // An empty list leaves the first row selected.
+    list.clamp(0);
+    assert_eq!(list.selected, 0);
+}
