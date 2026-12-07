@@ -10,7 +10,7 @@ use bongos_review_model::{
 use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext};
 use settings::{ReviewLayout, SettingsStore};
 
-use crate::objects::ObjectStore;
+use crate::objects::{DiffBase, ObjectStore};
 use crate::state::ViewStateStore;
 use crate::store::{PrData, ReviewStore};
 use crate::store_tests::{TASK, pull_request};
@@ -438,6 +438,34 @@ async fn a_stack_row_switches_the_tab_to_that_pull_request(cx: &mut TestAppConte
     assert_eq!(
         view.read_with(cx, |view, cx| view.row(cx).pr),
         "acme/widgets#1"
+    );
+}
+
+#[gpui::test]
+async fn a_cached_session_takes_the_base_of_the_task_when_switched_to(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, _) = view_with_data(dir.path(), data_with_threads(), cx);
+    let own_key = view.read_with(cx, |view, cx| view.key(cx));
+    let parent_key = parent().key;
+    let base = |view: &Entity<ReviewView>, cx: &mut TestAppContext| {
+        view.read_with(cx, |view, cx| view.session.read(cx).diff_base())
+    };
+
+    view.update(cx, |view, cx| view.toggle_trunk_diff(cx));
+    assert_eq!(base(&view, cx), DiffBase::Trunk);
+    view.update(cx, |view, cx| view.switch_pr(parent_key.clone(), cx))
+        .unwrap();
+    view.update(cx, |view, cx| view.toggle_trunk_diff(cx));
+    assert_eq!(base(&view, cx), DiffBase::Own);
+
+    view.update(cx, |view, cx| view.switch_pr(own_key, cx))
+        .unwrap();
+
+    assert!(!view.read_with(cx, |view, _| view.trunk_diff()));
+    assert_eq!(
+        base(&view, cx),
+        DiffBase::Own,
+        "the cached session follows the task's base"
     );
 }
 

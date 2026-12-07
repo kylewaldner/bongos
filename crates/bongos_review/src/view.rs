@@ -439,9 +439,7 @@ impl ReviewView {
         };
         this.sync_description_markdown(cx);
         this.refresh_strip(cx);
-        if this.state.trunk_diff {
-            this.apply_diff_base(cx);
-        }
+        this.apply_diff_base(cx);
         let task_id = this.task_id.clone();
         ReviewSurface::register(&task_id, cx.weak_entity(), cx);
         this
@@ -531,9 +529,8 @@ impl ReviewView {
         self.threads_list = ThreadsList::default();
         self.current_thread = None;
         self.sync_description_markdown(cx);
-        if self.state.trunk_diff {
-            self.apply_diff_base(cx);
-        }
+        // Sessions are cached per pull request, the base is per task: the cached one may differ.
+        self.apply_diff_base(cx);
         cx.emit(ReviewViewEvent::LayoutChanged);
         cx.emit(ReviewViewEvent::Updated);
         cx.notify();
@@ -1085,6 +1082,22 @@ impl ReviewView {
     /// The head moved: marks the changed files in the list and asks for the diff to be built
     /// again.
     fn note_head_moved(&mut self, moved: HeadMoved, cx: &mut gpui::Context<Self>) {
+        // A second move before the diff is built again adds to the first: the banner keeps the
+        // sha the tab last showed, and the marks of the earlier move stay.
+        let moved = match self.head_moved.take() {
+            Some(first) => {
+                let mut changed_files = first.changed_files;
+                changed_files.extend(moved.changed_files);
+                changed_files.sort();
+                changed_files.dedup();
+                HeadMoved {
+                    old: first.old,
+                    new: moved.new,
+                    changed_files,
+                }
+            }
+            None => moved,
+        };
         let paths = moved.changed_files.clone();
         self.files
             .update(cx, |files, cx| files.set_changed(&paths, cx));
@@ -1132,16 +1145,28 @@ impl ReviewView {
         }
         self.rebuild_pending = false;
         let files = self.pr_files(cx);
+        let open_path = diff.read(cx).path().map(str::to_string);
+        let open_file = open_path
+            .as_deref()
+            .and_then(|path| files.iter().find(|file| file.path == path).cloned());
+        let threads_only = match (&open_path, &open_file) {
+            (Some(path), None) => self.thread_file(path, cx),
+            _ => None,
+        };
+        let session = self.session.clone();
         let all_files = self.all_files;
         let policy = CollapsePolicy::from_settings(ReviewSettings::get_global(cx));
         window.defer(cx, move |window, cx| {
             diff.update(cx, |diff, cx| {
                 if all_files {
                     diff.show_all(files, policy, window, cx);
-                } else if let Some(path) = diff.path().map(str::to_string)
-                    && let Some(file) = files.into_iter().find(|file| file.path == path)
-                {
+                } else if let Some(file) = open_file {
                     diff.open_file(file, window, cx);
+                } else if let Some(file) = threads_only {
+                    // The open file left the list: its threads alone, not the stale diff.
+                    diff.open_file(file, window, cx);
+                } else if open_path.is_some() {
+                    diff.set_session(session, cx);
                 }
             });
         });

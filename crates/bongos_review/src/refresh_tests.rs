@@ -73,15 +73,26 @@ impl Relocator for NoTexts {
 }
 
 fn head_moves(rig: &Rig, cx: &mut VisualTestContext) {
+    head_moves_with(rig, moved_data(), HEAD, NEW_HEAD, &["a.rs"], cx);
+}
+
+fn head_moves_with(
+    rig: &Rig,
+    data: PrData,
+    old: &str,
+    new: &str,
+    changed: &[&str],
+    cx: &mut VisualTestContext,
+) {
     rig.view
         .update(cx, |view, _| view.set_relocator(Arc::new(NoTexts)));
     rig.session.update(cx, |session, cx| {
         session.set_head_moved_for_test(
-            moved_data(),
+            data,
             HeadMoved {
-                old: HEAD.to_string(),
-                new: NEW_HEAD.to_string(),
-                changed_files: vec!["a.rs".to_string()],
+                old: old.to_string(),
+                new: new.to_string(),
+                changed_files: changed.iter().map(|path| path.to_string()).collect(),
             },
             cx,
         )
@@ -146,6 +157,63 @@ async fn a_moved_head_shows_the_banner_and_marks_the_changed_files(cx: &mut Test
         rows_changed(&rig, cx),
         [("a.rs".into(), true, false)],
         "the file is marked changed and lost its viewed mark"
+    );
+}
+
+#[gpui::test]
+async fn a_second_head_move_keeps_the_first_marks_and_the_first_old_sha(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(&notes_text(&[]), cx).await;
+    install_source(
+        &rig.diff,
+        vec![("a.rs", pair(BASE_TEXT, HEAD_TEXT))],
+        &[],
+        cx,
+    );
+    let third = "c1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    let mut data = moved_data();
+    data.files.push(modified("b.rs"));
+
+    head_moves(&rig, cx);
+    head_moves_with(&rig, data, NEW_HEAD, third, &["b.rs"], cx);
+
+    let banners = banners(&rig, cx);
+    assert_eq!(banners.len(), 1);
+    assert_eq!(
+        banners[0].text,
+        "The head moved from a1b2c3d to c1b2c3d: 2 files changed."
+    );
+    let changed: Vec<String> = rows_changed(&rig, cx)
+        .into_iter()
+        .filter(|(_, changed, _)| *changed)
+        .map(|(path, _, _)| path)
+        .collect();
+    assert_eq!(changed, ["a.rs", "b.rs"]);
+}
+
+#[gpui::test]
+async fn a_rebuild_without_the_open_file_drops_its_stale_diff(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(&notes_text(&[]), cx).await;
+    install_source(
+        &rig.diff,
+        vec![("a.rs", pair(BASE_TEXT, HEAD_TEXT))],
+        &[],
+        cx,
+    );
+    assert_eq!(
+        rig.diff
+            .read_with(cx, |diff, _| diff.path().map(str::to_string)),
+        Some("a.rs".to_string())
+    );
+    let mut data = moved_data();
+    data.files.clear();
+
+    head_moves_with(&rig, data, HEAD, NEW_HEAD, &["a.rs"], cx);
+
+    assert_eq!(
+        rig.diff
+            .read_with(cx, |diff, _| diff.path().map(str::to_string)),
+        None,
+        "the file left the list, its diff is gone"
     );
 }
 
