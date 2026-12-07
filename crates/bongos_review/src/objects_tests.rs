@@ -35,6 +35,12 @@ impl Fixture {
                 fixture.remote().to_str().unwrap(),
             ],
         );
+        for (key, value) in [
+            ("uploadpack.allowFilter", "true"),
+            ("uploadpack.allowAnySHA1InWant", "true"),
+        ] {
+            fixture.git(&fixture.remote(), &["config", key, value]);
+        }
         fixture.git(
             fixture.root.path(),
             &["init", "-b", "main", fixture.seed().to_str().unwrap()],
@@ -111,7 +117,7 @@ impl Fixture {
 
     fn store(&self) -> ObjectStore {
         let mut store = ObjectStore::new("git", self.mirrors())
-            .with_clone_base(self.base().display().to_string());
+            .with_clone_base(format!("file://{}", self.base().display()));
         for (key, value) in self.envs() {
             store = store.with_env(key, value);
         }
@@ -536,9 +542,11 @@ fn review_refs_can_be_deleted() {
     let store = fixture.store();
     smol::block_on(async {
         let (mirror, _) = mirror_with_fetch(&fixture, &store, &head).await;
-        // A second fetch makes prev-head.
+        // A fetch of a moved head makes prev-head.
+        let next = fixture.commit(&[("next.txt", b"next\n")], "next");
+        fixture.push(&next, &format!("refs/pull/{PR}/head"));
         store
-            .fetch_pr(&mirror, &pr(), request("parent", Some("main"), &head))
+            .fetch_pr(&mirror, &pr(), request("parent", Some("main"), &next))
             .await
             .unwrap();
         let listing = |fixture: &Fixture| {
@@ -611,6 +619,111 @@ fn blobs_are_read_by_oid_and_generated_files_are_found() {
         assert_eq!(
             reader.read(&small_oid, 1000).await.unwrap(),
             Blob::Data(b"hand\n".to_vec())
+        );
+    });
+}
+
+fn refs_of(fixture: &Fixture, mirror: &Store) -> String {
+    fixture.git(
+        mirror.path(),
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/bongos",
+        ],
+    )
+}
+
+#[test]
+fn prev_head_is_set_only_by_a_verified_fetch_of_a_new_head() {
+    let fixture = Fixture::new();
+    let first = fixture.stack();
+    let store = fixture.store();
+    let head_ref = review_ref(PR, ReviewRef::Head);
+    let prev_ref = review_ref(PR, ReviewRef::PrevHead);
+    smol::block_on(async {
+        let (mirror, _) = mirror_with_fetch(&fixture, &store, &first).await;
+        // The same head again: no prev-head.
+        store
+            .fetch_pr(&mirror, &pr(), request("parent", None, &first))
+            .await
+            .unwrap();
+        assert!(!refs_of(&fixture, &mirror).contains("prev-head"));
+
+        // A head that does not match what was expected changes no ref, and leaves no temporary.
+        let next = fixture.commit(&[("next.txt", b"next\n")], "next");
+        fixture.push(&next, &format!("refs/pull/{PR}/head"));
+        let before = refs_of(&fixture, &mirror);
+        let wanted = "3".repeat(40);
+        let error = store
+            .fetch_pr(&mirror, &pr(), request("parent", None, &wanted))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ObjectsError::HeadMoved { .. }), "{error}");
+        assert_eq!(refs_of(&fixture, &mirror), before);
+        assert_eq!(fixture.git(mirror.path(), &["rev-parse", &head_ref]), first);
+
+        // A failed fetch changes no ref either.
+        std::fs::rename(fixture.base().join("acme"), fixture.base().join("moved")).unwrap();
+        store
+            .fetch_pr(&mirror, &pr(), request("parent", None, &next))
+            .await
+            .unwrap_err();
+        std::fs::rename(fixture.base().join("moved"), fixture.base().join("acme")).unwrap();
+        assert_eq!(refs_of(&fixture, &mirror), before);
+
+        // A verified new head moves the old one to prev-head.
+        store
+            .fetch_pr(&mirror, &pr(), request("parent", None, &next))
+            .await
+            .unwrap();
+        assert_eq!(fixture.git(mirror.path(), &["rev-parse", &head_ref]), next);
+        assert_eq!(fixture.git(mirror.path(), &["rev-parse", &prev_ref]), first);
+        assert!(!refs_of(&fixture, &mirror).contains("incoming"));
+    });
+}
+
+#[test]
+fn inherited_git_environment_that_redirects_git_is_scrubbed() {
+    let names = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_7",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ];
+    let kept = ["PATH", "HOME", "GIT_AUTHOR_NAME", "GIT_CONFIG_GLOBAL"];
+    let all = names.iter().chain(&kept).map(std::ffi::OsString::from);
+    let scrubbed = crate::objects::inherited_git_vars(all);
+    assert_eq!(scrubbed.len(), names.len());
+    for name in names {
+        assert!(scrubbed.iter().any(|scrubbed| scrubbed == name), "{name}");
+    }
+}
+
+#[test]
+fn a_tree_oid_is_not_a_blob() {
+    let fixture = Fixture::new();
+    let head = fixture.stack();
+    let store = fixture.store();
+    let tree = fixture.git(&fixture.seed(), &["rev-parse", "HEAD^{tree}"]);
+    let blob = fixture.git(&fixture.seed(), &["rev-parse", "HEAD:child.txt"]);
+    smol::block_on(async {
+        let (mirror, _) = mirror_with_fetch(&fixture, &store, &head).await;
+        let mut reader = store.blob_reader(&mirror).unwrap();
+        assert_eq!(reader.read(&tree, 1_000_000).await.unwrap(), Blob::Missing);
+        assert_eq!(reader.read(&tree, 1).await.unwrap(), Blob::Missing);
+        // The stream is still in step.
+        assert_eq!(
+            reader.read(&blob, 1000).await.unwrap(),
+            Blob::Data(b"child\n".to_vec())
         );
     });
 }

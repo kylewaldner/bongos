@@ -242,6 +242,8 @@ impl ObjectStore {
         repository: Option<PathBuf>,
     ) -> Result<Store, ObjectsError> {
         if let Some(path) = repository {
+            // One lock key per directory, however the path is spelled.
+            let path = smol::fs::canonicalize(&path).await.unwrap_or(path);
             return Ok(Store {
                 path,
                 mirror: false,
@@ -301,8 +303,10 @@ impl ObjectStore {
 
     /// Fetches the head of `pr`, its base and (for a stacked pull request) trunk into the hidden
     /// refs. The fetched head must be `request.expected_head`; if it is not, the fetch is
-    /// repeated once, and then [`ObjectsError::HeadMoved`] is returned. The previous head is
-    /// kept as `prev-head` so a force-push does not lose its blobs. A failed fetch changes no ref.
+    /// repeated once, and then [`ObjectsError::HeadMoved`] is returned. The head is fetched into
+    /// `head-incoming` and moved to `head` only once it is verified; the previous head is then
+    /// kept as `prev-head` (if it differs) so a force-push does not lose its blobs. A failed or
+    /// unverified fetch changes neither `head` nor `prev-head`.
     pub async fn fetch_pr(
         &self,
         store: &Store,
@@ -318,8 +322,9 @@ impl ObjectStore {
         let base_ref = review_ref(number, ReviewRef::Base);
         let trunk_ref = review_ref(number, ReviewRef::Trunk);
 
+        let incoming_ref = format!("refs/bongos/review/{number}/head-incoming");
         let mut refspecs = vec![
-            format!("+refs/pull/{number}/head:{head_ref}"),
+            format!("+refs/pull/{number}/head:{incoming_ref}"),
             format!("+refs/heads/{}:{base_ref}", base.as_str()),
         ];
         if let Some(trunk) = &trunk {
@@ -329,11 +334,7 @@ impl ObjectStore {
         let lock = self.shared.locks.get(&store.path);
         let _guard = lock.lock().await;
 
-        if let Some(previous) = self.resolve_ref(store, &head_ref).await? {
-            let prev_ref = review_ref(number, ReviewRef::PrevHead);
-            self.git(store, ["update-ref", "--", &prev_ref, &previous])
-                .await?;
-        }
+        let previous = self.resolve_ref(store, &head_ref).await?;
 
         let mut actual = String::new();
         for attempt in 0..2usize {
@@ -342,12 +343,25 @@ impl ObjectStore {
                 hook(attempt);
             }
             let _ = attempt;
-            self.fetch(store, &url, &refspecs).await?;
+            if let Err(error) = self.fetch(store, &url, &refspecs).await {
+                self.delete_ref_quietly(store, &incoming_ref).await;
+                return Err(error);
+            }
             actual = self
-                .resolve_ref(store, &head_ref)
+                .resolve_ref(store, &incoming_ref)
                 .await?
                 .unwrap_or_default();
             if actual == expected {
+                // The head is verified: keep the old one as prev-head only now, and only if it
+                // is a different commit.
+                if let Some(previous) = previous.as_ref().filter(|previous| **previous != actual) {
+                    let prev_ref = review_ref(number, ReviewRef::PrevHead);
+                    self.git(store, ["update-ref", "--", &prev_ref, previous])
+                        .await?;
+                }
+                self.git(store, ["update-ref", "--", &head_ref, &actual])
+                    .await?;
+                self.delete_ref_quietly(store, &incoming_ref).await;
                 let base_oid = self
                     .resolve_ref(store, &base_ref)
                     .await?
@@ -363,7 +377,14 @@ impl ObjectStore {
                 });
             }
         }
+        self.delete_ref_quietly(store, &incoming_ref).await;
         Err(ObjectsError::HeadMoved { expected, actual })
+    }
+
+    async fn delete_ref_quietly(&self, store: &Store, reference: &str) {
+        self.git(store, ["update-ref", "-d", "--", reference])
+            .await
+            .ok();
     }
 
     async fn fetch(
@@ -372,10 +393,16 @@ impl ObjectStore {
         url: &str,
         refspecs: &[String],
     ) -> Result<(), ObjectsError> {
-        let mut args: Vec<&OsStr> = ["fetch", "--refmap=", "--no-write-fetch-head", "--no-tags"]
-            .iter()
-            .map(OsStr::new)
-            .collect();
+        let mut args: Vec<&OsStr> = [
+            "fetch",
+            "--atomic",
+            "--refmap=",
+            "--no-write-fetch-head",
+            "--no-tags",
+        ]
+        .iter()
+        .map(OsStr::new)
+        .collect();
         args.extend(["--no-prune", "--no-recurse-submodules"].map(OsStr::new));
         if store.mirror {
             args.push(OsStr::new("--filter=blob:none"));
@@ -513,6 +540,10 @@ impl ObjectStore {
             .git(
                 store,
                 [
+                    "-c",
+                    "diff.renames=true",
+                    "-c",
+                    "diff.external=",
                     "diff",
                     "-z",
                     "--raw",
@@ -520,6 +551,8 @@ impl ObjectStore {
                     "--no-abbrev",
                     "-M",
                     "--no-ext-diff",
+                    "--no-textconv",
+                    "-O/dev/null",
                     "--no-color",
                     &merge_base,
                     &head_ref,
@@ -604,11 +637,17 @@ impl ObjectStore {
 
     fn command(&self, dir: Option<&Path>) -> util::command::Command {
         let mut command = new_command(&self.git);
+        for key in inherited_git_vars(std::env::vars_os().map(|(key, _)| key)) {
+            command.env_remove(key);
+        }
         command.env("GIT_TERMINAL_PROMPT", "0");
+        command.env("GIT_ASKPASS", "true");
+        command.env("SSH_ASKPASS", "true");
+        command.env("SSH_ASKPASS_REQUIRE", "never");
         for (key, value) in &self.env {
             command.env(key, value);
         }
-        command.args(["-c", "gc.auto=0"]);
+        command.args(["-c", "gc.auto=0", "-c", "credential.interactive=never"]);
         if let Some(dir) = dir {
             command.arg("-C").arg(dir);
         }
@@ -662,6 +701,32 @@ impl ObjectStore {
             code: status.code(),
         })
     }
+}
+
+/// The names among `names` of inherited environment variables that would point git at another
+/// repository or change its configuration, and so must not reach a git process.
+pub(crate) fn inherited_git_vars(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    const FIXED: [&str; 10] = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ];
+    names
+        .into_iter()
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            FIXED.contains(&name.as_ref())
+                || name.starts_with("GIT_CONFIG_KEY_")
+                || name.starts_with("GIT_CONFIG_VALUE_")
+        })
+        .collect()
 }
 
 async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
@@ -788,12 +853,13 @@ impl BlobReader {
         if kind == "missing" {
             return Ok(Blob::Missing);
         }
+        let is_blob = kind == "blob";
         let size: u64 = words
             .next()
             .and_then(|size| size.parse().ok())
             .ok_or_else(|| ObjectsError::Io("unexpected cat-file header".into()))?;
         // The content is followed by one newline.
-        if size > max_bytes {
+        if size > max_bytes || !is_blob {
             let skipped = futures::io::copy(
                 (&mut self.stdout).take(size.saturating_add(1)),
                 &mut futures::io::sink(),
@@ -803,7 +869,11 @@ impl BlobReader {
             if skipped != size.saturating_add(1) {
                 return Err(ObjectsError::Io("git cat-file ended unexpectedly".into()));
             }
-            return Ok(Blob::TooLarge { size });
+            return Ok(if is_blob {
+                Blob::TooLarge { size }
+            } else {
+                Blob::Missing
+            });
         }
         let mut data = Vec::new();
         (&mut self.stdout)
