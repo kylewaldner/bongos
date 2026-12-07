@@ -777,11 +777,10 @@ impl ReviewStore {
         }
     }
 
-    /// Whether a session of any task still reviews `key` in the same store as `repository`.
-    fn still_reviewed(&self, key: &PrKey, repository: &Option<PathBuf>, cx: &App) -> bool {
-        self.sessions
-            .iter()
-            .any(|((_, other), session)| other == key && session.read(cx).repository == *repository)
+    /// Whether a session of any task still reviews `key`. Matches on the key alone: two
+    /// spellings of one repository path are one store, so a path comparison could miss a session.
+    fn still_reviewed(&self, key: &PrKey) -> bool {
+        self.sessions.keys().any(|(_, other)| other == key)
     }
 
     /// Ends the sessions of `task_id` and deletes every `refs/bongos/review/<n>/` ref of their
@@ -808,7 +807,7 @@ impl ReviewStore {
             });
             let repository = session.read(cx).repository.clone();
             let key = entry.1;
-            if !self.still_reviewed(&key, &repository, cx) {
+            if !self.still_reviewed(&key) {
                 cleanups.push((key, repository));
             }
         }
@@ -818,10 +817,10 @@ impl ReviewStore {
             // A fetch that already started would write the refs again after they were deleted.
             futures::future::join_all(in_flight).await;
             // A session for the same pull request may have started while the fetches ended.
-            let Ok(cleanups) = this.update(cx, |this, cx| {
+            let Ok(cleanups) = this.update(cx, |this, _cx| {
                 cleanups
                     .into_iter()
-                    .filter(|(key, repository)| !this.still_reviewed(key, repository, cx))
+                    .filter(|(key, _)| !this.still_reviewed(key))
                     .collect::<Vec<_>>()
             }) else {
                 return;
