@@ -170,7 +170,8 @@ struct LandedCommit {
 struct Judged {
     signatures_verified: bool,
     grant_covered: bool,
-    paired: bool,
+    /// Why a verified row is weaker; a pairing confirmation is reported over a test key store.
+    weaker: Option<WeakerReason>,
     /// The (author patch id, amendments' patch id) of each approved version the evidence names.
     approved: Vec<(String, String)>,
     approvers: Vec<ApproverState>,
@@ -661,7 +662,7 @@ impl ProjectRepo {
             grant_covered_at_landing: judged.grant_covered,
             squashed_without_amendments,
             patch_id_matches,
-            paired: judged.paired,
+            weaker: judged.weaker,
         });
         entry(state, judged.approvers)
     }
@@ -707,7 +708,9 @@ impl ProjectRepo {
                     match &state {
                         RowState::Verified { .. } => {}
                         RowState::Weaker { reason, .. } => {
-                            judged.paired |= *reason == WeakerReason::Paired;
+                            if judged.weaker != Some(WeakerReason::Paired) {
+                                judged.weaker = Some(*reason);
+                            }
                         }
                         RowState::Unverified { .. } => judged.signatures_verified = false,
                     }
@@ -858,7 +861,7 @@ impl ProjectRepo {
         Judged {
             signatures_verified: true,
             grant_covered: covered,
-            paired: false,
+            weaker: None,
             approved,
             approvers: vec![if covered {
                 ApproverState::Grant {

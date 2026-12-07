@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{approvals_dir, write_atomically};
 
+/// The heading of the landings from before approvals were recorded; they are not failures.
+pub const PRE_FEATURE_HEADING: &str = "No verifiable approval (landed before approval integrity)";
+
 /// The progress line while the walk runs.
 pub fn progress_line(judged: usize, total: usize) -> String {
     format!("Verifying approvals: {judged} of {total} landings judged (cancel to stop)")
@@ -109,7 +112,7 @@ pub fn render_with_caveat(audit: &ApprovalAudit, caveat: Option<&str>) -> String
         }
     }
     if audit.pre_feature > 0 {
-        let _ = writeln!(text, "\nPre-feature ({})", audit.pre_feature);
+        let _ = writeln!(text, "\n{PRE_FEATURE_HEADING} ({})", audit.pre_feature);
         for landing in &audit.landings {
             if landing.state == LandingState::PreFeature {
                 let _ = writeln!(
@@ -338,7 +341,7 @@ mod tests {
         ]));
         let failing_at = text.find("Failing (1)").unwrap();
         let weaker_at = text.find("Weaker (1)").unwrap();
-        let pre_at = text.find("Pre-feature (1)").unwrap();
+        let pre_at = text.find(&format!("{PRE_FEATURE_HEADING} (1)")).unwrap();
         assert!(text.starts_with("checked 4 approvals, 1 failing, 1 weaker, 1 pre-feature"));
         assert!(failing_at < weaker_at && weaker_at < pre_at);
         assert!(text.contains("c2 (c2012345): claimed by ana: evidence differs"));
@@ -374,7 +377,10 @@ mod tests {
                 .next(),
             plain.lines().next()
         );
-        assert!(caveated.contains("Failing (1)") && caveated.contains("Pre-feature (1)"));
+        assert!(
+            caveated.contains("Failing (1)")
+                && caveated.contains(&format!("{PRE_FEATURE_HEADING} (1)"))
+        );
         assert_eq!((audit.checked, audit.weaker, audit.failing), (3, 0, 1));
     }
 

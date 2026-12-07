@@ -276,6 +276,17 @@ fn a_weaker_landing_groups_apart() {
         "beta",
         start() + Duration::hours(1),
     );
+    // A test key store's approval is weaker too, as the verify view and history show it.
+    repo.set_approval_signer(Some(Arc::new(FakeSigner {
+        method: Method::TestStore,
+        ..FakeSigner::new()
+    })));
+    let test_store = approved_and_landed(
+        &repo,
+        "quiet-finch-0003",
+        "gamma",
+        start() + Duration::hours(2),
+    );
 
     let audit = audit(&repo);
     assert_eq!(state_of(&audit, &plain), LandingState::Ok);
@@ -286,11 +297,17 @@ fn a_weaker_landing_groups_apart() {
         }
     );
     assert_eq!(
+        state_of(&audit, &test_store),
+        LandingState::Weaker {
+            reason: WeakerReason::TestStore.text().to_string()
+        }
+    );
+    assert_eq!(
         (audit.checked, audit.weaker, audit.failing),
-        (2, 1, 0),
+        (3, 2, 0),
         "{audit:?}"
     );
-    assert_eq!(audit.summary(), "checked 2 approvals, 1 weaker");
+    assert_eq!(audit.summary(), "checked 3 approvals, 2 weaker");
 }
 
 #[test]

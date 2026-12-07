@@ -4,20 +4,23 @@
 # directory (BONGOS_APPROVAL_TEST_KEY_DIR), so approvals are signed with the test key store.
 #
 # Results are read through `project: dump approvals` (a TOML file of the audit under
-# <data dir>/approvals/dumps/), `settings editor: dump confinement` (<logs>/settings-confinement.txt),
+# <data dir>/approvals/dumps/, and <logs>/approvals.txt with the verify buffer, the landing view
+# and the history as text), `settings editor: dump confinement` (<logs>/settings-confinement.txt),
 # the project's state database and the repository; edits to them are made with the app quit.
 #
 # Setup: `"base_keymap": "Emacs"`, `project_repository.enabled` true.
 #   1. The Confinement section states the approvals promise for Linux with Bubblewrap and the line
 #      that agent steps are not confined.
-#   2. A project and a task are made and a change lands: it passes the audit (it is signed with the test key
-#      store, which the audit counts as verified).
-#   3. An unsigned approval row is added for an open change; after a relaunch the change lands on the
-#      person's own signed approval, and the landing's evidence does not name the unsigned claimant.
+#   2. A project and a task are made and a change lands: it passes the audit as weaker (it is signed
+#      with the test key store); the history shows "approved by <name>, weaker verification: test key
+#      store (debug build)" and the verify buffer starts with the caveat for unconfined agents.
+#   3. An unsigned approval row is added for an open change; after a relaunch the landing view shows
+#      "unverified approval claimed by mallory: no signature", the change lands on the person's own
+#      signed approval, and the landing's evidence does not name the unsigned claimant.
 #   4. The first landing's recorded evidence is removed and the second's is edited: both fail with
 #      "evidence differs from the commit's record".
 #   5. A commit added to main with plain git fails as "commit on main with no landing record or
-#      approval".
+#      approval", in the dump and in the verify buffer, whose summary counts the failures.
 #   6. The settings dump carries the approval caveat for unconfined agents.
 # The scenario leaves the app quit, restores settings.json and never writes final.png.
 
@@ -41,6 +44,7 @@ LOGS_DIR="$HOME/${BONGOS_LOG_PATH%/*}"
 DATA_DIR="${LOGS_DIR%/logs}"
 VIEW_FILE="$LOGS_DIR/work-view.txt"
 CONFINEMENT_FILE="$LOGS_DIR/settings-confinement.txt"
+VIEWS_FILE="$LOGS_DIR/approvals.txt"
 DUMPS_DIR="$DATA_DIR/approvals/dumps"
 PROJ="$DATA_DIR/projects/ledger"
 REPO="$PROJ/repository"
@@ -48,6 +52,8 @@ STATE_DB="$PROJ/state/state.db"
 CAVEAT="weaker (unconfined agents can reach the key)"
 EVIDENCE_DIFFERS="evidence differs from the commit's record"
 NO_RECORD="commit on main with no landing record or approval"
+TEST_STORE="test key store (debug build)"
+WEAKER_TEST_STORE="weaker|$TEST_STORE|"
 
 # --- Input -----------------------------------------------------------------------------------
 
@@ -70,9 +76,11 @@ focus_center() {
   wait_for_settled
 }
 
+# Every launch makes a new main window; MAIN_WIN is it, for refocusing after the settings window.
 launch_drawn() {
   launch
   wait_for_window
+  MAIN_WIN=$WIN
   poll 60 "a rendered frame" ui_rendered
   wait_for_settled
 }
@@ -132,14 +140,18 @@ make_working_copy() {
   comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) | head -n1
 }
 
-# `project: land`: the only working copy in the list, then the subject offered.
+# Whether the working copy $1 holds an edit: uncommitted, or committed on its branch.
+copy_is_dirty() {
+  [ -n "$(git -C "$PROJ/working-copies/$1" status --porcelain 2>/dev/null)" ] ||
+    [ "$(git -C "$REPO" rev-list --count "main..work/$1" 2>/dev/null || echo 0)" -gt 0 ]
+}
+
+# `project: land`: the only working copy in the list, then the subject offered. `wkeys` waits for
+# the picker to reach the screen and settle.
 land_copy() {
-  sleep 4
   wait_for_settled
   focus_center
   wkeys g l
-  sleep 2
-  wait_for_settled
   choose "$1"
   wait_for_settled
   act keys Return
@@ -152,6 +164,7 @@ edit_copy() {
   poll 30 "a task.toml in $1" sh -c 'find "$1" -path "*task-01*" -name task.toml | grep -q .' _ "$PROJ/working-copies/$1"
   file=$(find "$PROJ/working-copies/$1" -path '*task-01*' -name task.toml | head -n1)
   printf '\n# %s\n' "$2" >>"$file"
+  poll 30 "the edit in the working copy $1" copy_is_dirty "$1"
 }
 
 # --- Reading the audit --------------------------------------------------------------------------

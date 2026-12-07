@@ -254,13 +254,14 @@ pub mod project {
             /// Walks every landing of the project again in the background, with a progress
             /// line, and opens a read-only buffer with the counts, the failing approvals, then
             /// the weaker and the pre-feature ones. Keeps the result for the landing view's
-            /// warning. Unbound.
+            /// warning. Bound to `C-c w g V` in the emacs keymap.
             VerifyApprovals,
             /// Stops the running `project: verify approvals`; its buffer says the result is
             /// partial. Unbound.
             CancelVerifyApprovals,
             /// Writes the approvals of every landing of the project to a file in the data
-            /// directory and opens it. Unbound.
+            /// directory and opens it, and writes the verify buffer, the landing view and the
+            /// history as text to `approvals.txt` in the logs directory. Unbound.
             DumpApprovals,
         ]
     );

@@ -236,7 +236,10 @@ impl ProjectRepo {
                 let part = self.author_part(row, &tip, &master).await?;
                 let mut states = Vec::new();
                 for approval in self.approvals(&row.change_id)? {
-                    if approval.author_patch_id != part.patch_id {
+                    // A grant's row is the landing check's own; it is not a person's approval.
+                    if approval.author_patch_id != part.patch_id
+                        || approval.basis == ApprovalBasis::Grant
+                    {
                         continue;
                     }
                     let expected = Expected {
@@ -394,7 +397,7 @@ impl ProjectRepo {
             grant_covered_at_landing: false,
             squashed_without_amendments: false,
             patch_id_matches: false,
-            paired: false,
+            weaker: None,
         });
         Ok(match state {
             LandingState::PreFeature => ApproverState::PreFeature,

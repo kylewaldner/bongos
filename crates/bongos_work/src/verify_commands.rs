@@ -1,7 +1,8 @@
 //! `project: verify approvals`, `project: cancel verify approvals` and `project: dump approvals`.
-//! All are unbound. The verify walks the project's landings in the background, shows a progress
-//! line in a read-only buffer, and replaces it with the result; the text, the kept last result
-//! and the dump come from `bongos_approvals::verify_view`.
+//! The verify is bound to `C-c w g V` in the emacs keymap; the others are unbound. The verify
+//! walks the project's landings in the background, shows a progress line in a read-only buffer,
+//! and replaces it with the result; the text, the kept last result and the dump come from
+//! `bongos_approvals::verify_view`.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -10,14 +11,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use bongos_approvals::verify_view::{self, progress_line};
-use bongos_project_repo::{ApprovalAudit, ProjectRepo};
+use bongos_project_repo::{ApprovalAudit, HistoryFilter, ProjectRepo, ProjectRepositorySettings};
 use gpui::{App, AppContext as _, Context, Window};
 use parking_lot::Mutex;
+use settings::Settings as _;
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::actions::project;
+use crate::approval_rows::read_approvals;
 use crate::commands::show_toast;
+use crate::landing_commands::history_labels_with_caveat;
+use crate::landing_view::LandingView;
 use crate::text_views::{open_file_at_line, open_following_text};
 use crate::working_copy_commands::{now, with_repo};
 
@@ -161,18 +166,86 @@ fn verify(
     .detach();
 }
 
+/// The file in the logs directory where `project: dump approvals` also writes what the views
+/// show: the verify buffer, the landing view and the history, each with its approvers.
+pub(crate) const VIEWS_DUMP_FILE: &str = "approvals.txt";
+
+/// The text of [`VIEWS_DUMP_FILE`]: the verify buffer for `audit`, then the landing view's lines
+/// and the history's entries, made by the same functions the views use.
+pub(crate) fn views_text(verify: &str, landing_view: &[String], history: &[String]) -> String {
+    let mut text = format!("# Verify approvals\n{verify}");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("\n# Landing view\n");
+    for line in landing_view {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str("\n# History\n");
+    for line in history {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// Reads the landing view and the history of `repo` as their lines, with `caveat`.
+async fn view_lines(
+    repo: &ProjectRepo,
+    caveat: Option<&'static str>,
+    stale_days: u32,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let at = now();
+    let listing = repo.change_listing().await?;
+    let ids = listing
+        .changes
+        .iter()
+        .map(|listed| listed.row.change_id.clone())
+        .collect::<Vec<_>>();
+    let approvals = read_approvals(repo, ids, at).await;
+    let warning = verify_view::landing_warning(paths::data_dir(), &repo.location().id);
+    let landing = LandingView::build(&listing, at, stale_days)
+        .with_approvals_and_caveat(&approvals, caveat)
+        .with_verify_warning(warning)
+        .lines();
+    let entries = repo.change_history(&HistoryFilter::default(), at).await?;
+    let ids = entries
+        .iter()
+        .map(|entry| entry.change_id.clone())
+        .collect::<Vec<_>>();
+    let approvals = read_approvals(repo, ids, at).await;
+    let history = history_labels_with_caveat(&entries, &approvals, caveat);
+    Ok((landing, history))
+}
+
 fn dump(repo: ProjectRepo, _: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project_id = repo.location().id.clone();
+    let caveat =
+        crate::approval_rows::approval_caveat(crate::approval_rows::agent_steps_confined(cx));
+    let stale_days = ProjectRepositorySettings::get_global(cx).stale_after_days;
     let dumping = cx.background_spawn(async move {
         let audit: ApprovalAudit = repo
             .verify_approvals(|_, _| {}, &AtomicBool::new(false))
             .await?;
-        anyhow::Ok(verify_view::write_dump(
-            paths::data_dir(),
-            &project_id,
-            &audit,
-            now(),
-        )?)
+        let path = verify_view::write_dump(paths::data_dir(), &project_id, &audit, now())?;
+        // The views' words beside the dump, for reading without a screen; a failure here does
+        // not fail the dump.
+        let verify = verify_view::render_with_caveat(&audit, caveat);
+        let views = match view_lines(&repo, caveat, stale_days).await {
+            Ok((landing, history)) => views_text(&verify, &landing, &history),
+            Err(error) => {
+                log::error!("reading the views for the approvals dump: {error:#}");
+                views_text(&verify, &[], &[])
+            }
+        };
+        let logs = paths::logs_dir();
+        if let Err(error) = std::fs::create_dir_all(logs)
+            .and_then(|()| std::fs::write(logs.join(VIEWS_DUMP_FILE), views))
+        {
+            log::error!("writing {VIEWS_DUMP_FILE}: {error}");
+        }
+        anyhow::Ok(path)
     });
     cx.spawn_in(window, async move |workspace, cx| match dumping.await {
         Ok(path) => {
@@ -198,7 +271,22 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{Running, RunningVerify};
+    use super::{Running, RunningVerify, views_text};
+
+    #[test]
+    fn the_views_dump_holds_the_verify_buffer_then_the_landing_view_then_the_history() {
+        let text = views_text(
+            "checked 1 approval\n",
+            &["Landed (1)".to_string(), "  c1 landed".to_string()],
+            &["2030-01-01 Task (ana, landed) [approved by ana]".to_string()],
+        );
+        assert_eq!(
+            text,
+            "# Verify approvals\nchecked 1 approval\n\n# Landing view\nLanded (1)\n  c1 landed\n\n\
+             # History\n2030-01-01 Task (ana, landed) [approved by ana]\n"
+        );
+        assert!(views_text("x", &[], &[]).starts_with("# Verify approvals\nx\n\n# Landing view\n"));
+    }
 
     #[test]
     fn a_running_verify_is_removed_on_drop_and_projects_are_independent() {
