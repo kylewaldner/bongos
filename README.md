@@ -377,8 +377,8 @@ stops every request. The keys are for the Emacs keymap; every command is also in
 ## Slack
 
 Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
-and post under rules. It is off by default: `slack.enabled` (user settings only) set to `true`
-shows the commands, and until you connect a token bongos makes no request to Slack. Every command
+and post under rules. It is on by default, and until you connect a token bongos makes no request
+to Slack: `slack.enabled` (user settings only) set to `false` hides the commands. Every command
 is in the palette and bound to no key.
 
 - **Connecting.** `slack: connect` offers three choices: paste a token (in a masked box that

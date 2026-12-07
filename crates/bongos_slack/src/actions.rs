@@ -3,7 +3,8 @@
 //! have handlers (see `token_prompt`), as does `slack: status` (see `status_item`), the three
 //! read commands (see `read_commands`), `slack: post` and `slack: reply` (see `post`) and
 //! `slack: allow channel` and `slack: disallow channel` (see `allowed`); while `slack.enabled` is
-//! false they only say Slack is off. `slack: review pending posts` is `bridge_handler`'s and `slack: dump state` is `dump`'s.
+//! false they only say Slack is off. `slack: review pending posts` is `bridge_handler`'s and `slack: dump state` is `dump`'s
+//! and exists in dev builds only (it is neither registered nor shown otherwise).
 
 use std::any::TypeId;
 
@@ -84,11 +85,15 @@ pub fn init_palette(cx: &mut App) {
 fn sync_palette(cx: &mut App) {
     let enabled = SlackSettings::get_global(cx).enabled;
     let types = action_types();
+    let dump = [TypeId::of::<slack::DumpState>()];
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
         } else {
             filter.hide_action_types(&types);
+        }
+        if !dump::available() {
+            filter.hide_action_types(&dump);
         }
     });
 }
@@ -124,5 +129,7 @@ pub fn register(workspace: &mut Workspace) {
     register_direct::<slack::AllowChannel>(workspace, allowed::allow_channel);
     register_direct::<slack::DisallowChannel>(workspace, allowed::disallow_channel);
     register_direct::<slack::ReviewPendingPosts>(workspace, bridge_handler::review_pending_posts);
-    register_direct::<slack::DumpState>(workspace, dump::dump_state);
+    if dump::available() {
+        register_direct::<slack::DumpState>(workspace, dump::dump_state);
+    }
 }

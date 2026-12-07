@@ -18,6 +18,7 @@ POST /control changes the state from the scenario (not logged):
   it (the window starts at that first limited request), is answered 429 with Retry-After (the
   seconds left of the window, at least 1). The log line reads `<method> ratelimited auth=...`.
 - {"op": "revoke"}: from now on every request is answered `token_revoked`.
+- {"op": "restore"}: undoes a revoke; the token is accepted again.
 """
 import json
 import math
@@ -227,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
                     STATE["limit_until"] = None
                 elif body.get("op") == "revoke":
                     STATE["revoked"] = True
+                elif body.get("op") == "restore":
+                    STATE["revoked"] = False
                 else:
                     self.reply(400, {"ok": False})
                     return

@@ -120,6 +120,16 @@ pub fn write_into(dir: &Path, text: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether `slack: dump state` exists in this build: dev builds (debug assertions) only.
+pub fn available() -> bool {
+    cfg!(debug_assertions)
+}
+
+/// Deletes the dump file, if there is one. Best effort.
+pub(crate) fn remove_dump(cx: &App) {
+    std::fs::remove_file(logs_dir(cx).join(DUMP_FILE)).ok();
+}
+
 /// `slack: dump state`.
 pub(crate) fn dump_state(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     let message = match write_into(&logs_dir(cx), &render(cx)) {

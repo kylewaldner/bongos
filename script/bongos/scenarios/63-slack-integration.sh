@@ -1,7 +1,8 @@
 # Scenario for feature 63-slack-integration. Sourced by script/bongos/smoke after the base flow (the
 # app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME,
-# DISPLAY, the proxy and the helpers of lib.sh. Debug builds only: what the status item and the read
-# buffers show is read through `slack: dump state` (<logs>/slack-state.txt).
+# DISPLAY, the proxy and the helpers of lib.sh. Dev builds only: what the status item and the read
+# buffers show is read through `slack: dump state` (<logs>/slack-state.txt), a command that exists
+# in dev builds (debug assertions) alone and deletes its file on a disconnect.
 #
 # script/bongos/fixtures/fake_slack.py is the Slack Web API on 127.0.0.1 (workspace Fake Team, user
 # kyle; #general with 60 messages and a thread, #team, #release). It accepts one token, given to it
@@ -34,14 +35,16 @@
 #      the lane's unattended run opens its start gate (needs you: gate: Post to #release ...) and
 #      posts nothing; in a window attached as a client, `slack: allow channel` #release; the host
 #      then posts once (through the dev credential file).
-#  11. Slack revokes the token: the next read fails and the status item reads `Slack: reconnect`.
+#  11. Slack revokes the token: the next read fails and the status item reads `Slack: reconnect`;
+#      Slack accepts the token again and `slack: connect` with it reads `Slack: Fake Team` again.
 #  12. slack: disconnect: connection.toml is gone and the item shows nothing.
 # Deviations, each forced by the app or the harness:
-# - The status item and toasts cannot be read from a script: `slack: dump state` (debug builds)
+# - The status item and toasts cannot be read from a script: `slack: dump state` (dev builds only)
 #   writes what the item, the pending posts and the read buffers show.
-# - The chat agent's task is in an old-format project: a chat on a task of a project repository
-#   fails to start ("Could not read what the task shares with chats: <files>/<id>/task.toml").
-#   With no project the agent's post always asks, which is what step 8 checks.
+# - The chat agent's task is in the old-format project Chatroom: a chat on a task of a project
+#   repository fails to start ("Could not read what the task shares with chats:
+#   <files>/<id>/task.toml"). The project has no allowed channels, so the agent's post always asks,
+#   which is what step 8 checks.
 # - The attended run then waits at the merge gate of its run branch; the check is the post node's
 #   result in the run record, not the run's end.
 # The scenario leaves the app quit, restores settings.json and never writes final.png.
@@ -597,16 +600,16 @@ say "smoke: the reply went to the thread of general message 55"
 
 # ---------------------------------------------------------------------------------------------
 step "Slack 7: a 429 burst: the post waits, the item reads Slack: waiting, then it goes out once"
-fake_control '{"op": "ratelimit", "retry_after": 12}'
+fake_control '{"op": "ratelimit", "retry_after": 40}'
 palette "slack: post"
 choose "after the wait"
 choose "#team"
 act keys y
 wait_fake '^chat\.postMessage ratelimited auth=present$' 1
-wait_state "status item: Slack: waiting" waiting 10
+wait_state "status item: Slack: waiting" waiting 30
 shot slack-waiting
 frame_has_ui slack-waiting
-wait_fake '^chat\.postMessage C0TEAM thread=none text=after the wait auth=present$' 1 40
+wait_fake '^chat\.postMessage C0TEAM thread=none text=after the wait auth=present$' 1 80
 [ "$(fake_count '^chat\.postMessage C0TEAM thread=none text=after the wait ')" = 1 ] || fail "the limited post went out more than once: $(cat "$FAKE_LOG")"
 wait_state "status item: Slack: Fake Team" after-wait
 say "smoke: the limited post waited behind Slack: waiting and went out once"
@@ -778,6 +781,18 @@ need_state "state: reconnect Fake Team"
 shot slack-reconnect
 frame_has_ui slack-reconnect
 say "smoke: the revoked token moved the status item to Slack: reconnect"
+fake_control '{"op": "restore"}'
+palette "slack: connect"
+act keys y
+act keys p
+act type_text "$TOKEN"
+shot slack-token-modal-again
+frame_has_ui slack-token-modal-again
+act keys Return
+wait_fake '^auth\.test auth=present$' 2
+wait_state "status item: Slack: Fake Team" reconnected
+need_state "state: connected to Fake Team"
+say "smoke: connecting again after the revoke read Slack: Fake Team"
 
 # ---------------------------------------------------------------------------------------------
 step "Slack 12: disconnect"
