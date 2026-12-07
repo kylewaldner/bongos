@@ -1,7 +1,8 @@
 //! The `review` actions of Review mode, hidden from the command palette while `review.enabled` is
 //! false, and their handlers. While it is false each handler only says that Review mode is off.
-//! While it is true `review: toggle layout` and `review: dump state` and
-//! `review: toggle file tree` act on the active Review tab;
+//! While it is true `review: toggle layout`, `review: dump state`, `review: toggle file tree`,
+//! `review: toggle description`, `review: show threads` and `review: open in browser` act on the
+//! active Review tab;
 //! the others do nothing yet.
 
 use std::any::TypeId;
@@ -313,6 +314,38 @@ fn register_toggle_layout(workspace: &mut Workspace) {
     );
 }
 
+/// Registers the three actions of the right column on the active Review tab: the off toast while
+/// `review.enabled` is false.
+fn register_details_actions(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::ToggleDescription, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.toggle_description(cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::ShowThreads, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.show_threads(window, cx));
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::OpenInBrowser, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                view.update(cx, |view, cx| view.open_in_browser(cx));
+            }
+        },
+    );
+}
+
 /// Registers `review: toggle file tree`: the off toast while `review.enabled` is false, else it
 /// switches the files column of the active Review tab between the list and the tree.
 fn register_toggle_file_tree(workspace: &mut Workspace) {
@@ -359,9 +392,7 @@ pub fn register(workspace: &mut Workspace) {
     register_toggle_layout(workspace);
     register_action::<review::ToggleViewed>(workspace);
     register_action::<review::OpenInEditor>(workspace);
-    register_action::<review::ToggleDescription>(workspace);
-    register_action::<review::OpenInBrowser>(workspace);
-    register_action::<review::ShowThreads>(workspace);
+    register_details_actions(workspace);
     register_action::<review::Reply>(workspace);
     register_action::<review::ResolveThread>(workspace);
     register_action::<review::UnresolveThread>(workspace);

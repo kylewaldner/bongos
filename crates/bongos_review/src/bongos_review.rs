@@ -5,6 +5,7 @@
 //! false every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
+pub mod description;
 pub mod files;
 pub mod gh;
 pub mod notes_file;
@@ -13,6 +14,7 @@ mod settings;
 pub mod snapshots;
 pub mod state;
 pub mod store;
+pub mod threads_list;
 pub mod view;
 
 pub use actions::{ReviewToast, action_types, init_palette, register, review, task};
@@ -38,6 +40,8 @@ pub fn init(cx: &mut gpui::App) {
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
+mod description_tests;
+#[cfg(test)]
 mod files_tests;
 #[cfg(test)]
 mod gh_tests;
@@ -51,5 +55,7 @@ mod snapshots_tests;
 mod state_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod threads_list_tests;
 #[cfg(test)]
 mod view_tests;

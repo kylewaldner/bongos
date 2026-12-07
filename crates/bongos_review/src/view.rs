@@ -28,10 +28,14 @@ use ui::{Label, LabelCommon as _, LabelSize, h_flex, v_flex};
 use workspace::item::{Item, ItemEvent, SerializableItem};
 use workspace::{ItemId, Workspace, WorkspaceId};
 
+use markdown::Markdown;
+
+use crate::description::{Description, dump_description};
 use crate::files::FileList;
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
 use crate::store::{PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
+use crate::threads_list::{ThreadsList, dump_threads};
 
 /// The width of the files column, in pixels.
 pub const LEFT_COLUMN_WIDTH: f32 = 275.0;
@@ -257,17 +261,27 @@ impl ViewRow {
 pub enum ReviewViewEvent {
     LayoutChanged,
     Updated,
+    /// A thread of the threads list was chosen (`RET` or a click).
+    ThreadChosen {
+        id: String,
+        path: String,
+        line: Option<u32>,
+    },
 }
 
 /// The Review tab of one pull request of a review task.
 pub struct ReviewView {
     task_id: String,
-    session: Entity<PrSession>,
+    pub(crate) session: Entity<PrSession>,
     state: ViewState,
     state_store: ViewStateStore,
     files: Entity<FileList>,
     clock: Arc<dyn Clock>,
     focus_handle: FocusHandle,
+    pub(crate) threads_focus: FocusHandle,
+    pub(crate) threads_list: ThreadsList,
+    pub(crate) description_open: bool,
+    pub(crate) description_markdown: Option<Entity<Markdown>>,
     _session_subscription: Subscription,
 }
 
@@ -316,16 +330,12 @@ impl ReviewView {
         let task_id = session.read(cx).task_id().to_string();
         let mut state = state_store.load(&task_id, ReviewSettings::get_global(cx));
         state.open_pr = Some(session.read(cx).key().clone());
-        let subscription = cx.subscribe(&session, |_, _, event: &PrSessionEvent, cx| {
-            let _ = event;
-            cx.emit(ReviewViewEvent::Updated);
-            cx.notify();
-        });
+        let subscription = Self::subscribe_session(&session, cx);
         let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
         if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
             files.update(cx, |files, cx| files.set_notes_text(&text, cx));
         }
-        Self {
+        let mut this = Self {
             task_id,
             session,
             state,
@@ -333,8 +343,85 @@ impl ReviewView {
             files,
             clock,
             focus_handle: cx.focus_handle(),
+            threads_focus: cx.focus_handle(),
+            threads_list: ThreadsList::default(),
+            description_open: true,
+            description_markdown: None,
             _session_subscription: subscription,
+        };
+        this.sync_description_markdown(cx);
+        this
+    }
+
+    fn subscribe_session(
+        session: &Entity<PrSession>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(session, |this, _, event: &PrSessionEvent, cx| {
+            let _ = event;
+            this.sync_description_markdown(cx);
+            cx.emit(ReviewViewEvent::Updated);
+            cx.notify();
+        })
+    }
+
+    /// Shows another pull request of the same task in this tab (a row of the stack list).
+    pub fn switch_pr(&mut self, key: PrKey, cx: &mut gpui::Context<Self>) -> Result<()> {
+        if &key == self.session.read(cx).key() {
+            return Ok(());
         }
+        let repository = self.session.read(cx).repository().cloned();
+        let store = ReviewStore::global(cx);
+        let task_id = self.task_id.clone();
+        let session = store
+            .update(cx, |store, cx| {
+                store.session(&task_id, key.clone(), repository, cx)
+            })
+            .map_err(|error: StoreError| anyhow::anyhow!("{error}"))?;
+        self._session_subscription = Self::subscribe_session(&session, cx);
+        let notes_file = notes_file_of(&session, cx);
+        let state_store = self.state_store.clone();
+        let files = cx.new(|cx| FileList::new(session.clone(), state_store, cx));
+        if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+            files.update(cx, |files, cx| files.set_notes_text(&text, cx));
+        }
+        self.files = files;
+        self.session = session;
+        self.state.open_pr = Some(key);
+        self.threads_list = ThreadsList::default();
+        self.sync_description_markdown(cx);
+        cx.emit(ReviewViewEvent::LayoutChanged);
+        cx.emit(ReviewViewEvent::Updated);
+        cx.notify();
+        Ok(())
+    }
+
+    /// The address `review: open in browser` opens: rebuilt from the pull request's key alone,
+    /// never taken from fetched data.
+    pub fn browser_url(&self, cx: &App) -> String {
+        self.session.read(cx).key().url()
+    }
+
+    /// `review: open in browser`.
+    pub fn open_in_browser(&self, cx: &mut gpui::Context<Self>) {
+        let url = self.browser_url(cx);
+        cx.open_url(&url);
+    }
+
+    /// `review: toggle description`: collapses or expands the description.
+    pub fn toggle_description(&mut self, cx: &mut gpui::Context<Self>) {
+        self.description_open = !self.description_open;
+        cx.notify();
+    }
+
+    pub fn description_open(&self) -> bool {
+        self.description_open
+    }
+
+    /// `review: show threads`: moves the focus to the threads list.
+    pub fn show_threads(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        window.focus(&self.threads_focus, cx);
+        cx.notify();
     }
 
     /// The tab for `key` in the task `task_id`, on the app's review store. Refused while
@@ -448,11 +535,27 @@ impl ReviewView {
 
     /// The text of `review: dump state`.
     pub fn dump(&self, cx: &App) -> String {
-        dump_state(
+        let mut out = dump_state(
             self.session.read(cx).key(),
             self.top_bar(cx).as_ref(),
             self.state.layout,
-        )
+        );
+        if let Some(data) = self.session.read(cx).data() {
+            out.push_str(&dump_description(&Description::from_data(
+                &data.pr,
+                &data.stack,
+            )));
+            out.push_str(&format!(
+                "description: {}\n",
+                if self.description_open {
+                    "expanded"
+                } else {
+                    "collapsed"
+                }
+            ));
+            out.push_str(&dump_threads(&data.threads, self.threads_list.filter));
+        }
+        out
     }
 
     /// Writes [`Self::dump`] to `<logs>/review-state.txt`. Only a debug build writes.
@@ -582,7 +685,7 @@ impl ReviewView {
             .bg(cx.theme().colors().editor_background)
     }
 
-    /// The slot later steps fill with the description and the threads.
+    /// The right region: the description and the threads list.
     fn details_slot(&self, cx: &App) -> gpui::Div {
         let colors = cx.theme().colors();
         let slot = div()
@@ -597,21 +700,30 @@ impl ReviewView {
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let border = colors.border_variant;
+        let details = v_flex()
+            .id("review-details")
+            .size_full()
+            .overflow_y_scroll()
+            .child(self.render_description(window, cx))
+            .child(div().border_t_1().border_color(border))
+            .child(self.render_threads(window, cx));
+        let details = self.details_slot(cx).child(details);
         let body = match self.state.layout {
             ReviewLayout::Right => h_flex()
                 .size_full()
                 .child(self.files_slot(cx))
                 .child(self.diff_slot(cx))
-                .child(self.details_slot(cx)),
+                .child(details),
             ReviewLayout::Bottom => h_flex().size_full().child(self.files_slot(cx)).child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .child(self.diff_slot(cx))
-                    .child(self.details_slot(cx)),
+                    .child(details),
             ),
         };
         v_flex()
@@ -630,7 +742,7 @@ impl Item for ReviewView {
 
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         match event {
-            ReviewViewEvent::LayoutChanged => {}
+            ReviewViewEvent::LayoutChanged | ReviewViewEvent::ThreadChosen { .. } => {}
             ReviewViewEvent::Updated => f(ItemEvent::UpdateTab),
         }
     }

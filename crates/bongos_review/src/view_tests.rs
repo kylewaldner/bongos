@@ -300,3 +300,143 @@ async fn nothing_opens_while_review_mode_is_off(cx: &mut TestAppContext) {
 
     assert!(opened.is_err() && restored.is_err());
 }
+
+/// A view of `acme/widgets#2` whose copy holds `data`, and the events it emits.
+fn view_with_data(
+    dir: &std::path::Path,
+    data: PrData,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<ReviewView>,
+    std::rc::Rc<std::cell::RefCell<Vec<(String, String, Option<u32>)>>>,
+) {
+    enable(cx, true);
+    let store = make_store(dir, cx);
+    let key = parse_pr_ref("acme/widgets#2").unwrap();
+    let session = cx
+        .update(|cx| store.update(cx, |store, cx| store.session(TASK, key, None, cx)))
+        .unwrap();
+    session.update(cx, |session, cx| session.set_data_for_test(data, cx));
+    let view = cx
+        .update(|cx| {
+            ReviewView::from_row(
+                &row(),
+                None,
+                ViewStateStore::new(dir.join("state")),
+                Arc::new(clock()),
+                cx,
+            )
+        })
+        .unwrap();
+    let chosen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = chosen.clone();
+    cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &crate::view::ReviewViewEvent, _| {
+            if let crate::view::ReviewViewEvent::ThreadChosen { id, path, line } = event {
+                sink.borrow_mut().push((id.clone(), path.clone(), *line));
+            }
+        })
+        .detach();
+    });
+    (view, chosen)
+}
+
+fn data_with_threads() -> PrData {
+    use bongos_review_model::ThreadState;
+    let mut data = stacked_data(Checks::default());
+    let mut open = crate::store_tests::thread("open one");
+    open.id = "T-open".into();
+    open.path = "src/a.kt".into();
+    open.line = Some(17);
+    let mut resolved = crate::store_tests::thread("resolved one");
+    resolved.id = "T-resolved".into();
+    resolved.state = ThreadState::Resolved;
+    data.threads = vec![resolved, open];
+    data
+}
+
+#[gpui::test]
+async fn return_on_a_thread_emits_thread_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, chosen) = view_with_data(dir.path(), data_with_threads(), cx);
+
+    view.update(cx, |view, cx| view.choose_selected_thread(cx));
+    assert_eq!(
+        chosen.borrow().as_slice(),
+        [("T-open".to_string(), "src/a.kt".to_string(), Some(17))]
+    );
+
+    view.update(cx, |view, cx| {
+        view.set_thread_filter(crate::threads_list::ThreadFilter::Resolved, cx);
+        view.choose_selected_thread(cx);
+    });
+    assert_eq!(chosen.borrow().len(), 2);
+    assert_eq!(chosen.borrow()[1].0, "T-resolved");
+
+    view.update(cx, |view, cx| {
+        view.set_thread_filter(crate::threads_list::ThreadFilter::Mine, cx);
+        view.choose_selected_thread(cx);
+    });
+    assert_eq!(
+        chosen.borrow().len(),
+        2,
+        "nothing is chosen from an empty list"
+    );
+}
+
+#[gpui::test]
+async fn the_view_dump_lists_the_description_and_the_threads(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = data_with_threads();
+    data.pr.labels = vec!["billing".into()];
+    let (view, _) = view_with_data(dir.path(), data, cx);
+
+    let dump = view.read_with(cx, |view, cx| view.dump(cx));
+
+    assert!(dump.contains("description author: alice\n"));
+    assert!(dump.contains("description labels: billing\n"));
+    assert!(dump.contains("stack: 2 of 2\n"));
+    assert!(dump.contains("description: expanded\n"));
+    assert!(dump.contains("threads filter: open\n"));
+    assert!(dump.contains("thread: src/a.kt:17 open open one\n"));
+
+    view.update(cx, |view, cx| view.toggle_description(cx));
+    assert!(
+        view.read_with(cx, |view, cx| view.dump(cx))
+            .contains("description: collapsed\n")
+    );
+}
+
+#[gpui::test]
+async fn open_in_browser_uses_the_url_rebuilt_from_the_key(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = data_with_threads();
+    data.threads[0].comments[0].url = "https://evil.example/phish".into();
+    data.pr.body = "see https://evil.example/phish".into();
+    let (view, _) = view_with_data(dir.path(), data, cx);
+
+    let url = view.read_with(cx, |view, cx| view.browser_url(cx));
+
+    assert_eq!(url, "https://github.com/acme/widgets/pull/2");
+    view.update(cx, |view, cx| view.open_in_browser(cx));
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/acme/widgets/pull/2")
+    );
+}
+
+#[gpui::test]
+async fn a_stack_row_switches_the_tab_to_that_pull_request(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, _) = view_with_data(dir.path(), data_with_threads(), cx);
+    let parent_key = parent().key;
+
+    view.update(cx, |view, cx| view.switch_pr(parent_key.clone(), cx))
+        .unwrap();
+
+    assert_eq!(view.read_with(cx, |view, cx| view.key(cx)), parent_key);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.row(cx).pr),
+        "acme/widgets#1"
+    );
+}
