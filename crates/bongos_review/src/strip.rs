@@ -23,7 +23,9 @@ use bongos_work_model::store::WorkTree;
 use bongos_work_model::{Artifact, ArtifactsFile, Extra, HistoryEntry, Visibility};
 use bongos_workflow::task_link::TaskWrites;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
-use gpui::{App, AppContext as _, Context, Global, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{
+    App, AppContext as _, Context, Global, SharedString, Task, Window, div, prelude::*, px,
+};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{Color, Icon, IconName, IconSize, Label, LabelCommon as _, LabelSize, Tooltip, h_flex};
@@ -470,7 +472,11 @@ impl ReviewView {
         let run_id = run.clone();
         self.update_state(cx, move |state| {
             for provenance in &made {
-                if !state.artifacts.iter().any(|known| known.file == provenance.file) {
+                if !state
+                    .artifacts
+                    .iter()
+                    .any(|known| known.file == provenance.file)
+                {
                     state.artifacts.push(provenance.clone());
                 }
             }
@@ -489,7 +495,9 @@ impl ReviewView {
     fn import_findings(&mut self, run: String, path: std::path::PathBuf, cx: &mut Context<Self>) {
         let Some(notes) = self.notes.clone() else {
             log::warn!("the findings of run {run} wait for the notes file to open");
-            self.update_state(cx, |state| state.handled_runs.retain(|handled| *handled != run));
+            self.update_state(cx, |state| {
+                state.handled_runs.retain(|handled| *handled != run)
+            });
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -703,7 +711,11 @@ impl ReviewView {
                 .cursor_pointer()
                 .tooltip(Tooltip::text(chip.description.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| this.select_chip(index, cx)))
-                .child(Icon::new(chip.icon).size(IconSize::XSmall).color(Color::Muted))
+                .child(
+                    Icon::new(chip.icon)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
                 .child(Label::new(chip.title.clone()).size(LabelSize::Small));
             if chip.stale {
                 body = body

@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use ::fs::{FakeFs, Fs as _};
 use bongos_review_model::notes::{NoteState, NotesDoc};
 use bongos_review_model::{FakeClock, PrKey, parse_pr_ref};
 use bongos_work_model::TodoState;
 use bongos_workflow::{RunStatus, WorkflowEvent};
-use ::fs::{FakeFs, Fs as _};
 use gpui::{AppContext as _, Entity, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
@@ -184,8 +184,9 @@ async fn a_succeeded_run_adds_the_explanation_to_the_strip_and_imports_the_findi
     assert_eq!(titles(&rig, cx), ["notes.md"], "nothing before the run");
 
     let event = succeeded("run-1", TASK);
-    rig.view
-        .update(cx, |view, cx| view.on_workflow_event(&event, "full PR review", cx));
+    rig.view.update(cx, |view, cx| {
+        view.on_workflow_event(&event, "full PR review", cx)
+    });
     cx.run_until_parked();
 
     assert_eq!(
@@ -202,16 +203,18 @@ async fn a_succeeded_run_adds_the_explanation_to_the_strip_and_imports_the_findi
     assert_eq!(doc.notes()[1].heading(), "Rounding mode is not covered");
 
     // The same event again, and an event of another state, change nothing.
-    rig.view
-        .update(cx, |view, cx| view.on_workflow_event(&event, "full PR review", cx));
+    rig.view.update(cx, |view, cx| {
+        view.on_workflow_event(&event, "full PR review", cx)
+    });
     cx.run_until_parked();
     let failed = WorkflowEvent::Changed {
         run: "run-2".into(),
         task_id: TASK.into(),
         state: RunStatus::Failed,
     };
-    rig.view
-        .update(cx, |view, cx| view.on_workflow_event(&failed, "full PR review", cx));
+    rig.view.update(cx, |view, cx| {
+        view.on_workflow_event(&failed, "full PR review", cx)
+    });
     cx.run_until_parked();
     assert_eq!(notes_on_disk(&rig).await.notes().len(), 2);
     assert_eq!(titles(&rig, cx).len(), 3);
@@ -285,7 +288,9 @@ async fn a_moved_head_marks_the_explanation_stale_and_suffixes_its_description(
         view.on_workflow_event(&succeeded("run-1", TASK), "explain PR", cx)
     });
     cx.run_until_parked();
-    let fresh = rig.view.read_with(cx, |view, _| view.artifact_chips()[0].clone());
+    let fresh = rig
+        .view
+        .read_with(cx, |view, _| view.artifact_chips()[0].clone());
     assert!(!fresh.stale);
     assert!(!fresh.description.contains("stale"));
 
@@ -294,14 +299,17 @@ async fn a_moved_head_marks_the_explanation_stale_and_suffixes_its_description(
         new: MOVED.into(),
         changed_files: vec!["a.rs".into()],
     };
-    rig.session
-        .update(cx, |_, cx| cx.emit(PrSessionEvent::HeadMoved(moved.clone())));
+    rig.session.update(cx, |_, cx| {
+        cx.emit(PrSessionEvent::HeadMoved(moved.clone()))
+    });
     cx.run_until_parked();
     rig.session
         .update(cx, |_, cx| cx.emit(PrSessionEvent::HeadMoved(moved)));
     cx.run_until_parked();
 
-    let chips = rig.view.read_with(cx, |view, _| view.artifact_chips().to_vec());
+    let chips = rig
+        .view
+        .read_with(cx, |view, _| view.artifact_chips().to_vec());
     assert!(chips[0].stale);
     assert!(
         chips[0]
@@ -339,25 +347,33 @@ async fn regenerate_starts_the_same_workflow_and_leaves_the_old_file(cx: &mut Te
     let cx = cx.add_empty_window();
 
     let started = cx
-        .update(|window, cx| crate::strip::regenerate(
+        .update(|window, cx| {
+            crate::strip::regenerate(
                 &rig.view,
                 Some(world.engine.clone()),
                 world.writes.clone(),
                 window,
                 cx,
-            ))
+            )
+        })
         .await;
 
     assert!(started.is_ok(), "{started:?}");
     let active = cx.update(|_, _| world.engine.active_run(LEAF).map(|run| run.workflow));
     assert_eq!(active.as_deref(), Some("PR risk findings"));
-    assert_eq!(world.writes.todos()[0].1, TodoState::Open, "prepare reopened");
+    assert_eq!(
+        world.writes.todos()[0].1,
+        TodoState::Open,
+        "prepare reopened"
+    );
     assert_eq!(
         fs::read_to_string(rig.task_dir.join("pr-explanation.md")).unwrap(),
         "the old one\n",
         "the old file stays"
     );
-    let chips = rig.view.read_with(cx, |view, _| view.artifact_chips().to_vec());
+    let chips = rig
+        .view
+        .read_with(cx, |view, _| view.artifact_chips().to_vec());
     assert!(chips[0].stale, "the old artifact is marked stale");
     assert!(chips[0].description.contains("(stale: regenerated)"));
 }
@@ -369,13 +385,15 @@ async fn regenerate_with_nothing_to_regenerate_says_so(cx: &mut TestAppContext) 
     let cx = cx.add_empty_window();
 
     let started = cx
-        .update(|window, cx| crate::strip::regenerate(
+        .update(|window, cx| {
+            crate::strip::regenerate(
                 &rig.view,
                 Some(world.engine.clone()),
                 world.writes.clone(),
                 window,
                 cx,
-            ))
+            )
+        })
         .await;
 
     assert_eq!(
@@ -388,14 +406,24 @@ async fn regenerate_with_nothing_to_regenerate_says_so(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn the_strip_toggles_and_the_choice_is_saved(cx: &mut TestAppContext) {
     let rig = rig(TASK, cx).await;
-    assert!(rig.view.read_with(cx, |view, _| view.artifacts_strip_shown()));
+    assert!(
+        rig.view
+            .read_with(cx, |view, _| view.artifacts_strip_shown())
+    );
 
-    rig.view.update(cx, |view, cx| view.toggle_artifacts_strip(cx));
-    assert!(!rig.view.read_with(cx, |view, _| view.artifacts_strip_shown()));
+    rig.view
+        .update(cx, |view, cx| view.toggle_artifacts_strip(cx));
+    assert!(
+        !rig.view
+            .read_with(cx, |view, _| view.artifacts_strip_shown())
+    );
     assert!(!saved_state(&rig, cx).show_artifacts_strip);
 
     rig.view.update(cx, |view, cx| view.show_artifacts(cx));
-    assert!(rig.view.read_with(cx, |view, _| view.artifacts_strip_shown()));
+    assert!(
+        rig.view
+            .read_with(cx, |view, _| view.artifacts_strip_shown())
+    );
 }
 
 #[gpui::test]
@@ -407,10 +435,7 @@ async fn registered_kinds_get_their_icon_and_their_chips_go_stale_with_the_rest(
         assert_eq!(ReviewArtifactKinds::icon("diagram", cx), IconName::File);
         ReviewArtifactKinds::register("diagram", IconName::Diff, cx);
         assert_eq!(ReviewArtifactKinds::icon("diagram", cx), IconName::Diff);
-        assert_eq!(
-            ReviewArtifactKinds::icon("findings", cx),
-            IconName::Warning
-        );
+        assert_eq!(ReviewArtifactKinds::icon("findings", cx), IconName::Warning);
     });
     fs::write(rig.task_dir.join("flow.svg"), "<svg/>").unwrap();
     rig.view.update(cx, |view, cx| {
@@ -426,7 +451,9 @@ async fn registered_kinds_get_their_icon_and_their_chips_go_stale_with_the_rest(
     });
     cx.run_until_parked();
 
-    let chips = rig.view.read_with(cx, |view, _| view.artifact_chips().to_vec());
+    let chips = rig
+        .view
+        .read_with(cx, |view, _| view.artifact_chips().to_vec());
     assert_eq!(chips[0].icon, IconName::Diff);
     assert!(chips[0].stale);
 }
@@ -442,7 +469,11 @@ fn outputs_are_told_by_their_names_and_findings_by_their_author() {
 
     let notes = findings_to_notes(FINDINGS_TEXT);
     assert_eq!(notes.len(), 2);
-    assert!(notes.iter().all(|note| note.state == Some(NoteState::Draft)));
+    assert!(
+        notes
+            .iter()
+            .all(|note| note.state == Some(NoteState::Draft))
+    );
     assert!(notes.iter().all(|note| note.author == "agent"));
 }
 
@@ -451,7 +482,10 @@ fn a_chip_has_the_kind_icon_stale_state_and_lock() {
     let mut state = crate::state::ViewState::default();
     let mut old = provenance("pr-explanation.md", "explanation", "explain PR");
     old.stale_head = Some(MOVED.into());
-    state.artifacts = vec![old.clone(), provenance("review-findings.md", "findings", "x")];
+    state.artifacts = vec![
+        old.clone(),
+        provenance("review-findings.md", "findings", "x"),
+    ];
     let mut other = provenance("other.md", "findings", "x");
     other.pr = parse_pr_ref("acme/widgets#9").unwrap();
     state.artifacts.push(other);

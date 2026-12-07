@@ -40,8 +40,8 @@ use crate::notes_file::NotesFile;
 use crate::notes_relocation::{GitRelocator, Relocator};
 use crate::settings::ReviewSettings;
 use crate::state::{ViewState, ViewStateStore};
-use crate::strip::StripState;
 use crate::store::{HeadMoved, PrData, PrSession, PrSessionEvent, ReviewStore, StoreError};
+use crate::strip::StripState;
 use crate::surface::{
     HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface, Side,
 };

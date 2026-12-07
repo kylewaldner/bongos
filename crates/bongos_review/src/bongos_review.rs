@@ -36,10 +36,10 @@ pub use notes_file::{
 };
 pub use settings::ReviewSettings;
 pub use state::{ArtifactProvenance, OpenFile, ViewState, ViewStateStore};
-pub use strip::{Chip, ReviewArtifactKinds};
 pub use store::{
     HeadMoved, PrData, PrSession, PrSessionEvent, Refreshed, ReviewStore, ReviewStoreEvent,
 };
+pub use strip::{Chip, ReviewArtifactKinds};
 pub use surface::{
     HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface,
 };
