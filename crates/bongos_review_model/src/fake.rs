@@ -170,10 +170,6 @@ impl FakeGitHub {
         futures::future::ready(result).boxed()
     }
 
-    fn write(&self, write: RecordedWrite) -> BoxFuture<'static, Result<(), GhError>> {
-        self.write_with(write, |_| ())
-    }
-
     /// Records `write` unless a failure was queued, applies `apply` to the state and answers its
     /// value, or the late failure queued for the operation.
     fn write_with<T: Send + 'static>(
