@@ -2,14 +2,20 @@
 //!
 //! [`NotesFile`] reads the file, watches it and reads it again a short while
 //! ([`NOTES_DEBOUNCE`]) after it changes, so notes an agent appends from outside show up in the
-//! parsed [`NotesDoc`]. Every change goes through [`NotesFile::apply_edit`], which writes safely:
-//! it applies the edit to the text it last read, writes the result to a temporary file next to
-//! `notes.md`, compares the file on disk with the text the edit was based on, and only then
-//! renames the temporary file over it. When the file changed in the meantime the edit is applied
-//! again to the fresh text, up to [`WRITE_RETRIES`] times; after that the write is refused and the
-//! file is left as it was. A failed read or write returns an error and changes nothing, so the
-//! caller keeps the text it was editing. A crash between the temporary write and the rename
-//! leaves the old file whole; the stray temporary file (`.notes.md.tmp-*`) is never read.
+//! parsed [`NotesDoc`]. Every change goes through [`NotesFile::apply_edit`], which writes safely.
+//! The writes of one [`NotesFile`] run one at a time, so two edits never overwrite each other.
+//! Each write reads the file from disk, applies the edit to that text, writes the result to a
+//! temporary file next to `notes.md`, reads the file again, and renames the temporary file over
+//! it only when the file still holds the text the edit was based on. When the file changed in the
+//! meantime the edit is applied again to the fresh text, up to [`WRITE_RETRIES`] times; after that
+//! the write is refused and the file is left as it was. A failed read or write returns an error
+//! and changes nothing, so the caller keeps the text it was editing. A crash between the temporary
+//! write and the rename leaves the old file whole; the stray temporary file (`.notes.md.tmp-*`)
+//! is never read.
+//!
+//! The compare and the rename are two steps, not one: a plain rename has no portable
+//! compare-and-swap. An outside write (an agent appending a note) that lands after the last read
+//! and before the rename is overwritten. The window is the length of one rename and is accepted.
 //!
 //! On top of the edits, [`NotesFile::relocate`] finds the notes of the changed files again after
 //! the head of the pull request moved, moving the notes it finds and marking the others stale in
@@ -155,8 +161,12 @@ pub struct NotesFile {
     text: Option<String>,
     doc: Arc<NotesDoc>,
     error: Option<NotesFileError>,
-    /// Orders reads and writes by when they saw the disk, so an older one never replaces a newer.
+    /// Numbers each read and write as it finishes, so one that finished earlier never replaces one
+    /// that finished later. A read that loaded the file before a write but finished after it can
+    /// still show the older text, until the watcher reads the file again.
     sequence: Arc<AtomicU64>,
+    /// Held across each whole write, so the writes of this file run one at a time.
+    write_lock: Arc<futures::lock::Mutex<()>>,
     applied: u64,
     pending_reload: Option<Task<()>>,
     _watch: Task<()>,
@@ -212,6 +222,7 @@ impl NotesFile {
             text: None,
             error: None,
             sequence: Arc::new(AtomicU64::new(0)),
+            write_lock: Arc::new(futures::lock::Mutex::new(())),
             applied: 0,
             pending_reload: None,
             _watch: watch,
@@ -299,10 +310,11 @@ impl NotesFile {
         cx.notify();
     }
 
-    /// Applies `edit` to the notes and writes the result safely (see the module docs). `edit` may
-    /// run more than once, each time on fresh text, and its last result is returned. An edit that
-    /// changes nothing writes nothing. On an error nothing was written and the parsed notes are
-    /// unchanged.
+    /// Applies `edit` to the notes and writes the result safely (see the module docs). The write
+    /// waits for the earlier writes of this file and then reads the file from disk, so `edit`
+    /// sees every write before it. `edit` may run more than once, each time on fresh text, and its
+    /// last result is returned. An edit that changes nothing writes nothing. On an error nothing
+    /// was written and the parsed notes are unchanged.
     pub fn apply_edit<T: Send + 'static>(
         &mut self,
         edit: impl Fn(&mut NotesDoc) -> Result<T, NoteEditError> + Send + Sync + 'static,
@@ -311,10 +323,12 @@ impl NotesFile {
         let fs = self.fs.clone();
         let path = self.path.clone();
         let key = self.key.clone();
-        let based_on = self.text.clone();
         let sequence = self.sequence.clone();
+        let write_lock = self.write_lock.clone();
         let before_compare = self.before_compare.clone();
         cx.spawn(async move |this, cx| {
+            let _writing = write_lock.lock().await;
+            let based_on = read_text(fs.as_ref(), &path).await?;
             let outcome =
                 write_with_retries(fs, &path, &key, based_on, &edit, before_compare).await?;
             if let Some(text) = outcome.written {
@@ -507,8 +521,13 @@ fn relocate_notes(
             Side::Right => &sources.head,
             Side::Left => &sources.base,
         };
-        let text = source.texts.get(path).map(String::as_str).unwrap_or("");
         let status = effective_status(note);
+        // A note already stale (or posted, posting, discarded) is left as it is: not counted and
+        // not edited, so a relocation that finds nothing new writes nothing.
+        if !status.is_relocatable() {
+            continue;
+        }
+        let text = source.texts.get(path).map(String::as_str).unwrap_or("");
         let snippet = note.snippet().unwrap_or_default();
         let found = relocate(&anchor, &status, snippet, text, &source.sha);
         let target = doc
