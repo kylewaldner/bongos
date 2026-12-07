@@ -242,6 +242,16 @@ impl DiffSurface {
         });
     }
 
+    /// Points the surface at another pull request's session and clears the shown file.
+    pub fn set_session(&mut self, session: Entity<PrSession>, cx: &mut Context<Self>) {
+        self.session = session;
+        self.load = Task::ready(());
+        self.clear_excerpts(cx);
+        self.path = None;
+        self.shown = Shown::Nothing;
+        cx.notify();
+    }
+
     fn begin(&mut self, file: &PrFile, cx: &mut Context<Self>) {
         self.clear_excerpts(cx);
         self.path = Some(file.path.clone());
