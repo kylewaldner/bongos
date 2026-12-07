@@ -65,9 +65,10 @@ pub mod task {
             /// Picks a task and an activity and files it as a one-off. Asks first. A task of a
             /// project repository moves like `task: move to project`, to the one-offs project.
             MakeOneOff,
-            /// Picks an open leaf (pr-ship, pr-merge, spike or babysit) and creates its branch and
-            /// worktree in its repository, then runs the repository's setup command there. A
-            /// babysit task asks which of its PRs to check out.
+            /// Picks an open leaf (pr-ship, pr-merge, spike, babysit or review) and creates its
+            /// branch and worktree in its repository, then runs the repository's setup command
+            /// there. A babysit task asks which of its PRs to check out; a review task checks out
+            /// its PR.
             Start,
             /// Picks a task and switches the window to its worktree, or to its directory for a
             /// group or a leaf with no worktree. The workspace left behind stays open in the same
