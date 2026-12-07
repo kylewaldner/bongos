@@ -42,8 +42,9 @@ use crate::state::ViewStateStore;
 use crate::store::{PrData, PrSession, ReviewStore};
 use crate::store_tests::{TASK, pull_request};
 use crate::submit::{
-    HEAD_MOVED, NEEDS_TEXT, RowBadge, SubmitDialog, SubmitForm, SubmitInput, TODO_QUESTION,
-    compose_body, submit_prompt, submit_refusal, summary_path, unposted_rows,
+    CHECK_GITHUB, HEAD_MOVED, NEEDS_TEXT, NOT_LOADED, RowBadge, SubmitDialog, SubmitForm,
+    SubmitInput, TODO_QUESTION, compose_body, submit_prompt, submit_refusal, summary_path,
+    unposted_rows,
 };
 use crate::view::ReviewView;
 use crate::writes::WriteOutcome;
@@ -685,6 +686,59 @@ async fn a_moved_head_refuses_before_the_question_and_before_the_call(cx: &mut T
 }
 
 #[gpui::test]
+async fn an_empty_head_says_the_review_is_not_loaded(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(&notes_text(), cx).await;
+    rig.session
+        .update(cx, |session, cx| session.set_data_for_test(data(""), cx));
+    let form = form(&rig, cx);
+    set_summary(&form, SUMMARY, cx);
+    let refused = submit(&form, cx);
+    assert_eq!(refused.await, WriteOutcome::Refused(NOT_LOADED.to_string()));
+    assert!(NOT_LOADED.contains("not loaded yet"));
+    assert!(!NOT_LOADED.contains("head moved"));
+    assert!(prompt(&rig, cx).is_none());
+    assert!(rig.fake.writes().is_empty());
+}
+
+#[gpui::test]
+async fn a_folded_note_edited_while_the_question_is_open_sends_the_confirmed_body(
+    cx: &mut TestAppContext,
+) {
+    let (rig, cx) = rig(&notes_text(), cx).await;
+    let form = form(&rig, cx);
+    set_summary(&form, SUMMARY, cx);
+    let submitted = submit(&form, cx);
+    assert!(prompt(&rig, cx).is_some());
+
+    // The notes file changes under the open question.
+    let edited = notes_text().replace(GONE_BODY, "Something else entirely.");
+    rig.fs.insert_file(NOTES_PATH, edited.into_bytes()).await;
+    rig.notes
+        .update(cx, |notes, cx| notes.reload(cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        form.read_with(cx, |form, cx| form.body(cx))
+            .contains("Something else entirely."),
+        "the dialog sees the edit"
+    );
+
+    press("y", cx);
+    assert!(matches!(submitted.await, WriteOutcome::Posted(_)));
+    let writes = rig.fake.writes();
+    let [RecordedWrite::SubmitReview { body, .. }] = writes.as_slice() else {
+        panic!("one review: {writes:?}");
+    };
+    assert_eq!(
+        body,
+        &format!("{SUMMARY}\n\n{FOLDED_GONE}\n\n{FOLDED_STALE}"),
+        "what the user confirmed is sent, not the later edit"
+    );
+    assert!(!body.contains("Something else entirely."));
+}
+
+#[gpui::test]
 async fn declining_sends_nothing_and_opens_the_dialog_again(cx: &mut TestAppContext) {
     let (rig, cx) = rig(&notes_text(), cx).await;
     let form = form(&rig, cx);
@@ -820,7 +874,17 @@ async fn a_transient_failure_marks_nothing_posted_and_keeps_the_summary(cx: &mut
         SUMMARY
     );
     assert_eq!(read_summary(&rig).as_deref(), Some(SUMMARY), "kept on disk");
-    assert!(form.read_with(cx, |form, _| form.error().is_some()));
+    let error = form.read_with(cx, |form, _| form.error().map(str::to_string));
+    if matches!(outcome, WriteOutcome::Unknown(_)) {
+        let error = error.expect("an error");
+        assert!(error.contains(CHECK_GITHUB), "{error}");
+        assert!(
+            error.contains("check the pull request on GitHub"),
+            "{error}"
+        );
+    } else {
+        assert!(error.is_some());
+    }
     assert!(dialog_open(&rig, cx));
 }
 

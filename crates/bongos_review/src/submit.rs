@@ -70,6 +70,9 @@ pub const HEAD_MOVED: &str = "Nothing was submitted: the head moved; refresh fir
 pub const NEEDS_TEXT: &str =
     "Nothing was submitted: this verdict needs text; write a summary first (Approve needs none).";
 
+/// Added to the error of a submit whose outcome is unknown: the review may exist on GitHub.
+pub const CHECK_GITHUB: &str = "The review may have been posted: check the pull request on GitHub before submitting again, or a second review is created.";
+
 /// What a submit says before the pull request is loaded.
 pub const NOT_LOADED: &str =
     "Nothing was submitted: the pull request is not loaded yet; run `review: refresh` first.";
@@ -520,6 +523,9 @@ impl SubmitForm {
         let Some(data) = self.session.read(cx).data() else {
             return self.fail(NOT_LOADED.to_string(), cx);
         };
+        if self.head.is_empty() || data.pr.head_oid.is_empty() {
+            return self.fail(NOT_LOADED.to_string(), cx);
+        }
         if data.pr.head_oid != self.head {
             return self.fail(HEAD_MOVED.to_string(), cx);
         }
@@ -588,9 +594,14 @@ impl SubmitForm {
                 WriteOutcome::Refused(message)
                 | WriteOutcome::Failed(message)
                 | WriteOutcome::Unknown(message) => {
+                    let message = if matches!(outcome, WriteOutcome::Unknown(_)) {
+                        format!("{message} {CHECK_GITHUB}")
+                    } else {
+                        message.clone()
+                    };
                     form.update(cx, |form, cx| {
                         form.busy = false;
-                        form.error = Some(message.clone());
+                        form.error = Some(message);
                         cx.notify();
                     });
                     reopen(&weak_workspace, form, cx);
@@ -608,6 +619,9 @@ impl SubmitForm {
         let summary_path = self.summary_path.clone();
         let prepare: WritePrepare = Box::new(move |cx: &mut App| {
             let current = session.read(cx).data().map(|data| data.pr.head_oid.clone());
+            if head.is_empty() || current.as_deref().is_some_and(str::is_empty) {
+                return Task::ready(Err(NOT_LOADED.to_string()));
+            }
             if current.as_deref() != Some(head.as_str()) {
                 return Task::ready(Err(HEAD_MOVED.to_string()));
             }
