@@ -2,10 +2,15 @@
 //! refuses a change that names a healing tier the routing table does not declare), the
 //! tool-call guard of heal runs ([`heal_guard`]), the `watchers/` definition folder and the
 //! watcher host, which runs the watchers over the writer's snapshot in a process of its own
-//! (`bongos --watcher-host <project id>`).
+//! (`bongos --watcher-host <project id>`), the `healing/` and `supervision/` definition folders,
+//! the landing check `compatibility-mark` and the approval hooks of heals' changes.
 
+pub mod compatibility_mark;
+pub mod heal_approval;
 pub mod heal_guard;
+pub mod heal_rows;
 mod heal_tiers;
+pub mod supervision_folders;
 mod supervision_settings;
 pub mod test_mode;
 pub mod watcher_folder;
@@ -14,11 +19,17 @@ pub mod watcher_reader;
 pub mod watcher_scripts;
 
 #[cfg(test)]
+mod compatibility_mark_tests;
+#[cfg(test)]
+mod heal_approval_tests;
+#[cfg(test)]
 mod heal_guard_tests;
 #[cfg(test)]
 mod heal_tiers_tests;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod supervision_folders_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
@@ -31,36 +42,75 @@ use gpui::App;
 use settings::{Settings as _, SettingsStore};
 
 pub use bongos_supervision_model;
+pub use compatibility_mark::{
+    COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck, compatibility_mark_outcome,
+};
+pub use heal_approval::{
+    HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
+    register_heal_hooks,
+};
 pub use heal_guard::{HealGuard, register_heal_guard};
+pub use heal_rows::{
+    HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
+    change_digest, change_key, review_key,
+};
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
 
-/// Registers the `supervision` settings, the `heal-tiers` landing check, the `watchers`
-/// definition folder and the heal guard. The check reads the routing table's path and whether
-/// supervision is on when it runs, so a settings change is seen by the next one. The guard
-/// applies to every run the healer started, whatever the settings say.
+/// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
+/// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
+/// heals' changes and the heal guard. The checks and hooks read whether supervision is on when
+/// they run, so a settings change is seen by the next one; while it is off they pass and have no
+/// opinion. The guard applies to every run the healer started, whatever the settings say.
 pub fn init(cx: &mut App) {
     install(cx);
 }
 
-/// What [`init`] does, returning the registered check.
+/// What [`init`] does, returning the registered `heal-tiers` check.
 fn install(cx: &mut App) -> HealTiers {
+    install_with_switch(cx).0
+}
+
+/// What [`init`] does, returning the registered `heal-tiers` check and the switch the other
+/// checks and hooks read.
+fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     SupervisionSettings::register(cx);
     DefinitionFolders::register(
         watcher_folder::WATCHERS_FOLDER,
         watcher_folder::validate_folder,
         cx,
     );
+    DefinitionFolders::register(
+        supervision_folders::HEALING_FOLDER,
+        supervision_folders::validate_healing,
+        cx,
+    );
+    DefinitionFolders::register(
+        supervision_folders::SUPERVISION_FOLDER,
+        supervision_folders::validate_supervision,
+        cx,
+    );
     let check = HealTiers::new();
     check.sync(cx);
+    let switch = Switch::new(SupervisionSettings::get_global(cx).enabled);
     let observed = check.clone();
-    cx.observe_global::<SettingsStore>(move |cx| observed.sync(cx))
-        .detach();
+    let observed_switch = switch.clone();
+    cx.observe_global::<SettingsStore>(move |cx| {
+        observed.sync(cx);
+        observed_switch.set(SupervisionSettings::get_global(cx).enabled);
+    })
+    .detach();
     LandingChecks::register(Arc::new(check.clone()), cx);
+    LandingChecks::register(Arc::new(CompatibilityMarkCheck::new(switch.clone())), cx);
+    register_heal_hooks(
+        &switch,
+        Arc::new(heal_rows::ProjectStateRows::of_this_machine()),
+        cx,
+    );
     register_heal_guard(cx);
-    check
+    (check, switch)
 }
 
 /// The pass thresholds the `supervision.watch` settings give, over the built-in defaults;
