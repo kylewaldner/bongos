@@ -130,7 +130,7 @@ impl Ctx<'_> {
         Line {
             watcher: self.watcher.into(),
             kind,
-            key: normalize_key(&key),
+            key,
             target,
             severity: kind,
             to,
@@ -184,7 +184,7 @@ fn debounced(
     let mut keys = Vec::new();
     let mut lines = Vec::new();
     for (key, target, to, text) in seen {
-        let state_key = format!("{}@{}", normalize_key(&key), target.id());
+        let state_key = format!("{key}@{}", target.id());
         if debounce::observe(
             &mut state.debounce,
             &state_key,
@@ -203,12 +203,10 @@ fn debounced(
 
 fn stall(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
     let mut seen = Vec::new();
-    for run in ctx
-        .snap
-        .runs
-        .iter()
-        .filter(|r| r.lifecycle == Lifecycle::Running)
-    {
+    for run in ctx.snap.runs.iter().filter(|r| {
+        r.lifecycle == Lifecycle::Running
+            && !matches!(r.attention, Attention::Prerequisite | Attention::Waiting)
+    }) {
         for node in &run.nodes {
             let Some(last) = node.last_output_at else {
                 continue;
@@ -319,10 +317,9 @@ fn halt(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
         let key = run
             .failure
             .as_ref()
-            .map(|f| f.key.clone())
+            .map(|f| normalize_key(&f.key))
             .filter(|k| !k.is_empty())
             .unwrap_or_else(|| format!("halt:run:{}", run.workflow));
-        let key = normalize_key(&key);
         let seen_key = format!("run:{}:{key}", run.id);
         current.insert(seen_key.clone());
         if state.halts_seen.insert(seen_key) {
@@ -351,8 +348,8 @@ fn halt(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
         .filter(|l| l.state == LaneState::Halted && !failed_lanes.contains(l.id.as_str()))
     {
         let reason = lane.halt_reason.clone().unwrap_or_default();
-        let key = format!("halt:lane:{}:{reason}", lane.id);
-        let seen_key = format!("lane:{}:{}", lane.id, normalize_key(&key));
+        let key = format!("halt:lane:{}:{}", lane.id, normalize_key(&reason));
+        let seen_key = format!("lane:{}:{key}", lane.id);
         current.insert(seen_key.clone());
         if state.halts_seen.insert(seen_key) {
             let mut line = ctx.line(
@@ -387,11 +384,9 @@ fn low_disk(ctx: &Ctx, state: &mut WatcherState, inputs: &Inputs) -> Vec<Line> {
         // A disk regains `disk_rearm_percent` of its capacity above the floor to re-arm.
         let rearm_at = floor + total / 100 * ctx.th.disk_rearm_percent;
         let target = Target::Location(location.name.clone());
-        let held = state.debounce.contains_key(&format!(
-            "{}@{}",
-            normalize_key(&format!("disk:{}", location.name)),
-            target.id()
-        ));
+        let held = state
+            .debounce
+            .contains_key(&format!("disk:{}@{}", location.name, target.id()));
         let unarmed = state.disk_unarmed.contains(&location.name);
         if unarmed && free >= rearm_at {
             state.disk_unarmed.remove(&location.name);
@@ -524,12 +519,13 @@ pub fn finalize(
     lines
         .into_iter()
         .map(|line| {
+            let woke_key = format!("{}@{}", line.key, line.target.id());
             let again = state
                 .last_woke
-                .get(&line.key)
+                .get(&woke_key)
                 .is_some_and(|last| now - last < minutes(th.repeat_minutes));
             if !again {
-                state.last_woke.insert(line.key.clone(), now);
+                state.last_woke.insert(woke_key, now);
             }
             state.seq += 1;
             AlertLine {

@@ -342,7 +342,7 @@ fn waiting_too_long() {
         T0,
     );
     let keys: Vec<_> = lines.iter().map(|l| l.key.as_str()).collect();
-    assert_eq!(keys, ["waiting:environment:r#", "waiting:check:t#"]);
+    assert_eq!(keys, ["waiting:environment:r1", "waiting:check:t1"]);
 }
 
 #[test]
@@ -660,4 +660,72 @@ fn key_normalization() {
     assert_eq!(normalize_key("fail:/home/a/b.rs:12"), "fail:<path>:#");
     assert_eq!(normalize_key("a:1"), normalize_key("a:99"));
     assert_eq!(normalize_key("x /tmp/run-3/out y"), "x <path> y");
+}
+
+fn named(node_key: &str) -> Node {
+    Node {
+        key: node_key.into(),
+        ..node(NodeWaiting::None, 30)
+    }
+}
+
+#[test]
+fn two_stalled_nodes_in_one_run_raise_two_stalls() {
+    let s = snap(vec![run("r1", vec![named("step1"), named("step2")])]);
+    let mut st = WatcherState::default();
+    let i = Inputs::default();
+    go(Builtin::Stall, &s, &mut st, &i, T0);
+    let lines = go(Builtin::Stall, &s, &mut st, &i, T0 + 61_000);
+    let keys: Vec<_> = lines.iter().map(|l| l.key.as_str()).collect();
+    assert_eq!(keys, ["stall:ship:step1", "stall:ship:step2"]);
+}
+
+#[test]
+fn a_stalled_node_in_a_run_parked_on_a_prerequisite_raises_no_stall() {
+    let mut r = run("r1", vec![node(NodeWaiting::None, 90)]);
+    r.attention = Attention::Prerequisite;
+    let s = snap(vec![r]);
+    let mut st = WatcherState::default();
+    let i = Inputs::default();
+    go(Builtin::Stall, &s, &mut st, &i, T0);
+    assert!(go(Builtin::Stall, &s, &mut st, &i, T0 + 61_000).is_empty());
+}
+
+#[test]
+fn two_dead_lanes_raise_two_alerts_that_are_not_again() {
+    let mut s = snap(vec![]);
+    for id in ["lane1", "lane2"] {
+        s.lanes.push(Lane {
+            id: id.into(),
+            host_gone: true,
+            recorded_live: true,
+            ..Lane::default()
+        });
+    }
+    let mut st = WatcherState::default();
+    let i = Inputs::default();
+    go(Builtin::DeadProcess, &s, &mut st, &i, T0);
+    let lines = go(Builtin::DeadProcess, &s, &mut st, &i, T0 + 61_000);
+    assert_eq!(lines.len(), 2);
+    let alerts = finalize(lines, &mut st, &th(), T0 + 61_000);
+    assert!(alerts.iter().all(|a| !a.again));
+}
+
+#[test]
+fn two_runs_waiting_too_long_both_alert_without_again() {
+    let wait = |run: &str| Wait {
+        run: run.into(),
+        reason: "environment".into(),
+        since: T0 - 5 * 3_600_000,
+        long: false,
+    };
+    let s = Snapshot {
+        waits: vec![wait("r1"), wait("r2")],
+        ..Snapshot::default()
+    };
+    let mut st = WatcherState::default();
+    let lines = go(Builtin::WaitingTooLong, &s, &mut st, &Inputs::default(), T0);
+    assert_eq!(lines.len(), 2);
+    let alerts = finalize(lines, &mut st, &th(), T0);
+    assert!(alerts.iter().all(|a| !a.again));
 }
