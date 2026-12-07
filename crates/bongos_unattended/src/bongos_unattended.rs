@@ -72,6 +72,7 @@ pub mod mounts;
 pub mod participant;
 pub mod policy;
 pub mod prereq_waits;
+pub mod progress_report;
 pub mod project_default;
 pub mod routing;
 pub mod run_checks;
@@ -96,6 +97,7 @@ pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
 pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
+pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
 pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
     WaitInfo,
@@ -161,6 +163,7 @@ pub fn init(cx: &mut App) {
     decision_command::register_host_command(cx);
     inbox_bridge::register_actions(cx);
     throughput_command::declare_prefix(cx);
+    progress_report::declare_prefix(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
