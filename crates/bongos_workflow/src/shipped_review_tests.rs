@@ -8,7 +8,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use bongos_workflow_model::definition::{Definition, InputType, NodeKind, Outcome, parse};
 use bongos_workflow_model::fake::{FakeRunner, Scripted};
@@ -16,6 +15,7 @@ use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{EndState, RunState};
 use bongos_workflow_model::{LayerDirs, Limits, ValidationContext, validate};
 use serde_json::{Value, json};
+use smol::process::Command;
 use tempfile::TempDir;
 
 use crate::definitions::{SHIPPED_FILES, materialize, validate_definitions};
@@ -44,13 +44,14 @@ fn gate(dir: &str, script: &str, inputs: Value) -> Option<Value> {
     let state = temp.path().join("state.json");
     fs::write(&state, json!({ "inputs": inputs }).to_string()).unwrap();
     let result = temp.path().join("result.json");
-    let status = match Command::new("python3")
-        .arg("-I")
-        .arg(&script_path)
-        .env("BONGOS_STATE", &state)
-        .env("BONGOS_RESULT", &result)
-        .status()
-    {
+    let status = match smol::block_on(
+        Command::new("python3")
+            .arg("-I")
+            .arg(&script_path)
+            .env("BONGOS_STATE", &state)
+            .env("BONGOS_RESULT", &result)
+            .status(),
+    ) {
         Ok(status) => status,
         Err(error) => {
             eprintln!("skipped: no python3: {error}");

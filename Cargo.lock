@@ -3564,6 +3564,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "smol",
  "sysinfo 0.37.2",
  "tempfile",
  "thiserror 2.0.17",
