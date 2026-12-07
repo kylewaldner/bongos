@@ -13,6 +13,7 @@ path = "src/bongos_review_model.rs"
 doctest = false
 
 [dependencies]
+futures.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
