@@ -198,7 +198,7 @@ fn a_relative_path_is_read_against_the_working_directory() {
     let rule = paths_rule(&[format!("{}/workflows/**", root.path().display())]);
     let edit = json!({ "file_path": "workflows/a/fix.md", "content": "x" });
     assert_eq!(
-        decision(&rule, &call("Write", edit.clone(), root.path())),
+        decision(&rule, &call("Write", edit, root.path())),
         refused()
     );
     // `..` parts are removed before the glob is matched.
