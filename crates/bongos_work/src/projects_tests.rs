@@ -11,7 +11,7 @@ use settings::SettingsStore;
 
 use crate::command_tests::{Harness, Input, dispatch, harness};
 use crate::commands::{LastWorkToast, queue};
-use crate::projects::{ProjectRef, create_quick};
+use crate::projects::{ProjectRef, create_quick, wait_for_project};
 
 fn quick(
     harness: &Harness,
@@ -233,4 +233,54 @@ async fn set_up_twice_leaves_one_project_and_its_notes_as_they_were(cx: &mut gpu
     assert_eq!(harness.writes(cx), writes);
     assert_eq!(harness.tree(cx).projects.len(), 1);
     assert_eq!(contents(&dir), before);
+}
+
+#[gpui::test]
+async fn a_wait_for_a_project_ends_with_an_error_when_work_is_turned_off(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (harness, cx) = harness(cx, true, false).await;
+    let waiting = harness.workspace.update_in(cx, |_, _, cx| {
+        cx.spawn(async move |_, cx| wait_for_project(cx, |_| false).await)
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.work.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    let error = waiting.await.unwrap_err();
+    assert!(error.to_string().contains("Work is off"), "{error:#}");
+}
+
+#[gpui::test]
+async fn create_quick_refuses_a_folder_a_project_repository_has(cx: &mut gpui::TestAppContext) {
+    let (harness, cx) = harness(cx, true, false).await;
+    let projects = projects_folder(&harness);
+    enable_repositories(cx, &projects, None);
+    std::fs::create_dir_all(projects.join("taken")).unwrap();
+    let before = contents(&projects);
+
+    let error = quick(&harness, cx, "taken").await.unwrap_err();
+    assert!(!error.to_string().is_empty());
+    assert_eq!(contents(&projects), before);
+    assert!(harness.tree(cx).projects.is_empty());
+}
+
+#[gpui::test]
+async fn set_up_with_one_project_and_no_focus_offers_it_and_writes_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (harness, cx) = harness(cx, true, false).await;
+    quick(&harness, cx, "project-1").await.unwrap();
+    let writes = harness.writes(cx);
+    harness.clear_toasts(cx);
+    dispatch(cx, "project::SetUp");
+    assert_eq!(harness.choices(cx), ["project-1 (project-1)"]);
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
+    assert_eq!(harness.writes(cx), writes);
+    assert_eq!(harness.tree(cx).projects.len(), 1);
 }

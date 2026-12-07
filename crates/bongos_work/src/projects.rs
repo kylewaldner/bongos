@@ -38,7 +38,8 @@ pub fn register(workspace: &mut Workspace) {
 pub struct ProjectRef {
     pub slug: String,
     pub title: String,
-    /// `<the project's top group directory>/notes`, whether or not it exists yet.
+    /// `<the project's top group directory>/notes`. The path is known; the folder is made by the
+    /// first note written there, so it may not exist yet.
     pub notes_dir: PathBuf,
 }
 
@@ -132,6 +133,13 @@ pub fn new_project_then(
                             window,
                             cx,
                         ),
+                        // The project repository was made and opened, so say so even when the
+                        // tree did not show it (Work turned off meanwhile, or a slow tree).
+                        Err(CreateFailure::NotShown { title, .. })
+                            if ProjectRepositorySettings::get_global(cx).enabled =>
+                        {
+                            show_toast(workspace, format!("Created project {}", title.trim()), cx)
+                        }
                         Err(failure) => show_toast(workspace, failure.to_string(), cx),
                     })
                     .ok();
@@ -144,8 +152,8 @@ pub fn new_project_then(
 }
 
 /// Creates the project titled `title` with every answer at its default, on the path `project:
-/// new` takes, and resolves once the Work tree shows the project, so its notes directory is
-/// there. Refused when a project's title or slug already names it, before anything is made or
+/// new` takes, and resolves once the Work tree shows the project, so its notes directory path is
+/// known (the folder itself is made by the first note written). Refused when a project's title or slug already names it, before anything is made or
 /// by the create itself when the name is taken in between. A failed create leaves nothing.
 pub fn create_quick(
     title: String,
@@ -290,11 +298,18 @@ fn create_repository_project(
     })
 }
 
+/// How long [`wait_for_project`] waits at most. It only guards against a hang: the wait ends on
+/// its own when the project shows or the Work tree goes away.
+const WAIT_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Resolves with the first project of the Work tree that `matches`, once the tree shows one.
-async fn wait_for_project(
+/// Fails when Work is turned off meanwhile (the tree is gone) or the project has not shown after
+/// [`WAIT_HANG_GUARD`].
+pub(crate) async fn wait_for_project(
     cx: &mut AsyncApp,
     matches: impl Fn(&Project) -> bool + 'static,
 ) -> anyhow::Result<ProjectRef> {
+    use futures::FutureExt as _;
     let store = cx
         .update(|cx| WorkStore::global(cx))
         .ok_or_else(|| anyhow!("Work is off"))?;
@@ -306,20 +321,22 @@ async fn wait_for_project(
             }
         })
     });
+    let mut guard = cx.background_executor().timer(WAIT_HANG_GUARD).fuse();
     loop {
-        let found = store.read_with(cx, |store, _| {
-            store.snapshot().and_then(|tree| {
-                tree.projects
-                    .iter()
-                    .find(|project| matches(project))
-                    .map(ProjectRef::of)
-            })
-        });
-        if let Some(found) = found {
-            return Ok(found);
+        let tree = store.read_with(cx, |store, _| store.snapshot());
+        let Some(tree) = tree else {
+            anyhow::bail!("Work is off");
+        };
+        if let Some(found) = tree.projects.iter().find(|project| matches(project)) {
+            return Ok(ProjectRef::of(found));
         }
-        if changed.next().await.is_none() {
-            anyhow::bail!("the Work tree stopped before it showed the project");
+        futures::select_biased! {
+            next = changed.next() => {
+                if next.is_none() {
+                    anyhow::bail!("the Work tree stopped before it showed the project");
+                }
+            }
+            _ = guard => anyhow::bail!("the Work tree did not show the project in time"),
         }
     }
 }
