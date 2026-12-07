@@ -24,7 +24,8 @@ use bongos_review_model::github::{
     submit_review_request,
 };
 use bongos_review_model::github_parse::{
-    ParseError, parse_pr, parse_reply, parse_set_resolved, parse_stack, parse_threads,
+    Operation, ParseError, parse_comment_url, parse_pr, parse_reply, parse_set_resolved,
+    parse_stack, parse_threads,
 };
 use bongos_review_model::{
     Comment, GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, PrKey, PullRequest, RefName,
@@ -227,12 +228,20 @@ impl GitHub for GhCli {
         })
     }
 
-    fn new_thread(&self, key: PrKey, thread: NewThread) -> BoxFuture<'static, Result<(), GhError>> {
-        self.run_done(new_thread_request(&key, &thread))
+    fn new_thread(
+        &self,
+        key: PrKey,
+        thread: NewThread,
+    ) -> BoxFuture<'static, Result<String, GhError>> {
+        self.run_parsed(new_thread_request(&key, &thread), |json| {
+            parse_comment_url(Operation::NewThread, json)
+        })
     }
 
-    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<(), GhError>> {
-        self.run_done(pr_comment_request(&key, &body))
+    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<String, GhError>> {
+        self.run_parsed(pr_comment_request(&key, &body), |json| {
+            parse_comment_url(Operation::PrComment, json)
+        })
     }
 
     fn submit_review(

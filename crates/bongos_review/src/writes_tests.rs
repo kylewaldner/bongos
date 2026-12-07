@@ -169,11 +169,15 @@ impl GitHub for Held {
         self.inner.set_resolved(thread_id, resolved)
     }
 
-    fn new_thread(&self, key: PrKey, thread: NewThread) -> BoxFuture<'static, Result<(), GhError>> {
+    fn new_thread(
+        &self,
+        key: PrKey,
+        thread: NewThread,
+    ) -> BoxFuture<'static, Result<String, GhError>> {
         self.inner.new_thread(key, thread)
     }
 
-    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<(), GhError>> {
+    fn pr_comment(&self, key: PrKey, body: String) -> BoxFuture<'static, Result<String, GhError>> {
         self.inner.pr_comment(key, body)
     }
 

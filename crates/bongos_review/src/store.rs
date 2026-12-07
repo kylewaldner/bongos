@@ -169,6 +169,9 @@ pub enum PrSessionEvent {
     /// The copy changed: a refresh succeeded or the cache was loaded.
     Updated,
     HeadMoved(HeadMoved),
+    /// A refresh read GitHub and its copy was kept; sent after [`PrSessionEvent::Updated`]. A
+    /// copy from the cache, a test or a write's in-place update does not send it.
+    Fetched,
 }
 
 /// A refresh that callers can await together.
@@ -321,6 +324,15 @@ impl PrSession {
         cx.notify();
     }
 
+    /// Replaces the copy and sends the events of a refresh that read GitHub.
+    #[cfg(test)]
+    pub(crate) fn set_fetched_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
+        self.data = Some(Arc::new(data));
+        cx.emit(PrSessionEvent::Updated);
+        cx.emit(PrSessionEvent::Fetched);
+        cx.notify();
+    }
+
     /// Puts `thread` in place of the thread with its id in the copy, as a write changed it.
     /// Gives whether the copy had that thread; the next refresh replaces the copy anyway.
     pub fn replace_thread(&mut self, thread: Thread, cx: &mut Context<Self>) -> bool {
@@ -459,6 +471,7 @@ impl PrSession {
                         cx.emit(PrSessionEvent::HeadMoved(moved));
                     }
                     cx.emit(PrSessionEvent::Updated);
+                    cx.emit(PrSessionEvent::Fetched);
                     cx.notify();
                 }
                 Refreshed::Fresh(data)

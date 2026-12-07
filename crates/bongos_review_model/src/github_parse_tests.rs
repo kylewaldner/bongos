@@ -1,7 +1,7 @@
 use crate::github::GhError;
 use crate::github_parse::{
-    GHOST, Operation, ParseCause, ParseError, graphql_data, parse_pr, parse_reply,
-    parse_set_resolved, parse_stack, parse_threads,
+    GHOST, Operation, ParseCause, ParseError, graphql_data, parse_comment_url, parse_pr,
+    parse_reply, parse_set_resolved, parse_stack, parse_threads,
 };
 use crate::key::{PrKey, parse_pr_ref};
 use crate::types::{Checks, PrState, Side, ThreadState};
@@ -390,4 +390,24 @@ fn errors_never_hold_values() {
     assert!(text.contains("reply"), "{text}");
     assert!(text.contains("viewerDidAuthor"), "{text}");
     assert!(!text.contains("SECRET-TEXT"), "{text}");
+}
+
+#[test]
+fn comment_url_reads_html_url_of_a_rest_answer() {
+    let json = r#"{"id": 7, "body": "--flag @/etc/passwd", "html_url": "https://github.com/acme/billing/pull/418#discussion_r7"}"#;
+    assert_eq!(
+        parse_comment_url(Operation::NewThread, json).unwrap(),
+        "https://github.com/acme/billing/pull/418#discussion_r7"
+    );
+    let missing = parse_comment_url(Operation::PrComment, r#"{"id": 7}"#).unwrap_err();
+    assert_eq!(missing.operation, Operation::PrComment);
+    assert_eq!(missing.cause, ParseCause::Missing("html_url".to_string()));
+    let empty = parse_comment_url(Operation::PrComment, r#"{"html_url": ""}"#).unwrap_err();
+    assert_eq!(empty.cause, ParseCause::Unexpected("html_url".to_string()));
+    assert_eq!(
+        parse_comment_url(Operation::PrComment, "")
+            .unwrap_err()
+            .cause,
+        ParseCause::Empty
+    );
 }
