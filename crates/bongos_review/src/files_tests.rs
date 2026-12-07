@@ -412,3 +412,38 @@ async fn the_tab_hosts_the_column_and_toggles_its_tree(cx: &mut TestAppContext) 
         assert_eq!(view.files().read(cx).mode(), ReviewFileList::Tree);
     });
 }
+
+#[gpui::test]
+async fn the_tab_counts_the_notes_of_the_notes_file_on_disk(cx: &mut TestAppContext) {
+    let setup = Setup::new(four_files(), Vec::new(), cx);
+    let notes_dir = tempfile::tempdir().unwrap();
+    let notes_file = notes_dir.path().join("notes.md");
+    std::fs::write(&notes_file, NOTES).unwrap();
+
+    let open = |path: std::path::PathBuf, cx: &mut TestAppContext| {
+        cx.new(|cx| {
+            ReviewView::with_notes_file(
+                setup.session.clone(),
+                setup.state_store.clone(),
+                Arc::new(FakeClock::at_unix_seconds(1_700_000_000)),
+                Some(path),
+                cx,
+            )
+        })
+    };
+    let view = open(notes_file, cx);
+    view.read_with(cx, |view, cx| {
+        let counts: Vec<usize> = view
+            .files()
+            .read(cx)
+            .file_rows()
+            .map(|row| row.notes)
+            .collect();
+        assert_eq!(counts, vec![0, 2, 0, 0]);
+    });
+
+    let missing = open(notes_dir.path().join("absent.md"), cx);
+    missing.read_with(cx, |view, cx| {
+        assert!(view.files().read(cx).file_rows().all(|row| row.notes == 0));
+    });
+}

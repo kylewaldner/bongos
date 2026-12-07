@@ -592,6 +592,7 @@ impl FileList {
                 self.set_filter(&filter, cx);
             }
             "escape" => self.set_filter("", cx),
+            "t" if self.filter.is_empty() => self.toggle_tree(cx),
             _ => {
                 if let Some(text) = keystroke.key_char.as_deref()
                     && !text.chars().any(char::is_control)

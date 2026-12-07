@@ -279,6 +279,18 @@ impl Focusable for ReviewView {
     }
 }
 
+/// The notes file of the session's pull request: `notes.md` under the pull request's directory in
+/// its task's directory, when the work store knows the task.
+fn notes_file_of(session: &Entity<PrSession>, cx: &App) -> Option<PathBuf> {
+    let session = session.read(cx);
+    let work = bongos_work::WorkStore::global(cx)?;
+    let tree = work.read(cx).snapshot()?;
+    let task = tree.task_by_id(session.task_id())?;
+    Some(crate::notes_file::notes_path(&task.dir.join(
+        bongos_review_model::snapshot::artifact_dir(session.key()),
+    )))
+}
+
 impl ReviewView {
     /// A tab on `session`, its view state read from `state_store` (the settings' defaults on first
     /// use). `clock` ages the top bar.
@@ -286,6 +298,19 @@ impl ReviewView {
         session: Entity<PrSession>,
         state_store: ViewStateStore,
         clock: Arc<dyn Clock>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let notes_file = notes_file_of(&session, cx);
+        Self::with_notes_file(session, state_store, clock, notes_file, cx)
+    }
+
+    /// Like [`Self::new`], with the notes of the file list read from `notes_file` once; a missing
+    /// or unreadable file means no notes.
+    pub fn with_notes_file(
+        session: Entity<PrSession>,
+        state_store: ViewStateStore,
+        clock: Arc<dyn Clock>,
+        notes_file: Option<PathBuf>,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let task_id = session.read(cx).task_id().to_string();
@@ -297,6 +322,9 @@ impl ReviewView {
             cx.notify();
         });
         let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
+        if let Some(text) = notes_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+            files.update(cx, |files, cx| files.set_notes_text(&text, cx));
+        }
         Self {
             task_id,
             session,
