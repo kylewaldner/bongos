@@ -131,6 +131,14 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "ProjectProfileProblems"],
     &["Workspace", "ProjectProfileProblems", "Editor mode=full"],
     &["Workspace", "Pane", "ScratchList"],
+    &["Workspace", "Pane", "ReviewDiff", "Editor mode=full"],
+    &[
+        "Workspace",
+        "Pane",
+        "ReviewDiff",
+        "Editor mode=full",
+        "Editor mode=auto_height ReviewInput",
+    ],
     &[
         "Workspace",
         "Modal",

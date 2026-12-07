@@ -10,7 +10,7 @@ use gpui::{KeyBinding, Keymap, Keystroke, TestAppContext};
 use settings::{BaseKeymap, KeybindSource, KeymapFile, KeymapFileLoadResult, Leader};
 
 use super::keybinding_profile_tests::{
-    EDITOR, PANE_TERMINAL, PROMPTS_EDITOR, TERMINAL, VIM_NORMAL, WORKSPACE, command_rows,
+    EDITOR, PANE_TERMINAL, PROMPTS_EDITOR, REVIEW_INPUT, TERMINAL, VIM_NORMAL, WORKSPACE, command_rows,
     context_of, first, is_panel_key, keys_of, load_profile, resolve, stack,
 };
 use super::tests::init_keymap_test;
@@ -31,6 +31,7 @@ fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'stat
         "Workspace" => Some((&WORKSPACE, &VIM_NORMAL)),
         "Editor" => Some((&EDITOR, &VIM_NORMAL)),
         "Editor && prompts" => Some((&PROMPTS_EDITOR, &PROMPTS_VIM_NORMAL)),
+        "ReviewInput" => Some((&REVIEW_INPUT, &REVIEW_INPUT)),
         _ => None,
     }
 }
