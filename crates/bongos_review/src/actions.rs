@@ -5,12 +5,14 @@
 //! `review: run workflow`, `review: add note`, `review: add pr note` and `review: edit note` act on
 //! the active Review tab, as do `review: toggle all files` and `review: expand context`, and
 //! `review: next thread` and `review: previous thread` walk the threads of the diff, and
-//! `review: reply` opens a reply editor under a thread, and `review: post note` posts the note
-//! nearest to the cursor after a question; `review: delete note` discards that note (a second one
-//! removes it, after a question), `review: prune notes` removes every discarded note,
-//! `review: open notes file` opens `notes.md`, and `review: next note` and `review: previous note`
-//! walk the note blocks, across files; `review: edit note` on a stale note asks whether to
-//! re-anchor it at the cursor, make it a pull request note or discard it; `review: next hunk`, `review: previous hunk`,
+//! `review: reply` opens a reply editor under a thread, `review: new thread` one at the cursor line
+//! or the selection, `review: resolve thread` and `review: unresolve thread` set the state of a
+//! thread, and `review: post note` posts the note nearest to the cursor, each after a question;
+//! `review: delete note` discards that note (a second one removes it, after a question),
+//! `review: prune notes` removes every discarded note, `review: open notes file` opens `notes.md`,
+//! and `review: next note` and `review: previous note` walk the note blocks, across files;
+//! `review: edit note` on a stale note asks whether to re-anchor it at the cursor, make it a pull
+//! request note or discard it; `review: next hunk`, `review: previous hunk`,
 //! `review: next file` and `review: previous file` move through the diff, `review: toggle viewed`
 //! marks the file at the cursor and `review: open in editor` opens it at the cursor line;
 //! `review: show artifacts`, `review: toggle artifacts strip` and `review: regenerate artifact` act
@@ -625,19 +627,34 @@ fn active_diff(workspace: &Workspace, cx: &App) -> Option<Entity<DiffSurface>> {
         .and_then(|view| view.read(cx).diff().cloned())
 }
 
-/// Registers `review: reply`: the off toast while `review.enabled` is false, else it opens a reply
-/// editor under a thread of the active Review tab. The reply is posted from that editor, after a
-/// question, through [`crate::writes::post_with_confirm`].
-fn register_reply(workspace: &mut Workspace) {
-    workspace.register_action(
-        |workspace, _: &review::Reply, window: &mut Window, cx: &mut Context<Workspace>| {
-            if !ReviewSettings::get_global(cx).enabled {
-                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
-                view.update(cx, |view, cx| view.reply(window, cx));
-            }
-        },
-    );
+/// Registers the thread writes: `review: reply`, `review: resolve thread`,
+/// `review: unresolve thread` and `review: new thread`. Each shows the off toast while
+/// `review.enabled` is false, else acts on the active Review tab: a reply or a new thread opens an
+/// editor, a resolve or an unresolve asks at once. Every write is made, after a question, through
+/// [`crate::writes::post_with_confirm`].
+fn register_thread_writes(workspace: &mut Workspace) {
+    fn register_write<A: gpui::Action>(
+        workspace: &mut Workspace,
+        run: fn(&mut ReviewView, &mut Window, &mut Context<ReviewView>),
+    ) {
+        workspace.register_action(
+            move |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
+                if !ReviewSettings::get_global(cx).enabled {
+                    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+                } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                    view.update(cx, |view, cx| run(view, window, cx));
+                }
+            },
+        );
+    }
+    register_write::<review::Reply>(workspace, ReviewView::reply);
+    register_write::<review::ResolveThread>(workspace, |view, window, cx| {
+        view.set_thread_resolved(true, window, cx)
+    });
+    register_write::<review::UnresolveThread>(workspace, |view, window, cx| {
+        view.set_thread_resolved(false, window, cx)
+    });
+    register_write::<review::NewThread>(workspace, ReviewView::new_thread);
 }
 
 /// Registers `review: post note`: the off toast while `review.enabled` is false, else it posts the
@@ -744,10 +761,7 @@ pub fn register(workspace: &mut Workspace) {
     register_toggle_layout(workspace);
     register_viewed_and_editor(workspace);
     register_details_actions(workspace);
-    register_reply(workspace);
-    register_action::<review::ResolveThread>(workspace);
-    register_action::<review::UnresolveThread>(workspace);
-    register_action::<review::NewThread>(workspace);
+    register_thread_writes(workspace);
     register_note_actions(workspace);
     register_action::<review::SaveInput>(workspace);
     register_action::<review::CancelInput>(workspace);
