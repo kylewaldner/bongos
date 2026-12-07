@@ -10,6 +10,7 @@ mod client;
 pub mod diff_view;
 pub mod docs_home;
 pub mod errors;
+pub mod new_page;
 pub mod pull;
 pub mod push;
 mod settings;
@@ -30,6 +31,7 @@ pub use client::{
 };
 pub use diff_view::{RemoteChanges, open_diff_view, remote_changes};
 pub use docs_home::{GIT_HOME_MESSAGE, require_notion_home};
+pub use new_page::NEW_PAGE_HOST;
 pub use settings::{NotionSettings, notion_enabled};
 pub use token::{
     CREDENTIAL_URL, CREDENTIAL_USER, ClientFactory, ENV_VAR, NO_TOKEN_MESSAGE, SetTokenModal,
@@ -68,6 +70,8 @@ mod client_tests;
 mod diff_view_tests;
 #[cfg(test)]
 mod docs_home_tests;
+#[cfg(test)]
+mod new_page_tests;
 #[cfg(test)]
 mod pull_tests;
 #[cfg(test)]

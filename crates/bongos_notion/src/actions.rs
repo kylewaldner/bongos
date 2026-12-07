@@ -1,7 +1,8 @@
 //! The `notion` actions and `project: set docs home`, hidden from the command palette while
 //! `notion.enabled` is false, and their handlers. While it is false each handler only says that
 //! the sync is off; while it is true `notion: pull` asks which page to pull, `notion: push` which
-//! note to push, and the other handlers do nothing yet beyond the gate. The actions have no key
+//! note to push, `notion: new page` publishes the note in the active editor, and the other
+//! handlers do nothing yet beyond the gate. The actions have no key
 //! bindings and are reachable from the command palette.
 
 use std::any::TypeId;
@@ -17,6 +18,7 @@ use workspace::notifications::NotificationId;
 
 use crate::bridge;
 use crate::docs_home::{self, require_notion_home};
+use crate::new_page;
 use crate::settings::notion_enabled;
 use crate::token;
 
@@ -170,29 +172,13 @@ fn register_direct_in_home<A: Action>(
     });
 }
 
-/// Registers the handler of `A`, a `notion:` command: the off toast while `notion.enabled` is
-/// false, the git-home toast in a project that keeps its docs in git, and nothing yet otherwise.
-fn register_notion_home<A: Action>(workspace: &mut Workspace, _name: &'static str) {
-    workspace.register_action(move |workspace, _: &A, _window: &mut Window, cx| {
-        if !notion_enabled(cx) {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        #[cfg(test)]
-        cx.set_global(LastHandled(_name));
-        if !require_notion_home(workspace, cx) {
-            return;
-        }
-    });
-}
-
 /// Registers the handlers of the sync's actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     register_direct::<notion::SetToken>(workspace, "notion::SetToken", token::set_token);
     register_direct::<notion::ClearToken>(workspace, "notion::ClearToken", token::clear_token);
     register_direct_in_home::<notion::Pull>(workspace, "notion::Pull", bridge::pull_command);
     register_direct_in_home::<notion::Push>(workspace, "notion::Push", bridge::push_command);
-    register_notion_home::<notion::NewPage>(workspace, "notion::NewPage");
+    register_direct_in_home::<notion::NewPage>(workspace, "notion::NewPage", new_page::command);
     register_gated::<notion::DumpState>(workspace, "notion::DumpState");
     register_direct::<project_actions::SetDocsHome>(
         workspace,

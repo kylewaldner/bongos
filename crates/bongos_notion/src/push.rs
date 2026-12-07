@@ -549,7 +549,7 @@ fn failed(error: impl ToString) -> WriteError {
 
 /// Asks the owner to confirm sending a human-only note; a shared note asks nothing. Whether to go
 /// on.
-async fn confirm_send(
+pub(crate) async fn confirm_send(
     scope_dir: &Path,
     path: &Path,
     title: &str,
@@ -578,7 +578,7 @@ async fn confirm_send(
 }
 
 /// Asks the strict `yes or no` question `question`; only `yes` is true.
-async fn ask(
+pub(crate) async fn ask(
     question: String,
     workspace: &Entity<Workspace>,
     cx: &mut AsyncWindowContext,
