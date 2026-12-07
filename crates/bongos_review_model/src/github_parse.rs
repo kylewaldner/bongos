@@ -1,5 +1,5 @@
 //! Readers for what `gh` prints: the GraphQL answers to [`PR_QUERY`], [`THREADS_QUERY`] and the
-//! thread mutations, and the REST pulls list of a stack read.
+//! thread mutations, the REST pulls list of a stack read, and the address of a new comment.
 //!
 //! Every reader returns a [`ParseError`] naming the [`Operation`] when GitHub's answer does not
 //! have the expected shape: a missing or renamed field, a value of the wrong type, an enum value
@@ -291,6 +291,18 @@ pub fn parse_reply(json: &str) -> Result<Comment, ParseError> {
     let data = reader.graphql_data(json)?;
     let comment = reader.get(&data, "addPullRequestReviewThreadReply.comment")?;
     reader.comment(comment)
+}
+
+/// Reads the REST answer to a new review thread or a pull request comment (`operation` is
+/// [`Operation::NewThread`] or [`Operation::PrComment`]): the new comment's `html_url`.
+pub fn parse_comment_url(operation: Operation, json: &str) -> Result<String, ParseError> {
+    let reader = Reader(operation);
+    let document = reader.document(json)?;
+    let url = reader.str(&document, "html_url")?;
+    if url.is_empty() {
+        return Err(reader.unexpected("html_url"));
+    }
+    Ok(url.to_string())
 }
 
 /// Reads the answer to [`RESOLVE_MUTATION`](crate::github::RESOLVE_MUTATION) (`resolved` true)
