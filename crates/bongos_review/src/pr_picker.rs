@@ -27,6 +27,9 @@ const WIDTH: f32 = 860.;
 /// The height of the picker.
 const HEIGHT: f32 = 330.;
 
+/// The modal host places its content 80 px below the top; the picker sits about 85 px below.
+const TOP_NUDGE: f32 = 5.;
+
 /// The prompt of the filter line.
 pub fn prompt(purpose: PickerPurpose) -> &'static str {
     match purpose {
@@ -172,13 +175,13 @@ impl PrPicker {
     }
 }
 
-fn badge(text: impl Into<SharedString>, color: gpui::Hsla, border: gpui::Hsla) -> impl IntoElement {
+/// A badge: the color at 16 % over the surface behind its text, radius 9.
+fn badge(text: impl Into<SharedString>, color: gpui::Hsla) -> impl IntoElement {
     div()
         .flex_none()
         .px_1p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(border)
+        .rounded(px(9.))
+        .bg(color.opacity(0.16))
         .text_xs()
         .text_color(color)
         .child(text.into())
@@ -223,15 +226,15 @@ impl PrPicker {
         }
         let mut right = h_flex().flex_none().gap_1p5().items_center();
         if item.draft {
-            right = right.child(badge("draft", colors.text_muted, colors.border_variant));
+            right = right.child(badge("draft", colors.text_placeholder));
         }
         if let Some(tone) = item.checks {
-            let (label, color) = match tone {
-                ChecksTone::Success => ("checks passed", status.success),
-                ChecksTone::Error => ("checks failed", status.error),
-                ChecksTone::Muted => ("checks", colors.text_muted),
+            let color = match tone {
+                ChecksTone::Success => status.success,
+                ChecksTone::Error => status.error,
+                ChecksTone::Muted => colors.text_muted,
             };
-            right = right.child(badge(label, color, colors.border_variant));
+            right = right.child(badge(item.checks_label.clone(), color));
         }
         if !item.age.is_empty() {
             right = right.child(
@@ -462,6 +465,7 @@ impl gpui::Render for PrPicker {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_key_down(cx.listener(Self::on_key))
+            .mt(px(TOP_NUDGE))
             .w(px(WIDTH))
             .h(px(HEIGHT))
             .elevation_3(cx)
