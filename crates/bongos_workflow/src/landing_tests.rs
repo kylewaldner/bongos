@@ -90,7 +90,9 @@ fn project(temp: &TempDir, project_toml: &str, files: &[(&str, String)]) -> Proj
     });
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+    bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    )
 }
 
 fn person() -> Context {
