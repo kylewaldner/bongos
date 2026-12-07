@@ -3021,6 +3021,11 @@
       "unsandboxed": "ask",
     },
   },
+  "setup": {
+    // Whether the first-run setup screen can show on a first start. Off until first-run setup
+    // ships.
+    "enabled": false,
+  },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
     // say "Scratch notes are off (scratch.enabled)".
