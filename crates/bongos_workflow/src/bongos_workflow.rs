@@ -164,6 +164,8 @@ mod drain_tests;
 #[cfg(test)]
 mod env_waits_tests;
 #[cfg(test)]
+mod extra_policy_tests;
+#[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
 mod handover_tests;

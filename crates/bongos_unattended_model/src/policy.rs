@@ -32,6 +32,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::edit_match::{self, EditHit, EditKeys};
 use crate::secrets::{PatternList, SecretPatterns};
 
 /// Refuses a shell command that names the runner's own command as a word (its program, after a
@@ -193,6 +194,16 @@ pub struct Match {
     pub skip_operands: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args_regex: Option<String>,
+    /// Globs of the paths an edit tool writes ([`crate::edit_match`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_paths: Vec<String>,
+    /// TOML keys an edit tool may not change in matching files ([`crate::edit_match`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_keys: Vec<EditKeys>,
+    /// Directories an edit tool may write inside; an edit of any other path matches
+    /// ([`crate::edit_match`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_outside: Vec<String>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -202,6 +213,11 @@ fn is_zero(value: &u32) -> bool {
 impl Match {
     fn is_command(&self) -> bool {
         !self.command.is_empty()
+    }
+
+    /// Whether the match names an edit key, which applies it to the edit tools.
+    pub fn is_edit(&self) -> bool {
+        !self.edit_paths.is_empty() || !self.edit_keys.is_empty() || !self.edit_outside.is_empty()
     }
 }
 
@@ -245,7 +261,7 @@ pub struct Problem {
 // ---------------------------------------------------------------------------------------------
 
 const RULE_KEYS: [&str; 4] = ["id", "match", "action", "message"];
-const MATCH_KEYS: [&str; 7] = [
+const MATCH_KEYS: [&str; 10] = [
     "tool",
     "command",
     "flags_any",
@@ -253,7 +269,103 @@ const MATCH_KEYS: [&str; 7] = [
     "operands",
     "skip_operands",
     "args_regex",
+    "edit_paths",
+    "edit_keys",
+    "edit_outside",
 ];
+
+/// Reads `edit_paths`, `edit_keys` and `edit_outside` into `matcher`.
+fn parse_edit_keys(table: &toml::Table, matcher: &mut Match, problems: &mut Vec<String>) {
+    let paths = |key: &str, problems: &mut Vec<String>| -> Vec<String> {
+        let Some(value) = table.get(key) else {
+            return Vec::new();
+        };
+        match string_list(value, key) {
+            Ok(items) if items.is_empty() => {
+                problems.push(format!("`{key}` names at least one path"));
+                items
+            }
+            Ok(items) => items,
+            Err(problem) => {
+                problems.push(problem);
+                Vec::new()
+            }
+        }
+    };
+    matcher.edit_paths = paths("edit_paths", problems);
+    for glob in &matcher.edit_paths {
+        if !edit_match::valid_glob(glob) {
+            problems.push(format!("`edit_paths` holds an invalid glob `{glob}`"));
+        }
+    }
+    matcher.edit_outside = paths("edit_outside", problems);
+    for dir in &matcher.edit_outside {
+        if !Path::new(dir).is_absolute() {
+            problems.push(format!(
+                "`edit_outside` holds absolute directories, not `{dir}`"
+            ));
+        }
+    }
+    let entries: Vec<&toml::Table> = match table.get("edit_keys") {
+        None => Vec::new(),
+        Some(toml::Value::Table(one)) => vec![one],
+        Some(toml::Value::Array(items)) => {
+            let tables: Vec<&toml::Table> =
+                items.iter().filter_map(|item| item.as_table()).collect();
+            if tables.len() != items.len() || tables.is_empty() {
+                problems.push("`edit_keys` is a table or a list of tables".to_string());
+            }
+            tables
+        }
+        Some(_) => {
+            problems.push("`edit_keys` is a table or a list of tables".to_string());
+            Vec::new()
+        }
+    };
+    for entry in entries {
+        if let Some(unknown) = entry
+            .keys()
+            .find(|key| !matches!(key.as_str(), "files" | "keys" | "why"))
+        {
+            problems.push(format!("unknown key `{unknown}` in `edit_keys`"));
+        }
+        let list = |key: &str, problems: &mut Vec<String>| match entry.get(key) {
+            Some(value) => match string_list(value, key) {
+                Ok(items) if !items.is_empty() => items,
+                Ok(_) => {
+                    problems.push(format!("`edit_keys` names at least one of `{key}`"));
+                    Vec::new()
+                }
+                Err(problem) => {
+                    problems.push(problem);
+                    Vec::new()
+                }
+            },
+            None => {
+                problems.push(format!("`edit_keys` needs `{key}`"));
+                Vec::new()
+            }
+        };
+        let files = list("files", problems);
+        let keys = list("keys", problems);
+        for glob in &files {
+            if !edit_match::valid_glob(glob) {
+                problems.push(format!("`edit_keys` holds an invalid glob `{glob}`"));
+            }
+        }
+        for key in &keys {
+            if key.split('.').any(|segment| segment.trim().is_empty()) {
+                problems.push(format!("`edit_keys` key path `{key}` has an empty segment"));
+            }
+        }
+        let why = entry
+            .get("why")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        matcher.edit_keys.push(EditKeys { files, keys, why });
+    }
+}
 
 fn string_list(value: &toml::Value, key: &str) -> Result<Vec<String>, String> {
     match value {
@@ -406,17 +518,24 @@ fn parse_match(table: &toml::Table) -> Result<Match, Vec<String>> {
             Err(problem) => problems.push(problem),
         }
     }
+    parse_edit_keys(table, &mut matcher, &mut problems);
+    let edit = ["edit_paths", "edit_keys", "edit_outside"]
+        .iter()
+        .any(|key| table.contains_key(*key));
     match (&matcher.tool, matcher.is_command()) {
         (Some(_), true) => {
             problems.push("`match` names a `tool` or a `command`, not both".to_string())
         }
-        (None, false) if !table.contains_key("command") => {
+        (None, false) if !table.contains_key("command") && !edit => {
             problems.push("`match` names a `tool` or a `command`".to_string())
         }
         _ => {}
     }
+    if edit && table.contains_key("command") {
+        problems.push("the edit keys apply to edit tools, not to a `command` match".to_string());
+    }
     let command_only = |key: &str, problems: &mut Vec<String>| {
-        if matcher.tool.is_some() {
+        if matcher.tool.is_some() || edit {
             problems.push(format!("`{key}` applies only to a `command` match"));
         }
     };
@@ -768,6 +887,9 @@ impl Ord for Match {
                 m.operands.word(),
                 m.skip_operands,
                 m.args_regex.clone(),
+                m.edit_paths.clone(),
+                m.edit_keys.clone(),
+                m.edit_outside.clone(),
             )
         };
         key(self).cmp(&key(other))
@@ -1702,7 +1824,29 @@ pub fn decide(rules: &Rules, call: &ToolCall) -> Decision {
     for compiled in &rules.rules {
         let rule = &compiled.rule;
         let mut message = rule.message.clone();
-        let fires = if let Some(tool) = &rule.matcher.tool {
+        let fires = if rule.matcher.is_edit() {
+            let tool_fits = rule
+                .matcher
+                .tool
+                .as_ref()
+                .is_none_or(|tool| glob_matches(tool, &call.tool_name));
+            tool_fits
+                && match edit_match::edit_hit(
+                    &rule.matcher.edit_paths,
+                    &rule.matcher.edit_keys,
+                    &rule.matcher.edit_outside,
+                    &call.tool_name,
+                    &call.tool_input,
+                    call.cwd.as_deref(),
+                ) {
+                    EditHit::None => false,
+                    EditHit::Matched => true,
+                    EditHit::Unchecked(why) => {
+                        message = why;
+                        true
+                    }
+                }
+        } else if let Some(tool) = &rule.matcher.tool {
             glob_matches(tool, &call.tool_name)
         } else if rule.matcher.is_command() {
             if !is_bash {
@@ -1882,6 +2026,12 @@ pub fn loosening(old: &PolicySet, new: &PolicySet) -> Vec<String> {
         }
         if before.args_regex != after.args_regex {
             out.push(format!("rule `{id}` changes its args pattern"));
+        }
+        if before.edit_paths != after.edit_paths
+            || before.edit_keys != after.edit_keys
+            || before.edit_outside != after.edit_outside
+        {
+            out.push(format!("rule `{id}` changes the edits it matches"));
         }
     }
     out
