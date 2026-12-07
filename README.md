@@ -1961,7 +1961,7 @@ the command palette and have no key binding.
 - **Pull.** `notion: pull` lists the Notion links and pulled notes of the focused task or project.
   A link becomes a Markdown note beside a hidden record of the page; the blocks bongos cannot
   write back (a database, say) are kept as placeholders and never touched. Pulling a note you edited
-  asks `Merge the Notion changes into your edits?`; a merge that conflicts leaves `<<<<<<<` markers
+  asks `Merge the Notion changes into your edits of "<title>"?`; a merge that conflicts leaves `<<<<<<<` markers
   to resolve before you push. Nothing is written until the whole page has been read.
 - **Push.** `notion: push` sends the blocks you changed (one update each, never the whole page).
   It refuses when the page changed in Notion since the pull: pull first. A note that only its owner

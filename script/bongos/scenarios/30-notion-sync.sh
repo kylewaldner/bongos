@@ -19,7 +19,7 @@
 #   8. The token is found nowhere under the throwaway home and run directory (the credential file
 #      aside), nor in the fake's log.
 # The scenario reads the app only through files, the fake's log and screenshots (the echo area and
-# the question have no dump; `notion: dump state` writes nothing yet, see the report of the step).
+# the question have no dump).
 # It leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -41,9 +41,7 @@ PRIVATE_URL="https://www.notion.so/Private-Page-33333333333333333333333333333333
 NOTE="$NOTES/smoke-notes.md"
 SIDECAR="$NOTES/.smoke-notes.md.notion.toml"
 
-for tool in python3 curl; do
-  command -v "$tool" >/dev/null || { echo "bongos: $tool is not installed; the scenario needs it" >&2; exit 1; }
-done
+command -v python3 >/dev/null || { echo "bongos: python3 is not installed; the scenario needs it" >&2; exit 1; }
 
 fail() {
   echo "bongos: $*" >&2
@@ -142,7 +140,7 @@ UPDATE='^PATCH (/v1)?/blocks/[0-9a-fA-F-]+ auth=present$'
 block_id_of() {
   python3 -I -c 'import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
-for b in d["blocks"]:
+for b in d["block"]:
     if b["markdown"] == sys.argv[2]:
         print(b["id"])
         break' "$SIDECAR" "$1"
@@ -188,7 +186,6 @@ assert_file "$PROJECT_DIR/project.toml"
 focus_task Docs
 # The default docs home is git: the command only says so.
 palette "notion: pull"
-sleep 1
 wait_for_settled
 shot notion-git-home
 frame_has_ui notion-git-home
@@ -248,20 +245,19 @@ replace_in_note "Second paragraph" "Second paragraph edited here"
 UPDATES_BEFORE=$(fake_count "$UPDATE")
 focus_task Docs
 palette "notion: push"
-choose "Smoke heading"
+choose "Smoke Notes"
 wait_for_settled
 shot notion-human-only-question
 frame_has_ui notion-human-only-question
 answer no
-sleep 1
 fake_has_count "$UPDATE" "$UPDATES_BEFORE" || fail "a block was updated after the answer no: $(cat "$FAKE_LOG")"
 focus_task Docs
 palette "notion: push"
-choose "Smoke heading"
+choose "Smoke Notes"
 wait_for_settled
 answer yes
 poll 30 "two block updates" fake_has_count "$UPDATE" $((UPDATES_BEFORE + 2))
-sleep 1
+wait_for_settled
 fake_has_count "$UPDATE" $((UPDATES_BEFORE + 2)) || fail "more than two block updates: $(cat "$FAKE_LOG")"
 if grep -qE '^DELETE ' "$FAKE_LOG"; then fail "a block was deleted, the placeholder included: $(cat "$FAKE_LOG")"; fi
 [ "$(fake_count '^PATCH (/v1)?/blocks/[0-9a-fA-F-]+/children ')" = 0 ] || fail "a block was appended: $(cat "$FAKE_LOG")"
@@ -277,19 +273,20 @@ python3 -I "$BONGOS_ROOT/script/bongos/fixtures/fake_notion.py" --port-file "$FA
   --edit "$TEAM_BLOCK" "Last paragraph from a teammate" >/dev/null
 replace_in_note "First paragraph edited here" "First paragraph edited again"
 UPDATES_BEFORE=$(fake_count "$UPDATE")
+PAGE_GETS_BEFORE=$(fake_count '^GET [^ ]*1111')
 focus_task Docs
 palette "notion: push"
-choose "Smoke heading"
+choose "Smoke Notes"
 wait_for_settled
 answer yes
-sleep 2
+poll 30 "the push to check the page" fake_at_least '^GET [^ ]*1111' $((PAGE_GETS_BEFORE + 1))
 wait_for_settled
 shot notion-push-refused
 frame_has_ui notion-push-refused
 fake_has_count "$UPDATE" "$UPDATES_BEFORE" || fail "a push went through over a teammate's edit: $(cat "$FAKE_LOG")"
-focus_editor
+focus_task Docs
 palette "notion: pull"
-choose "Smoke heading"
+choose "Smoke Notes"
 wait_for_settled
 shot notion-merge-question
 frame_has_ui notion-merge-question
@@ -300,11 +297,11 @@ shot notion-merged
 frame_has_ui notion-merged
 focus_task Docs
 palette "notion: push"
-choose "Smoke heading"
+choose "Smoke Notes"
 wait_for_settled
 answer yes
 poll 30 "one more block update" fake_has_count "$UPDATE" $((UPDATES_BEFORE + 1))
-sleep 1
+wait_for_settled
 fake_has_count "$UPDATE" $((UPDATES_BEFORE + 1)) || fail "more than one update after the merge: $(cat "$FAKE_LOG")"
 if grep -qE '^DELETE ' "$FAKE_LOG"; then fail "a block was deleted, the placeholder included: $(cat "$FAKE_LOG")"; fi
 say "smoke: push refused over the teammate edit; pull merged both; push sent one update ($RUN/notion-push-refused.png, $RUN/notion-merge-question.png)"
@@ -321,7 +318,6 @@ focus_task Docs
 palette "notion: pull"
 choose "Private Page"
 poll 30 "the request for the private page" fake_at_least '^GET [^ ]*3333' 1
-sleep 1
 wait_for_settled
 shot notion-not-shared
 frame_has_ui notion-not-shared
@@ -340,8 +336,8 @@ wait_for_settled
 shot notion-new-page-question
 frame_has_ui notion-new-page-question
 answer yes
+poll 30 "the parent search" fake_at_least '^POST (/v1)?/search ' 1
 act type_text "Smoke Notes"
-sleep 2
 wait_for_settled
 shot notion-new-page-parent
 frame_has_ui notion-new-page-parent
@@ -352,7 +348,7 @@ say "smoke: the page was created under Smoke Notes and fresh.md has a record ($R
 
 # ---------------------------------------------------------------------------------------------
 step "Notion 8: the token is nowhere on disk"
-if grep -q 'auth=absent' "$FAKE_LOG"; then fail "a request had no Authorization header: $(cat "$FAKE_LOG")"; fi
+if grep -v '^[A-Z]* /__control' "$FAKE_LOG" | grep -q 'auth=absent'; then fail "a request had no Authorization header: $(cat "$FAKE_LOG")"; fi
 if grep -qF -- "$TOKEN" "$FAKE_LOG"; then fail "the fake's log has the token"; fi
 leaks=$(grep -rIlF -- "$TOKEN" "$HOME" "$RUN" --exclude=development_credentials 2>/dev/null || true)
 [ -z "$leaks" ] || fail "the token is in: $leaks"
