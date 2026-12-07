@@ -68,6 +68,8 @@ mod files_tests;
 #[cfg(test)]
 mod gh_tests;
 #[cfg(test)]
+mod local_notes_tests;
+#[cfg(test)]
 mod nav_tests;
 #[cfg(test)]
 mod note_blocks_tests;

@@ -359,6 +359,62 @@ impl NotesFile {
         self.apply_edit(move |doc| doc.apply(edit.clone()), cx)
     }
 
+    /// Writes `anchor` as the anchor of the note `target` and returns the note to draft, in one
+    /// write: what re-anchoring a stale note and converting it to a pull request note do.
+    pub fn move_note(
+        &mut self,
+        target: NoteRef,
+        anchor: NoteAnchor,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesFileError>> {
+        self.apply_edit(
+            move |doc| {
+                doc.apply(NoteEdit::SetAnchor {
+                    target: target.clone(),
+                    anchor: anchor.clone(),
+                })?;
+                let moved = doc
+                    .note_ref(target.index)
+                    .ok_or(NoteEditError::NoSuchNote {
+                        index: target.index,
+                    })?;
+                doc.apply(NoteEdit::SetState {
+                    target: moved,
+                    state: NoteState::Draft,
+                })
+            },
+            cx,
+        )
+    }
+
+    /// Removes every discarded note in one write and gives how many there were. Nothing is
+    /// written when there are none.
+    pub fn prune_discarded(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<usize, NotesFileError>> {
+        self.apply_edit(
+            |doc| {
+                let mut removed = 0;
+                for index in (0..doc.notes().len()).rev() {
+                    let discarded = doc
+                        .note(index)
+                        .is_some_and(|note| effective_status(note).is_discarded());
+                    if !discarded {
+                        continue;
+                    }
+                    let target = doc
+                        .note_ref(index)
+                        .ok_or(NoteEditError::NoSuchNote { index })?;
+                    doc.apply(NoteEdit::Remove { target })?;
+                    removed += 1;
+                }
+                Ok(removed)
+            },
+            cx,
+        )
+    }
+
     /// Finds the notes on the files the head move changed again in `sources`: a draft or checked
     /// note whose snippet is found once is moved there, any other such note is marked stale, all
     /// in one write. Once that write succeeded (or nothing needed writing) `prev_head` is removed;
