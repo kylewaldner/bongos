@@ -123,7 +123,9 @@ pub(crate) fn fixture() -> Fixture {
             .unwrap();
     });
     let writer = StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap();
-    let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(Arc::new(writer)));
+    let repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(Arc::new(writer))),
+    );
     Fixture { root, repo }
 }
 
@@ -264,7 +266,7 @@ async fn with_lanes_off_the_window_serves_no_socket_and_a_second_process_is_refu
 }
 
 #[gpui::test]
-async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window_peers_does(
+async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window_peers_unsigned_claim_is_refused(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -304,10 +306,12 @@ async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
 
     let window = fixture.connect(ClientKind::Window, cx);
-    window.request(approve()).await.unwrap();
+    // A window's claim with no signed line is refused; the host keeps only the unsigned row.
+    window.request(approve()).await.unwrap_err();
     let rows = repo.approvals(&copy.change_id).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonApprove);
+    assert_eq!(rows[0].signed, None);
 }
 
 // `project: approve` and abandoning in a client window go to the writer, which writes the
@@ -349,15 +353,18 @@ async fn a_client_windows_approve_and_abandon_reach_the_writer(cx: &mut TestAppC
     .unwrap() else {
         panic!("the second opener took the writer");
     };
-    let client_repo = ProjectRepo::new(fixture.location().clone(), fixture.repo.git().clone())
-        .with_state(StateHandle::Reader(Arc::new(reader)));
+    let client_repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(fixture.location().clone(), fixture.repo.git().clone())
+            .with_state(StateHandle::Reader(Arc::new(reader))),
+    );
     client_repo.replace_sink(Arc::new(client));
 
     let keyboard = bongos_work_model::commands::Context::at_keyboard(
         bongos_work_model::PersonAtKeyboard::for_test(),
     );
+    // The host takes a signed line only when it is dated near the host's own clock.
     let approved = client_repo
-        .approve(&copies[0].change_id, keyboard, at)
+        .approve(&copies[0].change_id, keyboard, chrono::Utc::now())
         .await
         .unwrap();
     assert_eq!(approved.basis, ApprovalBasis::PersonApprove);
