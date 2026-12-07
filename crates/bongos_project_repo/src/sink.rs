@@ -109,7 +109,7 @@ pub enum RepoCommand {
     StopAtJobBoundary { person: PersonClaim },
     /// A person's signed approval grant, as its line (`bag1.…`). The host takes it only once it
     /// verifies against the trusted approvers, names this project and is valid on the host's
-    /// clock, and only while signed approvals are enforced.
+    /// clock.
     AddGrant { signed: String },
     /// Revokes an approval grant. Anyone may.
     RevokeGrant { grant_id: String },

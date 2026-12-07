@@ -1,4 +1,4 @@
-//! A person's quick edit from a window of another process while signed approvals are enforced:
+//! A person's quick edit from a window of another process (signed approvals are always enforced):
 //! the host answers with the statement to sign and writes nothing, then writes the edit with the
 //! line the window signed, or discards it. Real git and a real state store in a temporary folder,
 //! a fake signing key (no keyring), and a clock and timer the tests move themselves.

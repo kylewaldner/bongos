@@ -144,7 +144,7 @@ pub(crate) struct Engine {
     /// The checks added to this project only.
     pub(crate) local: Mutex<crate::landing_checks::CheckRegistry>,
     pub(crate) options: Mutex<crate::LandOptions>,
-    /// Where person approvals are signed and verified, and whether verification is enforced.
+    /// Where person approvals are signed and verified, (verification is always enforced).
     pub(crate) integrity: Mutex<crate::integrity::IntegritySources>,
     /// The last landing event of each change in this process, which the landing view shows as
     /// the change's state (in queue, checking, waiting, failed).

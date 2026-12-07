@@ -202,10 +202,9 @@ impl ProjectRepo {
     /// The host's side of a verified window's [`RepoCommand::Adopt`]: `name`'s adoption of
     /// `commit` (a split's resolution when `split`), signed by the window as `line`. A line is
     /// taken only when it reads, states the adoption the host computes now, is dated near `now`
-    /// and, while signed approvals are enforced, verifies against the trusted approvers. Anything
-    /// else is refused with [`NEEDS_A_SIGNED_APPROVAL`] and adopts nothing; with enforcement off
-    /// a claim with no line adopts unsigned, as before adoptions were signed. Returns the new
-    /// verified commit.
+    /// and verifies against the trusted approvers. Anything else, a claim with no line included,
+    /// is refused with [`NEEDS_A_SIGNED_APPROVAL`] and adopts nothing. Returns the new verified
+    /// commit.
     pub(crate) async fn adopt_for_peer(
         &self,
         commit: &str,

@@ -7,7 +7,7 @@
 //!
 //! The sockets a job could reach the user's session
 //! through are hidden from sandboxed jobs ([`sandbox::hidden`]): the engine host sockets'
-//! directory, the session bus and the keyring's directory. Turning it off hides nothing again.
+//! directory, the session bus and the keyring's directory.
 //!
 //! The lists come from pure functions of their inputs ([`protected_locations`],
 //! [`hidden_paths`]); [`init`] and [`watch`] feed them this process's real values.
