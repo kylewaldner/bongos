@@ -13,4 +13,7 @@ path = "src/bongos_supervision_model.rs"
 doctest = false
 
 [dependencies]
+bongos_project_profile_model.workspace = true
 bongos_workflow_model.workspace = true
+globset.workspace = true
+toml.workspace = true
