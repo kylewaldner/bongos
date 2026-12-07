@@ -465,6 +465,15 @@ impl Scene {
             .update(|window, cx| bridge.push(&leaf, &note, window, cx));
     }
 
+    async fn pull_and_say(&mut self, note: &Path) -> String {
+        let seen = self.messages.borrow().len();
+        let bridge = NotionBridgeImpl::new();
+        let (leaf, note) = (self.leaf.clone(), note.to_path_buf());
+        self.cx
+            .update(|window, cx| bridge.pull(&leaf, &note, window, cx));
+        self.wait_message_after(seen).await
+    }
+
     async fn push_and_say(&mut self, note: &Path) -> String {
         let seen = self.messages.borrow().len();
         self.push(note);
@@ -749,6 +758,29 @@ async fn a_failure_after_create_keeps_the_marker_and_the_retry_offers_the_existi
     assert!(said.contains("1 append"), "{said}");
     assert_eq!(texts(scene.fake(), &page.id).len(), 150);
     assert_eq!(scene.creations(), 1);
+}
+
+#[gpui::test]
+async fn a_pull_of_a_linked_partial_page_refuses_and_keeps_the_note(cx: &mut TestAppContext) {
+    let (mut scene, _root, path, _said) = stopped_after_create(cx).await;
+    let note = read(&path);
+    let page = scene.created();
+    let seen = scene.messages.borrow().len();
+    scene.start(&path);
+    scene.wait_prompt().await;
+    scene.answer("yes");
+    scene.wait_message_after(seen).await;
+    assert_eq!(
+        texts(scene.fake(), &page.id).len(),
+        100,
+        "the page is partial"
+    );
+
+    let calls = scene.calls();
+    let said = scene.pull_and_say(&path).await;
+    assert!(said.contains("has local edits"), "{said}");
+    assert_eq!(read(&path), note, "the unsent tail is kept");
+    assert!(scene.writes_since(calls).is_empty());
 }
 
 #[gpui::test]

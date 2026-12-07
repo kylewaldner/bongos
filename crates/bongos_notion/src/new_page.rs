@@ -308,17 +308,18 @@ fn remove_marker(paths: &SnapshotPaths) -> Result<(), String> {
     }
 }
 
-/// Records `snapshot` as the sidecar of `note`, for the markdown `markdown` that was sent, then
+/// Records `snapshot` as the sidecar of `note`, with `hashed` as the text its `local_hash` stands
+/// for (the markdown that was sent, or the rendered page when an existing page was linked), then
 /// deletes the marker. The pending snapshot goes first and is renamed over the sidecar, as a pull
 /// does it; the markdown is not touched. A crash after the rename leaves an orphan marker, which
 /// recovery deletes.
 pub fn write_first_snapshot(
     note: &Path,
-    markdown: &str,
+    hashed: &str,
     snapshot: &mut bongos_notion_model::Snapshot,
 ) -> Result<(), String> {
     let paths = SnapshotPaths::for_note(note);
-    snapshot.local_hash = local_hash(markdown);
+    snapshot.local_hash = local_hash(hashed);
     write_pending(&paths.sidecar, snapshot).map_err(|error| error.to_string())?;
     promote(&paths.sidecar)
         .map_err(|error| format!("Cannot write {}: {error}", file_name(&paths.sidecar)))?;
@@ -431,7 +432,7 @@ impl Run<'_> {
             return Ok(Some(NOTHING_CREATED_MESSAGE.to_string()));
         }
         self.refuse_dirty(cx)?;
-        self.record(&page, title, markdown, cx).await?;
+        self.record(&page, title, markdown, true, cx).await?;
         Ok(Some(format!(
             "Linked the existing page \"{title}\"; notion: push sends what differs."
         )))
@@ -502,7 +503,7 @@ impl Run<'_> {
         };
 
         self.append_rest(&page, rest, cx).await?;
-        self.record(&page.id, &title, &markdown, cx).await?;
+        self.record(&page.id, &title, &markdown, false, cx).await?;
         Ok(format!("Created Notion page \"{title}\"."))
     }
 
@@ -541,11 +542,15 @@ impl Run<'_> {
     }
 
     /// Fetches the page and records it as the note's first snapshot; the marker goes with it.
+    /// A page just created holds `markdown`, so the note is what the snapshot was taken against. A
+    /// `linked` page may be partial or unrelated: the note counts as edited, and a pull refuses,
+    /// unless the note is the page's rendering.
     async fn record(
         &self,
         page: &PageId,
         title: &str,
         markdown: &str,
+        linked: bool,
         cx: &mut AsyncWindowContext,
     ) -> Result<(), String> {
         let stopped = |reason: String| {
@@ -561,10 +566,15 @@ impl Run<'_> {
         let rendered = render::page(&tree.page, &tree.blocks);
         let pulled_at = (self.clock)();
         let mut snapshot = pull::build_snapshot(&tree, &rendered, &tree.page.url, &pulled_at, None);
-        let (note, markdown) = (self.note.to_path_buf(), markdown.to_string());
+        let hashed = if linked {
+            rendered.markdown
+        } else {
+            markdown.to_string()
+        };
+        let note = self.note.to_path_buf();
         on_writer(
             self.scope_dir,
-            move || write_first_snapshot(&note, &markdown, &mut snapshot),
+            move || write_first_snapshot(&note, &hashed, &mut snapshot),
             cx,
         )
         .await
