@@ -1,0 +1,145 @@
+use std::time::Duration;
+
+use settings::{RegisterSetting, Settings, SettingsContent};
+
+const DEFINED: &str = "default.json defines every `supervision` setting";
+
+/// The `supervision` settings (user level).
+#[derive(Clone, Debug, PartialEq, RegisterSetting)]
+pub struct SupervisionSettings {
+    /// Whether supervision is on (`enabled`).
+    pub enabled: bool,
+    pub heal: HealSettings,
+    pub watch: WatchSettings,
+    pub roll: RollSettings,
+}
+
+/// The `supervision.heal` settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HealSettings {
+    pub enabled: bool,
+    pub max_per_job: u32,
+    pub same_key_limit: u32,
+    pub fix_rounds: u32,
+    pub timeout_minutes: u32,
+    pub rerun: bool,
+    pub context_limit_percent: u32,
+    pub notes_path: String,
+    pub notes_max_lines: u32,
+    pub recurrence_runs: u32,
+    pub recurrence_days: u32,
+    pub triage_tier: String,
+    pub fix_tier: String,
+    pub review: ReviewSettings,
+}
+
+/// The `supervision.heal.review` settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewSettings {
+    pub rounds: u32,
+    pub tier: String,
+}
+
+/// Which alerts wake a person (`supervision.watch.wake`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    Alerts,
+    Never,
+}
+
+impl Wake {
+    /// The wake policy `text` names; anything but `never` is `alerts`.
+    pub fn parse(text: &str) -> Self {
+        if text.trim().eq_ignore_ascii_case("never") {
+            Wake::Never
+        } else {
+            Wake::Alerts
+        }
+    }
+}
+
+/// The `supervision.watch.disk_floor` settings: a disk with less free space than either bound
+/// raises an alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskFloor {
+    pub min_bytes: u64,
+    pub min_percent: u32,
+}
+
+/// The `supervision.watch` settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchSettings {
+    pub interval: Duration,
+    pub stall_minutes: u64,
+    pub heartbeat_minutes: u64,
+    pub disk_floor: DiskFloor,
+    pub disk_rearm_percent: u32,
+    pub repeat_minutes: u64,
+    pub wake: Wake,
+    pub debounce: Duration,
+    pub linger_minutes: u64,
+    pub script: Duration,
+    pub host_restarts_per_hour: u32,
+    pub alert_retention_days: u64,
+}
+
+/// The `supervision.roll` settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RollSettings {
+    pub canary_jobs: u32,
+    pub automatic: bool,
+}
+
+impl Settings for SupervisionSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let supervision = content.supervision.clone().expect(DEFINED);
+        let heal = supervision.heal.expect(DEFINED);
+        let review = heal.review.expect(DEFINED);
+        let watch = supervision.watch.expect(DEFINED);
+        let floor = watch.disk_floor.expect(DEFINED);
+        let roll = supervision.roll.expect(DEFINED);
+        Self {
+            enabled: supervision.enabled.expect(DEFINED),
+            heal: HealSettings {
+                enabled: heal.enabled.expect(DEFINED),
+                max_per_job: heal.max_per_job.expect(DEFINED),
+                same_key_limit: heal.same_key_limit.expect(DEFINED),
+                fix_rounds: heal.fix_rounds.expect(DEFINED),
+                timeout_minutes: heal.timeout_minutes.expect(DEFINED),
+                rerun: heal.rerun.expect(DEFINED),
+                context_limit_percent: heal.context_limit_percent.expect(DEFINED),
+                notes_path: heal.notes_path.expect(DEFINED),
+                notes_max_lines: heal.notes_max_lines.expect(DEFINED),
+                recurrence_runs: heal.recurrence_runs.expect(DEFINED),
+                recurrence_days: heal.recurrence_days.expect(DEFINED),
+                triage_tier: heal.triage_tier.expect(DEFINED),
+                fix_tier: heal.fix_tier.expect(DEFINED),
+                review: ReviewSettings {
+                    rounds: review.rounds.expect(DEFINED),
+                    tier: review.tier.expect(DEFINED),
+                },
+            },
+            watch: WatchSettings {
+                interval: Duration::from_secs(watch.interval_seconds.expect(DEFINED).max(1)),
+                stall_minutes: watch.stall_minutes.expect(DEFINED),
+                heartbeat_minutes: watch.heartbeat_minutes.expect(DEFINED),
+                disk_floor: DiskFloor {
+                    min_bytes: floor.min_bytes.expect(DEFINED),
+                    min_percent: floor.min_percent.expect(DEFINED),
+                },
+                disk_rearm_percent: watch.disk_rearm_percent.expect(DEFINED),
+                repeat_minutes: watch.repeat_minutes.expect(DEFINED),
+                wake: Wake::parse(&watch.wake.expect(DEFINED)),
+                debounce: Duration::from_secs(watch.debounce_seconds.expect(DEFINED)),
+                linger_minutes: watch.linger_minutes.expect(DEFINED),
+                script: Duration::from_secs(watch.script_seconds.expect(DEFINED)),
+                host_restarts_per_hour: watch.host_restarts_per_hour.expect(DEFINED),
+                alert_retention_days: watch.alert_retention_days.expect(DEFINED),
+            },
+            roll: RollSettings {
+                canary_jobs: roll.canary_jobs.expect(DEFINED),
+                automatic: roll.automatic.expect(DEFINED),
+            },
+        }
+    }
+}

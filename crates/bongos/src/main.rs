@@ -675,6 +675,7 @@ fn main() {
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
         bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));

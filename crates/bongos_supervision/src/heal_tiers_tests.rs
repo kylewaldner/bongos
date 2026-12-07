@@ -1,0 +1,271 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use bongos_project_repo_model::FileChange;
+use gpui::{BorrowAppContext as _, TestAppContext};
+use settings::SettingsStore;
+
+use crate::heal_tiers::{HealTiers, HealTree, heal_tier_problems};
+
+const TABLE: &str = "routing/routing.toml";
+
+const ROUTING: &str = r#"
+[tiers.light]
+runner = "claude"
+model = ""
+
+[tiers.standard]
+runner = "claude"
+model = ""
+"#;
+
+#[derive(Default)]
+struct MapTree(BTreeMap<String, String>);
+
+impl MapTree {
+    fn with(mut self, path: &str, text: &str) -> Self {
+        self.0.insert(path.to_string(), text.to_string());
+        self
+    }
+}
+
+impl HealTree for MapTree {
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.get(path).cloned()
+    }
+
+    fn workflow_dirs(&self) -> Vec<String> {
+        self.0
+            .keys()
+            .filter_map(|path| path.strip_prefix("workflows/")?.split('/').next())
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
+fn definition(tier: &str) -> String {
+    format!(
+        "schema = 1\nname = \"build\"\nstart = \"only\"\n\n[heal]\nenabled = true\n\n[heal.review]\ntier = \"{tier}\"\n\n[nodes.only]\nkind = \"program\"\nuse = \"wait\"\nroutes = [{{ to = \"done\" }}]\n\n[ends.done]\nkind = \"success\"\n"
+    )
+}
+
+fn changed(paths: &[&str]) -> Vec<(String, FileChange)> {
+    paths
+        .iter()
+        .map(|path| (path.to_string(), FileChange::Modified))
+        .collect()
+}
+
+fn problems(tree: &MapTree, paths: &[&str], enabled: bool) -> Vec<String> {
+    heal_tier_problems(tree, &changed(paths), TABLE, enabled)
+}
+
+#[test]
+fn a_definition_review_tier_the_table_lacks_fails() {
+    let tree = MapTree::default()
+        .with(TABLE, ROUTING)
+        .with("workflows/build/workflow.toml", &definition("heavy"));
+    assert_eq!(
+        problems(&tree, &["workflows/build/workflow.toml"], true),
+        vec!["heal tier heavy is not in routing/routing.toml".to_string()]
+    );
+}
+
+#[test]
+fn a_declared_tier_passes() {
+    let tree = MapTree::default()
+        .with(TABLE, ROUTING)
+        .with("workflows/build/workflow.toml", &definition("standard"))
+        .with(
+            "project.toml",
+            "[heal]\nenabled = true\ntriage_tier = \"light\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"light\"\n",
+        );
+    assert!(
+        problems(
+            &tree,
+            &["workflows/build/workflow.toml", "project.toml"],
+            true
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn the_declared_tier_fixture_is_valid_toml_and_is_read() {
+    let valid = "[heal]\nenabled = true\ntriage_tier = \"light\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"light\"\n";
+    assert!(valid.parse::<toml::Table>().is_ok());
+    let tree = MapTree::default().with(TABLE, ROUTING);
+    for (key, line) in [
+        (
+            "triage",
+            "triage_tier = \"nope\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"light\"\n",
+        ),
+        (
+            "fix",
+            "triage_tier = \"light\"\nfix_tier = \"nope\"\n\n[heal.review]\ntier = \"light\"\n",
+        ),
+        (
+            "review",
+            "triage_tier = \"light\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"nope\"\n",
+        ),
+    ] {
+        let tree = MapTree(tree.0.clone())
+            .with("project.toml", &format!("[heal]\nenabled = true\n{line}"));
+        assert_eq!(
+            problems(&tree, &["project.toml"], true),
+            vec!["heal tier nope is not in routing/routing.toml".to_string()],
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_project_review_tier_the_table_lacks_fails() {
+    let tree = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal]\ntriage_tier = \"light\"\n\n[heal.review]\ntier = \"undeclared\"\n",
+    );
+    assert_eq!(
+        problems(&tree, &["project.toml"], true),
+        vec!["heal tier undeclared is not in routing/routing.toml".to_string()]
+    );
+}
+
+#[test]
+fn a_declared_per_workflow_tier_passes_and_each_workflow_is_checked_alone() {
+    let declared = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal.workflow.build]\nfix_tier = \"standard\"\n[heal.workflow.other]\ntriage_tier = \"light\"\n",
+    );
+    assert!(problems(&declared, &["project.toml"], true).is_empty());
+    let other_bad = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal.workflow.build]\nfix_tier = \"standard\"\n[heal.workflow.other]\ntriage_tier = \"tiny\"\n",
+    );
+    assert_eq!(
+        problems(&other_bad, &["project.toml"], true),
+        vec!["heal tier tiny is not in routing/routing.toml".to_string()]
+    );
+}
+
+#[test]
+fn the_check_is_named_and_runs_in_the_queue() {
+    use bongos_project_repo::{CheckPhase, LandingCheck as _};
+    let check = HealTiers::new();
+    assert_eq!(check.name(), crate::HEAL_TIERS_CHECK);
+    assert!(matches!(check.phase(), CheckPhase::InQueue));
+}
+
+#[test]
+fn a_project_heal_tier_the_table_lacks_fails() {
+    let tree = MapTree::default()
+        .with(TABLE, ROUTING)
+        .with("project.toml", "[heal]\ntriage_tier = \"tiny\"\n");
+    assert_eq!(
+        problems(&tree, &["project.toml"], true),
+        vec!["heal tier tiny is not in routing/routing.toml".to_string()]
+    );
+}
+
+#[test]
+fn a_per_workflow_heal_tier_the_table_lacks_fails() {
+    let tree = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal.workflow.build]\nfix_tier = \"huge\"\n[heal.workflow.build.review]\ntier = \"giant\"\n[heal.workflow.other]\ntriage_tier = \"light\"\n",
+    );
+    assert_eq!(
+        problems(&tree, &["project.toml"], true),
+        vec![
+            "heal tier huge is not in routing/routing.toml".to_string(),
+            "heal tier giant is not in routing/routing.toml".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_change_to_the_table_checks_every_definition() {
+    let tree = MapTree::default()
+        .with(TABLE, ROUTING)
+        .with("workflows/build/workflow.toml", &definition("gone"));
+    assert_eq!(problems(&tree, &[TABLE], true).len(), 1);
+}
+
+#[test]
+fn no_table_at_the_path_passes() {
+    let tree = MapTree::default().with("project.toml", "[heal]\ntriage_tier = \"tiny\"\n");
+    assert!(problems(&tree, &["project.toml"], true).is_empty());
+}
+
+#[test]
+fn any_change_passes_while_supervision_is_off() {
+    let tree = MapTree::default()
+        .with(TABLE, ROUTING)
+        .with("project.toml", "[heal]\ntriage_tier = \"tiny\"\n");
+    assert!(problems(&tree, &["project.toml"], false).is_empty());
+}
+
+#[test]
+fn the_table_path_set_at_run_time_is_the_one_read_next() {
+    let check = HealTiers::new();
+    assert_eq!(check.table(), TABLE);
+    check.set_table("other/table.toml");
+    check.set_enabled(true);
+    let tree = MapTree::default()
+        .with("other/table.toml", ROUTING)
+        .with("project.toml", "[heal]\ntriage_tier = \"tiny\"\n");
+    assert_eq!(
+        heal_tier_problems(
+            &tree,
+            &changed(&["project.toml"]),
+            &check.table(),
+            check.enabled()
+        ),
+        vec!["heal tier tiny is not in other/table.toml".to_string()]
+    );
+}
+
+#[gpui::test]
+fn the_settings_observer_updates_the_shared_values(cx: &mut TestAppContext) {
+    let check = cx.update(|cx| {
+        let store = SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        crate::install(cx)
+    });
+    assert!(!check.enabled());
+    assert_eq!(check.table(), TABLE);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.supervision.get_or_insert_default().enabled = Some(true);
+                content
+                    .unattended_runs
+                    .get_or_insert_default()
+                    .routing
+                    .get_or_insert_default()
+                    .table = Some("tiers.toml".to_string());
+            });
+        });
+    });
+    assert!(check.enabled());
+    assert_eq!(check.table(), "tiers.toml");
+}
+
+#[gpui::test]
+fn the_default_settings_leave_supervision_off(cx: &mut TestAppContext) {
+    use settings::Settings as _;
+
+    cx.update(|cx| {
+        let store = SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        crate::init(cx);
+        let settings = crate::SupervisionSettings::get_global(cx);
+        assert!(!settings.enabled);
+        assert!(!settings.heal.enabled);
+        assert_eq!(settings.heal.max_per_job, 3);
+        assert_eq!(settings.heal.notes_path, "healing/{workflow}.md");
+        assert_eq!(settings.watch.disk_floor.min_bytes, 5_368_709_120);
+        assert_eq!(settings.watch.wake, crate::Wake::Alerts);
+        assert_eq!(settings.roll.canary_jobs, 1);
+    });
+}

@@ -2079,6 +2079,7 @@ dependencies = [
  "bongos_prompts",
  "bongos_query_replace",
  "bongos_scratch",
+ "bongos_supervision",
  "bongos_terraform",
  "bongos_unattended",
  "bongos_unattended_model",
@@ -3466,6 +3467,20 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_supervision"
+version = "0.1.0"
+dependencies = [
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_unattended_model",
+ "bongos_workflow_model",
+ "futures 0.3.32",
+ "gpui",
+ "settings",
+ "toml 0.8.23",
 ]
 
 [[package]]
