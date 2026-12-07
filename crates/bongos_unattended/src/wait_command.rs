@@ -119,6 +119,7 @@ impl WaitCommand {
 pub fn action_types() -> Vec<TypeId> {
     let mut types = vec![TypeId::of::<ProbeNow>()];
     types.extend(crate::decision_command::action_types());
+    types.extend(crate::throughput_command::action_types());
     types
 }
 
@@ -372,6 +373,7 @@ pub fn send(access: &EngineAccess, command: &WaitCommand, cx: &mut App) -> Task<
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(probe_now_action);
     crate::decision_command::register(workspace);
+    crate::throughput_command::register(workspace);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {

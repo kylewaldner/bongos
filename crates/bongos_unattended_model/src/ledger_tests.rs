@@ -438,6 +438,7 @@ fn no_row_holds_a_secret_or_more_than_two_hundred_characters() {
                 Row::RefusalMonth(row) => serde_json::to_value(row),
                 Row::Lane(row) => serde_json::to_value(row),
                 Row::Dispatcher(row) => serde_json::to_value(row),
+                Row::Sample(row) => serde_json::to_value(row),
             }
             .unwrap(),
         )
@@ -740,7 +741,8 @@ fn the_snapshot_files_rebuild_job_step_and_wait_rows() {
             "jobs-2026-11.tsv",
             "jobs-2026-12.tsv",
             "waits.tsv",
-            "refusals-summary.tsv"
+            "refusals-summary.tsv",
+            "samples-summary.tsv"
         ]
     );
     let december = &files[1].1;

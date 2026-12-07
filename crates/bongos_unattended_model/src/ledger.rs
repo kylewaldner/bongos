@@ -39,6 +39,10 @@ pub const REFUSAL_MONTH_PREFIX: &str = "refusal-month/";
 pub const LANE_PREFIX: &str = "lane/";
 /// `dispatcher/<at>`.
 pub const DISPATCHER_PREFIX: &str = "dispatcher/";
+/// The key prefix of a machine sample.
+pub const SAMPLE_PREFIX: &str = "sample/";
+/// The key prefix of the mark that the throughput report was offered for a commit.
+pub const OFFERED_PREFIX: &str = "offered/";
 
 /// The step key of a probe of a usage limit (its try is its number in the run).
 pub const PROBE_KEY: &str = "probe";
@@ -132,6 +136,12 @@ pub struct JobRow {
     pub task: String,
     /// `task:<id>` or `project:<id>`.
     pub subject: String,
+    /// The task's goal, set by the writer where it knows the task; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal: String,
+    /// The task's work kind, set by the writer where it knows the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_kind: Option<String>,
     /// RFC 3339.
     pub started: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,19 +290,35 @@ pub struct DispatcherRow {
     pub table_commit: String,
 }
 
-/// One sample of a source; step 21 fills this in.
+/// Free space of one named location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreeSpace {
+    pub location: String,
+    pub bytes: u64,
+}
+
+/// The value of a project's own sampler script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraSample {
+    pub name: String,
+    pub value: String,
+}
+
+/// One sample of the machine, written while a lane is live (`sample/<at>`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SampleRow {
     pub at: String,
-    pub source: String,
-    pub value: f64,
-}
-
-/// One line of the throughput report; step 21 fills this in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThroughputRow {
-    pub lane: String,
-    pub finished: u32,
+    pub load1: f64,
+    pub mem_available: u64,
+    /// Percent of memory in use, `0` to `100`.
+    pub mem_pressure: f64,
+    pub swap_used: u64,
+    #[serde(default)]
+    pub free: Vec<FreeSpace>,
+    pub io_read: u64,
+    pub io_write: u64,
+    #[serde(default)]
+    pub extra: Vec<ExtraSample>,
 }
 
 /// Any row of the ledger.
@@ -305,6 +331,7 @@ pub enum Row {
     RefusalMonth(RefusalMonth),
     Lane(LaneStateRow),
     Dispatcher(DispatcherRow),
+    Sample(SampleRow),
 }
 
 pub fn job_key(run: &str) -> String {
@@ -335,6 +362,14 @@ pub fn dispatcher_key(at: &str) -> String {
     format!("{DISPATCHER_PREFIX}{at}")
 }
 
+pub fn sample_key(at: &str) -> String {
+    format!("{SAMPLE_PREFIX}{at}")
+}
+
+pub fn offered_key(commit: &str) -> String {
+    format!("{OFFERED_PREFIX}{commit}")
+}
+
 /// The key prefixes that hold every row of `run` but its job row's own: a prefix scan of each
 /// lists a run's rows.
 pub fn run_prefixes(run: &str) -> [String; 5] {
@@ -357,6 +392,7 @@ impl Row {
             Self::RefusalMonth(row) => refusal_month_key(&row.run, &row.month, &row.rule),
             Self::Lane(row) => lane_key(&row.lane, &row.at),
             Self::Dispatcher(row) => dispatcher_key(&row.at),
+            Self::Sample(row) => sample_key(&row.at),
         }
     }
 
@@ -369,6 +405,7 @@ impl Row {
             Self::RefusalMonth(row) => toml::Value::try_from(row),
             Self::Lane(row) => toml::Value::try_from(row),
             Self::Dispatcher(row) => toml::Value::try_from(row),
+            Self::Sample(row) => toml::Value::try_from(row),
         };
         value.with_context(|| format!("serializing the ledger row {}", self.key()))
     }
@@ -391,6 +428,8 @@ impl Row {
             Self::Lane(value.try_into().map_err(read)?)
         } else if key.starts_with(DISPATCHER_PREFIX) {
             Self::Dispatcher(value.try_into().map_err(read)?)
+        } else if key.starts_with(SAMPLE_PREFIX) {
+            Self::Sample(value.try_into().map_err(read)?)
         } else {
             return Ok(None);
         };
@@ -921,6 +960,8 @@ pub fn rows_for(
             RunSubject::Task { id } => format!("task:{id}"),
             RunSubject::Project { id } => format!("project:{id}"),
         },
+        goal: String::new(),
+        work_kind: None,
         started: run.created.clone(),
         ended,
         unattended: run.unattended,
@@ -1027,6 +1068,8 @@ pub fn jobs_file(month: &str) -> String {
 pub const WAITS_FILE: &str = "waits.tsv";
 /// The snapshot's file of the refusal counts.
 pub const REFUSALS_FILE: &str = "refusals-summary.tsv";
+/// The snapshot's file of the daily sample summaries.
+pub const SAMPLES_FILE: &str = "samples-summary.tsv";
 
 fn cell(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1069,7 +1112,11 @@ pub fn export_files(rows: &[Row]) -> Result<Vec<(String, String)>> {
             Row::Job(job) => jobs.entry(month_of(&job.started)).or_default().push(job),
             Row::Step(step) => steps.entry(step.run.as_str()).or_default().push(step),
             Row::Wait(wait) => waits.push(wait),
-            Row::Refusal(_) | Row::RefusalMonth(_) | Row::Lane(_) | Row::Dispatcher(_) => {}
+            Row::Refusal(_)
+            | Row::RefusalMonth(_)
+            | Row::Lane(_)
+            | Row::Dispatcher(_)
+            | Row::Sample(_) => {}
         }
     }
     let mut files = Vec::new();
@@ -1136,6 +1183,7 @@ pub fn export_files(rows: &[Row]) -> Result<Vec<(String, String)>> {
         text.push_str(&format!("{}\t{}\t{count}\n", cell(&month), cell(&rule)));
     }
     files.push((REFUSALS_FILE.to_string(), text));
+    files.push((SAMPLES_FILE.to_string(), sample_summary(rows)));
     Ok(files)
 }
 
@@ -1146,7 +1194,7 @@ pub fn import_rows(files: &[(String, String)]) -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for (name, text) in files {
         let is_jobs = name.starts_with("jobs-") && name.ends_with(".tsv");
-        if name == REFUSALS_FILE {
+        if name == REFUSALS_FILE || name == SAMPLES_FILE {
             continue;
         }
         if !is_jobs && name != WAITS_FILE {
@@ -1197,4 +1245,42 @@ pub fn refusal_counts(rows: &[Row]) -> BTreeMap<(String, String), u32> {
         }
     }
     counts
+}
+
+/// One line per day of samples: the day, how many samples, the mean and highest `load1`, the
+/// lowest available memory, the highest swap in use, then the lowest free bytes of each
+/// location (`name=bytes`). Samples themselves are run state and are not exported.
+pub fn sample_summary(rows: &[Row]) -> String {
+    let mut days: BTreeMap<&str, Vec<&SampleRow>> = BTreeMap::new();
+    for row in rows {
+        if let Row::Sample(sample) = row {
+            days.entry(sample.at.get(..10).unwrap_or(&sample.at))
+                .or_default()
+                .push(sample);
+        }
+    }
+    let mut text = String::new();
+    for (day, samples) in days {
+        let count = samples.len();
+        let mean = samples.iter().map(|s| s.load1).sum::<f64>() / count as f64;
+        let peak = samples.iter().map(|s| s.load1).fold(0.0, f64::max);
+        let low_memory = samples.iter().map(|s| s.mem_available).min().unwrap_or(0);
+        let swap = samples.iter().map(|s| s.swap_used).max().unwrap_or(0);
+        let mut free: BTreeMap<&str, u64> = BTreeMap::new();
+        for sample in &samples {
+            for space in &sample.free {
+                let lowest = free.entry(space.location.as_str()).or_insert(space.bytes);
+                *lowest = (*lowest).min(space.bytes);
+            }
+        }
+        let free: Vec<String> = free
+            .into_iter()
+            .map(|(name, bytes)| format!("{}={bytes}", cell(name)))
+            .collect();
+        text.push_str(&format!(
+            "{day}\t{count}\t{mean:.2}\t{peak:.2}\t{low_memory}\t{swap}\t{}\n",
+            free.join(" ")
+        ));
+    }
+    text
 }

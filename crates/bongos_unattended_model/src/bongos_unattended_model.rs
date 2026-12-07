@@ -13,6 +13,7 @@ pub mod prereq;
 pub mod routing;
 pub mod secrets;
 pub mod stop_list;
+pub mod throughput;
 pub mod usage;
 pub mod waiting;
 pub mod waits;
@@ -41,6 +42,8 @@ mod routing_tests;
 mod secrets_tests;
 #[cfg(test)]
 mod stop_list_tests;
+#[cfg(test)]
+mod throughput_tests;
 #[cfg(test)]
 mod usage_tests;
 #[cfg(test)]

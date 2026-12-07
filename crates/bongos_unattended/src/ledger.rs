@@ -25,10 +25,12 @@ use bongos_unattended_model::hook::{self, LogLine};
 use bongos_unattended_model::ledger::{
     DISPATCHER_PREFIX, DispatcherEvent, DispatcherRow, JOB_PREFIX, JobRow, LANE_PREFIX,
     LEDGER_NAMESPACE, LaneStateRow, REFUSAL_MONTH_PREFIX, REFUSAL_PREFIX, RefusalRow, Row,
-    RowsContext, STEP_PREFIX, SampleRow, StepRow, ThroughputRow, WAIT_PREFIX, WaitRow,
-    dispatcher_key, export_files, import_rows, job_key, lane_key, rows_for, run_prefixes,
+    RowsContext, SAMPLE_PREFIX, STEP_PREFIX, SampleRow, StepRow, WAIT_PREFIX, WaitRow,
+    dispatcher_key, export_files, import_rows, job_key, lane_key, offered_key, rows_for,
+    run_prefixes, sample_key,
 };
 use bongos_unattended_model::secrets::{self, SecretPatterns};
+use bongos_unattended_model::throughput::{self, Report, Window};
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::record::{Event, RunState, RunToml, parse_log};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -230,6 +232,48 @@ pub struct Rebuild<'a> {
     pub tier_order: &'a [String],
     pub policy_logs: &'a BTreeMap<(String, u32), Vec<LogLine>>,
     pub refusal_retention_days: u64,
+    /// The goal and work kind of the run's task, where the writer knows the task.
+    pub task: Option<TaskInfo>,
+}
+
+/// What a job row says of its task besides its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskInfo {
+    pub goal: String,
+    pub work_kind: Option<String>,
+}
+
+/// The sample rows, oldest first.
+pub fn samples_in(read: &StateRead) -> Result<Vec<SampleRow>> {
+    Ok(scan_rows(read, SAMPLE_PREFIX)?
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Sample(sample) => Some(sample),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The throughput report of a project's rows over `window` (`None`: since the last dispatcher
+/// start) counting the work kinds `kinds`.
+pub fn throughput_in(
+    read: &StateRead,
+    window: Option<Window>,
+    kinds: &[String],
+    now: DateTime<Utc>,
+) -> Result<Report> {
+    let window = match window {
+        Some(window) => window,
+        None => Window::since_last_start(&dispatcher_rows_in(read)?, now),
+    };
+    let jobs = jobs_in(read, None)?;
+    Ok(throughput::report(
+        &jobs,
+        &lane_rows_in(read)?,
+        &waits_in(read, None)?,
+        window,
+        kinds,
+    ))
 }
 
 impl Ledger {
@@ -256,15 +300,63 @@ impl Ledger {
         self.writer.read(|read| waits_in(read, run))
     }
 
-    /// The samples of the machine. Empty until the sampler of the throughput report writes
-    /// them.
+    /// The samples of the machine, oldest first.
     pub fn samples(&self) -> Result<Vec<SampleRow>> {
-        Ok(Vec::new())
+        self.writer.read(samples_in)
     }
 
-    /// The throughput of each lane. Empty until the throughput report builds it.
-    pub fn throughput(&self) -> Result<Vec<ThroughputRow>> {
-        Ok(Vec::new())
+    /// The throughput report over `window` (`None`: since the last dispatcher start).
+    pub fn throughput(
+        &self,
+        window: Option<Window>,
+        kinds: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Report> {
+        self.writer
+            .read(|read| throughput_in(read, window, kinds, now))
+    }
+
+    /// Writes one sample row.
+    pub fn write_sample(&self, row: SampleRow) -> Result<()> {
+        let key = sample_key(&row.at);
+        let value = Row::Sample(row).to_value()?;
+        self.writer
+            .transact(|tx| tx.kv(LEDGER_NAMESPACE).put(&key, value))
+    }
+
+    /// Deletes the samples taken before `before`; how many.
+    pub fn prune_samples(&self, before: DateTime<Utc>) -> Result<usize> {
+        let limit = sample_key(&time_text(before));
+        self.writer.transact(|tx| {
+            let mut kv = tx.kv(LEDGER_NAMESPACE);
+            let old: Vec<String> = kv
+                .scan(SAMPLE_PREFIX)?
+                .into_iter()
+                .map(|(key, _)| key)
+                .filter(|key| *key < limit)
+                .collect();
+            for key in &old {
+                kv.delete(key)?;
+            }
+            Ok(old.len())
+        })
+    }
+
+    /// Whether the throughput report was offered for `commit`.
+    pub fn was_offered(&self, commit: &str) -> Result<bool> {
+        let key = offered_key(commit);
+        self.writer
+            .read(|read| Ok(read.kv(LEDGER_NAMESPACE).get(&key)?.is_some()))
+    }
+
+    /// Marks the throughput report offered for `commit`, at `at`.
+    pub fn mark_offered(&self, commit: &str, at: DateTime<Utc>) -> Result<()> {
+        let key = offered_key(commit);
+        let mut table = toml::Table::new();
+        table.insert("at".to_string(), toml::Value::String(time_text(at)));
+        let value = toml::Value::Table(table);
+        self.writer
+            .transact(|tx| tx.kv(LEDGER_NAMESPACE).put(&key, value))
     }
 
     /// Sets how many times the healer fixed the definition of `run`'s job; false when the
@@ -326,7 +418,7 @@ impl Ledger {
         with: &Rebuild<'_>,
     ) -> Result<bool> {
         let prior = self.writer.read(|read| run_rows(read, &run.id))?;
-        let rows = rows_for(
+        let mut rows = rows_for(
             run,
             state,
             events,
@@ -339,6 +431,28 @@ impl Ledger {
                 refusal_retention_days: with.refusal_retention_days,
             },
         );
+        // The task's goal and work kind are not in the run's records: they come from the writer's
+        // definitions, and a run whose task is gone keeps what its job row said before.
+        for row in &mut rows {
+            if let Row::Job(job) = row {
+                let before = prior.iter().find_map(|row| match row {
+                    Row::Job(old) => Some(old),
+                    _ => None,
+                });
+                match &with.task {
+                    Some(task) => {
+                        job.goal = task.goal.clone();
+                        job.work_kind = task.work_kind.clone();
+                    }
+                    None => {
+                        if let Some(old) = before {
+                            job.goal = old.goal.clone();
+                            job.work_kind = old.work_kind.clone();
+                        }
+                    }
+                }
+            }
+        }
         self.replace_run(&run.id, &rows)
     }
 
@@ -488,11 +602,25 @@ pub fn run_changed(run: &str, cx: &mut App) {
         tier_order: &[],
         policy_logs: &logs,
         refusal_retention_days: retention,
+        task: task_info(&record, &ledger),
     };
     if let Err(error) = ledger.rebuild_run(&record, &state, &events, &with) {
         log::error!("ledger: rebuilding the rows of run {run}: {error:#}");
     }
     crate::waiting::refresh_waiting(&project, cx);
+}
+
+/// The goal and work kind of the task `run` works on, from the definitions the writer holds.
+fn task_info(run: &RunToml, ledger: &Ledger) -> Option<TaskInfo> {
+    let bongos_workflow_model::record::RunSubject::Task { id } = &run.subject else {
+        return None;
+    };
+    let definitions = ledger.writer.definitions();
+    let task = definitions.task(id)?;
+    Some(TaskInfo {
+        goal: task.goal.clone(),
+        work_kind: task.work_kind.clone(),
+    })
 }
 
 /// Rebuilds the rows of every run of `project` this process has loaded.
@@ -624,6 +752,7 @@ impl StateExporter for LedgerExporter {
             WAIT_PREFIX,
             REFUSAL_PREFIX,
             REFUSAL_MONTH_PREFIX,
+            SAMPLE_PREFIX,
         ] {
             rows.extend(scan_rows(read, prefix)?);
         }

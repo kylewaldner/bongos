@@ -3,6 +3,9 @@
 //! through the project's reader with no writer and no window (`bongos --engine-host <id> --read
 //! ledger ...`). It shows the state as of the last write of the process that held the writer.
 //!
+//! `throughput` takes `--hours <n>` for a window of the last n hours instead of the time since
+//! the last dispatcher start.
+//!
 //! `--since` takes an RFC 3339 time or an age (`90m`, `36h`, `7d`) back from now.
 
 use anyhow::{Context as _, Result, bail};
@@ -13,10 +16,12 @@ use bongos_unattended_model::waiting::render;
 use chrono::{DateTime, Duration, Utc};
 use gpui::App;
 use serde_json::json;
+use settings::Settings as _;
 
 use crate::decisions::read_all;
-use crate::ledger::{jobs_in, waits_in};
+use crate::ledger::{jobs_in, throughput_in, waits_in};
 use crate::waiting::{pending_first, waiting_in};
+use bongos_unattended_model::throughput::Window;
 
 /// What a `ledger` read says while unattended runs are off.
 pub const OFF: &str = "unattended runs are off (unattended_runs.enabled)";
@@ -30,16 +35,30 @@ fn ledger_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Result<St
     if !crate::is_enabled(cx) {
         bail!(OFF);
     }
-    run(args, reader, Utc::now())
+    let kinds = crate::UnattendedRunsSettings::try_get(cx)
+        .map(|settings| settings.ledger_throughput_kinds.clone())
+        .unwrap_or_default();
+    run_counting(args, reader, Utc::now(), &kinds)
 }
 
 /// Runs the `ledger` words `args` against `reader`, `now` being the time for `--since`.
 pub fn run(args: &[String], reader: &StateReader, now: DateTime<Utc>) -> Result<String> {
+    run_counting(args, reader, now, &[])
+}
+
+/// [`run`] with the work kinds the throughput report counts (`ledger.throughput_kinds`).
+pub fn run_counting(
+    args: &[String],
+    reader: &StateReader,
+    now: DateTime<Utc>,
+    kinds: &[String],
+) -> Result<String> {
     let Some((word, rest)) = args.split_first() else {
         bail!("ledger needs jobs, waits, decisions or throughput");
     };
     let mut json = false;
     let mut since = None;
+    let mut hours = None;
     let mut words = rest.iter();
     while let Some(arg) = words.next() {
         match arg.as_str() {
@@ -48,6 +67,14 @@ pub fn run(args: &[String], reader: &StateReader, now: DateTime<Utc>) -> Result<
                 let value = words.next().context("--since needs a time")?;
                 since = Some(parse_since(value, now)?);
             }
+            "--hours" if word.as_str() == "throughput" => {
+                let value = words.next().context("--hours needs a number")?;
+                hours = Some(
+                    value
+                        .parse::<i64>()
+                        .with_context(|| format!("{value:?} is not a number of hours"))?,
+                );
+            }
             other => bail!("unknown argument {other}"),
         }
     }
@@ -55,7 +82,7 @@ pub fn run(args: &[String], reader: &StateReader, now: DateTime<Utc>) -> Result<
         "jobs" => jobs(reader, since, json),
         "waits" => waits(reader, now, json),
         "decisions" => decisions(reader, json),
-        "throughput" => throughput(json),
+        "throughput" => throughput(reader, hours, kinds, now, json),
         other => bail!("unknown ledger word {other}; try jobs, waits, decisions or throughput"),
     }
 }
@@ -94,10 +121,15 @@ fn jobs(reader: &StateReader, since: Option<DateTime<Utc>>, as_json: bool) -> Re
     let mut out = String::new();
     for job in &jobs {
         out.push_str(&format!(
-            "{}  {}  {}  {}  ${:.2}  {} turns  {:.0} min active  {:.0} min waiting\n",
+            "{}  {}  {}  {}  {}  ${:.2}  {} turns  {:.0} min active  {:.0} min waiting\n",
             job.started,
             job.run,
             job.workflow,
+            if job.goal.is_empty() {
+                &job.subject
+            } else {
+                &job.goal
+            },
             job.outcome.label(),
             job.cost_usd,
             job.turns,
@@ -153,10 +185,17 @@ fn decisions(reader: &StateReader, as_json: bool) -> Result<String> {
     Ok(out)
 }
 
-/// The throughput report is built by the sampler's own step; until then it is empty.
-fn throughput(as_json: bool) -> Result<String> {
+fn throughput(
+    reader: &StateReader,
+    hours: Option<i64>,
+    kinds: &[String],
+    now: DateTime<Utc>,
+    as_json: bool,
+) -> Result<String> {
+    let window = hours.map(|hours| Window::last_hours(hours, now));
+    let report = reader.read(|read| throughput_in(read, window, kinds, now))?;
     if as_json {
-        return pretty(&json!({ "schema": "ledger-throughput 1", "lanes": [] }));
+        return pretty(&json!({ "schema": "ledger-throughput 1", "report": report }));
     }
-    Ok("no throughput report yet\n".to_string())
+    Ok(report.render())
 }
