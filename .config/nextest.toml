@@ -40,6 +40,8 @@ perf-timing = { max-threads = 1 }
 #     the foreground part of opening each stay under 16 ms.
 #   bongos_unattended_model perf_tests: the policy hook decides and logs one tool call within its
 #     100 ms budget, best of several runs.
+#   bongos_supervision perf_tests: one watcher pass over a snapshot of 50 runs and 10 lanes stays
+#     under 50 ms, best of several runs.
 #   bongos_workflow: stopping a process group that ignores SIGTERM must take at least the 2 s grace
 #     and less than 5 s; the gate test asserts a 1 s budget.
 # Wall-clock budgets flake on a loaded machine; the retry waits 1 s first (an immediate retry would
@@ -58,6 +60,7 @@ filter = '''
 | (package(=bongos_inbox_model) & test(perf_tests::))
 | (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_unattended_model) & test(perf_tests::))
+| (package(=bongos_supervision) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 '''
 test-group = "perf-timing"
@@ -110,6 +113,7 @@ not (
 | (package(=bongos_inbox_model) & test(perf_tests::))
 | (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_unattended_model) & test(perf_tests::))
+| (package(=bongos_supervision) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 )
 '''
@@ -143,6 +147,7 @@ default-filter = '''
 | (package(=bongos_inbox_model) & test(perf_tests::))
 | (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_unattended_model) & test(perf_tests::))
+| (package(=bongos_supervision) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 '''
 test-threads = 1
