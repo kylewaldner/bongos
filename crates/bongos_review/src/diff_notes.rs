@@ -30,12 +30,15 @@ use editor::{Anchor, MultiBufferSnapshot, ToPoint as _};
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use language::Point;
 use multi_buffer::MultiBufferRow;
+use settings::Settings as _;
 
+use crate::actions::{OFF_MESSAGE, show_toast};
 use crate::diff::{DiffSurface, Shown};
 use crate::note_blocks::{
     NoteBlockData, NoteInputEvent, NoteInputView, heading_of, render_note_block,
 };
 use crate::notes_file::{NotesFile, NotesFileError, NotesFileEvent};
+use crate::settings::ReviewSettings;
 use crate::writes::{WriteOutcome, post_with_confirm, reply_title, reply_write};
 
 /// What a note being added is on.
@@ -725,6 +728,13 @@ impl DiffSurface {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        if !ReviewSettings::get_global(cx).enabled {
+            workspace.update(cx, |workspace, cx| {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx)
+            });
+            show(OFF_MESSAGE, cx);
+            return;
+        }
         let key = self.session.read(cx).key().clone();
         view.update(cx, |view, cx| view.set_error(None, cx));
         let write = reply_write(key, thread, text);

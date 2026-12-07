@@ -36,8 +36,7 @@ use crate::note_blocks::heading_of;
 pub const PROMPT_HOST: &str = "review";
 
 /// What a write whose outcome is unknown, and could not be found on GitHub, says.
-pub const MAY_NOT_BE_POSTED: &str =
-    "GitHub did not answer: this may not have been posted; check GitHub. Your text is kept.";
+pub const MAY_NOT_BE_POSTED: &str = "The write did not finish and GitHub could not confirm it: this may not have been posted; check GitHub. Your text is kept.";
 
 /// What one write changes on GitHub: a thread, a note, or the review of a pull request.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -121,7 +120,9 @@ pub fn not_ready_reason(status: GhStatus) -> Option<String> {
             "GitHub is unreachable. Try again once you are back online".to_string()
         }
     };
-    Some(format!("Nothing was posted: {error}. Your text is kept."))
+    Some(format!(
+        "Nothing was posted: {error}. Once that is fixed, run `review: refresh` first, then try again. Your text is kept."
+    ))
 }
 
 /// Runs `write`: refuses it, or asks, and on `y` calls the client once. The task ends with the
@@ -180,15 +181,18 @@ fn send<T: Send + 'static>(
     cx.spawn(async move |cx| {
         let outcome = match sent.await {
             Ok(value) => WriteOutcome::Posted(value),
-            Err(GhError::Offline) => {
+            // The CLI is not ready or the target is gone: the request was never accepted.
+            Err(error @ (GhError::Missing | GhError::LoggedOut | GhError::NotFound)) => {
+                WriteOutcome::Failed(format!("Nothing was posted: {error}. Your text is kept."))
+            }
+            // Anything else (a timeout, a 5xx, a reply the CLI could not parse, a killed CLI)
+            // may have reached GitHub, so look there before saying anything.
+            Err(_) => {
                 let check = cx.update(|cx| track(verify(client), cx));
                 match check.await {
                     Ok(Some(value)) => WriteOutcome::Posted(value),
                     Ok(None) | Err(_) => WriteOutcome::Unknown(MAY_NOT_BE_POSTED.to_string()),
                 }
-            }
-            Err(error) => {
-                WriteOutcome::Failed(format!("Nothing was posted: {error}. Your text is kept."))
             }
         };
         cx.update(|cx| {

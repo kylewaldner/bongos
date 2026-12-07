@@ -293,7 +293,7 @@ impl Global for LastToast {}
 /// The toast a command shows while `review.enabled` is false.
 pub(crate) const OFF_MESSAGE: &str = "Review mode is off (review.enabled)";
 
-fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(message.clone()));
     workspace.show_toast(

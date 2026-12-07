@@ -112,6 +112,7 @@ fn a_cli_that_is_not_ready_gives_the_fix() {
     let offline = not_ready_reason(GhStatus::Offline).unwrap();
     assert!(offline.contains("unreachable"), "{offline}");
     for reason in [missing, logged_out, offline] {
+        assert!(reason.contains("`review: refresh` first"), "{reason}");
         assert!(reason.contains("Your text is kept"), "{reason}");
     }
 }
@@ -221,7 +222,7 @@ fn init_test(cx: &mut TestAppContext, emacs: bool) {
                 content.review.get_or_insert_default().enabled = Some(true);
             });
         });
-        // The keys the default keymaps bind in a later step, bound here only.
+        // The default keymaps do not bind these yet, so they are bound here.
         cx.bind_keys([
             KeyBinding::new("ctrl-c r r", review::Reply, Some("Workspace")),
             KeyBinding::new("enter", editor::actions::Newline, Some("Editor")),
@@ -384,6 +385,38 @@ async fn a_reply_asks_first_and_y_posts_it_once_and_updates_the_thread(cx: &mut 
 }
 
 #[gpui::test]
+async fn saving_a_reply_while_review_is_off_asks_nothing_and_keeps_the_text(
+    cx: &mut TestAppContext,
+) {
+    let (rig, cx) = rig(cx, false).await;
+    cx.simulate_keystrokes("ctrl-c r r");
+    cx.run_until_parked();
+    cx.simulate_input(REPLY);
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.review.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    cx.simulate_keystrokes("ctrl-c ctrl-c");
+    cx.run_until_parked();
+
+    assert!(
+        prompt(&rig, cx).is_none(),
+        "no question while review is off"
+    );
+    assert_eq!(replies(&rig), 0);
+    assert_eq!(
+        input_error(&rig, cx).as_deref(),
+        Some(crate::actions::OFF_MESSAGE)
+    );
+    assert_eq!(input_text(&rig, cx).as_deref(), Some(REPLY));
+    let toast = cx.update(|_, cx| cx.global::<crate::actions::LastToast>().0.clone());
+    assert_eq!(toast, crate::actions::OFF_MESSAGE);
+}
+
+#[gpui::test]
 async fn n_and_enter_post_nothing_and_keep_the_text(cx: &mut TestAppContext) {
     let (rig, cx) = rig(cx, false).await;
     type_reply_and_save(cx);
@@ -467,7 +500,9 @@ async fn a_timeout_that_the_refetch_cannot_confirm_says_so_and_keeps_the_text(
 }
 
 #[gpui::test]
-async fn a_failed_reply_shows_the_error_keeps_the_text_and_is_not_retried(cx: &mut TestAppContext) {
+async fn a_server_error_that_the_refetch_cannot_confirm_is_not_called_nothing_posted(
+    cx: &mut TestAppContext,
+) {
     let (rig, cx) = rig(cx, false).await;
     rig.fake
         .fail_next(Operation::Reply, GhError::Other("HTTP 502".into()));
@@ -475,10 +510,43 @@ async fn a_failed_reply_shows_the_error_keeps_the_text_and_is_not_retried(cx: &m
     cx.simulate_keystrokes("y");
     cx.run_until_parked();
 
+    assert_eq!(replies(&rig), 0, "no retry");
+    assert_eq!(input_error(&rig, cx).as_deref(), Some(MAY_NOT_BE_POSTED));
+    assert_eq!(input_text(&rig, cx).as_deref(), Some(REPLY));
+}
+
+#[gpui::test]
+async fn a_reply_the_cli_could_not_parse_counts_as_posted_when_the_refetch_finds_it(
+    cx: &mut TestAppContext,
+) {
+    let (rig, cx) = rig(cx, false).await;
+    rig.fake.fail_next_after_applying(
+        Operation::Reply,
+        GhError::Other("could not read the reply".into()),
+    );
+    type_reply_and_save(cx);
+    cx.simulate_keystrokes("y");
+    cx.run_until_parked();
+
+    assert_eq!(replies(&rig), 1, "no retry");
+    let comments = session_comments(&rig, cx);
+    assert_eq!(comments.len(), 2, "the thread from the refetch is shown");
+    assert_eq!(comments[1].body, REPLY);
+    assert!(input_text(&rig, cx).is_none(), "the editor closed");
+}
+
+#[gpui::test]
+async fn a_not_found_reply_says_nothing_was_posted_and_keeps_the_text(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx, false).await;
+    rig.fake.fail_next(Operation::Reply, GhError::NotFound);
+    type_reply_and_save(cx);
+    cx.simulate_keystrokes("y");
+    cx.run_until_parked();
+
     assert_eq!(replies(&rig), 0);
     let error = input_error(&rig, cx).unwrap();
     assert!(
-        error.contains("HTTP 502") && error.contains("Your text is kept"),
+        error.contains("Nothing was posted") && error.contains("Your text is kept"),
         "{error}"
     );
     assert_eq!(input_text(&rig, cx).as_deref(), Some(REPLY));
@@ -503,6 +571,7 @@ async fn refused_while(error: GhError, fix: &str, cx: &mut TestAppContext) {
     assert!(prompt(&rig, cx).is_none(), "no question while {error:?}");
     let shown = input_error(&rig, cx).expect("the refusal is shown");
     assert!(shown.contains(fix), "{shown}");
+    assert!(shown.contains("`review: refresh` first"), "{shown}");
     assert_eq!(input_text(&rig, cx).as_deref(), Some(REPLY));
     assert_eq!(replies(&rig), 0);
 }
