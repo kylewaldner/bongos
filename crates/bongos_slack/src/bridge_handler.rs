@@ -259,8 +259,8 @@ pub fn install(program: &[String], cx: &mut App) {
         .scheduler()
         .clock();
     let session = format!(
-        "{:04x}",
-        (u64::from(std::process::id()) ^ clock.utc_now().timestamp_millis() as u64) & 0xffff
+        "{:016x}",
+        (u64::from(std::process::id()) << 32) ^ clock.utc_now().timestamp_millis() as u64
     );
     install_with(
         words.join(" "),
@@ -345,7 +345,12 @@ fn answer_on_thread(sender: &mpsc::UnboundedSender<Job>, chat: ChatId, body: Bod
     }
     answer
         .recv_timeout(HANDLER_WAIT)
-        .unwrap_or_else(|_| Reply::error("bongos did not answer in time").to_value())
+        .unwrap_or_else(|_| {
+            Reply::error(
+                "bongos did not answer in time; a post may still have been sent or queued, so do NOT retry it (ask for its status instead)",
+            )
+            .to_value()
+        })
 }
 
 /// The scope of `chat` from the chat store and the Work tree.
@@ -689,6 +694,11 @@ pub fn context_section(cx: &App) -> Option<String> {
     Some(bridge::context_section(command))
 }
 
+/// The needs-you reason of a waiting post.
+pub fn waiting_reason(post: &PendingPost) -> String {
+    needs_you_reason(&post.name)
+}
+
 /// Every waiting post of a task needs Kyle.
 struct SlackNeedsYou;
 
@@ -705,7 +715,7 @@ impl NeedsYouSource for SlackNeedsYou {
                     .filter_map(|post| {
                         Some(NeedsYou {
                             task_id: post.task_id.clone()?,
-                            reason: needs_you_reason(&post.name),
+                            reason: waiting_reason(post),
                         })
                     })
                     .collect()

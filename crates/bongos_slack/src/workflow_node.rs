@@ -100,14 +100,14 @@ pub struct HostFiles {
 }
 
 impl HostFiles {
-    /// Whether the settings file turns `slack.enabled` on (a missing or invalid file does not),
-    /// and the connection `connection.toml` holds.
+    /// Whether the settings file leaves `slack.enabled` on (it is on by default, so a missing or
+    /// invalid file or key does too), and the connection `connection.toml` holds.
     fn read(&self) -> (bool, Option<Connection>) {
         let enabled = std::fs::read_to_string(&self.settings_file)
             .ok()
             .and_then(|text| ::settings::parse_json_with_comments::<Value>(&text).ok())
             .and_then(|content| content.get("slack")?.get("enabled")?.as_bool())
-            .unwrap_or(false);
+            .unwrap_or(true);
         (enabled, connection::read_connection(&self.dir))
     }
 
@@ -437,6 +437,11 @@ struct Shared {
     lines: BTreeMap<(RunId, NodeKey), String>,
     /// Post keys a crash or a quit interrupted: their next try asks first, whatever the run.
     interrupted: BTreeSet<(RunId, NodeKey)>,
+    /// The worker is reading the conversation list for a start gate.
+    listing: bool,
+    /// The last read of the conversation list failed; no new one is asked for until the
+    /// connection changes (a failed read repeated every round would hammer Slack).
+    list_failed: bool,
 }
 
 impl Shared {
@@ -464,6 +469,9 @@ impl Shared {
 enum Job {
     Read(ReadJob),
     Post(PostJob),
+    /// Reads the conversation list, so a start gate can tell which conversation a `#name` or
+    /// `@user` is.
+    List,
 }
 
 /// What both built-ins hold.
@@ -508,6 +516,14 @@ impl Core {
         }
         true
     }
+
+    /// Asks the worker to read the conversation list, unless it is already reading it.
+    fn request_list(&self, shared: &mut Shared) {
+        if shared.listing || shared.list_failed {
+            return;
+        }
+        shared.listing = self.jobs.unbounded_send(Job::List).is_ok();
+    }
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -544,11 +560,20 @@ impl SlackNodes {
             current: BTreeMap::new(),
             lines: BTreeMap::new(),
             interrupted: BTreeSet::new(),
+            listing: false,
+            list_failed: false,
         }));
         let watched = Arc::downgrade(&shared);
         cx.observe(service, move |service, cx| {
             if let Some(shared) = watched.upgrade() {
-                lock(&shared).facts = Facts::of(&service, cx);
+                let facts = Facts::of(&service, cx);
+                {
+                    let mut shared = lock(&shared);
+                    if shared.facts.ready != facts.ready {
+                        shared.list_failed = false;
+                    }
+                    shared.facts = facts;
+                }
                 // The wait line follows the service's rate-limit wait.
                 if !lock(&shared).lines.is_empty() {
                     NodeStatusSources::changed(cx);
@@ -585,6 +610,31 @@ impl SlackNodes {
                     }
                     Job::Post(job) => {
                         posts.unbounded_send(job).ok();
+                    }
+                    Job::List => {
+                        let (service, shared) = (weak.clone(), reads.clone());
+                        let host = read_host.clone();
+                        cx.spawn(async move |cx| {
+                            if let Some(service) = service.upgrade() {
+                                let mut failed = true;
+                                if refresh(host.as_ref(), cx).is_ok() {
+                                    let entries =
+                                        cx.update(|cx| conversation_entries(service.clone(), cx));
+                                    match entries.await {
+                                        Ok(_) => failed = false,
+                                        Err(error) => log::warn!(
+                                            "slack: could not read the conversations for a start gate: {error}"
+                                        ),
+                                    }
+                                }
+                                lock(&shared).list_failed = failed;
+                                // The list is cached by the service, which does not notify for
+                                // it: the gate's facts are taken again here.
+                                cx.update(|cx| lock(&shared).facts = Facts::of(&service, cx));
+                            }
+                            lock(&shared).listing = false;
+                        })
+                        .detach();
                     }
                 }
             }
@@ -694,13 +744,25 @@ impl BuiltinNode for SlackReadNode {
     }
 }
 
-impl BuiltinNode for SlackPostNode {
-    fn start_gate(&self, start: &BuiltinStart<'_>) -> Option<String> {
-        // A post that cannot be read, or Slack that is off, asks nothing: the start fails it.
-        let job = PostJob::read(start).ok()?;
-        let shared = self.0.shared();
-        let connection = self.0.ready(&shared).ok()?;
-        let entries = &shared.facts.conversations;
+/// What the start gate of a post says.
+enum Ask {
+    /// The post cannot be read, or Slack cannot be asked: nothing is asked, the start fails it.
+    Nothing,
+    /// A person must approve this exact text first.
+    Question(String),
+    /// It may go out at once.
+    Send,
+}
+
+impl SlackPostNode {
+    fn ask(&self, start: &BuiltinStart<'_>) -> Ask {
+        let Ok(job) = PostJob::read(start) else {
+            return Ask::Nothing;
+        };
+        let mut shared = self.0.shared();
+        let Ok(connection) = self.0.ready(&shared) else {
+            return Ask::Nothing;
+        };
         let destination = job.destination_label();
         let question = PostSummary {
             destination: &destination,
@@ -714,22 +776,49 @@ impl BuiltinNode for SlackPostNode {
             .contains(&(job.run.clone(), job.key.clone()))
         {
             let warning = previous_try_warning(&job.channel.label());
-            return Some(format!("{warning}\n\n{question}"));
+            return Ask::Question(format!("{warning}\n\n{question}"));
         }
         if job.origin == Origin::AttendedRun {
-            return None;
+            return Ask::Send;
         }
         let allowed = (self.0.project_of)(start.binding)
             .map(|project| allowed::load_in(&self.0.dir, &project))
             .unwrap_or_else(AllowedList::default);
-        let send = job.channel.known(entries).is_some_and(|conversation| {
+        let entries = &shared.facts.conversations;
+        let known = job.channel.known(entries);
+        if known.is_none() && entries.is_empty() && !allowed.is_empty() {
+            // A process that has not read the conversation list yet (an engine host, or a window
+            // whose pickers were never opened) cannot tell whether `#name` is allowed: the list is
+            // read, and a later check of the gate sees it.
+            self.0.request_list(&mut shared);
+        }
+        let send = known.is_some_and(|conversation| {
             let destination = Destination {
                 conversation,
                 thread: job.thread.clone(),
             };
             decide(job.origin, &destination, &allowed) == Decision::Send
         });
-        (!send).then_some(question)
+        if send {
+            Ask::Send
+        } else {
+            Ask::Question(question)
+        }
+    }
+}
+
+impl BuiltinNode for SlackPostNode {
+    fn start_gate(&self, start: &BuiltinStart<'_>) -> Option<String> {
+        match self.ask(start) {
+            Ask::Question(question) => Some(question),
+            Ask::Nothing | Ask::Send => None,
+        }
+    }
+
+    /// A gate that asked about a conversation since allowed for the run's project no longer
+    /// needs a person. One that asked after an interruption always does.
+    fn start_gate_lifted(&self, start: &BuiltinStart<'_>) -> bool {
+        matches!(self.ask(start), Ask::Send)
     }
 
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {

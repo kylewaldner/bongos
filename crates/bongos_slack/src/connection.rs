@@ -532,6 +532,8 @@ pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
             if !matches!(result, Err(DisconnectError::SecretStore(_))) {
                 state.connection = None;
                 state.generation = next_generation();
+                // The dump may hold read-buffer transcripts of the workspace just left.
+                crate::dump::remove_dump(cx);
             }
         });
         result

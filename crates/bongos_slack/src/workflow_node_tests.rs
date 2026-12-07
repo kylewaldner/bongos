@@ -437,6 +437,45 @@ async fn a_slack_post_to_an_allowed_channel_posts_unattended(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn an_unattended_slack_post_waiting_at_its_gate_posts_once_its_channel_is_allowed(
+    cx: &mut TestAppContext,
+) {
+    // A fresh process (an engine host) has read no conversation list: once #releases is allowed
+    // the gate has the list read, finds the channel allowed and lifts itself.
+    let mut world = world(Some(PROJECT), cx);
+    push_channels(world.fake());
+    push_posted(world.fake());
+    world.add(&post_only("#releases", GREEN), true);
+    world.drive(cx);
+    assert_eq!(world.gates().len(), 1);
+    assert!(
+        posts(world.fake()).is_empty(),
+        "nothing is sent while it asks"
+    );
+
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    world.drive(cx);
+
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+    assert_eq!(world.gates().len(), 1, "it did not ask again");
+    assert_eq!(world.state().ended, Some((EndState::Succeeded, None)));
+}
+
+#[gpui::test]
+async fn a_slack_post_by_name_that_is_not_allowed_still_asks_after_the_list_is_read(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0INC"), None).unwrap();
+    push_channels(world.fake());
+    world.add(&post_only("#releases", GREEN), true);
+    world.drive(cx);
+
+    assert_eq!(world.gates().len(), 1);
+    assert!(posts(world.fake()).is_empty(), "nothing is sent unasked");
+}
+
+#[gpui::test]
 async fn a_slack_post_interrupted_asks_on_its_next_try_even_when_allowed(cx: &mut TestAppContext) {
     let world = world(Some(PROJECT), cx);
     allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
@@ -797,4 +836,73 @@ async fn a_host_that_started_with_slack_off_posts_once_the_settings_file_turns_i
 
     assert_eq!(posts(world.fake()), [post_of(GREEN)]);
     assert_eq!(world.result("post")["channel"], "C0REL");
+}
+
+fn list_reads(fake: &FakeSlack) -> usize {
+    fake.calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::Conversations { .. }))
+        .count()
+}
+
+#[gpui::test]
+async fn a_failed_conversation_list_read_for_a_start_gate_is_not_repeated_every_round(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0INC"), None).unwrap();
+    world
+        .fixture
+        .fake
+        .push_conversations(Err(ApiError::Network));
+    world.add(&post_only("#releases", GREEN), true);
+    for _ in 0..3 {
+        world.drive(cx);
+    }
+
+    assert_eq!(
+        list_reads(world.fake()),
+        1,
+        "the failed read was not repeated"
+    );
+    assert_eq!(world.gates().len(), 1, "the post still asks");
+    assert!(posts(world.fake()).is_empty());
+}
+
+#[gpui::test]
+async fn a_start_gate_opened_for_an_interrupted_post_is_never_lifted_without_an_answer(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    // The run was interrupted while the post was in flight; the channel is allowed.
+    let key = NodeKey::new("post", 1);
+    world.nodes.post.recover(RUN, std::slice::from_ref(&key));
+    world.add(&post_only("C0REL", GREEN), true);
+    for _ in 0..3 {
+        world.drive(cx);
+    }
+    assert_eq!(world.gates().len(), 1, "it asks first");
+    assert!(question_starts_with_warning(world.gates().pop()));
+    assert!(
+        posts(world.fake()).is_empty(),
+        "the allowed list did not lift the gate"
+    );
+    assert_eq!(world.state().ended, None);
+
+    // Recovered again (a restart while the gate is open): still not lifted.
+    world.nodes.post.recover(RUN, std::slice::from_ref(&key));
+    for _ in 0..3 {
+        world.drive(cx);
+    }
+    assert!(
+        posts(world.fake()).is_empty(),
+        "a second load did not lift it either"
+    );
+    assert_eq!(world.state().ended, None);
+
+    push_posted(world.fake());
+    world.approve("post");
+    world.drive(cx);
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
 }

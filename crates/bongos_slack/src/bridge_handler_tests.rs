@@ -23,7 +23,7 @@ use crate::bridge_handler::{
     ChatScope, PendingPosts, approve, context_section, handle, install_with, reject,
 };
 use crate::connection_tests::TOKEN;
-use crate::service_tests::{Fixture, setup};
+use crate::service_tests::{Fixture, set_enabled, setup};
 
 const PROJECT: &str = "proj";
 const TASK: &str = "task-1";
@@ -425,4 +425,53 @@ async fn no_request_reply_context_or_environment_holds_the_token(cx: &mut TestAp
         names.iter().all(|name| env.contains_key(name.as_str())),
         "the client reads only the chat channel's variables: {names:?}"
     );
+}
+
+#[gpui::test]
+async fn while_off_every_op_says_off_and_there_is_no_context_or_needs_you(cx: &mut TestAppContext) {
+    let fixture = bridge(true, cx);
+    fixture.fake.push_conversations(Ok(conversations()));
+    // A post that waits while on, then Slack is turned off.
+    ask(post_request("hello"), cx).await;
+    assert!(cx.update(|cx| context_section(cx)).is_some());
+    assert!(!needs_you(cx).is_empty());
+    set_enabled(false, cx);
+
+    for request in [Request::Channels, post_request("again"), status("s1-1")] {
+        assert_eq!(
+            ask(request, cx).await,
+            Reply::error(crate::service::OFF_MESSAGE)
+        );
+    }
+    assert_eq!(cx.update(|cx| context_section(cx)), None);
+    assert!(needs_you(cx).is_empty());
+    assert!(posts(&fixture.fake).is_empty());
+}
+
+#[gpui::test]
+async fn an_allowed_channel_of_another_project_does_not_let_a_post_through(
+    cx: &mut TestAppContext,
+) {
+    let fixture = setup(true, cx);
+    let posts_of_chat = pending("s2", cx);
+    cx.update(|cx| {
+        install_with(
+            COMMAND.to_string(),
+            Rc::new(|_: &ChatId, _: &gpui::App| ChatScope {
+                task_id: Some(TASK.to_string()),
+                project: Some("other".to_string()),
+            }),
+            posts_of_chat,
+            cx,
+        )
+    });
+    // The channel is allowed for `proj` only.
+    allow_team(&fixture);
+    fixture.fake.push_conversations(Ok(conversations()));
+
+    let reply = ask(post_request("hello"), cx).await;
+
+    assert!(reply.ok, "{}", reply.text);
+    assert!(reply.text.contains("pending s2-1"), "{}", reply.text);
+    assert!(posts(&fixture.fake).is_empty());
 }
