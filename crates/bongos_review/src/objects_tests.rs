@@ -432,6 +432,20 @@ fn a_bad_ref_is_refused_before_git_runs() {
 }
 
 #[test]
+fn a_fresh_mirror_is_partial_and_lacks_blobs() {
+    let fixture = Fixture::new();
+    fixture.stack();
+    let store = fixture.store();
+    let mirror = smol::block_on(store.resolve_store(&pr(), None)).unwrap();
+    let listing = fixture.git(
+        mirror.path(),
+        &["rev-list", "--objects", "--missing=print", "HEAD"],
+    );
+    let missing = listing.lines().filter(|line| line.starts_with('?')).count();
+    assert!(missing > 0, "no blob is missing from the mirror: {listing}");
+}
+
+#[test]
 fn a_mirror_is_made_once_under_the_mirror_dir() {
     let fixture = Fixture::new();
     let head = fixture.stack();
@@ -698,6 +712,12 @@ fn inherited_git_environment_that_redirects_git_is_scrubbed() {
         "GIT_CONFIG_VALUE_7",
         "GIT_COMMON_DIR",
         "GIT_PREFIX",
+        "GIT_NO_LAZY_FETCH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_GRAFT_FILE",
+        "GIT_SHALLOW_FILE",
+        "GIT_QUARANTINE_PATH",
     ];
     let kept = ["PATH", "HOME", "GIT_AUTHOR_NAME", "GIT_CONFIG_GLOBAL"];
     let all = names.iter().chain(&kept).map(std::ffi::OsString::from);
