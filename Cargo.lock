@@ -3339,6 +3339,7 @@ dependencies = [
  "futures 0.3.32",
  "git",
  "git_ui",
+ "globset",
  "gpui",
  "language",
  "log",
