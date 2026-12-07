@@ -975,6 +975,31 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Whether the diff is against the trunk (the default branch) rather than the base.
+    pub fn trunk_diff(&self) -> bool {
+        self.state.trunk_diff
+    }
+
+    /// `review: diff against trunk`: swaps the diff base between the pull request's own base and
+    /// the trunk, and saves the view state. Returns the new value.
+    pub fn toggle_trunk_diff(&mut self, cx: &mut gpui::Context<Self>) -> bool {
+        self.state.trunk_diff = !self.state.trunk_diff;
+        // Read the state again: the files column keeps its own marks in the same file.
+        let mut saved = self
+            .state_store
+            .load(&self.task_id, ReviewSettings::get_global(cx));
+        saved.trunk_diff = self.state.trunk_diff;
+        if let Err(error) = self.state_store.save(&self.task_id, &saved) {
+            log::warn!(
+                "could not save the review view state of {}: {error}",
+                self.task_id
+            );
+        }
+        cx.emit(ReviewViewEvent::Updated);
+        cx.notify();
+        self.state.trunk_diff
+    }
+
     /// `review: toggle file tree`: switches the files column between the list and the tree.
     pub fn toggle_file_tree(&mut self, cx: &mut gpui::Context<Self>) {
         self.files.update(cx, |files, cx| files.toggle_tree(cx));

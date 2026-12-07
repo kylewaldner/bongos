@@ -769,7 +769,7 @@ pub struct ReviewStore {
 
 impl EventEmitter<ReviewStoreEvent> for ReviewStore {}
 
-struct GlobalReviewStore(Entity<ReviewStore>);
+pub(crate) struct GlobalReviewStore(pub(crate) Entity<ReviewStore>);
 
 impl Global for GlobalReviewStore {}
 
@@ -853,6 +853,15 @@ impl ReviewStore {
             .insert(entry.clone(), subscription);
         self.sessions.insert(entry, session.clone());
         Ok(session)
+    }
+
+    /// The copy of the pull request `key` of the task `task_id`, when its session exists and has
+    /// one. Makes no session.
+    pub fn session_data(&self, task_id: &str, key: &PrKey, cx: &App) -> Option<Arc<PrData>> {
+        self.sessions
+            .get(&(task_id.to_string(), key.clone()))?
+            .read(cx)
+            .data()
     }
 
     /// Replaces how snapshot files are written, so a test can make a write fail.

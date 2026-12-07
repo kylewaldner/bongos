@@ -2,7 +2,7 @@
 //! actions, the GitHub CLI runner, the git object store of a review, the store of review
 //! sessions with their fetch cache and the snapshots it writes for chat sessions, the view
 //! state of each review task, the notes file of a pull request and the note blocks of the diff,
-//! and the writes to GitHub, each asked for first ([`writes`]); while `review.enabled` is false
+//! and the writes to GitHub, each asked for first ([`writes`]), and the commands that enter and leave a review ([`entry`]); while `review.enabled` is false
 //! every action is hidden from the command palette and only says that Review mode is off.
 
 mod actions;
@@ -10,6 +10,7 @@ pub mod collapse;
 pub mod description;
 pub mod diff;
 mod diff_notes;
+pub mod entry;
 pub mod files;
 pub mod gh;
 pub mod nav;
@@ -18,6 +19,7 @@ pub mod notes_file;
 pub mod notes_relocation;
 pub mod objects;
 pub mod open_editor;
+pub mod pr_picker;
 mod settings;
 pub mod snapshots;
 pub mod start_dialog;
@@ -53,6 +55,8 @@ pub use view::ReviewView;
 pub fn init(cx: &mut gpui::App) {
     workspace::register_serializable_item::<ReviewView>(cx);
     strip::init(cx);
+    entry::init(cx);
+    pr_picker::init(cx);
 }
 
 #[cfg(test)]
@@ -63,6 +67,8 @@ mod collapse_tests;
 mod description_tests;
 #[cfg(test)]
 mod diff_tests;
+#[cfg(test)]
+mod entry_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
@@ -79,6 +85,8 @@ mod notes_file_tests;
 mod objects_tests;
 #[cfg(test)]
 mod post_note_tests;
+#[cfg(test)]
+mod pr_picker_tests;
 #[cfg(test)]
 mod snapshots_tests;
 #[cfg(test)]

@@ -62,6 +62,16 @@ const NAMES: &[&str] = &[
     "review::PreviousNote",
 ];
 
+const ENTRY_ACTIONS: &[&str] = &[
+    "task::NewReview",
+    "review::Start",
+    "review::Open",
+    "review::Exit",
+    "review::AskAgent",
+    "review::SwitchPr",
+    "review::DiffAgainstTrunk",
+];
+
 const WRITE_ACTIONS: &[&str] = &[
     "review::Reply",
     "review::ResolveThread",
@@ -236,7 +246,8 @@ async fn review_dispatch_by_name_shows_no_toast_while_on(cx: &mut TestAppContext
             });
         });
     });
-    for name in NAMES {
+    // The entry commands say why they cannot act without a review task or tab.
+    for name in NAMES.iter().filter(|name| !ENTRY_ACTIONS.contains(name)) {
         dispatch(name, cx);
         assert!(!toast_shown(&workspace, cx), "{name} says nothing yet");
     }
