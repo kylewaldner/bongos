@@ -55,6 +55,9 @@ pub const WORKTREES_DIR: &str = ".bongos-worktrees";
 /// The line in `info/exclude` that keeps [`WORKTREES_DIR`] out of `git status`. It is still added
 /// for every repository a task starts in, and never removed.
 pub const EXCLUDE_LINE: &str = "/.bongos-worktrees/";
+/// The file, in the git directory of a review worktree, that holds the commit of the PR head the
+/// worktree was checked out at.
+pub const REVIEW_HEAD_FILE: &str = "bongos-review-head";
 /// The base of a new branch when the repository names no default branch.
 const FALLBACK_BASE: &str = "main";
 
@@ -69,7 +72,7 @@ pub fn register(workspace: &mut Workspace) {
 fn gets_worktree(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::PrShip | Kind::PrMerge | Kind::Spike | Kind::Babysit
+        Kind::PrShip | Kind::PrMerge | Kind::Spike | Kind::Babysit | Kind::Review
     )
 }
 
@@ -79,7 +82,7 @@ fn start(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
         window,
         cx,
         "Start which task?",
-        "There is no open pr-ship, pr-merge, spike or babysit leaf to start",
+        "There is no open pr-ship, pr-merge, spike, babysit or review leaf to start",
         |task, tree| {
             is_open_leaf(task, tree) && task.file.as_ref().is_some_and(|f| gets_worktree(f.kind))
         },
@@ -337,7 +340,7 @@ pub(crate) fn plan_with(
     }
     if !gets_worktree(file.kind) {
         return Err(format!(
-            "{slug} is of kind {}; only pr-ship, pr-merge, spike and babysit tasks get a worktree",
+            "{slug} is of kind {}; only pr-ship, pr-merge, spike, babysit and review tasks get a worktree",
             model::kind_name(file.kind)
         ));
     }
@@ -452,6 +455,21 @@ pub(crate) fn plan_with(
         repositories: repositories.to_vec(),
         layout: layout.clone(),
     };
+    if file.kind == Kind::Review {
+        let url = pull_request_urls(file).into_iter().next().ok_or_else(|| {
+            format!(
+                "{} reviews no PR yet; set its result to the PR first",
+                place.slug()
+            )
+        })?;
+        let (github, number) = pull_request(&url)
+            .ok_or_else(|| format!("{url} is not a GitHub pull request URL"))?;
+        return Ok(Plan::Ready(request(Branch::PullRequest {
+            name: format!("review-{number}"),
+            github,
+            number,
+        })));
+    }
     if file.kind == Kind::Babysit {
         let urls = pull_request_urls(file);
         if urls.is_empty() {
@@ -524,7 +542,7 @@ pub(crate) fn pull_request_urls(file: &TaskFile) -> Vec<String> {
 
 /// The repository (`owner/name`) and number of a GitHub pull request URL such as
 /// `https://github.com/o/r/pull/12/files`.
-pub(crate) fn pull_request(url: &str) -> Option<(String, u64)> {
+pub fn pull_request(url: &str) -> Option<(String, u64)> {
     let segments: Vec<&str> = url.split('/').collect();
     let pull = segments.iter().position(|segment| *segment == "pull")?;
     let number = segments.get(pull + 1)?.parse().ok()?;
@@ -1163,6 +1181,9 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                     worktree.clone(),
                 )
                 .await?;
+            if request.file.kind == Kind::Review {
+                record_review_head(&git_binary, repository_path, &worktree, &branch_ref).await?;
+            }
             Ok(StartedWorktree {
                 branch,
                 base: None,
@@ -1172,6 +1193,51 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             })
         }
     }
+}
+
+/// Writes the commit `branch_ref` points at, the head of the fetched pull ref, to
+/// [`REVIEW_HEAD_FILE`] in the git directory of `worktree`, outside its working tree.
+async fn record_review_head(
+    git_binary: &Path,
+    repository_path: &Path,
+    worktree: &Path,
+    branch_ref: &str,
+) -> Result<()> {
+    let commit = format!("{branch_ref}^{{commit}}");
+    let sha = run_git(
+        git_binary,
+        repository_path,
+        &["rev-parse", "--verify", &commit],
+    )
+    .await?;
+    let git_dir = run_git(git_binary, worktree, &["rev-parse", "--git-dir"]).await?;
+    let file = worktree.join(git_dir).join(REVIEW_HEAD_FILE);
+    std::fs::write(&file, format!("{sha}\n")).with_context(|| format!("Writing {}", file.display()))
+}
+
+/// The entry of `repositories` that has a remote naming the GitHub repository `github`
+/// (`owner/name`), the way `task: start` finds the remote to fetch a PR from.
+pub async fn github_repository(
+    fs: Arc<dyn Fs>,
+    repositories: &[Repository],
+    github: &str,
+) -> Option<Repository> {
+    let git_binary = which::which("git").ok();
+    for repository in repositories {
+        let path = expand_home(&repository.path);
+        let Ok(opened) = fs.open_repo(&path.join(".git"), git_binary.as_deref()) else {
+            continue;
+        };
+        if opened
+            .remote_urls()
+            .await
+            .values()
+            .any(|url| remote_names(url, github))
+        {
+            return Some(repository.clone());
+        }
+    }
+    None
 }
 
 /// A leaf to start on its branch alone, with no worktree: a lane that runs the leaf in its own
@@ -1252,6 +1318,12 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
 /// The branch-only form of a `task: start` plan: no worktree.
 pub(crate) fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String> {
     match planned? {
+        Plan::Ready(request) if matches!(request.branch, Branch::PullRequest { .. }) => {
+            Err(format!(
+                "{} starts on a PR's head; start it by hand",
+                request.id
+            ))
+        }
         Plan::Ready(request) => Ok(BranchStart {
             request: Request {
                 worktree: None,
