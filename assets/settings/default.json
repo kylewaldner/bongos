@@ -3241,6 +3241,74 @@
       "samplers": [],
     },
   },
+  // Supervision: healing failed runs, watching the lanes and rolling out an update.
+  "supervision": {
+    // Whether supervision is on. While false, nothing is healed, watched or rolled.
+    "enabled": false,
+    "heal": {
+      // Whether failed runs are healed.
+      "enabled": false,
+      // Most heals of one job.
+      "max_per_job": 3,
+      // Most heals of one job for the same failure key.
+      "same_key_limit": 2,
+      // Rounds a fix may take.
+      "fix_rounds": 2,
+      // Minutes a heal may take.
+      "timeout_minutes": 60,
+      // Whether the job is run again after a fix.
+      "rerun": true,
+      // Percent of the context window a heal may fill.
+      "context_limit_percent": 60,
+      // The notes file of a workflow, relative to the project.
+      "notes_path": "healing/{workflow}.md",
+      // Most lines of a notes file.
+      "notes_max_lines": 200,
+      // Runs, within `recurrence_days`, in which a failure key counts as recurring.
+      "recurrence_runs": 3,
+      "recurrence_days": 7,
+      // The routing tiers that triage and fix a failure.
+      "triage_tier": "light",
+      "fix_tier": "standard",
+      "review": {
+        // Rounds of review and the routing tier that reviews.
+        "rounds": 2,
+        "tier": "standard",
+      },
+    },
+    "watch": {
+      // Seconds between looks at the lanes.
+      "interval_seconds": 60,
+      // Minutes without progress before a job counts as stalled.
+      "stall_minutes": 30,
+      // Minutes between heartbeats.
+      "heartbeat_minutes": 60,
+      // The free space below which a disk raises an alert.
+      "disk_floor": { "min_bytes": 5368709120, "min_percent": 5 },
+      // Percent of free space a disk must regain before its alert is raised again.
+      "disk_rearm_percent": 10,
+      // Minutes before an unanswered alert is repeated.
+      "repeat_minutes": 30,
+      // Which alerts wake a person: "alerts" or "never".
+      "wake": "alerts",
+      // Seconds an alert waits for more to join it.
+      "debounce_seconds": 30,
+      // Minutes the watch stays after the last lane ends.
+      "linger_minutes": 5,
+      // Seconds a watch script may run.
+      "script_seconds": 20,
+      // Most restarts of a host in an hour.
+      "host_restarts_per_hour": 3,
+      // Days an alert is kept.
+      "alert_retention_days": 30,
+    },
+    "roll": {
+      // Jobs the new version runs alone before the rest follow.
+      "canary_jobs": 1,
+      // Whether an update rolls out without asking.
+      "automatic": true,
+    },
+  },
   "task_checks": {
     // Whether task checks are on. It is on by default; set it to false and no check runs,
     // no record is written and every task check command is hidden and only says "Task
