@@ -62,6 +62,14 @@ const NAMES: [&str; 5] = [
 ];
 
 #[gpui::test]
+async fn save_flow_setting_is_off_by_default(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        assert!(!ScratchBuffersSettings::get_global(cx).save_flow);
+    });
+}
+
+#[gpui::test]
 async fn default_settings_and_the_append_limit_clamp(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
