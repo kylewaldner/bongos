@@ -2067,6 +2067,7 @@ dependencies = [
  "bongos_languages",
  "bongos_linear",
  "bongos_markdown",
+ "bongos_mcp",
  "bongos_minibuffer",
  "bongos_navigation",
  "bongos_net",
@@ -2952,6 +2953,25 @@ version = "0.1.0"
 dependencies = [
  "pulldown-cmark 0.13.0",
  "smallvec",
+]
+
+[[package]]
+name = "bongos_mcp"
+version = "0.1.0"
+dependencies = [
+ "bongos_mcp_model",
+ "gpui",
+ "settings",
+]
+
+[[package]]
+name = "bongos_mcp_model"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
 ]
 
 [[package]]
