@@ -112,7 +112,10 @@ fn a_safe_mark_on_a_shared_path_is_refused_with_the_glob() {
 #[test]
 fn a_change_that_unshares_a_path_cannot_mark_itself_safe() {
     let master = checkout(&[
-        ("supervision/compatibility.toml", "shared = [\"state/**\"]\n"),
+        (
+            "supervision/compatibility.toml",
+            "shared = [\"state/**\"]\n",
+        ),
         ("state/format.toml", "version = 1\n"),
     ]);
     let change = checkout(&[

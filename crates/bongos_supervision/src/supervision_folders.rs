@@ -44,7 +44,9 @@ pub fn validate_healing(path: &Path, _text: &str) -> Vec<Problem> {
 pub fn validate_supervision(path: &Path, text: &str) -> Vec<Problem> {
     let path = shown(path);
     let reason = if path == compat::DECLARATION_FILE {
-        Declaration::parse(text).err().map(|error| error.to_string())
+        Declaration::parse(text)
+            .err()
+            .map(|error| error.to_string())
     } else if path == protected::PROJECT_ADDITIONS_FILE {
         ProtectedSection::new(Some(text))
             .err()

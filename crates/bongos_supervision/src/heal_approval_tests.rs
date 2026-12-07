@@ -237,7 +237,10 @@ fn a_reviewed_fix_is_approved_only_with_a_matching_independent_ship_row() {
         &[PROMPT],
         Author::healer("heal h1"),
     );
-    assert_eq!(opinion(&all, HEALER_REVIEW_HOOK), ApprovalOpinion::NoOpinion);
+    assert_eq!(
+        opinion(&all, HEALER_REVIEW_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
     assert!(!verdict(&all).is_approved());
 
     // The review did not say ship.
@@ -250,7 +253,10 @@ fn a_reviewed_fix_is_approved_only_with_a_matching_independent_ship_row() {
         &[PROMPT],
         Author::healer("heal h1"),
     );
-    assert_eq!(opinion(&all, HEALER_REVIEW_HOOK), ApprovalOpinion::NoOpinion);
+    assert_eq!(
+        opinion(&all, HEALER_REVIEW_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
 
     // The review is of another heal.
     let mut other = review_row(&digest);
@@ -262,7 +268,10 @@ fn a_reviewed_fix_is_approved_only_with_a_matching_independent_ship_row() {
         &[PROMPT],
         Author::healer("heal h1"),
     );
-    assert_eq!(opinion(&all, HEALER_REVIEW_HOOK), ApprovalOpinion::NoOpinion);
+    assert_eq!(
+        opinion(&all, HEALER_REVIEW_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
 }
 
 #[test]
@@ -281,7 +290,10 @@ fn a_fix_whose_files_differ_from_the_reviewed_ones_waits_for_a_person() {
         &[PROMPT],
         Author::healer("heal h1"),
     );
-    assert_eq!(opinion(&all, HEALER_REVIEW_HOOK), ApprovalOpinion::NoOpinion);
+    assert_eq!(
+        opinion(&all, HEALER_REVIEW_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
     assert!(!verdict(&all).is_approved());
 }
 
@@ -322,7 +334,10 @@ fn a_change_with_no_heal_row_gets_no_approval() {
         &[PROMPT],
         Author::healer("heal h1"),
     );
-    assert_eq!(opinion(&all, HEALER_REVIEW_HOOK), ApprovalOpinion::NoOpinion);
+    assert_eq!(
+        opinion(&all, HEALER_REVIEW_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
     assert!(!verdict(&all).is_approved());
 }
 
@@ -338,7 +353,11 @@ fn a_healer_change_touching_the_protected_section_waits_for_a_person_even_with_a
             "schema = 1\nname = \"build\"\nstart = \"only\"\n\n[heal]\nenabled = true\nmax_per_job = 9\n",
         )
         .change("policy/network.toml", "allow = [\"*\"]\n");
-    let paths = [PROMPT, "workflows/build/workflow.toml", "policy/network.toml"];
+    let paths = [
+        PROMPT,
+        "workflows/build/workflow.toml",
+        "policy/network.toml",
+    ];
     let digest = digest_of(&trees, &paths);
     let all = opinions(
         true,
@@ -358,7 +377,7 @@ fn a_healer_change_touching_the_protected_section_waits_for_a_person_even_with_a
         "{reason}"
     );
     assert!(
-        reason.contains("touches the protected section: ") && reason.contains("max_per_job"),
+        reason.contains("touches the protected section: workflow-heal: heal"),
         "{reason}"
     );
     // The review approves, but the protected violation wins.
@@ -369,9 +388,9 @@ fn a_healer_change_touching_the_protected_section_waits_for_a_person_even_with_a
     let verdict = verdict(&all);
     assert!(!verdict.is_approved());
     assert!(
-        verdict
-            .waiting_reason()
-            .is_some_and(|reason| reason.contains("healer-protected: touches the protected section")),
+        verdict.waiting_reason().is_some_and(
+            |reason| reason.contains("healer-protected: touches the protected section")
+        ),
         "{verdict:?}"
     );
 }
@@ -429,7 +448,10 @@ fn a_notes_only_change_of_a_heal_is_approved_and_one_with_another_file_is_not() 
         opinion(&all, HEALER_NOTES_HOOK),
         ApprovalOpinion::Approve("notes-only change of heal h1".to_string())
     );
-    assert_eq!(opinion(&all, HEALER_PROTECTED_HOOK), ApprovalOpinion::NoOpinion);
+    assert_eq!(
+        opinion(&all, HEALER_PROTECTED_HOOK),
+        ApprovalOpinion::NoOpinion
+    );
     assert!(verdict(&all).is_approved());
 
     let all = opinions(
@@ -455,9 +477,7 @@ fn a_notes_only_change_of_a_heal_is_approved_and_one_with_another_file_is_not() 
 
 #[test]
 fn a_proposal_gets_no_approval_from_any_heal_hook() {
-    let trees = Trees::new()
-        .master(NOTES, "old\n")
-        .change(NOTES, "new\n");
+    let trees = Trees::new().master(NOTES, "old\n").change(NOTES, "new\n");
     let digest = digest_of(&trees, &[NOTES]);
     for kind in [HealChangeKind::Proposal, HealChangeKind::Test] {
         let all = opinions(

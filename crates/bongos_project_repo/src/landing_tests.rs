@@ -1295,7 +1295,10 @@ fn a_landed_compatibility_line_is_the_trailer_and_not_the_body() {
         message.starts_with("Add alpha\n\nOne new leaf.\n\n"),
         "{message}"
     );
-    assert!(!message.contains("Compatibility: safe"), "{message}");
+    assert!(
+        !message.contains("Compatibility: safe to run beside"),
+        "{message}"
+    );
     assert_eq!(
         trailer(&message, "Bongos-Compatibility").as_deref(),
         Some("safe; adds a task only")
@@ -1304,7 +1307,8 @@ fn a_landed_compatibility_line_is_the_trailer_and_not_the_body() {
 
 #[test]
 fn a_landed_malformed_compatibility_line_stays_and_the_change_is_unmarked() {
-    let message = land_with_body("One new leaf.\nCompatibility: safe to run beside the old version,");
+    let message =
+        land_with_body("One new leaf.\nCompatibility: safe to run beside the old version,");
     assert!(
         message.contains("Compatibility: safe to run beside the old version,"),
         "{message}"

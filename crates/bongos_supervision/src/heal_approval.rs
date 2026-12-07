@@ -223,7 +223,8 @@ impl ApprovalHook for HealerNotes {
             return ApprovalOpinion::NoOpinion;
         };
         let files = &input.summary.files;
-        let only_notes = !files.is_empty() && files.iter().all(|(path, _)| *path == change.notes_path);
+        let only_notes =
+            !files.is_empty() && files.iter().all(|(path, _)| *path == change.notes_path);
         if change.kind != HealChangeKind::Notes || !only_notes {
             return ApprovalOpinion::NoOpinion;
         }

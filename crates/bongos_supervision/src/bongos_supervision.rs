@@ -46,11 +46,11 @@ pub use heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
+pub use heal_guard::{HealGuard, register_heal_guard};
 pub use heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
     change_digest, change_key, review_key,
 };
-pub use heal_guard::{HealGuard, register_heal_guard};
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,

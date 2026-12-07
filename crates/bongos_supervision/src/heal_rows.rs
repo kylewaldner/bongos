@@ -144,11 +144,15 @@ pub trait HealRows: Send + Sync + 'static {
     fn get(&self, project_id: &str, key: &str) -> Option<toml::Value>;
 
     fn change(&self, project_id: &str, change_id: &str) -> Option<HealChangeRow> {
-        self.get(project_id, &change_key(change_id))?.try_into().ok()
+        self.get(project_id, &change_key(change_id))?
+            .try_into()
+            .ok()
     }
 
     fn review(&self, project_id: &str, change_id: &str) -> Option<HealReviewRow> {
-        self.get(project_id, &review_key(change_id))?.try_into().ok()
+        self.get(project_id, &review_key(change_id))?
+            .try_into()
+            .ok()
     }
 }
 
