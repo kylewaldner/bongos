@@ -122,6 +122,46 @@ as one commit on `main` with trailers saying who made it; state changes never ma
 - **Old projects.** `C-c w g C` (`project: convert`) copies an old-format project into a project
   repository after showing what it will make. The old folder is only read.
 
+### Approval integrity
+
+Landing a change into a project's `main` needs an approval signed by a key the approver enrolled.
+Landing verifies the signature, and `project: verify approvals` (`C-c w g V`, Emacs keymap) checks
+every landing on `main` again. Enforcement is always on; there is no setting for it.
+
+- **Approvals.** An approval is a statement about one change, signed with the approver's Ed25519
+  key. Only a person at a window can approve; no headless or agent path can sign one. Approvers
+  are the people whose keys are in the project's trusted approvers list.
+- **Keys.** The key is made the first time it is needed and kept in the system keyring. Debug
+  builds use a test key store (a directory named by `BONGOS_APPROVAL_TEST_KEY_DIR`) instead.
+  `project: enroll approval key` trusts this machine's key. The first enrolled key is the root of
+  the trusted approvers, and every later key is signed by one already trusted, so a hand-edited
+  approvers file trusts nothing. The root is pinned on each machine. If the root changes, no key
+  is trusted until `project: re-enroll approval root` accepts it. `project: retire approval key`
+  retires a key; keys are never removed.
+- **Pairing.** A machine with no key store shows a request line and a code. On a machine that has
+  your key, `project: show approval key` and `project: confirm pairing` sign it and show a
+  response to paste back. An approval made this way counts as weaker verification.
+- **Grants.** `project: grant approval` signs an advance approval of named open changes or of a
+  class of changes, with an expiry (24 hours by default), and `project: revoke approval grant`
+  picks a live grant from a list and revokes it. Grants are signed at a window like any
+  approval, so no agent can create one.
+- **Verify buffer.** `project: verify approvals` shows a read-only buffer with one row per
+  landing and keeps the last result, which the landing view warns about after a failing run.
+  `project: dump approvals` writes the evidence out. A failing row says why:
+  - `evidence differs from the commit's record`: the approval stored for the landing is not the
+    one the commit recorded.
+  - `commit on main with no landing record or approval`: a commit reached `main` some other way.
+  - `no verifiable approval (landed before approval integrity)`: an older landing; it is
+    reported, not failed as forged.
+- **Weaker verification.** A row is labeled weaker when the approval came through pairing or a
+  debug build's test key store, or when the approving process could not keep the key from
+  agents: `weaker (unconfined agents can reach the key)`.
+- **Platform promise.** On Linux with Bubblewrap, confined agent steps cannot reach the signing
+  key, the engine sockets, the session bus or the keyring, and cannot write the project's
+  repository or run state, so the guarantee holds for them. On other platforms, or when agents
+  run unconfined, an agent could reach the key, so those rows carry the weaker label. The
+  settings page says which case applies.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
