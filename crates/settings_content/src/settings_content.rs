@@ -2019,7 +2019,7 @@ pub struct UnattendedRunsSettingsContent {
     /// Whether unattended runs are on. While it is off, runs behave as they did without this
     /// feature and its commands are hidden.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// Whether a project's runs are unattended unless the project says otherwise.
     ///

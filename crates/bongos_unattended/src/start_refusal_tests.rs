@@ -48,14 +48,7 @@ fn a_refused_start_waits_only_while_unattended_runs_are_on(cx: &mut TestAppConte
             OnRefusal::End
         );
         crate::init(cx);
-        // The setting is off by default: still the end.
-        assert_eq!(
-            StartRefusalPolicy::choose(&run(), &refusal(), cx),
-            OnRefusal::End
-        );
-    });
-    set_enabled(true, cx);
-    cx.update(|cx| {
+        // The setting is on by default: the start waits.
         assert_eq!(
             StartRefusalPolicy::choose(&run(), &refusal(), cx),
             OnRefusal::Wait
@@ -66,6 +59,13 @@ fn a_refused_start_waits_only_while_unattended_runs_are_on(cx: &mut TestAppConte
         assert_eq!(
             StartRefusalPolicy::choose(&run(), &refusal(), cx),
             OnRefusal::End
+        );
+    });
+    set_enabled(true, cx);
+    cx.update(|cx| {
+        assert_eq!(
+            StartRefusalPolicy::choose(&run(), &refusal(), cx),
+            OnRefusal::Wait
         );
     });
 }
