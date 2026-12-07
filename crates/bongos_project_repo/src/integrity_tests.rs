@@ -76,8 +76,21 @@ fn a_planted_unsigned_row_waits_and_names_the_claimed_approver() {
     let repo = bare_fixture_project(&root);
     let (agent, change_id) = agent_change(&repo, "amber-otter-0001", "alpha");
     // A row written with no signature, as anything that can write the store could.
-    repo.set_approval_signer(None);
-    assert_eq!(approve(&repo, &change_id).signed, None);
+    // The host keeps a verified window's claim that carries no signed line as an unsigned row.
+    let window = crate::PeerIdentity::for_test(4242, crate::ClientKind::Window, true);
+    let claim = crate::RepoCommand::Approve {
+        change_id: change_id.clone(),
+        person: crate::PersonClaim {
+            name: person().name,
+        },
+        basis: bongos_project_repo_model::checks::ApprovalBasis::PersonApprove,
+        signed: None,
+    };
+    assert!(
+        block_on(crate::HostBoundary::new(repo.clone()).accept_now(claim, &window, start()))
+            .is_err()
+    );
+    assert_eq!(repo.approvals(&change_id).unwrap()[0].signed, None);
 
     let reason = waits_for_a_person(&repo, &change_id, engine_request("agent", &agent));
     assert_eq!(

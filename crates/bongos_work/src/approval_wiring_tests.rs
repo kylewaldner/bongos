@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use bongos_approvals_model::{
-    ApprovalSigner, ApprovalStatement, FixedApprovers, FixedKey, Method, SignError, SignedApproval,
-    Tone, generate_pkcs8, public_key, sign_with,
+    ApprovalGrant, ApprovalSigner, ApprovalStatement, FixedApprovers, FixedKey, Method, SignError, SignedApproval,
+    SignedGrant, Tone, generate_pkcs8, public_key, sign_grant_with, sign_with,
 };
 use bongos_project_repo::{
     HistoryFilter, Identity, LandMode, LandRequest, ProjectRepo, WorkingCopy,
@@ -33,6 +33,13 @@ impl ApprovalSigner for FakeSigner {
         statement.method = Method::Keyring;
         Box::pin(futures::future::ready(sign_with(&self.0, statement)))
     }
+
+    fn sign_grant(
+        &self,
+        grant: ApprovalGrant,
+    ) -> BoxFuture<'static, Result<SignedGrant, SignError>> {
+        Box::pin(futures::future::ready(sign_grant_with(&self.0, grant)))
+    }
 }
 
 fn person() -> Context {
@@ -44,7 +51,7 @@ fn person_name() -> String {
 }
 
 /// Makes `repo` sign person approvals with a fresh fake key and trust that key for the person.
-fn configure(repo: &ProjectRepo) {
+pub(crate) fn configure(repo: &ProjectRepo) {
     let key = generate_pkcs8().unwrap();
     repo.set_approval_verifiers(Arc::new(FixedApprovers::new(vec![FixedKey::trusted(
         person_name(),

@@ -75,7 +75,9 @@ fn project(root: &TempDir, id: &str, files: &[(&str, Vec<u8>)]) -> ProjectRepo {
             .unwrap();
     });
     let writer = writer(&location, &StateApplyHooks::new());
-    with_test_rules(ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer)))
+    with_test_rules(with_test_signer(
+        ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer)),
+    ))
 }
 
 fn task(id: &str, goal: &str, extra: &str) -> Vec<u8> {

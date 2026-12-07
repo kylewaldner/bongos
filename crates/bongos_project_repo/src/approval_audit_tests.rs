@@ -29,6 +29,19 @@ use crate::{
     ROOT_CHANGED_SINCE_FIRST_LANDING, SplitResolution, StateApplyHooks,
 };
 
+/// Starts evidence at `at`, as the first landing with evidence does.
+fn start_evidence_at(repo: &ProjectRepo, at: DateTime<Utc>) {
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.set_meta(
+                crate::integrity::APPROVAL_INTEGRITY_SINCE_KEY,
+                &at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            )
+        })
+        .unwrap();
+}
+
 fn enforced_project(root: &TempDir) -> ProjectRepo {
     let repo = bare_fixture_project(root);
     repo
@@ -142,6 +155,8 @@ fn a_pre_feature_landing_groups_apart_and_does_not_fail() {
     without_squash(&repo);
     let old = approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
     set_evidence(&repo, &old, None);
+    // Evidence started with the second landing, an hour later.
+    start_evidence_at(&repo, start() + Duration::hours(1));
 
     repo.set_land_options(LandOptions::default());
     let new = approved_and_landed(
