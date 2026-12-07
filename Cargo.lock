@@ -3190,6 +3190,7 @@ name = "bongos_project_profile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_confine",
  "bongos_emacs",
  "bongos_engine_host",
  "bongos_lanes",

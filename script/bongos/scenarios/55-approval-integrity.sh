@@ -4,20 +4,23 @@
 # directory (BONGOS_APPROVAL_TEST_KEY_DIR), so approvals are signed with the test key store.
 #
 # Results are read through `project: dump approvals` (a TOML file of the audit under
-# <data dir>/approvals/dumps/), `settings editor: dump confinement` (<logs>/settings-confinement.txt),
+# <data dir>/approvals/dumps/, and <logs>/approvals.txt with the verify buffer, the landing view
+# and the history as text), `settings editor: dump confinement` (<logs>/settings-confinement.txt),
 # the project's state database and the repository; edits to them are made with the app quit.
 #
 # Setup: `"base_keymap": "Emacs"`, `project_repository.enabled` true.
 #   1. The Confinement section states the approvals promise for Linux with Bubblewrap and the line
 #      that agent steps are not confined.
-#   2. A project and a task are made and a change lands: it passes the audit (it is signed with the test key
-#      store, which the audit counts as verified).
-#   3. An unsigned approval row is added for an open change; after a relaunch the change lands on the
-#      person's own signed approval, and the landing's evidence does not name the unsigned claimant.
+#   2. A project and a task are made and a change lands: it passes the audit as weaker (it is signed
+#      with the test key store); the history shows "approved by <name>, weaker verification: test key
+#      store (debug build)" and the verify buffer starts with the caveat for unconfined agents.
+#   3. An unsigned approval row is added for an open change; after a relaunch the landing view shows
+#      "unverified approval claimed by mallory: no signature", the change lands on the person's own
+#      signed approval, and the landing's evidence does not name the unsigned claimant.
 #   4. The first landing's recorded evidence is removed and the second's is edited: both fail with
 #      "evidence differs from the commit's record".
 #   5. A commit added to main with plain git fails as "commit on main with no landing record or
-#      approval".
+#      approval", in the dump and in the verify buffer, whose summary counts the failures.
 #   6. The settings dump carries the approval caveat for unconfined agents.
 # The scenario leaves the app quit, restores settings.json and never writes final.png.
 
@@ -41,6 +44,7 @@ LOGS_DIR="$HOME/${BONGOS_LOG_PATH%/*}"
 DATA_DIR="${LOGS_DIR%/logs}"
 VIEW_FILE="$LOGS_DIR/work-view.txt"
 CONFINEMENT_FILE="$LOGS_DIR/settings-confinement.txt"
+VIEWS_FILE="$LOGS_DIR/approvals.txt"
 DUMPS_DIR="$DATA_DIR/approvals/dumps"
 PROJ="$DATA_DIR/projects/ledger"
 REPO="$PROJ/repository"
@@ -48,6 +52,8 @@ STATE_DB="$PROJ/state/state.db"
 CAVEAT="weaker (unconfined agents can reach the key)"
 EVIDENCE_DIFFERS="evidence differs from the commit's record"
 NO_RECORD="commit on main with no landing record or approval"
+TEST_STORE="test key store (debug build)"
+WEAKER_TEST_STORE="weaker|$TEST_STORE|"
 
 # --- Input -----------------------------------------------------------------------------------
 
@@ -70,9 +76,11 @@ focus_center() {
   wait_for_settled
 }
 
+# Every launch makes a new main window; MAIN_WIN is it, for refocusing after the settings window.
 launch_drawn() {
   launch
   wait_for_window
+  MAIN_WIN=$WIN
   poll 60 "a rendered frame" ui_rendered
   wait_for_settled
 }
@@ -132,14 +140,18 @@ make_working_copy() {
   comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) | head -n1
 }
 
-# `project: land`: the only working copy in the list, then the subject offered.
+# Whether the working copy $1 holds an edit: uncommitted, or committed on its branch.
+copy_is_dirty() {
+  [ -n "$(git -C "$PROJ/working-copies/$1" status --porcelain 2>/dev/null)" ] ||
+    [ "$(git -C "$REPO" rev-list --count "main..work/$1" 2>/dev/null || echo 0)" -gt 0 ]
+}
+
+# `project: land`: the only working copy in the list, then the subject offered. `wkeys` waits for
+# the picker to reach the screen and settle.
 land_copy() {
-  sleep 4
   wait_for_settled
   focus_center
   wkeys g l
-  sleep 2
-  wait_for_settled
   choose "$1"
   wait_for_settled
   act keys Return
@@ -152,21 +164,38 @@ edit_copy() {
   poll 30 "a task.toml in $1" sh -c 'find "$1" -path "*task-01*" -name task.toml | grep -q .' _ "$PROJ/working-copies/$1"
   file=$(find "$PROJ/working-copies/$1" -path '*task-01*' -name task.toml | head -n1)
   printf '\n# %s\n' "$2" >>"$file"
+  poll 30 "the edit in the working copy $1" copy_is_dirty "$1"
 }
 
 # --- Reading the audit --------------------------------------------------------------------------
 
 has_dump() { [ -n "$(find "$DUMPS_DIR" -name '*.toml' 2>/dev/null | head -n1)" ]; }
 
-# Dumps the audit afresh to $RUN/approvals-<name>.toml and sets AUDIT to its path.
+# Dumps the audit afresh to $RUN/approvals-<name>.toml and sets AUDIT to its path, and the views'
+# text to $RUN/approvals-<name>.txt and sets VIEWS to its path.
 dump_approvals() {
   rm -rf "$DUMPS_DIR"
+  rm -f "$VIEWS_FILE"
   focus_center
   palette "project: dump approvals"
   poll 40 "an approvals dump" has_dump
+  assert_file "$VIEWS_FILE" '^# History$'
   AUDIT="$RUN/approvals-$1.toml"
   cp "$(find "$DUMPS_DIR" -name '*.toml' | head -n1)" "$AUDIT"
+  VIEWS="$RUN/approvals-$1.txt"
+  cp "$VIEWS_FILE" "$VIEWS"
   focus_center
+}
+
+# The lines of one section of $VIEWS: verify, landing or history.
+views_section() {
+  local heading
+  case "$1" in
+    verify) heading="# Verify approvals" ;;
+    landing) heading="# Landing view" ;;
+    history) heading="# History" ;;
+  esac
+  awk -v h="$heading" '/^# / { on = ($0 == h); next } on' "$VIEWS"
 }
 
 # One line per landing, oldest first: state|reason|change.
@@ -180,6 +209,8 @@ for l in d.get("landing", []):
     print(l["state"] + "|" + l["reason"] + "|" + l["change"])
 PY
 }
+
+audit_summary() { audit_lines | sed -n 's/^summary|\(.*\)|$/\1/p'; }
 
 # --- Edits with the app quit ---------------------------------------------------------------------
 
@@ -242,6 +273,8 @@ print(tomllib.loads(row[0]).get("evidence", "") if row else "")
 PY
 }
 
+has_evidence() { [ -n "$1" ] && landing_evidence "$1" | grep -q 'Bongos-Approval'; }
+
 # Rewrites the evidence of the landings, oldest first: the first loses it, the second has its
 # signed line altered.
 tamper_evidence() {
@@ -288,12 +321,11 @@ printf '%s\n' '{
   "project_repository": { "enabled": true }
 }' >"$SETTINGS_FILE"
 launch_drawn
-MAIN_WIN=$WIN
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 1: the Confinement section states the approvals promise and the agent steps line"
+# `act` waits for the settings to reach the screen and settle.
 act keys ctrl+comma
-sleep 2
 rm -f "$CONFINEMENT_FILE"
 xdo windowfocus --sync "$MAIN_WIN"
 palette "settings editor: dump confinement"
@@ -313,7 +345,7 @@ quit_app
 launch_drawn
 
 # ---------------------------------------------------------------------------------------------
-step "Approval integrity 2: landings signed with the test key store pass the audit"
+step "Approval integrity 2: landings signed with the test key store pass the audit as weaker"
 focus_center
 wkeys p n
 choose Ledger
@@ -332,13 +364,29 @@ MAIN_BEFORE=$(git -C "$REPO" rev-parse main)
 land_copy "$FIRST"
 landed() { [ "$(git -C "$REPO" rev-parse main)" != "$MAIN_BEFORE" ]; }
 poll 60 "the first landing to move main" landed
-sleep 3
+FIRST_CHANGE=$(change_of "$FIRST")
+poll 30 "the landing record of $FIRST to hold its evidence" has_evidence "$FIRST_CHANGE"
 dump_approvals first
 audit_lines >"$RUN/audit-first.txt"
-[ "$(grep -c '^ok|' "$RUN/audit-first.txt")" = 2 ] ||
-  fail "the task and the first landing do not both audit as ok: $(cat "$RUN/audit-first.txt")"
+# The test key store is a weaker path, in the audit as in the views.
+[ "$(grep -cF "$WEAKER_TEST_STORE" "$RUN/audit-first.txt")" = 2 ] ||
+  fail "the task and the first landing do not both audit as weaker ($TEST_STORE): $(cat "$RUN/audit-first.txt")"
 if grep -q '^failing|' "$RUN/audit-first.txt"; then fail "a landing fails right after it landed: $(cat "$RUN/audit-first.txt")"; fi
+grep -qE "^summary\|checked [0-9]+ approvals, 2 weaker\|" "$RUN/audit-first.txt" ||
+  fail "the summary does not count two weaker approvals and nothing failing: $(cat "$RUN/audit-first.txt")"
 say "smoke: the landings audit as: $(xargs -d '\n' <"$RUN/audit-first.txt")"
+# The verify buffer starts with the caveat, then the audit's summary, and lists both as weaker.
+[ "$(views_section verify | head -n1)" = "$CAVEAT" ] ||
+  fail "the verify buffer does not start with the caveat '$CAVEAT': $(cat "$VIEWS")"
+[ "$(views_section verify | sed -n 2p)" = "$(audit_summary)" ] ||
+  fail "the verify buffer's summary is not the audit's ($(audit_summary)): $(cat "$VIEWS")"
+views_section verify | grep -qxF "Weaker (2)" || fail "the verify buffer has no weaker group of two: $(cat "$VIEWS")"
+views_section history | grep -qE "approved by [^,;]+, weaker verification: test key store \(debug build\)" ||
+  fail "the history does not show the weaker verification of the test key store: $(cat "$VIEWS")"
+if views_section history | grep -q "verified (signed with"; then
+  fail "the history shows a test key store approval as verified: $(cat "$VIEWS")"
+fi
+say "smoke: the history shows: $(views_section history | grep -m1 -oE "approved by [^;]*$TEST_STORE")"
 # An open change for the next stage, made while the app runs.
 OPEN=$(make_working_copy)
 [ -n "$OPEN" ] || fail "no second working copy was made"
@@ -350,21 +398,32 @@ added=$(add_unsigned_row "$OPEN") || fail "could not add the unsigned approval r
 say "smoke: added an unsigned approval row: $added"
 launch_drawn
 wait_listed Ledger
+# Before it lands, the landing view shows the unsigned row as an unverified claim, never approved.
+dump_approvals unsigned
+views_section landing | grep -qF "unverified approval claimed by mallory: no signature" ||
+  fail "the landing view does not show mallory's unsigned row as unverified: $(cat "$VIEWS")"
+if views_section landing | grep -qE "approved by mallory"; then
+  fail "the landing view shows mallory's unsigned row as an approval: $(cat "$VIEWS")"
+fi
+say "smoke: the landing view shows: unverified approval claimed by mallory: no signature"
 MAIN_BEFORE=$(git -C "$REPO" rev-parse main)
 land_copy "$OPEN"
 landed() { [ "$(git -C "$REPO" rev-parse main)" != "$MAIN_BEFORE" ]; }
 poll 60 "the change to land on its own signed approval" landed
-sleep 3
 OPEN_CHANGE=$(change_of "$OPEN")
+poll 30 "the landing record of $OPEN to hold its evidence" has_evidence "$OPEN_CHANGE" ||
+  fail "the landing records no approval evidence: $(landing_evidence "$OPEN_CHANGE")"
 if landing_evidence "$OPEN_CHANGE" | grep -q mallory; then
   fail "the landing's evidence names the unsigned claimant: $(landing_evidence "$OPEN_CHANGE")"
 fi
-landing_evidence "$OPEN_CHANGE" | grep -q 'Bongos-Approval' ||
-  fail "the landing records no approval evidence: $(landing_evidence "$OPEN_CHANGE")"
 dump_approvals third
 audit_lines >"$RUN/audit-third.txt"
-[ "$(grep -c '^ok|' "$RUN/audit-third.txt")" = 3 ] ||
-  fail "the three landings do not all audit as ok: $(cat "$RUN/audit-third.txt")"
+[ "$(grep -cF "$WEAKER_TEST_STORE" "$RUN/audit-third.txt")" = 3 ] ||
+  fail "the three landings do not all audit as weaker ($TEST_STORE): $(cat "$RUN/audit-third.txt")"
+if grep -q '^failing|' "$RUN/audit-third.txt"; then fail "a landing fails: $(cat "$RUN/audit-third.txt")"; fi
+if views_section history | grep -q "mallory"; then
+  fail "the history names the unsigned claimant: $(cat "$VIEWS")"
+fi
 quit_app
 
 # ---------------------------------------------------------------------------------------------
@@ -391,11 +450,25 @@ audit_lines >"$RUN/audit-outside.txt"
 grep -qF "failing|$NO_RECORD|" "$RUN/audit-outside.txt" ||
   fail "the outside commit is not flagged '$NO_RECORD': $(cat "$RUN/audit-outside.txt")"
 say "smoke: the outside commit is flagged: $(grep -F "$NO_RECORD" "$RUN/audit-outside.txt")"
+# The verify buffer: the caveat, the audit's summary with the two tampered landings and the outside
+# commit failing, and the outside commit under Failing with its reason.
+grep -qE "^summary\|checked [0-9]+ approvals, 3 failing, 1 weaker\|" "$RUN/audit-outside.txt" ||
+  fail "the summary does not count three failing and one weaker: $(cat "$RUN/audit-outside.txt")"
+[ "$(views_section verify | head -n1)" = "$CAVEAT" ] ||
+  fail "the verify buffer does not start with the caveat '$CAVEAT': $(cat "$VIEWS")"
+[ "$(views_section verify | sed -n 2p)" = "$(audit_summary)" ] ||
+  fail "the verify buffer's summary is not the audit's ($(audit_summary)): $(cat "$VIEWS")"
+views_section verify | grep -qxF "Failing (3)" || fail "the verify buffer has no failing group of three: $(cat "$VIEWS")"
+views_section verify | grep -qE "^  .* \(${OUTSIDE:0:8}\): claimed by .*: $NO_RECORD\$" ||
+  fail "the verify buffer does not list the outside commit ${OUTSIDE:0:8} as '$NO_RECORD': $(cat "$VIEWS")"
+if views_section verify | grep -q "check out"; then
+  fail "the verify buffer gives an all-clear with failures: $(cat "$VIEWS")"
+fi
+say "smoke: the verify buffer lists: $(views_section verify | grep -F "$NO_RECORD")"
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 6: with agent steps unconfined the settings carry the caveat"
 act keys ctrl+comma
-sleep 2
 rm -f "$CONFINEMENT_FILE"
 xdo windowfocus --sync "$MAIN_WIN"
 palette "settings editor: dump confinement"

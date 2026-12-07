@@ -858,7 +858,7 @@ fn audit_input(evidence: Option<LandedEvidence>, landed_at: DateTime<Utc>) -> Au
         grant_covered_at_landing: true,
         squashed_without_amendments: false,
         patch_id_matches: true,
-        paired: false,
+        weaker: None,
     }
 }
 
@@ -970,11 +970,21 @@ fn classify_judges_evidence_after_since() {
     );
     assert_eq!(
         classify(&AuditInput {
-            paired: true,
+            weaker: Some(WeakerReason::Paired),
             ..audit_input(person(), after)
         }),
         LandingState::Weaker {
             reason: "confirmed by pairing from another machine".into()
+        }
+    );
+    // A test key store's approval is weaker too, as the verify view shows it.
+    assert_eq!(
+        classify(&AuditInput {
+            weaker: Some(WeakerReason::TestStore),
+            ..audit_input(person(), after)
+        }),
+        LandingState::Weaker {
+            reason: "test key store (debug build)".into()
         }
     );
     assert_eq!(

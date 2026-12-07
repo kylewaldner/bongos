@@ -77,7 +77,6 @@ impl Row {
 
     /// The row as one piece of text: its text, then its approvers in the words the history
     /// shows.
-    #[cfg(test)]
     pub fn full_text(&self) -> String {
         format!(
             "{}{}",
@@ -351,8 +350,8 @@ impl LandingView {
             .collect()
     }
 
-    /// The view as lines of text: a heading for each section, then its rows indented.
-    #[cfg(test)]
+    /// The view as lines of text: a heading for each section, then its rows indented. The
+    /// approvals dump writes them.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for block in &self.sections {

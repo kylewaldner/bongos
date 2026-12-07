@@ -22,8 +22,9 @@ pub struct AuditInput {
     pub squashed_without_amendments: bool,
     /// Whether the landed patch id equals the approved one.
     pub patch_id_matches: bool,
-    /// Whether the approval was confirmed by pairing from another machine.
-    pub paired: bool,
+    /// Why a verified approval is weaker than one signed on the keyring (confirmed by pairing,
+    /// or signed from the debug build's test key store); `None` when it is not.
+    pub weaker: Option<WeakerReason>,
 }
 
 /// What an audit says about one landed commit.
@@ -106,9 +107,9 @@ pub fn classify(input: &AuditInput) -> LandingState {
     if let Some(LandedApproval::Automatic { .. }) = &evidence.approval {
         return LandingState::Automatic;
     }
-    if input.paired {
+    if let Some(reason) = input.weaker {
         return LandingState::Weaker {
-            reason: WeakerReason::Paired.text().to_string(),
+            reason: reason.text().to_string(),
         };
     }
     LandingState::Ok
