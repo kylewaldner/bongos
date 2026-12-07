@@ -325,6 +325,10 @@ pub struct SettingsContent {
     /// and carry on without a person.
     pub unattended_runs: Option<UnattendedRunsSettingsContent>,
 
+    /// Settings for supervision: healing a failed run, watching the lanes and rolling out an
+    /// update.
+    pub supervision: Option<SupervisionSettingsContent>,
+
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
@@ -2272,6 +2276,176 @@ pub struct UnattendedSamplerContent {
     pub name: String,
     /// The shell command to run.
     pub run: String,
+}
+
+/// Settings for supervision.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionSettingsContent {
+    /// Whether supervision is on. While it is off, nothing is healed, watched or rolled.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// How a failed run is healed.
+    pub heal: Option<SupervisionHealSettingsContent>,
+    /// How the lanes are watched.
+    pub watch: Option<SupervisionWatchSettingsContent>,
+    /// How an update is rolled out.
+    pub roll: Option<SupervisionRollSettingsContent>,
+}
+
+/// Settings for healing a failed run.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionHealSettingsContent {
+    /// Whether failed runs are healed.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Most heals of one job.
+    ///
+    /// Default: 3
+    pub max_per_job: Option<u32>,
+    /// Most heals of one job for the same failure key.
+    ///
+    /// Default: 2
+    pub same_key_limit: Option<u32>,
+    /// Rounds a fix may take.
+    ///
+    /// Default: 2
+    pub fix_rounds: Option<u32>,
+    /// Minutes a heal may take.
+    ///
+    /// Default: 60
+    pub timeout_minutes: Option<u32>,
+    /// Whether the job is run again after a fix.
+    ///
+    /// Default: true
+    pub rerun: Option<bool>,
+    /// Percent of the context window a heal may fill.
+    ///
+    /// Default: 60
+    pub context_limit_percent: Option<u32>,
+    /// The notes file of a workflow, relative to the project; `{workflow}` is the workflow's name.
+    ///
+    /// Default: "healing/{workflow}.md"
+    pub notes_path: Option<String>,
+    /// Most lines of a notes file.
+    ///
+    /// Default: 200
+    pub notes_max_lines: Option<u32>,
+    /// Runs a failure key must recur in to count as recurring.
+    ///
+    /// Default: 3
+    pub recurrence_runs: Option<u32>,
+    /// Days within which a failure key must recur.
+    ///
+    /// Default: 7
+    pub recurrence_days: Option<u32>,
+    /// The routing tier that triages a failure.
+    ///
+    /// Default: "light"
+    pub triage_tier: Option<String>,
+    /// The routing tier that fixes a failure.
+    ///
+    /// Default: "standard"
+    pub fix_tier: Option<String>,
+    /// How a fix is reviewed.
+    pub review: Option<SupervisionHealReviewSettingsContent>,
+}
+
+/// Settings for the review of a fix.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionHealReviewSettingsContent {
+    /// Rounds of review.
+    ///
+    /// Default: 2
+    pub rounds: Option<u32>,
+    /// The routing tier that reviews a fix.
+    ///
+    /// Default: "standard"
+    pub tier: Option<String>,
+}
+
+/// Settings for watching the lanes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionWatchSettingsContent {
+    /// Seconds between looks at the lanes.
+    ///
+    /// Default: 60
+    pub interval_seconds: Option<u64>,
+    /// Minutes without progress before a job counts as stalled.
+    ///
+    /// Default: 30
+    pub stall_minutes: Option<u64>,
+    /// Minutes between heartbeats.
+    ///
+    /// Default: 60
+    pub heartbeat_minutes: Option<u64>,
+    /// The free space below which a disk raises an alert.
+    pub disk_floor: Option<SupervisionDiskFloorSettingsContent>,
+    /// Percent of free space a disk must regain before its alert is raised again.
+    ///
+    /// Default: 10
+    pub disk_rearm_percent: Option<u32>,
+    /// Minutes before an unanswered alert is repeated.
+    ///
+    /// Default: 30
+    pub repeat_minutes: Option<u64>,
+    /// Which alerts wake a person: "alerts" or "never".
+    ///
+    /// Default: "alerts"
+    pub wake: Option<String>,
+    /// Seconds an alert waits for more to join it.
+    ///
+    /// Default: 30
+    pub debounce_seconds: Option<u64>,
+    /// Minutes the watch stays after the last lane ends.
+    ///
+    /// Default: 5
+    pub linger_minutes: Option<u64>,
+    /// Seconds a watch script may run.
+    ///
+    /// Default: 20
+    pub script_seconds: Option<u64>,
+    /// Most restarts of a host in an hour.
+    ///
+    /// Default: 3
+    pub host_restarts_per_hour: Option<u32>,
+    /// Days an alert is kept.
+    ///
+    /// Default: 30
+    pub alert_retention_days: Option<u64>,
+}
+
+/// The free space below which a disk raises an alert: either bound alone does.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionDiskFloorSettingsContent {
+    /// Bytes of free space.
+    ///
+    /// Default: 5368709120
+    pub min_bytes: Option<u64>,
+    /// Percent of the disk free.
+    ///
+    /// Default: 5
+    pub min_percent: Option<u32>,
+}
+
+/// Settings for rolling out an update.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionRollSettingsContent {
+    /// Jobs the new version runs alone before the rest follow.
+    ///
+    /// Default: 1
+    pub canary_jobs: Option<u32>,
+    /// Whether an update rolls out without asking.
+    ///
+    /// Default: true
+    pub automatic: Option<bool>,
 }
 
 /// Settings for workflows.
