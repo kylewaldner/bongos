@@ -37,6 +37,9 @@ RUN="${BONGOS_SMOKE_SCRATCH:-$BONGOS_WORKSPACE/scratch/smoke}/$(date +%Y%m%d-%H%
 mkdir -p "$RUN"
 log_init smoke
 sandbox_env
+# Debug builds sign approvals with a key kept in this per-run directory, not in the system keyring.
+mkdir -p -m 700 "$RUN/approval-keys"
+export BONGOS_APPROVAL_TEST_KEY_DIR="$RUN/approval-keys"
 
 APP_PID="" PROXY_PID="" XVFB_PID=""
 cleanup() {

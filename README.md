@@ -122,6 +122,49 @@ as one commit on `main` with trailers saying who made it; state changes never ma
 - **Old projects.** `C-c w g C` (`project: convert`) copies an old-format project into a project
   repository after showing what it will make. The old folder is only read.
 
+### Approval integrity
+
+Landing a change into a project's `main` needs an approval: a person's, signed by a key the
+approver enrolled, or a rule's (automatic) approval, which lands with no person's signature.
+Landing verifies each signature present, and `project: verify approvals` (`C-c w g V`, Emacs keymap) checks
+every landing on `main` again. Enforcement is always on; there is no setting for it.
+
+- **Approvals.** An approval is a statement about one change, signed with the approver's Ed25519
+  key. Only a person at a window can approve; no headless or agent path can sign one. Approvers
+  are the people whose keys are in the project's trusted approvers list.
+- **Keys.** The key is made the first time it is needed and kept in the system keyring. Debug
+  builds use a test key store (a directory named by `BONGOS_APPROVAL_TEST_KEY_DIR`) instead.
+  `project: enroll approval key` trusts this machine's key. The first enrolled key is the root of
+  the trusted approvers, and every later key is signed by one already trusted, so a hand-edited
+  approvers file trusts nothing. The root is pinned on each machine. If the root changes, no key
+  is trusted until `project: re-enroll approval root` accepts it. `project: retire approval key`
+  retires a key; keys are never removed.
+- **Pairing.** A machine with no key store shows a request line and a code. On a machine that has
+  your key, `project: confirm pairing` signs it and shows a
+  response to paste back (`project: show approval key` only prints this machine's key). An approval made this way counts as weaker verification.
+- **Grants.** `project: grant approval` signs an advance approval of named open changes or of a
+  class of changes, with an expiry (24 hours by default), and `project: revoke approval grant`
+  picks a live grant from a list and revokes it. Grants are signed at a window like any
+  approval, so no agent can create one.
+- **Verify buffer.** `project: verify approvals` shows a read-only buffer with one row per
+  landing and keeps the last result, which the landing view warns about after a failing run.
+  `project: dump approvals` writes the evidence out. A failing row says why:
+  - `evidence differs from the commit's record`: the approval stored for the landing is not the
+    one the commit recorded.
+  - `commit on main with no landing record or approval`: a commit reached `main` some other way.
+  - `no verifiable approval (landed before approval integrity)`: an older landing; it is
+    reported, not failed as forged.
+- **Weaker verification.** A row is labeled weaker when the approval came through pairing or a
+  debug build's test key store, or when the approving process could not keep the key from
+  agents: `weaker (unconfined agents can reach the key)`.
+- **Platform promise.** On Linux with Bubblewrap, confined jobs cannot write the run-state
+  database, the master repository or the approval keys, and cannot reach the engine host or the
+  keyring. On macOS confinement is best effort, and where jobs are not confined a job could read
+  the approval key. Agent steps are confined only when `confinement.agent_steps` is on, and an
+  agent in a chat is never confined, so today every approval row carries the weaker label
+  `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
+  the settings window states which case applies on this machine.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -1095,6 +1138,8 @@ Emacs is the default base keymap, so a fresh install has these keys with no sett
 editors; terminals keep their own keys except C-c, C-g and the C-x chords C-x C-c, C-x C-f,
 C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere else. The tables list the Linux keys; on macOS, Command is Meta by default; see [Command or Option as Meta on macOS](docs/macos-meta-key.md).
 
+Chords that macOS or the app swallow are different under Command as Meta: a Command chord runs the Meta command instead of its macOS action, and the macOS action moves to an Emacs key or `M-x` (the doc above lists each). Full screen (`ctrl-cmd-f`) is reachable as `fn-f` or `M-x`, and recent branches (`cmd-ctrl-b`) is reachable through `M-x` only.
+
 | Key | Command |
 |---|---|
 | C-f, C-b, C-n, C-p | forward-char, backward-char, next-line, previous-line |
@@ -1103,7 +1148,12 @@ C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere 
 | M-<, M->, C-x [, C-x ] | beginning and end of the buffer (M-< and M-> push the mark first) |
 | C-v, M-v | scroll down, scroll up |
 | M-{, M-} | backward and forward paragraph |
-| M-g | goto-line (a prompt in the minibuffer, with a preview) |
+| M-g g, M-g M-g | goto-line (a prompt in the minibuffer, with a preview); M-g is a prefix |
+| M-g n, M-g p | next-error, previous-error (the next and previous diagnostic) |
+| M-a, M-e | backward-sentence, forward-sentence (with the region active they extend it) |
+| C-M-f, C-M-b | forward-sexp, backward-sexp |
+| M-, | xref-go-back |
+| C-M-v, C-M-S-v | scroll-other-window, scroll-other-window-down |
 | C-l, M-r | recenter, reposition |
 | C-s, C-r | isearch |
 | M-%, C-M-% | query-replace, query-replace-regexp |
@@ -1117,6 +1167,12 @@ C-x C-s, C-x C-w and C-x s, and the command keys (M-x, C-x ...) work everywhere 
 | C-k, C-w, M-w, C-y | kill line, kill region or line, copy, yank |
 | M-y | yank-pop: right after a yank, replace the yanked text with the previous entry of the kill ring |
 | M-Y | browse-kill-ring: pick an entry from the kill ring in the minibuffer strip |
+| M-k | kill-sentence |
+| M-/ | dabbrev-expand: complete the word before the cursor from words in the buffer |
+| M-h, M-@, C-M-@ | mark-paragraph (on macOS, `C-c h` is the stand-in), mark-word, mark-sexp |
+| M-\ | delete-horizontal-space |
+| M-j, C-M-j | default-indent-new-line (continues a comment) |
+| C-M-\ | indent-region |
 | C-M-k | kill-whole-line |
 | C-M-w | append-next-kill: the next kill is added to the last entry |
 | C-o | open line: insert a newline after the cursor and stay before it |
@@ -1165,6 +1221,33 @@ bar.
 
 ```json
 { "base_keymap": "VSCode", "emacs": { "cursor_style": "auto" } }
+```
+
+### Zed keys that an Emacs key shadows
+
+Under the Emacs keymap, a Zed key that an Emacs key would shadow, or fall through to, is dropped, so
+no Zed command hides behind an Emacs key. `C-n` in the terminal goes to the shell, and `C-x` waits
+for the next key in editors and panels instead of cutting after a pause.
+
+- Rows that are shadowed only in some views (the arrows, Enter, Escape and Tab in pickers and menus)
+  are kept.
+- A small allow list keeps the inherited rows whose Zed meaning matches Emacs.
+- The kept chords (`C-g`, `C-k`, `C-c`, `C-h`, `Cmd-K` on macOS, and `M-g` in some views) make a key hint wait for the
+  pending-key timeout, about one second, before its command runs.
+- A test checks that no dropped ghost comes back, and that the key a menu or the command palette
+  shows for a command is the first binding to run for those keys and does not start a longer chord
+  that delays it. A command whose every binding in a view is shadowed shows no key and is not
+  checked. The kept chords above are listed in the test as known exceptions.
+- The file and save `C-x` chords in the terminal go to the shell, as the control bytes they stand
+  for.
+
+Your own `keymap.json` is never filtered, so any key, including a dropped one, can be bound there.
+For example, to bring back `C-n` for a new file:
+
+```json
+[
+  { "context": "Workspace", "bindings": { "ctrl-n": "workspace::NewFile" } }
+]
 ```
 
 ### Windows
@@ -1569,7 +1652,7 @@ prefix. It is on by default. The matches show in a list above the strip and focu
 it was when the prompt ends.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1580,6 +1663,60 @@ An empty list turns the minibuffer off: there is no strip and every prompt is a 
 the `minibuffer` settings are `max_rows` (candidate rows shown, 15), `show_count` (the match count
 before the prompt, true), `message_timeout` (how long a message stays, 4000 ms) and
 `key_hint_delay` (how long a pending key sequence waits before its keys are shown, 500 ms).
+
+## Scratch buffers
+
+A scratch buffer is a buffer that belongs to no file, like `*scratch*` in Emacs. It is on by default.
+The commands are in M-x (the command palette):
+
+| Command | What it does |
+|---|---|
+| `buffer: scratch` | show `*scratch*`, making it when it does not exist; with a prefix argument it opens in the other pane, or in a pane split off to the right |
+| `buffer: new scratch` | ask for a name (`Scratch buffer name: `, filled in with the next free `*scratch-2*`, `*scratch-3*` and so on) and show the buffer of that name, making it when needed |
+| `buffer: fundamental mode` | turn fundamental mode on for the buffer, so it has no language; a file keeps its path and saves as usual |
+| `buffer: kill scratch` | kill the scratch buffer (C-x k in a scratch editor); anything else is closed as usual |
+| `buffer: toggle read only` | switch the buffer between read-only and editable |
+
+The new-file actions make scratch buffers too: a new file takes the next free numbered name.
+
+- **Close and kill.** Closing a scratch tab hides the buffer and asks nothing. Its text comes back
+  with `buffer: scratch` (or `buffer: new scratch` with its name), or from the buffer switcher (C-x b),
+  which marks an open scratch buffer `scratch` in its kind column and lists a hidden one after the open
+  items. A hidden scratch buffer with no text is dropped. Killing one (`C-x k`, `buffer: kill scratch`,
+  or C-k on its row in the switcher) discards it and asks nothing either.
+- **Quit.** Quitting shows no dialog and nothing is written to disk. The echo area says
+  `Scratch buffers with text will be discarded: *scratch*, *scratch-2*` and the same line is logged
+  once. It names the scratch buffers with more than `scratch_buffers.quit_notice_chars` characters,
+  oldest first, and there is no line when none has that many.
+- **No persistence.** Scratch text lives for the session only. After a restart `*scratch*` is empty.
+- **Saving.** C-x C-s asks for a path in the minibuffer (`Write file: `); a relative path starts from the
+  directory of the most recent file, or the first worktree, and `~` is your home. A directory that does
+  not exist is refused, and an existing file is overwritten only after you answer `yes`. Once it has a
+  file the buffer is a file buffer: its tab shows the file name, its language follows the file, and its
+  scratch name is free again.
+- **Appending from other features.** A feature that sends output over time to a named scratch buffer
+  (such as `*output*`) appends to it: a call goes in a mebibyte per turn, so typing and drawing go on,
+  calls land in order, one call is one undo step, and a cursor at the end follows the end. A buffer made
+  this way is trimmed from the top when an append would take it past `scratch_buffers.append_limit_mb`:
+  a new buffer replaces it, holding the line `[older text trimmed]` and the newest three quarters of the
+  limit, cut at the start of a line. Undo history from before a trim is lost. A buffer you made with
+  a command is never trimmed.
+- **One long line.** The cut moves forward to a line start. When no newline follows the cut point,
+  because the older text is one huge line, the trim cuts in the middle of that line (at a character
+  boundary) instead.
+
+Three settings, under `scratch_buffers`:
+
+- `scratch_buffers.enabled` (true): when false the commands are hidden from M-x (their keys only say
+  `Scratch buffers are off`), the new-file actions make ordinary untitled buffers and the switcher shows
+  no scratch rows. The append interface keeps working.
+- `scratch_buffers.append_limit_mb` (64): the size an appended buffer may reach before it is trimmed,
+  from 1 to 1024.
+- `scratch_buffers.quit_notice_chars` (200): a scratch buffer needs more than this many characters to
+  be named in the quit notice.
+
+The prompts of this feature are `scratch_buffer_name`, `scratch_write_file` and `scratch_overwrite` in
+`minibuffer.enabled_for`.
 
 ## Scratch notes
 
@@ -1626,6 +1763,52 @@ C-p move the cursor, and home and end (alt-< and alt->) go to the first and last
   rebuilt from the note files; a damaged one is first kept as `index.json.damaged`.
 - **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
   `scratch_sort` and `scratch_delete`.
+
+## Notes
+
+Notes are durable Markdown files that belong to a task or a project: they live in the `notes` folder
+of the task's or project's own directory, so they stay with the work and are never written under a
+repository. They are not [scratch notes](#scratch-notes), which are quick, project-less notes kept
+in the bongos data directory. Notes are on by default; `notes.enabled` turns them off, and while it
+is off the notes commands are hidden from the command palette and only say `Notes are off
+(notes.enabled)`. The settings page has a "Notes" section under Work, with `notes.enabled` and
+`notes.open_default_with_chat`.
+
+The commands act on the focused task. A prefix argument (C-u) makes the ones that read it work on the
+task's project instead; with no focused task they work on every project.
+
+| Command | What it does |
+|---|---|
+| `notes: list` | list the notes, with their kind and modified time; RET opens one and M-o offers more actions |
+| `notes: new` | start a new note, asking for its title |
+| `notes: add link` | add a link note (a url kept in a `.link.toml` file, for a page that lives elsewhere) |
+| `notes: open default` | open the default note: `task.md` or `project.md`, or the one the notes manifest names |
+| `notes: set default`, `notes: rename`, `notes: rename file`, `notes: delete` | change a note |
+| `notes: move to project`, `notes: move to task` | move a note to another project or task |
+| `notes: open in browser` | open a link note's url |
+| `notes: open folder`, `notes: reveal in file manager` | show the notes folder in the project panel or in the system file manager |
+| `notes: insert reference` | insert the reference to a note (`notes/<file>`) at the cursor |
+
+`notes: list`, `new`, `add link`, `open default`, `open folder` and `reveal in file manager` read the
+prefix argument; the rest ignore it.
+
+Six of the commands have keys (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
+
+| Command | Emacs | VS Code | Vim |
+|---|---|---|---|
+| `notes: new` | C-c n n | `ctrl-k b n n` | `space n n` |
+| `notes: list` | C-c n l | `ctrl-k b n l` | `space n l` |
+| `notes: add link` | C-c n a | `ctrl-k b n a` | `space n a` |
+| `notes: open default` | C-c n o | `ctrl-k b n o` | `space n o` |
+| `notes: set default` | C-c n d | `ctrl-k b n d` | `space n d` |
+| `notes: insert reference` | C-c n i | `ctrl-k b n i` | `space n i` |
+
+`ctrl-k b` is `cmd-k b` on macOS and also works under Vim. With Command as Meta on macOS, the
+toolchain picker keeps its own `C-c n` (add a toolchain).
+
+When `notes.open_default_with_chat` is true (the default), a chat that starts or resumes opens its
+task's default note beside it and keeps focus. Written note references in prompts files and notes are
+marked when they point at no note.
 
 ## Rich markdown
 
@@ -1944,6 +2127,33 @@ Before a release, a developer runs `script/bongos/check-language-list` by hand, 
 fetches every listed commit, runs the preflight, builds each extension and checks its extension
 API version. No gate runs it, since it needs the network and a Rust toolchain.
 
+## Notion sync
+
+Pull a Notion page into a note, edit it as Markdown, and push your edits back. It is on by default
+and does nothing until you run a `notion:` command or add a Notion link, and set a token:
+`notion.enabled` set to `false` hides the commands and stops every request. The six commands are in
+the command palette and have no key binding.
+
+- **Docs home.** `project: set docs home` chooses where a project keeps its documents: `git` (the
+  default) or `notion`, with an optional root page. In a git home every `notion:` command only says
+  so; run it again in a project whose docs home is `notion`.
+- **Pull.** `notion: pull` lists the Notion links and pulled notes of the focused task or project.
+  A link becomes a Markdown note beside a hidden record of the page; the blocks bongos cannot
+  write back (a database, say) are kept as placeholders and never touched. Pulling a note you edited
+  asks `Merge the Notion changes into your edits of "<title>"?`; a merge that conflicts leaves `<<<<<<<` markers
+  to resolve before you push. Nothing is written until the whole page has been read.
+- **Push.** `notion: push` sends the blocks you changed (one update each, never the whole page).
+  It refuses when the page changed in Notion since the pull: pull first. A note that only its owner
+  may see asks `Send it to Notion?` first and sends nothing unless you answer yes.
+- **New page.** `notion: new page` publishes a text note as a page under the docs home root or a
+  page you pick, then keeps it in sync like a pulled one.
+- **Token.** `notion: set token` asks for a Notion integration token in a masked box, checks it with
+  one request and keeps it in the system credential store; `notion: clear token` removes it. The
+  `NOTION_TOKEN` environment variable is the fallback when the store has none. The token is never
+  written to a note, log, toast or clipboard. A page the integration cannot see says so and names
+  the page.
+- **Not there yet.** Databases are not synced, and there is no polling or webhook.
+
 ## Privacy
 
 bongos's own code, and the telemetry and update checks of the language servers it runs, contact
@@ -1956,6 +2166,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
 The kill ring is saved in the app database so it survives a restart. Text marked secret on Linux
 and the contents of masked fields (passwords) are never saved, nor is an entry over 1 MiB. Setting

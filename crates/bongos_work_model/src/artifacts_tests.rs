@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use crate::artifacts::{merge, read_task_artifacts, session_context, shared_artifacts};
+use crate::artifacts::{
+    artifact_key, merge, note_description, read_task_artifacts, session_context,
+    session_context_in_tree, shared_artifacts,
+};
 use crate::commands::{
     self, Context, NewProject, NewTask, Outcome, artifact_hide, artifact_hide_all, artifact_link,
-    artifact_share, artifact_share_all, set_default_visibility,
+    artifact_set_entry, artifact_share, artifact_share_all, set_default_visibility,
 };
 use crate::layout;
 use crate::store::{WorkTree, load};
@@ -209,6 +212,7 @@ fn hide_all_leaves_only_the_goal_and_task_paths() {
         "worktree": WORKTREE,
         "parent_goal": "Invoicing",
         "artifacts": [],
+        "default_note": null,
     });
     assert_eq!(serde_json::to_value(&context).unwrap(), expected);
     let after = serialized(&backfill);
@@ -574,4 +578,275 @@ fn the_project_context_names_the_project_its_documents_and_shared_files_and_no_t
     ] {
         assert!(!text.contains(&needle), "{needle} is in {text}");
     }
+}
+
+fn list_keys(dir: &Path) -> Vec<String> {
+    read_task_artifacts(dir)
+        .unwrap()
+        .artifacts
+        .into_iter()
+        .map(|artifact| artifact.path)
+        .collect()
+}
+
+fn manifest_for(dir: &Path, entries: &[(&str, &str)]) {
+    let mut text = String::from("schema = 1\n");
+    for (path, visibility) in entries {
+        text.push_str(&format!(
+            "\n[[artifact]]\npath = \"{path}\"\nvisibility = \"{visibility}\"\n"
+        ));
+    }
+    write(&layout::artifacts_file(dir), &text);
+}
+
+#[test]
+fn a_trashed_human_only_note_is_in_no_artifact_list() {
+    let temp = TempDir::new().unwrap();
+    let (_, backfill) = seed(&temp);
+    write(&backfill.join("notes/.trash/gone.md"), "# gone\n");
+    manifest_for(&backfill, &[("notes/.trash/gone.md", "human-only")]);
+    assert!(
+        !list_keys(&backfill)
+            .iter()
+            .any(|key| key.contains(".trash"))
+    );
+    assert!(!serialized(&backfill).contains("gone.md"));
+}
+
+#[test]
+fn a_trashed_shared_note_is_in_no_artifact_list() {
+    let temp = TempDir::new().unwrap();
+    let (_, backfill) = seed(&temp);
+    write(&backfill.join("notes/.trash/gone.md"), "# gone\n");
+    manifest_for(&backfill, &[("notes/.trash/gone.md", "shared")]);
+    assert!(
+        !list_keys(&backfill)
+            .iter()
+            .any(|key| key.contains(".trash"))
+    );
+    assert!(!serialized(&backfill).contains("gone.md"));
+}
+
+#[test]
+fn the_notes_manifest_and_sidecars_are_not_artifacts() {
+    let temp = TempDir::new().unwrap();
+    let (_, backfill) = seed(&temp);
+    write(&backfill.join("notes/.notes.toml"), "schema = 1\n");
+    write(&backfill.join("notes/.plan.md.notion.toml"), "id = \"x\"\n");
+    write(&backfill.join("notes/plan.md"), "# plan\n");
+    let keys = list_keys(&backfill);
+    assert!(keys.contains(&"notes/plan.md".to_string()), "{keys:?}");
+    assert!(!keys.iter().any(|key| key.contains("/.")), "{keys:?}");
+    for private in ["notes/.notes.toml", "notes/.plan.md.notion.toml"] {
+        assert_eq!(artifact_key(Path::new(private)), None, "{private}");
+    }
+}
+
+#[test]
+fn set_entry_keeps_an_entry_for_a_file_not_on_disk_yet() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    run(&root, |tree| {
+        artifact_set_entry(
+            tree,
+            &ctx(),
+            "l1",
+            "notes/later.md",
+            Visibility::Shared,
+            "Written later",
+        )
+    });
+    let raw = read_artifacts(&layout::artifacts_file(&backfill)).unwrap();
+    let entry = raw
+        .artifacts
+        .iter()
+        .find(|entry| entry.path == "notes/later.md")
+        .expect("the entry is in the raw manifest");
+    assert_eq!(entry.visibility, Some(Visibility::Shared));
+    assert_eq!(entry.description, "Written later");
+    // The entries already there are kept, and the list has no file that is not on disk.
+    assert!(raw.artifacts.iter().any(|entry| entry.path == SECRET_PATH));
+    assert!(!list_keys(&backfill).contains(&"notes/later.md".to_string()));
+    // A second call edits the entry instead of adding one.
+    run(&root, |tree| {
+        artifact_set_entry(
+            tree,
+            &ctx(),
+            "l1",
+            "./notes/later.md",
+            Visibility::HumanOnly,
+            "",
+        )
+    });
+    let raw = read_artifacts(&layout::artifacts_file(&backfill)).unwrap();
+    let entries: Vec<_> = raw
+        .artifacts
+        .iter()
+        .filter(|entry| entry.path == "notes/later.md")
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].visibility, Some(Visibility::HumanOnly));
+    // A key that can never be an artifact is refused.
+    let tree = load(&root);
+    for key in ["notes/.trash/x.md", "notes/.notes.toml", "../x.md", ""] {
+        assert!(
+            artifact_set_entry(&tree, &ctx(), "l1", key, Visibility::Shared, "").is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_appears_later_takes_the_entrys_visibility() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    run(&root, |tree| {
+        artifact_set_entry(
+            tree,
+            &ctx(),
+            "l1",
+            "notes/later.md",
+            Visibility::Shared,
+            "Later",
+        )
+    });
+    assert!(!shared_paths(&backfill).contains(&backfill.join("notes/later.md")));
+    write(&backfill.join("notes/later.md"), "# Later note\n");
+    let shared = shared_artifacts(&backfill);
+    let later = shared
+        .iter()
+        .find(|artifact| artifact.path == backfill.join("notes/later.md"))
+        .expect("the new file is shared");
+    assert_eq!(later.description, "Later");
+}
+
+#[test]
+fn a_shared_note_without_a_description_gets_its_title() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    write(
+        &backfill.join("notes/headed.md"),
+        "intro\n\n### The  Title ###\nbody\n",
+    );
+    write(&backfill.join("notes/bare.md"), "no heading here\n");
+    write(&backfill.join("notes/described.md"), "# Ignored\n");
+    for (key, description) in [
+        ("notes/headed.md", ""),
+        ("notes/bare.md", ""),
+        ("notes/described.md", "Mine"),
+    ] {
+        run(&root, |tree| {
+            artifact_set_entry(tree, &ctx(), "l1", key, Visibility::Shared, description)
+        });
+    }
+    let description_of = |name: &str| {
+        shared_artifacts(&backfill)
+            .into_iter()
+            .find(|artifact| artifact.path == backfill.join(name))
+            .map(|artifact| artifact.description)
+    };
+    assert_eq!(
+        description_of("notes/headed.md").as_deref(),
+        Some("The  Title")
+    );
+    assert_eq!(description_of("notes/bare.md").as_deref(), Some("bare"));
+    assert_eq!(
+        description_of("notes/described.md").as_deref(),
+        Some("Mine")
+    );
+    // A note that cannot be read has an empty description, not an error.
+    assert_eq!(note_description(&backfill.join("notes/missing.md")), "");
+    // The title is computed on read and never written.
+    let raw = read_artifacts(&layout::artifacts_file(&backfill)).unwrap();
+    let written = raw
+        .artifacts
+        .iter()
+        .find(|entry| entry.path == "notes/headed.md")
+        .unwrap();
+    assert_eq!(written.description, "");
+}
+
+#[test]
+fn a_shared_default_note_is_in_the_context_and_a_human_only_one_is_not() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    assert_eq!(session_context(&backfill).unwrap().default_note, None);
+    write(
+        &backfill.join("notes/.notes.toml"),
+        "schema = 1\ndefault = \"main.md\"\n",
+    );
+    write(&backfill.join("notes/main.md"), "# Main\n");
+    run(&root, |tree| {
+        artifact_set_entry(tree, &ctx(), "l1", "notes/main.md", Visibility::Shared, "")
+    });
+    assert_eq!(
+        session_context(&backfill).unwrap().default_note,
+        Some(backfill.join("notes/main.md"))
+    );
+    run(&root, |tree| {
+        artifact_set_entry(
+            tree,
+            &ctx(),
+            "l1",
+            "notes/main.md",
+            Visibility::HumanOnly,
+            "",
+        )
+    });
+    let context = session_context(&backfill).unwrap();
+    assert_eq!(context.default_note, None);
+    assert!(!serialized(&backfill).contains("main.md"));
+}
+
+#[test]
+fn a_broken_notes_manifest_gives_no_default_note() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    write(&backfill.join("notes/task.md"), "# Task\n");
+    run(&root, |tree| {
+        artifact_set_entry(tree, &ctx(), "l1", "notes/task.md", Visibility::Shared, "")
+    });
+    assert_eq!(
+        session_context(&backfill).unwrap().default_note,
+        Some(backfill.join("notes/task.md"))
+    );
+    write(&backfill.join("notes/.notes.toml"), "default = [\n");
+    assert_eq!(session_context(&backfill).unwrap().default_note, None);
+}
+
+/// A task of a new-format project has its definition in the repository, so its files folder holds
+/// no `task.toml`; its context comes from the tree and still leaves out a hidden note.
+#[test]
+fn a_new_format_task_gets_its_context_from_the_tree_without_a_task_toml() {
+    let temp = TempDir::new().unwrap();
+    let (root, backfill) = seed(&temp);
+    write(&backfill.join("notes/open.md"), "# Open\n");
+    write(&backfill.join("notes/secret.md"), "# Secret\n");
+    run(&root, |tree| {
+        artifact_set_entry(tree, &ctx(), "l1", "notes/open.md", Visibility::Shared, "")
+    });
+    run(&root, |tree| {
+        artifact_set_entry(
+            tree,
+            &ctx(),
+            "l1",
+            "notes/secret.md",
+            Visibility::HumanOnly,
+            "",
+        )
+    });
+    let mut tree = load(&root);
+    let leaf = &mut tree.projects[0].task.children[0];
+    leaf.definition = Some(PathBuf::from("backfill"));
+    fs::remove_file(layout::task_file(&backfill)).unwrap();
+
+    assert!(session_context(&backfill).is_err());
+    assert!(session_context_in_tree(&tree, "nope").is_none());
+    let context = session_context_in_tree(&tree, "l1").unwrap();
+    assert_eq!(context.goal, "Backfill usage events");
+    assert_eq!(context.parent_goal.as_deref(), Some("Invoicing"));
+    assert_eq!(context.task_dir, backfill);
+    let text = serde_json::to_string(&context).unwrap();
+    assert!(text.contains("open.md"), "{text}");
+    assert!(!text.contains("secret.md"), "{text}");
 }

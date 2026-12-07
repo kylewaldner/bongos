@@ -4,12 +4,18 @@ mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
+mod buffers_keymap_tests;
+#[cfg(test)]
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
+mod emacs_ghost_tests;
+#[cfg(test)]
 mod emacs_keymap_tests;
+#[cfg(test)]
+mod emacs_prefix_view_tests;
 #[cfg(test)]
 mod graph_keymap_tests;
 #[cfg(test)]
@@ -44,11 +50,15 @@ mod meanings_tests;
 #[cfg(test)]
 mod meta_key_docs_tests;
 #[cfg(test)]
+mod meta_key_gaps_keymap_tests;
+#[cfg(test)]
 mod meta_key_keymap_tests;
 #[cfg(test)]
 mod meta_key_notice_tests;
 #[cfg(test)]
 mod meta_key_stand_in_tests;
+#[cfg(test)]
+mod meta_key_swallow_tests;
 mod migrate;
 #[cfg(test)]
 mod minibuffer_keymap_tests;
@@ -60,6 +70,8 @@ mod minibuffer_style_keymap_tests;
 pub(crate) mod move_to_applications;
 #[cfg(test)]
 mod navigation_keymap_tests;
+#[cfg(test)]
+mod notes_keymap_tests;
 mod open_listener;
 mod open_url_modal;
 #[cfg(test)]
@@ -74,6 +86,8 @@ mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
 mod scratch_keymap_tests;
+#[cfg(test)]
+mod scratch_quit_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -804,10 +818,12 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_prompts::register(workspace);
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
+        bongos_notion::register(workspace);
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
+        bongos_notes::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
@@ -1975,6 +1991,9 @@ fn quit(_: &Quit, cx: &mut App) {
                 }
             }
         }
+
+        // Scratch text is discarded without asking; say so before any save prompt.
+        cx.update(bongos_buffers::announce_quit);
 
         // If the user cancels any save prompt, then keep the app open.
         for window in &workspace_windows {
@@ -5813,6 +5832,7 @@ mod tests {
                 "bedrock",
                 "bongos",
                 "branches",
+                "buffer",
                 "buffer_search",
                 "builder",
                 "chat",
@@ -5869,6 +5889,8 @@ mod tests {
                 "navigation",
                 "new_process_modal",
                 "notebook",
+                "notion",
+                "notes",
                 "outline",
                 "outline_panel",
                 "pane",

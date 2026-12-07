@@ -94,6 +94,17 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
 | `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
 
+## notes
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `notes::AddLink` (`n a`) | `ctrl-c n a` / `ctrl-c n a` | `ctrl-k b n a`, `space n a` / `cmd-k b n a`, `space n a` | `ctrl-k b n a` / `cmd-k b n a` |
+| `notes::InsertReference` (`n i`) | `ctrl-c n i` / `ctrl-c n i` | `ctrl-k b n i`, `space n i` / `cmd-k b n i`, `space n i` | `ctrl-k b n i` / `cmd-k b n i` |
+| `notes::List` (`n l`) | `ctrl-c n l` / `ctrl-c n l` | `ctrl-k b n l`, `space n l` / `cmd-k b n l`, `space n l` | `ctrl-k b n l` / `cmd-k b n l` |
+| `notes::New` (`n n`) | `ctrl-c n n` / `ctrl-c n n` | `ctrl-k b n n`, `space n n` / `cmd-k b n n`, `space n n` | `ctrl-k b n n` / `cmd-k b n n` |
+| `notes::OpenDefault` (`n o`) | `ctrl-c n o` / `ctrl-c n o` | `ctrl-k b n o`, `space n o` / `cmd-k b n o`, `space n o` | `ctrl-k b n o` / `cmd-k b n o` |
+| `notes::SetDefault` (`n d`) | `ctrl-c n d` / `ctrl-c n d` | `ctrl-k b n d`, `space n d` / `cmd-k b n d`, `space n d` | `ctrl-k b n d` / `cmd-k b n d` |
+
 ## pool
 
 | Command | Emacs | Vim | VS Code |
@@ -121,6 +132,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::Revert` (`w g r`) | `ctrl-c w g r` / `ctrl-c w g r` | `ctrl-k b w g r`, `space w g r` / `cmd-k b w g r`, `space w g r` | `ctrl-k b w g r` / `cmd-k b w g r` |
 | `project::ShowChanges` (`w g v`) | `ctrl-c w g v` / `ctrl-c w g v` | `ctrl-k b w g v`, `space w g v` / `cmd-k b w g v`, `space w g v` | `ctrl-k b w g v` / `cmd-k b w g v` |
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
+| `project::VerifyApprovals` (`w g shift-v`) | `ctrl-c w g shift-v` / `ctrl-c w g shift-v` | `ctrl-k b w g shift-v`, `space w g shift-v` / `cmd-k b w g shift-v`, `space w g shift-v` | `ctrl-k b w g shift-v` / `cmd-k b w g shift-v` |
 
 ## project_profile
 

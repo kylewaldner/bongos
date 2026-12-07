@@ -19,7 +19,7 @@ const INITIAL_USER_SETTINGS: &str =
 const TRUE_DARK: &str = "True Dark";
 const INNER_LIGHT: &str = "The Inner Light";
 
-const THEME_FILES: [(&str, &str); 3] = [
+const THEME_FILES: [(&str, &str); 4] = [
     (
         "themes/one/one.json",
         include_str!("../../../assets/themes/one/one.json"),
@@ -31,6 +31,10 @@ const THEME_FILES: [(&str, &str); 3] = [
     (
         "themes/inner-light/inner-light.json",
         include_str!("../../../assets/themes/inner-light/inner-light.json"),
+    ),
+    (
+        "themes/worker-bee/worker-bee.json",
+        include_str!("../../../assets/themes/worker-bee/worker-bee.json"),
     ),
 ];
 
@@ -102,11 +106,44 @@ fn a_user_setting_can_still_select_one_light_and_one_dark() {
         ("One Dark", Appearance::Dark),
         (INNER_LIGHT, Appearance::Light),
         (TRUE_DARK, Appearance::Dark),
+        ("Worker Bee Dark", Appearance::Dark),
     ] {
         let theme = registry
             .get(name)
             .unwrap_or_else(|_| panic!("{name} is registered"));
         assert_eq!(theme.appearance(), appearance, "{name}");
+    }
+}
+
+#[test]
+fn worker_bee_dark_does_not_change_the_defaults() {
+    let registry = ThemeRegistry::new(Box::new(BundledThemes));
+    load_bundled_themes(&registry);
+    let worker_bee = registry
+        .get("Worker Bee Dark")
+        .expect("Worker Bee Dark is registered");
+    assert_eq!(worker_bee.appearance(), Appearance::Dark);
+
+    let selection = theme_selection(DEFAULT_SETTINGS);
+    assert_eq!(selection.name(Appearance::Dark).0.as_ref(), TRUE_DARK);
+    assert_eq!(selection.name(Appearance::Light).0.as_ref(), INNER_LIGHT);
+
+    let initial = theme_selection(INITIAL_USER_SETTINGS);
+    assert_eq!(initial.name(Appearance::Dark).0.as_ref(), TRUE_DARK);
+    assert_eq!(initial.name(Appearance::Light).0.as_ref(), INNER_LIGHT);
+
+    assert_eq!(crate::default_theme(Appearance::Dark), TRUE_DARK);
+    assert_eq!(crate::default_theme(Appearance::Light), INNER_LIGHT);
+
+    let mut content = SettingsContent::default();
+    set_mode(&mut content, ThemeAppearanceMode::System);
+    match content.theme.theme.expect("set_mode writes a theme") {
+        settings::ThemeSelection::Dynamic { mode, light, dark } => {
+            assert_eq!(mode, ThemeAppearanceMode::System);
+            assert_eq!(light.0.as_ref(), INNER_LIGHT);
+            assert_eq!(dark.0.as_ref(), TRUE_DARK);
+        }
+        other => panic!("expected a dynamic selection, got {other:?}"),
     }
 }
 

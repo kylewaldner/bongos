@@ -263,6 +263,8 @@ pub struct SettingsContent {
     pub navigation: Option<NavigationSettingsContent>,
     /// Settings for the undo tree: a view of a buffer's undo history as a tree.
     pub undo_tree: Option<UndoTreeSettingsContent>,
+    /// Settings for scratch buffers: buffers that belong to no file.
+    pub scratch_buffers: Option<ScratchBuffersSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
@@ -286,6 +288,8 @@ pub struct SettingsContent {
 
     /// Settings for the Linear sync of tasks.
     pub linear: Option<LinearSettingsContent>,
+    /// Settings for the Notion sync of documents.
+    pub notion: Option<NotionSettingsContent>,
     /// Settings for workflows: runs of node graphs on a task.
     pub workflows: Option<WorkflowsSettingsContent>,
 
@@ -294,6 +298,9 @@ pub struct SettingsContent {
 
     /// Settings for scratch notes: quick notes kept outside any project.
     pub scratch: Option<ScratchSettingsContent>,
+
+    /// Settings for task notes: notes attached to tasks and projects.
+    pub notes: Option<NotesSettingsContent>,
 
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
@@ -323,6 +330,9 @@ pub struct SettingsContent {
 
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
+
+    /// Settings for signed, verifiable person approvals of changes.
+    pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
     /// Settings related to Vim mode in bongos.
     pub vim: Option<VimSettingsContent>,
@@ -1546,6 +1556,25 @@ pub struct UndoTreeSettingsContent {
     pub grouping: Option<UndoGroupingContent>,
 }
 
+/// Settings for scratch buffers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchBuffersSettingsContent {
+    /// Whether scratch buffers are on. While it is off their commands are hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept
+    /// between 1 and 1024.
+    ///
+    /// Default: 64
+    pub append_limit_mb: Option<u64>,
+    /// A scratch buffer with more characters than this is named in the quit notice.
+    ///
+    /// Default: 200
+    pub quit_notice_chars: Option<usize>,
+}
+
 /// Settings for the inbox.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1748,6 +1777,18 @@ pub struct LinearSettingsContent {
     pub enabled: Option<bool>,
 }
 
+/// Settings for the Notion sync.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotionSettingsContent {
+    /// Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    /// request to Notion and every Notion command is hidden and only says "Notion sync is off
+    /// (notion.enabled)".
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+}
+
 /// Settings for scratch notes.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1762,6 +1803,21 @@ pub struct ScratchSettingsContent {
     ///
     /// Default: 1000
     pub autosave_delay: Option<u64>,
+}
+
+/// Settings for task notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotesSettingsContent {
+    /// Whether task notes are on. While it is off, the notes commands are hidden and only say
+    /// "Notes are off (notes.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether opening a chat also opens the task's or project's default note beside it.
+    ///
+    /// Default: true
+    pub open_default_with_chat: Option<bool>,
 }
 
 /// Settings for lanes.
@@ -2513,6 +2569,15 @@ pub struct ConfinementSettingsContent {
     pub task_checks: Option<bool>,
     /// Paths each agent CLI must write to keep its session and login; `~` is the job's HOME.
     pub agent_state_paths: Option<ConfinementAgentStatePathsContent>,
+}
+
+/// Settings for signed, verifiable person approvals of changes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ApprovalIntegritySettingsContent {
+    /// Removed: signed approvals are always enforced. A value here is ignored, with a warning in
+    /// the log.
+    pub enforce: Option<bool>,
 }
 
 /// Paths each agent CLI may write while confined.

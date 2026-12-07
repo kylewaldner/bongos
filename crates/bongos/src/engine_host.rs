@@ -172,6 +172,7 @@ pub fn run(project_id: String, mode: Mode) -> ! {
         settings::init(cx);
         load_user_settings(cx);
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let locations = dirs.locations.clone();
         bongos_work::init(fs, dirs, cx);

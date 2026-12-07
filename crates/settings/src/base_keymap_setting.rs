@@ -3,7 +3,7 @@ use std::fmt::{Display, Formatter};
 
 use crate::{
     self as settings, KeybindSource, KeymapFile, Leader, MetaModifier, VIM_KEYMAP_PATH,
-    meta_keymap,
+    emacs_ghosts, meta_keymap,
     settings_content::{BaseKeymapContent, MacMetaKeyContent},
 };
 use gpui::{App, KeyBinding};
@@ -107,6 +107,7 @@ pub enum KeymapPart {
         path: &'static str,
         source: KeybindSource,
         transform: PartTransform,
+        ghosts: GhostFilter,
     },
     /// The leader rows derived from the bundled Emacs keymap at `emacs`, for the platform the
     /// part was built for (macOS when `macos` is true), bound with the given source.
@@ -126,11 +127,28 @@ pub enum PartTransform {
     /// Every `alt` binding is rewritten to its `cmd` chord.
     AltToCmd,
     /// `alt` bindings are rewritten to `cmd`; the other bindings whose first keystroke is taken
-    /// by a translated row are dropped.
+    /// by a translated row are dropped, and so are swallowed Command chords
+    /// (`meta_keymap::drop_swallowed`).
     AltToCmdDropTaken,
     /// Bindings whose first keystroke is taken by a translated row are dropped, and so are
-    /// Option plus printable key bindings.
+    /// swallowed Command chords and Option plus printable key bindings.
     DropMetaTaken,
+}
+
+/// Which inherited rows a bundled keymap asset drops after its transform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GhostFilter {
+    /// Every row is kept.
+    None,
+    /// Rows the Emacs keymap shadows in every shipped focus path are dropped
+    /// (`emacs_ghosts::drop_ghosts`). The claims are the rows of the Emacs keymap at `emacs` and
+    /// of the overrides keymap at `overrides`, after the transforms those parts get in the same
+    /// profile: under Command as Meta (this part's transform is `DropMetaTaken`) `AltToCmd` and
+    /// `AltToCmdDropTaken`, otherwise none.
+    Emacs {
+        emacs: &'static str,
+        overrides: &'static str,
+    },
 }
 
 impl KeymapPart {
@@ -139,15 +157,39 @@ impl KeymapPart {
             path,
             source,
             transform: PartTransform::None,
+            ghosts: GhostFilter::None,
         }
     }
 
     const fn transformed(self, transform: PartTransform) -> Self {
         match self {
-            Self::Asset { path, source, .. } => Self::Asset {
+            Self::Asset {
+                path,
+                source,
+                ghosts,
+                ..
+            } => Self::Asset {
                 path,
                 source,
                 transform,
+                ghosts,
+            },
+            leader => leader,
+        }
+    }
+
+    const fn with_ghosts(self, ghosts: GhostFilter) -> Self {
+        match self {
+            Self::Asset {
+                path,
+                source,
+                transform,
+                ..
+            } => Self::Asset {
+                path,
+                source,
+                transform,
+                ghosts,
             },
             leader => leader,
         }
@@ -170,6 +212,37 @@ impl KeymapPart {
         }
     }
 
+    /// For an asset with `GhostFilter::Emacs`: its sections after its transform, and the claim
+    /// sections the filter reads (the Emacs keymap, then the overrides, each after the transform
+    /// its own part gets). `None` for any other part.
+    pub fn ghost_filter_input(
+        &self,
+        taken: &HashSet<String>,
+    ) -> anyhow::Result<Option<(Vec<serde_json::Value>, Vec<serde_json::Value>)>> {
+        let KeymapPart::Asset {
+            path,
+            transform,
+            ghosts: GhostFilter::Emacs { emacs, overrides },
+            ..
+        } = *self
+        else {
+            return Ok(None);
+        };
+        let (emacs_transform, overrides_transform) = if transform == PartTransform::DropMetaTaken {
+            (PartTransform::AltToCmd, PartTransform::AltToCmdDropTaken)
+        } else {
+            (PartTransform::None, PartTransform::None)
+        };
+        let inherited = transformed_asset_sections(path, transform, taken)?;
+        let mut claims = transformed_asset_sections(emacs, emacs_transform, taken)?;
+        claims.extend(transformed_asset_sections(
+            overrides,
+            overrides_transform,
+            taken,
+        )?);
+        Ok(Some((inherited, claims)))
+    }
+
     /// The key bindings of this part, with their source set.
     pub fn load(&self, cx: &App) -> anyhow::Result<Vec<KeyBinding>> {
         self.load_with_taken(&HashSet::new(), cx)
@@ -186,24 +259,22 @@ impl KeymapPart {
                 path,
                 source,
                 transform: PartTransform::None,
+                ghosts: GhostFilter::None,
             } => KeymapFile::load_asset(path, Some(source), cx),
             KeymapPart::Asset {
                 path,
                 source,
                 transform,
+                ..
             } => {
-                let sections = KeymapFile::asset_sections(path)?;
-                let sections = match transform {
-                    PartTransform::None => sections,
-                    PartTransform::AltToCmd => meta_keymap::alt_to_cmd_sections(&sections),
-                    PartTransform::AltToCmdDropTaken => {
-                        let (mut translated, others) = meta_keymap::split_translated(&sections);
-                        translated.extend(meta_keymap::drop_taken(&others, taken));
-                        translated
-                    }
-                    PartTransform::DropMetaTaken => meta_keymap::drop_option_printables(
-                        &meta_keymap::drop_taken(&sections, taken),
+                let sections = match self.ghost_filter_input(taken)? {
+                    Some((inherited, claims)) => emacs_ghosts::drop_ghosts(
+                        &inherited,
+                        &claims,
+                        emacs_ghosts::SHIPPED_CONTEXT_STACKS,
+                        emacs_ghosts::EMACS_INHERITED_ALLOW,
                     ),
+                    None => transformed_asset_sections(path, transform, taken)?,
                 };
                 KeymapFile::load_asset_sections(path, sections, Some(source), cx)
             }
@@ -215,6 +286,31 @@ impl KeymapPart {
             } => settings::load_leader_asset(emacs, leader, macos, source, cx),
         }
     }
+}
+
+/// The sections of the bundled keymap at `path` after `transform`, where `taken` is the set of
+/// first keystrokes the translated rows took.
+fn transformed_asset_sections(
+    path: &str,
+    transform: PartTransform,
+    taken: &HashSet<String>,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let sections = KeymapFile::asset_sections(path)?;
+    Ok(match transform {
+        PartTransform::None => sections,
+        PartTransform::AltToCmd => meta_keymap::alt_to_cmd_sections(&sections),
+        PartTransform::AltToCmdDropTaken => {
+            let (mut translated, others) = meta_keymap::split_translated(&sections);
+            translated.extend(meta_keymap::drop_swallowed(
+                &meta_keymap::drop_taken(&others, taken),
+                taken,
+            ));
+            translated
+        }
+        PartTransform::DropMetaTaken => meta_keymap::drop_option_printables(
+            &meta_keymap::drop_swallowed(&meta_keymap::drop_taken(&sections, taken), taken),
+        ),
+    })
 }
 
 /// The keymap parts to load for a base keymap, in load order. User keymaps load after all of
@@ -236,12 +332,12 @@ pub fn profile_keymap_for_platform(
     meta: MetaModifier,
 ) -> Vec<KeymapPart> {
     let command = meta == MetaModifier::Command;
-    let overrides = if macos {
+    let overrides_path = if macos {
         "keymaps/specific-overrides-macos.json"
     } else {
         "keymaps/specific-overrides.json"
     };
-    let mut overrides = KeymapPart::asset(overrides, KeybindSource::Default);
+    let mut overrides = KeymapPart::asset(overrides_path, KeybindSource::Default);
     let vim = KeymapPart::asset(VIM_KEYMAP_PATH, KeybindSource::Vim);
     let default_path = if macos {
         "keymaps/default-macos.json"
@@ -260,6 +356,13 @@ pub fn profile_keymap_for_platform(
         default = default.transformed(PartTransform::DropMetaTaken);
         emacs_part = emacs_part.transformed(PartTransform::AltToCmd);
         overrides = overrides.transformed(PartTransform::AltToCmdDropTaken);
+    }
+    // Under Emacs the inherited rows the Emacs keymap shadows everywhere are dropped.
+    if base == BaseKeymap::Emacs {
+        default = default.with_ghosts(GhostFilter::Emacs {
+            emacs,
+            overrides: overrides_path,
+        });
     }
 
     let mut parts = Vec::new();
@@ -314,8 +417,19 @@ pub fn profile_keymap_for_platform(
         }
     }
     parts.push(overrides);
+    if command && macos && base == BaseKeymap::Emacs {
+        // Emacs keys for the surfaces whose Command chords the swallow rule unbinds; only this
+        // profile loads them.
+        parts.push(KeymapPart::asset(
+            COMMAND_META_KEYMAP_PATH,
+            KeybindSource::Default,
+        ));
+    }
     parts
 }
+
+/// The keymap part loaded only on macOS with the Emacs base keymap and Command as Meta.
+pub const COMMAND_META_KEYMAP_PATH: &str = "keymaps/macos/emacs-command-meta.json";
 
 /// Which key acts as Meta on macOS while the base keymap is Emacs.
 ///
@@ -380,12 +494,23 @@ mod tests {
     #[test]
     fn profile_keymap_table() {
         use KeybindSource::{Base, Default, Vim};
-        // A derived leader part is listed as `leader:<its Emacs asset>`.
+        // A derived leader part is listed as `leader:<its Emacs asset>`, and an asset that drops
+        // ghosts as `<path> - ghosts of <emacs> + <overrides>`.
         let paths = |base, vim, macos: bool| -> Vec<(String, KeybindSource)> {
             profile_keymap_for_platform(base, vim, macos, MetaModifier::Alt)
                 .into_iter()
                 .map(|part| match part {
-                    KeymapPart::Asset { path, source, .. } => (path.to_string(), source),
+                    KeymapPart::Asset {
+                        path,
+                        source,
+                        ghosts,
+                        ..
+                    } => match ghosts {
+                        GhostFilter::None => (path.to_string(), source),
+                        GhostFilter::Emacs { emacs, overrides } => {
+                            (format!("{path} - ghosts of {emacs} + {overrides}"), source)
+                        }
+                    },
                     KeymapPart::Leader {
                         emacs,
                         leader,
@@ -427,12 +552,14 @@ mod tests {
             let tail = format!("keymaps/{dir}/vscode-tail.json");
             let leader = format!("leader:{emacs}");
             let space_leader = format!("space-leader:{emacs}");
+            let filtered_default = format!("{default} - ghosts of {emacs} + {overrides}");
             for vim_enabled in [false, true] {
                 let vim_part: Vec<_> = vim_enabled
                     .then_some(("keymaps/vim.json", Vim))
                     .into_iter()
                     .collect();
-                let mut expected = vec![(default, Default), (emacs.as_str(), Base)];
+                let mut expected =
+                    vec![(filtered_default.as_str(), Default), (emacs.as_str(), Base)];
                 expected.extend(vim_part.clone());
                 expected.push((overrides, Default));
                 assert_eq!(
@@ -473,6 +600,33 @@ mod tests {
                 );
             }
         }
+        // Under Command as Meta only the transforms change; the default part still drops ghosts.
+        for (base, ghosts) in [
+            (
+                BaseKeymap::Emacs,
+                GhostFilter::Emacs {
+                    emacs: "keymaps/macos/emacs.json",
+                    overrides: "keymaps/specific-overrides-macos.json",
+                },
+            ),
+            (BaseKeymap::VSCode, GhostFilter::None),
+            (BaseKeymap::Vim, GhostFilter::None),
+        ] {
+            let parts = profile_keymap_for_platform(base, false, true, MetaModifier::Command);
+            assert!(matches!(
+                parts[0],
+                KeymapPart::Asset { path: "keymaps/default-macos.json", ghosts: part_ghosts, .. }
+                    if part_ghosts == ghosts
+            ));
+            assert!(parts[1..].iter().all(|part| matches!(
+                part,
+                KeymapPart::Leader { .. }
+                    | KeymapPart::Asset {
+                        ghosts: GhostFilter::None,
+                        ..
+                    }
+            )));
+        }
         assert_eq!(
             profile_keymap(BaseKeymap::Emacs, false),
             profile_keymap_for_platform(
@@ -482,6 +636,38 @@ mod tests {
                 MetaModifier::Alt
             )
         );
+    }
+
+    #[test]
+    fn command_meta_part_loads_only_for_macos_emacs_under_command() {
+        for base in [
+            BaseKeymap::Emacs,
+            BaseKeymap::VSCode,
+            BaseKeymap::Vim,
+            BaseKeymap::None,
+        ] {
+            for macos in [false, true] {
+                for meta in [MetaModifier::Alt, MetaModifier::Command] {
+                    let parts = profile_keymap_for_platform(base, false, macos, meta);
+                    let loaded = parts.iter().any(|part| {
+                        matches!(part, KeymapPart::Asset { path, .. } if *path == COMMAND_META_KEYMAP_PATH)
+                    });
+                    let expected =
+                        base == BaseKeymap::Emacs && macos && meta == MetaModifier::Command;
+                    assert_eq!(loaded, expected, "{base:?} macos={macos} {meta:?}");
+                    if expected {
+                        assert!(
+                            matches!(
+                                parts.last(),
+                                Some(KeymapPart::Asset { path, transform: PartTransform::None, .. })
+                                    if *path == COMMAND_META_KEYMAP_PATH
+                            ),
+                            "loaded last and untransformed"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

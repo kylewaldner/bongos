@@ -4785,6 +4785,22 @@ impl Window {
             &dispatch_path,
         );
 
+        if let Some(undefined) = match_result.undefined.as_ref() {
+            let handlers = cx.undefined_key_sequence_handlers.clone();
+            let mut handled = false;
+            handlers.retain(&(), |handler| {
+                if !handled {
+                    handled = handler(undefined, self, cx);
+                }
+                true
+            });
+            if handled {
+                self.pending_input_changed(cx);
+                cx.propagate_event = false;
+                return;
+            }
+        }
+
         if !match_result.to_replay.is_empty() {
             self.replay_pending_input(match_result.to_replay, cx);
             cx.propagate_event = true;

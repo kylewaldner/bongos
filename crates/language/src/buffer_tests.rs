@@ -4398,3 +4398,44 @@ fn test_editing_detached_copy_never_changes_original(cx: &mut TestAppContext) {
         assert_eq!(buffer.version(), version_before);
     });
 }
+
+#[gpui::test]
+fn test_untitled_discardable_buffer_is_never_dirty(cx: &mut App) {
+    let ordinary = cx.new(|cx| Buffer::local("abc", cx));
+    let discardable = cx.new(|cx| Buffer::local("abc", cx));
+    assert!(!discardable.read(cx).is_discardable());
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    cx.subscribe(&discardable, {
+        let events = events.clone();
+        move |_, event: &BufferEvent, _| {
+            if matches!(event, BufferEvent::DirtyChanged) {
+                events.lock().push(event.clone());
+            }
+        }
+    })
+    .detach();
+
+    discardable.update(cx, |buffer, cx| buffer.set_discardable(true, cx));
+    assert!(discardable.read(cx).is_discardable());
+    assert_eq!(events.lock().len(), 1, "marking a buffer repaints its tab");
+
+    // Setting the same value again emits nothing.
+    discardable.update(cx, |buffer, cx| buffer.set_discardable(true, cx));
+    assert_eq!(events.lock().len(), 1);
+
+    for buffer in [&ordinary, &discardable] {
+        buffer.update(cx, |buffer, cx| buffer.edit([(3..3, "def")], None, cx));
+    }
+    assert!(ordinary.read(cx).is_dirty());
+    assert!(!discardable.read(cx).is_dirty());
+
+    // A conflict does not make a discardable buffer dirty either.
+    discardable.update(cx, |buffer, _| buffer.set_conflict());
+    assert!(!discardable.read(cx).is_dirty());
+
+    // Clearing the flag brings back the ordinary dirty state.
+    discardable.update(cx, |buffer, cx| buffer.set_discardable(false, cx));
+    assert!(discardable.read(cx).is_dirty());
+    assert_eq!(events.lock().len(), 2);
+}

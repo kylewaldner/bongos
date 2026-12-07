@@ -203,8 +203,12 @@ members = [
     "crates/x_ai",
     "crates/bongos",
     "crates/bongos_app",
+    "crates/bongos_approvals",
+    "crates/bongos_approvals_model",
     "crates/bongos_avy",
     "crates/bongos_avy_model",
+    "crates/bongos_buffers",
+    "crates/bongos_buffers_model",
     "crates/bongos_builder",
     "crates/bongos_builder_model",
     "crates/bongos_chat",
@@ -235,6 +239,9 @@ members = [
     "crates/bongos_navigation_model",
     "crates/bongos_window",
     "crates/bongos_net",
+    "crates/bongos_notes_model",
+    "crates/bongos_notion",
+    "crates/bongos_notion_model",
     "crates/bongos_engine_host",
     "crates/bongos_graph",
     "crates/bongos_graph_model",
@@ -254,6 +261,7 @@ members = [
     "crates/bongos_lanes",
     "crates/bongos_lanes_model",
     "crates/bongos_scratch",
+    "crates/bongos_notes",
     "crates/bongos_pools",
     "crates/bongos_pools_model",
     "crates/bongos_project_profile",
@@ -501,8 +509,12 @@ worktree = { path = "crates/worktree" }
 x_ai = { path = "crates/x_ai" }
 bongos = { path = "crates/bongos" }
 bongos_app = { path = "crates/bongos_app" }
+bongos_approvals = { path = "crates/bongos_approvals" }
+bongos_approvals_model = { path = "crates/bongos_approvals_model" }
 bongos_avy = { path = "crates/bongos_avy" }
 bongos_avy_model = { path = "crates/bongos_avy_model" }
+bongos_buffers = { path = "crates/bongos_buffers" }
+bongos_buffers_model = { path = "crates/bongos_buffers_model" }
 bongos_builder = { path = "crates/bongos_builder" }
 bongos_builder_model = { path = "crates/bongos_builder_model" }
 bongos_chat = { path = "crates/bongos_chat" }
@@ -534,6 +546,9 @@ bongos_navigation = { path = "crates/bongos_navigation" }
 bongos_navigation_model = { path = "crates/bongos_navigation_model" }
 bongos_window = { path = "crates/bongos_window" }
 bongos_net = { path = "crates/bongos_net" }
+bongos_notes_model = { path = "crates/bongos_notes_model" }
+bongos_notion = { path = "crates/bongos_notion" }
+bongos_notion_model = { path = "crates/bongos_notion_model" }
 bongos_graph = { path = "crates/bongos_graph" }
 bongos_graph_model = { path = "crates/bongos_graph_model" }
 bongos_project_repo = { path = "crates/bongos_project_repo" }
@@ -552,6 +567,7 @@ bongos_workflow = { path = "crates/bongos_workflow" }
 bongos_lanes = { path = "crates/bongos_lanes" }
 bongos_lanes_model = { path = "crates/bongos_lanes_model" }
 bongos_scratch = { path = "crates/bongos_scratch" }
+bongos_notes = { path = "crates/bongos_notes" }
 bongos_pools = { path = "crates/bongos_pools" }
 bongos_pools_model = { path = "crates/bongos_pools_model" }
 bongos_project_profile = { path = "crates/bongos_project_profile" }

@@ -112,6 +112,29 @@ fn create_makes_the_folder_layout_and_the_first_commit() {
 }
 
 #[test]
+fn create_makes_the_files_folder_of_the_top_group() {
+    let root = TempDir::new().unwrap();
+    let folder = root.path().join("projects").join("invoicing");
+    let mut locations =
+        RepositoryLocations::load(root.path().join("state").join("project-repositories.toml"))
+            .unwrap();
+    block_on(ProjectRepo::create_with(
+        request(&folder),
+        &mut locations,
+        isolated_git,
+    ))
+    .unwrap();
+
+    let task = std::fs::read_to_string(folder.join("repository/definitions/task.toml")).unwrap();
+    let id = task
+        .lines()
+        .find_map(|line| line.strip_prefix("id = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("no id in {task}"));
+    assert!(folder.join("files").join(id).is_dir(), "{task}");
+}
+
+#[test]
 fn without_git_nothing_is_created_and_the_error_names_git() {
     let root = TempDir::new().unwrap();
     let no_git_dir = TempDir::new().unwrap();

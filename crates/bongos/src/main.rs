@@ -9,6 +9,9 @@ mod zed;
 #[cfg(test)]
 mod bundled_fonts_tests;
 
+#[cfg(test)]
+mod document_types_tests;
+
 #[cfg(all(test, not(target_os = "windows")))]
 mod chat_report_args_tests;
 
@@ -284,6 +287,10 @@ fn main() {
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
+    // Before any project opens: the locations no job may write, the approval keys' directory, and
+    // the trusted approvers approvals are verified against. This runs before the engine host
+    // starts below, so a headless host, which never signs, still verifies windows' approvals.
+    bongos_approvals::init();
 
     #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {
@@ -505,6 +512,10 @@ fn main() {
         cx.set_http_client(Arc::new(bongos_net::GuardedHttpClient::new(Arc::new(http))));
 
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
+        // Person approvals are signed here, in a window process; the headless engine host
+        // registers no signer.
+        bongos_approvals::window::init_window(cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
         git_hosting_providers::init(cx);
@@ -646,10 +657,13 @@ fn main() {
         bongos_extensions::init(cx);
         bongos_linear::init(cx);
         bongos_linear::init_client(cx);
+        bongos_notion::init(cx);
+        bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
+        bongos_notes::init(cx);
         bongos_scratch::init_notes(
             bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
             Arc::new(bongos_scratch::SystemClock),
@@ -761,10 +775,12 @@ fn main() {
         bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
         bongos_linear::init_palette(cx);
+        bongos_notion::init_palette(cx);
         bongos_workflow::init_palette(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes::init_palette(cx);
         bongos_scratch::init_palette(cx);
+        bongos_notes::init_palette(cx);
         bongos_graph::init_palette(cx);
         bongos_pools::init_palette(cx);
         bongos_project_profile::init_palette(cx);
@@ -869,6 +885,7 @@ fn main() {
         bongos_emacs::init(cx);
         bongos_window::init(cx);
         bongos_navigation::init(cx);
+        bongos_buffers::init(cx);
         bongos_avy::init(cx);
         bongos_undo_tree::init(cx);
         bongos_isearch::init(cx);

@@ -4,6 +4,8 @@
 //! file formats live in `bongos_work_model`, which has no UI dependency.
 
 pub mod actions;
+mod approval_key_commands;
+mod approval_rows;
 mod artifacts;
 mod backup_commands;
 mod blockers;
@@ -40,6 +42,7 @@ mod status;
 mod store;
 mod structure;
 mod text_views;
+mod verify_commands;
 mod view;
 mod working_copy_commands;
 mod worktrees;
@@ -81,9 +84,9 @@ pub use project_repos::{
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
-    ActiveRun, DoneHoldRefresher, DoneHoldSource, DoneHolds, LiveModes, LiveModesRegistry,
-    LiveModesSource, NeedsYou, NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource,
-    RunStart, observe_view_opened,
+    ActiveRun, ChatStartHook, ChatStartHooks, ChatStarted, DoneHoldRefresher, DoneHoldSource,
+    DoneHolds, LiveModes, LiveModesRegistry, LiveModesSource, NeedsYou, NeedsYouRegistry,
+    NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart, observe_view_opened,
 };
 pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
 pub use root_resolvers::{WorktreeRootResolver, WorktreeRootResolvers};
@@ -205,6 +208,10 @@ impl WorkStore {
     }
 }
 
+#[cfg(test)]
+mod approval_rows_tests;
+#[cfg(test)]
+mod approval_wiring_tests;
 #[cfg(test)]
 mod artifact_tests;
 #[cfg(test)]

@@ -148,14 +148,14 @@ async fn navigation_keys_resolve_on_linux_and_macos(cx: &mut TestAppContext) {
                 platform.emacs
             );
         }
-        // The terminal sends its own keys: the compound row is unbound there.
+        // The terminal sends its own keys: the compound row sends them to the pty.
         let emacs = cx.update(|cx| KeymapFile::load_asset(platform.emacs, None, cx).unwrap());
         assert!(
             emacs.iter().any(|binding| {
                 binding.match_keystrokes(&keys("ctrl-x 4 ctrl-f")) == Some(false)
-                    && binding.action().name() == "zed::NoAction"
+                    && binding.action().name() == "terminal::SendText"
             }),
-            "{}: ctrl-x 4 ctrl-f is not null for the terminal",
+            "{}: ctrl-x 4 ctrl-f is not sent to the terminal",
             platform.emacs
         );
     }

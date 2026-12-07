@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 26] = [
+const DEFAULT_ROUTES: [&str; 42] = [
     "command_palette",
     "file_finder",
     "tab_switcher",
@@ -42,6 +42,22 @@ const DEFAULT_ROUTES: [&str; 26] = [
     "set_style",
     "scratch_sort",
     "scratch_delete",
+    "scratch_buffer_name",
+    "scratch_write_file",
+    "scratch_overwrite",
+    "notes_list",
+    "notes_title",
+    "notes_url",
+    "notes_scope",
+    "notes_default",
+    "notes_delete",
+    "docs_home_kind",
+    "docs_home_path",
+    "docs_home_root",
+    "notion_pull",
+    "notion_push",
+    "notion_confirm",
+    "notion_new_page",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {

@@ -114,6 +114,12 @@ not (
 )
 '''
 
+# The gate also writes a JUnit report (target/nextest/gate/junit.xml under the repository root; nextest keeps it
+# there even when CARGO_TARGET_DIR points elsewhere) so a hosted job can print which tests ran and the slowest ones.
+# Output of passing tests is not stored, which keeps the file small.
+[profile.gate.junit]
+path = "junit.xml"
+
 # `cargo nextest run --profile perf` (or BONGOS_NEXTEST_PROFILE=perf with test-all) runs only the perf
 # set, one test at a time. The `perf-timing` group above still applies (a custom profile inherits the
 # default profile's overrides). This profile's own override comes first, so best of 3 (one run and

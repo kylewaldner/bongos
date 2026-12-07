@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bongos_approvals_model::{Basis, SignError, SignedApproval};
 use bongos_project_repo_model::checks::{ApprovalBasis, CheckPhase};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::commands::{self, Change, Context, NewTask, Outcome, TaskEdit, Write};
@@ -13,6 +14,7 @@ use futures::future::{BoxFuture, Fuse};
 use futures::{FutureExt as _, StreamExt as _};
 use tempfile::TempDir;
 
+use crate::approval::UNSIGNED_PEER_GRANTS;
 use crate::changes::ChangeState;
 use crate::check_fakes::{FakeAmender, FakeCheck, write_in};
 use crate::host_boundary::HostBoundary;
@@ -21,7 +23,7 @@ use crate::peer::{ClientKind, PeerIdentity};
 use crate::router::{DefinitionOp, FileOp, Routed, apply_state_only, project_into, route};
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::test_support::{
-    CountingHook, fixture_project, fixture_project_with_hooks, keyboard, main_commit,
+    CountingHook, FakeSigner, fixture_project, fixture_project_with_hooks, keyboard, main_commit,
     outside_document, run_git, start,
 };
 use crate::{
@@ -42,7 +44,10 @@ pub(crate) fn loaded(repo: &ProjectRepo) -> Arc<LoadedProject> {
     loaded
 }
 
-fn rename(id: &'static str, goal: &'static str) -> impl Fn(&WorkTree, &Context) -> Outcome {
+pub(crate) fn rename(
+    id: &'static str,
+    goal: &'static str,
+) -> impl Fn(&WorkTree, &Context) -> Outcome {
     move |tree, ctx| {
         commands::edit(
             tree,
@@ -233,6 +238,49 @@ fn a_person_quick_edit_lands_with_no_further_action() {
             .pending,
         None
     );
+}
+
+#[test]
+fn a_local_quick_edit_is_signed_and_lands_under_enforcement() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    repo.set_clock(Arc::new(start));
+    let loaded = loaded(&repo);
+
+    // A signer that fails ends the edit with its error, and nothing is written.
+    repo.set_approval_signer(Some(Arc::new(FakeSigner {
+        error: Some(SignError::Failed("the key store is locked".to_string())),
+        ..FakeSigner::new()
+    })));
+    let refs_before = crate::test_support::refs(&repo);
+    let mut ctx = keyboard();
+    let marker = ctx.take_attestation();
+    let tree = loaded.work_tree().unwrap();
+    let change = rename("l1", "Backfill events")(&tree, &ctx).unwrap();
+    let edit = quick_edit_of(&loaded, &tree, &change, &ctx.author);
+    let error = block_on(repo.quick_edit(edit, marker, start())).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the key store is locked"),
+        "{error:#}"
+    );
+    assert!(repo.read_state(|read| read.changes()).unwrap().is_empty());
+    assert_eq!(crate::test_support::refs(&repo), refs_before);
+
+    // With a signer that signs, the person's edit carries its signed approval and lands.
+    repo.set_approval_signer(Some(Arc::new(FakeSigner::new())));
+    UNSIGNED_PEER_GRANTS.with(|count| count.set(0));
+    let started = start_edit(&repo, &loaded, keyboard(), rename("l1", "Backfill events"));
+    let approvals = repo.approvals(&started.change_id).unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].basis, ApprovalBasis::PersonEdit);
+    let signed = SignedApproval::from_line(approvals[0].signed.as_deref().unwrap()).unwrap();
+    assert_eq!(signed.statement.approver, keyboard().author.name);
+    assert_eq!(signed.statement.change_id, started.change_id);
+    assert_eq!(signed.statement.basis, Basis::Edit);
+    let result = block_on(repo.land_quick_edit(&started.change_id, start())).unwrap();
+    assert!(matches!(result, LandingResult::Landed { .. }), "{result:?}");
+    assert_eq!(goal(&loaded, "l1"), "Backfill events");
+    assert_eq!(UNSIGNED_PEER_GRANTS.with(|count| count.get()), 0);
 }
 
 #[test]
@@ -1016,23 +1064,6 @@ fn until_landing_event(
 }
 
 #[test]
-fn a_person_quick_edit_from_a_verified_window_is_approved_and_lands() {
-    let root = TempDir::new().unwrap();
-    let repo = fixture_project(&root);
-    let loaded = loaded(&repo);
-    let mut events = repo.landing_events();
-    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
-    let change_id = sent_quick_edit(&repo, &loaded, &keyboard().author, &window);
-    let approvals = repo.approvals(&change_id).unwrap();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0].basis, ApprovalBasis::PersonEdit);
-    until_landing_event(&mut events, &change_id, |event| {
-        matches!(event, LandingEvent::Landed { .. })
-    });
-    assert_eq!(goal(&loaded, "l1"), "Backfill events");
-}
-
-#[test]
 fn a_person_claim_approves_no_quick_edit_by_another_author_or_from_an_unverified_peer() {
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
     let cases = [
@@ -1141,7 +1172,8 @@ fn an_agent_chat_sent_by_a_peer_is_never_trusted_by_own_subtree() {
     assert_eq!(main_commit(&repo), before);
     block_on(repo.abandon_now(&change_id, start())).unwrap();
 
-    // A peer's `land` of an agent's change, claiming the chat in its request, waits too.
+    // A peer's `land` of an agent's change, claiming the chat in its request, waits too: the host
+    // answers a verified window as soon as the landing waits, and the landing goes on there.
     let edit = rename_edit(&loaded, &Author::agent("agent"));
     let started = block_on(repo.quick_edit(edit, None, start())).unwrap();
     let command = RepoCommand::Land {
@@ -1155,26 +1187,16 @@ fn an_agent_chat_sent_by_a_peer_is_never_trusted_by_own_subtree() {
     let command: RepoCommand =
         serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap();
     let boundary = HostBoundary::new(repo.clone());
-    block_on(async {
-        let mut landing = boundary
-            .accept_now(command, &window, start())
-            .boxed()
-            .fuse();
-        loop {
-            futures::select! {
-                result = landing => panic!("the peer's land ended before it waited: {result:?}"),
-                next = events.next() => {
-                    let (id, event) = next.expect("the landing events");
-                    if id == started.change_id
-                        && matches!(&event, LandingEvent::Waiting { reason, .. } if reason.contains("unknown chat"))
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        repo.abandon_now(&started.change_id, start()).await.unwrap();
-        landing.await.unwrap();
+    let reply = block_on(boundary.accept_now(command, &window, start())).unwrap();
+    let RepoReply::Waiting { change_id, reason } = reply else {
+        panic!("the peer's land did not wait: {reply:?}");
+    };
+    assert_eq!(change_id, started.change_id);
+    assert!(reason.starts_with("waiting for approval"), "{reason}");
+    assert!(reason.contains("unknown chat"), "{reason}");
+    block_on(repo.abandon_now(&started.change_id, start())).unwrap();
+    until_landing_event(&mut events, &started.change_id, |event| {
+        matches!(event, LandingEvent::Ended { .. })
     });
     assert_eq!(main_commit(&repo), before);
 }

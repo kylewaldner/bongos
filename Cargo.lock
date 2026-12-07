@@ -2046,7 +2046,9 @@ dependencies = [
  "assets",
  "audio",
  "bongos_app",
+ "bongos_approvals",
  "bongos_avy",
+ "bongos_buffers",
  "bongos_builder",
  "bongos_chat",
  "bongos_chat_model",
@@ -2069,6 +2071,8 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_navigation",
  "bongos_net",
+ "bongos_notes",
+ "bongos_notion",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -2196,6 +2200,7 @@ dependencies = [
  "telemetry",
  "telemetry_events",
  "tempfile",
+ "terminal",
  "terminal_view",
  "theme",
  "theme_extension",
@@ -2244,6 +2249,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_approvals"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bongos_approvals_model",
+ "bongos_confine",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work_model",
+ "chrono",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "libc",
+ "log",
+ "paths",
+ "ring",
+ "sandbox",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "sqlez",
+ "tempfile",
+ "thiserror 2.0.17",
+ "toml 0.8.23",
+ "util",
+]
+
+[[package]]
+name = "bongos_approvals_model"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures 0.3.32",
+ "ring",
+ "thiserror 2.0.17",
+]
+
+[[package]]
 name = "bongos_avy"
 version = "0.1.0"
 dependencies = [
@@ -2265,6 +2312,34 @@ dependencies = [
 
 [[package]]
 name = "bongos_avy_model"
+version = "0.1.0"
+
+[[package]]
+name = "bongos_buffers"
+version = "0.1.0"
+dependencies = [
+ "bongos_buffers_model",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_navigation",
+ "command_palette_hooks",
+ "editor",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "bongos_buffers_model"
 version = "0.1.0"
 
 [[package]]
@@ -2443,6 +2518,7 @@ name = "bongos_emacs"
 version = "0.1.0"
 dependencies = [
  "bongos_emacs_model",
+ "bongos_languages",
  "bongos_minibuffer",
  "collections",
  "command_palette_hooks",
@@ -2467,6 +2543,7 @@ dependencies = [
  "tree-sitter-rust",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -3016,6 +3093,105 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_notes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_emacs",
+ "bongos_emacs_model",
+ "bongos_minibuffer",
+ "bongos_notes_model",
+ "bongos_project_repo",
+ "bongos_work",
+ "bongos_work_model",
+ "chrono",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "multi_buffer",
+ "project",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "bongos_notes_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_work_model",
+ "chrono",
+ "serde",
+ "tempfile",
+ "toml 0.8.23",
+ "url",
+]
+
+[[package]]
+name = "bongos_notion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_notes_model",
+ "bongos_notion_model",
+ "bongos_work",
+ "bongos_work_model",
+ "chrono",
+ "command_palette_hooks",
+ "credentials_provider",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "log",
+ "menu",
+ "project",
+ "release_channel",
+ "semver",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "thiserror 2.0.17",
+ "ui",
+ "workspace",
+ "zed_actions",
+ "zed_credentials_provider",
+]
+
+[[package]]
+name = "bongos_notion_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_notes_model",
+ "bongos_work_model",
+ "futures 0.3.32",
+ "hex",
+ "pulldown-cmark 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.17",
+ "toml 0.8.23",
+ "url",
+]
+
+[[package]]
 name = "bongos_pools"
 version = "0.1.0"
 dependencies = [
@@ -3073,6 +3249,7 @@ name = "bongos_project_profile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_confine",
  "bongos_emacs",
  "bongos_engine_host",
  "bongos_lanes",
@@ -3132,6 +3309,7 @@ name = "bongos_project_repo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_project_repo_model",
  "bongos_work_model",
@@ -3443,6 +3621,8 @@ name = "bongos_work"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
+ "bongos_approvals_model",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -15482,8 +15662,10 @@ dependencies = [
  "agent_skills",
  "anyhow",
  "audio",
+ "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
+ "bongos_notion",
  "bongos_pools",
  "bongos_unattended_model",
  "bongos_work",
