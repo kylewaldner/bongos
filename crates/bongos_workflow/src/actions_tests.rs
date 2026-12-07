@@ -198,7 +198,7 @@ fn set_unattended(cx: &mut TestAppContext, enabled: bool) {
 }
 
 #[gpui::test]
-async fn the_tool_policy_command_is_hidden_until_unattended_runs_are_on(cx: &mut TestAppContext) {
+async fn the_tool_policy_command_is_shown_while_unattended_runs_are_on(cx: &mut TestAppContext) {
     cx.update(|cx| command_palette_hooks::init(cx));
     use_default_settings(cx);
     cx.update(crate::init_palette);
@@ -207,7 +207,9 @@ async fn the_tool_policy_command_is_hidden_until_unattended_runs_are_on(cx: &mut
         !NAMES.contains(&name),
         "it is not among the always-shown actions"
     );
-    assert!(palette_hidden(name, cx), "hidden by default");
+    assert!(!palette_hidden(name, cx), "shown by default");
+    set_unattended(cx, false);
+    assert!(palette_hidden(name, cx), "hidden with unattended runs off");
     set_unattended(cx, true);
     assert!(!palette_hidden(name, cx), "shown with unattended runs on");
     set_enabled(cx, false);

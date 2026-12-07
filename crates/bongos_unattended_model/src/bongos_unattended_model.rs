@@ -6,6 +6,7 @@ pub mod enforcement;
 pub mod env;
 pub mod history;
 pub mod hook;
+pub mod layers;
 pub mod ledger;
 pub mod node_policy;
 pub mod policy;

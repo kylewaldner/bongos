@@ -93,7 +93,7 @@ impl Default for WorkflowsSettings {
                 claude_state_paths: vec!["~/.claude".to_string()],
                 codex_state_paths: vec!["~/.codex".to_string()],
             },
-            env_waits: false,
+            env_waits: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -160,7 +160,7 @@ impl Settings for WorkflowsSettings {
                 .unattended_runs
                 .as_ref()
                 .and_then(|unattended| unattended.enabled)
-                .unwrap_or(false),
+                .unwrap_or(true),
             usage_limit_patterns: content
                 .unattended_runs
                 .as_ref()

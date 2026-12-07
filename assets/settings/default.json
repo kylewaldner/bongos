@@ -3119,7 +3119,7 @@
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.
-    "enabled": false,
+    "enabled": true,
     // Whether a project's runs are unattended unless the project says otherwise.
     "runs_unattended": true,
     "wait": {

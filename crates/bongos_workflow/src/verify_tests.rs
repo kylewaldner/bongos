@@ -738,6 +738,16 @@ fn verify_with_the_setting_off_or_no_check_the_end_is_unchanged(cx: &mut TestApp
     let world = World::new();
     let checks = Checks::register(cx);
     let linked = super::task_link_tests::linked(&world, auto_runner(), cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.unattended_runs.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    let mut settings = world.settings();
+    settings.env_waits = false;
+    linked.engine.lifecycle().set_settings(settings);
     let run = linked.start(StartRequest::new(LEAF), cx);
     linked.drive(cx);
     linked.approve(&run, MERGE_GATE, cx);

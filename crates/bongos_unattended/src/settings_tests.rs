@@ -6,12 +6,12 @@ use settings::{Settings as _, SettingsStore};
 use crate::UnattendedRunsSettings;
 
 #[gpui::test]
-fn the_default_settings_leave_unattended_runs_off(cx: &mut TestAppContext) {
+fn the_default_settings_turn_unattended_runs_on(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         crate::init(cx);
-        assert!(!UnattendedRunsSettings::get_global(cx).enabled);
+        assert!(UnattendedRunsSettings::get_global(cx).enabled);
     });
 }
 
@@ -65,6 +65,7 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
             Box::new(crate::decision_command::Accept),
             Box::new(crate::decision_command::Overturn),
             Box::new(crate::progress_report::ProgressReport),
+            Box::new(crate::routing_command::AddTable),
         ];
         commands
             .iter()
@@ -78,9 +79,9 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
         command_palette_hooks::init(cx);
         crate::init(cx);
         crate::init_palette(cx);
-        assert_eq!(hidden(cx), vec![true; 6]);
+        assert_eq!(hidden(cx), vec![false; 7]);
     });
-    for (enabled, hidden_now) in [(true, false), (false, true)] {
+    for (enabled, hidden_now) in [(false, true), (true, false)] {
         cx.update(|cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |content| {
@@ -88,6 +89,6 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
                 });
             });
         });
-        cx.update(|cx| assert_eq!(hidden(cx), vec![hidden_now; 6]));
+        cx.update(|cx| assert_eq!(hidden(cx), vec![hidden_now; 7]));
     }
 }
