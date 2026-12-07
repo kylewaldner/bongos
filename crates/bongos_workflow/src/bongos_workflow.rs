@@ -55,6 +55,7 @@ pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+pub mod workflow_tests;
 pub mod worktrees;
 
 use ::settings::Settings as _;

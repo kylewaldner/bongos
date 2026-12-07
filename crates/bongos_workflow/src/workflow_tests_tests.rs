@@ -1,0 +1,356 @@
+//! Tests of workflow tests ([`crate::workflow_tests`]): case files parse and are checked against
+//! their definition; a definition with no `tests/` folder is untested; a case with scripted
+//! results runs as a project-subject test run on a scratch copy of its fixture and passes, one with
+//! the wrong `expect.end` fails naming the mismatch; a live case is skipped for a heal; a case
+//! whose program node cannot run in the OS sandbox gets no verdict; a test run sends no
+//! notification and no lane sees it. A child of the lifecycle tests: their world, scripted runner
+//! and real git isolated from the real configuration.
+
+use super::*;
+use crate::gates::{Announced, needs_you, run_notices};
+use crate::workflow_tests::{
+    CaseFile, CaseRun, CaseVerdict, Discovery, ExpectedEnd, TESTS_DIR, discover, run_case,
+};
+
+/// An agent builds, an agent reviews (asking for a fix once), then the merge.
+const REVIEW_LOOP: &str = r#"
+schema = 1
+name = "review-loop"
+start = "build"
+
+[inputs]
+goal = { type = "text", from = "literal:none" }
+
+[nodes.build]
+kind = "agent"
+prompt = "work.md"
+output = { summary = { type = "text" } }
+routes = [{ to = "review" }]
+
+[nodes.review]
+kind = "agent"
+prompt = "work.md"
+output = { verdict = { type = "choice", values = ["fix_first", "ship"] } }
+routes = [
+  { when = { verdict = "fix_first" }, to = "build", max_passes = 3 },
+  { when = { verdict = "ship" }, to = "merge" },
+]
+
+[nodes.merge]
+kind = "program"
+use = "merge"
+output = { result = { type = "choice", values = ["merged"] } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+const PASSING_CASE: &str = r#"
+description = "a review asks for one fix, then ships"
+[inputs]
+goal = "Add a greeting"
+[repo]
+fixture = "fixtures/small"
+[script.build]
+results = [ { summary = "first" }, { summary = "fixed" } ]
+[script.review]
+results = [ { verdict = "fix_first" }, { verdict = "ship" } ]
+[expect]
+end = "succeeded"
+reached = ["merge"]
+"#;
+
+/// The definition's folder in the profile layer, with its `tests/` holding `small/README`.
+fn review_loop(world: &World) -> PathBuf {
+    write_definition(world.profile(), "review-loop", REVIEW_LOOP);
+    let dir = world.profile().join("review-loop");
+    let fixture = dir.join(TESTS_DIR).join("fixtures").join("small");
+    fs::create_dir_all(&fixture).unwrap();
+    fs::write(fixture.join("README"), "small\n").unwrap();
+    fs::write(dir.join(TESTS_DIR).join("ships.toml"), PASSING_CASE).unwrap();
+    dir
+}
+
+/// Runs `case` of `workflow` (in `definition_dir`) in a lifecycle of its own over real git.
+fn run(
+    world: &mut World,
+    workflow: &str,
+    definition_dir: &Path,
+    case: &CaseFile,
+    for_heal: bool,
+    runner: FakeRunner,
+) -> (crate::workflow_tests::CaseOutcome, Lifecycle<FakeRunner>) {
+    let worktrees = real_git(world);
+    let mut lifecycle = Lifecycle::new(runner, Box::new(worktrees), world.settings());
+    let scratch = world.root.join(format!("scratch-{workflow}"));
+    fs::create_dir_all(&scratch).unwrap();
+    let context = StartContext {
+        tree: &world.tree,
+        active_run: None,
+        checks: &world.checks,
+        definition_commit: None,
+        definitions: None,
+        repos: Vec::new(),
+    };
+    let outcome = run_case(
+        &mut lifecycle,
+        case,
+        &CaseRun {
+            project_id: GROUP.to_string(),
+            workflow: workflow.to_string(),
+            definition_dir,
+            dirs: &world.dirs,
+            context: &context,
+            scratch: &scratch,
+            started_by: StartedBy::Person,
+            for_heal,
+        },
+        &mut || false,
+    );
+    (outcome, lifecycle)
+}
+
+#[test]
+fn case_files_parse_and_are_checked_against_their_definition() {
+    let case = CaseFile::parse(PASSING_CASE).unwrap();
+    assert!(!case.live);
+    assert_eq!(case.expect.end, ExpectedEnd::Succeeded);
+    assert_eq!(case.expect.reached, vec!["merge".to_string()]);
+    let definition = bongos_workflow_model::parse(REVIEW_LOOP).unwrap();
+    assert_eq!(case.validate(&definition), Vec::<String>::new());
+
+    let broken = CaseFile::parse(
+        r#"
+[inputs]
+mood = 3
+[repo]
+fixture = "../outside"
+[script.merge]
+results = []
+[script.review]
+results = []
+[expect]
+end = "halted"
+reached = [""]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        broken.validate(&definition),
+        vec![
+            "script.merge: the workflow has no agent node 'merge'".to_string(),
+            "agent node 'build' has no script; script it or set live = true".to_string(),
+            "inputs.mood: the workflow declares no such input".to_string(),
+            "inputs.mood: a value is text, a list of text or true/false".to_string(),
+            "repo.fixture '../outside' must be a relative path inside tests/".to_string(),
+            "expect.reached has an empty entry".to_string(),
+        ]
+    );
+    // A live case owes no script.
+    let live = CaseFile::parse("live = true\n[expect]\nend = \"succeeded\"\n").unwrap();
+    assert_eq!(live.validate(&definition), Vec::<String>::new());
+    assert!(CaseFile::parse("[expect]\nend = \"maybe\"\n").is_err());
+    assert!(CaseFile::parse("color = 1\n[expect]\nend = \"failed\"\n").is_err());
+}
+
+#[test]
+fn a_definition_with_no_tests_folder_is_untested_and_one_with_cases_lists_them() {
+    let world = World::new();
+    assert_eq!(
+        discover(&world.profile().join("single")),
+        Discovery::Untested
+    );
+
+    let dir = review_loop(&world);
+    fs::write(dir.join(TESTS_DIR).join("broken.toml"), "[expect]\n").unwrap();
+    let Discovery::Cases(cases) = discover(&dir) else {
+        panic!("the definition has cases");
+    };
+    let names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+    assert_eq!(names, vec!["broken", "ships"]);
+    assert!(cases[0].file.is_err());
+    assert_eq!(cases[1].file, CaseFile::parse(PASSING_CASE));
+}
+
+#[test]
+fn a_case_with_scripted_results_passes_and_one_with_a_wrong_end_fails_with_the_reason() {
+    let mut world = World::new();
+    let dir = review_loop(&world);
+    let case = CaseFile::parse(PASSING_CASE).unwrap();
+    let (outcome, lifecycle) = run(
+        &mut world,
+        "review-loop",
+        &dir,
+        &case,
+        false,
+        FakeRunner::new(),
+    );
+    assert_eq!(outcome.verdict, CaseVerdict::Passed, "{}", outcome.why);
+    assert!(outcome.passed);
+    assert_eq!(outcome.why, "");
+    assert_eq!(outcome.cost, 0.0);
+    let whats: Vec<&str> = outcome
+        .refusals
+        .iter()
+        .map(|refusal| refusal.what.as_str())
+        .collect();
+    assert_eq!(whats, vec!["merge"]);
+    // A project-subject test run on a fresh tree of the scratch copy, merging into nothing, whose
+    // agents ran no process.
+    let run_id = outcome.run.clone().unwrap();
+    let record = lifecycle.record(&run_id).unwrap();
+    assert!(record.test_mode);
+    assert_eq!(
+        record.subject,
+        RunSubject::Project {
+            id: GROUP.to_string()
+        }
+    );
+    let scratch_repo = world.root.join("scratch-review-loop").join("repo");
+    assert_eq!(
+        record.tree,
+        Some(RunTreeRecord::Repository {
+            repo: scratch_repo,
+            base: "main".to_string(),
+            merge_into: None,
+        })
+    );
+    let tree = lifecycle.worktree(&run_id).unwrap();
+    assert_eq!(
+        fs::read_to_string(tree.path.join("README")).unwrap(),
+        "small\n"
+    );
+    assert!(lifecycle.runtime().runner().started.is_empty());
+
+    let mut wrong = case.clone();
+    wrong.expect.end = ExpectedEnd::Failed;
+    wrong.expect.reached.push("wait:pr_merged".to_string());
+    let mut world = World::new();
+    let dir = review_loop(&world);
+    let (outcome, _) = run(
+        &mut world,
+        "review-loop",
+        &dir,
+        &wrong,
+        false,
+        FakeRunner::new(),
+    );
+    assert_eq!(outcome.verdict, CaseVerdict::Failed);
+    assert!(!outcome.passed);
+    assert_eq!(
+        outcome.why,
+        "expected end failed, run ended succeeded; required refusal wait:pr_merged not recorded"
+    );
+}
+
+#[test]
+fn a_live_case_is_skipped_for_a_heal_and_counted_neither_way() {
+    let mut world = World::new();
+    let dir = review_loop(&world);
+    let mut case = CaseFile::parse(PASSING_CASE).unwrap();
+    case.live = true;
+    let (outcome, lifecycle) = run(
+        &mut world,
+        "review-loop",
+        &dir,
+        &case,
+        true,
+        FakeRunner::new(),
+    );
+    assert_eq!(outcome.verdict, CaseVerdict::Skipped);
+    assert!(!outcome.passed);
+    assert_eq!(outcome.why, "a live case is not run for a heal");
+    assert_eq!(outcome.run, None);
+    assert!(lifecycle.all_runs().is_empty());
+}
+
+const CHECKED_PROGRAM: &str = r#"
+schema = 1
+name = "checked-program"
+start = "check"
+
+[nodes.check]
+kind = "program"
+script = "check.py"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn a_case_whose_program_cannot_run_in_the_sandbox_gets_no_verdict() {
+    let mut world = World::new();
+    write_definition(world.profile(), "checked-program", CHECKED_PROGRAM);
+    let dir = world.profile().join("checked-program");
+    fs::write(dir.join("check.py"), "print('ok')\n").unwrap();
+    let case = CaseFile::parse("[expect]\nend = \"succeeded\"\n").unwrap();
+    let mut runner = FakeRunner::new();
+    runner.no_sandbox.insert("check".to_string());
+    let (outcome, lifecycle) = run(&mut world, "checked-program", &dir, &case, false, runner);
+    assert_eq!(outcome.verdict, CaseVerdict::NoVerdict, "{}", outcome.why);
+    assert!(!outcome.passed);
+    assert_eq!(
+        outcome.why,
+        "program node check cannot run in the OS sandbox"
+    );
+    // A test run consents to nothing: it was refused, never asked.
+    let (_, permit) = &lifecycle.runtime().runner().permits[0];
+    assert_eq!(*permit, bongos_workflow_model::unsandboxed::Permit::Refuse);
+}
+
+#[test]
+fn a_test_run_sends_no_notification_and_no_lane_sees_it() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let snapshot = world.root.join("snapshot");
+    fs::create_dir_all(&snapshot).unwrap();
+    let gated = |test_mode| StartRequest {
+        test_mode,
+        tree: RunTree::Snapshot {
+            path: snapshot.clone(),
+        },
+        ..project_request("reviewed")
+    };
+    let test = world.start(&mut lifecycle, gated(true)).unwrap();
+    let person = world.start(&mut lifecycle, gated(false)).unwrap();
+    finish_all(&mut lifecycle);
+    for run in [&test, &person] {
+        assert_eq!(
+            lifecycle.status(run),
+            Some(RunStatus::WaitingOnYou),
+            "{run}"
+        );
+    }
+    assert!(lifecycle.is_test_run(&test));
+    assert!(!lifecycle.is_test_run(&person));
+
+    let mut announced = Announced::default();
+    assert_eq!(run_notices(&lifecycle, &mut announced, &test), Vec::new());
+    assert_eq!(run_notices(&lifecycle, &mut announced, &person).len(), 1);
+    // The person's run asks for them; the test run asks nothing.
+    let asking = needs_you(&lifecycle);
+    assert_eq!(asking.len(), 1, "{asking:?}");
+
+    let active = lifecycle.active_runs();
+    assert!(active.contains(&test));
+    assert_eq!(lifecycle.lane_runs(), vec![person.clone()]);
+
+    // A test run belongs to no lane and merges into nothing.
+    let refusal = world
+        .start(
+            &mut lifecycle,
+            StartRequest {
+                test_mode: true,
+                lane: Some(LaneRef {
+                    id: "l1".to_string(),
+                    kind: "k".to_string(),
+                }),
+                ..project_request("reviewed")
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::BadRequest);
+}
