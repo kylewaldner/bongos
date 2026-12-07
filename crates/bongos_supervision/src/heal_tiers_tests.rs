@@ -79,7 +79,7 @@ fn a_declared_tier_passes() {
         .with("workflows/build/workflow.toml", &definition("standard"))
         .with(
             "project.toml",
-            "[heal]\ntriage_tier = \"light\"\nfix_tier = \"standard\"\n[heal]\nenabled = true\n\n[heal.review]\ntier = \"light\"\n",
+            "[heal]\nenabled = true\ntriage_tier = \"light\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"light\"\n",
         );
     assert!(
         problems(
@@ -89,6 +89,72 @@ fn a_declared_tier_passes() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn the_declared_tier_fixture_is_valid_toml_and_is_read() {
+    let valid = "[heal]\nenabled = true\ntriage_tier = \"light\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"light\"\n";
+    assert!(valid.parse::<toml::Table>().is_ok());
+    let tree = MapTree::default().with(TABLE, ROUTING);
+    for (key, line) in [
+        (
+            "triage",
+            "triage_tier = \"nope\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"light\"\n",
+        ),
+        (
+            "fix",
+            "triage_tier = \"light\"\nfix_tier = \"nope\"\n\n[heal.review]\ntier = \"light\"\n",
+        ),
+        (
+            "review",
+            "triage_tier = \"light\"\nfix_tier = \"standard\"\n\n[heal.review]\ntier = \"nope\"\n",
+        ),
+    ] {
+        let tree = MapTree(tree.0.clone())
+            .with("project.toml", &format!("[heal]\nenabled = true\n{line}"));
+        assert_eq!(
+            problems(&tree, &["project.toml"], true),
+            vec!["heal tier nope is not in routing/routing.toml".to_string()],
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_project_review_tier_the_table_lacks_fails() {
+    let tree = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal]\ntriage_tier = \"light\"\n\n[heal.review]\ntier = \"undeclared\"\n",
+    );
+    assert_eq!(
+        problems(&tree, &["project.toml"], true),
+        vec!["heal tier undeclared is not in routing/routing.toml".to_string()]
+    );
+}
+
+#[test]
+fn a_declared_per_workflow_tier_passes_and_each_workflow_is_checked_alone() {
+    let declared = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal.workflow.build]\nfix_tier = \"standard\"\n[heal.workflow.other]\ntriage_tier = \"light\"\n",
+    );
+    assert!(problems(&declared, &["project.toml"], true).is_empty());
+    let other_bad = MapTree::default().with(TABLE, ROUTING).with(
+        "project.toml",
+        "[heal.workflow.build]\nfix_tier = \"standard\"\n[heal.workflow.other]\ntriage_tier = \"tiny\"\n",
+    );
+    assert_eq!(
+        problems(&other_bad, &["project.toml"], true),
+        vec!["heal tier tiny is not in routing/routing.toml".to_string()]
+    );
+}
+
+#[test]
+fn the_check_is_named_and_runs_in_the_queue() {
+    use bongos_project_repo::{CheckPhase, LandingCheck as _};
+    let check = HealTiers::new();
+    assert_eq!(check.name(), crate::HEAL_TIERS_CHECK);
+    assert!(matches!(check.phase(), CheckPhase::InQueue));
 }
 
 #[test]
