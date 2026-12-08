@@ -18,7 +18,8 @@ use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, KeptCopy, LOG_PREFIX, kept_key};
 use bongos_supervision_model::heal_run::{HealEnding, TRIAGE_NODE, fix_results, review_results};
 use bongos_supervision_model::notes::{
-    HealRecord, NotesEntry, append, compact, entry_from_heal, parse, render, rounds_from_results,
+    HealRecord, Notes, NotesEntry, append, compact, entry_from_heal, parse, render,
+    rounds_from_results,
 };
 use bongos_supervision_model::router_delivery::format_time;
 use bongos_supervision_model::snapshot::Timestamp;
@@ -279,13 +280,27 @@ impl Coordinator {
         name: &str,
         entry: NotesEntry,
     ) -> Result<u32, String> {
+        let run = heal.run.clone();
+        self.land_notes_with(learning, heal, name, move |notes| {
+            append(&notes, entry, &run, None)
+        })
+    }
+
+    /// [`Self::land_notes`] with `edit` making the new notes from master's.
+    pub(crate) fn land_notes_with(
+        &self,
+        learning: &Arc<dyn HealLearning>,
+        heal: &ActiveHeal,
+        name: &str,
+        edit: impl FnOnce(Notes) -> Notes,
+    ) -> Result<u32, String> {
         let project = self.project();
         let effective = self.seams.bounds.effective(project, &heal.workflow);
         let path = notes_file(&effective, &heal.workflow);
         let master = learning.master_notes(project, &path)?;
         let notes = parse(master.as_deref().unwrap_or_default(), &heal.workflow);
         let max_lines = effective.notes_max_lines.value as usize;
-        let notes = compact(&append(&notes, entry, &heal.run, None), max_lines);
+        let notes = compact(&edit(notes), max_lines);
         let text = render(&notes);
         let mut author = Author::healer("healer");
         author.run = Some(heal.run.clone());

@@ -121,11 +121,11 @@ pub struct CoordinatorSeams {
 /// The rows the coordinator decides from.
 #[derive(Default)]
 pub(crate) struct State {
-    paused: bool,
+    pub(crate) paused: bool,
     switches: BTreeMap<String, bool>,
     pub(crate) lines: BTreeMap<String, HealLine>,
     pub(crate) active: BTreeMap<String, ActiveHeal>,
-    queue: BTreeMap<String, Vec<(u64, QueueItem)>>,
+    pub(crate) queue: BTreeMap<String, Vec<(u64, QueueItem)>>,
     streaks: BTreeMap<String, Streak>,
     counts: BTreeMap<String, u32>,
     ended: BTreeSet<String>,
@@ -227,6 +227,8 @@ pub struct Coordinator {
     pub(crate) clock: Clock,
     /// Reads the notes from master and attaches them to a failure; none: nothing is filed.
     pub(crate) learning: Option<Arc<dyn crate::heal_notes::HealLearning>>,
+    /// Lists and abandons the healer's working copies at a restart; none: none is touched.
+    pub(crate) recovery: Option<Arc<dyn crate::heal_recovery::HealRecovery>>,
     /// Serializes the passes: the rows are read, decided on and written under it.
     pass: Mutex<()>,
 }
@@ -244,6 +246,7 @@ impl Coordinator {
             seams,
             clock,
             learning: None,
+            recovery: None,
             pass: Mutex::new(()),
         }
     }
@@ -858,7 +861,7 @@ impl Coordinator {
 
     /// Releases the first queued item of `workflow` (decided like a new trigger), committing
     /// `ops` with it; with nothing queued, only `ops` are committed.
-    fn release_next(
+    pub(crate) fn release_next(
         &self,
         state: &State,
         workflow: &str,

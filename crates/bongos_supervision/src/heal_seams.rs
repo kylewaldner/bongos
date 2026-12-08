@@ -26,6 +26,8 @@ pub struct RunFacts {
     pub waits_on: Option<String>,
     /// The lane whose job the run is (`build-1`); `None` for a hand-started run.
     pub lane: Option<String>,
+    /// The run's status now; `None` when it is not known.
+    pub status: Option<bongos_workflow::RunStatus>,
 }
 
 /// Looks up a run.

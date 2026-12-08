@@ -22,16 +22,16 @@ use crate::heal_rerun::{RESTART_OFFER, RerunCommit, RetryRefusal};
 use crate::heal_seams::RunFacts;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, StateWriterHealStore, json_of};
 
-const LANDED: &str = "abc";
-const LANE: &str = "build-1";
-const OTHER_KEY: &str = "definition:node output invalid:check";
+pub(crate) const LANDED: &str = "abc";
+pub(crate) const LANE: &str = "build-1";
+pub(crate) const OTHER_KEY: &str = "definition:node output invalid:check";
 
 fn lane_id() -> LaneId {
     LaneId::new("build", 1)
 }
 
 /// The lanes' record of `build-1`, whose job is `run` on `commit`.
-fn lane_record(run: &str, commit: &str) -> LaneRecord {
+pub(crate) fn lane_record(run: &str, commit: &str) -> LaneRecord {
     let mut record = LaneRecord::new(&lane_id(), LaneState::Halted);
     record.job = Some(JobRecord {
         run_id: run.to_string(),
@@ -56,7 +56,7 @@ fn run_facts(lane: Option<&str>) -> RunFacts {
 
 /// A heal whose landing was requested, with `rerun` on and master at `LANDED`; `r1` is the job
 /// of lane `build-1` (or hand-started), whose record says it runs on `c0`.
-fn landing_with_rerun(lane: Option<&str>) -> (Fixture, String) {
+pub(crate) fn landing_with_rerun(lane: Option<&str>) -> (Fixture, String) {
     let (fixture, heal_id) = requested(false);
     *fixture.bounds.rerun.lock().unwrap() = true;
     *fixture.roll.master.lock().unwrap() = Some(LANDED.into());
@@ -65,7 +65,7 @@ fn landing_with_rerun(lane: Option<&str>) -> (Fixture, String) {
     (fixture, heal_id)
 }
 
-fn landed(fixture: &Fixture) -> HealEnd {
+pub(crate) fn landed(fixture: &Fixture) -> HealEnd {
     event(
         fixture,
         LandingEvent::Landed {
@@ -74,18 +74,18 @@ fn landed(fixture: &Fixture) -> HealEnd {
     )
 }
 
-fn roll_lane(fixture: &Fixture) -> Option<LaneCommit> {
+pub(crate) fn roll_lane(fixture: &Fixture) -> Option<LaneCommit> {
     fixture
         .store
         .json(ROLL_NAMESPACE, &lane_key(LANE))
         .map(|json| LaneCommit::from_json(&json).unwrap())
 }
 
-fn job_commit(fixture: &Fixture) -> Option<String> {
+pub(crate) fn job_commit(fixture: &Fixture) -> Option<String> {
     fixture.store.lane(LANE)?.job?.definition_commit
 }
 
-fn reruns(fixture: &Fixture) -> Vec<String> {
+pub(crate) fn reruns(fixture: &Fixture) -> Vec<String> {
     told(fixture)
         .into_iter()
         .filter(|line| line.starts_with("retry_fresh_at"))
