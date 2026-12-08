@@ -701,13 +701,13 @@ fn the_heal_hooks_follow_the_supervision_setting(cx: &mut TestAppContext) {
         cx.set_global(store);
         crate::install_with_switch(cx).1
     });
-    assert!(!switch.on());
+    assert!(switch.on());
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.supervision.get_or_insert_default().enabled = Some(true);
+                content.supervision.get_or_insert_default().enabled = Some(false);
             });
         });
     });
-    assert!(switch.on());
+    assert!(!switch.on());
 }

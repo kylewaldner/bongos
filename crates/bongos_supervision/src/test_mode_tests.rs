@@ -109,6 +109,11 @@ fn registration_waits_for_supervision_to_be_enabled(cx: &mut TestAppContext) {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         crate::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.supervision.get_or_insert_default().enabled = Some(false);
+            });
+        });
         register_test_mode_rules(None, cx).unwrap();
         assert!(TestModeRules::rules(cx).is_empty());
         cx.update_global::<SettingsStore, _>(|store, cx| {

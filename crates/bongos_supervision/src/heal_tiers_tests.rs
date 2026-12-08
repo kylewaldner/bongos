@@ -232,12 +232,12 @@ fn the_settings_observer_updates_the_shared_values(cx: &mut TestAppContext) {
         cx.set_global(store);
         crate::install(cx)
     });
-    assert!(!check.enabled());
+    assert!(check.enabled());
     assert_eq!(check.table(), TABLE);
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.supervision.get_or_insert_default().enabled = Some(true);
+                content.supervision.get_or_insert_default().enabled = Some(false);
                 content
                     .unattended_runs
                     .get_or_insert_default()
@@ -247,12 +247,12 @@ fn the_settings_observer_updates_the_shared_values(cx: &mut TestAppContext) {
             });
         });
     });
-    assert!(check.enabled());
+    assert!(!check.enabled());
     assert_eq!(check.table(), "tiers.toml");
 }
 
 #[gpui::test]
-fn the_default_settings_leave_supervision_off(cx: &mut TestAppContext) {
+fn the_default_settings_turn_supervision_on_and_healing_off(cx: &mut TestAppContext) {
     use settings::Settings as _;
 
     cx.update(|cx| {
@@ -260,7 +260,8 @@ fn the_default_settings_leave_supervision_off(cx: &mut TestAppContext) {
         cx.set_global(store);
         crate::init(cx);
         let settings = crate::SupervisionSettings::get_global(cx);
-        assert!(!settings.enabled);
+        assert!(settings.enabled);
+        assert!(!settings.heal.overrun_cancel);
         assert!(!settings.heal.enabled);
         assert_eq!(settings.heal.max_per_job, 3);
         assert_eq!(settings.heal.notes_path, "healing/{workflow}.md");
