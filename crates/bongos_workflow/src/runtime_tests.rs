@@ -1178,7 +1178,7 @@ fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
         .unwrap();
     runtime.tick();
     let state = runtime.state(&run_id(1)).unwrap();
-    let (end, failure) = state.ended.clone().unwrap();
+    let (end, failure) = state.ended.unwrap();
     assert_eq!(end, EndState::Failed);
     let failure = failure.unwrap();
     assert_eq!(failure.reason, FailureReason::Stalled);
