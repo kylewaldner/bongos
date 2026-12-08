@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""A stand-in for the GitHub CLI (`gh`) for smoke runs (standard library only).
+
+review.gh_command points at this file. It answers the calls Review mode makes (`auth status`,
+the GraphQL reads of a pull request and of its review threads, the REST pulls lists of a stack read,
+and the writes: a thread reply, a resolve, a new review thread, a pull request comment and a
+submitted review) for the repository acme/billing, with canned data:
+
+  #412  Round invoice line amounts      invoice-rounding-1 on main                 all checks passed
+  #418  Round invoice totals half-even  invoice-rounding-2 on invoice-rounding-1   5 of 6 checks passed
+  #421  Show rounding mode on the...    invoice-rounding-3 on invoice-rounding-2   a draft, 2 of 6 checks
+  #405  Fix tax rounding for EU invoices tax-rounding on main                      all checks passed
+
+#418 is stacked on #412 and has four review threads (open, outdated, and two resolved).
+
+Environment:
+  FAKE_GH_DIR  where the log (fake-gh.log), the state (fake-gh-state.json) and the markers live
+  FAKE_GH_SRC  the directory of the local "remote": <FAKE_GH_SRC>/acme/billing.git. The head of a
+               pull request is read from its refs/pull/<n>/head there on every call, so moving that
+               ref moves the head the fake reports.
+
+Markers in FAKE_GH_DIR, checked on every call:
+  logged-out   every call fails the way a logged-out gh does
+  offline      every call fails the way a gh with no network does
+
+Every write is logged as one line in FAKE_GH_DIR/fake-gh.log, never read from a marker:
+  comment <n> <path>:<line> <side> <first line of the body>   (a new review thread)
+  pr-comment <n> <first line of the body>
+  reply <thread id> <first line of the body>
+  resolve <thread id> / unresolve <thread id>
+  review <n> <EVENT> commit=<sha> body=<the body on one line>
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+
+OWNER, REPO = "acme", "billing"
+BASE_URL = "https://github.com/%s/%s" % (OWNER, REPO)
+DIR = os.environ.get("FAKE_GH_DIR", ".")
+SRC = os.environ.get("FAKE_GH_SRC", ".")
+LOG = os.path.join(DIR, "fake-gh.log")
+STATE = os.path.join(DIR, "fake-gh-state.json")
+NOW = datetime.datetime.now(datetime.timezone.utc)
+
+ROUNDING = "billing/src/main/kotlin/com/acme/billing/InvoiceRounding.kt"
+
+PRS = {
+    412: dict(title="Round invoice line amounts", head="invoice-rounding-1", base="main",
+              author="Mara", draft=False, checks=(6, 0), labels=["billing"], reviewers=["Priya"],
+              issues=[], body="Rounds each invoice line to cents."),
+    418: dict(title="Round invoice totals half-even", head="invoice-rounding-2",
+              base="invoice-rounding-1", author="Mara Lindt", draft=False, checks=(5, 1),
+              labels=["billing", "rounding"], reviewers=["Jonas", "Priya"], issues=[377],
+              body="Rounds invoice totals half-even per spec 4.2."),
+    421: dict(title="Show rounding mode on the invoice PDF", head="invoice-rounding-3",
+              base="invoice-rounding-2", author="Mara", draft=True, checks=(2, 4),
+              labels=["billing"], reviewers=[], issues=[],
+              body="Prints the rounding mode in the invoice footer."),
+    405: dict(title="Fix tax rounding for EU invoices", head="tax-rounding", base="main",
+              author="Jonas", draft=False, checks=(6, 0), labels=["tax"], reviewers=["Mara"],
+              issues=[], body="Taxes round per line for EU invoices."),
+}
+
+
+def ago(days):
+    return (NOW - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def fail(code, text):
+    sys.stderr.write(text + "\n")
+    sys.exit(code)
+
+
+def head_sha(number):
+    """The head of the pull request: the ref of the local remote, else a fixed fake sha."""
+    git_dir = os.path.join(SRC, OWNER, REPO + ".git")
+    out = subprocess.run(
+        ["git", "--git-dir", git_dir, "rev-parse", "--verify", "-q", "refs/pull/%d/head" % number],
+        capture_output=True, text=True,
+    )
+    sha = out.stdout.strip()
+    return sha if out.returncode == 0 and sha else "%040x" % number
+
+
+def load_state():
+    try:
+        with open(STATE) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {"resolved": {}, "threads": [], "replies": {}, "counter": 0}
+
+
+def save_state(state):
+    with open(STATE, "w") as handle:
+        json.dump(state, handle)
+
+
+def log(line):
+    with open(LOG, "a") as handle:
+        handle.write(line + "\n")
+
+
+def first_line(text):
+    return (text.strip().splitlines() or [""])[0]
+
+
+def comment(cid, author, body, days, viewer=False):
+    return {"id": cid, "author": {"login": author}, "body": body, "createdAt": ago(days),
+            "url": "%s/pull/418#discussion_%s" % (BASE_URL, cid), "viewerDidAuthor": viewer,
+            "diffHunk": "@@ -14,4 +14,5 @@ object InvoiceRounding"}
+
+
+def thread(tid, path, line, original, side, resolved, outdated, comments):
+    return {"id": tid, "isResolved": resolved, "isOutdated": outdated, "path": path, "line": line,
+            "startLine": None, "originalLine": original, "diffSide": side,
+            "comments": {"nodes": comments}}
+
+
+def threads_418(state):
+    tests = "billing/src/test/kotlin/com/acme/billing/InvoiceTotalsTest.kt"
+    totals = "billing/src/main/kotlin/com/acme/billing/InvoiceTotals.kt"
+    threads = [
+        thread("PRRT_outdated", ROUNDING, None, 16, "LEFT", False, True,
+               [comment("c1", "Priya", "use banker's rounding here, the ledger does", 3)]),
+        thread("PRRT_open", ROUNDING, 17, 17, "RIGHT", False, False,
+               [comment("c2", "Jonas", "does this cover tax lines too?", 2),
+                comment("c3", "Mara", "checking, one moment", 1)]),
+        thread("PRRT_resolved_test", tests, 22, 22, "RIGHT", True, False,
+               [comment("c4", "Jonas", "add a half-odd case", 3)]),
+        thread("PRRT_resolved_totals", totals, 12, 12, "RIGHT", True, False,
+               [comment("c5", "Priya", "name this helper after the spec", 4)]),
+    ]
+    for item in state["threads"]:
+        threads.append(item)
+    for item in threads:
+        if item["id"] in state["resolved"]:
+            item["isResolved"] = state["resolved"][item["id"]]
+        for extra in state["replies"].get(item["id"], []):
+            item["comments"]["nodes"].append(extra)
+    return threads
+
+
+def checks_nodes(passed, pending):
+    nodes = [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
+             for _ in range(passed)]
+    nodes += [{"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": None}
+              for _ in range(pending)]
+    return nodes
+
+
+def pr_json(number):
+    pr = PRS[number]
+    passed, pending = pr["checks"]
+    return {"data": {"repository": {"pullRequest": {
+        "title": pr["title"], "state": "OPEN", "isDraft": pr["draft"],
+        "author": {"login": pr["author"]}, "body": pr["body"],
+        "baseRefName": pr["base"], "headRefName": pr["head"], "headRefOid": head_sha(number),
+        "isCrossRepository": False,
+        "labels": {"nodes": [{"name": name} for name in pr["labels"]]},
+        "reviewRequests": {"nodes": [{"requestedReviewer": {"login": name}}
+                                     for name in pr["reviewers"]]},
+        "closingIssuesReferences": {"nodes": [{"number": n} for n in pr["issues"]]},
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+            "contexts": {"nodes": checks_nodes(passed, pending)}}}}]},
+    }}}}
+
+
+def pulls_list(key, value):
+    out = []
+    for number, pr in sorted(PRS.items()):
+        if pr[key] != value:
+            continue
+        out.append({"number": number, "title": pr["title"], "state": "open", "merged_at": None,
+                    "base": {"ref": pr["base"], "repo": {"owner": {"login": OWNER}, "name": REPO}},
+                    "head": {"ref": pr["head"]}})
+    return out
+
+
+def fields(args):
+    """The -f and -F fields of a gh api call."""
+    out = {}
+    for index, arg in enumerate(args):
+        if arg in ("-f", "-F") and index + 1 < len(args) and "=" in args[index + 1]:
+            key, value = args[index + 1].split("=", 1)
+            out[key] = value
+    return out
+
+
+def stdin_body():
+    return sys.stdin.read()
+
+
+def graphql(args):
+    values = fields(args)
+    query = values.get("query", "")
+    number = int(values.get("number", "0") or 0)
+    state = load_state()
+    if "reviewThreads" in query:
+        if number != 418:
+            nodes = []
+        else:
+            nodes = threads_418(state)
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
+    if "addPullRequestReviewThreadReply" in query:
+        body = stdin_body()
+        state["counter"] += 1
+        new = comment("r%d" % state["counter"], "kyle", body, 0, viewer=True)
+        state["replies"].setdefault(values["threadId"], []).append(new)
+        save_state(state)
+        log("reply %s %s" % (values["threadId"], first_line(body)))
+        return {"data": {"addPullRequestReviewThreadReply": {"comment": new}}}
+    if "unresolveReviewThread" in query:
+        state["resolved"][values["threadId"]] = False
+        save_state(state)
+        log("unresolve %s" % values["threadId"])
+        return {"data": {"unresolveReviewThread": {
+            "thread": {"id": values["threadId"], "isResolved": False}}}}
+    if "resolveReviewThread" in query:
+        state["resolved"][values["threadId"]] = True
+        save_state(state)
+        log("resolve %s" % values["threadId"])
+        return {"data": {"resolveReviewThread": {
+            "thread": {"id": values["threadId"], "isResolved": True}}}}
+    if number not in PRS:
+        fail(1, "GraphQL: Could not resolve to a PullRequest with the number of %d. (HTTP 404)" % number)
+    return pr_json(number)
+
+
+def rest(args):
+    values = fields(args)
+    method = "GET"
+    if "-X" in args:
+        method = args[args.index("-X") + 1]
+    endpoint = [a for a in args if a.startswith("repos/")]
+    if not endpoint:
+        fail(1, "fake-gh: unsupported call: %s" % " ".join(args))
+    path, _, query = endpoint[0].partition("?")
+    parts = path.split("/")
+    if method == "GET" and parts[-1] == "pulls":
+        params = dict(item.split("=", 1) for item in query.split("&") if "=" in item)
+        from urllib.parse import unquote
+        if "head" in params:
+            return pulls_list("head", unquote(params["head"]).split(":", 1)[-1])
+        return pulls_list("base", unquote(params.get("base", "")))
+    number = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+    state = load_state()
+    state["counter"] += 1
+    counter = state["counter"]
+    if parts[3:4] == ["pulls"] and parts[-1] == "comments":
+        body = stdin_body()
+        line = int(values["line"])
+        new = comment("n%d" % counter, "kyle", body, 0, viewer=True)
+        new["url"] = "%s/pull/%d#discussion_r%d" % (BASE_URL, number, 9000 + counter)
+        side = values.get("side", "RIGHT")
+        state["threads"].append(thread(
+            "PRRT_new_%d" % counter, values["path"], line, line, side, False, False, [new]))
+        save_state(state)
+        log("comment %d %s:%d %s %s" % (number, values["path"], line, side, first_line(body)))
+        return {"html_url": new["url"]}
+    if parts[3:4] == ["issues"] and parts[-1] == "comments":
+        body = stdin_body()
+        save_state(state)
+        log("pr-comment %d %s" % (number, first_line(body)))
+        return {"html_url": "%s/pull/%d#issuecomment-%d" % (BASE_URL, number, 7000 + counter)}
+    if parts[3:4] == ["pulls"] and parts[-1] == "reviews":
+        body = stdin_body()
+        save_state(state)
+        log("review %d %s commit=%s body=%s" % (
+            number, values.get("event", ""), values.get("commit_id", ""),
+            " / ".join(body.strip().splitlines())))
+        return {"html_url": "%s/pull/%d#pullrequestreview-%d" % (BASE_URL, number, 5000 + counter)}
+    fail(1, "fake-gh: unsupported call: %s" % " ".join(args))
+
+
+def main():
+    args = sys.argv[1:]
+    if os.path.exists(os.path.join(DIR, "logged-out")):
+        fail(1, "To get started with GitHub CLI, please run:  gh auth login")
+    if os.path.exists(os.path.join(DIR, "offline")):
+        fail(1, "error connecting to api.github.com")
+    if args[:2] == ["auth", "status"]:
+        print("github.com\n  Logged in to github.com account kyle (keyring)")
+        return
+    if args[:1] != ["api"]:
+        fail(1, "fake-gh: unsupported call: %s" % " ".join(args))
+    rest_args = args[1:]
+    if "graphql" in rest_args:
+        result = graphql(rest_args)
+    else:
+        result = rest(rest_args)
+    print(json.dumps(result))
+
+
+main()
