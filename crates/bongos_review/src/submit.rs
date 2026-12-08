@@ -101,6 +101,16 @@ pub fn verdict_label(verdict: Verdict) -> &'static str {
     }
 }
 
+/// The verdict `review: cycle verdict` picks after `verdict`: comment, approve, request changes,
+/// then comment again.
+pub fn next_verdict(verdict: Verdict) -> Verdict {
+    match verdict {
+        Verdict::Comment => Verdict::Approve,
+        Verdict::Approve => Verdict::RequestChanges,
+        Verdict::RequestChanges => Verdict::Comment,
+    }
+}
+
 /// The verdict as the question names it.
 fn verdict_phrase(verdict: Verdict) -> &'static str {
     match verdict {
@@ -157,7 +167,7 @@ impl RowBadge {
     pub fn label(self) -> &'static str {
         match self {
             RowBadge::Draft => "draft",
-            RowBadge::Checked => "agent-checked",
+            RowBadge::Checked => "checked",
             RowBadge::AgentChecked => "agent-checked",
             RowBadge::NotInDiff => "not in diff",
             RowBadge::Posted => "posted",
@@ -402,6 +412,11 @@ impl SubmitForm {
             self.error = None;
             cx.notify();
         }
+    }
+
+    /// `review: cycle verdict`: the next verdict, for a keyboard that has no segmented control.
+    pub fn cycle_verdict(&mut self, cx: &mut Context<Self>) {
+        self.set_verdict(next_verdict(self.verdict), cx);
     }
 
     pub fn summary_editor(&self) -> &Entity<Editor> {
@@ -827,6 +842,11 @@ impl SubmitDialog {
         cx.stop_propagation();
     }
 
+    fn cycle(&mut self, _: &crate::review::CycleVerdict, _: &mut Window, cx: &mut Context<Self>) {
+        self.form.update(cx, |form, cx| form.cycle_verdict(cx));
+        cx.stop_propagation();
+    }
+
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
@@ -1085,6 +1105,8 @@ impl gpui::Render for SubmitDialog {
                             .gap_1()
                             .text_xs()
                             .text_color(colors.text_placeholder)
+                            .child(div().font_buffer(cx).child("C-c C-v"))
+                            .child("verdict ·")
                             .child(div().font_buffer(cx).child("C-c C-c"))
                             .child("submit ·")
                             .child(div().font_buffer(cx).child("C-g"))
@@ -1115,6 +1137,7 @@ impl gpui::Render for SubmitDialog {
             .key_context("ReviewSubmitDialog")
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::cycle))
             .on_action(cx.listener(Self::cancel))
             .w(px(600.))
             .elevation_3(cx)
@@ -1171,5 +1194,14 @@ pub fn save_draft_body(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if let Some(dialog) = workspace.active_modal::<SubmitDialog>(cx) {
         let form = dialog.read(cx).form.clone();
         form.update(cx, |form, cx| form.save_draft(cx).detach());
+    }
+}
+
+/// `review: cycle verdict`: picks the next verdict of the open submit dialog; nothing happens
+/// without one.
+pub fn cycle_verdict(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    if let Some(dialog) = workspace.active_modal::<SubmitDialog>(cx) {
+        let form = dialog.read(cx).form.clone();
+        form.update(cx, |form, cx| form.cycle_verdict(cx));
     }
 }
