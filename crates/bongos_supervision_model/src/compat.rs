@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use bongos_project_profile_model::{ChangeClass, Profile, classify::changes, parse_profile};
+use serde::{Deserialize, Serialize};
 use toml::Value;
 
 use crate::FileSet;
@@ -28,8 +29,9 @@ pub const TASK_FILE_GLOBS: [&str; 2] = ["task.toml", "tasks/**/task.toml"];
 /// The table of a task file that pins its checks.
 pub const CHECKS_TABLE: &str = "checks";
 
-/// The kind of a whole change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The kind of a whole change, weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Nothing a running lane reads.
     Outside,
@@ -42,7 +44,8 @@ pub enum Kind {
 }
 
 /// The class of one changed file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PathClass {
     Outside,
     Live,
@@ -51,7 +54,7 @@ pub enum PathClass {
     NeverSafe(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileClass {
     pub path: String,
     pub class: PathClass,
@@ -68,7 +71,8 @@ pub struct ChangeKind {
 }
 
 /// The mark a change carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mark {
     #[default]
     None,
@@ -232,6 +236,19 @@ pub fn classify(
         })
         .collect();
 
+    let (kind, never_safe) = kind_of(&per_file, mark);
+    ChangeKind {
+        kind,
+        never_safe,
+        per_file,
+    }
+}
+
+/// The kind of a change whose files have the classes `per_file`, with `mark`, and its first
+/// never-safe file as `<path> (<class>)`: never safe wins; else every file outside or live is
+/// `Live` (`Outside` when all are outside); else a `safe` mark makes it `Marked`; else it is
+/// stop-first.
+pub fn kind_of(per_file: &[FileClass], mark: Mark) -> (Kind, Option<String>) {
     let never_safe = per_file.iter().find_map(|file| match &file.class {
         PathClass::NeverSafe(class) => Some(format!("{} ({class})", file.path)),
         _ => None,
@@ -252,11 +269,7 @@ pub fn classify(
     } else {
         Kind::StopFirst
     };
-    ChangeKind {
-        kind,
-        never_safe,
-        per_file,
-    }
+    (kind, never_safe)
 }
 
 struct Classifier {

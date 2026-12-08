@@ -35,6 +35,7 @@ pub mod host_exit;
 pub mod key;
 pub mod notes;
 pub mod pass;
+pub mod pickup;
 pub mod protected;
 pub mod roll;
 pub mod router;
@@ -64,6 +65,9 @@ mod heal_run_tests;
 #[cfg(test)]
 #[path = "notes_tests.rs"]
 mod notes_tests;
+#[cfg(test)]
+#[path = "pickup_tests.rs"]
+mod pickup_tests;
 #[cfg(test)]
 #[path = "protected_tests.rs"]
 mod protected_tests;
