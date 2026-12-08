@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use bongos_supervision_model::compat::{Kind, Mark};
+use bongos_supervision_model::estimate::{EstimateSource, duration_text};
 use bongos_supervision_model::heal::{ActiveHeal, HealLine};
 use bongos_supervision_model::roll::{NOT_NOW, STOP_AND_RESTART, StopRow, StopState};
 use bongos_supervision_model::router::{AlertRow, AlertState, WakeMode};
@@ -306,6 +307,37 @@ pub struct AskRow {
     pub open: OpenTarget,
 }
 
+/// The estimate row of a run, with the row's age.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EstimateRow {
+    pub run: String,
+    pub estimate: i64,
+    pub margin: i64,
+    pub source: EstimateSource,
+    /// How old the row is: the time since the job or run started.
+    pub age_ms: i64,
+    pub open: OpenTarget,
+}
+
+impl EstimateRow {
+    /// `estimate run r1: 1 h 40 m plus 50 m from 12 earlier jobs, written 5 m ago`.
+    pub fn text(&self) -> String {
+        let what = match self.source {
+            EstimateSource::History { n } => format!(
+                "{} plus {} from {n} earlier jobs",
+                duration_text(self.estimate),
+                duration_text(self.margin)
+            ),
+            EstimateSource::Fallback => "no estimate yet (too few earlier jobs)".to_string(),
+        };
+        format!(
+            "estimate run {}: {what}, written {} ago",
+            self.run,
+            duration_text(self.age_ms)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupervisionSections {
     pub header: Header,
@@ -320,6 +352,8 @@ pub struct SupervisionSections {
     pub rolling: Vec<RollingRow>,
     pub kept: Vec<KeptRow>,
     pub asks: Vec<AskRow>,
+    /// The estimate of each run that has one, by run id.
+    pub estimates: Vec<EstimateRow>,
 }
 
 fn outcome(state: &AlertState) -> AlertOutcome {
@@ -586,6 +620,18 @@ impl SupervisionSections {
                 })
                 .collect(),
             asks: ask_rows(&rows.stops),
+            estimates: rows
+                .estimates
+                .iter()
+                .map(|(run, row)| EstimateRow {
+                    run: run.clone(),
+                    estimate: row.estimate,
+                    margin: row.margin,
+                    source: row.source,
+                    age_ms: (input.now - row.at).max(0),
+                    open: OpenTarget::Run { run: run.clone() },
+                })
+                .collect(),
         }
     }
 
