@@ -1039,3 +1039,20 @@ fn the_heal_definition_names_its_tiers_and_reads_every_result_from_a_fenced_bloc
     );
     assert!(contents(shipped.dir, "triage.md").contains("at most 15 lines"));
 }
+
+#[test]
+fn no_shipped_definition_turns_healing_on() {
+    let mut checked = 0;
+    for file in FILES.iter().filter(|file| file.path.ends_with("/workflow.toml")) {
+        let definition = bongos_workflow_model::definition::parse(file.contents)
+            .unwrap_or_else(|error| panic!("{}: {error}", file.path));
+        let enabled = definition
+            .heal
+            .and_then(|heal| heal.enabled)
+            .map(|enabled| enabled.value)
+            .unwrap_or(false);
+        assert!(!enabled, "{} turns healing on", file.path);
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked}");
+}

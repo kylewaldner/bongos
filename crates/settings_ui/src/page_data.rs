@@ -79,11 +79,12 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         collaboration_page(),
         ai_page(cx),
         network_page(),
-        work_page(
+        work_page_with(
             bongos_linear::sync::token_is_set(cx),
             bongos_notion::token_is_set(cx),
             confinement_switches(cx),
             bongos_pools::effective_settings(cx),
+            bongos_supervision::settings_rows::settings_rows(cx),
         ),
         project_repository_page(),
         chats_page(),
@@ -121,11 +122,28 @@ pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
     )
 }
 
+#[cfg(test)]
 fn work_page(
+    token_set: bool,
+    notion_token_set: bool,
+    switches: (bool, bool),
+    effective: Option<bongos_pools::EffectiveLines>,
+) -> SettingsPage {
+    work_page_with(
+        token_set,
+        notion_token_set,
+        switches,
+        effective,
+        Default::default(),
+    )
+}
+
+fn work_page_with(
     token_set: bool,
     notion_token_set: bool,
     (agent_steps, task_checks): (bool, bool),
     effective: Option<bongos_pools::EffectiveLines>,
+    supervision: bongos_supervision_model::settings_rows::SettingsRows,
 ) -> SettingsPage {
     fn work_section() -> [SettingsPageItem; 5] {
         [
@@ -1712,6 +1730,40 @@ fn work_page(
         ]
     }
 
+    /// The Supervision section: whether it is on, then every supervision setting with its value
+    /// and the layer it comes from, for the focused project and for each workflow's heal keys.
+    fn supervision_section(
+        supervision: &bongos_supervision_model::settings_rows::SettingsRows,
+    ) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Supervision"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Supervision",
+                description: "Whether supervision is on. While it is off, nothing is healed, watched or rolled and the project's own values are not read. The other keys are edited in settings.json, project.toml or a workflow definition.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("supervision.enabled"),
+                    pick: |settings_content| {
+                        settings_content.supervision.as_ref()?.enabled.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.supervision.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            text(match &supervision.project {
+                Some(project) => format!(
+                    "Values for project {project} (read-only here), each with its layer: default, user, project or workflow:"
+                ),
+                None => "Values of the user's settings and the defaults (no single project is open or supervision is off), each with its layer:".to_string(),
+            }),
+        ];
+        items.extend(supervision.rows.iter().map(|row| text(row.line())));
+        items
+    }
+
     SettingsPage {
         title: "Work",
         items: concat_sections![@vec,
@@ -1728,7 +1780,8 @@ fn work_page(
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
             triggers_section(effective.as_ref()),
-            unattended_section()
+            unattended_section(),
+            supervision_section(&supervision)
         ]
         .into_boxed_slice(),
     }
@@ -13657,6 +13710,130 @@ mod task_checks_tests {
         assert!(titles.contains(&"Graph: require review".to_string()));
     }
 
+    fn supervision_texts(page: &SettingsPage) -> Vec<String> {
+        let mut inside = false;
+        let mut texts = Vec::new();
+        for item in page.items.iter() {
+            match item {
+                SettingsPageItem::SectionHeader(title) => inside = *title == "Supervision",
+                SettingsPageItem::ActionLink(link) if inside => texts.push(link.title.to_string()),
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn work_page_shows_every_supervision_key_with_its_value_and_layer() {
+        use bongos_supervision_model::settings_rows::{RowsInput, SettingsRows, rows};
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
+        let mut keys = Vec::new();
+        leaf_keys("", &block, &mut keys);
+        assert!(keys.len() > 40, "{keys:?}");
+        let none = |_: &str| None;
+        let shown = SettingsRows {
+            project: None,
+            rows: rows(&RowsInput {
+                defaults: &block,
+                user: &serde_json::Value::Null,
+                project: &none,
+                workflows: &[],
+                fix_rounds_cap: None,
+            }),
+        };
+        let page = work_page_with(false, false, (false, true), None, shown);
+        let texts = supervision_texts(&page);
+        for key in &keys {
+            let shown_key = if key == "enabled" {
+                "supervision.enabled".to_string()
+            } else {
+                key.clone()
+            };
+            let line = texts
+                .iter()
+                .find(|text| text.starts_with(&format!("{shown_key}: ")))
+                .unwrap_or_else(|| panic!("the Work page does not show {key}: {texts:?}"));
+            assert!(line.ends_with("(default)"), "{line}");
+        }
+        assert!(page.items.iter().any(|item| matches!(
+            item,
+            SettingsPageItem::SettingItem(item)
+                if item.field.json_path() == Some("supervision.enabled")
+        )));
+    }
+
+    #[test]
+    fn work_page_supervision_shows_a_workflow_layer_and_a_capped_value() {
+        use bongos_supervision_model::settings_rows::{RowsInput, SettingsRows, rows};
+        use bongos_workflow_model::definition::{HealDecl, Located};
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
+        let user = serde_json::json!({ "heal": { "fix_rounds": 6 } });
+        let none = |_: &str| None;
+        let decl = HealDecl {
+            enabled: None,
+            max_per_job: Some(Located { value: 1, line: 1 }),
+            same_key_limit: None,
+            fix_rounds: None,
+            timeout_minutes: None,
+            rerun: None,
+            review: None,
+        };
+        let workflows = [
+            ("tight".to_string(), Some(decl)),
+            ("loose".to_string(), None),
+        ];
+        let shown = SettingsRows {
+            project: Some("demo".to_string()),
+            rows: rows(&RowsInput {
+                defaults: &block,
+                user: &user,
+                project: &none,
+                workflows: &workflows,
+                fix_rounds_cap: Some(2),
+            }),
+        };
+        let page = work_page_with(false, false, (false, true), None, shown);
+        let texts = supervision_texts(&page);
+        assert!(texts.contains(&"[tight] heal.max_per_job: 1 (workflow)".to_string()));
+        assert!(texts.contains(&"[loose] heal.max_per_job: 3 (default)".to_string()));
+        assert!(texts.contains(&"heal.max_per_job: 3 (default)".to_string()));
+        assert!(texts.contains(
+            &"heal.fix_rounds: 2 (user), capped by unattended.max_fix_rounds".to_string()
+        ));
+        assert!(texts[0].contains("project demo"));
+    }
+
+    #[test]
+    fn the_default_supervision_settings_hold_nothing_of_one_machine() {
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
+        assert_eq!(block["enabled"], false);
+        assert_eq!(block["heal"]["enabled"], false);
+        let mut strings = Vec::new();
+        fn collect(value: &serde_json::Value, strings: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => strings.push(text.clone()),
+                serde_json::Value::Array(items) => items.iter().for_each(|i| collect(i, strings)),
+                serde_json::Value::Object(map) => map.values().for_each(|v| collect(v, strings)),
+                _ => {}
+            }
+        }
+        collect(&block, &mut strings);
+        for text in strings {
+            let lower = text.to_lowercase();
+            assert!(!text.starts_with('/') && !text.starts_with('~'), "{text}");
+            assert!(!text.contains(":\\"), "{text}");
+            for model in ["claude", "opus", "sonnet", "haiku", "fable", "gpt"] {
+                assert!(!lower.contains(model), "{text} names a model");
+            }
+        }
+    }
+
     #[test]
     fn the_default_unattended_runs_settings_hold_nothing_of_one_machine() {
         let defaults =
@@ -13769,7 +13946,7 @@ mod pools_page_tests {
         let lanes = headers.iter().position(|title| *title == "Lanes").unwrap();
         assert_eq!(
             headers[lanes..],
-            ["Lanes", "Pools", "Queues", "Triggers", "Unattended runs"]
+            ["Lanes", "Pools", "Queues", "Triggers", "Unattended runs", "Supervision"]
         );
         let texts = texts(&page);
         assert!(texts.contains(&"jobs: slots, project, size 2 (declaration)".to_string()));
