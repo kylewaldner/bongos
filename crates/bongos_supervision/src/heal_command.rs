@@ -73,6 +73,11 @@ pub enum HealCommand {
     Mute { run: String },
     /// `supervision: hand off`: writes the hand-off file and answers its path.
     HandOff,
+    /// `watch: toggle mute` on a muted run: its alerts wake somebody again.
+    Unmute { run: String },
+    /// `y` on an ask to stop every lane first, from a client window: the roll coordinator's
+    /// `apply` agrees to every pending ask as `person`, trusted only from a window's peer.
+    RollApply { person: String },
 }
 
 impl HealCommand {
@@ -103,6 +108,14 @@ impl Coordinator {
         self.store
             .commit(&[HealOp::put_alert(router::mute_key(run), row.to_json())])
     }
+
+    /// Deletes the mute row of `run`.
+    pub fn unmute_run(&self, run: &str) -> Result<(), String> {
+        self.store.commit(&[HealOp::Delete {
+            namespace: crate::router_store::SUPERVISION_NAMESPACE,
+            key: router::mute_key(run),
+        }])
+    }
 }
 
 /// Does `command` in `coordinator` and says what it did. A hand-off needs [`apply_with`].
@@ -127,6 +140,13 @@ pub fn apply_with(
             coordinator.mute_run(run).map_err(|error| anyhow!(error))?;
             Ok(format!("Run {run} is muted"))
         }
+        HealCommand::Unmute { run } => {
+            coordinator
+                .unmute_run(run)
+                .map_err(|error| anyhow!(error))?;
+            Ok(format!("Run {run} is not muted"))
+        }
+        HealCommand::RollApply { .. } => bail!("agreeing to a stop needs the roll coordinator"),
         HealCommand::HandOff => {
             let hand_off = hand_off.ok_or_else(|| anyhow!("nothing writes hand-offs here"))?;
             let path = hand_off
@@ -160,6 +180,21 @@ pub fn apply_with(
     }
 }
 
+/// What a stop-first agreement says of what `apply` did.
+pub fn roll_message(applied: &crate::Applied) -> String {
+    if let Some(refused) = &applied.refused {
+        return refused.clone();
+    }
+    match applied.agreed.len() {
+        0 => "No ask waits for an answer".to_string(),
+        1 => format!(
+            "Agreed to stop and restart for change {}",
+            applied.agreed[0]
+        ),
+        n => format!("Agreed to stop and restart for {n} changes"),
+    }
+}
+
 /// What `heal: now` says of `outcome`.
 pub fn now_message(now: &HealNow, outcome: &Outcome) -> String {
     match outcome {
@@ -190,11 +225,16 @@ pub fn action_types() -> Vec<TypeId> {
 /// Serves the `supervision` healing commands of client windows, in the process that holds the
 /// writer.
 pub fn register_host_command(hub: Arc<HealHub>, cx: &mut App) {
-    let handler: HostHandler = Rc::new(move |payload, _peer, cx| handle(&hub, payload, cx));
+    let handler: HostHandler = Rc::new(move |payload, peer, cx| handle(&hub, payload, peer, cx));
     HostCommands::register(SUPERVISION_COMMAND_NAMESPACE, handler, cx);
 }
 
-fn handle(hub: &HealHub, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+fn handle(
+    hub: &HealHub,
+    payload: Value,
+    peer: &bongos_project_repo::PeerIdentity,
+    cx: &mut App,
+) -> Task<Result<Value>> {
     let answer = (|| {
         if !enabled(cx) {
             bail!(OFF_MESSAGE);
@@ -203,11 +243,32 @@ fn handle(hub: &HealHub, payload: Value, cx: &mut App) -> Task<Result<Value>> {
             .map_err(|error| anyhow!("reading the heal command: {error}"))?;
         let project = HostCommands::dispatching_project(cx)
             .ok_or_else(|| anyhow!("no project to serve the command for"))?;
+        match &command {
+            HealCommand::RollApply { person } => {
+                let roll = hub.roll(&project).ok_or_else(|| {
+                    anyhow!("this process does not hold the roll of project {project}")
+                })?;
+                let applied = roll
+                    .apply(crate::Agreement::Client { person, peer })
+                    .map_err(|error| anyhow!(error))?;
+                return Ok(json!({ "message": roll_message(&applied) }));
+            }
+            HealCommand::HandOff if hub.hand_off().is_none() => {
+                let path = crate::supervision_source::write_hand_off_of(&project, cx)?;
+                return Ok(json!({
+                    "message": format!("Hand-off written to {}", path.display()),
+                    "path": path,
+                }));
+            }
+            _ => {}
+        }
         let coordinator = hub
             .coordinator(&project)
             .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))?;
         let hand_off = hub.hand_off();
-        Ok(json!({ "message": apply_with(&command, &coordinator, hand_off.as_deref())? }))
+        let message = apply_with(&command, &coordinator, hand_off.as_deref())?;
+        let path = message.strip_prefix("Hand-off written to ");
+        Ok(json!({ "message": message, "path": path }))
     })();
     Task::ready(answer)
 }
@@ -221,7 +282,8 @@ pub fn init_palette(cx: &mut App) {
 
 fn sync_palette(cx: &mut App) {
     let on = enabled(cx);
-    let types = action_types();
+    let mut types = action_types();
+    types.extend(crate::supervision_commands::action_types());
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if on {
             filter.show_action_types(&types);

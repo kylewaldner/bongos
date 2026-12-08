@@ -65,7 +65,7 @@ pub(crate) fn active(workflow: &str) -> ActiveHeal {
     }
 }
 
-fn input(rows: SupervisionRows) -> SectionsInput {
+pub(crate) fn input(rows: SupervisionRows) -> SectionsInput {
     SectionsInput {
         rows,
         lanes: LaneCounts {

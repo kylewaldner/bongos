@@ -39,10 +39,13 @@ pub mod router_seams;
 pub mod router_store;
 pub mod sections;
 pub mod snapshot_writer;
+pub mod supervision_commands;
 pub mod supervision_folders;
 pub mod supervision_participant;
 pub mod supervision_rows;
 mod supervision_settings;
+pub mod supervision_source;
+pub mod supervision_view;
 pub mod test_mode;
 pub mod toast_tracker;
 pub mod watcher_folder;
@@ -103,6 +106,8 @@ mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
 #[cfg(test)]
+mod supervision_view_tests;
+#[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
 mod watcher_host_tests;
@@ -157,6 +162,8 @@ pub use supervision_rows::SupervisionRows;
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
+pub use supervision_source::{StoreSupervision, SupervisionSource};
+pub use supervision_view::{SupervisionView, show_supervision_view};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of

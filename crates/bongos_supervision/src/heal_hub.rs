@@ -10,6 +10,7 @@ use gpui::{App, Global};
 use crate::alert_router::RouterSeams;
 use crate::hand_off::HandOffRun;
 use crate::heal_coordinator::Coordinator;
+use crate::roll_coordinator::RollCoordinator;
 use crate::router_seams::{HealAlertSink, HealingPolicy};
 use crate::supervision_participant::RouterWiring;
 
@@ -21,6 +22,7 @@ struct Inner {
     factory: Option<CoordinatorFactory>,
     coordinators: BTreeMap<String, Arc<Coordinator>>,
     hand_off: Option<Arc<dyn HandOffRun>>,
+    rolls: BTreeMap<String, Arc<RollCoordinator>>,
 }
 
 /// The coordinators by project.
@@ -51,6 +53,17 @@ impl HealHub {
     /// What writes hand-offs in this process, when something does.
     pub fn hand_off(&self) -> Option<Arc<dyn HandOffRun>> {
         self.inner().hand_off.clone()
+    }
+
+    /// Uses `roll` as the roll coordinator of its project (the stop-first agreements of client
+    /// windows are applied through it).
+    pub fn attach_roll(&self, roll: Arc<RollCoordinator>) {
+        self.inner().rolls.insert(roll.project().to_string(), roll);
+    }
+
+    /// The roll coordinator of `project`, when this process holds its writer and installed one.
+    pub fn roll(&self, project: &str) -> Option<Arc<RollCoordinator>> {
+        self.inner().rolls.get(project).cloned()
     }
 
     /// Uses `coordinator` for its project.
