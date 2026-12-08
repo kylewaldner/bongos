@@ -1,6 +1,6 @@
 use crate::definition::{
-    AgentKind, Condition, EndKind, FieldType, GateWhen, ItemType, JoinWait, LandAt, NodeKind,
-    McpScope, Outcome, OutcomeChannel, Scope, Target, parse,
+    AgentKind, Condition, EndKind, FieldType, GateWhen, ItemType, JoinWait, LandAt, McpScope,
+    NodeKind, Outcome, OutcomeChannel, Scope, Target, parse,
 };
 
 const FULL: &str = include_str!("../test-fixtures/full.toml");
@@ -444,9 +444,15 @@ fn graph_edits_is_a_known_top_level_key() {
 
 #[test]
 fn outcome_channel_parses_and_an_unknown_value_is_an_error() {
-    let text = format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\noutcome_channel = \"report_outcome\"\n");
+    let text =
+        format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\noutcome_channel = \"report_outcome\"\n");
     let definition = parse(&text).unwrap();
-    let channel = definition.node("a").unwrap().outcome_channel.as_ref().unwrap();
+    let channel = definition
+        .node("a")
+        .unwrap()
+        .outcome_channel
+        .as_ref()
+        .unwrap();
     assert_eq!(channel.value, OutcomeChannel::ReportOutcome);
     assert_eq!(channel.line, line_of(&text, "outcome_channel"));
 

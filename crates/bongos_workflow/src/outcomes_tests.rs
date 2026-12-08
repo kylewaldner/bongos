@@ -333,7 +333,10 @@ async fn channel_end(
     let state = linked.engine.lifecycle().state(&run).unwrap();
     // A failed try is retried, so the run itself may still be going: read the first try.
     (
-        state.finished.first().and_then(|first| first.failure.clone()),
+        state
+            .finished
+            .first()
+            .and_then(|first| first.failure.clone()),
         linked.status(&run),
     )
 }
