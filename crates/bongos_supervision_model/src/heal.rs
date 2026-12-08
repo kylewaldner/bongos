@@ -156,6 +156,56 @@ pub struct ActiveHeal {
     /// definition class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_by: Option<String>,
+    /// The cause triage stated, once triage sent the heal on to fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// The heal's change once its landing was requested: each landing event is decided once and
+    /// recorded here, so a restart resumes from this row and the change's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<HealLanding>,
+}
+
+/// Where the landing of a heal's change stands, on the heal's row.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HealLanding {
+    pub change_id: String,
+    /// The heal run that made the change (the last one, after a review of the rebased change).
+    pub heal_run: String,
+    /// The session id of every fix try of the heal: no review in one of them counts.
+    #[serde(default)]
+    pub fix_sessions: Vec<String>,
+    /// The mark the fix gave: `Some(true)` safe to run beside the old version, `Some(false)` needs
+    /// every lane stopped; `None` when landing was requested again without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_safe: Option<bool>,
+    #[serde(default)]
+    pub mark_reason: String,
+    /// Landing was requested again without the mark after `compatibility-mark` refused it.
+    #[serde(default)]
+    pub mark_dropped: bool,
+    /// Landing accepted the last landing request; `false` from the moment one is decided until
+    /// it is, so a restart in between requests it again.
+    #[serde(default)]
+    pub land_requested: bool,
+    /// Reviews so far, and the bound on them for this heal.
+    pub review_rounds: u32,
+    pub review_limit: u32,
+    pub fix_rounds: u32,
+    #[serde(default)]
+    pub untested: bool,
+    /// What the fix said it did.
+    #[serde(default)]
+    pub summary: String,
+    /// A heal run reviewing the rebased change is going.
+    #[serde(default)]
+    pub reviewing: bool,
+    /// Every landing event decided, as `<event>: <decision>`, in order.
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    /// The last event decided since landing was last requested; the same event again is not
+    /// decided twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event: Option<String>,
 }
 
 impl ActiveHeal {
@@ -177,7 +227,7 @@ pub struct Streak {
 }
 
 /// Row `log/<n>`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct HealLogRow {
     pub at: Timestamp,
     pub run: String,
@@ -195,6 +245,20 @@ pub struct HealLogRow {
     /// The cost of the heal run, from the ledger.
     #[serde(default)]
     pub cost_usd: f64,
+    /// How the heal ended (`landed`, `proposal`, `escalated: ...`); empty for a heal that ended
+    /// at triage or a trigger handed to the person.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub untested: bool,
+    #[serde(default)]
+    pub fix_rounds: u32,
+    #[serde(default)]
+    pub review_rounds: u32,
 }
 
 macro_rules! json_row {

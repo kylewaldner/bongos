@@ -6,12 +6,14 @@
 //! [`HealProject`], [`HealFailures`]) so it needs no engine and no repository to be tested.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::brief::{BRIEF_FILE, BriefInput, build as build_brief};
 use bongos_supervision_model::heal::ActiveHeal;
+use bongos_supervision_model::heal_run::{RAISED_REVIEW_NODE, REVIEW_NODE};
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
 use bongos_workflow::{RunTree, StartRequest};
@@ -26,6 +28,8 @@ pub const HEAL_WORKFLOW: &str = "heal";
 pub const FAILURE_INPUT: &str = "failure";
 /// The workflow input that carries the brief ([`BRIEF_FILE`]).
 pub const BRIEF_INPUT: &str = "brief";
+/// The folder of the project's workflow definitions, under `definitions/`.
+pub const WORKFLOWS_DIR: &str = "workflows";
 
 /// Starts a workflow run (the engine, on its own thread).
 pub trait HealEngine: Send + Sync {
@@ -78,6 +82,41 @@ pub struct HealFailure {
     pub text: String,
     /// The failed node is a program node.
     pub program_node: bool,
+    /// The folder of the healed definition when it comes from the shipped or the user-level
+    /// layer: the heal copies it into the working copy's `workflows/` first, so the fix edits a
+    /// project override (the shipped and user-level files are never edited).
+    pub override_from: Option<PathBuf>,
+}
+
+/// Copies the definition folder `from` into `workflows/<folder name>/` of the working copy
+/// `copy`, as a project override, unless the project already has that folder. The folder
+/// copied, or `None` when the project already overrides it.
+pub fn copy_as_override(from: &Path, copy: &Path) -> Result<Option<PathBuf>, String> {
+    let name = from
+        .file_name()
+        .ok_or_else(|| format!("{} names no definition folder", from.display()))?;
+    let to = copy.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR).join(name);
+    if to.exists() {
+        return Ok(None);
+    }
+    copy_dir(from, &to)
+        .map_err(|error| format!("copying {} into the working copy: {error}", from.display()))?;
+    Ok(Some(to))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Looks up the failure of the run a heal was admitted for.
@@ -90,6 +129,27 @@ pub trait HealFailures: Send + Sync {
 /// waiting list and the recurrence).
 pub trait HealBriefs: Send + Sync {
     fn input(&self, project: &str, heal: &ActiveHeal) -> BriefInput;
+}
+
+/// The bounds of the two loops back into `fix`: `check -> fix` is `fix_rounds`, each review's
+/// `-> fix` is `review_rounds`, both lowered to `cap` (`unattended.max_fix_rounds` in an
+/// unattended heal) so the heal escalates through its own bound before the unattended stop list
+/// would block it.
+pub fn pass_limits(fix_rounds: u32, review_rounds: u32, cap: Option<u32>) -> Vec<PassLimit> {
+    let (fix_rounds, review_rounds) = match cap {
+        Some(cap) => (fix_rounds.min(cap), review_rounds.min(cap)),
+        None => (fix_rounds, review_rounds),
+    };
+    let limit = |from: &str, max: u32| PassLimit {
+        from: from.into(),
+        to: "fix".into(),
+        max,
+    };
+    vec![
+        limit("check", fix_rounds),
+        limit(REVIEW_NODE, review_rounds),
+        limit(RAISED_REVIEW_NODE, review_rounds),
+    ]
 }
 
 /// Why a heal does not start, before anything is made.
@@ -148,7 +208,11 @@ impl HealRunStarter {
             triage_at
         };
         let triage = table.tiers[triage_at].name.clone();
-        for name in [&triage, fix, review] {
+        let review_at = position(review).expect("declared");
+        let raised = table.tiers[(review_at + 1).min(last.max(review_at))]
+            .name
+            .clone();
+        for name in [&triage, fix, review, &raised] {
             let tier = &table.tiers[position(name).expect("declared")];
             if !self
                 .seams
@@ -170,8 +234,12 @@ impl HealRunStarter {
                 tier: fix.clone(),
             },
             NodeTier {
-                node: "review".into(),
+                node: REVIEW_NODE.into(),
                 tier: review.clone(),
+            },
+            NodeTier {
+                node: RAISED_REVIEW_NODE.into(),
+                tier: raised,
             },
         ])
     }
@@ -182,24 +250,16 @@ impl HealRunStarter {
         effective: &EffectiveHeal,
         unattended: bool,
     ) -> Vec<PassLimit> {
-        let mut fix_rounds = effective.fix_rounds.value;
-        let mut review_rounds = effective.review_rounds.value;
-        if unattended && let Some(cap) = self.seams.project.max_fix_rounds(project) {
-            fix_rounds = fix_rounds.min(cap);
-            review_rounds = review_rounds.min(cap);
-        }
-        vec![
-            PassLimit {
-                from: "check".into(),
-                to: "fix".into(),
-                max: fix_rounds,
-            },
-            PassLimit {
-                from: "review".into(),
-                to: "fix".into(),
-                max: review_rounds,
-            },
-        ]
+        let cap = if unattended {
+            self.seams.project.max_fix_rounds(project)
+        } else {
+            None
+        };
+        pass_limits(
+            effective.fix_rounds.value,
+            effective.review_rounds.value,
+            cap,
+        )
     }
 
     /// The text of `heal-brief.md` of `heal`.
@@ -220,6 +280,9 @@ impl HealRunStarter {
         let mut author = Author::healer("healer");
         author.run = Some(heal.run.clone());
         let path = self.seams.copies.create(project, &heal.heal_id, &author)?;
+        if let Some(from) = &failure.override_from {
+            copy_as_override(from, &path)?;
+        }
         let brief = self.brief(project, heal);
         self.seams
             .copies

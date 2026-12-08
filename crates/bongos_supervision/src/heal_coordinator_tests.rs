@@ -18,6 +18,7 @@ use bongos_work_model::Author;
 use bongos_workflow::StartRequest;
 
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
+use crate::heal_landing_tests::FakeLanding;
 use crate::heal_seams::{
     HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
 };
@@ -236,6 +237,7 @@ pub(crate) struct Fixture {
     bounds: Arc<Bounds>,
     pub(crate) recorder: Arc<Recorder>,
     would_heal: Arc<WouldHeal>,
+    pub(crate) landing: Arc<FakeLanding>,
     pub(crate) coordinator: Coordinator,
 }
 
@@ -293,6 +295,7 @@ impl Fixture {
         });
         let recorder = Arc::new(Recorder::default());
         let would_heal = Arc::new(WouldHeal::default());
+        let landing = Arc::new(FakeLanding::default());
         let coordinator = Coordinator::new(
             PROJECT,
             store.clone(),
@@ -307,6 +310,7 @@ impl Fixture {
                 definitions: Arc::new(NoDefinitionEdit),
                 engine: recorder.clone(),
                 copies: recorder.clone(),
+                landing: landing.clone(),
                 enabled: Arc::new(|| true),
             },
             Arc::new(|| NOW),
@@ -317,6 +321,7 @@ impl Fixture {
             bounds,
             recorder,
             would_heal,
+            landing,
             coordinator,
         }
     }
@@ -795,6 +800,7 @@ fn nothing_happens_while_supervision_is_off() {
             definitions: Arc::new(NoDefinitionEdit),
             engine: fixture.recorder.clone(),
             copies: fixture.recorder.clone(),
+            landing: fixture.landing.clone(),
         },
         Arc::new(|| NOW),
     );

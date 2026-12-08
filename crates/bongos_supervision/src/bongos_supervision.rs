@@ -10,10 +10,13 @@
 pub mod alert_router;
 pub mod compatibility_mark;
 pub mod heal_approval;
+pub mod heal_check;
 pub mod heal_command;
 pub mod heal_coordinator;
 pub mod heal_guard;
 pub mod heal_hub;
+pub mod heal_landing;
+mod heal_landing_events;
 pub mod heal_rows;
 pub mod heal_seams;
 pub mod heal_starter;
@@ -40,11 +43,15 @@ mod compatibility_mark_tests;
 #[cfg(test)]
 mod heal_approval_tests;
 #[cfg(test)]
+mod heal_check_tests;
+#[cfg(test)]
 mod heal_command_tests;
 #[cfg(test)]
 mod heal_coordinator_tests;
 #[cfg(test)]
 mod heal_guard_tests;
+#[cfg(test)]
+mod heal_landing_tests;
 #[cfg(test)]
 mod heal_starter_tests;
 #[cfg(test)]
@@ -151,6 +158,8 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
         cx,
     );
     register_heal_guard(cx);
+    // The check's project side is wired by the app; until then a heal's check fails, naming why.
+    heal_check::register_heal_check(Arc::new(heal_check::UnwiredHealCheck), cx);
     heal_command::install(cx);
     (check, switch)
 }

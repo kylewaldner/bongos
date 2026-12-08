@@ -4,14 +4,15 @@
 //!
 //! - A block that fails the schema, or one that states no cause, refuses the heal: the run goes
 //!   to the person.
-//! - A failure of the definition class (or a heal a person's yes allowed to edit) goes on to fix.
-//!   Heals stop after triage for now: the row says `would fix`.
+//! - A failure of the definition class (or a heal a person's yes allowed to edit) goes on to fix:
+//!   the heal run continues and triage's cause is kept on the heal's row for the change's
+//!   subject. The heal's log row is written when the heal ends ([`crate::heal_landing`]).
 //! - Any other class cancels the heal run (`task class: <action>`), abandons its working copy and
 //!   acts on triage's action: `retry`, `revise`, or a notice to the person. The healer edits
 //!   nothing, so a merge conflict never changes a definition whatever triage concluded. A run
 //!   parked on a prerequisite is never retried or revised: the person is told.
 
-use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, log_key};
+use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, active_key, log_key};
 use bongos_supervision_model::triage::{Triage, TriageAction, parse_triage};
 use bongos_workflow_model::FailureClass;
 
@@ -25,8 +26,8 @@ use crate::router_seams::{INBOX_KIND, InboxAlert};
 pub enum TriageOutcome {
     /// The triage block was invalid or stated no cause; the run went to the person.
     Refused { reason: String },
-    /// A definition heal: the fix would follow (heals stop after triage).
-    WouldFix,
+    /// A definition heal: the heal run goes on to fix.
+    Fixing,
     /// The failed node was retried.
     Retried,
     /// The person's last answer was revised.
@@ -52,7 +53,7 @@ enum Todo {
     Revise(String),
 }
 
-fn class_label(heal: &ActiveHeal) -> String {
+pub(crate) fn class_label(heal: &ActiveHeal) -> String {
     match (&heal.edit_by, heal.class) {
         (Some(person), _) => format!("definition (by {person})"),
         (None, Some(class)) => class.label().to_string(),
@@ -62,8 +63,9 @@ fn class_label(heal: &ActiveHeal) -> String {
 
 impl Coordinator {
     /// The triage node of heal `heal_id` ended with `final_text`; `heal_run` is the heal's own run.
-    /// `None` when `heal_id` is not the heal in progress. The heal ends here: its row is written,
-    /// its run cancelled and its working copy abandoned, and the workflow's next item is released.
+    /// `None` when `heal_id` is not the heal in progress. A definition heal goes on to fix (its
+    /// cause is kept on its row); any other heal ends here: its row is written, its run cancelled
+    /// and its working copy abandoned, and the workflow's next item is released.
     pub fn triage_done(
         &self,
         heal_id: &str,
@@ -88,6 +90,13 @@ impl Coordinator {
                 .facts(project, &heal.run)
                 .unwrap_or_default();
             let decision = self.decide_triage(&heal, &facts, final_text);
+            if decision.outcome == TriageOutcome::Fixing {
+                let mut heal = heal;
+                heal.cause = Some(decision.cause);
+                self.store
+                    .commit(&[HealOp::put_heal(active_key(&heal.workflow), heal.to_json())])?;
+                return Ok(Some(TriageOutcome::Fixing));
+            }
             self.cancel_and_abandon(&heal, heal_run, &decision.cancel_reason);
             let now = (self.clock)();
             let mut row = HealLogRow {
@@ -99,6 +108,7 @@ impl Coordinator {
                 class: class_label(&heal),
                 cause: decision.cause.clone(),
                 cost_usd: self.seams.engine.cost_usd(project, heal_run),
+                ..HealLogRow::default()
             };
             let key = log_key(self.next_log_number());
             // The row is written before the engine is told anything, so no action goes unlogged.
@@ -152,10 +162,10 @@ impl Coordinator {
         if edits {
             return Decision {
                 todo: Todo::Nothing,
-                outcome: TriageOutcome::WouldFix,
-                action: "would fix".to_string(),
+                outcome: TriageOutcome::Fixing,
+                action: "edit".to_string(),
                 cause: triage.cause,
-                cancel_reason: "would fix: the heal stops after triage".to_string(),
+                cancel_reason: String::new(),
                 notice: None,
             };
         }
