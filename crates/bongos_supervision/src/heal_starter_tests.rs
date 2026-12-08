@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex};
 use bongos_supervision_model::bounds::{
     AppHeal, EffectiveHeal, HealBounds, HealLimits, ProjectHeal, effective,
 };
-use bongos_supervision_model::heal::{ActiveHeal, Trigger};
+use bongos_supervision_model::brief::{BriefEvidence, BriefFailure, BriefInput, WatcherReport};
+use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, Trigger};
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::{Author, AuthorKind};
 use bongos_workflow::{RunTree, StartRequest};
-use bongos_workflow_model::{UnattendedChoice, UnattendedSource, record::StartedBy};
+use bongos_workflow_model::{InputValue, UnattendedChoice, UnattendedSource, record::StartedBy};
 
 use crate::heal_seams::{HealBoundsSource, HealStart};
 use crate::heal_starter::*;
@@ -41,6 +42,8 @@ struct Fakes {
     bounds: Mutex<HealBounds>,
     started: Mutex<Vec<StartRequest>>,
     authors: Mutex<Vec<Author>>,
+    brief_input: Mutex<BriefInput>,
+    files: Mutex<Vec<(String, String, String)>>,
 }
 
 impl Fakes {
@@ -55,6 +58,8 @@ impl Fakes {
             bounds: Mutex::new(HealBounds::default()),
             started: Mutex::new(Vec::new()),
             authors: Mutex::new(Vec::new()),
+            brief_input: Mutex::new(BriefInput::default()),
+            files: Mutex::new(Vec::new()),
         })
     }
 
@@ -65,6 +70,7 @@ impl Fakes {
             routing: self.clone(),
             project: self.clone(),
             failures: self.clone(),
+            briefs: self.clone(),
             bounds: self.clone(),
         })
     }
@@ -75,12 +81,46 @@ impl HealEngine for Fakes {
         self.started.lock().unwrap().push(request);
         Ok("run-1".into())
     }
+
+    fn cancel(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn retry(&self, _: &str, _: &str, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn revise(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn cost_usd(&self, _: &str, _: &str) -> f64 {
+        0.0
+    }
+}
+
+impl HealBriefs for Fakes {
+    fn input(&self, _project: &str, _heal: &ActiveHeal) -> BriefInput {
+        self.brief_input.lock().unwrap().clone()
+    }
 }
 
 impl HealWorkingCopies for Fakes {
     fn create(&self, _project: &str, name: &str, author: &Author) -> Result<PathBuf, String> {
         self.authors.lock().unwrap().push(author.clone());
         Ok(PathBuf::from(format!("/copies/{name}")))
+    }
+
+    fn abandon(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn put_run_file(&self, _: &str, name: &str, file: &str, text: &str) -> Result<(), String> {
+        self.files
+            .lock()
+            .unwrap()
+            .push((name.into(), file.into(), text.into()));
+        Ok(())
     }
 }
 
@@ -142,6 +182,8 @@ fn heal() -> ActiveHeal {
         muted: 0,
         heal_number: 1,
         of: 3,
+        class: None,
+        edit_by: None,
     }
 }
 
@@ -254,4 +296,71 @@ fn heal_starter_request_is_a_healer_run_in_the_working_copy() {
         }
     );
     assert_eq!(fakes.authors.lock().unwrap()[0].kind(), AuthorKind::Healer);
+}
+
+fn brief_input() -> BriefInput {
+    BriefInput {
+        notes: "NOTES-MARKER keep the output name stable".into(),
+        log_rows: vec![HealLogRow {
+            at: 7,
+            run: "run-old".into(),
+            workflow: "build".into(),
+            key: "work:exit".into(),
+            action: "LOG-MARKER retry".into(),
+            class: "task".into(),
+            cause: "a flaky tool".into(),
+            cost_usd: 0.25,
+        }],
+        failure: BriefFailure {
+            class: "definition".into(),
+            reason: "node output invalid".into(),
+            key: "work:exit".into(),
+            detail: "FAILURE-MARKER no summary".into(),
+            node: "work".into(),
+        },
+        evidence: BriefEvidence {
+            stream: "/runs/run-0/stream.jsonl".into(),
+            policy: "/runs/run-0/policy.jsonl".into(),
+        },
+        watcher_reports: vec![WatcherReport {
+            watcher: "stall".into(),
+            text: "WATCHER-MARKER quiet for 10 minutes".into(),
+        }],
+        ..BriefInput::default()
+    }
+}
+
+#[test]
+fn heal_starter_passes_the_brief_as_an_input_and_writes_it_as_a_run_file() {
+    let fakes = Fakes::new(Some(TABLE));
+    *fakes.brief_input.lock().unwrap() = brief_input();
+    let request = start_one(&fakes);
+    let Some(InputValue::Text(brief)) = request.overrides.get("brief").cloned() else {
+        panic!("no brief input: {:?}", request.overrides);
+    };
+    for marker in [
+        "NOTES-MARKER",
+        "LOG-MARKER",
+        "FAILURE-MARKER",
+        "WATCHER-MARKER",
+        "/runs/run-0/stream.jsonl",
+        "/runs/run-0/policy.jsonl",
+    ] {
+        assert!(brief.contains(marker), "{marker} missing from {brief}");
+    }
+    assert!(!brief.to_lowercase().contains("transcript"), "{brief}");
+    assert_eq!(
+        *fakes.files.lock().unwrap(),
+        vec![("heal-1".to_string(), "heal-brief.md".to_string(), brief)]
+    );
+}
+
+#[test]
+fn heal_starter_marks_a_heal_a_person_allowed_to_edit() {
+    let fakes = Fakes::new(Some(TABLE));
+    let mut allowed = heal();
+    allowed.edit_by = Some("ada".into());
+    let brief = fakes.starter().brief("p", &allowed);
+    assert!(brief.contains("class: definition (by ada)"), "{brief}");
+    assert!(!fakes.starter().brief("p", &heal()).contains("(by "));
 }

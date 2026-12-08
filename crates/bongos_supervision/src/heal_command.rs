@@ -24,7 +24,9 @@ use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::SupervisionSettings;
-use crate::heal_coordinator::Coordinator;
+use bongos_supervision_model::heal::HealNow;
+
+use crate::heal_coordinator::{Coordinator, Outcome};
 use crate::heal_hub::{HealHub, HealHubGlobal};
 
 actions!(
@@ -58,6 +60,8 @@ pub enum HealCommand {
     HealPause,
     /// `heal: resume`.
     HealResume,
+    /// `heal: now` on a run.
+    HealNow(HealNow),
 }
 
 impl HealCommand {
@@ -87,6 +91,26 @@ pub fn apply(command: &HealCommand, coordinator: &Coordinator) -> Result<String>
             coordinator.resume().map_err(|error| anyhow!(error))?;
             Ok("Healing is resumed".to_string())
         }
+        HealCommand::HealNow(now) => {
+            let outcome = coordinator
+                .heal_now_with(now)
+                .map_err(|error| anyhow!(error))?;
+            Ok(now_message(now, &outcome))
+        }
+    }
+}
+
+/// What `heal: now` says of `outcome`.
+pub fn now_message(now: &HealNow, outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Declined { message } => message.clone(),
+        Outcome::Started { heal_id } => format!("Started {heal_id} for run {}", now.run),
+        Outcome::Queued => format!("Run {} waits for the heal in progress", now.run),
+        Outcome::Muted { heal_id } => format!("{heal_id} is already healing run {}", now.run),
+        Outcome::Refused { reason } => format!("No heal started: {reason}"),
+        Outcome::Person => format!("Run {} goes to a person: healing does not apply", now.run),
+        Outcome::Ignored => "Healing is off".to_string(),
+        other => format!("{other:?}"),
     }
 }
 

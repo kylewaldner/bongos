@@ -1,0 +1,136 @@
+//! The brief a heal's triage reads: `heal-brief.md`. Pure text from the facts a heal starts with.
+//!
+//! It holds the workflow's notes file as it stands on the main branch, the heal log rows of the
+//! workflow, the failure record with pointers to the run's evidence (paths, never contents), the
+//! last report of each watcher for the run, the waiting-list entry when there is one, the
+//! recurrence when one is known and the marker of a heal a person allowed to edit. It never holds
+//! the transcript of an earlier heal: [`BriefInput`] has nowhere to put one.
+
+use crate::heal::HealLogRow;
+
+/// The failure record of the run a heal is about.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BriefFailure {
+    /// `definition`, `task` or `environment`.
+    pub class: String,
+    pub reason: String,
+    pub key: String,
+    pub detail: String,
+    /// The node that failed.
+    pub node: String,
+}
+
+/// Where the evidence of the failed run is. Paths only: the triage node reads what it needs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BriefEvidence {
+    /// The run's `stream.jsonl`.
+    pub stream: String,
+    /// The run's `policy.jsonl`.
+    pub policy: String,
+}
+
+/// The last report of one watcher for the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatcherReport {
+    pub watcher: String,
+    pub text: String,
+}
+
+/// Everything the brief is made of.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BriefInput {
+    /// The workflow's notes file from the main branch; empty when it has none.
+    pub notes: String,
+    /// The heal log rows of this workflow, oldest first.
+    pub log_rows: Vec<HealLogRow>,
+    pub failure: BriefFailure,
+    pub evidence: BriefEvidence,
+    pub watcher_reports: Vec<WatcherReport>,
+    /// The run's entry on the waiting list, when it has one.
+    pub wait: Option<String>,
+    /// How often this failure recurred; filled by the code that counts recurrences.
+    pub recurrence: Option<String>,
+    /// The person who allowed this heal to edit definitions although the failure is not of the
+    /// definition class (`heal: now`).
+    pub class_by_person: Option<String>,
+}
+
+/// The name of the brief file in a heal run's files.
+pub const BRIEF_FILE: &str = "heal-brief.md";
+
+/// One heal log row as a line of the brief.
+pub fn log_line(row: &HealLogRow) -> String {
+    let mut line = format!("- at {}: run {}", row.at, row.run);
+    if !row.class.is_empty() {
+        line.push_str(&format!(", class {}", row.class));
+    }
+    line.push_str(&format!(", key {}", row.key));
+    if !row.cause.is_empty() {
+        line.push_str(&format!(", cause {}", row.cause));
+    }
+    line.push_str(&format!(", action {}", row.action));
+    line
+}
+
+/// The text of `heal-brief.md`.
+pub fn build(input: BriefInput) -> String {
+    let mut out = String::from("# Heal brief\n");
+    section(&mut out, "Workflow notes", &none_if_empty(&input.notes));
+    let rows = if input.log_rows.is_empty() {
+        "(no earlier heal of this workflow)".to_string()
+    } else {
+        input
+            .log_rows
+            .iter()
+            .map(log_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    section(&mut out, "Heal log of this workflow", &rows);
+    let failure = &input.failure;
+    let mut record = format!(
+        "- class: {}\n- reason: {}\n- key: {}\n- node: {}\n- detail: {}",
+        failure.class, failure.reason, failure.key, failure.node, failure.detail
+    );
+    if let Some(person) = &input.class_by_person {
+        record.push_str(&format!(
+            "\n- class: definition (by {person}): the person allowed the healer to edit definitions"
+        ));
+    }
+    section(&mut out, "Failure", &record);
+    let evidence = format!(
+        "Read these files if you need them; their contents are not copied here.\n- stream: {}\n- policy: {}",
+        input.evidence.stream, input.evidence.policy
+    );
+    section(&mut out, "Evidence", &evidence);
+    let reports = if input.watcher_reports.is_empty() {
+        "(no watcher reported on this run)".to_string()
+    } else {
+        input
+            .watcher_reports
+            .iter()
+            .map(|report| format!("- {}: {}", report.watcher, report.text))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    section(&mut out, "Watcher reports", &reports);
+    if let Some(wait) = &input.wait {
+        section(&mut out, "Waiting list", wait);
+    }
+    if let Some(recurrence) = &input.recurrence {
+        section(&mut out, "Recurrence", recurrence);
+    }
+    out
+}
+
+fn none_if_empty(text: &str) -> String {
+    if text.trim().is_empty() {
+        "(the workflow has no notes yet)".to_string()
+    } else {
+        text.trim_end().to_string()
+    }
+}
+
+fn section(out: &mut String, title: &str, body: &str) {
+    out.push_str(&format!("\n## {title}\n\n{body}\n"));
+}

@@ -28,18 +28,20 @@ use std::sync::{Arc, Mutex};
 
 use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, admit};
 use bongos_supervision_model::heal::{
-    ACTIVE_PREFIX, ActiveHeal, COUNT_PREFIX, ENDED_PREFIX, HealLine, HealLogRow, LINE_PREFIX,
-    NEXT_KEY, PAUSED_KEY, QUEUE_PREFIX, QueueItem, RUN_PREFIX, RunSwitch, STREAK_PREFIX, Streak,
-    Trigger, active_key, count_key, line_key, log_key, parse_queue_number, queue_key, run_key,
-    streak_key,
+    ACTIVE_PREFIX, ActiveHeal, COUNT_PREFIX, ENDED_PREFIX, HealLine, HealLogRow, HealNow,
+    LINE_PREFIX, NEXT_KEY, PAUSED_KEY, QUEUE_PREFIX, QueueItem, RUN_PREFIX, RunSwitch,
+    STREAK_PREFIX, Streak, Trigger, active_key, count_key, line_key, log_key, parse_queue_number,
+    queue_key, run_key, streak_key,
 };
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, parse_alert_key};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Target, To};
+use bongos_workflow_model::FailureClass;
 
 use crate::heal_seams::{
     DefinitionHeal, HealBoundsSource, HealStart, JobHeals, RunFacts, RunFactsSource, StallStops,
 };
+use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
 use crate::router_store::SUPERVISION_NAMESPACE;
@@ -72,6 +74,8 @@ pub enum Outcome {
     Started { heal_id: String },
     /// A bound refused it; the person was told.
     Refused { reason: String },
+    /// `heal: now` started nothing; `message` says why.
+    Declined { message: String },
 }
 
 /// One trigger.
@@ -80,6 +84,9 @@ struct Input<'a> {
     run: String,
     key: String,
     row: Option<&'a AlertRow>,
+    /// The person whose yes lets this heal edit although the failure is not of the definition
+    /// class.
+    edit_by: Option<String>,
 }
 
 /// What the coordinator calls out to, and its clock.
@@ -93,17 +100,20 @@ pub struct CoordinatorSeams {
     pub stalls: Arc<dyn StallStops>,
     pub jobs: Arc<dyn JobHeals>,
     pub definitions: Arc<dyn DefinitionHeal>,
+    /// What a heal run and its working copy are told after triage.
+    pub engine: Arc<dyn HealEngine>,
+    pub copies: Arc<dyn HealWorkingCopies>,
     /// Whether `supervision.enabled` is on.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// The rows the coordinator decides from.
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     paused: bool,
     switches: BTreeMap<String, bool>,
     lines: BTreeMap<String, HealLine>,
-    active: BTreeMap<String, ActiveHeal>,
+    pub(crate) active: BTreeMap<String, ActiveHeal>,
     queue: BTreeMap<String, Vec<(u64, QueueItem)>>,
     streaks: BTreeMap<String, Streak>,
     counts: BTreeMap<String, u32>,
@@ -116,7 +126,7 @@ fn decode<T>(value: &toml::Value, from_json: fn(&str) -> Result<T, String>) -> O
 }
 
 impl State {
-    fn load(store: &dyn HealStore) -> Result<State, String> {
+    pub(crate) fn load(store: &dyn HealStore) -> Result<State, String> {
         let mut state = State::default();
         for (key, value) in store.scan(HEAL_NAMESPACE, "")? {
             if key == PAUSED_KEY {
@@ -201,9 +211,9 @@ fn count_op(job: &str, n: u32) -> HealOp {
 /// The heal coordinator of one project.
 pub struct Coordinator {
     project: String,
-    store: Arc<dyn HealStore>,
-    seams: CoordinatorSeams,
-    clock: Clock,
+    pub(crate) store: Arc<dyn HealStore>,
+    pub(crate) seams: CoordinatorSeams,
+    pub(crate) clock: Clock,
     /// Serializes the passes: the rows are read, decided on and written under it.
     pass: Mutex<()>,
 }
@@ -232,7 +242,7 @@ impl Coordinator {
         (self.seams.enabled)()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.pass.lock().unwrap_or_else(|error| error.into_inner())
     }
 
@@ -279,29 +289,57 @@ impl Coordinator {
             run,
             key: row.line.key.clone(),
             row: Some(row),
+            edit_by: None,
         })
     }
 
     /// `heal: now` for `run_id`: a heal of the run's failure, whether or not healing is on for
     /// it. It is counted only when its fix lands ([`Self::fix_landed`]).
     pub fn heal_now(&self, run_id: &str) -> Result<Outcome, String> {
+        self.heal_now_with(&HealNow {
+            run: run_id.to_string(),
+            person: None,
+            allow_edit: false,
+        })
+    }
+
+    /// `heal: now` from a person or the CLI. A run parked on a prerequisite with no failure
+    /// starts nothing. A heal of a failure not of the definition class may edit only when
+    /// `now.allow_edit` is set by a person (the window with the keyboard marker); otherwise it
+    /// may only retry, revise or send the run to the person.
+    pub fn heal_now_with(&self, now: &HealNow) -> Result<Outcome, String> {
         if !self.enabled() {
             return Ok(Outcome::Ignored);
         }
+        let run_id = &now.run;
         let facts = self
             .seams
             .runs
             .facts(&self.project, run_id)
             .ok_or_else(|| format!("no run {run_id}"))?;
-        let key = facts
-            .failure_key
-            .ok_or_else(|| format!("run {run_id} has no failure to heal"))?;
+        let Some(key) = facts.failure_key.clone() else {
+            if let Some(target) = &facts.waits_on {
+                return Ok(Outcome::Declined {
+                    message: format!(
+                        "this run waits on {target} (a prerequisite, not a failure); answer it from the Waits tab or adopt the target"
+                    ),
+                });
+            }
+            return Err(format!("run {run_id} has no failure to heal"));
+        };
+        let edit_by = match (&now.person, now.allow_edit, facts.failure_class) {
+            (Some(person), true, class) if class != Some(FailureClass::Definition) => {
+                Some(person.clone())
+            }
+            _ => None,
+        };
         let _guard = self.lock();
         self.decide(Input {
             trigger: Trigger::Now,
-            run: run_id.to_string(),
+            run: run_id.clone(),
             key,
             row: None,
+            edit_by,
         })
     }
 
@@ -413,6 +451,7 @@ impl Coordinator {
                 key: input.key.clone(),
                 alert_seq: input.row.map_or(0, |row| row.line.seq),
                 trigger: input.trigger,
+                edit_by: input.edit_by.clone(),
             };
             ops.push(HealOp::put_heal(queue_key(&workflow, n), item.to_json()));
             self.store.commit(&ops)?;
@@ -460,6 +499,8 @@ impl Coordinator {
             muted: 0,
             heal_number: rows.count + 1,
             of: limits.max_per_job,
+            class: facts.failure_class,
+            edit_by: input.edit_by.clone(),
         };
         let mut line = state
             .lines
@@ -542,6 +583,13 @@ impl Coordinator {
             workflow: facts.workflow.clone(),
             key: input.key.clone(),
             action: format!("person: {reason}"),
+            class: facts
+                .failure_class
+                .map(FailureClass::label)
+                .unwrap_or_default()
+                .to_string(),
+            cause: String::new(),
+            cost_usd: 0.0,
         };
         let n = self.next_log_number();
         ops.push(HealOp::put_heal(log_key(n), log.to_json()));
@@ -554,7 +602,7 @@ impl Coordinator {
         });
     }
 
-    fn next_log_number(&self) -> u64 {
+    pub(crate) fn next_log_number(&self) -> u64 {
         let rows = self
             .store
             .scan(HEAL_NAMESPACE, bongos_supervision_model::heal::LOG_PREFIX)
@@ -566,7 +614,7 @@ impl Coordinator {
             + 1
     }
 
-    fn notify(&self, notices: Vec<InboxAlert>) {
+    pub(crate) fn notify(&self, notices: Vec<InboxAlert>) {
         for notice in notices {
             if let Err(error) = self.seams.inbox.deliver(&self.project, &notice) {
                 log::error!("supervision: notice for {}: {error}", self.project);
@@ -711,6 +759,7 @@ impl Coordinator {
             run: item.run.clone(),
             key: item.key,
             row: None,
+            edit_by: item.edit_by,
         };
         self.admit_and_start(&input, &facts, state, now, ops)
     }

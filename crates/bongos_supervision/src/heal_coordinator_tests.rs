@@ -1,6 +1,7 @@
 //! The heal coordinator with fake seams, a fake state store and an injected clock.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
@@ -13,16 +14,19 @@ use bongos_supervision_model::heal::{
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, alert_key};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
+use bongos_work_model::Author;
+use bongos_workflow::StartRequest;
 
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal_seams::{
     HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
 };
+use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
 use crate::router_store::SUPERVISION_NAMESPACE;
 
-const NOW: Timestamp = 1_800_000_000_000;
+pub(crate) const NOW: Timestamp = 1_800_000_000_000;
 pub(crate) const PROJECT: &str = "p1";
 
 #[derive(Default)]
@@ -73,7 +77,7 @@ impl FakeStore {
             .cloned()
     }
 
-    fn json(&self, namespace: &str, key: &str) -> Option<String> {
+    pub(crate) fn json(&self, namespace: &str, key: &str) -> Option<String> {
         self.get(namespace, key)
             .and_then(|value| json_of(&value).map(str::to_string))
     }
@@ -97,7 +101,7 @@ impl FakeStore {
 }
 
 #[derive(Default)]
-struct Runs(Mutex<BTreeMap<String, RunFacts>>);
+pub(crate) struct Runs(pub(crate) Mutex<BTreeMap<String, RunFacts>>);
 
 impl RunFactsSource for Runs {
     fn facts(&self, _project: &str, run_id: &str) -> Option<RunFacts> {
@@ -131,11 +135,69 @@ impl HealBoundsSource for Bounds {
 }
 
 #[derive(Default)]
-struct Recorder {
+pub(crate) struct Recorder {
     environment: Mutex<Vec<String>>,
-    inbox: Mutex<Vec<InboxAlert>>,
+    pub(crate) inbox: Mutex<Vec<InboxAlert>>,
     stalls: Mutex<Vec<(String, String)>>,
     heals: Mutex<Vec<(String, u32)>>,
+    /// What the engine and the working copies were told, in order, as readable lines.
+    pub(crate) told: Mutex<Vec<String>>,
+    /// The cost the engine reports for a heal run.
+    pub(crate) cost: Mutex<f64>,
+    /// A retry or revise the engine refuses, with its reason.
+    pub(crate) refuse_retry: Mutex<Option<String>>,
+}
+
+impl HealEngine for Recorder {
+    fn start(&self, _project: &str, _request: StartRequest) -> Result<String, String> {
+        Err("the recorder starts nothing".into())
+    }
+
+    fn cancel(&self, _project: &str, run: &str, reason: &str) -> Result<(), String> {
+        self.told
+            .lock()
+            .unwrap()
+            .push(format!("cancel {run}: {reason}"));
+        Ok(())
+    }
+
+    fn retry(&self, _project: &str, run: &str, key: &str, fresh: bool) -> Result<(), String> {
+        self.told
+            .lock()
+            .unwrap()
+            .push(format!("retry {run} {key} {fresh}"));
+        match self.refuse_retry.lock().unwrap().clone() {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
+    }
+
+    fn revise(&self, _project: &str, run: &str, key: &str, comment: &str) -> Result<(), String> {
+        self.told
+            .lock()
+            .unwrap()
+            .push(format!("revise {run} {key}: {comment}"));
+        Ok(())
+    }
+
+    fn cost_usd(&self, _project: &str, _run: &str) -> f64 {
+        *self.cost.lock().unwrap()
+    }
+}
+
+impl HealWorkingCopies for Recorder {
+    fn create(&self, _project: &str, name: &str, _author: &Author) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(format!("/copies/{name}")))
+    }
+
+    fn abandon(&self, _project: &str, name: &str) -> Result<(), String> {
+        self.told.lock().unwrap().push(format!("abandon {name}"));
+        Ok(())
+    }
+
+    fn put_run_file(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl EnvironmentSink for Recorder {
@@ -170,9 +232,9 @@ impl JobHeals for Recorder {
 
 pub(crate) struct Fixture {
     pub(crate) store: Arc<FakeStore>,
-    runs: Arc<Runs>,
+    pub(crate) runs: Arc<Runs>,
     bounds: Arc<Bounds>,
-    recorder: Arc<Recorder>,
+    pub(crate) recorder: Arc<Recorder>,
     would_heal: Arc<WouldHeal>,
     pub(crate) coordinator: Coordinator,
 }
@@ -243,6 +305,8 @@ impl Fixture {
                 stalls: recorder.clone(),
                 jobs: recorder.clone(),
                 definitions: Arc::new(NoDefinitionEdit),
+                engine: recorder.clone(),
+                copies: recorder.clone(),
                 enabled: Arc::new(|| true),
             },
             Arc::new(|| NOW),
@@ -261,17 +325,17 @@ impl Fixture {
         self.run(id, facts);
     }
 
-    fn run(&self, id: &str, facts: RunFacts) {
+    pub(crate) fn run(&self, id: &str, facts: RunFacts) {
         self.runs.0.lock().unwrap().insert(id.to_string(), facts);
     }
 
     /// Offers `row` to the coordinator the way the router does: its row is stored first.
-    fn offer(&self, row: &AlertRow) -> Outcome {
+    pub(crate) fn offer(&self, row: &AlertRow) -> Outcome {
         self.store.put_alert(row);
         self.coordinator.on_alert(row).unwrap()
     }
 
-    fn started(&self, outcome: Outcome) -> String {
+    pub(crate) fn started(&self, outcome: Outcome) -> String {
         match outcome {
             Outcome::Started { heal_id } => heal_id,
             other => panic!("expected a heal, got {other:?}"),
@@ -729,6 +793,8 @@ fn nothing_happens_while_supervision_is_off() {
             stalls: fixture.recorder.clone(),
             jobs: fixture.recorder.clone(),
             definitions: Arc::new(NoDefinitionEdit),
+            engine: fixture.recorder.clone(),
+            copies: fixture.recorder.clone(),
         },
         Arc::new(|| NOW),
     );

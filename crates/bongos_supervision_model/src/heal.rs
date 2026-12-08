@@ -10,10 +10,13 @@
 //! - `streak/<job run id>`: [`Streak`], the key a job's last heal was for.
 //! - `count/<job run id>`: how many heals the job counted.
 //! - `ended/<job run id>`: present once the job ended; no heal starts for it after.
-//! - `log/<n>`: [`HealLogRow`], what the coordinator did about a trigger it handed to a person.
+//! - `log/<n>`: [`HealLogRow`], what the coordinator did about a trigger it handed to a person,
+//!   and one row per heal that ran (its class, cause, action and cost).
 //! - `next`: the number the next heal id and log row take.
 
 use serde::{Deserialize, Serialize};
+
+use bongos_workflow_model::FailureClass;
 
 use crate::snapshot::Timestamp;
 
@@ -81,6 +84,23 @@ pub enum Trigger {
     Now,
 }
 
+/// `heal: now` as a person or the CLI sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealNow {
+    pub run: String,
+    /// The person at the window with the keyboard marker; `None` from the CLI.
+    #[serde(default)]
+    pub person: Option<String>,
+    /// The person said yes to "No definition failure is recorded for this run. Let the healer
+    /// edit definitions?". Counts only with a `person`.
+    #[serde(default)]
+    pub allow_edit: bool,
+}
+
+/// What `heal: now` asks when the last failure of the run is not of the definition class.
+pub const EDIT_QUESTION: &str =
+    "No definition failure is recorded for this run. Let the healer edit definitions?";
+
 /// Row `run/<run id>`: the override `heal: toggle` wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSwitch {
@@ -107,6 +127,9 @@ pub struct QueueItem {
     /// The `seq` of the alert that triggered it; 0 for `heal: now`.
     pub alert_seq: u64,
     pub trigger: Trigger,
+    /// The person whose yes let this `heal: now` heal edit definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_by: Option<String>,
 }
 
 /// Row `active/<workflow>`: the heal in progress.
@@ -126,6 +149,13 @@ pub struct ActiveHeal {
     pub heal_number: u32,
     /// The job's `max_per_job` when the heal started.
     pub of: u32,
+    /// The class of the run's failure when the heal started; `None` when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<FailureClass>,
+    /// The person whose yes let this heal edit definitions although the failure is not of the
+    /// definition class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_by: Option<String>,
 }
 
 impl ActiveHeal {
@@ -147,14 +177,24 @@ pub struct Streak {
 }
 
 /// Row `log/<n>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealLogRow {
     pub at: Timestamp,
     pub run: String,
     pub workflow: String,
     pub key: String,
-    /// `person: <reason>` for a trigger the coordinator handed to the person.
+    /// `person: <reason>` for a trigger the coordinator handed to the person; for a heal that
+    /// ran, what it came to (`would fix`, `retry`, `revise`, `person (...)`, `refused: ...`).
     pub action: String,
+    /// The failure class (`definition (by <person>)` when a person allowed edits).
+    #[serde(default)]
+    pub class: String,
+    /// The cause triage stated; empty when it stated none.
+    #[serde(default)]
+    pub cause: String,
+    /// The cost of the heal run, from the ledger.
+    #[serde(default)]
+    pub cost_usd: f64,
 }
 
 macro_rules! json_row {
