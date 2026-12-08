@@ -168,6 +168,27 @@ impl Coordinator {
         if triage.no_cause() {
             return refused("triage stated no cause".to_string(), triage.cause);
         }
+        // A heal of a live run's overrun has no engine failure: its cause counts as a definition
+        // cause only when triage quotes the line's snapshot values and names a definition layer.
+        if heal.edit_by.is_none()
+            && heal.overrun_line.is_some()
+            && let Some((refusal, why)) =
+                crate::heal_overrun::overrun_triage(heal, &triage.evidence, &triage.layer)
+        {
+            if refusal {
+                return refused(why, triage.cause);
+            }
+            return Decision {
+                todo: Todo::Nothing,
+                outcome: TriageOutcome::Person {
+                    reason: why.clone(),
+                },
+                action: format!("person ({why})"),
+                cause: triage.cause,
+                cancel_reason: format!("overrun: {why}"),
+                notice: Some(why),
+            };
+        }
         let edits =
             heal.edit_by.is_some() || matches!(heal.class, None | Some(FailureClass::Definition));
         if edits {

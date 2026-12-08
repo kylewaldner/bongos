@@ -30,6 +30,8 @@ pub struct HealSettings {
     pub recurrence_days: u32,
     pub triage_tier: String,
     pub fix_tier: String,
+    /// Whether the heal coordinator may stop a try that overran (`heal.overrun_cancel`).
+    pub overrun_cancel: bool,
     pub review: ReviewSettings,
 }
 
@@ -141,6 +143,7 @@ impl Settings for SupervisionSettings {
                 recurrence_days: heal.recurrence_days.expect(DEFINED),
                 triage_tier: heal.triage_tier.expect(DEFINED),
                 fix_tier: heal.fix_tier.expect(DEFINED),
+                overrun_cancel: heal.overrun_cancel.expect(DEFINED),
                 review: ReviewSettings {
                     rounds: review.rounds.expect(DEFINED),
                     tier: review.tier.expect(DEFINED),

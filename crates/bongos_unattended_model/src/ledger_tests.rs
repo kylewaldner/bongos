@@ -122,6 +122,7 @@ fn finished(
         session_id: Some("sess-1".to_string()),
         confinement_refusals: Vec::new(),
         tokens,
+        stop: Default::default(),
     }
 }
 
@@ -555,6 +556,7 @@ fn a_prerequisite_wait_is_a_wait_row_and_its_step_outcome_is_waiting() {
             session_id: Some("sess-1".to_string()),
             confinement_refusals: Vec::new(),
             tokens: tokens(5, 5),
+            stop: Default::default(),
         },
         Event::PrereqWaitStarted {
             key: key("work"),

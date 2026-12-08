@@ -31,6 +31,7 @@ fn finished(key: &NodeKey, try_number: u32, result: serde_json::Value, cost: f64
         session_id: Some("session-1".to_string()),
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -46,6 +47,7 @@ fn failed(key: &NodeKey, try_number: u32, reason: FailureReason) -> Event {
         session_id: None,
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     }
 }
 

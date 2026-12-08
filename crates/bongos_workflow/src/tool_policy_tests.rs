@@ -653,6 +653,7 @@ fn finished(key: &NodeKey, try_number: u32) -> bongos_workflow_model::record::Fi
         elapsed_ms: 0,
         session_id: None,
         tokens: None,
+        stop: Default::default(),
         had_start: true,
     }
 }

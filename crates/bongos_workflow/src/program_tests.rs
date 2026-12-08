@@ -160,6 +160,7 @@ impl Fixture {
                 session_id: None,
                 confinement_refusals: Vec::new(),
                 tokens: None,
+                stop: Default::default(),
             },
         ]);
         let state = state_doc::build(

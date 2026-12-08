@@ -51,6 +51,7 @@ fn finished(key: &NodeKey, try_number: u32) -> Event {
         session_id: None,
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     }
 }
 

@@ -9,8 +9,10 @@ use bongos_supervision_model::bounds::{
     AppHeal, EffectiveHeal, HealBounds, HealLimits, ProjectHeal, effective,
 };
 use bongos_supervision_model::heal::{
-    HealLogRow, PAUSED_KEY, QueueItem, Streak, count_key, log_key, queue_key, streak_key,
+    HealLogRow, OVERRUN_PREFIX, OverrunStop, PAUSED_KEY, QueueItem, Streak, count_key, log_key,
+    queue_key, streak_key,
 };
+use bongos_workflow_model::StopOptions;
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, alert_key};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
@@ -21,7 +23,8 @@ use crate::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal_landing_tests::FakeLanding;
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{
-    HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
+    HealBoundsSource, JobHeals, NoDefinitionEdit, OverrunFiring, OverrunSeams, OverrunStops,
+    RunFacts, RunFactsSource, StallStops, WouldHeal,
 };
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
@@ -135,7 +138,7 @@ impl FakeStore {
             .as_integer()
     }
 
-    fn put_alert(&self, row: &AlertRow) {
+    pub(crate) fn put_alert(&self, row: &AlertRow) {
         self.rows.lock().unwrap().insert(
             (SUPERVISION_NAMESPACE.to_string(), alert_key(row.line.seq)),
             json_value(row.to_json()),
@@ -163,6 +166,8 @@ pub(crate) struct Bounds {
     pub(crate) rerun: Mutex<bool>,
     pub(crate) timeout_minutes: Mutex<u32>,
     pub(crate) notes_max_lines: Mutex<Option<u32>>,
+    /// `heal.overrun_cancel` (the app layer).
+    pub(crate) overrun_cancel: Mutex<bool>,
 }
 
 impl HealBoundsSource for Bounds {
@@ -182,6 +187,7 @@ impl HealBoundsSource for Bounds {
                 },
                 limits: HealLimits {
                     notes_max_lines: *self.notes_max_lines.lock().unwrap(),
+                    overrun_cancel: Some(*self.overrun_cancel.lock().unwrap()),
                     ..HealLimits::default()
                 },
             },
@@ -230,6 +236,8 @@ pub(crate) struct TestRoll {
     pub(crate) master: Arc<Mutex<Option<String>>>,
     pub(crate) answer: Mutex<Option<RerunCommit>>,
     pub(crate) includes: Mutex<Option<bool>>,
+    /// Commits that do not include the landed fix (a run's old pin), whatever `includes` says.
+    pub(crate) lacking: Mutex<Vec<String>>,
     /// The lanes asked about, in order.
     pub(crate) asked: Mutex<Vec<Option<String>>>,
 }
@@ -246,7 +254,10 @@ impl HealRoll for TestRoll {
         }
     }
 
-    fn includes(&self, _project: &str, _commit: &str, _landed: &str) -> bool {
+    fn includes(&self, _project: &str, commit: &str, _landed: &str) -> bool {
+        if self.lacking.lock().unwrap().iter().any(|old| old == commit) {
+            return false;
+        }
         // Master was read after the fix landed on it.
         self.includes.lock().unwrap().unwrap_or(true)
     }
@@ -334,6 +345,57 @@ impl JobHeals for Recorder {
     }
 }
 
+/// The overrun stops the coordinator asked for, each with whether the stop row of its run was
+/// already in the store when it was asked; a refusal a test sets.
+pub(crate) struct FakeOverrunStops {
+    store: Arc<FakeStore>,
+    pub(crate) calls: Mutex<Vec<(String, String, StopOptions, bool)>>,
+    pub(crate) refuse: Mutex<Option<String>>,
+}
+
+impl OverrunStops for FakeOverrunStops {
+    fn stop_overrun(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key: &str,
+        stop: StopOptions,
+    ) -> Result<(), String> {
+        let row_written = self
+            .store
+            .scan(HEAL_NAMESPACE, OVERRUN_PREFIX)
+            .unwrap()
+            .iter()
+            .any(|(_, value)| {
+                OverrunStop::from_json(json_of(value).unwrap())
+                    .is_ok_and(|row| row.run == run_id)
+            });
+        self.calls.lock().unwrap().push((
+            run_id.to_string(),
+            node_key.to_string(),
+            stop,
+            row_written,
+        ));
+        match self.refuse.lock().unwrap().clone() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether the line's test still fires, as a test sets it.
+#[derive(Default)]
+pub(crate) struct Firing(pub(crate) Mutex<bool>);
+
+impl OverrunFiring for Firing {
+    fn fires(&self, _project: &str, _run_id: &str, _key: &str) -> bool {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// `watch.interval_seconds` of the fixture, in milliseconds.
+pub(crate) const INTERVAL_MS: i64 = 60_000;
+
 pub(crate) struct Fixture {
     pub(crate) store: Arc<FakeStore>,
     pub(crate) runs: Arc<Runs>,
@@ -342,6 +404,8 @@ pub(crate) struct Fixture {
     pub(crate) would_heal: Arc<WouldHeal>,
     pub(crate) landing: Arc<FakeLanding>,
     pub(crate) roll: Arc<TestRoll>,
+    pub(crate) overrun_stops: Arc<FakeOverrunStops>,
+    pub(crate) firing: Arc<Firing>,
     /// The coordinator's clock.
     pub(crate) now: Arc<Mutex<Timestamp>>,
     pub(crate) coordinator: Coordinator,
@@ -401,6 +465,7 @@ impl Fixture {
             rerun: Mutex::new(true),
             timeout_minutes: Mutex::new(60),
             notes_max_lines: Mutex::new(None),
+            overrun_cancel: Mutex::new(false),
         });
         let recorder = Arc::new(Recorder::default());
         let would_heal = Arc::new(WouldHeal::default());
@@ -408,6 +473,12 @@ impl Fixture {
         let roll = Arc::new(TestRoll::default());
         let now = Arc::new(Mutex::new(NOW));
         let clock = now.clone();
+        let overrun_stops = Arc::new(FakeOverrunStops {
+            store: store.clone(),
+            calls: Mutex::new(Vec::new()),
+            refuse: Mutex::new(None),
+        });
+        let firing = Arc::new(Firing::default());
         let coordinator = Coordinator::new(
             PROJECT,
             store.clone(),
@@ -428,7 +499,12 @@ impl Fixture {
                 enabled: Arc::new(|| true),
             },
             Arc::new(move || *clock.lock().unwrap()),
-        );
+        )
+        .with_overrun(OverrunSeams {
+            stops: overrun_stops.clone(),
+            firing: firing.clone(),
+            interval_ms: Arc::new(|| INTERVAL_MS),
+        });
         Self {
             store,
             runs,
@@ -437,6 +513,8 @@ impl Fixture {
             would_heal,
             landing,
             roll,
+            overrun_stops,
+            firing,
             now,
             coordinator,
         }

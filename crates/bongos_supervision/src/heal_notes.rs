@@ -182,7 +182,11 @@ impl Coordinator {
             .unwrap_or_default()
             .iter()
             .filter_map(|(_, value)| HealLogRow::from_json(json_of(value)?).ok())
-            .filter(|row| !row.action.starts_with("person") && !row.action.starts_with("refused"))
+            .filter(|row| {
+                !row.action.starts_with("person")
+                    && !row.action.starts_with("refused")
+                    && !row.is_overrun_record()
+            })
             .collect()
     }
 
@@ -197,7 +201,9 @@ impl Coordinator {
                 let n = key.strip_prefix(LOG_PREFIX)?.parse::<u64>().ok()?;
                 Some((n, HealLogRow::from_json(json_of(value)?).ok()?))
             })
-            .filter(|(_, row)| row.run == heal.run && row.key == heal.key)
+            .filter(|(_, row)| {
+                row.run == heal.run && row.key == heal.key && !row.is_overrun_record()
+            })
             .collect();
         rows.sort_by_key(|(n, _)| *n);
         rows.pop().map(|(_, row)| row)

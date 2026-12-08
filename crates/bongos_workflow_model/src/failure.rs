@@ -111,10 +111,14 @@ pub enum FailureReason {
     /// The try made no progress for longer than the stall threshold and was stopped for it. Like
     /// a cap, a stall is a task failure until every retry of the node stalled.
     Stalled,
+    /// The try kept running past what it was expected to take without getting anywhere and was
+    /// stopped for it. Always a task failure: unlike a stall it never becomes a definition
+    /// failure by itself.
+    Overrun,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 42] = [
+    pub const ALL: [FailureReason; 43] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -157,6 +161,7 @@ impl FailureReason {
         Self::PolicyUnenforced,
         Self::ProgramDeclared,
         Self::Stalled,
+        Self::Overrun,
     ];
 
     /// The text the run view and the run record show.
@@ -204,6 +209,7 @@ impl FailureReason {
             Self::PolicyUnenforced => "policy not enforced",
             Self::ProgramDeclared => "program declared failure",
             Self::Stalled => "stalled",
+            Self::Overrun => "overrun",
         }
     }
 
@@ -247,6 +253,7 @@ impl FailureReason {
             | Self::UnfinishedWork
             | Self::VerificationFailed
             | Self::Stalled
+            | Self::Overrun
             // A declared reason's class comes from its declaration ([`Failure::declared`]); this
             // is only the fallback.
             | Self::ProgramDeclared => FailureClass::Task,

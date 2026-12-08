@@ -305,6 +305,7 @@ impl FakeRunner {
             session_id: None,
             confinement_refusals: Vec::new(),
             tokens: None,
+            stop: Default::default(),
         });
     }
 

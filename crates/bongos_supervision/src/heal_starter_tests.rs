@@ -196,6 +196,7 @@ pub(crate) fn heal() -> ActiveHeal {
         landing: None,
         rerun: None,
         recurring: false,
+        overrun_line: None,
     }
 }
 

@@ -21,6 +21,8 @@ pub const DEFAULT_RECURRENCE_RUNS: u32 = 3;
 pub const DEFAULT_RECURRENCE_DAYS: u32 = 7;
 pub const DEFAULT_TRIAGE_TIER: &str = "light";
 pub const DEFAULT_FIX_TIER: &str = "standard";
+/// Whether the heal coordinator may stop a try that overran.
+pub const DEFAULT_OVERRUN_CANCEL: bool = false;
 
 /// Where a value came from, most specific first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,6 +66,7 @@ pub struct HealLimits {
     pub recurrence_days: Option<u32>,
     pub triage_tier: Option<String>,
     pub fix_tier: Option<String>,
+    pub overrun_cancel: Option<bool>,
 }
 
 /// The project's healing tables: `[heal]` (`general` and `limits`) and `[heal.workflow.<name>]`.
@@ -98,6 +101,7 @@ pub struct EffectiveHeal {
     pub recurrence_days: Effective<u32>,
     pub triage_tier: Effective<String>,
     pub fix_tier: Effective<String>,
+    pub overrun_cancel: Effective<bool>,
 }
 
 /// The first layer that sets a value wins; the app layer always answers.
@@ -252,6 +256,11 @@ pub fn effective(
             &project.limits.fix_tier,
             &app.limits.fix_tier,
             tier_default(DEFAULT_FIX_TIER),
+        ),
+        overrun_cancel: pick_limit(
+            &project.limits.overrun_cancel,
+            &app.limits.overrun_cancel,
+            DEFAULT_OVERRUN_CANCEL,
         ),
     }
 }
@@ -508,6 +517,40 @@ mod tests {
             Effective {
                 value: DEFAULT_RECURRENCE_RUNS,
                 layer: Layer::App
+            }
+        );
+    }
+
+    #[test]
+    fn overrun_cancel_is_off_by_default_and_only_the_project_and_app_set_it() {
+        let unset = effective(None, "ship", &ProjectHeal::default(), &AppHeal::default());
+        assert_eq!(
+            unset.overrun_cancel,
+            Effective {
+                value: false,
+                layer: Layer::App
+            }
+        );
+        let app = AppHeal {
+            limits: HealLimits {
+                overrun_cancel: Some(true),
+                ..HealLimits::default()
+            },
+            ..AppHeal::default()
+        };
+        assert!(effective(None, "ship", &ProjectHeal::default(), &app).overrun_cancel.value);
+        let project = ProjectHeal {
+            limits: HealLimits {
+                overrun_cancel: Some(false),
+                ..HealLimits::default()
+            },
+            ..ProjectHeal::default()
+        };
+        assert_eq!(
+            effective(Some(&decl(Some(1))), "ship", &project, &app).overrun_cancel,
+            Effective {
+                value: false,
+                layer: Layer::Project
             }
         );
     }
