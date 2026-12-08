@@ -622,6 +622,7 @@ fn heal_now_starts_the_overrun_heal_at_once_on_a_run_with_a_live_line() {
     fixture.run("r1", facts);
     fixture.store.put_alert(&deadline_line(1, "r1"));
     fixture.store.put_alert(&wait_line(2, "r1"));
+    *fixture.firing.0.lock().unwrap() = true;
 
     let heal_id = fixture.started(fixture.coordinator.heal_now("r1").unwrap());
 
@@ -648,6 +649,50 @@ fn heal_now_starts_the_overrun_heal_at_once_on_a_run_with_a_live_line() {
     );
     fixture.store.put_alert(&wait_line(1, "r2"));
     assert!(fixture.coordinator.heal_now("r2").is_err());
+}
+
+#[test]
+fn heal_now_starts_on_no_line_that_stopped_firing() {
+    let fixture = Fixture::new();
+    let mut facts = live("build", "job1", "r1");
+    facts.failure_key = None;
+    fixture.run("r1", facts);
+    fixture.store.put_alert(&wait_line(1, "r1"));
+    // The alert row is still there, but its test no longer fires.
+    *fixture.firing.0.lock().unwrap() = false;
+
+    assert!(fixture.coordinator.heal_now("r1").is_err());
+    assert!(fixture.coordinator.active_heal("build").unwrap().is_none());
+}
+
+#[test]
+fn the_project_layer_turns_overrun_cancel_on_for_status() {
+    use bongos_supervision_model::bounds::{HealLimits, ProjectHeal};
+    let on = ProjectHeal {
+        limits: HealLimits {
+            overrun_cancel: Some(true),
+            ..HealLimits::default()
+        },
+        ..ProjectHeal::default()
+    };
+    let off = ProjectHeal {
+        limits: HealLimits {
+            overrun_cancel: Some(false),
+            ..HealLimits::default()
+        },
+        ..ProjectHeal::default()
+    };
+
+    assert!(crate::heal_overrun::effective_overrun_cancel(&on, false));
+    assert!(!crate::heal_overrun::effective_overrun_cancel(&off, true));
+    assert!(crate::heal_overrun::effective_overrun_cancel(
+        &ProjectHeal::default(),
+        true
+    ));
+    assert!(!crate::heal_overrun::effective_overrun_cancel(
+        &ProjectHeal::default(),
+        false
+    ));
 }
 
 #[test]

@@ -191,7 +191,6 @@ pub enum EndState {
     Failed,
 }
 
-/// One checkpoint in `events.jsonl`, tagged by `event`.
 /// How a try stopped from outside (`stop_try`) counts, recorded on its finishing event so replay
 /// agrees with what the stop asked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -212,6 +211,7 @@ impl StopOptions {
     }
 }
 
+/// One checkpoint in `events.jsonl`, tagged by `event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event")]
 pub enum Event {

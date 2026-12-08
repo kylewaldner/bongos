@@ -16,6 +16,9 @@
 //!   may take the commit; otherwise the heal ends "landed" and the fix reaches the lane at its
 //!   next job.
 //!
+//! - The restart stop is exempt from the one-per-interval and same-cause rules, because a landed
+//!   fix changes the situation.
+//!
 //! Only the writer's coordinator exists, so only it stops.
 
 use std::collections::BTreeMap;
@@ -66,6 +69,27 @@ pub struct OverrunStatus {
     pub stops: BTreeMap<String, OverrunStop>,
 }
 
+/// `heal.overrun_cancel` with the project layer over the app layer (`app_cancel`).
+pub fn effective_overrun_cancel(
+    project: &bongos_supervision_model::bounds::ProjectHeal,
+    app_cancel: bool,
+) -> bool {
+    bongos_supervision_model::bounds::effective(
+        None,
+        "",
+        project,
+        &bongos_supervision_model::bounds::AppHeal {
+            limits: bongos_supervision_model::bounds::HealLimits {
+                overrun_cancel: Some(app_cancel),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .overrun_cancel
+    .value
+}
+
 impl Coordinator {
     fn overrun_cancel(&self, workflow: &str) -> bool {
         self.seams
@@ -89,7 +113,10 @@ impl Coordinator {
     }
 
     /// Whether the stop of `stop` was carried out or refused: a log row records it. `false`
-    /// when the writer stopped between writing the row and stopping the try.
+    /// when the writer stopped between writing the row and stopping the try. A crash after the
+    /// try was stopped but before its log row also reads `false`, so a re-firing on the same
+    /// cause may then make one more counted stop; that is accepted (it needs a crash in that
+    /// window and the line still firing).
     fn stop_recorded(&self, stop: &OverrunStop) -> Result<bool, String> {
         Ok(self
             .store
@@ -214,8 +241,8 @@ impl Coordinator {
         }
     }
 
-    /// The overrun line of `run_id` that is live (its run still running), as its key and text;
-    /// the newest when there are several.
+    /// The overrun line of `run_id` that is live (its run still running and its test still
+    /// fires), as its key and text; the newest when there are several.
     pub(crate) fn live_overrun_line(
         &self,
         run_id: &str,
@@ -239,6 +266,10 @@ impl Coordinator {
             };
             let line = &row.line;
             if line.watcher != overrun::WATCHER || line.target != Target::Run(run_id.to_string()) {
+                continue;
+            }
+            // Alert rows never clear: only a line whose test still fires is live.
+            if !self.overrun.firing.fires(self.project(), run_id, &line.key) {
                 continue;
             }
             if newest.as_ref().is_none_or(|(seq, _, _)| line.seq > *seq) {
@@ -417,6 +448,9 @@ impl Coordinator {
             },
         );
         if let Err(why) = stopped {
+            // The lane's record then names a commit the run never moved to: harmless, because the
+            // lane's record only says which commit its next job may start from, and that commit
+            // includes the landed fix.
             self.overrun_record(
                 &heal.run,
                 &heal.workflow,

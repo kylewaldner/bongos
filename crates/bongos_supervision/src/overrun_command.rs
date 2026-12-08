@@ -107,7 +107,10 @@ fn status_action(
             return;
         }
     };
-    let cancel_on = SupervisionSettings::get_global(cx).heal.overrun_cancel;
+    let cancel_on = crate::heal_overrun::effective_overrun_cancel(
+        &source.project_heal(),
+        SupervisionSettings::get_global(cx).heal.overrun_cancel,
+    );
     let snap = source.watch_snapshot();
     let text = overrun::status_text(snap.as_ref(), &thresholds(cx), now, &records, cancel_on);
     show_text("Overrun status".to_string(), text, workspace, window, cx);

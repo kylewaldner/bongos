@@ -161,63 +161,6 @@ impl Default for OverrunSeams {
     }
 }
 
-/// Overrun stops for a process whose engine lives on the main thread: the coordinator queues
-/// each stop, and [`Self::apply`] (called where the engine handle is) stops the tries, in order.
-#[derive(Default)]
-pub struct QueuedOverrunStops {
-    queue: Mutex<Vec<(String, String, bongos_workflow_model::StopOptions)>>,
-}
-
-impl QueuedOverrunStops {
-    /// Stops every queued try through `engine`, as `Overrun` with its options; the refusals
-    /// (the run or the try had ended), as `(run, node, why)`.
-    pub fn apply(
-        &self,
-        engine: &bongos_workflow::WorkflowEngine,
-        cx: &mut gpui::App,
-    ) -> Vec<(String, String, String)> {
-        let queued =
-            std::mem::take(&mut *self.queue.lock().unwrap_or_else(|error| error.into_inner()));
-        let mut refused = Vec::new();
-        for (run, node_key, stop) in queued {
-            let Ok(key) = node_key.parse::<bongos_workflow_model::NodeKey>() else {
-                refused.push((
-                    run,
-                    node_key.clone(),
-                    format!("{node_key} is not a node key"),
-                ));
-                continue;
-            };
-            if let Err(refusal) = engine.stop_try(
-                &run,
-                &key,
-                bongos_workflow_model::FailureReason::Overrun,
-                stop,
-                cx,
-            ) {
-                refused.push((run, node_key, format!("{refusal:?}")));
-            }
-        }
-        refused
-    }
-}
-
-impl OverrunStops for QueuedOverrunStops {
-    fn stop_overrun(
-        &self,
-        _project: &str,
-        run_id: &str,
-        node_key: &str,
-        stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), String> {
-        self.queue
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((run_id.to_string(), node_key.to_string(), stop));
-        Ok(())
-    }
-}
-
 /// Sets the heal count of a job in the ledger.
 pub trait JobHeals: Send + Sync {
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), String>;
