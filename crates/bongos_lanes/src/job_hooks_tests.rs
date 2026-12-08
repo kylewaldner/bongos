@@ -418,10 +418,12 @@ fn dispatcher_ends(harness: &Harness) -> Vec<RunEnd> {
         .collect()
 }
 
-// A stop of every lane while a halted lane holds a hooked job: the dispatcher's run waits for that
-// job, whose cancel tells the hook once and then ends the run.
+// A stop of every lane while a halted lane holds a hooked job: the dispatcher's run ends at once,
+// the halted lane keeps its job, and the job's later cancel still tells the hook once.
 #[gpui::test]
-async fn a_stop_with_a_halted_hooked_job_ends_after_its_cancel(cx: &mut TestAppContext) {
+async fn a_stop_with_a_halted_hooked_job_ends_and_its_cancel_tells_the_hook(
+    cx: &mut TestAppContext,
+) {
     let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
     let hook = Arc::new(GatedHook::default());
     register(cx, &hook);
@@ -432,7 +434,10 @@ async fn a_stop_with_a_halted_hooked_job_ends_after_its_cancel(cx: &mut TestAppC
 
     stop_all(&started, cx);
 
-    assert!(dispatcher_ends(&harness).is_empty());
+    assert_eq!(dispatcher_ends(&harness), [RunEnd::Cancelled]);
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Halted);
+    assert_eq!(lane.job.map(|job| job.run_id), Some(run.clone()));
     assert_eq!(hook.calls(), [HookCall::Before(run.clone())]);
 
     harness.set_run("a", RunStatus::Cancelled, cx);
@@ -446,6 +451,57 @@ async fn a_stop_with_a_halted_hooked_job_ends_after_its_cancel(cx: &mut TestAppC
     );
     assert_eq!(harness.lane("build", 1).job, None);
     assert_eq!(dispatcher_ends(&harness), [RunEnd::Cancelled]);
+}
+
+// A stop of every lane while a running lane's hooked job is still owed its end: the dispatcher's
+// run waits for it, even with a halted lane beside it.
+#[gpui::test]
+async fn a_stop_with_a_running_hooked_job_waits_for_its_end(cx: &mut TestAppContext) {
+    let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+    let hook = gated_after();
+    register(cx, &hook);
+    let started = start(&harness, start_request(), cx).await;
+    harness.set_run("a", RunStatus::Failed, cx);
+    harness.update_graph(|tasks| finish(tasks, "b"));
+    harness.set_run("b", RunStatus::Succeeded, cx);
+
+    stop_all(&started, cx);
+    assert!(dispatcher_ends(&harness).is_empty(), "b's after_job is pending");
+
+    hook.release_after();
+    cx.run_until_parked();
+    assert_eq!(dispatcher_ends(&harness), [RunEnd::Cancelled]);
+}
+
+// The dispatcher started after a stop that a halted lane's hooked job outlived takes the job over:
+// the lane stays halted with its job, and the job's cancel tells the hook once.
+#[gpui::test]
+async fn the_next_dispatcher_takes_over_a_halted_lanes_hooked_job(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    let hook = Arc::new(GatedHook::default());
+    register(cx, &hook);
+    let started = start(&harness, start_request(), cx).await;
+    let run = run_of_lane(&harness);
+    harness.set_run("a", RunStatus::Failed, cx);
+    stop_all(&started, cx);
+    assert_eq!(dispatcher_ends(&harness), [RunEnd::Cancelled]);
+
+    let again = start(&harness, start_request(), cx).await;
+    assert!(again.dispatcher.is_some());
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Halted);
+    assert_eq!(lane.job.map(|job| job.run_id), Some(run.clone()));
+    assert_eq!(hook.calls(), [HookCall::Before(run.clone())]);
+
+    harness.set_run("a", RunStatus::Cancelled, cx);
+    assert_eq!(
+        hook.calls(),
+        [
+            HookCall::Before(run.clone()),
+            HookCall::After(run, JobEnd::Lifecycle(Lifecycle::Cancelled))
+        ]
+    );
+    assert_eq!(harness.lane("build", 1).job, None);
 }
 
 // A stop through the lanes handle while a lane's `after_job` is pending ends the dispatcher's run

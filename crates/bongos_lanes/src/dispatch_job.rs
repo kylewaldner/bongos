@@ -8,7 +8,8 @@
 //!
 //! A job that went through the job hooks is kept in [`Dispatcher`]'s `hooked` list until every
 //! hook owed an `after_job` got it; its lane is not evaluated meanwhile, and the dispatcher's run
-//! does not end. A pass, or the hooks' answer, drops a job whose run has not started when its lane
+//! does not end, except on a stop of every lane when each such job's run started and its lane is
+//! halted or paused: the lane keeps the job, and the next dispatcher started takes it over. A pass, or the hooks' answer, drops a job whose run has not started when its lane
 //! no longer holds it, was asked to stop or left the lane count: the pending `before_job` future
 //! is dropped, `after_job` hears [`HookEnd::StoppedBeforeStart`], and then the job is cleared. A
 //! started job is settled as soon as a status change of its run leaves its lane without it.
@@ -20,6 +21,7 @@
 //! extension answers does the default handling below apply.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -552,6 +554,47 @@ impl Dispatcher {
         }
         for (lane, lifecycle) in ended {
             self.settle(&lane, HookEnd::Lifecycle(lifecycle), None, cx);
+        }
+    }
+
+    /// Whether every job still in the job hooks lets a stop of every lane end the dispatcher's
+    /// run: each one's run started and its lane, at rest (halted or paused), still holds it. Such
+    /// a lane keeps its job, state and task through the end; the job is settled when its run
+    /// ends, by this dispatcher or by the next one this handle starts, which takes it over
+    /// ([`Dispatcher::take_over_hooked`]).
+    pub(crate) fn hooked_jobs_at_rest(&self, state: &LanesState) -> bool {
+        self.0.hooked.borrow().iter().all(|(lane, entry)| {
+            matches!(entry.phase, HookPhase::Started(_))
+                && lane_holds(state, lane, &entry.job.run_id)
+                && state
+                    .lanes
+                    .get(lane)
+                    .is_some_and(|record| matches!(record.state, LaneState::Halted | LaneState::Paused))
+        })
+    }
+
+    /// Takes over the started jobs still in `previous`'s job hooks, a dispatcher whose run ended
+    /// with them (see [`Dispatcher::hooked_jobs_at_rest`]), so their `after_job` comes when their
+    /// runs end and their lanes are not evaluated before.
+    pub(crate) fn take_over_hooked(&self, previous: &Dispatcher) {
+        if Rc::ptr_eq(&self.0, &previous.0) {
+            return;
+        }
+        let mut theirs = previous.0.hooked.borrow_mut();
+        let started: Vec<LaneId> = theirs
+            .iter()
+            .filter(|(_, entry)| matches!(entry.phase, HookPhase::Started(_)))
+            .map(|(lane, _)| lane.clone())
+            .collect();
+        let mut ours = self.0.hooked.borrow_mut();
+        for lane in started {
+            if let Some(entry) = theirs.remove(&lane) {
+                log::info!(
+                    "lanes: {lane} keeps run {} in its job hooks through the restart",
+                    entry.job.run_id
+                );
+                ours.insert(lane, entry);
+            }
         }
     }
 

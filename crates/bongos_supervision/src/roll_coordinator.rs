@@ -1051,6 +1051,42 @@ impl HealRoll for RollCoordinator {
         }
         self.ensure_classified(&master);
         let _guard = self.guard();
+        self.rerun_commit_locked(lane, &master)
+    }
+
+    fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
+        if let Some(includes) = Rows::load(self.store.as_ref())
+            .ok()
+            .and_then(|rows| includes_in(&rows, commit, landed))
+        {
+            return includes;
+        }
+        if let Err(error) = self.reconcile() {
+            log::error!(
+                "supervision: classifying the changes of {}: {error}",
+                self.project
+            );
+        }
+        Rows::load(self.store.as_ref())
+            .ok()
+            .and_then(|rows| includes_in(&rows, commit, landed))
+            .unwrap_or(false)
+    }
+}
+
+/// Whether `commit` is `landed` or comes after it, when `rows` know both.
+fn includes_in(rows: &Rows, commit: &str, landed: &str) -> Option<bool> {
+    if commit == landed {
+        return Some(true);
+    }
+    rows.point_of(commit)
+        .zip(rows.point_of(landed))
+        .map(|(commit, landed)| commit.seq >= landed.seq)
+}
+
+impl RollCoordinator {
+    /// [`HealRoll::commit_for_rerun`] of `lane` with `master` classified, under the guard.
+    fn rerun_commit_locked(&self, lane: &str, master: &str) -> RerunCommit {
         let rows = match Rows::load(self.store.as_ref()) {
             Ok(rows) => rows,
             Err(error) => {
