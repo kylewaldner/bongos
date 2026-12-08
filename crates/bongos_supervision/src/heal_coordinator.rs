@@ -3,8 +3,8 @@
 //! a job gets, and the counts the ledger shows. Rows are in the `kv` namespace `heal` (see
 //! [`bongos_supervision_model::heal`]).
 //!
-//! No heal run starts here: an admitted heal is recorded, and [`HealStart`] is told, whose
-//! default only records a "would heal" entry.
+//! No heal run starts here: an admitted heal is recorded, and [`HealStart`] is told. A start that
+//! fails is logged and the heal is not counted.
 //!
 //! Every trigger is decided in one pass over the rows and written in one transaction:
 //!
@@ -497,7 +497,32 @@ impl Coordinator {
                 facts.job
             );
         }
-        self.seams.start.start(&self.project, &heal);
+        if let Err(error) = self.seams.start.start(&self.project, &heal) {
+            log::error!(
+                "supervision: starting {} of {} for {}: {error}",
+                heal.workflow,
+                self.project,
+                heal.key
+            );
+            // The heal never ran: free the workflow's line and give back the count.
+            let mut undo = vec![HealOp::delete_heal(active_key(&facts.workflow))];
+            if counted {
+                undo.push(count_op(&facts.job, rows.count));
+            }
+            self.store.commit(&undo)?;
+            if counted
+                && let Err(error) = self
+                    .seams
+                    .jobs
+                    .set_heals(&self.project, &facts.job, rows.count)
+            {
+                log::error!(
+                    "supervision: setting the heal count of job {}: {error}",
+                    facts.job
+                );
+            }
+            return Ok(Outcome::Refused { reason: error });
+        }
         Ok(Outcome::Started { heal_id })
     }
 

@@ -1225,6 +1225,30 @@ pub struct RunToml {
     /// lane picks it up and it is never healed. Records older than the field read as `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub test_mode: bool,
+    /// Limits the start put on routes of the definition, each only lowering a declared bound.
+    /// Records older than the field read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_limits: Vec<PassLimit>,
+    /// Tiers the start put on nodes in place of their declared `tier`. Records older than the
+    /// field read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_tiers: Vec<NodeTier>,
+}
+
+/// A limit on the passes of the route from node `from` to node `to`, for one run: it can only
+/// lower the bound the definition declares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PassLimit {
+    pub from: String,
+    pub to: String,
+    pub max: u32,
+}
+
+/// The tier a node runs on in one run, in place of the tier its definition declares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NodeTier {
+    pub node: String,
+    pub tier: String,
 }
 
 /// The tree a run works in, as `run.toml` keeps it when it is not the task's own run worktree.
@@ -1244,6 +1268,9 @@ pub enum RunTreeRecord {
     /// The run's own work directory in its project's files folder, `work/<run id>`: no
     /// repository, no branch, nothing merged.
     Work,
+    /// An existing directory at `path` the run works in as it is: no run branch, nothing merged,
+    /// and the directory is left in place when the run ends.
+    Existing { path: PathBuf },
     /// A lane's persistent tree at `path`, which the lane put on the run branch of the first
     /// attempt before the start; `run_dir` holds that attempt's fan-out worktrees and scratch. A
     /// later attempt runs in a fresh run worktree, as any task run does.
@@ -1289,6 +1316,10 @@ struct RunTomlFile {
     attempts: Vec<Attempt>,
     #[serde(default)]
     test_mode: bool,
+    #[serde(default)]
+    pass_limits: Vec<PassLimit>,
+    #[serde(default)]
+    node_tiers: Vec<NodeTier>,
 }
 
 impl From<RunTomlFile> for RunToml {
@@ -1318,6 +1349,8 @@ impl From<RunTomlFile> for RunToml {
             inputs: file.inputs,
             attempts: file.attempts,
             test_mode: file.test_mode,
+            pass_limits: file.pass_limits,
+            node_tiers: file.node_tiers,
         }
     }
 }

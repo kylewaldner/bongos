@@ -77,6 +77,8 @@ pub(crate) fn run_toml(id: &str, created: &str) -> RunToml {
         inputs: Vec::new(),
         attempts: Vec::new(),
         test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 

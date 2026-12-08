@@ -218,6 +218,10 @@ pub(crate) fn alert(seq: u64, watcher: &str, key: &str, run: &str, to: To) -> Al
 
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::with_start(None)
+    }
+
+    fn with_start(start: Option<Arc<dyn crate::heal_seams::HealStart>>) -> Self {
         let store = Arc::new(FakeStore::default());
         let runs = Arc::new(Runs::default());
         let bounds = Arc::new(Bounds {
@@ -235,7 +239,7 @@ impl Fixture {
                 bounds: bounds.clone(),
                 environment: recorder.clone(),
                 inbox: recorder.clone(),
-                start: would_heal.clone(),
+                start: start.unwrap_or_else(|| would_heal.clone()),
                 stalls: recorder.clone(),
                 jobs: recorder.clone(),
                 definitions: Arc::new(NoDefinitionEdit),
@@ -733,4 +737,41 @@ fn nothing_happens_while_supervision_is_off() {
     assert_eq!(off.on_alert(&row).unwrap(), Outcome::Ignored);
     assert!(!off.healing_on("r1"));
     assert!(fixture.would_heal.entries().is_empty());
+}
+
+struct Refuses;
+
+impl crate::heal_seams::HealStart for Refuses {
+    fn start(
+        &self,
+        _project: &str,
+        _heal: &bongos_supervision_model::heal::ActiveHeal,
+    ) -> Result<(), String> {
+        Err("heal tier x is not in the routing table".into())
+    }
+}
+
+#[test]
+fn heal_coordinator_does_not_count_a_heal_whose_start_is_refused() {
+    let fixture = Fixture::with_start(Some(Arc::new(Refuses)));
+    fixture.run("r1", facts("build", "job1"));
+    let row = alert(
+        1,
+        "halt",
+        "definition:node output invalid:write",
+        "r1",
+        To::Healer,
+    );
+    assert_eq!(
+        fixture.offer(&row),
+        Outcome::Refused {
+            reason: "heal tier x is not in the routing table".into()
+        }
+    );
+    assert_eq!(fixture.coordinator.active_heal("build").unwrap(), None);
+    assert_eq!(fixture.store.count("job1"), Some(0));
+    assert_eq!(
+        fixture.recorder.heals.lock().unwrap().last(),
+        Some(&("job1".to_string(), 0))
+    );
 }

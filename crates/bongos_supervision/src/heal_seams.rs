@@ -32,9 +32,10 @@ pub trait HealBoundsSource: Send + Sync {
     fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal;
 }
 
-/// Starts a heal. In this step nothing runs: the default records that a heal would start.
+/// Starts a heal. An error is a refusal or failure to start: the coordinator logs it and does not
+/// count the heal as started.
 pub trait HealStart: Send + Sync {
-    fn start(&self, project: &str, heal: &ActiveHeal);
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String>;
 }
 
 /// The default [`HealStart`]: keeps a "would heal" entry per heal.
@@ -54,7 +55,7 @@ impl WouldHeal {
 }
 
 impl HealStart for WouldHeal {
-    fn start(&self, project: &str, heal: &ActiveHeal) {
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String> {
         log::info!(
             "supervision: would heal {} of {project} for {} ({})",
             heal.workflow,
@@ -65,6 +66,7 @@ impl HealStart for WouldHeal {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push((project.to_string(), heal.clone()));
+        Ok(())
     }
 }
 

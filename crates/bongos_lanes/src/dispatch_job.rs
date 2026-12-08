@@ -725,6 +725,8 @@ impl Dispatcher {
             definition_commit: pending.job.definition_commit.clone().map(CommitId),
             queue: false,
             test_mode: false,
+            pass_limits: Vec::new(),
+            node_tiers: Vec::new(),
         }
     }
 

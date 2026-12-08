@@ -291,8 +291,8 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, merge, rebalance-analyze, \
-         rebalance-verify, wait)",
+        "'mrege' is not a shipped program node (shipped: checks, heal-check, merge, \
+         rebalance-analyze, rebalance-verify, wait)",
     );
 }
 

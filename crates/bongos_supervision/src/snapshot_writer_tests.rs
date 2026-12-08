@@ -262,6 +262,8 @@ fn definition(id: &str, test_mode: bool) -> RunToml {
         inputs: Vec::new(),
         attempts: Vec::new(),
         test_mode,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 
