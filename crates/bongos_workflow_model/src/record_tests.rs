@@ -832,6 +832,8 @@ fn run_toml() -> RunToml {
             },
         ],
         test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 
