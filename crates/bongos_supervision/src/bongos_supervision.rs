@@ -16,6 +16,7 @@ pub mod heal_guard;
 pub mod heal_hub;
 pub mod heal_rows;
 pub mod heal_seams;
+pub mod heal_starter;
 pub mod heal_store;
 mod heal_tiers;
 pub mod router_seams;
@@ -43,6 +44,8 @@ mod heal_command_tests;
 mod heal_coordinator_tests;
 #[cfg(test)]
 mod heal_guard_tests;
+#[cfg(test)]
+mod heal_starter_tests;
 #[cfg(test)]
 mod heal_tiers_tests;
 #[cfg(test)]
@@ -77,6 +80,10 @@ pub use heal_hub::{HealHub, HealHubGlobal};
 pub use heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
     change_digest, change_key, review_key,
+};
+pub use heal_starter::{
+    HEAL_WORKFLOW, HealEngine, HealFailure, HealFailures, HealProject, HealRouting, HealRunSeams,
+    HealRunStarter, HealWorkingCopies,
 };
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use snapshot_writer::{
