@@ -301,6 +301,8 @@ pub struct ReviewView {
     diff: Option<Entity<DiffSurface>>,
     /// A file chosen that the diff has not been told about yet.
     pending_file: Option<PrFile>,
+    /// Whether the runs that ended before the tab opened were recorded ([`ReviewView::catch_up_runs`]).
+    pub(crate) caught_up: bool,
     /// Whether the diff shows every file (`review: toggle all files`).
     all_files: bool,
     clock: Arc<dyn Clock>,
@@ -414,6 +416,7 @@ impl ReviewView {
             files,
             diff: None,
             pending_file: None,
+            caught_up: false,
             all_files: false,
             clock,
             notes_path: notes_file,
@@ -480,6 +483,10 @@ impl ReviewView {
                 this.relocate_notes(moved.clone(), cx);
                 this.mark_artifacts_stale(&moved.new, cx);
                 this.note_head_moved(moved.clone(), cx);
+            }
+            // The pull request may only now have its data, which the catch-up needs.
+            if this.diff.is_some() {
+                this.catch_up_runs(cx);
             }
             this.sync_description_markdown(cx);
             let shown = this.visible_threads(cx).len();

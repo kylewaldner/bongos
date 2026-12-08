@@ -206,6 +206,22 @@ async fn runs_that_ended_before_the_tab_opened_are_caught_up_once(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn the_catch_up_ignores_runs_of_workflows_that_are_not_review_workflows(
+    cx: &mut TestAppContext,
+) {
+    let rig = rig(TASK, cx).await;
+    fs::write(rig.task_dir.join("pr-explanation.md"), "# What this does\n").unwrap();
+
+    let ended = vec![("run-1".to_string(), "implement PR".to_string())];
+    rig.view
+        .update(cx, |view, cx| view.catch_up_with(ended, cx));
+    cx.run_until_parked();
+
+    assert_eq!(titles(&rig, cx), ["notes.md"]);
+    assert!(saved_state(&rig, cx).handled_runs.is_empty());
+}
+
+#[gpui::test]
 async fn a_succeeded_run_adds_the_explanation_to_the_strip_and_imports_the_findings_once(
     cx: &mut TestAppContext,
 ) {

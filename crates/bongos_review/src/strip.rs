@@ -516,14 +516,28 @@ impl ReviewView {
 
     /// A tab opened for a task whose runs ended while no tab was open: records the outputs of
     /// those runs, once each, as if their events had been heard.
+    /// Waits until the pull request's data is loaded, so an artifact is never recorded with an
+    /// empty head, and does nothing once it has run.
     pub(crate) fn catch_up_runs(&mut self, cx: &mut Context<Self>) {
+        if self.caught_up || self.session.read(cx).data().is_none() {
+            return;
+        }
+        self.caught_up = true;
         let runs = self.succeeded_runs(cx);
         self.catch_up_with(runs, cx);
     }
 
-    /// Hears a `Succeeded` event for each of `runs` (`(run, workflow)`).
+    /// Hears a `Succeeded` event for each of `runs` (`(run, workflow)`) that is one of the review
+    /// workflows, once the pull request's data is loaded.
     pub(crate) fn catch_up_with(&mut self, runs: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if self.session.read(cx).data().is_none() {
+            return;
+        }
+        let review = ReviewSettings::get_global(cx).workflows.clone();
         for (run, workflow) in runs {
+            if !review.contains(&workflow) {
+                continue;
+            }
             let event = WorkflowEvent::Changed {
                 run,
                 task_id: self.task_id.clone(),
