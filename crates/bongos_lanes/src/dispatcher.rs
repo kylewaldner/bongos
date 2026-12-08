@@ -676,7 +676,9 @@ impl Lanes {
                 let loading = cx.update(|cx| host.load_commit(&commit, cx));
                 loading.await;
             }
-            let result = cx.update(|cx| start_verified(parts, events, project, request, cx));
+            let previous = started.borrow().upgrade().map(Dispatcher);
+            let result =
+                cx.update(|cx| start_verified(parts, events, project, request, previous, cx));
             if let Ok(LanesStarted {
                 dispatcher: Some(dispatcher),
                 ..
@@ -694,6 +696,7 @@ fn start_verified(
     events: LaneEvents,
     project: String,
     request: StartLanes,
+    previous: Option<Dispatcher>,
     cx: &mut App,
 ) -> Result<LanesStarted, StartRefusal> {
     let host = parts.host.clone();
@@ -805,6 +808,10 @@ fn start_verified(
         stamp,
         events,
     });
+    // The jobs a halted or paused lane kept through the end of the last dispatcher's run.
+    if let Some(previous) = previous {
+        dispatcher.take_over_hooked(&previous);
+    }
     dispatcher.run(cx);
     dispatcher.resume_ahead_landings(cx);
     dispatcher.close_failed_extension_runs(cx);
@@ -1084,11 +1091,14 @@ pub(crate) struct Inner {
     triggers: RefCell<Vec<Task<()>>>,
     subscriptions: RefCell<Vec<gpui::Subscription>>,
     /// The jobs that passed the job hooks, by lane, until their `after_job` resolved. A lane
-    /// listed here is not evaluated, and the dispatcher's run does not end while any is listed.
+    /// listed here is not evaluated, and the dispatcher's run does not end while any is listed,
+    /// except on a stop of every lane when each one listed is a started run its halted or paused
+    /// lane keeps ([`Dispatcher::hooked_jobs_at_rest`]); the next dispatcher the lanes handle
+    /// starts takes those over.
     ///
     /// Dropping the dispatcher drops these as they are: a pending `before_job` future is dropped
     /// and no hook gets its `after_job`. Whoever holds the dispatcher keeps it until its run
-    /// ended, which is after every job here was settled.
+    /// ended, which is after every job here was settled or kept by a lane at rest.
     pub(crate) hooked: RefCell<BTreeMap<LaneId, HookedJob>>,
     /// The ahead jobs whose run succeeded, by run, waiting for the landings it asked for.
     /// Dropping the dispatcher drops the waits; the next one waits again on its start.

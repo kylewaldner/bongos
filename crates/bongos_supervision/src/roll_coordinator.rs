@@ -15,6 +15,10 @@
 //!   definition failure of the canary's job holds the change and raises a healer alert.
 //! - The routing table's commit ([`RollCoordinator::routing_commit`]) and a heal's rerun
 //!   ([`HealRoll`]) walk the same rows.
+//! - Stop-first changes: each gets one ask, row `stop/<seq>`, with a notice. Nothing stops until a
+//!   person agrees ([`RollCoordinator::agree`], or [`RollCoordinator::apply`]); the rollout
+//!   ([`crate::roll_rollout`]) then stops every lane at its job boundary and restarts the
+//!   dispatcher on master.
 //!
 //! Everything does nothing (answers master) while supervision is off.
 
@@ -37,8 +41,9 @@ use bongos_supervision_model::compat::{
 use bongos_supervision_model::pickup::{self, Answer, PickupInput, Point};
 use bongos_supervision_model::roll::{
     APPLIED_UPTO_KEY, CANARY_KEY, CHANGE_PREFIX, CanaryRow, CanaryState, ChangeRow, CommitAt,
-    FLEET_KEY, JsonRow, LANE_PREFIX, LaneCommit, MARK_PREFIX, MarkRow, ROLL_NAMESPACE, SetBy,
-    change_key, lane_key, seq_of_key,
+    FLEET_KEY, JsonRow, LANE_PREFIX, LaneCommit, MARK_PREFIX, MarkRow, RERUN_PREFIX,
+    ROLL_NAMESPACE, RerunRow, Restart, STOP_PREFIX, SetBy, StopRow, StopState, agreed_stop_first,
+    change_key, lane_key, rerun_key, seq_of_key, stop_key,
 };
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{RoutingSource, RoutingSources, VerificationEvent, VerificationEvents};
@@ -48,9 +53,10 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Task};
 
-use crate::heal_rerun::{HealRoll, RerunCommit};
+use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::heal_seams::RunFactsSource;
 use crate::heal_store::{HealOp, HealStore, json_of};
+use crate::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
 /// The note of a canary pass counted from a job's `Succeeded` end.
@@ -95,7 +101,8 @@ pub trait RollRepo: Send + Sync {
 
 /// What the roll reads of the lanes.
 pub trait RollLanes: Send + Sync {
-    fn lane_count(&self) -> usize;
+    /// How many lanes the project has; an error when the lanes' records cannot be read.
+    fn lane_count(&self) -> Result<usize, String>;
     /// The commit the dispatcher reads the lane table at; `None` with no dispatcher record.
     fn table_commit(&self) -> Option<String>;
     /// Whether the lane holds a job (it asks for a commit it will not use now).
@@ -112,6 +119,31 @@ pub trait RollAlerts: Send + Sync {
     fn healer(&self, project: &str, run: &str, key: &str, text: &str);
 }
 
+/// What a person is told of the stop-first rollout.
+pub trait RollNotices: Send + Sync {
+    /// A stop-first change asks a person to stop every lane; called once per change.
+    fn ask(&self, project: &str, row: &StopRow);
+    /// The rollout handled the rerun row `row` of a heal: `note` is
+    /// "rerun after rollout: <outcome>".
+    fn rerun_note(&self, project: &str, row: &RerunRow, note: &str);
+    /// The rollout of the agreed ask `row` waits: its `note` says why. Called once per wait.
+    fn waiting(&self, project: &str, row: &StopRow);
+}
+
+/// The live runs of a project no lane started, which a stop of every lane does not touch.
+pub trait HandStartedRuns: Send + Sync {
+    fn live(&self, project: &str) -> Vec<String>;
+}
+
+/// No hand-started run is known.
+pub struct NoHandStartedRuns;
+
+impl HandStartedRuns for NoHandStartedRuns {
+    fn live(&self, _project: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// What the roll coordinator calls out to.
 #[derive(Clone)]
 pub struct RollSeams {
@@ -124,6 +156,10 @@ pub struct RollSeams {
     pub runs: Arc<dyn RunFactsSource>,
     pub verification: Arc<dyn VerificationLog>,
     pub alerts: Arc<dyn RollAlerts>,
+    pub notices: Arc<dyn RollNotices>,
+    pub hand_started: Arc<dyn HandStartedRuns>,
+    /// Reruns a healed run's failed node once the rollout applied its fix.
+    pub rerun: Arc<dyn HealRerunEngine>,
 }
 
 /// How a lane's job ended, as the canary counts it.
@@ -144,6 +180,8 @@ struct Rows {
     fleet: Option<CommitAt>,
     canary: Option<CanaryRow>,
     applied_upto: Option<CommitAt>,
+    stops: BTreeMap<u64, StopRow>,
+    reruns: Vec<RerunRow>,
 }
 
 impl Rows {
@@ -172,6 +210,12 @@ impl Rows {
                 CanaryRow::from_json(json).map(|row| rows.canary = Some(row))
             } else if key == APPLIED_UPTO_KEY {
                 CommitAt::from_json(json).map(|row| rows.applied_upto = Some(row))
+            } else if key.starts_with(STOP_PREFIX) {
+                StopRow::from_json(json).map(|row| {
+                    rows.stops.insert(row.seq, row);
+                })
+            } else if key.starts_with(RERUN_PREFIX) {
+                RerunRow::from_json(json).map(|row| rows.reruns.push(row))
             } else {
                 Ok(())
             };
@@ -218,6 +262,21 @@ pub struct RollCoordinator {
     seams: RollSeams,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     lock: Mutex<()>,
+    /// Woken when a person agrees to a stop or a lane job ends: the rollout acts.
+    agreed: Mutex<Vec<mpsc::UnboundedSender<()>>>,
+}
+
+/// What [`RollCoordinator::apply`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// Row `applied_upto`, now master.
+    pub upto: Option<CommitAt>,
+    /// The asks agreed to.
+    pub agreed: Vec<u64>,
+    /// Why the pending asks were not agreed to (the caller is not a person at a window).
+    pub refused: Option<String>,
+    /// A held canary was released.
+    pub released: bool,
 }
 
 impl RollCoordinator {
@@ -233,6 +292,7 @@ impl RollCoordinator {
             seams,
             clock,
             lock: Mutex::new(()),
+            agreed: Mutex::new(Vec::new()),
         }
     }
 
@@ -242,6 +302,10 @@ impl RollCoordinator {
 
     fn enabled(&self) -> bool {
         (self.seams.enabled)()
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled()
     }
 
     fn guard(&self) -> MutexGuard<'_, ()> {
@@ -321,7 +385,387 @@ impl RollCoordinator {
         if !ops.is_empty() {
             self.store.commit(&ops)?;
         }
+        self.ask_stop_first()?;
         Ok(classified)
+    }
+
+    /// Writes the ask of every stop-first change past the fleet commit that has none, once, and
+    /// tells a person of it.
+    fn ask_stop_first(&self) -> Result<(), String> {
+        let rows = Rows::load(self.store.as_ref())?;
+        let fleet = rows.fleet.as_ref().map_or(0, |fleet| fleet.seq);
+        let now = (self.clock)();
+        let mut hand_started = None;
+        for change in rows.changes.iter().filter(|change| {
+            change.kind == Kind::StopFirst
+                && change.seq > fleet
+                && !rows.stops.contains_key(&change.seq)
+        }) {
+            let hand_started = hand_started
+                .get_or_insert_with(|| self.seams.hand_started.live(&self.project))
+                .clone();
+            let row = StopRow {
+                seq: change.seq,
+                commit: change.commit.clone(),
+                reason: change.reason.clone(),
+                state: StopState::Asked,
+                asked_at: now,
+                hand_started,
+                restart: None,
+                note: String::new(),
+            };
+            self.store.commit(&[put(stop_key(row.seq), &row)])?;
+            self.seams.notices.ask(&self.project, &row);
+        }
+        Ok(())
+    }
+
+    /// The asks to stop every lane, in landing order.
+    pub fn stops(&self) -> Result<Vec<StopRow>, String> {
+        Ok(Rows::load(self.store.as_ref())?
+            .stops
+            .into_values()
+            .collect())
+    }
+
+    /// Woken each time a person agrees to a stop and at each lane job's end.
+    pub fn wakes(&self) -> mpsc::UnboundedReceiver<()> {
+        let (sender, receiver) = mpsc::unbounded();
+        self.agreed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(sender);
+        receiver
+    }
+
+    pub(crate) fn wake(&self) {
+        self.agreed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|sender| sender.unbounded_send(()).is_ok());
+    }
+
+    /// A person agrees to the ask of change `seq`: from then on every lane stops at its job
+    /// boundary. Refused unless `via` is a person at a window; an ask agreed to or applied
+    /// already is answered as it is.
+    pub fn agree(&self, seq: u64, via: Agreement<'_>) -> Result<StopRow, String> {
+        if !self.enabled() {
+            return Err("supervision is off".into());
+        }
+        let by = via.person()?;
+        let row = {
+            let _guard = self.guard();
+            let rows = Rows::load(self.store.as_ref())?;
+            let Some(row) = rows.stops.get(&seq) else {
+                return Err(format!("change {seq} asks for no stop"));
+            };
+            if row.state != StopState::Asked {
+                return Ok(row.clone());
+            }
+            let mut row = row.clone();
+            row.state = StopState::Agreed {
+                by,
+                at: (self.clock)(),
+            };
+            self.store.commit(&[put(stop_key(seq), &row)])?;
+            row
+        };
+        self.wake();
+        Ok(row)
+    }
+
+    /// A person's `roll: apply`: row `applied_upto` moves to master, a held change is released,
+    /// and every pending ask is agreed to as `via` when it is a person at a window.
+    pub fn apply(&self, via: Agreement<'_>) -> Result<Applied, String> {
+        if !self.enabled() {
+            return Err("supervision is off".into());
+        }
+        let person = via.person();
+        let master = self.seams.repo.master();
+        if let Some(master) = &master {
+            self.ensure_classified(master);
+        }
+        let applied = {
+            let _guard = self.guard();
+            let rows = Rows::load(self.store.as_ref())?;
+            let now = (self.clock)();
+            let mut ops = Vec::new();
+            let upto = master
+                .as_deref()
+                .and_then(|master| rows.point_of(master))
+                .map(|point| CommitAt {
+                    commit: point.commit,
+                    seq: point.seq,
+                    at: now,
+                });
+            if let Some(upto) = &upto {
+                ops.push(put(APPLIED_UPTO_KEY, upto));
+            }
+            let released = rows
+                .canary
+                .as_ref()
+                .is_some_and(|canary| canary.state == CanaryState::Held);
+            if released {
+                ops.push(HealOp::delete_roll(CANARY_KEY.to_string()));
+            }
+            let mut agreed = Vec::new();
+            let refused = match &person {
+                Ok(by) => {
+                    for row in rows
+                        .stops
+                        .values()
+                        .filter(|row| row.state == StopState::Asked)
+                    {
+                        let mut row = row.clone();
+                        row.state = StopState::Agreed {
+                            by: by.clone(),
+                            at: now,
+                        };
+                        ops.push(put(stop_key(row.seq), &row));
+                        agreed.push(row.seq);
+                    }
+                    None
+                }
+                Err(reason) => rows
+                    .stops
+                    .values()
+                    .any(|row| row.state == StopState::Asked)
+                    .then(|| reason.clone()),
+            };
+            if !ops.is_empty() {
+                self.store.commit(&ops)?;
+            }
+            Applied {
+                upto,
+                agreed,
+                refused,
+                released,
+            }
+        };
+        if !applied.agreed.is_empty() {
+            self.wake();
+        }
+        Ok(applied)
+    }
+
+    /// The agreed ask the rollout works on: the newest one.
+    pub(crate) fn agreed_stop(&self) -> Result<Option<StopRow>, String> {
+        Ok(Rows::load(self.store.as_ref())?
+            .stops
+            .into_values()
+            .rfind(|row| matches!(row.state, StopState::Agreed { .. })))
+    }
+
+    /// An applied ask whose dispatcher is not restarted yet.
+    pub(crate) fn pending_restart(&self) -> Result<Option<StopRow>, String> {
+        Ok(Rows::load(self.store.as_ref())?
+            .stops
+            .into_values()
+            .rfind(|row| {
+                row.state == StopState::Applied
+                    && row
+                        .restart
+                        .as_ref()
+                        .is_some_and(|restart| !restart.restarted)
+            }))
+    }
+
+    /// The rollout of `seq` asks the running dispatcher to stop, which it will restart with
+    /// `restart`'s values.
+    pub(crate) fn stopping(&self, seq: u64, restart: Restart) -> Result<(), String> {
+        let _guard = self.guard();
+        let rows = Rows::load(self.store.as_ref())?;
+        let Some(row) = rows.stops.get(&seq) else {
+            return Err(format!("change {seq} asks for no stop"));
+        };
+        let mut row = row.clone();
+        row.restart = Some(restart);
+        self.store.commit(&[put(stop_key(seq), &row)])
+    }
+
+    /// Every lane is at rest (or none ran): the ask of `seq` and every older one still open are
+    /// `Applied` with `note`, and the fleet commit moves to master, in one transaction.
+    pub(crate) fn applied(&self, seq: u64, note: &str) -> Result<(), String> {
+        let master = self.seams.repo.master();
+        if let Some(master) = &master {
+            self.ensure_classified(master);
+        }
+        let _guard = self.guard();
+        let rows = Rows::load(self.store.as_ref())?;
+        let now = (self.clock)();
+        let mut ops = Vec::new();
+        let fleet = master
+            .as_deref()
+            .and_then(|master| rows.point_of(master))
+            .filter(|point| point.seq >= seq);
+        let upto = fleet.as_ref().map_or(seq, |point| point.seq);
+        for row in rows
+            .stops
+            .values()
+            .filter(|row| row.seq <= upto && row.state != StopState::Applied)
+        {
+            let mut row = row.clone();
+            row.state = StopState::Applied;
+            if row.seq == seq {
+                row.note = note.to_string();
+            } else {
+                // The rollout of a newer change applied it; only that one restarts.
+                row.restart = None;
+                row.note = format!("applied with change {seq}");
+            }
+            ops.push(put(stop_key(row.seq), &row));
+        }
+        if let Some(point) = fleet
+            && rows
+                .fleet
+                .as_ref()
+                .is_none_or(|fleet| fleet.seq < point.seq)
+        {
+            let fleet = CommitAt {
+                commit: point.commit,
+                seq: point.seq,
+                at: now,
+            };
+            ops.push(put(FLEET_KEY, &fleet));
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        self.store.commit(&ops)
+    }
+
+    /// Sets the note of the ask of `seq` to why its rollout waits, and tells a person once.
+    pub(crate) fn waiting(&self, seq: u64, note: &str) -> Result<(), String> {
+        let row = {
+            let _guard = self.guard();
+            let rows = Rows::load(self.store.as_ref())?;
+            let Some(mut row) = rows.stops.get(&seq).cloned() else {
+                return Ok(());
+            };
+            if row.note == note {
+                return Ok(());
+            }
+            row.note = note.to_string();
+            self.store.commit(&[put(stop_key(seq), &row)])?;
+            row
+        };
+        self.seams.notices.waiting(&self.project, &row);
+        Ok(())
+    }
+
+    /// The dispatcher of the rollout of `seq` started again.
+    pub(crate) fn restarted(&self, seq: u64) -> Result<(), String> {
+        let _guard = self.guard();
+        let rows = Rows::load(self.store.as_ref())?;
+        let Some(mut row) = rows.stops.get(&seq).cloned() else {
+            return Ok(());
+        };
+        if let Some(restart) = &mut row.restart {
+            restart.restarted = true;
+        }
+        self.store.commit(&[put(stop_key(seq), &row)])
+    }
+
+    /// After a rollout: each `rerun/<run id>` row whose run is still Failed is rerun on the
+    /// commit its lane may take now, and its heal gets "rerun after rollout: <outcome>"; one whose
+    /// run is no longer Failed (cancelled, restarted) is skipped. Each row is deleted once it is
+    /// rerun or skipped, so a crash resumes where it stopped; a row whose rerun the engine refused,
+    /// or whose lane may not take the fix yet, stays for the next rollout. The runs rerun.
+    pub fn rerun_after_rollout(&self) -> Result<Vec<String>, String> {
+        if !self.enabled() {
+            return Ok(Vec::new());
+        }
+        let master = self.seams.repo.master();
+        if let Some(master) = &master {
+            self.ensure_classified(master);
+        }
+        let _guard = self.guard();
+        let reruns = Rows::load(self.store.as_ref())?.reruns;
+        let mut rerun = Vec::new();
+        for row in reruns {
+            let facts = self.seams.runs.facts(&self.project, &row.run);
+            let failed = facts
+                .as_ref()
+                .is_some_and(|facts| facts.status == Some(bongos_workflow::RunStatus::Failed));
+            if !failed {
+                log::info!(
+                    "supervision: {} is no longer failed; the rollout does not rerun it",
+                    row.run
+                );
+                self.store
+                    .commit(&[HealOp::delete_roll(rerun_key(&row.run))])?;
+                continue;
+            }
+            let lane = facts.and_then(|facts| facts.lane);
+            let decision = match (&master, &lane) {
+                (None, _) => RerunCommit::Wait("the project's master commit cannot be read".into()),
+                (Some(master), None) => RerunCommit::Use(master.clone()),
+                (Some(master), Some(lane)) => self.rerun_commit_locked(lane, master),
+            };
+            let includes = |commit: &str| {
+                Rows::load(self.store.as_ref())
+                    .ok()
+                    .and_then(|rows| includes_in(&rows, commit, &row.commit))
+                    .unwrap_or(false)
+            };
+            let outcome = match decision {
+                RerunCommit::Use(commit) if includes(&commit) => {
+                    match self.seams.rerun.retry_fresh_at(
+                        &self.project,
+                        &row.run,
+                        &row.key,
+                        &commit,
+                    ) {
+                        Ok(()) => {
+                            if let Some(lane) = &lane {
+                                let at = LaneCommit {
+                                    commit: commit.clone(),
+                                    run: row.run.clone(),
+                                    at: (self.clock)(),
+                                };
+                                self.store
+                                    .commit(&[HealOp::put_roll(lane_key(lane), at.to_json())])?;
+                            }
+                            rerun.push(row.run.clone());
+                            format!("rerun on {commit}")
+                        }
+                        Err(refusal) => {
+                            // Kept: the next rollout tries it again.
+                            self.seams.notices.rerun_note(
+                                &self.project,
+                                &row,
+                                &format!(
+                                    "rerun after rollout: refused: {}; tried again at the next \
+                                     rollout",
+                                    refusal.reason
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                RerunCommit::Use(commit) => {
+                    // The lane still may not take the fix: the row waits for the next rollout.
+                    log::info!(
+                        "supervision: {} waits: its lane may take only {commit}",
+                        row.run
+                    );
+                    continue;
+                }
+                RerunCommit::Wait(why) => {
+                    log::info!("supervision: {} waits: {why}", row.run);
+                    continue;
+                }
+            };
+            self.store
+                .commit(&[HealOp::delete_roll(rerun_key(&row.run))])?;
+            self.seams.notices.rerun_note(
+                &self.project,
+                &row,
+                &format!("rerun after rollout: {outcome}"),
+            );
+        }
+        Ok(rerun)
     }
 
     /// Classifies the verified commit `master` first when it is not classified yet.
@@ -345,9 +789,14 @@ impl RollCoordinator {
         master: &'a str,
         stop_first: &'a BTreeMap<u64, String>,
         may_be_canary: bool,
-    ) -> PickupInput<'a> {
+    ) -> Result<PickupInput<'a>, String> {
         let settings = (self.seams.settings)();
-        PickupInput {
+        let lanes = self
+            .seams
+            .lanes
+            .lane_count()
+            .map_err(|error| format!("the lanes cannot be read: {error}"))?;
+        Ok(PickupInput {
             lane,
             lane_commit,
             fleet_commit: rows.fleet.as_ref().map(Point::from),
@@ -357,9 +806,9 @@ impl RollCoordinator {
             stop_first,
             automatic: settings.automatic,
             applied_upto: rows.applied_upto.as_ref().map(|upto| upto.seq),
-            lanes: self.seams.lanes.lane_count(),
+            lanes,
             may_be_canary,
-        }
+        })
     }
 
     /// The commit the next job of `lane` reads its definitions at (`None`: the commit the lane
@@ -376,16 +825,17 @@ impl RollCoordinator {
                 return JobCommit::Wait(format!("the roll's rows cannot be read: {error}"));
             }
         };
-        // The rollout of agreed stop-first changes fills this in.
-        let stop_first = BTreeMap::new();
+        let stop_first = agreed_stop_first(&rows.stops);
         let Some(lane) = lane else {
             let table = self
                 .seams
                 .lanes
                 .table_commit()
                 .and_then(|commit| rows.point_of(&commit));
-            let decision =
-                pickup::decide(&self.input(&rows, None, table, master, &stop_first, false));
+            let decision = match self.input(&rows, None, table, master, &stop_first, false) {
+                Ok(input) => pickup::decide(&input),
+                Err(reason) => return JobCommit::Wait(reason),
+            };
             return match decision.answer {
                 Answer::Use(commit) => JobCommit::Use(commit),
                 Answer::Wait(reason) | Answer::StopFirst(reason) => JobCommit::Wait(reason),
@@ -396,8 +846,10 @@ impl RollCoordinator {
             .get(lane)
             .and_then(|row| rows.point_of(&row.commit));
         let free = !self.seams.lanes.has_job(lane);
-        let decision =
-            pickup::decide(&self.input(&rows, Some(lane), lane_commit, master, &stop_first, free));
+        let decision = match self.input(&rows, Some(lane), lane_commit, master, &stop_first, free) {
+            Ok(input) => pickup::decide(&input),
+            Err(reason) => return JobCommit::Wait(reason),
+        };
         let commit = match decision.answer {
             Answer::Use(commit) => commit,
             Answer::Wait(reason) => return JobCommit::Wait(reason),
@@ -638,6 +1090,42 @@ impl HealRoll for RollCoordinator {
         }
         self.ensure_classified(&master);
         let _guard = self.guard();
+        self.rerun_commit_locked(lane, &master)
+    }
+
+    fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
+        if let Some(includes) = Rows::load(self.store.as_ref())
+            .ok()
+            .and_then(|rows| includes_in(&rows, commit, landed))
+        {
+            return includes;
+        }
+        if let Err(error) = self.reconcile() {
+            log::error!(
+                "supervision: classifying the changes of {}: {error}",
+                self.project
+            );
+        }
+        Rows::load(self.store.as_ref())
+            .ok()
+            .and_then(|rows| includes_in(&rows, commit, landed))
+            .unwrap_or(false)
+    }
+}
+
+/// Whether `commit` is `landed` or comes after it, when `rows` know both.
+fn includes_in(rows: &Rows, commit: &str, landed: &str) -> Option<bool> {
+    if commit == landed {
+        return Some(true);
+    }
+    rows.point_of(commit)
+        .zip(rows.point_of(landed))
+        .map(|(commit, landed)| commit.seq >= landed.seq)
+}
+
+impl RollCoordinator {
+    /// [`HealRoll::commit_for_rerun`] of `lane` with `master` classified, under the guard.
+    fn rerun_commit_locked(&self, lane: &str, master: &str) -> RerunCommit {
         let rows = match Rows::load(self.store.as_ref()) {
             Ok(rows) => rows,
             Err(error) => {
@@ -648,9 +1136,11 @@ impl HealRoll for RollCoordinator {
             .lanes
             .get(lane)
             .and_then(|row| rows.point_of(&row.commit));
-        let stop_first = BTreeMap::new();
-        let decision =
-            pickup::decide(&self.input(&rows, Some(lane), lane_commit, &master, &stop_first, true));
+        let stop_first = agreed_stop_first(&rows.stops);
+        let decision = match self.input(&rows, Some(lane), lane_commit, master, &stop_first, true) {
+            Ok(input) => pickup::decide(&input),
+            Err(reason) => return RerunCommit::Wait(reason),
+        };
         match decision.answer {
             Answer::Use(commit) => {
                 if let Some(canary) = &decision.canary
@@ -664,33 +1154,6 @@ impl HealRoll for RollCoordinator {
             }
             Answer::Wait(reason) | Answer::StopFirst(reason) => RerunCommit::Wait(reason),
         }
-    }
-
-    fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
-        if commit == landed {
-            return true;
-        }
-        let seqs = |rows: &Rows| {
-            rows.point_of(commit)
-                .zip(rows.point_of(landed))
-                .map(|(commit, landed)| commit.seq >= landed.seq)
-        };
-        let known = Rows::load(self.store.as_ref())
-            .ok()
-            .and_then(|rows| seqs(&rows));
-        if let Some(includes) = known {
-            return includes;
-        }
-        if let Err(error) = self.reconcile() {
-            log::error!(
-                "supervision: classifying the changes of {}: {error}",
-                self.project
-            );
-        }
-        Rows::load(self.store.as_ref())
-            .ok()
-            .and_then(|rows| seqs(&rows))
-            .unwrap_or(false)
     }
 }
 
@@ -874,6 +1337,8 @@ impl JobHook for RollJobHook {
         ) {
             log::error!("supervision: the canary's count of {}: {error}", job.run_id);
         }
+        // The lane may be at rest now: the rollout looks again.
+        self.0.wake();
         Task::ready(())
     }
 }
@@ -968,11 +1433,11 @@ pub fn install_roll(
 pub struct WriterLanes(pub Arc<StateWriter>);
 
 impl RollLanes for WriterLanes {
-    fn lane_count(&self) -> usize {
+    fn lane_count(&self) -> Result<usize, String> {
         self.0
             .read(bongos_lanes::read_state)
             .map(|state| state.lanes.len())
-            .unwrap_or(0)
+            .map_err(|error| format!("{error:#}"))
     }
 
     fn table_commit(&self) -> Option<String> {

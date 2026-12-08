@@ -16,6 +16,13 @@
 //! - `fleet`: [`CommitAt`], the newest commit every lane may take.
 //! - `canary`: [`CanaryRow`], the lane probing the newest change marked safe.
 //! - `applied_upto`: [`CommitAt`], how far lanes advance while automatic rolling is off.
+//!
+//! And the rows of the stop-first rollout:
+//!
+//! - `stop/<seq>`: [`StopRow`], the ask to stop every lane for the stop-first change `seq`,
+//!   written once per change; its state moves Asked, Agreed, Applied.
+
+use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -32,6 +39,16 @@ pub const MARK_PREFIX: &str = "mark/";
 pub const FLEET_KEY: &str = "fleet";
 pub const CANARY_KEY: &str = "canary";
 pub const APPLIED_UPTO_KEY: &str = "applied_upto";
+pub const STOP_PREFIX: &str = "stop/";
+/// The note of a stop-first change applied while no dispatcher ran.
+pub const NO_LANE_RUNNING: &str = "no lane is running; the next start takes it";
+/// The note of an agreed ask whose lanes are at rest while the dispatcher still waits for a lane
+/// job's hooks to finish before its run ends.
+pub const WAITING_FOR_A_HELD_JOB: &str =
+    "every lane is at rest; the dispatcher waits for a lane job's hooks to finish before it stops";
+/// What the view offers on an ask that is not agreed yet.
+pub const STOP_AND_RESTART: &str = "Stop and restart";
+pub const NOT_NOW: &str = "Not now";
 
 pub fn lane_key(lane: &str) -> String {
     format!("{LANE_PREFIX}{lane}")
@@ -51,10 +68,16 @@ pub fn mark_key(seq: u64) -> String {
     format!("{MARK_PREFIX}{seq:012}")
 }
 
-/// The sequence number of a `change/<seq>` or `mark/<seq>` key.
+/// `stop/<seq>`, zero-padded like [`change_key`].
+pub fn stop_key(seq: u64) -> String {
+    format!("{STOP_PREFIX}{seq:012}")
+}
+
+/// The sequence number of a `change/<seq>`, `mark/<seq>` or `stop/<seq>` key.
 pub fn seq_of_key(key: &str) -> Option<u64> {
     key.strip_prefix(CHANGE_PREFIX)
-        .or_else(|| key.strip_prefix(MARK_PREFIX))?
+        .or_else(|| key.strip_prefix(MARK_PREFIX))
+        .or_else(|| key.strip_prefix(STOP_PREFIX))?
         .parse()
         .ok()
 }
@@ -144,6 +167,92 @@ impl JsonRow for ChangeRow {}
 impl JsonRow for MarkRow {}
 impl JsonRow for CommitAt {}
 impl JsonRow for CanaryRow {}
+impl JsonRow for StopRow {}
+
+/// Where an ask to stop every lane stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum StopState {
+    /// Nothing stops until a person agrees; every lane keeps the commit before the change.
+    Asked,
+    /// A person agreed: every lane stops at its job boundary, then the dispatcher restarts.
+    Agreed { by: String, at: Timestamp },
+    /// The fleet commit is past the change.
+    Applied,
+}
+
+/// The bound of the dispatcher the rollout stopped, which its restart keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartBound {
+    Until(String),
+    Within(String),
+}
+
+/// What the rollout's restart of the dispatcher starts with: the stopped dispatcher's values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restart {
+    /// The run of the dispatcher the rollout stopped.
+    pub stopped_run: String,
+    /// The person who agreed, the author of the stop and of the restart.
+    pub by: String,
+    #[serde(default)]
+    pub bound: Option<RestartBound>,
+    /// The unattended choice its start made; `None` when the start left it to the lanes.
+    #[serde(default)]
+    pub unattended: Option<bool>,
+    /// The new dispatcher started.
+    #[serde(default)]
+    pub restarted: bool,
+}
+
+/// Row `stop/<seq>`: the ask to stop every lane for the stop-first change `seq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopRow {
+    pub seq: u64,
+    pub commit: String,
+    /// Why the change is stop-first.
+    pub reason: String,
+    #[serde(flatten)]
+    pub state: StopState,
+    pub asked_at: Timestamp,
+    /// The live hand-started runs (no lane started them), which a stop does not touch.
+    #[serde(default)]
+    pub hand_started: Vec<String>,
+    /// Set once the stop is asked of a running dispatcher.
+    #[serde(default)]
+    pub restart: Option<Restart>,
+    /// How the rollout ended ("no lane is running; the next start takes it").
+    #[serde(default)]
+    pub note: String,
+}
+
+impl StopRow {
+    pub fn agreed_by(&self) -> Option<&str> {
+        match &self.state {
+            StopState::Agreed { by, .. } => Some(by),
+            _ => None,
+        }
+    }
+}
+
+/// The reasons the agreed stop-first changes give a lane that asks meanwhile, by sequence
+/// number: the input of pickup's `stop_first`.
+pub fn agreed_stop_first(stops: &BTreeMap<u64, StopRow>) -> BTreeMap<u64, String> {
+    stops
+        .iter()
+        .filter_map(|(seq, row)| {
+            let by = row.agreed_by()?;
+            Some((
+                *seq,
+                format!(
+                    "every lane stops for change {seq} ({}), agreed by {by}",
+                    row.reason
+                ),
+            ))
+        })
+        .collect()
+}
 
 /// Row `lane/<lane id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -30,6 +30,7 @@ pub mod heal_store;
 mod heal_tiers;
 pub mod heal_triage;
 pub mod roll_coordinator;
+pub mod roll_rollout;
 pub mod router_seams;
 pub mod router_store;
 pub mod snapshot_writer;
@@ -80,6 +81,8 @@ mod perf_tests;
 #[cfg(test)]
 mod roll_coordinator_tests;
 #[cfg(test)]
+mod roll_rollout_tests;
+#[cfg(test)]
 mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
@@ -118,7 +121,12 @@ pub use heal_starter::{
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use heal_triage::TriageOutcome;
 pub use roll_coordinator::{
-    RollCoordinator, RollJobHook, RollPolicy, RollRouting, RollSeams, install_roll,
+    Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
+    RollPolicy, RollRouting, RollSeams, install_roll,
+};
+pub use roll_rollout::{
+    AGREE_NEEDS_A_WINDOW, Agreement, InboxNotices, LanesRollout, LogNotices, RolloutLanes,
+    install_rollout,
 };
 pub use snapshot_writer::{
     HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
