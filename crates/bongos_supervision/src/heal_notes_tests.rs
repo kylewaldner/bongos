@@ -135,6 +135,10 @@ impl HealLandingSeam for Landing {
         self.inner.change_now(project, change_id)
     }
 
+    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
+        self.inner.landing_stopped(project, change_id)
+    }
+
     fn review_again(
         &self,
         project: &str,

@@ -24,8 +24,8 @@ use crate::heal_landing_tests::{
 };
 use crate::heal_notes_tests::{Landing, Learning, NOTES_CHANGE};
 use crate::heal_recovery::{
-    CRASHED_COPY, CancelEnd, HealRecovery, HealerCopy, LANDED_AFTER_CANCEL, NO_WORKING_COPY,
-    RUN_CANCELLED, Recovered, cancelled_key,
+    CANCELLED_COPY, CRASHED_COPY, CancelEnd, HealRecovery, HealerCopy, LANDED_AFTER_CANCEL,
+    NO_WORKING_COPY, RUN_CANCELLED, Recovered, cancelled_key,
 };
 use crate::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
@@ -168,6 +168,22 @@ impl HealRecovery for Repo {
             .listed()
             .into_iter()
             .find(|copy| copy.change_id == change_id))
+    }
+
+    fn change_copy(&self, _: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
+        Ok(self
+            .copies
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, copy)| copy.open && copy.change_id == change_id)
+            .map(|(name, copy)| HealerCopy {
+                change_id: copy.change_id.clone(),
+                name: name.clone(),
+                run: copy.run.clone(),
+                clean: copy.clean,
+                commits_beyond_base: copy.commits,
+            }))
     }
 
     fn abandon_change(&self, _: &str, change_id: &str) -> Result<(), String> {
@@ -686,12 +702,27 @@ fn heal_startup_never_abandons_a_copy_that_gained_work_after_it_was_listed() {
     assert_eq!(recovered.kept.len(), 1);
 }
 
+impl Repo {
+    /// A person types into the working copy `name` (or not): its worktree is `clean` or not.
+    fn set_clean(&self, name: &str, clean: bool) {
+        self.copies.lock().unwrap().get_mut(name).unwrap().clean = clean;
+    }
+}
+
 /// A heal ended "run cancelled" while its change waited for approval, with the fix's working
-/// copy open.
+/// copy open: committed (clean, the fix one commit beyond its base).
 fn cancelled_while_landing() -> (Armed, String) {
     let (fixture, heal_id) = requested(false);
     let armed = arm(fixture);
-    armed.repo.add(&heal_id, false, 1);
+    armed.repo.add(&heal_id, true, 1);
+    armed
+        .repo
+        .copies
+        .lock()
+        .unwrap()
+        .get_mut(&heal_id)
+        .unwrap()
+        .change_id = CHANGE.into();
     *armed.fixture.landing.now.lock().unwrap() = Some(ChangeNow::Requested);
     assert_eq!(
         armed.adopt(),
@@ -781,15 +812,127 @@ fn heal_cancelled_change_abandoned_by_landing_leaves_no_row() {
 }
 
 #[test]
+fn heal_cancelled_change_whose_landing_stops_with_unsaved_edits_is_kept_and_listed() {
+    // The landing stopped for the copy's unsaved edits, or was refused after a person typed
+    // into it: either way the copy holds work no one landed.
+    let stops = [
+        LandingEvent::Ended {
+            reason: bongos_project_repo::UNSAVED_EDITS.into(),
+        },
+        LandingEvent::Refused {
+            reasons: vec!["tests failed".into()],
+        },
+        LandingEvent::Conflict {
+            files: vec!["workflows/build/work.md".into()],
+        },
+    ];
+    for stop in stops {
+        let (mut armed, heal_id) = cancelled_while_landing();
+        armed.repo.set_clean(&heal_id, false);
+
+        let end = armed
+            .fixture
+            .coordinator
+            .on_landing_event(CHANGE, &stop)
+            .unwrap();
+
+        assert_eq!(end, Some(HealEnd::Unchanged), "{stop:?}");
+        assert!(
+            armed.repo.told().is_empty(),
+            "{stop:?}: {:?}",
+            armed.repo.told()
+        );
+        assert!(armed.repo.open(&heal_id), "{stop:?}");
+        assert!(!armed.has(&cancelled_key(&heal_id)), "{stop:?}");
+        let kept = armed.kept();
+        assert_eq!(kept.len(), 1, "{stop:?}: {kept:?}");
+        assert_eq!(kept[0].working_copy, heal_id, "{stop:?}");
+        assert_eq!(kept[0].heal_id, heal_id, "{stop:?}");
+        assert_eq!(kept[0].workflow, "build", "{stop:?}");
+        assert_eq!(kept[0].run, "r1", "{stop:?}");
+        assert_eq!(kept[0].why, CANCELLED_COPY, "{stop:?}");
+
+        // A restart neither abandons it nor lists it twice.
+        armed.restart();
+        assert_eq!(
+            armed.fixture.coordinator.started().unwrap(),
+            Recovered::default(),
+            "{stop:?}"
+        );
+        assert!(armed.repo.told().is_empty(), "{stop:?}");
+        assert_eq!(armed.kept().len(), 1, "{stop:?}");
+    }
+}
+
+#[test]
+fn heal_cancelled_change_stopped_for_unsaved_edits_is_kept_even_if_read_clean() {
+    let (armed, heal_id) = cancelled_while_landing();
+
+    armed
+        .fixture
+        .coordinator
+        .on_landing_event(
+            CHANGE,
+            &LandingEvent::Ended {
+                reason: bongos_project_repo::UNSAVED_EDITS.into(),
+            },
+        )
+        .unwrap();
+
+    assert!(armed.repo.told().is_empty(), "{:?}", armed.repo.told());
+    assert!(armed.repo.open(&heal_id));
+    assert_eq!(armed.kept().len(), 1, "{:?}", armed.kept());
+}
+
+#[test]
+fn heal_startup_keeps_a_cancelled_change_still_landing_in_this_process() {
+    let (mut armed, heal_id) = cancelled_while_landing();
+    // Requested, and its landing runs (queued or waiting for approval).
+    *armed.fixture.landing.stopped.lock().unwrap() = false;
+    armed.restart();
+
+    let recovered = armed.fixture.coordinator.started().unwrap();
+
+    assert_eq!(recovered, Recovered::default());
+    assert!(armed.repo.told().is_empty(), "{:?}", armed.repo.told());
+    assert!(armed.repo.open(&heal_id));
+    assert!(armed.has(&cancelled_key(&heal_id)));
+    assert!(armed.has(&change_key(CHANGE)));
+    assert!(armed.kept().is_empty(), "{:?}", armed.kept());
+}
+
+#[test]
+fn heal_startup_keeps_a_cancelled_change_whose_landing_stopped_with_unsaved_edits() {
+    let (mut armed, heal_id) = cancelled_while_landing();
+    // Its landing stopped while no writer was live, after a person typed into the copy: the
+    // change stays `Requested` and nothing lands it now.
+    armed.repo.set_clean(&heal_id, false);
+    *armed.fixture.landing.stopped.lock().unwrap() = true;
+    armed.restart();
+
+    let recovered = armed.fixture.coordinator.started().unwrap();
+
+    assert!(recovered.abandoned.is_empty(), "{recovered:?}");
+    assert_eq!(recovered.kept.len(), 1, "{recovered:?}");
+    assert_eq!(recovered.kept[0].why, CANCELLED_COPY);
+    assert!(armed.repo.told().is_empty(), "{:?}", armed.repo.told());
+    assert!(armed.repo.open(&heal_id));
+    assert!(!armed.has(&cancelled_key(&heal_id)));
+    assert_eq!(armed.kept(), recovered.kept);
+}
+
+#[test]
 fn heal_startup_abandons_a_cancelled_change_whose_landing_stopped_while_no_writer_was_live() {
     let (mut armed, heal_id) = cancelled_while_landing();
-    // Refused while no writer was live: the change is open again.
-    *armed.fixture.landing.now.lock().unwrap() = Some(ChangeNow::Open);
+    // Refused while no writer was live: the change stays `Requested`, and no landing of it runs
+    // in this process.
+    *armed.fixture.landing.stopped.lock().unwrap() = true;
     armed.restart();
 
     let recovered = armed.fixture.coordinator.started().unwrap();
 
     assert!(recovered.kept.is_empty(), "{recovered:?}");
+    assert_eq!(recovered.abandoned, std::slice::from_ref(&heal_id));
     assert_eq!(armed.repo.told(), [format!("abandon {heal_id}")]);
     assert!(!armed.repo.open(&heal_id));
     assert!(!armed.has(&cancelled_key(&heal_id)));

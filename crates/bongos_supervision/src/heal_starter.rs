@@ -54,7 +54,11 @@ pub trait HealWorkingCopies: Send + Sync {
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
     /// Abandons the working copy `name` of `project`: its changes are dropped. A copy that is
     /// gone already (abandoned before) fails with an error that starts with
-    /// [`crate::heal_recovery::NO_WORKING_COPY`].
+    /// [`crate::heal_recovery::NO_WORKING_COPY`]. The production adapter maps the repository's
+    /// answers to that: `ProjectRepo`'s abandon returns `Ok` for a change already `Abandoned`
+    /// (done, `Ok` here too) and `AbandonRefused::Unknown` for a change or working copy it does
+    /// not know, which must become an error starting with `NO_WORKING_COPY`, never another
+    /// error, or a restart retries the abandon of a missing copy forever.
     fn abandon(&self, project: &str, name: &str) -> Result<(), String>;
     /// Writes `file` (`heal-brief.md`, say) into the files of the heal run made for the copy
     /// `name`; the file is the run's, never part of the working copy's changes.
