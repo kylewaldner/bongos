@@ -14,7 +14,7 @@ use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::host_exit::{self, Decision};
 use bongos_supervision_model::pass::{Inputs, Thresholds};
 use bongos_supervision_model::snapshot::{
-    Lane, LaneState, Lifecycle, Node, Snapshot, Timestamp, Writer,
+    Lane, LaneState, Lifecycle, Node, Snapshot, Timestamp, UncountedWait, Writer,
 };
 use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::record::{LaneRef, RUN_SCHEMA, RunSubject, RunToml, StartedBy};
@@ -277,6 +277,12 @@ fn live_run() -> Observed {
             failure: None,
             failed_at: None,
             attention_since: None,
+            started_at: None,
+            progress_at: None,
+            last_event_at: None,
+            checked: false,
+            time_limit_at: None,
+            overrun_dismissed: false,
             nodes: vec![Node {
                 key: "compile".to_string(),
                 attempt: Some(1),
@@ -306,6 +312,37 @@ fn done(mut observed: Observed) -> Observed {
 
 fn keys(alerts: &[AlertLine]) -> Vec<String> {
     alerts.iter().map(|line| line.key.clone()).collect()
+}
+
+#[test]
+fn the_overrun_fields_reach_the_snapshot() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    let mut observed = live_run();
+    {
+        let run = &mut observed.runs[0];
+        run.progress_at = Some(T0 - 5);
+        run.last_event_at = Some(T0 - 2);
+        run.checked = true;
+        run.time_limit_at = Some(T0 + 9);
+        run.overrun_dismissed = true;
+        run.nodes[0].uncounted_wait = Some(UncountedWait {
+            reason: "usage".into(),
+            count: Some(3),
+            bound: Some(12),
+        });
+    }
+    writer.start(&observed, T0).unwrap();
+    let run = &fixture.snapshot().runs[0];
+    assert_eq!(run.progress_at, Some(T0 - 5));
+    assert_eq!(run.last_event_at, Some(T0 - 2));
+    assert!(run.checked && run.overrun_dismissed);
+    assert_eq!(run.time_limit_at, Some(T0 + 9));
+    assert!(!run.started_by.is_empty());
+    assert_eq!(
+        run.nodes[0].uncounted_wait.as_ref().and_then(|w| w.bound),
+        Some(12)
+    );
 }
 
 #[test]

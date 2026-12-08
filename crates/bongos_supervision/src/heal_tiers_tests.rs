@@ -290,5 +290,14 @@ fn the_model_thresholds_default_to_the_settings_defaults(cx: &mut TestAppContext
         assert_eq!(th.disk_min_bytes, watch.disk_floor.min_bytes);
         assert_eq!(th.disk_min_percent, u64::from(watch.disk_floor.min_percent));
         assert_eq!(th.disk_rearm_percent, u64::from(watch.disk_rearm_percent));
+        assert_eq!(th.overrun_cold_minutes, watch.overrun_cold_minutes);
+        assert_eq!(th.overrun_extend_factor, watch.overrun_extend_factor);
+        assert_eq!(th.overrun_wait_extra, watch.overrun_wait_extra);
+        assert_eq!(th.overrun_silence_minutes, watch.overrun_silence_minutes);
+        assert_eq!(th.overrun_stale_minutes, watch.overrun_stale_minutes);
+        assert_eq!(
+            th.overrun_limit_guard_minutes,
+            watch.overrun_limit_guard_minutes
+        );
     });
 }

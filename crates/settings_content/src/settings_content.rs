@@ -2435,6 +2435,33 @@ pub struct SupervisionWatchSettingsContent {
     ///
     /// Default: 50
     pub estimate_margin_percent: Option<u64>,
+    /// Minutes added to a run's overrun limit while none of its checks or builds has passed.
+    ///
+    /// Default: 10
+    pub overrun_cold_minutes: Option<u64>,
+    /// The factor of the limit a run's overrun deadline never moves past, however much progress
+    /// the run makes.
+    ///
+    /// Default: 2
+    pub overrun_extend_factor: Option<u64>,
+    /// Times past its stated bound that a wait that does not count as progress is taken before
+    /// the run is reported.
+    ///
+    /// Default: 2
+    pub overrun_wait_extra: Option<u64>,
+    /// Minutes of silence from a running node, its agent and its ledger before the run is
+    /// reported as overrunning.
+    ///
+    /// Default: 45
+    pub overrun_silence_minutes: Option<u64>,
+    /// Minutes after which a snapshot is too old to judge silence from.
+    ///
+    /// Default: 15
+    pub overrun_stale_minutes: Option<u64>,
+    /// Minutes before a job's declared time limit within which silence is not reported.
+    ///
+    /// Default: 30
+    pub overrun_limit_guard_minutes: Option<u64>,
 }
 
 /// The free space below which a disk raises an alert: either bound alone does.

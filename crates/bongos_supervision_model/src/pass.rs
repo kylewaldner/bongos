@@ -9,7 +9,10 @@ use crate::alert::{ALERT_SCHEMA, AlertLine};
 use crate::debounce::{self, DebounceState, Observation};
 use crate::estimate::duration_text;
 use crate::key::normalize_key;
-use crate::snapshot::{Attention, LaneState, Lifecycle, NodeWaiting, Run, Snapshot, Timestamp};
+use crate::overrun;
+use crate::snapshot::{
+    Attention, LaneState, Lifecycle, Node, NodeWaiting, Run, Snapshot, Timestamp,
+};
 use crate::stuck;
 use crate::watchers::{Builtin, Declaration, Filter, Severity, Target, To};
 
@@ -23,6 +26,21 @@ pub struct Thresholds {
     pub long_hours: u64,
     /// `watch.stuck_hold_hours`.
     pub stuck_hold_hours: u64,
+    /// `watch.overrun_cold_minutes`.
+    pub overrun_cold_minutes: u64,
+    /// `watch.overrun_extend_factor`.
+    pub overrun_extend_factor: u64,
+    /// `watch.overrun_wait_extra`.
+    pub overrun_wait_extra: u64,
+    /// `watch.overrun_silence_minutes`.
+    pub overrun_silence_minutes: u64,
+    /// `watch.overrun_stale_minutes`.
+    pub overrun_stale_minutes: u64,
+    /// `watch.overrun_limit_guard_minutes`.
+    pub overrun_limit_guard_minutes: u64,
+    /// Whether the `stall` watcher is enabled; the host sets it for the `overrun` pass, which
+    /// leaves a stalled run to the stall key.
+    pub stall_enabled: bool,
     pub disk_min_bytes: u64,
     pub disk_min_percent: u64,
     pub disk_rearm_percent: u64,
@@ -40,6 +58,13 @@ impl Default for Thresholds {
             linger_minutes: 5,
             long_hours: 6,
             stuck_hold_hours: 4,
+            overrun_cold_minutes: 10,
+            overrun_extend_factor: 2,
+            overrun_wait_extra: 2,
+            overrun_silence_minutes: 45,
+            overrun_stale_minutes: 15,
+            overrun_limit_guard_minutes: 30,
+            stall_enabled: true,
             disk_min_bytes: 5_368_709_120,
             disk_min_percent: 5,
             disk_rearm_percent: 10,
@@ -175,6 +200,7 @@ pub fn pass(
         Builtin::QueueExhausted => queue_exhausted(&ctx, state),
         Builtin::WaitingTooLong => waiting_too_long(&ctx),
         Builtin::StuckHolder => stuck_holder(&ctx, state),
+        Builtin::Overrun => overrun_pass(&ctx, state),
     };
     state.last_pass.insert(builtin.name().into(), now);
     lines
@@ -208,20 +234,29 @@ fn debounced(
     lines
 }
 
+/// Whether the stall watcher looks at `run` at all: it is running and neither parked on a
+/// prerequisite nor waiting for a person.
+pub(crate) fn stall_considers(run: &Run) -> bool {
+    run.lifecycle == Lifecycle::Running
+        && !matches!(run.attention, Attention::Prerequisite | Attention::Waiting)
+}
+
+/// The stall watcher's condition for one node: it has a try, waits on nothing and its output was
+/// silent for `stall_minutes`. Returns how long it was silent.
+pub(crate) fn stall_silence(node: &Node, now: Timestamp, stall_minutes: u64) -> Option<i64> {
+    let last = node.last_output_at?;
+    (node.attempt.is_some()
+        && node.waiting == NodeWaiting::None
+        && now - last >= minutes(stall_minutes))
+    .then_some(now - last)
+}
+
 fn stall(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
     let mut seen = Vec::new();
-    for run in ctx.snap.runs.iter().filter(|r| {
-        r.lifecycle == Lifecycle::Running
-            && !matches!(r.attention, Attention::Prerequisite | Attention::Waiting)
-    }) {
+    for run in ctx.snap.runs.iter().filter(|r| stall_considers(r)) {
         for node in &run.nodes {
-            let Some(last) = node.last_output_at else {
-                continue;
-            };
-            if node.attempt.is_some()
-                && node.waiting == NodeWaiting::None
-                && ctx.now - last >= minutes(ctx.th.stall_minutes)
-            {
+            if let Some(silent) = stall_silence(node, ctx.now, ctx.th.stall_minutes) {
+                let last = ctx.now - silent;
                 let text = format!(
                     "{} node {} has been silent for {} minutes",
                     run.workflow,
@@ -528,6 +563,15 @@ fn stuck_holder(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
         })
         .collect();
     debounced(ctx, state, "stuck:", seen)
+}
+
+fn overrun_pass(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
+    let seen = overrun::entries(ctx.snap, ctx.th, ctx.now)
+        .into_iter()
+        .map(|entry| (entry.key, Target::Run(entry.run), To::Healer, entry.text))
+        .collect();
+    // The keys are used as they are written: `normalize_key` would fold the run ids together.
+    debounced(ctx, state, "overrun:", seen)
 }
 
 /// The text of a stuck-holder line: who holds what, since when, the limit and its source, and who

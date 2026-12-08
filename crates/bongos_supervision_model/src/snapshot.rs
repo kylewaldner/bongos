@@ -163,6 +163,23 @@ pub struct Run {
     /// When the event that raised the run's attention happened (the gate opened, the question was
     /// held, the run was blocked or parked on a prerequisite), from the run log.
     pub attention_since: Option<Timestamp>,
+    /// When the run started.
+    pub started_at: Option<Timestamp>,
+    /// Who started the run, as its record names it (`person`, `healer`, `lane` and so on); empty
+    /// when unknown.
+    pub started_by: String,
+    /// Whether the `supervision/overrun/dismissed/<run id>` row exists: the run was dismissed as
+    /// legitimately long.
+    pub overrun_dismissed: bool,
+    /// The latest commit, counted check or step row of the run's ledger; an uncounted wait row is
+    /// none. Only this moves the overrun deadline.
+    pub progress_at: Option<Timestamp>,
+    /// The latest agent event of the run, subagent events included. Only silence reads it.
+    pub last_event_at: Option<Timestamp>,
+    /// Whether any check or build of the run has passed.
+    pub checked: bool,
+    /// When the job's declared time limit ends, if it has one.
+    pub time_limit_at: Option<Timestamp>,
     pub nodes: Vec<Node>,
 }
 
@@ -176,9 +193,23 @@ pub struct Node {
     pub pid: Option<u32>,
     pub start_time: Option<i64>,
     pub last_output_at: Option<Timestamp>,
+    /// When the node's current try started.
+    pub try_started_at: Option<Timestamp>,
     pub waiting: NodeWaiting,
     /// The snapshot builder's liveness verdict for `pid` and `start_time`.
     pub process_gone: bool,
+    /// The wait the node sits in that does not count as progress, with how many times it was
+    /// taken and the bound on that, when there is one.
+    pub uncounted_wait: Option<UncountedWait>,
+}
+
+/// A wait that does not count as progress. `count` and `bound` are `None` when not stated.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UncountedWait {
+    pub reason: String,
+    pub count: Option<u32>,
+    pub bound: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

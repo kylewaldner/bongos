@@ -91,6 +91,12 @@ pub struct WatchSettings {
     pub estimate_history: u64,
     pub estimate_min_jobs: u64,
     pub estimate_margin_percent: u64,
+    pub overrun_cold_minutes: u64,
+    pub overrun_extend_factor: u64,
+    pub overrun_wait_extra: u64,
+    pub overrun_silence_minutes: u64,
+    pub overrun_stale_minutes: u64,
+    pub overrun_limit_guard_minutes: u64,
 }
 
 impl WatchSettings {
@@ -160,6 +166,12 @@ impl Settings for SupervisionSettings {
                 estimate_history: watch.estimate_history.expect(DEFINED),
                 estimate_min_jobs: watch.estimate_min_jobs.expect(DEFINED),
                 estimate_margin_percent: watch.estimate_margin_percent.expect(DEFINED),
+                overrun_cold_minutes: watch.overrun_cold_minutes.expect(DEFINED),
+                overrun_extend_factor: watch.overrun_extend_factor.expect(DEFINED),
+                overrun_wait_extra: watch.overrun_wait_extra.expect(DEFINED),
+                overrun_silence_minutes: watch.overrun_silence_minutes.expect(DEFINED),
+                overrun_stale_minutes: watch.overrun_stale_minutes.expect(DEFINED),
+                overrun_limit_guard_minutes: watch.overrun_limit_guard_minutes.expect(DEFINED),
             },
             roll: RollSettings {
                 canary_jobs: roll.canary_jobs.expect(DEFINED),
