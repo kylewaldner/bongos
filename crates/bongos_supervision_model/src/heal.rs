@@ -1,0 +1,176 @@
+//! The heal coordinator's rows, in the project state namespace `heal`. Pure data and key
+//! functions; the coordinator owns the transactions.
+//!
+//! - `paused`: present while healing is paused for the project ([`PAUSED_KEY`]).
+//! - `run/<run id>`: [`RunSwitch`], the person's override of whether healing is on for a run.
+//! - `line/<workflow>`: [`HealLine`], the healer line of a workflow. Assigned means recorded;
+//!   nothing runs.
+//! - `active/<workflow>`: [`ActiveHeal`], the heal of the workflow that is in progress.
+//! - `queue/<workflow>/<n>`: [`QueueItem`], a trigger waiting for the workflow's heal to end.
+//! - `streak/<job run id>`: [`Streak`], the key a job's last heal was for.
+//! - `count/<job run id>`: how many heals the job counted.
+//! - `ended/<job run id>`: present once the job ended; no heal starts for it after.
+//! - `log/<n>`: [`HealLogRow`], what the coordinator did about a trigger it handed to a person.
+//! - `next`: the number the next heal id and log row take.
+
+use serde::{Deserialize, Serialize};
+
+use crate::snapshot::Timestamp;
+
+pub const PAUSED_KEY: &str = "paused";
+pub const NEXT_KEY: &str = "next";
+pub const RUN_PREFIX: &str = "run/";
+pub const LINE_PREFIX: &str = "line/";
+pub const ACTIVE_PREFIX: &str = "active/";
+pub const QUEUE_PREFIX: &str = "queue/";
+pub const STREAK_PREFIX: &str = "streak/";
+pub const COUNT_PREFIX: &str = "count/";
+pub const ENDED_PREFIX: &str = "ended/";
+pub const LOG_PREFIX: &str = "log/";
+
+pub fn run_key(run_id: &str) -> String {
+    format!("{RUN_PREFIX}{run_id}")
+}
+
+pub fn line_key(workflow: &str) -> String {
+    format!("{LINE_PREFIX}{workflow}")
+}
+
+pub fn active_key(workflow: &str) -> String {
+    format!("{ACTIVE_PREFIX}{workflow}")
+}
+
+pub fn queue_prefix(workflow: &str) -> String {
+    format!("{QUEUE_PREFIX}{workflow}/")
+}
+
+pub fn queue_key(workflow: &str, n: u64) -> String {
+    format!("{QUEUE_PREFIX}{workflow}/{n}")
+}
+
+/// The `<n>` of a `queue/<workflow>/<n>` key.
+pub fn parse_queue_number(key: &str, workflow: &str) -> Option<u64> {
+    key.strip_prefix(&queue_prefix(workflow))?.parse().ok()
+}
+
+pub fn streak_key(job: &str) -> String {
+    format!("{STREAK_PREFIX}{job}")
+}
+
+pub fn count_key(job: &str) -> String {
+    format!("{COUNT_PREFIX}{job}")
+}
+
+pub fn ended_key(job: &str) -> String {
+    format!("{ENDED_PREFIX}{job}")
+}
+
+pub fn log_key(n: u64) -> String {
+    format!("{LOG_PREFIX}{n}")
+}
+
+/// What started a heal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    /// A `healer` alert the router routed.
+    Alert,
+    /// A run failure (a halt alert).
+    Failure,
+    /// `heal: now`.
+    Now,
+}
+
+/// Row `run/<run id>`: the override `heal: toggle` wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSwitch {
+    pub on: bool,
+}
+
+/// Row `line/<workflow>`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HealLine {
+    /// How many times a heal was assigned to the line.
+    pub generation: u64,
+    pub assigned_at: Timestamp,
+    pub notes_lines: u32,
+    pub context_peak: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heal: Option<Timestamp>,
+}
+
+/// Row `queue/<workflow>/<n>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub run: String,
+    pub key: String,
+    /// The `seq` of the alert that triggered it; 0 for `heal: now`.
+    pub alert_seq: u64,
+    pub trigger: Trigger,
+}
+
+/// Row `active/<workflow>`: the heal in progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveHeal {
+    pub heal_id: String,
+    pub workflow: String,
+    pub run: String,
+    /// The job the heal counts against.
+    pub job: String,
+    pub key: String,
+    pub trigger: Trigger,
+    pub started_at: Timestamp,
+    /// Alerts of the same run and key this heal muted.
+    pub muted: u32,
+    /// Heals of the job so far, this one included; for "muted, heal 1 of 3 in progress".
+    pub heal_number: u32,
+    /// The job's `max_per_job` when the heal started.
+    pub of: u32,
+}
+
+impl ActiveHeal {
+    /// What an alert muted by this heal says.
+    pub fn muted_text(&self) -> String {
+        format!(
+            "muted, heal {} of {} in progress",
+            self.heal_number, self.of
+        )
+    }
+}
+
+/// Row `streak/<job run id>`: the key the job's last heal started for, and how many fixes landed
+/// for that key in a row. Any other key resets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Streak {
+    pub key: String,
+    pub count: u32,
+}
+
+/// Row `log/<n>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealLogRow {
+    pub at: Timestamp,
+    pub run: String,
+    pub workflow: String,
+    pub key: String,
+    /// `person: <reason>` for a trigger the coordinator handed to the person.
+    pub action: String,
+}
+
+macro_rules! json_row {
+    ($($row:ty),*) => {$(
+        impl $row {
+            pub fn to_json(&self) -> String {
+                serde_json::to_string(self).unwrap_or_default()
+            }
+
+            pub fn from_json(text: &str) -> Result<Self, String> {
+                serde_json::from_str(text).map_err(|error| error.to_string())
+            }
+        }
+    )*};
+}
+
+json_row!(
+    RunSwitch, HealLine, QueueItem, ActiveHeal, Streak, HealLogRow
+);

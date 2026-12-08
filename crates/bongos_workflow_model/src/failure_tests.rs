@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 41] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 42] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -65,6 +65,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 41] = [
     (VerificationFailed, "verification failed", Task),
     (PolicyUnenforced, "policy not enforced", Environment),
     (ProgramDeclared, "program declared failure", Task),
+    (Stalled, "stalled", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -111,7 +112,8 @@ fn every_variant_is_named(reason: FailureReason) {
         | UnfinishedWork
         | VerificationFailed
         | PolicyUnenforced
-        | ProgramDeclared => {}
+        | ProgramDeclared
+        | Stalled => {}
     }
 }
 
@@ -142,8 +144,21 @@ fn a_cap_is_a_definition_failure_only_when_every_retry_hit_it() {
 }
 
 #[test]
+fn a_stall_is_a_definition_failure_only_when_every_retry_stalled() {
+    assert_eq!(Stalled.class(), Task);
+    assert_eq!(Stalled.class_for_cap(false), Task);
+    assert_eq!(Stalled.class_for_cap(true), Definition);
+    let key = NodeKey::new("write", 1);
+    let once = Failure::after_retries(Stalled, Some(key.clone()), "no progress", false);
+    assert_eq!(once.class, Task);
+    let every = Failure::after_retries(Stalled, Some(key), "no progress", true);
+    assert_eq!(every.class, Definition);
+    assert!(every.key.starts_with("definition:stalled:"));
+}
+
+#[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 41);
+    assert_eq!(FailureReason::ALL.len(), 42);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();

@@ -108,10 +108,13 @@ pub enum FailureReason {
     /// A reason the workflow declares in `[failure_reasons]`; the detail holds its name and the
     /// class comes from the declaration.
     ProgramDeclared,
+    /// The try made no progress for longer than the stall threshold and was stopped for it. Like
+    /// a cap, a stall is a task failure until every retry of the node stalled.
+    Stalled,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 41] = [
+    pub const ALL: [FailureReason; 42] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -153,6 +156,7 @@ impl FailureReason {
         Self::VerificationFailed,
         Self::PolicyUnenforced,
         Self::ProgramDeclared,
+        Self::Stalled,
     ];
 
     /// The text the run view and the run record show.
@@ -199,15 +203,20 @@ impl FailureReason {
             Self::VerificationFailed => "verification failed",
             Self::PolicyUnenforced => "policy not enforced",
             Self::ProgramDeclared => "program declared failure",
+            Self::Stalled => "stalled",
         }
     }
 
-    /// Whether this is a turn, cost or time cap, whose class depends on the node's retries.
+    /// Whether this is a turn, cost or time cap or a stall, whose class depends on the node's
+    /// retries.
     pub fn is_retry_dependent_cap(self) -> bool {
-        matches!(self, Self::TurnCapHit | Self::CostCapHit | Self::TimeCapHit)
+        matches!(
+            self,
+            Self::TurnCapHit | Self::CostCapHit | Self::TimeCapHit | Self::Stalled
+        )
     }
 
-    /// The class of this reason. A turn, cost or time cap is a task failure here; use
+    /// The class of this reason. A turn, cost or time cap or a stall is a task failure here; use
     /// [`FailureReason::class_for_cap`] when it is known whether every retry hit it.
     pub fn class(self) -> FailureClass {
         match self {
@@ -237,6 +246,7 @@ impl FailureReason {
             | Self::ChecksNotSatisfied
             | Self::UnfinishedWork
             | Self::VerificationFailed
+            | Self::Stalled
             // A declared reason's class comes from its declaration ([`Failure::declared`]); this
             // is only the fallback.
             | Self::ProgramDeclared => FailureClass::Task,

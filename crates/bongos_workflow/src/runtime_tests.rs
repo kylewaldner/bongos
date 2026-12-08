@@ -1129,3 +1129,74 @@ fn an_unrouted_try_records_no_route() {
             .any(|event| matches!(event, Event::NodeRouted { .. }))
     );
 }
+
+const RETRIED: &str = r#"
+schema = 1
+name = "retried"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+retries = 1
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 1);
+
+    runtime
+        .stop_try(&run_id(1), &key("work"), FailureReason::Stalled)
+        .unwrap();
+    let state = runtime.state(&run_id(1)).unwrap();
+    let failure = state
+        .last_finish(&key("work"))
+        .unwrap()
+        .failure
+        .clone()
+        .unwrap();
+    assert_eq!(failure.reason, FailureReason::Stalled);
+    assert_eq!(runtime.runner().stopped.len(), 1);
+    assert!(runtime.in_flight(&run_id(1)).is_empty());
+
+    // The retry starts; nothing else was halted.
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 2);
+    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Running);
+
+    // A stall on every retry fails the run with a definition failure.
+    runtime
+        .stop_try(&run_id(1), &key("work"), FailureReason::Stalled)
+        .unwrap();
+    runtime.tick();
+    let state = runtime.state(&run_id(1)).unwrap();
+    let (end, failure) = state.ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    let failure = failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::Stalled);
+    assert_eq!(
+        failure.class,
+        bongos_workflow_model::FailureClass::Definition
+    );
+}
+
+#[test]
+fn stopping_a_try_that_does_not_run_is_refused() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
+    runtime.tick();
+    let refused = runtime
+        .stop_try(&run_id(1), &key("other"), FailureReason::Stalled)
+        .unwrap_err();
+    assert!(matches!(refused, RuntimeError::NoTryRunning(..)));
+    assert_eq!(runtime.runner().started.len(), 1);
+}

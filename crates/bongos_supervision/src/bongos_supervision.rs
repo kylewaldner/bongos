@@ -10,8 +10,13 @@
 pub mod alert_router;
 pub mod compatibility_mark;
 pub mod heal_approval;
+pub mod heal_command;
+pub mod heal_coordinator;
 pub mod heal_guard;
+pub mod heal_hub;
 pub mod heal_rows;
+pub mod heal_seams;
+pub mod heal_store;
 mod heal_tiers;
 pub mod router_seams;
 pub mod router_store;
@@ -32,6 +37,10 @@ mod alert_router_tests;
 mod compatibility_mark_tests;
 #[cfg(test)]
 mod heal_approval_tests;
+#[cfg(test)]
+mod heal_command_tests;
+#[cfg(test)]
+mod heal_coordinator_tests;
 #[cfg(test)]
 mod heal_guard_tests;
 #[cfg(test)]
@@ -61,7 +70,10 @@ pub use heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
+pub use heal_command::{HealCommand, init_palette as init_heal_palette};
+pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal_guard::{HealGuard, register_heal_guard};
+pub use heal_hub::{HealHub, HealHubGlobal};
 pub use heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
     change_digest, change_key, review_key,
@@ -128,6 +140,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
         cx,
     );
     register_heal_guard(cx);
+    heal_command::install(cx);
     (check, switch)
 }
 

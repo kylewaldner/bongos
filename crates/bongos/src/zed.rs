@@ -828,6 +828,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
         bongos_unattended::register(workspace);
+        bongos_supervision::heal_command::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5861,6 +5862,7 @@ mod tests {
                 "git_picker",
                 "go_to_line",
                 "graph",
+                "heal",
                 "highlights_tree_view",
                 "hook",
                 "icon_theme_selector",
