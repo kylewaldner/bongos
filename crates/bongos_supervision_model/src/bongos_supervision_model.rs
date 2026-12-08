@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 pub mod alert;
 pub mod bookkeeping;
 pub mod bounds;
+pub mod brief;
 pub mod compat;
 pub mod debounce;
 mod glob;
@@ -34,11 +35,15 @@ pub mod protected;
 pub mod router;
 pub mod router_delivery;
 pub mod snapshot;
+pub mod triage;
 pub mod watchers;
 
 #[cfg(test)]
 #[path = "bookkeeping_tests.rs"]
 mod bookkeeping_tests;
+#[cfg(test)]
+#[path = "brief_tests.rs"]
+mod brief_tests;
 #[cfg(test)]
 #[path = "compat_tests.rs"]
 mod compat_tests;
