@@ -83,6 +83,8 @@ mod quick_action_bar;
 mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
+mod review_keymap_tests;
+#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;

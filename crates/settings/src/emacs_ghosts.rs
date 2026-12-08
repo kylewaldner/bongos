@@ -300,6 +300,10 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
         "commit message modal is covered through the CommitEditor stack",
     ),
     (
+        "ReviewSubmitDialog",
+        "submit dialog of the review tab; its rows are the dialog's own keys and its summary editor is the Editor stack",
+    ),
+    (
         "ReviewDiff",
         "review surface diff view; its single Enter row is read-only navigation, not a focus path users type Emacs keys in",
     ),

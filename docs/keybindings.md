@@ -175,8 +175,40 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `review::AddNote` (`r a`) | `ctrl-c r a` / `ctrl-c r a` | `ctrl-k b r a`, `space r a` / `cmd-k b r a`, `space r a` | `ctrl-k b r a` / `cmd-k b r a` |
 | `review::AddPrNote` (`r shift-a`) | `ctrl-c r shift-a` / `ctrl-c r shift-a` | `ctrl-k b r shift-a`, `space r shift-a` / `cmd-k b r shift-a`, `space r shift-a` | `ctrl-k b r shift-a` / `cmd-k b r shift-a` |
+| `review::AskAgent` (`r k`) | `ctrl-c r k` / `ctrl-c r k` | `ctrl-k b r k`, `space r k` / `cmd-k b r k`, `space r k` | `ctrl-k b r k` / `cmd-k b r k` |
 | `review::CancelInput` (`ctrl-k`, in `ReviewInput`) | `ctrl-c ctrl-k` / `ctrl-c ctrl-k` | `ctrl-k b ctrl-k`, `space ctrl-k` / `cmd-k b ctrl-k`, `space ctrl-k` | `ctrl-k b ctrl-k` / `cmd-k b ctrl-k` |
+| `review::DeleteNote` (`r x`) | `ctrl-c r x` / `ctrl-c r x` | `ctrl-k b r x`, `space r x` / `cmd-k b r x`, `space r x` | `ctrl-k b r x` / `cmd-k b r x` |
+| `review::DiffAgainstTrunk` (`r shift-t`) | `ctrl-c r shift-t` / `ctrl-c r shift-t` | `ctrl-k b r shift-t`, `space r shift-t` / `cmd-k b r shift-t`, `space r shift-t` | `ctrl-k b r shift-t` / `cmd-k b r shift-t` |
+| `review::DumpState` (`r shift-z`) | `ctrl-c r shift-z` / `ctrl-c r shift-z` | `ctrl-k b r shift-z`, `space r shift-z` / `cmd-k b r shift-z`, `space r shift-z` | `ctrl-k b r shift-z` / `cmd-k b r shift-z` |
+| `review::EditNote` (`r shift-e`) | `ctrl-c r shift-e` / `ctrl-c r shift-e` | `ctrl-k b r shift-e`, `space r shift-e` / `cmd-k b r shift-e`, `space r shift-e` | `ctrl-k b r shift-e` / `cmd-k b r shift-e` |
+| `review::Exit` (`r q`) | `ctrl-c r q` / `ctrl-c r q` | `ctrl-k b r q`, `space r q` / `cmd-k b r q`, `space r q` | `ctrl-k b r q` / `cmd-k b r q` |
+| `review::ExpandContext` (`r e`) | `ctrl-c r e` / `ctrl-c r e` | `ctrl-k b r e`, `space r e` / `cmd-k b r e`, `space r e` | `ctrl-k b r e` / `cmd-k b r e` |
+| `review::NewThread` (`r n`) | `ctrl-c r n` / `ctrl-c r n` | `ctrl-k b r n`, `space r n` / `cmd-k b r n`, `space r n` | `ctrl-k b r n` / `cmd-k b r n` |
+| `review::NextNote` (`r ]`) | `ctrl-c r ]` / `ctrl-c r ]` | `ctrl-k b r ]`, `space r ]` / `cmd-k b r ]`, `space r ]` | `ctrl-k b r ]` / `cmd-k b r ]` |
+| `review::Open` (`r o`) | `ctrl-c r o` / `ctrl-c r o` | `ctrl-k b r o`, `space r o` / `cmd-k b r o`, `space r o` | `ctrl-k b r o` / `cmd-k b r o` |
+| `review::OpenInBrowser` (`r b`) | `ctrl-c r b` / `ctrl-c r b` | `ctrl-k b r b`, `space r b` / `cmd-k b r b`, `space r b` | `ctrl-k b r b` / `cmd-k b r b` |
+| `review::OpenNotesFile` (`r shift-n`) | `ctrl-c r shift-n` / `ctrl-c r shift-n` | `ctrl-k b r shift-n`, `space r shift-n` / `cmd-k b r shift-n`, `space r shift-n` | `ctrl-k b r shift-n` / `cmd-k b r shift-n` |
+| `review::PostNote` (`r shift-p`) | `ctrl-c r shift-p` / `ctrl-c r shift-p` | `ctrl-k b r shift-p`, `space r shift-p` / `cmd-k b r shift-p`, `space r shift-p` | `ctrl-k b r shift-p` / `cmd-k b r shift-p` |
+| `review::PreviousNote` (`r [`) | `ctrl-c r [` / `ctrl-c r [` | `ctrl-k b r [`, `space r [` / `cmd-k b r [`, `space r [` | `ctrl-k b r [` / `cmd-k b r [` |
+| `review::PruneNotes` (`r shift-d`) | `ctrl-c r shift-d` / `ctrl-c r shift-d` | `ctrl-k b r shift-d`, `space r shift-d` / `cmd-k b r shift-d`, `space r shift-d` | `ctrl-k b r shift-d` / `cmd-k b r shift-d` |
+| `review::Refresh` (`r g`) | `ctrl-c r g` / `ctrl-c r g` | `ctrl-k b r g`, `space r g` / `cmd-k b r g`, `space r g` | `ctrl-k b r g` / `cmd-k b r g` |
+| `review::RegenerateArtifact` (`r shift-r`) | `ctrl-c r shift-r` / `ctrl-c r shift-r` | `ctrl-k b r shift-r`, `space r shift-r` / `cmd-k b r shift-r`, `space r shift-r` | `ctrl-k b r shift-r` / `cmd-k b r shift-r` |
+| `review::Reply` (`r r`) | `ctrl-c r r` / `ctrl-c r r` | `ctrl-k b r r`, `space r r` / `cmd-k b r r`, `space r r` | `ctrl-k b r r` / `cmd-k b r r` |
+| `review::ResolveThread` (`r shift-x`) | `ctrl-c r shift-x` / `ctrl-c r shift-x` | `ctrl-k b r shift-x`, `space r shift-x` / `cmd-k b r shift-x`, `space r shift-x` | `ctrl-k b r shift-x` / `cmd-k b r shift-x` |
+| `review::RunWorkflow` (`r w`) | `ctrl-c r w` / `ctrl-c r w` | `ctrl-k b r w`, `space r w` / `cmd-k b r w`, `space r w` | `ctrl-k b r w` / `cmd-k b r w` |
 | `review::SaveInput` (`ctrl-c`, in `ReviewInput`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
+| `review::ShowArtifacts` (`r v`) | `ctrl-c r v` / `ctrl-c r v` | `ctrl-k b r v`, `space r v` / `cmd-k b r v`, `space r v` | `ctrl-k b r v` / `cmd-k b r v` |
+| `review::ShowThreads` (`r h`) | `ctrl-c r h` / `ctrl-c r h` | `ctrl-k b r h`, `space r h` / `cmd-k b r h`, `space r h` | `ctrl-k b r h` / `cmd-k b r h` |
+| `review::Start` (`r s`) | `ctrl-c r s` / `ctrl-c r s` | `ctrl-k b r s`, `space r s` / `cmd-k b r s`, `space r s` | `ctrl-k b r s` / `cmd-k b r s` |
+| `review::Submit` (`ctrl-c`, in `ReviewSubmitDialog > Editor`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
+| `review::Submit` (`r shift-s`) | `ctrl-c r shift-s` / `ctrl-c r shift-s` | `ctrl-k b r shift-s`, `space r shift-s` / `cmd-k b r shift-s`, `space r shift-s` | `ctrl-k b r shift-s` / `cmd-k b r shift-s` |
+| `review::SwitchPr` (`r p`) | `ctrl-c r p` / `ctrl-c r p` | `ctrl-k b r p`, `space r p` / `cmd-k b r p`, `space r p` | `ctrl-k b r p` / `cmd-k b r p` |
+| `review::ToggleAllFiles` (`r shift-f`) | `ctrl-c r shift-f` / `ctrl-c r shift-f` | `ctrl-k b r shift-f`, `space r shift-f` / `cmd-k b r shift-f`, `space r shift-f` | `ctrl-k b r shift-f` / `cmd-k b r shift-f` |
+| `review::ToggleArtifactsStrip` (`r shift-v`) | `ctrl-c r shift-v` / `ctrl-c r shift-v` | `ctrl-k b r shift-v`, `space r shift-v` / `cmd-k b r shift-v`, `space r shift-v` | `ctrl-k b r shift-v` / `cmd-k b r shift-v` |
+| `review::ToggleDescription` (`r d`) | `ctrl-c r d` / `ctrl-c r d` | `ctrl-k b r d`, `space r d` / `cmd-k b r d`, `space r d` | `ctrl-k b r d` / `cmd-k b r d` |
+| `review::ToggleFileTree` (`r f`) | `ctrl-c r f` / `ctrl-c r f` | `ctrl-k b r f`, `space r f` / `cmd-k b r f`, `space r f` | `ctrl-k b r f` / `cmd-k b r f` |
+| `review::ToggleLayout` (`r t`) | `ctrl-c r t` / `ctrl-c r t` | `ctrl-k b r t`, `space r t` / `cmd-k b r t`, `space r t` | `ctrl-k b r t` / `cmd-k b r t` |
+| `review::UnresolveThread` (`r u`) | `ctrl-c r u` / `ctrl-c r u` | `ctrl-k b r u`, `space r u` / `cmd-k b r u`, `space r u` | `ctrl-k b r u` / `cmd-k b r u` |
 
 ## scratch
 
@@ -206,6 +238,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::NewChild` (`w shift-n`) | `ctrl-c w shift-n` / `ctrl-c w shift-n` | `ctrl-k b w shift-n`, `space w shift-n` / `cmd-k b w shift-n`, `space w shift-n` | `ctrl-k b w shift-n` / `cmd-k b w shift-n` |
 | `task::NewFromLinear` (`w shift-l shift-l`) | `ctrl-c w shift-l shift-l` / `ctrl-c w shift-l shift-l` | `ctrl-k b w shift-l shift-l`, `space w shift-l shift-l` / `cmd-k b w shift-l shift-l`, `space w shift-l shift-l` | `ctrl-k b w shift-l shift-l` / `cmd-k b w shift-l shift-l` |
 | `task::NewOneOff` (`w o`) | `ctrl-c w o` / `ctrl-c w o` | `ctrl-k b w o`, `space w o` / `cmd-k b w o`, `space w o` | `ctrl-k b w o` / `cmd-k b w o` |
+| `task::NewReview` (`w r`) | `ctrl-c w r` / `ctrl-c w r` | `ctrl-k b w r`, `space w r` / `cmd-k b w r`, `space w r` | `ctrl-k b w r` / `cmd-k b w r` |
 | `task::OpenInLinear` (`w shift-l o`) | `ctrl-c w shift-l o` / `ctrl-c w shift-l o` | `ctrl-k b w shift-l o`, `space w shift-l o` / `cmd-k b w shift-l o`, `space w shift-l o` | `ctrl-k b w shift-l o` / `cmd-k b w shift-l o` |
 | `task::Plan` (`w b`) | `ctrl-c w b` / `ctrl-c w b` | `ctrl-k b w b`, `space w b` / `cmd-k b w b`, `space w b` | `ctrl-k b w b` / `cmd-k b w b` |
 | `task::Propose` (`w shift-b`) | `ctrl-c w shift-b` / `ctrl-c w shift-b` | `ctrl-k b w shift-b`, `space w shift-b` / `cmd-k b w shift-b`, `space w shift-b` | `ctrl-k b w shift-b` / `cmd-k b w shift-b` |

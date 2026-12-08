@@ -26,6 +26,13 @@ pub(super) const REVIEW_INPUT: [&str; 5] = [
     "Editor mode=full",
     "Editor mode=auto_height ReviewInput",
 ];
+/// The summary editor of the submit dialog of the Review tab.
+pub(super) const REVIEW_SUBMIT_DIALOG: [&str; 4] = [
+    "Workspace",
+    "Modal",
+    "ReviewSubmitDialog",
+    "Editor mode=full",
+];
 
 /// The bindings a profile loads, in load order, with the sources the app loads them with.
 pub(super) fn load_profile(
@@ -463,6 +470,7 @@ fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
         "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
         "ReviewInput" => vec![&REVIEW_INPUT[..]],
+        "ReviewSubmitDialog > Editor" => vec![&REVIEW_SUBMIT_DIALOG[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
     }
 }
