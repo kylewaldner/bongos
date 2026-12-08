@@ -227,6 +227,36 @@ impl SupervisionParticipant {
     pub fn quit_all(&self, cx: &mut App) {
         quit_all(&self.inner, cx);
     }
+
+    /// Where each project started here stands, by project id.
+    pub fn projects(&self) -> Vec<ProjectStatus> {
+        self.inner
+            .projects
+            .borrow()
+            .iter()
+            .map(|(project, entry)| ProjectStatus {
+                project: project.clone(),
+                writing: entry.timer.is_some(),
+                routing: entry.router_timer.is_some(),
+                router: entry.router.is_some(),
+                drained: entry.drained,
+            })
+            .collect()
+    }
+}
+
+/// Where one project of the participant stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectStatus {
+    pub project: String,
+    /// The snapshot timer runs.
+    pub writing: bool,
+    /// The router timer runs.
+    pub routing: bool,
+    /// The alert router is installed for the project.
+    pub router: bool,
+    /// The writer moved to another process.
+    pub drained: bool,
 }
 
 fn enabled(cx: &App) -> bool {

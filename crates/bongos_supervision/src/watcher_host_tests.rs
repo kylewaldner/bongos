@@ -916,3 +916,88 @@ fn watcher_script_line_with_the_reserved_key_is_an_invalid_result() {
     assert!(mine[0].text.contains("reserved key"), "{}", mine[0].text);
     assert!(!fixture.paths.state("rogue").exists());
 }
+
+/// Every file under `root` with its bytes, by path relative to `root`, leaving out `skip`.
+fn files_under(
+    root: &std::path::Path,
+    skip: &std::path::Path,
+) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .expect("a readable directory")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.starts_with(skip) {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = std::fs::read(&path).expect("a readable file");
+                files.insert(path.strip_prefix(root).unwrap().to_path_buf(), bytes);
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn the_host_reads_run_state_and_never_writes_it() {
+    let fixture = Fixture::new();
+    let project = fixture.dir.path();
+    let state_dir = project.join("state");
+    // What the writer keeps of the project: its store, its host record and a run's log.
+    std::fs::create_dir_all(state_dir.join("runs/run-1")).unwrap();
+    std::fs::write(state_dir.join("state.db"), b"the store's bytes").unwrap();
+    std::fs::write(state_dir.join("host.json"), br#"{"pid":100}"#).unwrap();
+    std::fs::write(
+        state_dir.join("runs/run-1/events.jsonl"),
+        b"{\"event\":\"Ended\"}\n",
+    )
+    .unwrap();
+    fixture.write_snapshot(&halted_run(T0));
+    let snapshot_before = std::fs::read(fixture.paths.snapshot()).unwrap();
+    let before = files_under(project, &fixture.paths.dir);
+
+    let mut host = fixture.start();
+    host.pass(T0).expect("a pass");
+    host.pass(T0 + 5 * MINUTE).expect("a second pass");
+    let mut ended = snapshot(T0 + 10 * MINUTE);
+    ended.live = false;
+    fixture.write_snapshot(&ended);
+    let snapshot_ended = std::fs::read(fixture.paths.snapshot()).unwrap();
+    host.pass(T0 + 10 * MINUTE)
+        .expect("a pass after the work ended");
+    drop(host);
+
+    assert!(
+        fixture.alerts().iter().any(|line| line.watcher == "halt"),
+        "the host read the halted run"
+    );
+    assert_eq!(
+        files_under(project, &fixture.paths.dir),
+        before,
+        "nothing outside the watchers folder was written, added or removed"
+    );
+    assert_ne!(snapshot_before, snapshot_ended);
+    assert_eq!(
+        std::fs::read(fixture.paths.snapshot()).unwrap(),
+        snapshot_ended,
+        "the snapshot is the writer's: the host never rewrites it"
+    );
+    let written: Vec<String> = files_under(&fixture.paths.dir, &fixture.paths.snapshot())
+        .into_keys()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    for path in &written {
+        assert!(
+            ["host.lock", "host.json", "alerts.jsonl"].contains(&path.as_str())
+                || path.starts_with("state/")
+                || path.starts_with("scratch/"),
+            "the host wrote {path}, which is not its own"
+        );
+    }
+}

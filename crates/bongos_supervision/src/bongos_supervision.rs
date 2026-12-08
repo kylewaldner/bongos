@@ -47,6 +47,7 @@ pub mod sections;
 pub mod settings_rows;
 pub mod snapshot_writer;
 pub mod supervision_commands;
+pub mod supervision_dump;
 pub mod supervision_folders;
 pub mod supervision_participant;
 pub mod supervision_rows;
@@ -59,6 +60,7 @@ pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;
 pub mod watcher_scripts;
+pub mod writer_wiring;
 
 #[cfg(test)]
 mod alert_router_tests;
@@ -130,6 +132,8 @@ mod supervision_view_tests;
 mod test_mode_tests;
 #[cfg(test)]
 mod watcher_host_tests;
+#[cfg(test)]
+mod writer_wiring_tests;
 
 use std::sync::Arc;
 
@@ -183,6 +187,7 @@ pub use supervision_settings::{
 };
 pub use supervision_source::{StoreSupervision, SupervisionSource};
 pub use supervision_view::{SupervisionView, show_supervision_view};
+pub use writer_wiring::{SupervisionWriter, init_writer};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
