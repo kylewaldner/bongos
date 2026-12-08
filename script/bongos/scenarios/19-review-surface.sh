@@ -488,11 +488,6 @@ run_explain() {
   keys 1
   wait_for_settled
   act keys Return
-  # A definition with no merge node ends at the engine's gate of the final merge: approve it.
-  poll 120 "the merge gate of the run" sh -c 'grep -qs GateOpened "$1"/runs/*/attempts/*/events.jsonl' _ "$(dirname "$TASK_TOML")"
-  focus_diff
-  act keys ctrl+c f a
-  shot review-approved
   wait_dump explained '^artifact: pr-explanation.md' 180
 }
 
@@ -682,13 +677,8 @@ say "smoke: after C-c r g the banner says: $(sed -n 's/^banner: //p' "$REVIEW_ST
 step "Review 7: C-c r S, Approve, a summary: one review is logged, the note whose line left the diff is in its body and not in summary.md"
 act keys ctrl+c r shift+s
 shot review-submit-open
-# The verdict control is 107 px under the top of the dialog, which is 70 px under the window top; Approve is its middle part.
-WINDOW=0 X=0 Y=0 WIDTH=0 HEIGHT=0 SCREEN=0
-eval "$(xdo getwindowgeometry --shell "$WIN")"
-xdo mousemove --window "$WIN" $((WIDTH / 2)) $((70 + 107)) click 1
-wait_for_settled
-xdo mousemove --window "$WIN" $((WIDTH / 2)) $((70 + 200)) click 1
-wait_for_settled
+# C-c C-v picks the next verdict: Comment, then Approve. The summary keeps the focus.
+act keys ctrl+c ctrl+v
 act type_text "Looks good to me"
 shot review-submit-approve
 act keys ctrl+c ctrl+c
@@ -814,6 +804,20 @@ assert old in t, t
 open(p, "w").write(t.replace(old, "kind = \"prs\"\nurls = [%s]" % urls))' "$1"
 }
 
+# True once the picker lists #<$1> and opens it; closes the picker and fails when it does not.
+picker_takes() {
+  act keys ctrl+c r p
+  act type_text "$1"
+  keys Return
+  wait_for_settled
+  if review_dump "picker-takes-$1" && grep -qE -- "^pr: acme/billing#$1\$" "$REVIEW_STATE"; then
+    return 0
+  fi
+  keys ctrl+g
+  wait_for_settled
+  return 1
+}
+
 # The four captures of one theme: <$1> is "dark" or "light".
 design_round() {
   local tone=$1
@@ -857,8 +861,9 @@ run_explain
 hide_notes_md
 wait_dump locked '^artifact: notes.md .*locked'
 # The workflow reads the task's one pull request: the task has four only once it has run.
+# Staging task.toml has no user path: the app has no way to add pull requests to a task, so the file is rewritten in place.
 give_task_four_prs "$TASK_TOML"
-sleep 2
+poll 60 "the app to pick up the four pull requests (the picker takes #412)" picker_takes 412
 for number in 412 421 405 418; do
   visit_pr "$number"
 done
