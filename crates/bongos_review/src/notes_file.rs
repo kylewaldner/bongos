@@ -462,6 +462,37 @@ impl NotesFile {
         )
     }
 
+    /// Marks the notes `targets` `posted <url>` in one write, after a review that carried their
+    /// text was submitted at `url`, and gives how many were marked. A note changed or removed
+    /// since it was read is left as it is.
+    pub fn mark_posted(
+        &mut self,
+        targets: Vec<NoteRef>,
+        url: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<usize, NotesFileError>> {
+        self.apply_edit(
+            move |doc| {
+                let mut marked = 0;
+                for target in &targets {
+                    let edit = NoteEdit::SetState {
+                        target: target.clone(),
+                        state: NoteState::Posted(url.clone()),
+                    };
+                    match doc.apply(edit) {
+                        Ok(()) => marked += 1,
+                        Err(
+                            NoteEditError::TargetMismatch { .. } | NoteEditError::NoSuchNote { .. },
+                        ) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(marked)
+            },
+            cx,
+        )
+    }
+
     /// Whether the post of the note with id `id` runs now.
     pub fn is_posting(&self, id: &str) -> bool {
         lock(&self.posting).contains(id)

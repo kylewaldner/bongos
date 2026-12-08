@@ -71,6 +71,14 @@ impl WriteTarget {
             object: format!("note:{name}"),
         }
     }
+
+    /// The review of the pull request `key`, which `review: submit` writes.
+    pub fn review(key: PrKey) -> Self {
+        Self {
+            key,
+            object: REVIEW_OBJECT.to_string(),
+        }
+    }
 }
 
 impl WriteTarget {
@@ -88,6 +96,9 @@ impl WriteTarget {
         }
     }
 }
+
+/// The [`WriteTarget::object`] of the review of a pull request.
+const REVIEW_OBJECT: &str = "review";
 
 /// The targets with a write in flight, in the whole app.
 #[derive(Default)]
@@ -147,6 +158,9 @@ pub fn refusal(target: &WriteTarget, cx: &mut App) -> Option<String> {
     is_in_flight(target, cx).then(|| {
         if target.object.starts_with("note:") {
             "Already posting this note; wait for it to finish. Your note is kept.".to_string()
+        } else if target.object == REVIEW_OBJECT {
+            "Already submitting this review; wait for it to finish. Your summary is kept."
+                .to_string()
         } else {
             "Already posting to this thread; wait for it to finish. Your text is kept.".to_string()
         }
