@@ -403,7 +403,7 @@ fn a_run_held_at_a_gate_keeping_its_job_pool_raises_one_line_naming_the_pool() {
         lines[0].text
     );
     // Without the `HoldTooLong` the text has no such part.
-    let mut plain = snap.clone();
+    let mut plain = snap;
     plain.holds_too_long.clear();
     let lines = fire(&plain, &mut WatcherState::default(), NOW);
     assert!(!lines[0].text.contains("max_hold"));
