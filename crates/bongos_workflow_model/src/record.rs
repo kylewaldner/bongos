@@ -561,6 +561,17 @@ pub enum Event {
     StartFingerprint {
         digest: String,
     },
+    /// A test-mode run refused something that would have left the machine (a merge, a wait on
+    /// the forge, a network connection, a tool call under a test-mode policy rule, graph edits)
+    /// at `key`: `what` names it (`merge`, `wait:<condition>`, `network`, `graph-edits` or the
+    /// policy rule's id) and `detail` says what was refused. Evidence only: the try goes on as
+    /// the refusal says (a refused merge or wait succeeds, a network denial still fails).
+    TestModeRefused {
+        key: NodeKey,
+        what: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+    },
 }
 
 /// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
@@ -1034,10 +1045,10 @@ pub enum StartedBy {
 }
 
 impl StartedBy {
-    /// Whether the run counts toward `workflows.max_concurrent_runs`: every run but a lane's or a
-    /// landing check's, which start whatever the hand-started runs hold.
+    /// Whether the run counts toward `workflows.max_concurrent_runs`: every run but a lane's, a
+    /// landing check's or the healer's, which start whatever the hand-started runs hold.
     pub fn counts_toward_run_limit(self) -> bool {
-        !matches!(self, Self::Lane | Self::Landing)
+        !matches!(self, Self::Lane | Self::Landing | Self::Healer)
     }
 }
 
@@ -1209,6 +1220,11 @@ pub struct RunToml {
     pub inputs: Vec<RecordedInput>,
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+    /// The run is a test-mode run: nothing it does leaves the machine (merges, waits on the forge,
+    /// network, pushes and graph edits are refused and recorded), it sends no notification, no
+    /// lane picks it up and it is never healed. Records older than the field read as `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub test_mode: bool,
 }
 
 /// The tree a run works in, as `run.toml` keeps it when it is not the task's own run worktree.
@@ -1271,6 +1287,8 @@ struct RunTomlFile {
     inputs: Vec<RecordedInput>,
     #[serde(default)]
     attempts: Vec<Attempt>,
+    #[serde(default)]
+    test_mode: bool,
 }
 
 impl From<RunTomlFile> for RunToml {
@@ -1299,6 +1317,7 @@ impl From<RunTomlFile> for RunToml {
             repos: file.repos,
             inputs: file.inputs,
             attempts: file.attempts,
+            test_mode: file.test_mode,
         }
     }
 }
@@ -1338,6 +1357,11 @@ impl RunToml {
 
     pub fn to_toml(&self) -> String {
         toml::to_string(self).expect("run.toml always serializes")
+    }
+
+    /// Whether the run is a test-mode run ([`RunToml::test_mode`]).
+    pub fn is_test_mode(&self) -> bool {
+        self.test_mode
     }
 
     /// The newest attempt.
@@ -1625,6 +1649,16 @@ pub struct RunState {
     pub prereq_cannot_arrive: BTreeMap<NodeKey, CannotArrive>,
     /// The indices in `finished` of the finishes whose prerequisite report a wait answered.
     pub prereq_finishes: BTreeSet<usize>,
+    /// What a test-mode run refused, in log order (`TestModeRefused`).
+    pub test_mode_refusals: Vec<TestModeRefusal>,
+}
+
+/// One refusal of a test-mode run (`TestModeRefused`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestModeRefusal {
+    pub key: NodeKey,
+    pub what: String,
+    pub detail: String,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -2164,6 +2198,13 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::Advancing { todo_id } => state.advancing = Some(todo_id.clone()),
         Event::StartFingerprint { digest } => state.start_fingerprint = Some(digest.clone()),
+        Event::TestModeRefused { key, what, detail } => {
+            state.test_mode_refusals.push(TestModeRefusal {
+                key: key.clone(),
+                what: what.clone(),
+                detail: detail.clone(),
+            });
+        }
         Event::GraphEditsStaged {
             key,
             try_number,

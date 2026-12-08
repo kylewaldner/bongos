@@ -421,7 +421,7 @@ impl JobEngine for WorkflowEngine {
     fn active_runs_of(&self, workflow: &str) -> Vec<RunId> {
         let lifecycle = self.lifecycle();
         lifecycle
-            .active_runs()
+            .lane_runs()
             .into_iter()
             .filter(|run| {
                 lifecycle
@@ -445,7 +445,7 @@ impl JobEngine for WorkflowEngine {
 
     fn active_run_of_task(&self, task: &str) -> Option<RunId> {
         let lifecycle = self.lifecycle();
-        lifecycle.active_runs().into_iter().find(|run| {
+        lifecycle.lane_runs().into_iter().find(|run| {
             lifecycle
                 .record(run)
                 .is_some_and(|record| record.subject.task_id() == Some(task))

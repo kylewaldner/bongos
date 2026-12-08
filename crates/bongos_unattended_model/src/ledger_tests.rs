@@ -57,6 +57,7 @@ fn run_toml() -> RunToml {
         repos: Vec::new(),
         inputs: Vec::new(),
         attempts: Vec::new(),
+        test_mode: false,
     }
 }
 
@@ -212,6 +213,47 @@ fn succeeded_run() -> Vec<Event> {
             note: None,
         },
     ]
+}
+
+#[test]
+fn a_test_mode_run_makes_a_test_mode_job_row_and_an_ordinary_run_does_not() {
+    let events = succeeded_run();
+    let state = replay(&events);
+    let tiers = vec!["light".to_string(), "heavy".to_string()];
+    let rows_of = |run: &RunToml| {
+        rows_for(
+            run,
+            &state,
+            &events,
+            &RowsContext {
+                now: now(),
+                patterns: &patterns(),
+                tier_order: &tiers,
+                policy_logs: &BTreeMap::new(),
+                prior: &[],
+                refusal_retention_days: 90,
+            },
+        )
+    };
+    let mut test_run = run_toml();
+    test_run.test_mode = true;
+    let test_rows = rows_of(&test_run);
+    assert!(jobs(&test_rows)[0].test_mode);
+    let ordinary_rows = rows_of(&run_toml());
+    assert!(!jobs(&ordinary_rows)[0].test_mode);
+    // An ordinary row writes no `test_mode`.
+    let json = serde_json::to_string(jobs(&ordinary_rows)[0]).unwrap();
+    assert!(!json.contains("test_mode"), "{json}");
+}
+
+#[test]
+fn a_job_row_without_test_mode_reads_as_not_a_test_run() {
+    let job: crate::ledger::JobRow = serde_json::from_value(serde_json::json!({
+        "run": RUN, "workflow": "ship", "subject": "task:t",
+        "started": "2026-12-01T10:00:00Z", "outcome": "succeeded",
+    }))
+    .unwrap();
+    assert!(!job.test_mode);
 }
 
 #[test]

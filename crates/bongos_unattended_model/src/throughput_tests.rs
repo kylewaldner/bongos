@@ -76,6 +76,17 @@ fn items_per_hour_are_counted_per_lane_and_in_total() {
 }
 
 #[test]
+fn a_test_mode_run_is_absent_from_the_throughput_report() {
+    let mut test_job = job("t1", "a-1", 45, "x", "light", 1.0);
+    test_job.test_mode = true;
+    let jobs = vec![job("r1", "a-1", 30, "x", "light", 1.0), test_job];
+    let report = report(&jobs, &[], &[], window(), &[]);
+    assert_eq!(report.finished, 1);
+    let a = report.lanes.iter().find(|lane| lane.lane == "a-1").unwrap();
+    assert_eq!(a.finished, 1);
+}
+
+#[test]
 fn only_the_listed_work_kinds_count() {
     let jobs = vec![
         job("r1", "a-1", 30, "docs", "light", 1.0),

@@ -186,6 +186,7 @@ impl Repo {
                 facts: RunFacts {
                     unattended: false,
                     started_by: Some(StartedBy::Person),
+                    test_mode: false,
                 },
                 ..Default::default()
             },

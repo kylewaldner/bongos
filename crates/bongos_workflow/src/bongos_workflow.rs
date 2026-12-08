@@ -55,6 +55,7 @@ pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+pub mod workflow_tests;
 pub mod worktrees;
 
 use ::settings::Settings as _;
@@ -201,6 +202,8 @@ mod sandbox_scenario_tests;
 mod settings_tests;
 #[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod test_mode_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
 #[cfg(test)]

@@ -2719,6 +2719,9 @@ mod landing_tests;
 #[path = "project_run_tests.rs"]
 mod project_run_tests;
 
+#[path = "workflow_tests_tests.rs"]
+mod workflow_tests_tests;
+
 /// `SINGLE` with the inputs `inputs` (lines of the `[inputs]` table), named `name`.
 fn with_inputs(name: &str, inputs: &str) -> String {
     SINGLE

@@ -170,6 +170,8 @@ pub struct StartRequest {
     /// a run of that workflow ends) instead of refusing. Only a hand start may queue; a lane's or
     /// a landing check's start at the limit is always refused.
     pub queue: bool,
+    /// Start a test-mode run ([`RunToml::test_mode`]): nothing it does leaves the machine.
+    pub test_mode: bool,
 }
 
 impl StartRequest {
@@ -205,6 +207,7 @@ impl StartRequest {
             origin: None,
             definition_commit: None,
             queue: false,
+            test_mode: false,
         }
     }
 
@@ -1005,6 +1008,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
         facts: crate::runtime::RunFacts {
             unattended: record.unattended.is_some_and(|choice| choice.value),
             started_by: Some(record.started_by),
+            test_mode: record.test_mode,
         },
         trees: record
             .current_attempt()
@@ -1805,6 +1809,23 @@ impl<R: Runner> Lifecycle<R> {
             .collect()
     }
 
+    /// Whether `run` is a test-mode run, by its record (a run this process drives, or one it
+    /// shows for another); `false` for a run it does not know.
+    pub fn is_test_run(&self, run: &str) -> bool {
+        self.record(run)
+            .or_else(|| self.shown_record(run))
+            .is_some_and(RunToml::is_test_mode)
+    }
+
+    /// The active runs a lane may see, pick or count, in start order: every active run but a
+    /// test-mode one, which no lane ever picks up.
+    pub fn lane_runs(&self) -> Vec<RunId> {
+        self.active_runs()
+            .into_iter()
+            .filter(|run| !self.is_test_run(run))
+            .collect()
+    }
+
     /// Every run that moves on by itself (see [`RunStatus::progresses_alone`]), in start order.
     pub fn progressing_runs(&self) -> Vec<RunId> {
         self.runs
@@ -2391,6 +2412,7 @@ impl<R: Runner> Lifecycle<R> {
                 })
                 .collect(),
             attempts: Vec::new(),
+            test_mode: request.test_mode,
         };
         let mut setup = setup_of(&record, tree, &task.dir);
         setup.trees = trees;
@@ -2781,6 +2803,34 @@ impl<R: Runner> Lifecycle<R> {
         request: &StartRequest,
         context: &StartContext<'_>,
     ) -> Result<(), Refusal> {
+        if request.test_mode {
+            let merges = matches!(
+                &request.tree,
+                RunTree::Fresh {
+                    merge_into: Some(_),
+                    ..
+                } | RunTree::Lane {
+                    merge_into: Some(_),
+                    ..
+                }
+            );
+            if request.lane.is_some() || matches!(request.tree, RunTree::Lane { .. }) || merges {
+                return Err(Refusal::new(
+                    RefusalKind::BadRequest,
+                    "A test run belongs to no lane and merges into no branch.",
+                    "Start it with no lane and no branch to merge into.",
+                ));
+            }
+            // Test mode fails closed: with no test-mode rules its agents and command waits
+            // would be refused nothing.
+            if self.runtime.test_mode_rules().is_empty() {
+                return Err(Refusal::new(
+                    RefusalKind::BadRequest,
+                    "No test-mode rules are loaded, so a test run cannot be kept on this machine.",
+                    "Turn supervision on so its test-mode rules load, then start the test run again.",
+                ));
+            }
+        }
         match (&request.tree, &request.subject) {
             (
                 RunTree::Fresh {
@@ -2873,6 +2923,21 @@ impl<R: Runner> Lifecycle<R> {
                     commit.0
                 ),
                 "Start it from a project whose repository has that commit.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses to go on with the test-mode run `run` (a resume, retry or restart) while no
+    /// test-mode rules are loaded, as [`Self::check_request`] refuses to start one: its agents
+    /// would be refused nothing. A run that is not in test mode passes.
+    fn check_test_mode_rules(&self, run: &str) -> Result<(), Refusal> {
+        let test_mode = self.runtime.is_test_mode(run) || self.is_test_run(run);
+        if test_mode && self.runtime.test_mode_rules().is_empty() {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "No test-mode rules are loaded, so a test run cannot be kept on this machine.",
+                "Turn supervision on so its test-mode rules load, then try again.",
             ));
         }
         Ok(())
@@ -3137,6 +3202,7 @@ impl<R: Runner> Lifecycle<R> {
                 })
                 .collect(),
             attempts: Vec::new(),
+            test_mode: request.test_mode,
         };
         let setup = setup_of(&record, tree, &project_dir);
         let mut entry = RunEntry {
@@ -3836,6 +3902,7 @@ impl<R: Runner> Lifecycle<R> {
     /// end goes on after its checks before the advance with neither them nor the judge run again.
     pub fn resume_as(&mut self, run: &str, person: Option<&str>) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        self.check_test_mode_rules(run)?;
         let judge_halted = state.judge_halt().is_some();
         if judge_halted && person.is_none() {
             return Err(Refusal::new(
@@ -3908,6 +3975,7 @@ impl<R: Runner> Lifecycle<R> {
         commit: Option<String>,
     ) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        self.check_test_mode_rules(run)?;
         let status = RunStatus::of(&state);
         // A blocked step is retried from its start, in a new session.
         if !state.blocked.is_empty() && !state.is_over() {
@@ -3993,6 +4061,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<RunId, Refusal> {
         let index = self.index(run)?;
         self.refuse_moving(&self.runs[index].dir)?;
+        self.check_test_mode_rules(run)?;
         let status = self.status_of(run)?;
         if status == RunStatus::Succeeded {
             return Err(wrong_state(status, "restart"));
@@ -4734,7 +4803,7 @@ fn load_definition(
     Ok((resolved, definition))
 }
 
-fn read_definition(dir: &Path) -> Result<Definition, String> {
+pub(crate) fn read_definition(dir: &Path) -> Result<Definition, String> {
     let file = dir.join(DEFINITION_FILE);
     let text = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mut definition = parse(&text).map_err(|error| error.to_string())?;

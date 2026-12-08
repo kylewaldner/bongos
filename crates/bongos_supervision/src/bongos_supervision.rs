@@ -12,6 +12,7 @@ pub mod heal_rows;
 mod heal_tiers;
 pub mod supervision_folders;
 mod supervision_settings;
+pub mod test_mode;
 pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;
@@ -29,6 +30,8 @@ mod heal_tiers_tests;
 mod perf_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
+#[cfg(test)]
+mod test_mode_tests;
 #[cfg(test)]
 mod watcher_host_tests;
 
