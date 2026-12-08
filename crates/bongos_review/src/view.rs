@@ -530,6 +530,8 @@ impl ReviewView {
         self.relocation = Task::ready(());
         self.start_notes(cx);
         self.state.open_pr = Some(key);
+        // The strip is the new pull request's: its artifacts, and its notes chip.
+        self.refresh_strip(cx);
         self.threads_list = ThreadsList::default();
         self.current_thread = None;
         self.sync_description_markdown(cx);

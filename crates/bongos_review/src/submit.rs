@@ -157,7 +157,7 @@ impl RowBadge {
     pub fn label(self) -> &'static str {
         match self {
             RowBadge::Draft => "draft",
-            RowBadge::Checked => "checked",
+            RowBadge::Checked => "agent-checked",
             RowBadge::AgentChecked => "agent-checked",
             RowBadge::NotInDiff => "not in diff",
             RowBadge::Posted => "posted",

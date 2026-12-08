@@ -325,9 +325,12 @@ pub fn render_thread_block(
         .map(|comment| comment.author.clone())
         .unwrap_or_default();
     let replies = thread.comments.len().saturating_sub(1);
+    // The block is `plan.rows` lines tall with a margin above and below and a border around it, so
+    // each row gives up its share of them and the last row is not cut off.
+    let row_height = line_height - px((2.0 * BLOCK_MARGIN_Y + 2.0) / plan.rows.max(1) as f32);
     let row = move || {
         h_flex()
-            .h(line_height)
+            .h(row_height)
             .w_full()
             .flex_none()
             .px_2()

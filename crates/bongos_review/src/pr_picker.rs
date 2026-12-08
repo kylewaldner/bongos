@@ -198,6 +198,7 @@ impl PrPicker {
         let status = cx.theme().status().clone();
         let selected = index == self.model.selected_index();
         let mut title = h_flex()
+            .w_full()
             .gap_1()
             .min_w_0()
             .child(
@@ -209,6 +210,7 @@ impl PrPicker {
             )
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
