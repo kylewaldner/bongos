@@ -10,12 +10,20 @@
 #   1. `supervision: hand off` writes the hand-off note into the project's state folder, with the
 #      sections of the Supervision view (wake mode, healing, decisions, heals, rolling changes, asks).
 #   2. `watch: add` writes a watcher declaration, turned off, into a new working copy of the project.
-#   3. `bongos --watcher-host <project id>` starts on the project, takes the host lock, writes
-#      host.json and its log, keeps running with no snapshot to watch, and a second one exits at once.
-# Not covered, because the app does not do it yet: the heal and roll coordinators, the alert router,
-# the snapshot writer and the watcher host start are not wired into the app, so no run is healed, no
-# alert is routed, no snapshot is written and no change rolls; the Supervision view and the settings
-# page have no text dump, so only their commands and the files above are asserted.
+#   3. The Supervision view opens; `supervision: dump view` lists its sections and the shipped
+#      watchers' rows.
+#   4. `supervision: dump` shows supervision on, the writer started on the project and the rows of
+#      the settings page's Supervision section.
+#   5. `workflow: run tests` on the case file of the project's `greet` workflow runs its one case in
+#      test mode (its agent node scripted): it passes, its merge is refused and recorded, and the
+#      project's master gets no commit.
+#   6. `bongos --watcher-host <project id>` starts on the project, takes the host lock, writes
+#      host.json and its log, reads the snapshot the window's writer wrote, and with no run or lane
+#      live exits at once, saying the work is over.
+# Not covered: a heal of a broken prompt and a heal proposing a change to the protected section
+# (the healer is an agent run, and this scenario has no agent to run), the watchers firing on a
+# closed window, a missing drive or a waiting environment, and a change marked safe or a lane-table
+# change asking to stop every lane.
 # The scenario leaves the app and the host stopped and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -141,6 +149,44 @@ import os
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"result": "ok"}, out)
 PY
+  # A workflow with one test case: its agent node is scripted, its merge is refused in test mode.
+  GREET="$SEED/definitions/workflows/greet"
+  mkdir -p "$GREET/tests/fixtures/small"
+  cat >"$GREET/workflow.toml" <<'TOML'
+schema = 1
+name = "greet"
+description = "Writes a greeting, then merges it"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+purpose = "Write a greeting"
+prompt = "work.md"
+output = { summary = { type = "text" } }
+routes = [{ to = "merge" }]
+
+[nodes.merge]
+kind = "program"
+purpose = "Merge the greeting"
+use = "merge"
+output = { result = { type = "choice", values = ["merged"] } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+TOML
+  printf 'Write a greeting in GREETING.md.\n' >"$GREET/work.md"
+  printf 'small\n' >"$GREET/tests/fixtures/small/README"
+  cat >"$GREET/tests/ships.toml" <<'TOML'
+description = "the agent answers and the merge is refused"
+[repo]
+fixture = "fixtures/small"
+[script.work]
+results = [ { summary = "hello" } ]
+[expect]
+end = "succeeded"
+reached = ["merge"]
+TOML
   git -C "$SEED" add -A
   git -C "$SEED" "${GIT_ID[@]}" commit -qm "the storefront project"
   mkdir -p "$(dirname "$BARE")"
@@ -207,29 +253,74 @@ DECL=$(find "$PROJ/working-copies" -path '*/watchers/missing-drive.toml' | head 
 grep -qx 'enabled = false' "$DECL" || fail "the declaration is not turned off: $(cat "$DECL")"
 say "smoke: watch: add wrote $DECL turned off"
 
-# The supervision view opens; it has no text dump, so the picture is only kept.
+# ---------------------------------------------------------------------------------------------
+step "Supervision 3: the Supervision view shows its sections and the shipped watchers, read with supervision: dump view"
+focus_center
 palette "supervision: show"
 wait_for_settled
 shot supervision-view
+VIEW_DUMP="$LOGS_DIR/supervision-view.txt"
+rm -f "$VIEW_DUMP"
+palette "supervision: dump view"
+poll 30 "$VIEW_DUMP" file_has "$VIEW_DUMP" '^view:' || fail "supervision: dump view wrote no $VIEW_DUMP"
+grep -q '^error:' "$VIEW_DUMP" && fail "the Supervision view has an error: $(cat "$VIEW_DUMP")"
+for heading in "Watchers" "Rolling changes" "Asks to stop every lane first"; do
+  grep -qE -- "^[ >] $heading" "$VIEW_DUMP" || fail "the Supervision view has no \"$heading\" section: $(cat "$VIEW_DUMP")"
+done
+WATCHER_ROWS=$(grep -cE '^[ >] [a-z-]+ \(built-in\): ' "$VIEW_DUMP" || true)
+[ "$WATCHER_ROWS" = 10 ] || fail "the Supervision view lists $WATCHER_ROWS shipped watchers, not 10: $(cat "$VIEW_DUMP")"
+grep -qE '^[ >] missing-drive \(built-in\): running' "$VIEW_DUMP" || fail "the missing-drive watcher is not running: $(cat "$VIEW_DUMP")"
+grep -qE '^[ >] [0-9]+ running, .*healing: off$' "$VIEW_DUMP" || fail "the Supervision view has no status line: $(cat "$VIEW_DUMP")"
+say "smoke: the Supervision view has its sections and $WATCHER_ROWS watcher rows"
+
+# ---------------------------------------------------------------------------------------------
+step "Supervision 4: the settings page and the writer, read with supervision: dump"
+DUMP="$LOGS_DIR/supervision.txt"
+rm -f "$DUMP"
+palette "supervision: dump"
+poll 30 "$DUMP" file_has "$DUMP" '^supervision: ' || fail "supervision: dump wrote no $DUMP"
+for line in "supervision: on" "writer: registered" "  project $PROJECT_ID: " "settings (project "; do
+  grep -qF -- "$line" "$DUMP" || fail "supervision: dump has no \"$line\": $(cat "$DUMP")"
+done
+SETTINGS_ROWS=$(sed -n '/^settings (/,$p' "$DUMP" | grep -c '^  ' || true)
+[ "$SETTINGS_ROWS" -ge 3 ] || fail "the settings page has $SETTINGS_ROWS rows: $(cat "$DUMP")"
+say "smoke: supervision: dump has the writer of $PROJECT_ID and $SETTINGS_ROWS settings rows"
 quit_app
 
 # ---------------------------------------------------------------------------------------------
-step "Supervision 3: the watcher host starts on the project, keeps running with no snapshot, and a second one exits"
+step "Supervision 5: workflow: run tests runs the case of greet in test mode: it passes and its merge is refused"
+CASE_FILE="$PROJ/repository/definitions/workflows/greet/tests/ships.toml"
+[ -f "$CASE_FILE" ] || fail "the project's repository has no $CASE_FILE"
+launch_drawn "$CASE_FILE"
+wait_for_title "ships.toml"
+TESTS_OUT="$LOGS_DIR/workflow-tests.txt"
+rm -f "$TESTS_OUT"
+palette "workflow: run tests"
+poll 120 "$TESTS_OUT" test -s "$TESTS_OUT" || { shot run-tests-failure; fail "workflow: run tests wrote no $TESTS_OUT"; }
+grep -qx 'workflow greet: 1 passed, 0 failed, 0 skipped, 0 with no verdict' "$TESTS_OUT" ||
+  fail "the case of greet did not pass: $(cat "$TESTS_OUT")"
+grep -qx '  ships: passed; refused: merge' "$TESTS_OUT" || fail "the case recorded no refused merge: $(cat "$TESTS_OUT")"
+[ "$(git -C "$PROJ/repository" rev-list --count main)" = 1 ] || fail "the test run landed something: $(git -C "$PROJ/repository" log --oneline)"
+shot run-tests
+say "smoke: $(head -n1 "$TESTS_OUT")"
+quit_app
+
+# ---------------------------------------------------------------------------------------------
+step "Supervision 6: the watcher host starts on the project, reads the writer's snapshot with no live work, and exits"
 WATCH_DIR="$PROJ/state/watchers"
+[ -s "$WATCH_DIR/snapshot.json" ] || fail "the window's writer wrote no watch snapshot in $WATCH_DIR"
 "$BONGOS_BIN" --watcher-host "$PROJECT_ID" >>"$RUN/watcher-host-50.out" 2>&1 &
 WATCHER_PID=$!
-poll 60 "host.json of the watcher host" test -s "$WATCH_DIR/host.json" || fail "the watcher host wrote no host.json: $(cat "$RUN/watcher-host-50.out")"
-HOST_RECORD_PID=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$WATCH_DIR/host.json")
-[ "$HOST_RECORD_PID" = "$WATCHER_PID" ] || fail "host.json names pid $HOST_RECORD_PID, not the host $WATCHER_PID"
-[ -e "$WATCH_DIR/host.lock" ] || fail "the watcher host holds no host.lock"
-kill -0 "$WATCHER_PID" 2>/dev/null || fail "the watcher host exited with no snapshot to watch: $(cat "$RUN/watcher-host-50.out")"
-find "$LOGS_DIR" -name 'watcher-host-*.log' | grep -q . || fail "the watcher host wrote no log in $LOGS_DIR"
-"$BONGOS_BIN" --watcher-host "$PROJECT_ID" >>"$RUN/watcher-host-50.out" 2>&1 &
-SECOND_PID=$!
-poll 60 "the second watcher host to exit" pid_gone "$SECOND_PID" || { kill -TERM "$SECOND_PID"; fail "a second watcher host kept running"; }
-kill -0 "$WATCHER_PID" 2>/dev/null || fail "the first watcher host died when the second started"
-say "smoke: watcher host $WATCHER_PID runs with host.json and host.lock; a second one exited at once"
-kill -TERM "$WATCHER_PID"
-poll 30 "the watcher host to stop" pid_gone "$WATCHER_PID" || kill -KILL "$WATCHER_PID"
+host_json_names_it() {
+  [ -s "$WATCH_DIR/host.json" ] &&
+    [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$WATCH_DIR/host.json")" = "$WATCHER_PID" ]
+}
+poll 60 "host.json naming the watcher host" host_json_names_it || fail "the watcher host wrote no host.json naming it: $(cat "$RUN/watcher-host-50.out")"
+[ -e "$WATCH_DIR/host.lock" ] || fail "the watcher host made no host.lock"
+poll 60 "the watcher host to exit with no live work" pid_gone "$WATCHER_PID" || { kill -TERM "$WATCHER_PID"; fail "the watcher host kept running with no run or lane live"; }
+HOST_LOG=$(find "$LOGS_DIR" -name 'watcher-host-*.log' | head -n1)
+[ -n "$HOST_LOG" ] || fail "the watcher host wrote no log in $LOGS_DIR"
+grep -qF "the work is over; the watcher host exits" "$HOST_LOG" || fail "the watcher host did not say why it exited: $(cat "$HOST_LOG")"
+say "smoke: watcher host $WATCHER_PID wrote host.json and host.lock, read the snapshot and exited: the work is over"
 
 cp "$RUN/config-backup/settings-50.json" "$CONFIG_DIR/settings.json"
