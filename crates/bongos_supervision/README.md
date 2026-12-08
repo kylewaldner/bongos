@@ -10,7 +10,7 @@ A declaration is `definitions/watchers/<name>.toml` (see `bongos_supervision_mod
 The `watchers` definition folder is registered with its validator, which names the file and line
 of each problem; files deeper in the folder (scripts) are not declarations.
 
-The nine shipped declarations (`assets/watchers/`) are written to the shipped layer,
+The ten shipped declarations (`assets/watchers/`) are written to the shipped layer,
 `<data dir>/supervision/shipped/<version>/watchers/`. A project declaration with the same name
 replaces a shipped one; `enabled = false` (alone, or in a full declaration) turns it off. The
 watcher host reads the project's declarations at master's verified commit at the start of every
@@ -78,6 +78,30 @@ holds, `holds` are the pool holds with their waiters (`level` is `node`, `job` o
 `supervision/estimate/<run id>` rows (`source` is `{ "history": { "n": <jobs> } }` or
 `"fallback"`; `estimate` and `margin` are milliseconds). `attention_since` on a run is the time of
 the event that raised its attention.
+
+The run and node fields after those serve `overrun`, the tenth built-in. A run carries
+`started_at`, `started_by` (a run the `healer` started is left out), `overrun_dismissed` (the
+`supervision/overrun/dismissed/<run id>` row exists), `progress_at` (the latest commit, counted
+check or step row; an uncounted wait row is none; only it moves the deadline), `last_event_at`
+(the latest agent event, subagent events included; only silence reads it), `checked` (a check or
+build has passed) and `time_limit_at`. A node carries `try_started_at` and `uncounted_wait`
+(`{ "reason", "count", "bound" }`, the bound absent when none is stated). All default when
+absent, so older snapshots parse. The writer copies what its source gives; a source that cannot
+read a value leaves the default, and `overrun` then judges only what it can.
+
+`overrun` judges a live run that is not in test mode, not started by the healer, not failed,
+halted or parked on a prerequisite, with three tests. The deadline (key `overrun:<run>:job`):
+the estimate plus margin of the run's `estimates` entry, plus `watch.overrun_cold_minutes` while
+`checked` is false, counted from `progress_at` (the start when none) and never later than
+`watch.overrun_extend_factor` times that from the start; a `fallback` estimate or a dismissed run
+has no deadline. The wait (key `overrun:<run>:<node>`): an uncounted wait whose `count` reached
+its `bound` plus `watch.overrun_wait_extra` alerts at once; a wait without both is never judged.
+The silence (same key, for the running try silent longest): the latest of `last_event_at`,
+`progress_at` and the try's start is more than `watch.overrun_silence_minutes` old, never on a
+snapshot older than `watch.overrun_stale_minutes` or within `watch.overrun_limit_guard_minutes`
+of `time_limit_at`. While the `stall` watcher is enabled and its condition holds for a run, the
+deadline and the silence are left to the stall key. The keys are used as written, not
+normalized. The line goes to the healer; for now the coordinator only shows it.
 
 Times are Unix milliseconds. The host decides `writer.gone` itself (the writer's pid and start
 time) and reads free space and mounts live; the other fields are the writer's. With a `live`
