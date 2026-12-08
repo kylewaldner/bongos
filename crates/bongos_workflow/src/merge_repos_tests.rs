@@ -623,7 +623,11 @@ fn a_run_branch_with_no_commit_beyond_the_task_branch_has_nothing_to_merge() {
         job: false,
     };
     let nothing = |request: &crate::builtin_merge::MergeRequest| {
-        futures::executor::block_on(crate::builtin_merge::nothing_to_merge(&world.git, request))
+        futures::executor::block_on(crate::builtin_merge::nothing_to_merge(
+            &world.git,
+            request,
+            &app.run_tree,
+        ))
     };
     // The run made a commit the task branch lacks: there is something to merge.
     assert!(!nothing(&request));
@@ -636,4 +640,54 @@ fn a_run_branch_with_no_commit_beyond_the_task_branch_has_nothing_to_merge() {
         ..request
     };
     assert!(!nothing(&missing));
+}
+
+#[test]
+fn a_run_worktree_with_uncommitted_edits_has_something_to_merge() {
+    let world = world();
+    let app = world.repo("app", true);
+    world.git(&app.main, &["merge", "-q", "--ff-only", RUN_BRANCH]);
+    let request = crate::builtin_merge::MergeRequest {
+        task_worktree: app.main.clone(),
+        run_git_dir: app.run_git_dir.clone(),
+        task_branch: TASK.to_string(),
+        run_branch: RUN_BRANCH.to_string(),
+        run_id: RUN.to_string(),
+        workflow: "implement".to_string(),
+        todo: "build".to_string(),
+        style: crate::builtin_merge::MergeStyle::default(),
+        job: false,
+    };
+    let nothing = || {
+        futures::executor::block_on(crate::builtin_merge::nothing_to_merge(
+            &world.git,
+            &request,
+            &app.run_tree,
+        ))
+    };
+    assert!(nothing());
+    // An untracked file, then an edit to a tracked one: both are work the merge would lose.
+    std::fs::write(app.run_tree.join("scratch.txt"), "new").unwrap();
+    assert!(!nothing());
+    std::fs::remove_file(app.run_tree.join("scratch.txt")).unwrap();
+    assert!(nothing());
+    std::fs::write(app.run_tree.join("app.txt"), "edited").unwrap();
+    assert!(!nothing());
+    // A run tree that is not a worktree answers false.
+    assert!(!futures::executor::block_on(
+        crate::builtin_merge::nothing_to_merge(&world.git, &request, &app.run_tree.join("gone"))
+    ));
+}
+
+#[test]
+fn a_ships_todo_or_a_merge_node_never_skips_the_merge_gate() {
+    let finale = |merge_node, ship_todo| crate::task_link::Finale {
+        merge_node,
+        deploy_wait: false,
+        ship_todo,
+        merge_is_ship: true,
+    };
+    assert!(finale(false, false).may_skip_merge_gate());
+    assert!(!finale(false, true).may_skip_merge_gate());
+    assert!(!finale(true, false).may_skip_merge_gate());
 }

@@ -6,7 +6,7 @@
 //! A run with no task merges at its success end with [`merge_project_run`] instead: into the
 //! branch its start named, with no checkout at all, never into a branch a worktree holds.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::worktrees::{At, Git, GitError, MergeError, short_id, task_git_dir, worktree_holding};
 
@@ -103,9 +103,10 @@ pub enum MergeRefusal {
 }
 
 /// Whether the run branch holds nothing the task branch lacks, so merging it would change
-/// nothing (a read-only run, which makes no commit). Any git failure answers `false`: the merge
-/// then goes on as usual.
-pub async fn nothing_to_merge(git: &Git, request: &MergeRequest) -> bool {
+/// nothing (a read-only run, which makes no commit) and the run worktree `run_worktree` holds no
+/// uncommitted edit or untracked file. Any git failure answers `false`: the merge then goes on as
+/// usual.
+pub async fn nothing_to_merge(git: &Git, request: &MergeRequest, run_worktree: &Path) -> bool {
     let Ok(task_git_dir) = task_git_dir(&request.task_worktree, &request.run_git_dir) else {
         return false;
     };
@@ -114,9 +115,18 @@ pub async fn nothing_to_merge(git: &Git, request: &MergeRequest) -> bool {
         directory: &request.task_worktree,
         job: request.job,
     };
-    is_ancestor(git, worktree, &request.run_branch, &request.task_branch)
+    let merged = is_ancestor(git, worktree, &request.run_branch, &request.task_branch)
         .await
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let run_tree = At {
+        git_dir: &request.run_git_dir,
+        directory: run_worktree,
+        job: true,
+    };
+    if !matches!(git.is_dirty(run_tree).await, Ok(false)) {
+        return false;
+    }
+    merged && matches!(git.is_dirty(run_tree).await, Ok(false))
 }
 
 /// Merges the run branch into the task branch in the task worktree, in `request.style`.

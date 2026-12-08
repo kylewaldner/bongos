@@ -2729,14 +2729,17 @@ impl WorkflowEngine {
                 .any(|merged| merged.join == task_link::MERGE_GATE);
             // A read-only run (explain, risk findings, review) makes no commit: there is nothing
             // to merge, so it does not wait on Kyle for the final merge.
+            // A ships todo still waits for the sign-off, and a run that left uncommitted edits in
+            // its worktree has work to merge.
             if !merged
-                && !finale.merge_node
+                && finale.may_skip_merge_gate()
                 && let Some(request) = merge_request(&context)
             {
                 let git = Git::new("git");
+                let run_worktree = context.worktree.path.clone();
                 merged = cx
                     .background_spawn(async move {
-                        builtin_merge::nothing_to_merge(&git, &request).await
+                        builtin_merge::nothing_to_merge(&git, &request, &run_worktree).await
                     })
                     .await;
             }
