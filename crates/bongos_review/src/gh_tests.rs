@@ -373,10 +373,11 @@ mod cli {
                 .detach();
             });
             // The hang guard only fires when the login check really hangs.
-            cx.executor()
-                .timeout(HANG_GUARD, futures::StreamExt::next(&mut changed))
-                .await
-                .expect("the login check never finished");
+            let guard = cx.executor().timer(HANG_GUARD);
+            futures::select_biased! {
+                _ = futures::StreamExt::next(&mut changed).fuse() => {}
+                _ = guard.fuse() => panic!("the login check never finished"),
+            }
         }
         assert_eq!(gh.runs().len(), 2);
         assert_eq!(status(&model, cx), Some(GhStatus::LoggedOut));
