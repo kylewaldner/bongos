@@ -569,9 +569,9 @@ impl ReviewView {
         self.manifest_watch = cx.spawn(async move |this, cx| {
             let (mut events, _watcher) = fs.watch(&dir, Duration::from_millis(200)).await;
             while let Some(batch) = events.next().await {
-                let touches = batch
-                    .iter()
-                    .any(|event| event.path.file_name() == Some(std::ffi::OsStr::new("artifacts.toml")));
+                let touches = batch.iter().any(|event| {
+                    event.path.file_name() == Some(std::ffi::OsStr::new("artifacts.toml"))
+                });
                 if touches && this.update(cx, |this, cx| this.refresh_strip(cx)).is_err() {
                     return;
                 }

@@ -673,10 +673,7 @@ impl gpui::Render for StartDialog {
         let colors = cx.theme().colors().clone();
         let status = cx.theme().status().clone();
         // One text that wraps as a line does, with the counts colored.
-        let mut summary_line = div()
-            .w_full()
-            .text_sm()
-            .text_color(colors.text_muted);
+        let mut summary_line = div().w_full().text_sm().text_color(colors.text_muted);
         if let Some(summary) = &self.summary {
             let mut line = summary.text();
             let added = format!("+{}", summary.added);
@@ -688,10 +685,11 @@ impl gpui::Render for StartDialog {
                 color: Some(color),
                 ..Default::default()
             };
-            summary_line = summary_line.child(gpui::StyledText::new(line.clone()).with_highlights([
-                (added_at..added_at + added.len(), color(status.success)),
-                (removed_at..removed_at + removed.len(), color(status.error)),
-            ]));
+            summary_line =
+                summary_line.child(gpui::StyledText::new(line.clone()).with_highlights([
+                    (added_at..added_at + added.len(), color(status.success)),
+                    (removed_at..removed_at + removed.len(), color(status.error)),
+                ]));
         }
         let title = self
             .summary
