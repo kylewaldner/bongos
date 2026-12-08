@@ -146,10 +146,19 @@ impl SupervisionParticipant {
 
     /// A run of `project` changed to Failed: a halt alert for the healer, `key` the failure's key.
     /// The application calls it from its `WorkflowEvent::Changed` observer when `state` is
-    /// `Failed`.
-    pub fn on_run_failed(&self, project: &str, run_id: &str, key: &str, text: &str, cx: &mut App) {
+    /// `Failed`. `at` is when the run failed: the same failure reported twice alerts once, a
+    /// later failure of the same run id (a rerun) alerts again.
+    pub fn on_run_failed(
+        &self,
+        project: &str,
+        run_id: &str,
+        key: &str,
+        text: &str,
+        at: Timestamp,
+        cx: &mut App,
+    ) {
         if let Some(router) = self.router_of(project) {
-            lock_router(&router).run_failed(run_id, key, text);
+            lock_router(&router).run_failed(run_id, key, text, at);
             self.poke(project, cx);
         }
     }
@@ -450,6 +459,7 @@ impl SupervisionParticipant {
         };
         let writer = SnapshotWriter::new(&state_dir, config, (self.inner.seams)());
         let offset_cell = writer.alerts_offset_cell();
+        let seq_cell = writer.alerts_seq_cell();
         let router = self.inner.router.borrow().as_ref().map(|wiring| {
             let mut router = Router::new(
                 &state_dir,
@@ -461,12 +471,14 @@ impl SupervisionParticipant {
                     retention_days: settings.watch.alert_retention_days,
                     initial_wake: match settings.watch.wake {
                         Wake::Alerts => WakeMode::Alerts,
-                        Wake::Never => WakeMode::Jobs,
+                        Wake::Jobs => WakeMode::Jobs,
+                        Wake::Never => WakeMode::Never,
                     },
                 },
                 wiring.seams.clone(),
             );
             router.set_offset_cell(offset_cell);
+            router.set_seq_cell(seq_cell);
             Arc::new(Mutex::new(router))
         });
         Some(Entry {

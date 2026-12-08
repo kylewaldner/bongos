@@ -280,6 +280,13 @@ fn jobs_mode_sends_one_notice_per_finished_job() {
     second.pass(second_epoch, T0 + 3 * MINUTE, false).unwrap();
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
     assert_eq!(fixture.recorder.desktop.lock().unwrap().len(), 2);
+
+    // A window attached since before the notices toasts both.
+    let rows = fixture.store.rows.lock().unwrap().alerts.clone();
+    let mut tracker = ToastTracker::attach(&[]);
+    let toasts = tracker.feed(&rows);
+    let texts: Vec<&str> = toasts.iter().map(|toast| toast.text.as_str()).collect();
+    assert_eq!(texts, vec!["job one finished", "job two finished"]);
 }
 
 #[test]
@@ -468,12 +475,82 @@ fn a_failed_run_makes_one_halt_alert_for_the_healer() {
     let fixture = Fixture::new();
     *fixture.recorder.healing_on.lock().unwrap() = true;
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
-    router.run_failed("r9", "build failed", "run r9 failed");
-    router.run_failed("r9", "build failed", "run r9 failed");
+    router.run_failed("r9", "build failed", "run r9 failed", T0);
+    router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
-    router.run_failed("r9", "build failed", "run r9 failed");
+    router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
     assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_rerun_under_the_same_run_id_that_fails_again_alerts_again() {
+    let fixture = Fixture::new();
+    *fixture.recorder.healing_on.lock().unwrap() = true;
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.run_failed("r9", "build failed", "run r9 failed", T0);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    router.run_failed("r9", "build failed", "run r9 failed again", T0 + 5 * MINUTE);
+    router.run_failed("r9", "build failed", "run r9 failed again", T0 + 5 * MINUTE);
+    router.pass(epoch, T0 + 6 * MINUTE, false).unwrap();
+    assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 2);
+    // A replay of either failure adds nothing.
+    router.run_failed("r9", "build failed", "run r9 failed", T0);
+    router.run_failed("r9", "build failed", "run r9 failed again", T0 + 5 * MINUTE);
+    router.pass(epoch, T0 + 7 * MINUTE, false).unwrap();
+    assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn never_mode_records_person_alerts_and_makes_no_job_notices() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router(WakeMode::Never);
+    router.job_ended("j1", "job one finished", T0);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(fixture.row(&alert_key(1)).unwrap().state, AlertState::Shown);
+    assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
+    assert!(fixture.row(&synthetic_alert_key(1)).is_none());
+    assert_eq!(
+        fixture.store.rows.lock().unwrap().wake,
+        Some(WakeMode::Never)
+    );
+}
+
+#[test]
+fn a_cut_with_expired_rows_does_not_route_the_kept_last_line_again() {
+    let fixture = Fixture::new();
+    for seq in 1..=3 {
+        fixture.append(&person_line(seq));
+    }
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 3);
+
+    // The host cut the file down to the last routed line and the retention deleted every row.
+    std::fs::write(
+        fixture.alerts_path(),
+        format!("{}\n", person_line(3).to_json()),
+    )
+    .unwrap();
+    fixture.store.rows.lock().unwrap().alerts.clear();
+    fixture.append(&person_line(4));
+    let routed = router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0].key, alert_key(4));
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn the_seq_of_the_offset_goes_into_its_cell() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    fixture.append(&person_line(2));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    let cell = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    router.set_seq_cell(cell.clone());
+    router.pass(epoch, T0, false).unwrap();
+    assert_eq!(cell.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -631,4 +708,13 @@ fn the_state_writer_store_commits_every_row_in_one_transaction() {
         })
         .unwrap();
     assert!(store.load().unwrap().alerts.is_empty());
+}
+
+#[test]
+fn the_wake_setting_names_three_policies() {
+    use crate::Wake;
+    assert_eq!(Wake::parse("alerts"), Wake::Alerts);
+    assert_eq!(Wake::parse(" Jobs "), Wake::Jobs);
+    assert_eq!(Wake::parse("never"), Wake::Never);
+    assert_eq!(Wake::parse("other"), Wake::Alerts);
 }

@@ -122,8 +122,8 @@ pub struct FinishedJob {
 }
 
 /// In [`crate::router::WakeMode::Jobs`]: one notice per finished job, to the person. A notice is
-/// a report (state `Shown`: it informs and is not an alert that woke anyone) with a person
-/// delivery. A job in `delivered` (see [`delivered_job_ids`]) or repeated in `jobs` is skipped,
+/// a report (kind `Report`) in state `Woke`, routed to the person, so attached windows toast it
+/// and `notices.md` lists it. A job in `delivered` (see [`delivered_job_ids`]) or repeated in `jobs` is skipped,
 /// so a replay delivers once. Row keys are `router-<first_n>`, `router-<first_n + 1>` and so on.
 pub fn job_notices(
     jobs: &[FinishedJob],
@@ -158,7 +158,7 @@ pub fn job_notices(
             key: incoming.row_key(),
             row: AlertRow {
                 line,
-                state: AlertState::Shown,
+                state: AlertState::Woke,
                 routed_to: RoutedTo::Person,
                 at: now,
             },
@@ -177,9 +177,17 @@ pub fn delivered_job_ids(rows: &[AlertRow]) -> BTreeSet<String> {
         .collect()
 }
 
-/// `notices.md`: the newest [`NOTICES_CAP`] rows, newest first, one line each.
+/// `notices.md`: the newest [`NOTICES_CAP`] rows for the person (woke them, or the watcher host
+/// already notified them), newest first, one line each. Heartbeat reports, repeats and muted
+/// rows are not listed.
 pub fn render_notices(rows: &[AlertRow]) -> String {
-    let mut sorted: Vec<&AlertRow> = rows.iter().collect();
+    let mut sorted: Vec<&AlertRow> = rows
+        .iter()
+        .filter(|row| {
+            (row.state == AlertState::Woke && row.routed_to == RoutedTo::Person)
+                || row.routed_to == RoutedTo::Notified
+        })
+        .collect();
     sorted.sort_by(|a, b| {
         (b.line.at, b.line.seq, &b.line.key).cmp(&(a.line.at, a.line.seq, &a.line.key))
     });

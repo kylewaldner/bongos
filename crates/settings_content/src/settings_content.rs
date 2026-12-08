@@ -2394,7 +2394,7 @@ pub struct SupervisionWatchSettingsContent {
     ///
     /// Default: 30
     pub repeat_minutes: Option<u64>,
-    /// Which alerts wake a person: "alerts" or "never".
+    /// Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
     ///
     /// Default: "alerts"
     pub wake: Option<String>,

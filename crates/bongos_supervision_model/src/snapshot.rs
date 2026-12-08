@@ -27,6 +27,9 @@ pub struct Snapshot {
     pub last_job: Option<String>,
     /// Byte offset into `alerts.jsonl` the router has already routed.
     pub alerts_offset: u64,
+    /// The `seq` of the line that ends at `alerts_offset`; the host cuts only if the file still
+    /// has that line there.
+    pub alerts_seq: u64,
 }
 
 impl Default for Snapshot {
@@ -47,6 +50,7 @@ impl Default for Snapshot {
             stop_requested: false,
             last_job: None,
             alerts_offset: 0,
+            alerts_seq: 0,
         }
     }
 }

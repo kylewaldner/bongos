@@ -148,18 +148,11 @@ pub enum WakeMode {
     /// The person is told once per finished job ([`job_notices`]); alerts to them are only
     /// recorded.
     Jobs,
+    /// Nobody is told: alerts to the person are only recorded, and no job notices are made.
+    Never,
 }
 
 impl WakeMode {
-    /// The initial mode from the `watch.wake` setting: `jobs` is `Jobs`, anything else `Alerts`.
-    pub fn from_setting(text: &str) -> Self {
-        if text.trim().eq_ignore_ascii_case("jobs") {
-            WakeMode::Jobs
-        } else {
-            WakeMode::Alerts
-        }
-    }
-
     pub fn to_json(self) -> String {
         serde_json::to_string(&self).unwrap_or_default()
     }
@@ -238,8 +231,8 @@ pub struct RouteInput<'a> {
 /// 4. a report: `Shown`, nothing delivered;
 /// 5. otherwise by `to`: the healer when healing is on for the run (else the row is only shown),
 ///    the environment (never the healer), the person; a healer alert that is not about a run
-///    goes to the person. In [`WakeMode::Jobs`] a person delivery becomes `Shown` and is not
-///    delivered; healer and environment deliveries are unchanged.
+///    goes to the person. In [`WakeMode::Jobs`] and [`WakeMode::Never`] a person delivery
+///    becomes `Shown` and is not delivered; healer and environment deliveries are unchanged.
 pub fn route(input: &RouteInput) -> Vec<Routed> {
     input
         .lines
@@ -300,7 +293,7 @@ fn decide(input: &RouteInput, line: &AlertLine) -> (AlertState, RoutedTo, Vec<De
         ),
         _ => match input.wake {
             WakeMode::Alerts => (AlertState::Woke, RoutedTo::Person, vec![Delivery::Person]),
-            WakeMode::Jobs => shown,
+            WakeMode::Jobs | WakeMode::Never => shown,
         },
     }
 }
