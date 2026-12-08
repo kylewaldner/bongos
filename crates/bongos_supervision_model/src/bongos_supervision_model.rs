@@ -35,6 +35,7 @@ pub mod heal_run;
 pub mod host_exit;
 pub mod key;
 pub mod notes;
+pub mod overrun;
 pub mod pass;
 pub mod pickup;
 pub mod protected;
@@ -76,6 +77,9 @@ mod protected_tests;
 #[cfg(test)]
 #[path = "router_tests.rs"]
 mod router_tests;
+#[cfg(test)]
+#[path = "overrun_tests.rs"]
+mod overrun_tests;
 #[cfg(test)]
 #[path = "stuck_tests.rs"]
 mod stuck_tests;

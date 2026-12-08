@@ -3310,6 +3310,21 @@
       "estimate_min_jobs": 3,
       // Percent of the median an estimate's margin is at least.
       "estimate_margin_percent": 50,
+      // Minutes added to a run's overrun limit while none of its checks or builds has passed.
+      "overrun_cold_minutes": 10,
+      // The factor of the limit a run's overrun deadline never moves past, however much progress
+      // the run makes.
+      "overrun_extend_factor": 2,
+      // Times past its stated bound that a wait that does not count as progress is taken before
+      // the run is reported.
+      "overrun_wait_extra": 2,
+      // Minutes of silence from a running node, its agent and its ledger before the run is
+      // reported as overrunning.
+      "overrun_silence_minutes": 45,
+      // Minutes after which a snapshot is too old to judge silence from.
+      "overrun_stale_minutes": 15,
+      // Minutes before a job's declared time limit within which silence is not reported.
+      "overrun_limit_guard_minutes": 30,
     },
     "roll": {
       // Jobs the new version runs alone before the rest follow.

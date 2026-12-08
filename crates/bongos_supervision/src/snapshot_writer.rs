@@ -17,7 +17,11 @@
 //!   "handover": null | { "to_pid", "to_alive", "since" },
 //!   "runs": [ { "id", "workflow", "lane", "lifecycle", "attention", "test_mode",
 //!               "failure": null | { "class", "reason", "key" }, "failed_at",
+//!               "attention_since", "started_at", "started_by", "overrun_dismissed",
+//!               "progress_at", "last_event_at", "checked", "time_limit_at",
 //!               "nodes": [ { "key", "try", "pid", "start_time", "last_output_at",
+//!                            "try_started_at",
+//!                            "uncounted_wait": null | { "reason", "count", "bound" },
 //!                            "waiting": "none" | "pool" | "wait" | "gate" | "environment"
 //!                                       | "check" | "parked" | "prerequisite",
 //!                            "process_gone" } ] } ],
@@ -100,6 +104,22 @@ pub struct ObservedRun {
     pub failed_at: Option<Timestamp>,
     /// When the event that raised the run's attention happened, from the run log.
     pub attention_since: Option<Timestamp>,
+    /// What `overrun` reads of the run, from its ledger and agent events. `started_at` falls back
+    /// to the run record's `created` time when the source has none. Where a source cannot give a
+    /// value, the default stays: nothing is progress, no event, no passed check, no time limit,
+    /// not dismissed; the watcher then judges only what it can.
+    pub started_at: Option<Timestamp>,
+    pub progress_at: Option<Timestamp>,
+    pub last_event_at: Option<Timestamp>,
+    pub checked: bool,
+    pub time_limit_at: Option<Timestamp>,
+    /// Whether the `supervision/overrun/dismissed/<run id>` row exists in the `supervision`
+    /// namespace.
+    pub overrun_dismissed: bool,
+    /// The nodes as the source reads them. A node's `uncounted_wait` is the source's to fill: the
+    /// writer has no access to the run state's resume counts or the wait cleanup counts, so it
+    /// copies what the source gives and a source without them leaves `None`, which `overrun`
+    /// never judges.
     pub nodes: Vec<Node>,
 }
 
@@ -576,6 +596,20 @@ fn run_entry(run: &ObservedRun) -> Run {
         failure: run.failure.clone(),
         failed_at: run.failed_at,
         attention_since: run.attention_since,
+        started_at: run.started_at.or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(&definition.created)
+                .ok()
+                .map(|time| time.timestamp_millis())
+        }),
+        started_by: serde_json::to_value(definition.started_by)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        overrun_dismissed: run.overrun_dismissed,
+        progress_at: run.progress_at,
+        last_event_at: run.last_event_at,
+        checked: run.checked,
+        time_limit_at: run.time_limit_at,
         nodes: run.nodes.clone(),
     }
 }

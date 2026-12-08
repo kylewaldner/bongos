@@ -33,6 +33,7 @@ fn node(waiting: NodeWaiting, silent_min: i64) -> Node {
         last_output_at: Some(T0 - silent_min * MIN),
         waiting,
         process_gone: false,
+        ..Node::default()
     }
 }
 
@@ -513,7 +514,7 @@ fn declaration_errors_carry_file_and_line() {
     assert_eq!((e.kind, e.line), (ErrorKind::UseXorProgram, 2));
     let e = only("enabled = true\n");
     assert_eq!(e.kind, ErrorKind::UseXorProgram);
-    for name in ["nope", "overrun"] {
+    for name in ["nope"] {
         let e = only(&format!("enabled = true\nuse = \"{name}\"\n"));
         assert_eq!(
             (e.line, e.kind),
@@ -580,7 +581,7 @@ fn filtered_snapshot_drops_runs() {
 
 #[test]
 fn shipped_assets_parse_and_validate() {
-    let assets: [(&str, &str); 9] = [
+    let assets: [(&str, &str); 10] = [
         (
             "stall",
             include_str!("../../bongos_supervision/assets/watchers/stall.toml"),
@@ -617,6 +618,10 @@ fn shipped_assets_parse_and_validate() {
             "stuck-holder",
             include_str!("../../bongos_supervision/assets/watchers/stuck-holder.toml"),
         ),
+        (
+            "overrun",
+            include_str!("../../bongos_supervision/assets/watchers/overrun.toml"),
+        ),
     ];
     for (name, text) in assets {
         let d = parse(name, text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -626,7 +631,7 @@ fn shipped_assets_parse_and_validate() {
             assert!(!text.contains(bad), "{name} contains {bad}");
         }
     }
-    assert_eq!(BUILTINS.len(), 9);
+    assert_eq!(BUILTINS.len(), 10);
 }
 
 #[test]
