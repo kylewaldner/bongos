@@ -12,6 +12,7 @@ fn row(run: &str, action: &str) -> HealLogRow {
         class: "definition".into(),
         cause: "the prompt omits the schema".into(),
         cost_usd: 0.5,
+        ..HealLogRow::default()
     }
 }
 

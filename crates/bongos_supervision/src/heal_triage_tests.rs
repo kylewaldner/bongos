@@ -6,7 +6,7 @@ use bongos_supervision_model::watchers::To;
 use bongos_workflow_model::FailureClass;
 
 use crate::heal_coordinator::Outcome;
-use crate::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
+use crate::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
 use crate::heal_seams::RunFacts;
 use crate::heal_store::{HEAL_NAMESPACE, HealStore};
 use crate::heal_triage::TriageOutcome;
@@ -59,7 +59,7 @@ fn told(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn a_definition_failure_starts_a_heal_and_the_log_gains_one_row() {
+fn a_definition_failure_goes_on_to_fix_and_keeps_its_cause() {
     let (fixture, heal_id) = started(FailureClass::Definition);
     *fixture.recorder.cost.lock().unwrap() = 0.25;
     let text = block("the prompt omits the output name", "prompt", "edit", None);
@@ -69,21 +69,15 @@ fn a_definition_failure_starts_a_heal_and_the_log_gains_one_row() {
         .triage_done(&heal_id, HEAL_RUN, &text)
         .unwrap();
 
-    assert_eq!(outcome, Some(TriageOutcome::WouldFix));
+    assert_eq!(outcome, Some(TriageOutcome::Fixing));
+    // The heal goes on to fix: nothing is cancelled and the row comes when the heal ends.
+    assert!(rows(&fixture).is_empty());
+    assert!(told(&fixture).is_empty());
+    let active = fixture.coordinator.active_heal("build").unwrap().unwrap();
     assert_eq!(
-        rows(&fixture),
-        vec![HealLogRow {
-            at: NOW,
-            run: "r1".into(),
-            workflow: "build".into(),
-            key: KEY.into(),
-            action: "would fix".into(),
-            class: "definition".into(),
-            cause: "the prompt omits the output name".into(),
-            cost_usd: 0.25,
-        }]
+        active.cause.as_deref(),
+        Some("the prompt omits the output name")
     );
-    assert_eq!(fixture.coordinator.active_heal("build").unwrap(), None);
 }
 
 #[test]
@@ -125,7 +119,7 @@ fn a_valid_cause_with_layer_unknown_is_not_refused() {
         .triage_done(&heal_id, HEAL_RUN, &text)
         .unwrap();
 
-    assert_eq!(outcome, Some(TriageOutcome::WouldFix));
+    assert_eq!(outcome, Some(TriageOutcome::Fixing));
 }
 
 #[test]
@@ -153,7 +147,7 @@ fn a_merge_conflict_failure_never_edits_whatever_triage_concludes() {
             .triage_done(&heal_id, HEAL_RUN, &text)
             .unwrap();
 
-        assert_ne!(outcome, Some(TriageOutcome::WouldFix), "{action}");
+        assert_ne!(outcome, Some(TriageOutcome::Fixing), "{action}");
         let rows = rows(&fixture);
         assert_eq!(rows.len(), 1, "{action}");
         assert_eq!(rows[0].action, logged, "{action}");
@@ -234,7 +228,7 @@ fn a_triage_block_in_a_realistic_final_message_is_read_and_a_missing_block_is_re
         .coordinator
         .triage_done(&heal_id, HEAL_RUN, message)
         .unwrap();
-    assert_eq!(outcome, Some(TriageOutcome::WouldFix));
+    assert_eq!(outcome, Some(TriageOutcome::Fixing));
 
     let (fixture, heal_id) = started(FailureClass::Definition);
     let outcome = fixture
@@ -342,8 +336,12 @@ fn heal_now_then_triage(request: &HealNow) -> (Fixture, TriageOutcome) {
 #[test]
 fn heal_now_on_a_non_definition_failure_edits_only_with_a_persons_yes() {
     let (fixture, outcome) = heal_now_then_triage(&now(Some("ada"), true));
-    assert_eq!(outcome, TriageOutcome::WouldFix);
-    assert_eq!(rows(&fixture)[0].class, "definition (by ada)");
+    assert_eq!(outcome, TriageOutcome::Fixing);
+    let active = fixture.coordinator.active_heal("build").unwrap().unwrap();
+    assert_eq!(
+        crate::heal_triage::class_label(&active),
+        "definition (by ada)"
+    );
 
     for refused in [now(Some("ada"), false), now(None, true), now(None, false)] {
         let (fixture, outcome) = heal_now_then_triage(&refused);
@@ -370,7 +368,7 @@ fn heal_now_on_a_definition_failure_needs_no_yes_and_records_no_person() {
         .coordinator
         .triage_done(&heal_id, HEAL_RUN, &text)
         .unwrap();
-    assert_eq!(outcome, Some(TriageOutcome::WouldFix));
+    assert_eq!(outcome, Some(TriageOutcome::Fixing));
     assert_eq!(rows(&fixture)[0].class, "definition");
 }
 

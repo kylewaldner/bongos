@@ -1002,6 +1002,7 @@ fn the_heal_definition_names_its_tiers_and_reads_every_result_from_a_fenced_bloc
         ("triage", "light"),
         ("fix", "standard"),
         ("review", "standard"),
+        ("review_raised", "standard"),
     ] {
         let node = definition.node(name).unwrap();
         assert_eq!(node.kind.value, NodeKind::Agent);

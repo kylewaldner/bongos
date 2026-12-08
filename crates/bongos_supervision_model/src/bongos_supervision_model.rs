@@ -28,6 +28,7 @@ pub mod compat;
 pub mod debounce;
 mod glob;
 pub mod heal;
+pub mod heal_run;
 pub mod host_exit;
 pub mod key;
 pub mod pass;
@@ -47,6 +48,9 @@ mod brief_tests;
 #[cfg(test)]
 #[path = "compat_tests.rs"]
 mod compat_tests;
+#[cfg(test)]
+#[path = "heal_run_tests.rs"]
+mod heal_run_tests;
 #[cfg(test)]
 #[path = "protected_tests.rs"]
 mod protected_tests;

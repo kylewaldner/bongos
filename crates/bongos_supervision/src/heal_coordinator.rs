@@ -103,6 +103,8 @@ pub struct CoordinatorSeams {
     /// What a heal run and its working copy are told after triage.
     pub engine: Arc<dyn HealEngine>,
     pub copies: Arc<dyn HealWorkingCopies>,
+    /// What a heal run did, its change and the change's landing, once triage sent it to fix.
+    pub landing: Arc<dyn crate::heal_landing::HealLandingSeam>,
     /// Whether `supervision.enabled` is on.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -501,6 +503,8 @@ impl Coordinator {
             of: limits.max_per_job,
             class: facts.failure_class,
             edit_by: input.edit_by.clone(),
+            cause: None,
+            landing: None,
         };
         let mut line = state
             .lines
@@ -590,6 +594,7 @@ impl Coordinator {
                 .to_string(),
             cause: String::new(),
             cost_usd: 0.0,
+            ..HealLogRow::default()
         };
         let n = self.next_log_number();
         ops.push(HealOp::put_heal(log_key(n), log.to_json()));

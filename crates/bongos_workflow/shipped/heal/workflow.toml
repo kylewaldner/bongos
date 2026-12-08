@@ -51,18 +51,36 @@ routes = [
 ]
 
 # Runs the checks of the working copy and the protected-section test: the coordinator's program.
+# `review = "raised"` (the change is untested, or touches the routing table, a policy file, the
+# compatibility declaration or a shared-state path) sends it to the review one tier up.
 [nodes.check]
 kind = "program"
 purpose = "Run the checks on the change and say whether it touches the protected section"
 use = "heal-check"
-output = { verdict = { type = "choice", values = ["pass", "fail", "protected"] }, untested = { type = "choice", values = ["yes", "no"] }, problems = { type = "list", of = "text" }, refusals = { type = "list", of = "text" } }
+output = { verdict = { type = "choice", values = ["pass", "fail", "protected"] }, untested = { type = "choice", values = ["yes", "no"] }, review = { type = "choice", values = ["standard", "raised"] }, problems = { type = "list", of = "text" }, refusals = { type = "list", of = "text" } }
 routes = [
+  { when = { verdict = "pass", review = "raised" }, to = "review_raised" },
   { when = { verdict = "pass" }, to = "review" },
   { when = { verdict = "protected" }, to = "proposal" },
   { when = { verdict = "fail" }, to = "fix", max_passes = 3, on_bound = "escalated" },
 ]
 
 [nodes.review]
+kind = "agent"
+purpose = "Read the change and say whether it can land"
+prompt = "review.md"
+tier = "standard"
+step_kind = "review"
+allowed_tools = ["Read", "Grep", "Glob"]
+output = { verdict = { type = "choice", values = ["ship", "fix_first", "block"] }, findings = { type = "list", of = "text" } }
+routes = [
+  { when = { verdict = "ship" }, to = "landable" },
+  { when = { verdict = "fix_first" }, to = "fix", max_passes = 3, on_bound = "escalated" },
+  { when = { verdict = "block" }, to = "escalated" },
+]
+
+# The same review, run one tier up: the coordinator sets its tier per run.
+[nodes.review_raised]
 kind = "agent"
 purpose = "Read the change and say whether it can land"
 prompt = "review.md"
