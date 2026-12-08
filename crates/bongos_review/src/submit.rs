@@ -734,8 +734,8 @@ fn reopen(workspace: &WeakEntity<Workspace>, form: Entity<SubmitForm>, cx: &mut 
         .ok();
 }
 
-/// After a submit: asks whether to mark the task's open `review` todo done (RET and C-g answer
-/// no), and marks it on `y`. Nothing is asked when the task has no open `review` todo.
+/// After a submit: asks whether to mark the task's open `review` todo done (yes is
+/// preselected: RET answers yes, C-g answers no), and marks it on yes. Nothing is asked when the task has no open `review` todo.
 fn ask_todo_done(
     workspace: &mut Workspace,
     task_id: String,
@@ -758,7 +758,7 @@ fn ask_todo_done(
         workspace,
         PROMPT_HOST,
         TODO_QUESTION,
-        false,
+        true,
         move |yes, window, cx| {
             if !yes {
                 return;

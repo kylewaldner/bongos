@@ -859,10 +859,7 @@ async fn a_transient_failure_marks_nothing_posted_and_keeps_the_summary(cx: &mut
     let submitted = submit(&form, cx);
     press("y", cx);
     let outcome = submitted.await;
-    assert!(
-        matches!(outcome, WriteOutcome::Unknown(_) | WriteOutcome::Failed(_)),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome, WriteOutcome::Unknown(_)), "{outcome:?}");
     assert!(rig.fake.writes().is_empty());
     assert_eq!(
         disk_notes(&rig).await,
@@ -875,16 +872,12 @@ async fn a_transient_failure_marks_nothing_posted_and_keeps_the_summary(cx: &mut
     );
     assert_eq!(read_summary(&rig).as_deref(), Some(SUMMARY), "kept on disk");
     let error = form.read_with(cx, |form, _| form.error().map(str::to_string));
-    if matches!(outcome, WriteOutcome::Unknown(_)) {
-        let error = error.expect("an error");
-        assert!(error.contains(CHECK_GITHUB), "{error}");
-        assert!(
-            error.contains("check the pull request on GitHub"),
-            "{error}"
-        );
-    } else {
-        assert!(error.is_some());
-    }
+    let error = error.expect("an error");
+    assert!(error.contains(CHECK_GITHUB), "{error}");
+    assert!(
+        error.contains("check the pull request on GitHub"),
+        "{error}"
+    );
     assert!(dialog_open(&rig, cx));
 }
 
@@ -948,6 +941,20 @@ async fn after_a_submit_n_leaves_the_review_todo_open(cx: &mut TestAppContext) {
     press("n", cx);
     assert!(prompt(&rig, cx).is_none());
     assert_eq!(rig.todos.state("review"), TodoState::Open);
+}
+
+#[gpui::test]
+async fn after_a_submit_enter_takes_the_preselected_yes(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(&notes_text(), cx).await;
+    let form = form(&rig, cx);
+    set_summary(&form, SUMMARY, cx);
+    let submitted = submit(&form, cx);
+    press("y", cx);
+    assert!(matches!(submitted.await, WriteOutcome::Posted(_)));
+    cx.run_until_parked();
+    assert_eq!(prompt(&rig, cx).as_deref(), Some(TODO_QUESTION));
+    press("enter", cx);
+    assert_eq!(rig.todos.state("review"), TodoState::Done);
 }
 
 #[gpui::test]

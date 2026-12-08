@@ -323,16 +323,6 @@ mod cli {
         .success()
     }
 
-    /// A timer that fires after `timeout` of real time, for the test of the configured timeout.
-    fn real_timer(timeout: Duration) -> BoxFuture<'static, ()> {
-        let (fire, fired) = oneshot::channel::<()>();
-        std::thread::spawn(move || {
-            std::thread::sleep(timeout);
-            fire.send(()).ok();
-        });
-        fired.map(|_| ()).boxed()
-    }
-
     #[test]
     fn a_missing_binary_is_missing() {
         let dir = tempfile::tempdir().unwrap();
@@ -374,15 +364,21 @@ mod cli {
         let call = cx.update(|cx| track(cli.fetch_pr(key()), cx));
         assert_eq!(call.await.unwrap_err(), GhError::LoggedOut);
         // The login check runs in its own process alongside; wait for both runs to be logged.
-        let start = Instant::now();
-        while gh.runs().len() < 2 || status(&model, cx).is_none() {
-            assert!(
-                start.elapsed() < HANG_GUARD,
-                "the login check never finished"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-            cx.run_until_parked();
+        if status(&model, cx).is_none() {
+            let (sender, mut changed) = futures::channel::mpsc::unbounded::<()>();
+            cx.update(|cx| {
+                cx.subscribe(&model, move |_, _: &GhStatusChanged, _| {
+                    sender.unbounded_send(()).ok();
+                })
+                .detach();
+            });
+            // The hang guard only fires when the login check really hangs.
+            cx.executor()
+                .timeout(HANG_GUARD, futures::StreamExt::next(&mut changed))
+                .await
+                .expect("the login check never finished");
         }
+        assert_eq!(gh.runs().len(), 2);
         assert_eq!(status(&model, cx), Some(GhStatus::LoggedOut));
         assert_eq!(events_of(&events), vec![GhStatus::LoggedOut]);
     }
@@ -409,16 +405,6 @@ mod cli {
         assert!(was_running, "the script was sleeping");
         assert_eq!(result.unwrap_err(), GhError::Offline);
         assert!(!is_running(pid), "the timed-out process is gone");
-    }
-
-    #[test]
-    fn the_configured_timeout_ends_a_call_as_offline() {
-        let gh = FakeGh::new("sleep", "");
-        let cli = GhCli::new(gh.command(), Duration::from_millis(200), real_timer);
-        assert_eq!(smol::block_on(cli.auth_status()), Err(GhError::Offline));
-        if let Ok(pid) = std::fs::read_to_string(gh.path("sleeping.pid")) {
-            assert!(!is_running(pid.trim().parse().unwrap()));
-        }
     }
 
     #[test]

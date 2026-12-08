@@ -1113,8 +1113,11 @@ impl ReviewView {
     /// `review.refresh_after_seconds` by the clock of the session, and joins a refresh that runs.
     /// Gives `None` when the copy is recent enough.
     pub fn focus_refresh(&mut self, cx: &mut gpui::Context<Self>) -> Option<RefreshTask> {
-        let max_age =
-            Duration::from_secs(ReviewSettings::get_global(cx).refresh_after_seconds.into());
+        let settings = ReviewSettings::get_global(cx);
+        if !settings.enabled {
+            return None;
+        }
+        let max_age = Duration::from_secs(settings.refresh_after_seconds.into());
         let task = self
             .session
             .update(cx, |session, cx| session.refresh_if_older_than(max_age, cx));

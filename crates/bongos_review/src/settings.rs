@@ -17,7 +17,8 @@ pub struct ReviewSettings {
     pub collapse_file_bytes: u64,
     pub generated_patterns: Vec<String>,
     pub workflows: Vec<String>,
-    /// Where the notes are mirrored; `None` is nowhere.
+    /// The folder holding the git mirrors of reviewed repositories; `None` is the default under
+    /// the data directory.
     pub mirror_dir: Option<String>,
 }
 

@@ -53,10 +53,11 @@ fn gate(dir: &str, script: &str, inputs: Value) -> Option<Value> {
             .status(),
     ) {
         Ok(status) => status,
-        Err(error) => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("skipped: no python3: {error}");
             return None;
         }
+        Err(error) => panic!("python3 could not start: {error}"),
     };
     assert!(status.success(), "{dir}/{script} failed");
     Some(serde_json::from_str(&fs::read_to_string(&result).unwrap()).unwrap())

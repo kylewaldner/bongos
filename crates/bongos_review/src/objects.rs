@@ -166,6 +166,21 @@ pub fn default_mirror_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("review").join("mirrors")
 }
 
+/// The folder of the git mirrors: `setting` (`review.mirror_dir`, with a leading `~` expanded to
+/// `home`) when set, else the default under `data_dir`.
+pub fn mirror_dir_for(setting: Option<&str>, home: &Path, data_dir: &Path) -> PathBuf {
+    let Some(setting) = setting.map(str::trim).filter(|dir| !dir.is_empty()) else {
+        return default_mirror_dir(data_dir);
+    };
+    if setting == "~" {
+        return home.to_path_buf();
+    }
+    match setting.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(setting),
+    }
+}
+
 struct GitOutput {
     stdout: Vec<u8>,
     stderr: String,

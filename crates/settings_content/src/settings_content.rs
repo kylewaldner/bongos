@@ -2657,7 +2657,8 @@ pub struct ReviewSettingsContent {
     ///
     /// Default: ["explain PR", "PR risk findings", "full PR review"]
     pub workflows: Option<Vec<String>>,
-    /// Where the notes are mirrored. Null means nowhere.
+    /// The folder holding the git mirrors of reviewed repositories. Null means the review
+    /// folder under the data directory.
     ///
     /// Default: null
     pub mirror_dir: Option<String>,

@@ -2624,7 +2624,7 @@ fn review_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Notes Mirror Folder",
-                description: "Where the notes are mirrored. Empty means nowhere. Default: null.",
+                description: "The folder holding the git mirrors of reviewed repositories. Empty means the review folder under the data directory. Default: null.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("review.mirror_dir"),

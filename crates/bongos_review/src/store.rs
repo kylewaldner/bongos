@@ -42,10 +42,11 @@ use gpui::{
     WeakEntity,
 };
 use serde::Serialize;
+use settings::Settings as _;
 use serde::de::DeserializeOwned;
 
 use crate::gh::{gh_client, track};
-use crate::objects::{DiffBase, FetchRequest, ObjectStore, default_mirror_dir};
+use crate::objects::{DiffBase, FetchRequest, ObjectStore, mirror_dir_for};
 use crate::snapshots::{
     ALREADY_DESCRIBED, SNAPSHOT_AUTHOR, SnapshotWriter, atomic_writer, describe_snapshots,
     needs_descriptions, write_snapshot_files,
@@ -911,9 +912,16 @@ impl ReviewStore {
             return store.0.clone();
         }
         let data_dir = paths::data_dir();
+        let mirror_dir = mirror_dir_for(
+            crate::settings::ReviewSettings::get_global(cx)
+                .mirror_dir
+                .as_deref(),
+            paths::home_dir(),
+            data_dir,
+        );
         let store = cx.new(|cx| {
             let mut store = Self::new(
-                ObjectStore::new("git", default_mirror_dir(data_dir)),
+                ObjectStore::new("git", mirror_dir),
                 default_cache_dir(data_dir),
                 Arc::new(SystemClock),
             );

@@ -1866,7 +1866,7 @@ with a verdict (comment, approve, request changes) and a summary; notes whose li
 added to the review body as `path:line`, and the other unposted notes can be posted as threads from
 the dialog, each at once.
 
-**GitHub login.** bongos reads and writes GitHub only through the GitHub CLI. Install it and run
+**GitHub login.** bongos reads and writes GitHub only through the GitHub CLI and git. Install it and run
 `gh auth login`; a tab with no CLI, or a logged-out one, shows the fix in a banner, and notes keep
 saving. `review.gh_command` names another program and `review.gh_timeout_seconds` bounds a call.
 

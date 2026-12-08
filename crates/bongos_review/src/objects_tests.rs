@@ -749,6 +749,28 @@ fn a_tree_oid_is_not_a_blob() {
 }
 
 #[test]
+fn a_set_mirror_dir_setting_is_used() {
+    use crate::objects::mirror_dir_for;
+    let (home, data) = (Path::new("/home/me"), Path::new("/data"));
+    assert_eq!(
+        mirror_dir_for(Some("/mirrors"), home, data),
+        PathBuf::from("/mirrors")
+    );
+    assert_eq!(
+        mirror_dir_for(Some("~/mirrors"), home, data),
+        PathBuf::from("/home/me/mirrors")
+    );
+    assert_eq!(
+        mirror_dir_for(None, home, data),
+        crate::objects::default_mirror_dir(data)
+    );
+    assert_eq!(
+        mirror_dir_for(Some("  "), home, data),
+        crate::objects::default_mirror_dir(data)
+    );
+}
+
+#[test]
 fn the_default_mirror_dir_is_under_the_data_dir() {
     assert!(crate::objects::default_mirror_dir(Path::new("/data")).ends_with("review/mirrors"));
 }
