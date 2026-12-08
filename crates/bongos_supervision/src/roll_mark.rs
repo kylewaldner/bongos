@@ -20,6 +20,8 @@ pub struct RecordedAuthor {
 }
 
 impl RecordedAuthor {
+    // A row read back from storage is always PersonClaimed, so it is accepted here. The caller
+    // only compares it to a person name the host already attested (may_attest_person).
     fn is_person(&self, person: &str) -> bool {
         matches!(self.kind, AuthorKind::Person | AuthorKind::PersonClaimed)
             && !person.trim().is_empty()

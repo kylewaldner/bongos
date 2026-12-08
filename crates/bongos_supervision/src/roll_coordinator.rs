@@ -1062,7 +1062,6 @@ impl RollCoordinator {
         ))
     }
 
-    /// The rows of the classified changes, in landing order.
     /// A person's `roll: mark safe` on the landed change `seq`: when `author`, the author the
     /// project repository recorded for it, is `person` and no lane has taken the change, the
     /// person's mark row is written and the classifier applies it. What to say.
@@ -1108,6 +1107,7 @@ impl RollCoordinator {
         Ok(format!("Change {seq} is marked safe by {person}"))
     }
 
+    /// The rows of the classified changes, in landing order.
     pub fn changes(&self) -> Result<Vec<ChangeRow>, String> {
         Ok(Rows::load(self.store.as_ref())?.changes)
     }
