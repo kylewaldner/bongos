@@ -1,0 +1,634 @@
+//! The alert router with fake seams, a fake state store, temp folders and an injected clock.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bongos_project_repo::{Location, StateApplyHooks, StateStore};
+use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
+use bongos_supervision_model::router::{
+    AlertRow, AlertState, MuteRow, RoutedTo, WakeMode, alert_key, mute_key, synthetic_alert_key,
+};
+use bongos_supervision_model::router_delivery::{SILENCE_KEY, format_time};
+use bongos_supervision_model::snapshot::Timestamp;
+use bongos_supervision_model::watchers::{Severity, Target, To};
+use tempfile::TempDir;
+
+use crate::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
+use crate::router_seams::{
+    ClientPresence, DesktopNotifier, EnvironmentSink, HealAlertSink, HealingPolicy, InboxAlert,
+    InboxSink,
+};
+use crate::router_store::{RouterCommit, RouterRows, RouterStore, StateWriterStore, StoredOffset};
+use crate::toast_tracker::ToastTracker;
+use crate::watcher_host::HostPaths;
+
+const T0: Timestamp = 1_800_000_000_000;
+const MINUTE: Timestamp = 60_000;
+const HEARTBEAT_MINUTES: u64 = 10;
+const DEBOUNCE_SECONDS: u64 = 30;
+/// The silence limit in milliseconds.
+const LIMIT: Timestamp = HEARTBEAT_MINUTES as i64 * MINUTE + DEBOUNCE_SECONDS as i64 * 1000;
+
+#[derive(Default)]
+struct FakeStore {
+    rows: Mutex<RouterRows>,
+    fail_next: Mutex<bool>,
+    commits: Mutex<usize>,
+}
+
+impl RouterStore for FakeStore {
+    fn load(&self) -> Result<RouterRows, String> {
+        Ok(self.rows.lock().unwrap().clone())
+    }
+
+    fn commit(&self, commit: &RouterCommit) -> Result<(), String> {
+        if std::mem::take(&mut *self.fail_next.lock().unwrap()) {
+            return Err("the transaction failed".into());
+        }
+        *self.commits.lock().unwrap() += 1;
+        let mut rows = self.rows.lock().unwrap();
+        for key in &commit.deletes {
+            rows.alerts.retain(|(existing, _)| existing != key);
+        }
+        for (key, row) in &commit.puts {
+            rows.alerts.retain(|(existing, _)| existing != key);
+            rows.alerts.push((key.clone(), row.clone()));
+        }
+        if let Some(wake) = commit.wake {
+            rows.wake = Some(wake);
+        }
+        if let Some(offset) = commit.offset {
+            rows.offset = Some(offset);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    healer: Mutex<Vec<String>>,
+    environment: Mutex<Vec<String>>,
+    desktop: Mutex<Vec<String>>,
+    inbox: Mutex<Vec<InboxAlert>>,
+    healing_on: Mutex<bool>,
+    client: Mutex<bool>,
+}
+
+impl HealAlertSink for Recorder {
+    fn alert(&self, _project: &str, row: &AlertRow) {
+        self.healer.lock().unwrap().push(row.line.key.clone());
+    }
+}
+
+impl EnvironmentSink for Recorder {
+    fn alert(&self, _project: &str, row: &AlertRow) {
+        self.environment.lock().unwrap().push(row.line.key.clone());
+    }
+}
+
+impl HealingPolicy for Recorder {
+    fn healing_on(&self, _project: &str, _run_id: &str) -> bool {
+        *self.healing_on.lock().unwrap()
+    }
+}
+
+impl ClientPresence for Recorder {
+    fn client_attached(&self, _project: &str) -> bool {
+        *self.client.lock().unwrap()
+    }
+}
+
+impl DesktopNotifier for Recorder {
+    fn notify(&self, _title: &str, body: &str) {
+        self.desktop.lock().unwrap().push(body.to_string());
+    }
+}
+
+impl InboxSink for Recorder {
+    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), String> {
+        self.inbox.lock().unwrap().push(item.clone());
+        Ok(())
+    }
+}
+
+struct Fixture {
+    _root: TempDir,
+    state_dir: PathBuf,
+    store: Arc<FakeStore>,
+    recorder: Arc<Recorder>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let state_dir = root.path().join("state");
+        std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
+        Self {
+            _root: root,
+            state_dir,
+            store: Arc::new(FakeStore::default()),
+            recorder: Arc::new(Recorder::default()),
+        }
+    }
+
+    fn router(&self, wake: WakeMode) -> (Router, u64) {
+        let recorder = self.recorder.clone();
+        let mut router = Router::new(
+            &self.state_dir,
+            RouterConfig {
+                project: "p1".into(),
+                heartbeat_minutes: HEARTBEAT_MINUTES,
+                debounce_seconds: DEBOUNCE_SECONDS,
+                repeat_minutes: 30,
+                retention_days: 7,
+                initial_wake: wake,
+            },
+            RouterSeams {
+                healing: recorder.clone(),
+                healer: recorder.clone(),
+                environment: recorder.clone(),
+                presence: recorder.clone(),
+                desktop: recorder.clone(),
+                inbox: recorder,
+            },
+        );
+        router.set_store(Some(self.store.clone()));
+        let epoch = router.open();
+        (router, epoch)
+    }
+
+    fn alerts_path(&self) -> PathBuf {
+        HostPaths::new(&self.state_dir).alerts()
+    }
+
+    fn append(&self, line: &AlertLine) {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.alerts_path())
+            .unwrap();
+        writeln!(file, "{}", line.to_json()).unwrap();
+    }
+
+    fn write_host_json(&self, last_pass: Timestamp) {
+        let text = format!(
+            "{{\"pid\":1,\"start_time\":1,\"last_pass\":{last_pass},\"bongos_version\":\"t\"}}"
+        );
+        std::fs::write(HostPaths::new(&self.state_dir).host_json(), text).unwrap();
+    }
+
+    fn notices(&self) -> String {
+        std::fs::read_to_string(notices_path(&self.state_dir)).unwrap_or_default()
+    }
+
+    fn row(&self, key: &str) -> Option<AlertRow> {
+        self.store
+            .rows
+            .lock()
+            .unwrap()
+            .alerts
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, row)| row.clone())
+    }
+
+    fn offset(&self) -> Option<StoredOffset> {
+        self.store.rows.lock().unwrap().offset
+    }
+}
+
+fn line(seq: u64, to: To, target: Target, text: &str) -> AlertLine {
+    AlertLine {
+        schema: ALERT_SCHEMA.into(),
+        seq,
+        at: T0 + seq as i64,
+        watcher: "stall".into(),
+        kind: Severity::Alert,
+        key: format!("stall:{seq}"),
+        target,
+        severity: Severity::Alert,
+        to,
+        text: text.into(),
+        late: false,
+        again: false,
+        notified: false,
+    }
+}
+
+fn person_line(seq: u64) -> AlertLine {
+    line(seq, To::Person, Target::Project, &format!("alert {seq}"))
+}
+
+#[test]
+fn a_silent_watcher_host_raises_one_person_alert_at_the_limit() {
+    let fixture = Fixture::new();
+    fixture.write_host_json(T0);
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+
+    let none = router.pass(epoch, T0 + LIMIT - 1, true).unwrap();
+    assert!(none.is_empty());
+    assert!(fixture.row(&synthetic_alert_key(1)).is_none());
+
+    let routed = router.pass(epoch, T0 + LIMIT + 1, true).unwrap();
+    assert_eq!(routed.len(), 1);
+    let row = fixture.row(&synthetic_alert_key(1)).expect("the alert row");
+    assert_eq!(row.line.key, SILENCE_KEY);
+    assert_eq!(row.line.watcher, "watcher-host");
+    assert_eq!(row.line.to, To::Person);
+    assert_eq!(row.state, AlertState::Woke);
+    assert_eq!(row.routed_to, RoutedTo::Person);
+    assert!(fixture.notices().contains(&format_time(T0)));
+    assert!(fixture.notices().contains(SILENCE_KEY));
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 1);
+
+    // Still silent a minute later: a repeat, recorded nowhere and delivered to nobody.
+    let again = router.pass(epoch, T0 + LIMIT + MINUTE, true).unwrap();
+    assert!(again.is_empty());
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn no_silence_alert_without_live_work() {
+    let fixture = Fixture::new();
+    fixture.write_host_json(T0);
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    assert!(
+        router
+            .pass(epoch, T0 + 10 * LIMIT, false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn jobs_mode_sends_one_notice_per_finished_job() {
+    let fixture = Fixture::new();
+    let (mut router, epoch) = fixture.router(WakeMode::Jobs);
+    router.job_ended("j1", "job one finished", T0);
+    router.job_ended("j2", "job two finished", T0 + 1);
+    router.job_ended("j1", "job one finished", T0);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
+
+    // A replay of the same job, in this router and in the one that takes over.
+    router.job_ended("j1", "job one finished", T0);
+    router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    let (mut second, second_epoch) = fixture.router(WakeMode::Jobs);
+    second.job_ended("j2", "job two finished", T0 + 1);
+    second.pass(second_epoch, T0 + 3 * MINUTE, false).unwrap();
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
+    assert_eq!(fixture.recorder.desktop.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn alerts_to_the_person_are_only_recorded_in_jobs_mode() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router(WakeMode::Jobs);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    let row = fixture.row(&alert_key(1)).unwrap();
+    assert_eq!(row.state, AlertState::Shown);
+    assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
+    assert_eq!(
+        fixture.store.rows.lock().unwrap().wake,
+        Some(WakeMode::Jobs)
+    );
+}
+
+fn woke_person_row(seq: u64, state: AlertState) -> (String, AlertRow) {
+    (
+        alert_key(seq),
+        AlertRow {
+            line: person_line(seq),
+            state,
+            routed_to: RoutedTo::Person,
+            at: T0,
+        },
+    )
+}
+
+#[test]
+fn a_client_window_toasts_a_new_woke_person_row_only() {
+    let attach = vec![woke_person_row(1, AlertState::Woke)];
+    let mut tracker = ToastTracker::attach(&attach);
+    assert!(ToastTracker::concerns(&["supervision".to_string()]));
+    assert!(!ToastTracker::concerns(&["heal".to_string()]));
+
+    // The attach-time row is not shown again; a muted and an again row are not shown at all.
+    let rows = vec![
+        woke_person_row(1, AlertState::Woke),
+        woke_person_row(2, AlertState::Again),
+        woke_person_row(3, AlertState::Muted { heal_id: None }),
+        woke_person_row(4, AlertState::Woke),
+    ];
+    let toasts = tracker.feed(&rows);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].key, alert_key(4));
+    assert_eq!(toasts[0].text, "alert 4");
+    // Fed again, nothing is new.
+    assert!(tracker.feed(&rows).is_empty());
+
+    // A router-made alert has its own numbering.
+    let mut synthetic = woke_person_row(1, AlertState::Woke);
+    synthetic.0 = synthetic_alert_key(1);
+    let mut rows = rows;
+    rows.push(synthetic);
+    assert_eq!(tracker.feed(&rows).len(), 1);
+}
+
+#[test]
+fn a_failed_transaction_changes_nothing_and_the_rerun_routes_once() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    fixture.append(&person_line(2));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+
+    *fixture.store.fail_next.lock().unwrap() = true;
+    assert!(router.pass(epoch, T0 + MINUTE, false).is_err());
+    assert_eq!(fixture.offset(), None);
+    assert!(fixture.store.rows.lock().unwrap().alerts.is_empty());
+    assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
+
+    let routed = router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(routed.len(), 2);
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
+    let offset = fixture.offset().unwrap();
+    assert_eq!(offset.seq, 2);
+    assert_eq!(
+        offset.offset,
+        std::fs::metadata(fixture.alerts_path()).unwrap().len()
+    );
+
+    assert!(
+        router
+            .pass(epoch, T0 + 3 * MINUTE, false)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_new_writer_continues_from_the_stored_offset() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut first, first_epoch) = fixture.router(WakeMode::Alerts);
+    first.pass(first_epoch, T0 + MINUTE, false).unwrap();
+
+    fixture.append(&person_line(2));
+    let (mut second, second_epoch) = fixture.router(WakeMode::Alerts);
+    let routed = second.pass(second_epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0].key, alert_key(2));
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pass_of_a_stopped_router_routes_nothing() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.seal();
+    assert!(router.pass(epoch, T0, false).unwrap().is_empty());
+    assert_eq!(fixture.offset(), None);
+}
+
+#[test]
+fn a_cut_alert_log_is_read_again_without_routing_anything_twice() {
+    let fixture = Fixture::new();
+    for seq in 1..=3 {
+        fixture.append(&person_line(seq));
+    }
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+
+    // The watcher host cut the routed prefix, keeping the last routed line, and appended one.
+    std::fs::write(
+        fixture.alerts_path(),
+        format!("{}\n", person_line(3).to_json()),
+    )
+    .unwrap();
+    fixture.append(&person_line(4));
+    let routed = router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0].key, alert_key(4));
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn a_healer_alert_is_only_shown_when_healing_is_off() {
+    let fixture = Fixture::new();
+    fixture.append(&line(1, To::Healer, Target::Run("r1".into()), "stalled"));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(fixture.row(&alert_key(1)).unwrap().state, AlertState::Shown);
+    assert!(fixture.recorder.healer.lock().unwrap().is_empty());
+
+    *fixture.recorder.healing_on.lock().unwrap() = true;
+    fixture.append(&line(
+        2,
+        To::Healer,
+        Target::Run("r1".into()),
+        "stalled again",
+    ));
+    router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(
+        *fixture.recorder.healer.lock().unwrap(),
+        vec!["stall:2".to_string()]
+    );
+    assert_eq!(
+        fixture.row(&alert_key(2)).unwrap().routed_to,
+        RoutedTo::Healer
+    );
+}
+
+#[test]
+fn an_environment_alert_never_reaches_the_healer() {
+    let fixture = Fixture::new();
+    *fixture.recorder.healing_on.lock().unwrap() = true;
+    fixture.append(&line(
+        1,
+        To::Environment,
+        Target::Run("r1".into()),
+        "no disk",
+    ));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(
+        *fixture.recorder.environment.lock().unwrap(),
+        vec!["stall:1".to_string()]
+    );
+    assert!(fixture.recorder.healer.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_run_makes_one_halt_alert_for_the_healer() {
+    let fixture = Fixture::new();
+    *fixture.recorder.healing_on.lock().unwrap() = true;
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.run_failed("r9", "build failed", "run r9 failed");
+    router.run_failed("r9", "build failed", "run r9 failed");
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    router.run_failed("r9", "build failed", "run r9 failed");
+    router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_muted_run_is_recorded_as_muted() {
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .rows
+        .lock()
+        .unwrap()
+        .mutes
+        .insert("r1".to_string());
+    fixture.append(&line(1, To::Person, Target::Run("r1".into()), "noisy"));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(
+        fixture.row(&alert_key(1)).unwrap().state,
+        AlertState::Muted { heal_id: None }
+    );
+    assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
+}
+
+#[test]
+fn desktop_only_when_no_client_is_attached_and_notices_are_written_whole() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    *fixture.recorder.client.lock().unwrap() = true;
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert!(fixture.recorder.desktop.lock().unwrap().is_empty());
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 1);
+    assert!(fixture.notices().contains("alert 1"));
+
+    *fixture.recorder.client.lock().unwrap() = false;
+    fixture.append(&person_line(2));
+    router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
+    assert_eq!(
+        *fixture.recorder.desktop.lock().unwrap(),
+        vec!["alert 2".to_string()]
+    );
+    let notices = fixture.notices();
+    assert!(notices.contains("alert 1") && notices.contains("alert 2"));
+
+    // Rewritten through a temporary file in the same folder, which is gone after the rename.
+    let leftovers: Vec<_> = std::fs::read_dir(notices_path(&fixture.state_dir).parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(leftovers, vec!["notices.md".to_string()]);
+}
+
+#[test]
+fn a_line_the_host_already_notified_is_not_delivered_again() {
+    let fixture = Fixture::new();
+    let mut notified = person_line(1);
+    notified.notified = true;
+    fixture.append(&notified);
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(
+        fixture.row(&alert_key(1)).unwrap().routed_to,
+        RoutedTo::Notified
+    );
+    assert!(fixture.recorder.desktop.lock().unwrap().is_empty());
+}
+
+#[test]
+fn rows_older_than_the_retention_are_deleted_once_a_day() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0, false).unwrap();
+    assert!(fixture.row(&alert_key(1)).is_some());
+    router.pass(epoch, T0 + 8 * 86_400_000, false).unwrap();
+    assert!(fixture.row(&alert_key(1)).is_none());
+}
+
+#[test]
+fn the_offset_goes_into_the_cell_the_snapshot_reads() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    let cell = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    router.set_offset_cell(cell.clone());
+    router.pass(epoch, T0, false).unwrap();
+    assert_eq!(
+        cell.load(std::sync::atomic::Ordering::Relaxed),
+        std::fs::metadata(fixture.alerts_path()).unwrap().len()
+    );
+}
+
+fn location(root: &Path) -> Location {
+    let folder = root.join("project");
+    let state = folder.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state,
+        folder,
+        remote: None,
+        converted_from: None,
+    }
+}
+
+#[test]
+fn the_state_writer_store_commits_every_row_in_one_transaction() {
+    let root = TempDir::new().unwrap();
+    let writer = Arc::new(
+        StateStore::open_writer_with_hooks(&location(root.path()), &StateApplyHooks::new())
+            .unwrap(),
+    );
+    let store = StateWriterStore(writer.clone());
+    let (key, row) = woke_person_row(5, AlertState::Muted { heal_id: None });
+    store
+        .commit(&RouterCommit {
+            offset: Some(StoredOffset {
+                offset: 120,
+                seq: 5,
+            }),
+            puts: vec![(key.clone(), row.clone())],
+            wake: Some(WakeMode::Jobs),
+            deletes: Vec::new(),
+        })
+        .unwrap();
+    writer
+        .transact(|tx| {
+            tx.kv("supervision").put(
+                &mute_key("r1"),
+                crate::router_store::mute_value(&MuteRow {
+                    by: "me".into(),
+                    at: T0,
+                }),
+            )
+        })
+        .unwrap();
+    let rows = store.load().unwrap();
+    assert_eq!(
+        rows.offset,
+        Some(StoredOffset {
+            offset: 120,
+            seq: 5
+        })
+    );
+    assert_eq!(rows.alerts, vec![(key.clone(), row)]);
+    assert_eq!(rows.wake, Some(WakeMode::Jobs));
+    assert_eq!(rows.mutes, BTreeSet::from(["r1".to_string()]));
+
+    store
+        .commit(&RouterCommit {
+            deletes: vec![key],
+            ..RouterCommit::default()
+        })
+        .unwrap();
+    assert!(store.load().unwrap().alerts.is_empty());
+}

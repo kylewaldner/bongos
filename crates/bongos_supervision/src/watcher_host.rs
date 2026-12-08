@@ -259,6 +259,11 @@ pub struct WatcherHost {
     intervals: BTreeMap<String, Timestamp>,
     /// The last watcher files read, kept when a later read fails.
     last_files: Option<BTreeMap<String, String>>,
+    /// When the routed prefix of the alert log was last considered for cutting (the first pass
+    /// counts).
+    last_truncated: Option<Timestamp>,
+    /// The snapshot offset the last cut used; the same offset again is stale, not new.
+    last_cut_offset: Option<u64>,
 }
 
 impl WatcherHost {
@@ -321,6 +326,8 @@ impl WatcherHost {
             last_run: BTreeMap::new(),
             intervals: BTreeMap::new(),
             last_files: None,
+            last_truncated: None,
+            last_cut_offset: None,
         })
     }
 
@@ -443,11 +450,12 @@ impl WatcherHost {
                 match outcome {
                     Ok((lines, mut record)) => {
                         record.state.seq = self.seq;
-                        let alerts =
+                        let mut alerts =
                             pass::finalize(lines, &mut record.state, &self.config.thresholds, now);
                         self.seq = record.state.seq;
+                        mark_notified(&mut alerts, writer_alive);
                         self.append(&alerts)?;
-                        self.notify(&alerts, writer_alive);
+                        self.notify(&alerts);
                         if let Some(fault) = self.fault.as_mut()
                             && fault(name)
                         {
@@ -462,9 +470,10 @@ impl WatcherHost {
                     }
                     Err(reason) => {
                         log::warn!("watchers: {name} failed: {reason}");
-                        let alerts = self.failure_line(name, &reason, now);
+                        let mut alerts = self.failure_line(name, &reason, now);
+                        mark_notified(&mut alerts, writer_alive);
                         self.append(&alerts)?;
-                        self.notify(&alerts, writer_alive);
+                        self.notify(&alerts);
                         report.lines.extend(alerts);
                     }
                 }
@@ -477,6 +486,9 @@ impl WatcherHost {
             self.config.thresholds.linger_minutes,
             self.config.thresholds.handover_timeout_seconds,
         );
+        if let Some(snapshot) = &snapshot {
+            self.truncate_routed(snapshot.alerts_offset, now);
+        }
         self.write_host_json(now)?;
         Ok(report)
     }
@@ -621,18 +633,61 @@ impl WatcherHost {
         write_atomic(&self.paths.host_json(), text.as_bytes())
     }
 
-    /// With no writer live nobody routes the alerts, so each new alert to the person becomes one
-    /// desktop notification. A repeat (`again`) and a report do not.
-    fn notify(&mut self, lines: &[AlertLine], writer_alive: bool) {
-        if writer_alive {
-            return;
-        }
-        for line in lines
-            .iter()
-            .filter(|line| line.to == To::Person && line.severity == Severity::Alert && !line.again)
-        {
+    /// Shows one desktop notification for each line [`mark_notified`] marked.
+    fn notify(&mut self, lines: &[AlertLine]) {
+        for line in lines.iter().filter(|line| line.notified) {
             (self.seams.notify)(&format!("bongos watcher {}", line.watcher), &line.text);
         }
+    }
+
+    /// Once a day cuts the part of the alert log the router has routed (the snapshot's
+    /// `alerts_offset`), keeping the last routed line so the log's last `seq` survives. The
+    /// router sees the cut by itself (see [`crate::alert_router`]). Only this host appends to
+    /// the log while it runs, so no line of its own is lost to the rewrite.
+    fn truncate_routed(&mut self, offset: u64, now: Timestamp) {
+        const DAY: Timestamp = 86_400_000;
+        let last = *self.last_truncated.get_or_insert(now);
+        if now - last < DAY {
+            return;
+        }
+        self.last_truncated = Some(now);
+        if offset == 0 || self.last_cut_offset == Some(offset) {
+            return;
+        }
+        let path = self.paths.alerts();
+        let Ok(bytes) = fs::read(&path) else {
+            return;
+        };
+        let end = offset as usize;
+        if end > bytes.len() || bytes[end - 1] != b'\n' {
+            return;
+        }
+        let cut = bytes[..end - 1]
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        if cut == 0 {
+            return;
+        }
+        self.last_cut_offset = Some(offset);
+        if let Err(error) = write_atomic(&path, &bytes[cut..]) {
+            log::warn!("watchers: cutting the routed alerts: {error}");
+        }
+    }
+}
+
+/// With no writer live nobody routes the alerts, so each new alert to the person is shown as one
+/// desktop notification, and its line says so (`notified`) for the router that reads it later. A
+/// repeat (`again`) and a report are not.
+fn mark_notified(lines: &mut [AlertLine], writer_alive: bool) {
+    if writer_alive {
+        return;
+    }
+    for line in lines
+        .iter_mut()
+        .filter(|line| line.to == To::Person && line.severity == Severity::Alert && !line.again)
+    {
+        line.notified = true;
     }
 }
 

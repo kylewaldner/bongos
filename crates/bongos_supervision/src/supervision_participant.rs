@@ -26,11 +26,15 @@ use bongos_supervision_model::snapshot::Timestamp;
 use gpui::{App, Task};
 use settings::{Settings as _, SettingsStore};
 
-use crate::SupervisionSettings;
+use bongos_supervision_model::router::WakeMode;
+
+use crate::alert_router::{Router, RouterConfig, RouterSeams};
+use crate::router_store::RouterStore;
 use crate::snapshot_writer::{
     Observed, ProgramHostSpawner, SnapshotWriter, SystemLiveness, WriterConfig, WriterIdentity,
     WriterSeams,
 };
+use crate::{SupervisionSettings, Wake};
 
 /// What the participant reads of a project in this process.
 pub trait SnapshotSource {
@@ -62,13 +66,39 @@ const MIN_START_GRACE: Duration = Duration::from_secs(30);
 struct Entry {
     writer: Arc<Mutex<SnapshotWriter>>,
     timer: Option<Task<()>>,
+    /// The alert router of the project, when the router is installed.
+    router: Option<Arc<Mutex<Router>>>,
+    router_timer: Option<Task<()>>,
     drained: bool,
+}
+
+impl Entry {
+    /// Stops the timers; the router's passes in flight go stale.
+    fn stop(&mut self) {
+        self.timer = None;
+        self.router_timer = None;
+        if let Some(router) = &self.router {
+            lock_router(router).seal();
+        }
+    }
+}
+
+/// The state store of a project's writer, for its router; `None` when this process does not
+/// hold the project's writer.
+pub type StoreFactory = Rc<dyn Fn(&str, &App) -> Option<Arc<dyn RouterStore>>>;
+
+/// What installs the alert router in a participant.
+#[derive(Clone)]
+pub struct RouterWiring {
+    pub seams: RouterSeams,
+    pub store_for: StoreFactory,
 }
 
 struct Inner {
     source: Rc<dyn SnapshotSource>,
     seams: SeamsFactory,
     clock: Clock,
+    router: RefCell<Option<RouterWiring>>,
     projects: RefCell<BTreeMap<String, Entry>>,
 }
 
@@ -101,9 +131,64 @@ impl SupervisionParticipant {
                 source,
                 seams,
                 clock,
+                router: RefCell::default(),
                 projects: RefCell::default(),
             }),
         }
+    }
+
+    /// Installs the alert router: from now on the projects started here route their alerts.
+    /// Call before the projects start.
+    pub fn with_router(self, wiring: RouterWiring) -> Self {
+        *self.inner.router.borrow_mut() = Some(wiring);
+        self
+    }
+
+    /// A run of `project` changed to Failed: a halt alert for the healer, `key` the failure's key.
+    /// The application calls it from its `WorkflowEvent::Changed` observer when `state` is
+    /// `Failed`.
+    pub fn on_run_failed(&self, project: &str, run_id: &str, key: &str, text: &str, cx: &mut App) {
+        if let Some(router) = self.router_of(project) {
+            lock_router(&router).run_failed(run_id, key, text);
+            self.poke(project, cx);
+        }
+    }
+
+    /// A job of `project` ended (a lane's job, or a hand-started run): one notice when the wake
+    /// mode is `jobs`. The application calls it where it sees the job end.
+    pub fn on_job_ended(&self, project: &str, job_id: &str, text: &str, cx: &mut App) {
+        if let Some(router) = self.router_of(project) {
+            let now = (self.inner.clock)();
+            lock_router(&router).job_ended(job_id, text, now);
+            self.poke(project, cx);
+        }
+    }
+
+    /// Runs a router pass of `project` now, besides the timer's: for a file watch on the alert
+    /// log or any other trigger.
+    pub fn poke(&self, project: &str, cx: &mut App) {
+        let Some(router) = self.router_of(project) else {
+            return;
+        };
+        if !enabled(cx) {
+            return;
+        }
+        let epoch = lock_router(&router).epoch();
+        let source = self.inner.source.clone();
+        let live = source.observe(project, cx).is_live();
+        let now = (self.inner.clock)();
+        let project = project.to_string();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = lock_router(&router).pass(epoch, now, live) {
+                    log::error!("supervision: routing the alerts of {project}: {error}");
+                }
+            })
+            .detach();
+    }
+
+    fn router_of(&self, project: &str) -> Option<Arc<Mutex<Router>>> {
+        self.inner.projects.borrow().get(project)?.router.clone()
     }
 
     /// Registers the participant as a writer participant, writes the last snapshots at a clean
@@ -168,6 +253,7 @@ fn resume(inner: &Rc<Inner>, project: &str, cx: &mut App) {
     }
     let interval = SupervisionSettings::get_global(cx).watch.interval;
     let writer = entry.writer.clone();
+    let project_name = project.to_string();
     // Opened here, before the timer exists, so a pass of an earlier timer still waiting for the
     // lock is stale, and a later drain or quit makes this timer's passes stale too.
     let epoch = lock(&writer).open();
@@ -199,6 +285,60 @@ fn resume(inner: &Rc<Inner>, project: &str, cx: &mut App) {
             first = false;
         }
     }));
+    drop(projects);
+    resume_router(inner, &project_name, cx);
+}
+
+/// Starts the router timer of `project`: a pass at once, then one every interval.
+fn resume_router(inner: &Rc<Inner>, project: &str, cx: &mut App) {
+    let Some(wiring) = inner.router.borrow().clone() else {
+        return;
+    };
+    let mut projects = inner.projects.borrow_mut();
+    let Some(entry) = projects.get_mut(project) else {
+        return;
+    };
+    let Some(router) = entry.router.clone() else {
+        return;
+    };
+    if entry.drained || entry.router_timer.is_some() {
+        return;
+    }
+    let Some(store) = (wiring.store_for)(project, cx) else {
+        log::info!("supervision: no state store for project {project}; alerts not routed");
+        return;
+    };
+    let interval = SupervisionSettings::get_global(cx).watch.interval;
+    let epoch = {
+        let mut guard = lock_router(&router);
+        guard.set_store(Some(store));
+        guard.open()
+    };
+    let source = inner.source.clone();
+    let clock = inner.clock.clone();
+    let project = project.to_string();
+    entry.router_timer = Some(cx.spawn(async move |cx| {
+        loop {
+            let live = cx.update(|cx| enabled(cx).then(|| source.observe(&project, cx).is_live()));
+            if let Some(live) = live {
+                let router = router.clone();
+                let now = clock();
+                let project = project.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(error) = lock_router(&router).pass(epoch, now, live) {
+                            log::error!("supervision: routing the alerts of {project}: {error}");
+                        }
+                    })
+                    .await;
+            }
+            cx.background_executor().timer(interval).await;
+        }
+    }));
+}
+
+fn lock_router(router: &Mutex<Router>) -> std::sync::MutexGuard<'_, Router> {
+    router.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 fn follow_setting(inner: &Rc<Inner>, cx: &mut App) {
@@ -208,7 +348,7 @@ fn follow_setting(inner: &Rc<Inner>, cx: &mut App) {
         if on {
             resume(inner, &project, cx);
         } else if let Some(entry) = inner.projects.borrow_mut().get_mut(&project) {
-            entry.timer = None;
+            entry.stop();
         }
     }
 }
@@ -228,7 +368,7 @@ fn quit_all(inner: &Rc<Inner>, cx: &mut App) {
         .iter_mut()
         .filter(|(_, entry)| !entry.drained)
         .map(|(project, entry)| {
-            entry.timer = None;
+            entry.stop();
             (project.clone(), entry.writer.clone())
         })
         .collect();
@@ -267,7 +407,7 @@ impl WriterParticipant for SupervisionParticipant {
             let Some(entry) = projects.get_mut(project) else {
                 return Task::ready(());
             };
-            entry.timer = None;
+            entry.stop();
             entry.drained = true;
             entry.writer.clone()
         };
@@ -309,9 +449,31 @@ impl SupervisionParticipant {
                 .as_millis() as Timestamp,
         };
         let writer = SnapshotWriter::new(&state_dir, config, (self.inner.seams)());
+        let offset_cell = writer.alerts_offset_cell();
+        let router = self.inner.router.borrow().as_ref().map(|wiring| {
+            let mut router = Router::new(
+                &state_dir,
+                RouterConfig {
+                    project: project.to_string(),
+                    heartbeat_minutes: settings.watch.heartbeat_minutes,
+                    debounce_seconds: settings.watch.debounce.as_secs(),
+                    repeat_minutes: settings.watch.repeat_minutes,
+                    retention_days: settings.watch.alert_retention_days,
+                    initial_wake: match settings.watch.wake {
+                        Wake::Alerts => WakeMode::Alerts,
+                        Wake::Never => WakeMode::Jobs,
+                    },
+                },
+                wiring.seams.clone(),
+            );
+            router.set_offset_cell(offset_cell);
+            Arc::new(Mutex::new(router))
+        });
         Some(Entry {
             writer: Arc::new(Mutex::new(writer)),
             timer: None,
+            router,
+            router_timer: None,
             drained: false,
         })
     }

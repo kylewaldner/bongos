@@ -55,6 +55,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bongos_engine_host::{HOST_FILE, HostInfo};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
@@ -255,6 +257,9 @@ pub struct SnapshotWriter {
     /// The epoch of the current timer: bumped by `open`, `seal` and `quit`, so a pass of an
     /// earlier timer, still waiting for the lock, writes nothing.
     epoch: u64,
+    /// The router's offset into the alert log, which the snapshot carries so the watcher host
+    /// may cut the routed prefix. The router stores it after each pass.
+    alerts_offset: Arc<AtomicU64>,
 }
 
 impl SnapshotWriter {
@@ -272,7 +277,13 @@ impl SnapshotWriter {
             last_live: false,
             sealed: false,
             epoch: 0,
+            alerts_offset: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// The cell the alert router keeps the offset of its last pass in.
+    pub fn alerts_offset_cell(&self) -> Arc<AtomicU64> {
+        self.alerts_offset.clone()
     }
 
     pub fn paths(&self) -> &HostPaths {
@@ -308,7 +319,7 @@ impl SnapshotWriter {
             drives: observed.drives.clone(),
             stop_requested: observed.stop_requested,
             last_job: observed.last_job.clone(),
-            alerts_offset: 0,
+            alerts_offset: self.alerts_offset.load(Ordering::Relaxed),
         }
     }
 

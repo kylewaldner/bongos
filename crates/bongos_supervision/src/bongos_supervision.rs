@@ -7,21 +7,27 @@
 //! definition folders, the landing check `compatibility-mark` and the approval hooks of heals'
 //! changes.
 
+pub mod alert_router;
 pub mod compatibility_mark;
 pub mod heal_approval;
 pub mod heal_guard;
 pub mod heal_rows;
 mod heal_tiers;
+pub mod router_seams;
+pub mod router_store;
 pub mod snapshot_writer;
 pub mod supervision_folders;
 pub mod supervision_participant;
 mod supervision_settings;
 pub mod test_mode;
+pub mod toast_tracker;
 pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;
 pub mod watcher_scripts;
 
+#[cfg(test)]
+mod alert_router_tests;
 #[cfg(test)]
 mod compatibility_mark_tests;
 #[cfg(test)]
@@ -64,7 +70,9 @@ pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use snapshot_writer::{
     HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
 };
-pub use supervision_participant::{SnapshotSource, SupervisionParticipant};
+pub use supervision_participant::{
+    RouterWiring, SnapshotSource, StoreFactory, SupervisionParticipant,
+};
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
