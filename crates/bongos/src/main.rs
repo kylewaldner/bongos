@@ -792,6 +792,7 @@ fn main() {
         bongos_pools::init_palette(cx);
         bongos_project_profile::init_palette(cx);
         bongos_unattended::init_palette(cx);
+        bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)

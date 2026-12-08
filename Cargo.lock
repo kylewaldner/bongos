@@ -3479,10 +3479,12 @@ dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_supervision_model",
+ "bongos_unattended",
  "bongos_unattended_model",
  "bongos_workflow",
  "bongos_workflow_model",
  "chrono",
+ "command_palette_hooks",
  "futures 0.3.32",
  "globset",
  "gpui",
@@ -3496,6 +3498,7 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "util",
+ "workspace",
 ]
 
 [[package]]

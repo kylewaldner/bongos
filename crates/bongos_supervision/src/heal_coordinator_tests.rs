@@ -1,0 +1,677 @@
+//! The heal coordinator with fake seams, a fake state store and an injected clock.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
+use bongos_supervision_model::bounds::{
+    AppHeal, EffectiveHeal, HealBounds, ProjectHeal, effective,
+};
+use bongos_supervision_model::heal::{
+    HealLogRow, PAUSED_KEY, QueueItem, Streak, count_key, log_key, queue_key, streak_key,
+};
+use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, alert_key};
+use bongos_supervision_model::snapshot::Timestamp;
+use bongos_supervision_model::watchers::{Severity, Target, To};
+
+use crate::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
+use crate::heal_seams::{
+    HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
+};
+use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
+use crate::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
+use crate::router_store::SUPERVISION_NAMESPACE;
+
+const NOW: Timestamp = 1_800_000_000_000;
+pub(crate) const PROJECT: &str = "p1";
+
+#[derive(Default)]
+pub(crate) struct FakeStore {
+    rows: Mutex<BTreeMap<(String, String), toml::Value>>,
+    commits: Mutex<usize>,
+}
+
+impl HealStore for FakeStore {
+    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, String> {
+        Ok(self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((ns, key), _)| ns == namespace && key.starts_with(prefix))
+            .map(|((_, key), value)| (key.clone(), value.clone()))
+            .collect())
+    }
+
+    fn commit(&self, ops: &[HealOp]) -> Result<(), String> {
+        *self.commits.lock().unwrap() += 1;
+        let mut rows = self.rows.lock().unwrap();
+        for op in ops {
+            match op {
+                HealOp::Put {
+                    namespace,
+                    key,
+                    value,
+                } => {
+                    rows.insert((namespace.to_string(), key.clone()), value.clone());
+                }
+                HealOp::Delete { namespace, key } => {
+                    rows.remove(&(namespace.to_string(), key.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl FakeStore {
+    pub(crate) fn get(&self, namespace: &str, key: &str) -> Option<toml::Value> {
+        self.rows
+            .lock()
+            .unwrap()
+            .get(&(namespace.to_string(), key.to_string()))
+            .cloned()
+    }
+
+    fn json(&self, namespace: &str, key: &str) -> Option<String> {
+        self.get(namespace, key)
+            .and_then(|value| json_of(&value).map(str::to_string))
+    }
+
+    fn count(&self, job: &str) -> Option<i64> {
+        self.get(HEAL_NAMESPACE, &count_key(job))?
+            .get("n")?
+            .as_integer()
+    }
+
+    fn put_alert(&self, row: &AlertRow) {
+        self.rows.lock().unwrap().insert(
+            (SUPERVISION_NAMESPACE.to_string(), alert_key(row.line.seq)),
+            json_value(row.to_json()),
+        );
+    }
+
+    fn alert(&self, seq: u64) -> AlertRow {
+        AlertRow::from_json(&self.json(SUPERVISION_NAMESPACE, &alert_key(seq)).unwrap()).unwrap()
+    }
+}
+
+#[derive(Default)]
+struct Runs(Mutex<BTreeMap<String, RunFacts>>);
+
+impl RunFactsSource for Runs {
+    fn facts(&self, _project: &str, run_id: &str) -> Option<RunFacts> {
+        self.0.lock().unwrap().get(run_id).cloned()
+    }
+}
+
+struct Bounds {
+    enabled: Mutex<bool>,
+    max_per_job: Mutex<u32>,
+    same_key_limit: Mutex<u32>,
+}
+
+impl HealBoundsSource for Bounds {
+    fn effective(&self, _project: &str, workflow: &str) -> EffectiveHeal {
+        effective(
+            None,
+            workflow,
+            &ProjectHeal::default(),
+            &AppHeal {
+                bounds: HealBounds {
+                    enabled: Some(*self.enabled.lock().unwrap()),
+                    max_per_job: Some(*self.max_per_job.lock().unwrap()),
+                    same_key_limit: Some(*self.same_key_limit.lock().unwrap()),
+                    ..HealBounds::default()
+                },
+                ..AppHeal::default()
+            },
+        )
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    environment: Mutex<Vec<String>>,
+    inbox: Mutex<Vec<InboxAlert>>,
+    stalls: Mutex<Vec<(String, String)>>,
+    heals: Mutex<Vec<(String, u32)>>,
+}
+
+impl EnvironmentSink for Recorder {
+    fn alert(&self, _project: &str, row: &AlertRow) {
+        self.environment.lock().unwrap().push(row.line.key.clone());
+    }
+}
+
+impl InboxSink for Recorder {
+    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), String> {
+        self.inbox.lock().unwrap().push(item.clone());
+        Ok(())
+    }
+}
+
+impl StallStops for Recorder {
+    fn stop_stalled(&self, _project: &str, run_id: &str, node_key: &str) -> Result<(), String> {
+        self.stalls
+            .lock()
+            .unwrap()
+            .push((run_id.to_string(), node_key.to_string()));
+        Ok(())
+    }
+}
+
+impl JobHeals for Recorder {
+    fn set_heals(&self, _project: &str, job: &str, heals: u32) -> Result<(), String> {
+        self.heals.lock().unwrap().push((job.to_string(), heals));
+        Ok(())
+    }
+}
+
+pub(crate) struct Fixture {
+    pub(crate) store: Arc<FakeStore>,
+    runs: Arc<Runs>,
+    bounds: Arc<Bounds>,
+    recorder: Arc<Recorder>,
+    would_heal: Arc<WouldHeal>,
+    pub(crate) coordinator: Coordinator,
+}
+
+pub(crate) fn facts(workflow: &str, job: &str) -> RunFacts {
+    RunFacts {
+        workflow: workflow.into(),
+        job: job.into(),
+        ..RunFacts::default()
+    }
+}
+
+pub(crate) fn alert(seq: u64, watcher: &str, key: &str, run: &str, to: To) -> AlertRow {
+    AlertRow {
+        line: AlertLine {
+            schema: ALERT_SCHEMA.into(),
+            seq,
+            at: NOW,
+            watcher: watcher.into(),
+            kind: Severity::Alert,
+            key: key.into(),
+            target: if run.is_empty() {
+                Target::Location("drive".into())
+            } else {
+                Target::Run(run.into())
+            },
+            severity: Severity::Alert,
+            to,
+            text: format!("{key} happened"),
+            late: false,
+            again: false,
+            notified: false,
+        },
+        state: AlertState::Woke,
+        routed_to: match to {
+            To::Healer => RoutedTo::Healer,
+            To::Environment => RoutedTo::Environment,
+            To::Person => RoutedTo::Person,
+        },
+        at: NOW,
+    }
+}
+
+impl Fixture {
+    pub(crate) fn new() -> Self {
+        let store = Arc::new(FakeStore::default());
+        let runs = Arc::new(Runs::default());
+        let bounds = Arc::new(Bounds {
+            enabled: Mutex::new(true),
+            max_per_job: Mutex::new(3),
+            same_key_limit: Mutex::new(2),
+        });
+        let recorder = Arc::new(Recorder::default());
+        let would_heal = Arc::new(WouldHeal::default());
+        let coordinator = Coordinator::new(
+            PROJECT,
+            store.clone(),
+            CoordinatorSeams {
+                runs: runs.clone(),
+                bounds: bounds.clone(),
+                environment: recorder.clone(),
+                inbox: recorder.clone(),
+                start: would_heal.clone(),
+                stalls: recorder.clone(),
+                jobs: recorder.clone(),
+                definitions: Arc::new(NoDefinitionEdit),
+                enabled: Arc::new(|| true),
+            },
+            Arc::new(|| NOW),
+        );
+        Self {
+            store,
+            runs,
+            bounds,
+            recorder,
+            would_heal,
+            coordinator,
+        }
+    }
+
+    pub(crate) fn add_run(&self, id: &str, facts: RunFacts) {
+        self.run(id, facts);
+    }
+
+    fn run(&self, id: &str, facts: RunFacts) {
+        self.runs.0.lock().unwrap().insert(id.to_string(), facts);
+    }
+
+    /// Offers `row` to the coordinator the way the router does: its row is stored first.
+    fn offer(&self, row: &AlertRow) -> Outcome {
+        self.store.put_alert(row);
+        self.coordinator.on_alert(row).unwrap()
+    }
+
+    fn started(&self, outcome: Outcome) -> String {
+        match outcome {
+            Outcome::Started { heal_id } => heal_id,
+            other => panic!("expected a heal, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_missing_drive_alert_reaches_the_environment_handler_and_no_heal_is_counted() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let drive = alert(1, "missing-drive", "drive:backup", "", To::Environment);
+
+    assert_eq!(fixture.offer(&drive), Outcome::Environment);
+
+    assert_eq!(
+        *fixture.recorder.environment.lock().unwrap(),
+        vec!["drive:backup".to_string()]
+    );
+    assert_eq!(fixture.store.count("job1"), None);
+    assert!(fixture.recorder.heals.lock().unwrap().is_empty());
+    assert!(fixture.would_heal.entries().is_empty());
+    assert_eq!(*fixture.store.commits.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_failure_of_the_environment_class_is_never_a_heal() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let halt = alert(1, "halt", "environment:disk below floor:", "r1", To::Healer);
+
+    assert_eq!(fixture.offer(&halt), Outcome::Environment);
+    assert_eq!(fixture.store.count("job1"), None);
+}
+
+#[test]
+fn a_second_alert_with_the_same_key_while_a_heal_runs_is_muted_and_another_key_is_queued() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let first = alert(
+        1,
+        "halt",
+        "definition:node output invalid:write",
+        "r1",
+        To::Healer,
+    );
+    let heal_id = fixture.started(fixture.offer(&first));
+    assert_eq!(fixture.would_heal.entries().len(), 1);
+
+    let again = alert(
+        2,
+        "halt",
+        "definition:node output invalid:write",
+        "r1",
+        To::Healer,
+    );
+    assert_eq!(
+        fixture.offer(&again),
+        Outcome::Muted {
+            heal_id: heal_id.clone()
+        }
+    );
+    assert_eq!(
+        fixture.store.alert(2).state,
+        AlertState::Muted {
+            heal_id: Some(heal_id.clone())
+        }
+    );
+    let active = fixture.coordinator.active_heal("build").unwrap().unwrap();
+    assert_eq!(active.muted, 1);
+    assert_eq!(active.muted_text(), "muted, heal 1 of 3 in progress");
+
+    let other = alert(
+        3,
+        "halt",
+        "task:program exited nonzero:test",
+        "r1",
+        To::Healer,
+    );
+    assert_eq!(fixture.offer(&other), Outcome::Queued);
+
+    // Nothing else started, and only the first heal was counted.
+    assert_eq!(fixture.would_heal.entries().len(), 1);
+    assert_eq!(fixture.store.count("job1"), Some(1));
+    let queued: QueueItem = QueueItem::from_json(
+        &fixture
+            .store
+            .json(HEAL_NAMESPACE, &queue_key("build", 1))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(queued.key, "task:program exited nonzero:test");
+
+    // The heal ends: the muted alert shows again and the queued item is released.
+    let released = fixture.coordinator.heal_ended(&heal_id).unwrap().unwrap();
+    assert!(matches!(released, Outcome::Started { .. }));
+    assert_eq!(fixture.store.alert(2).state, AlertState::Shown);
+    assert_eq!(fixture.would_heal.entries().len(), 2);
+    assert_eq!(fixture.store.count("job1"), Some(2));
+    assert!(
+        fixture
+            .store
+            .get(HEAL_NAMESPACE, &queue_key("build", 1))
+            .is_none()
+    );
+}
+
+#[test]
+fn heals_of_different_workflows_run_at_once() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    fixture.run("r2", facts("deploy", "job2"));
+    fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    fixture.started(fixture.offer(&alert(2, "halt", "task:b", "r2", To::Healer)));
+    assert_eq!(fixture.would_heal.entries().len(), 2);
+}
+
+#[test]
+fn the_fourth_heal_of_a_job_is_refused_and_goes_to_the_person() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    for (seq, key) in [(1, "task:a"), (2, "task:b"), (3, "task:c")] {
+        let heal_id = fixture.started(fixture.offer(&alert(seq, "halt", key, "r1", To::Healer)));
+        fixture.coordinator.heal_ended(&heal_id).unwrap();
+    }
+    assert_eq!(fixture.store.count("job1"), Some(3));
+
+    let outcome = fixture.offer(&alert(4, "halt", "task:d", "r1", To::Healer));
+    assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
+
+    assert_eq!(fixture.store.count("job1"), Some(3));
+    assert_eq!(fixture.would_heal.entries().len(), 3);
+    assert_eq!(
+        *fixture.recorder.heals.lock().unwrap(),
+        vec![
+            ("job1".to_string(), 1),
+            ("job1".to_string(), 2),
+            ("job1".to_string(), 3)
+        ]
+    );
+    let log =
+        HealLogRow::from_json(&fixture.store.json(HEAL_NAMESPACE, &log_key(1)).unwrap()).unwrap();
+    assert!(log.action.starts_with("person: "), "{}", log.action);
+    assert_eq!(log.key, "task:d");
+    let notices = fixture.recorder.inbox.lock().unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, "run:r1");
+}
+
+#[test]
+fn with_a_same_key_limit_of_three_the_second_repeat_after_fixes_is_refused_and_the_first_is_not() {
+    let fixture = Fixture::new();
+    *fixture.bounds.same_key_limit.lock().unwrap() = 3;
+    *fixture.bounds.max_per_job.lock().unwrap() = 10;
+    fixture.run("r1", facts("build", "job1"));
+
+    let first = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    fixture.coordinator.fix_landed(&first).unwrap();
+    fixture.coordinator.heal_ended(&first).unwrap();
+
+    let repeat = fixture.started(fixture.offer(&alert(2, "halt", "task:a", "r1", To::Healer)));
+    fixture.coordinator.fix_landed(&repeat).unwrap();
+    fixture.coordinator.heal_ended(&repeat).unwrap();
+    let streak = Streak::from_json(
+        &fixture
+            .store
+            .json(HEAL_NAMESPACE, &streak_key("job1"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(streak.count, 2);
+
+    let third = fixture.offer(&alert(3, "halt", "task:a", "r1", To::Healer));
+    assert!(matches!(third, Outcome::Refused { .. }), "{third:?}");
+    assert_eq!(fixture.store.count("job1"), Some(2));
+}
+
+#[test]
+fn with_the_default_limit_the_first_failure_with_the_key_after_its_fix_is_refused() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let first = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    fixture.coordinator.fix_landed(&first).unwrap();
+    fixture.coordinator.heal_ended(&first).unwrap();
+    let outcome = fixture.offer(&alert(2, "halt", "task:a", "r1", To::Healer));
+    assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
+}
+
+#[test]
+fn another_key_resets_the_streak() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let first = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    fixture.coordinator.fix_landed(&first).unwrap();
+    fixture.coordinator.heal_ended(&first).unwrap();
+    let other = fixture.started(fixture.offer(&alert(2, "halt", "task:b", "r1", To::Healer)));
+    fixture.coordinator.heal_ended(&other).unwrap();
+    // `task:a` is a fresh occurrence again.
+    fixture.started(fixture.offer(&alert(3, "halt", "task:a", "r1", To::Healer)));
+}
+
+#[test]
+fn an_alert_on_a_run_parked_on_a_prerequisite_is_shown_and_never_queued_or_counted() {
+    let fixture = Fixture::new();
+    let mut parked = facts("build", "job1");
+    parked.prerequisite_only = true;
+    fixture.run("r1", parked);
+    fixture.run("r2", facts("build", "job1"));
+    // A heal for the workflow is in progress, so a counted alert would queue.
+    let heal_id = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r2", To::Healer)));
+    fixture.coordinator.fix_landed(&heal_id).unwrap();
+    let streak_before = fixture.store.json(HEAL_NAMESPACE, &streak_key("job1"));
+    let commits = *fixture.store.commits.lock().unwrap();
+
+    let outcome = fixture.offer(&alert(2, "halt", "task:a", "r1", To::Healer));
+
+    assert_eq!(outcome, Outcome::Shown);
+    assert_eq!(fixture.store.alert(2).state, AlertState::Shown);
+    assert!(
+        fixture
+            .store
+            .get(HEAL_NAMESPACE, &queue_key("build", 1))
+            .is_none()
+    );
+    assert_eq!(fixture.store.count("job1"), Some(1));
+    assert_eq!(
+        fixture.store.json(HEAL_NAMESPACE, &streak_key("job1")),
+        streak_before
+    );
+    // The only write was the alert row's state.
+    assert_eq!(*fixture.store.commits.lock().unwrap(), commits + 1);
+    assert_eq!(fixture.would_heal.entries().len(), 1);
+}
+
+#[test]
+fn pause_stops_new_heals_and_stops_no_run_or_running_heal() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    fixture.run("r2", facts("deploy", "job2"));
+    let heal_id = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+
+    fixture.coordinator.pause().unwrap();
+    assert!(fixture.store.get(HEAL_NAMESPACE, PAUSED_KEY).is_some());
+    assert!(!fixture.coordinator.healing_on("r2"));
+    assert_eq!(
+        fixture.offer(&alert(2, "halt", "task:b", "r2", To::Healer)),
+        Outcome::Ignored
+    );
+    assert_eq!(fixture.would_heal.entries().len(), 1);
+    assert_eq!(fixture.store.count("job2"), None);
+    // The running heal is still there and no try was stopped.
+    assert_eq!(
+        fixture
+            .coordinator
+            .active_heal("build")
+            .unwrap()
+            .unwrap()
+            .heal_id,
+        heal_id
+    );
+    assert!(fixture.recorder.stalls.lock().unwrap().is_empty());
+
+    fixture.coordinator.resume().unwrap();
+    assert!(fixture.coordinator.healing_on("r2"));
+    fixture.started(fixture.offer(&alert(3, "halt", "task:b", "r2", To::Healer)));
+}
+
+#[test]
+fn a_stall_with_healing_on_stops_the_try_and_is_never_a_heal() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let stall = alert(1, "stall", "stall:build:write#1", "r1", To::Healer);
+
+    assert_eq!(fixture.offer(&stall), Outcome::Stalled);
+
+    assert_eq!(
+        *fixture.recorder.stalls.lock().unwrap(),
+        vec![("r1".to_string(), "write#1".to_string())]
+    );
+    assert_eq!(fixture.store.count("job1"), None);
+    assert!(fixture.coordinator.active_heal("build").unwrap().is_none());
+    assert!(fixture.would_heal.entries().is_empty());
+}
+
+#[test]
+fn a_stall_with_healing_off_is_only_shown_and_stops_nothing() {
+    let fixture = Fixture::new();
+    *fixture.bounds.enabled.lock().unwrap() = false;
+    fixture.run("r1", facts("build", "job1"));
+
+    let outcome = fixture.offer(&alert(1, "stall", "stall:build:write#1", "r1", To::Healer));
+
+    assert_eq!(outcome, Outcome::Ignored);
+    assert!(fixture.recorder.stalls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn runs_the_healer_started_and_test_mode_runs_are_never_healed() {
+    let fixture = Fixture::new();
+    let mut by_healer = facts("build", "job1");
+    by_healer.healer_started = true;
+    fixture.run("r1", by_healer);
+    let mut test_mode = facts("build", "job2");
+    test_mode.test_mode = true;
+    test_mode.failure_key = Some("task:a".into());
+    fixture.run("r2", test_mode);
+
+    assert_eq!(
+        fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)),
+        Outcome::Person
+    );
+    assert_eq!(
+        fixture.offer(&alert(2, "halt", "task:a", "r2", To::Healer)),
+        Outcome::Person
+    );
+    // `heal: now` does not heal them either.
+    assert_eq!(fixture.coordinator.heal_now("r2").unwrap(), Outcome::Person);
+
+    assert!(!fixture.coordinator.healing_on("r1"));
+    assert!(!fixture.coordinator.healing_on("r2"));
+    assert!(fixture.would_heal.entries().is_empty());
+    assert_eq!(fixture.store.count("job1"), None);
+    assert_eq!(fixture.store.count("job2"), None);
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn healing_is_on_by_the_run_override_then_the_workflow_and_pause_beats_both() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+
+    // The workflow's setting.
+    assert!(fixture.coordinator.healing_on("r1"));
+    *fixture.bounds.enabled.lock().unwrap() = false;
+    assert!(!fixture.coordinator.healing_on("r1"));
+
+    // The run's override beats the workflow's setting, both ways.
+    assert!(fixture.coordinator.toggle_run("r1").unwrap());
+    assert!(fixture.coordinator.healing_on("r1"));
+    *fixture.bounds.enabled.lock().unwrap() = true;
+    assert!(!fixture.coordinator.toggle_run("r1").unwrap());
+    assert!(!fixture.coordinator.healing_on("r1"));
+    assert!(fixture.coordinator.toggle_run("r1").unwrap());
+    assert!(fixture.coordinator.healing_on("r1"));
+
+    // Pause beats both.
+    fixture.coordinator.pause().unwrap();
+    assert!(!fixture.coordinator.healing_on("r1"));
+    fixture.coordinator.resume().unwrap();
+    assert!(fixture.coordinator.healing_on("r1"));
+}
+
+#[test]
+fn a_heal_now_is_counted_only_when_its_fix_lands() {
+    let fixture = Fixture::new();
+    *fixture.bounds.enabled.lock().unwrap() = false;
+    let mut failed = facts("build", "job1");
+    failed.failure_key = Some("task:a".into());
+    fixture.run("r1", failed);
+
+    let heal_id = fixture.started(fixture.coordinator.heal_now("r1").unwrap());
+    assert_eq!(fixture.store.count("job1"), None);
+    assert!(fixture.recorder.heals.lock().unwrap().is_empty());
+
+    fixture.coordinator.fix_landed(&heal_id).unwrap();
+    assert_eq!(fixture.store.count("job1"), Some(1));
+    assert_eq!(
+        *fixture.recorder.heals.lock().unwrap(),
+        vec![("job1".to_string(), 1)]
+    );
+}
+
+#[test]
+fn healing_for_an_ended_job_is_refused() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    fixture.coordinator.job_ended("job1").unwrap();
+    let outcome = fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer));
+    assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
+    assert_eq!(fixture.store.count("job1"), None);
+}
+
+#[test]
+fn nothing_happens_while_supervision_is_off() {
+    let fixture = Fixture::new();
+    let off = Coordinator::new(
+        PROJECT,
+        fixture.store.clone(),
+        CoordinatorSeams {
+            enabled: Arc::new(|| false),
+            runs: fixture.runs.clone(),
+            bounds: fixture.bounds.clone(),
+            environment: fixture.recorder.clone(),
+            inbox: fixture.recorder.clone(),
+            start: fixture.would_heal.clone(),
+            stalls: fixture.recorder.clone(),
+            jobs: fixture.recorder.clone(),
+            definitions: Arc::new(NoDefinitionEdit),
+        },
+        Arc::new(|| NOW),
+    );
+    fixture.run("r1", facts("build", "job1"));
+    let row = alert(1, "halt", "task:a", "r1", To::Healer);
+    assert_eq!(off.on_alert(&row).unwrap(), Outcome::Ignored);
+    assert!(!off.healing_on("r1"));
+    assert!(fixture.would_heal.entries().is_empty());
+}
