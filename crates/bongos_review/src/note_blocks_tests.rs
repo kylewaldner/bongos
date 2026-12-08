@@ -139,7 +139,11 @@ fn each_state_has_its_badge_tone_and_hints() {
         (stale.badge().as_str(), stale.tone()),
         ("note, stale", BadgeTone::Stale)
     );
-    assert_eq!(stale.hints(), [("e", "edit")]);
+    assert_eq!(
+        stale.hints(),
+        [("e", "re-anchor or pr note"), ("d", "discard")],
+        "a stale note has no plain edit: e asks, d discards"
+    );
 
     let discarded = note("discarded", line);
     assert_eq!(discarded.badge(), "note, discarded");

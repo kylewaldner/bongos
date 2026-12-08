@@ -132,7 +132,10 @@ impl NoteBlockData {
     /// The keys that act on the note now, as `(key, what it does)`; only keys that are bound.
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         match self.status {
-            NoteStatus::Draft | NoteStatus::Checked | NoteStatus::Stale => vec![("e", "edit")],
+            NoteStatus::Draft | NoteStatus::Checked => vec![("e", "edit")],
+            // `e` on a stale note asks whether to re-anchor it (`r`), make it a pull request note
+            // (`p`) or discard it (`d`); `d` discards it at once.
+            NoteStatus::Stale => vec![("e", "re-anchor or pr note"), ("d", "discard")],
             NoteStatus::Discarded | NoteStatus::Posting(_) | NoteStatus::Posted(_) => Vec::new(),
         }
     }
