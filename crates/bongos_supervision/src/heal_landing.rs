@@ -74,6 +74,13 @@ pub trait HealLandingSeam: Send + Sync {
     fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String>;
     /// The change's state now; `None` when it is unknown.
     fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow>;
+    /// Whether the landing of the `Requested` change `change_id` has stopped: no landing of it
+    /// runs in this process or will at once (`!ProjectRepo::landing_in_process`). The repository
+    /// leaves the change `Requested` when its landing is refused, in conflict or ends with no
+    /// verdict, as it does one an earlier process was landing, so its state alone cannot tell
+    /// a stopped landing from a queued one. `false` when unknown: the change is taken as still
+    /// landing.
+    fn landing_stopped(&self, project: &str, change_id: &str) -> bool;
     /// Starts a heal run that reviews the rebased change `change_id` of `heal`.
     fn review_again(&self, project: &str, heal: &ActiveHeal, change_id: &str)
     -> Result<(), String>;
@@ -101,6 +108,10 @@ impl HealLandingSeam for NoLanding {
 
     fn change_now(&self, _: &str, _: &str) -> Option<ChangeNow> {
         None
+    }
+
+    fn landing_stopped(&self, _: &str, _: &str) -> bool {
+        false
     }
 
     fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), String> {

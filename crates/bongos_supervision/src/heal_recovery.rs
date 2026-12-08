@@ -7,17 +7,20 @@
 //!   and its notes are filed. Its change, by where the heal was: an `Open` change is abandoned
 //!   and its `changes/<change id>` row deleted; a `Requested` change keeps landing, and when it
 //!   lands its commit goes on the heal's log row and in its notes entry ("landed after the run was
-//!   cancelled: <commit>"); a landed fix stays landed. Nothing is rerun, so the engine's rerun and
+//!   cancelled: <commit>"), and when its landing stops without landing its working copy is
+//!   abandoned if clean, or kept and listed if it has unsaved edits; a landed fix stays landed.
+//!   Nothing is rerun, so the engine's rerun and
 //!   the lanes' job commit are never touched for a run that is not failed.
 //! - A row `cancelled/<heal id>` records what is left to do for a cancelled heal: an abandon the
 //!   writer may not have finished, or a landing to watch. It goes once that is done.
 //! - At `started`: every heal in progress is reloaded and continues, or is finished from its log
-//!   row or its heal run's state; an unfinished abandon of a cancelled heal is finished; the
+//!   row or its heal run's state; an unfinished abandon of a cancelled heal is finished, and a
+//!   change it left landing whose landing stopped meanwhile is decided as its event would have; the
 //!   healer's open working copies whose heal is not active are abandoned only when clean with no
 //!   commits beyond their base, any other is kept and listed as "kept: working copy of a crashed
 //!   heal". Nothing with unsaved work is removed.
 
-use bongos_project_repo::{LANDING_ABANDONED, LandingEvent};
+use bongos_project_repo::{LANDING_ABANDONED, LandingEvent, UNSAVED_EDITS};
 use bongos_supervision_model::heal::{
     ActiveHeal, HealLogRow, KEPT_PREFIX, KeptCopy, LOG_PREFIX, kept_key, queue_key,
 };
@@ -34,6 +37,8 @@ use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
 pub const RUN_CANCELLED: &str = "run cancelled (adopt or person)";
 /// Why a healer working copy found at a restart is kept.
 pub const CRASHED_COPY: &str = "kept: working copy of a crashed heal";
+/// Why the working copy of a cancelled heal whose landing stopped is kept: it has unsaved edits.
+pub const CANCELLED_COPY: &str = "kept: working copy of a cancelled heal with unsaved edits";
 /// The line a cancelled heal's notes entry gets when its change lands after.
 pub const LANDED_AFTER_CANCEL: &str = "landed after the run was cancelled";
 /// The prefix of the rows of cancelled heals with something left to do.
@@ -100,6 +105,13 @@ pub enum CancelEnd {
     Nothing,
 }
 
+/// What became of the working copy of a cancelled heal whose landing stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stopped {
+    Abandoned,
+    Kept(KeptCopy),
+}
+
 /// One working copy of the healer, as the project's changes list it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealerCopy {
@@ -123,8 +135,15 @@ pub trait HealRecovery: Send + Sync {
     /// The open healer change `change_id` as it is now (read again, not from a listing); `None`
     /// when it is no longer open.
     fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String>;
+    /// The working copy of the healer change `change_id` as it is now (read again), whatever
+    /// the change's state: a landing that was refused, in conflict or ended with no verdict
+    /// leaves the change `Requested` with its working copy. `None` once the working copy is gone.
+    fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String>;
     /// Abandons the change `change_id` (`ProjectRepo::abandon`), which removes its working copy.
     /// A change that is gone already fails with an error that starts with [`NO_WORKING_COPY`].
+    /// The production adapter maps the repository's answers to that: `abandon_now` returns `Ok`
+    /// for a change already `Abandoned` (done, `Ok` here too) and `AbandonRefused::Unknown` for a
+    /// change it does not know, which must become an error starting with [`NO_WORKING_COPY`].
     fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), String>;
 }
 
@@ -360,13 +379,30 @@ impl Coordinator {
         change_id: &str,
         event: &LandingEvent,
     ) -> Result<Option<HealEnd>, String> {
-        let Some(marker) = self.cancelled_rows()?.into_iter().find(|marker| {
-            marker.stage == CancelStage::Landing && marker.change_id.as_deref() == Some(change_id)
-        }) else {
+        let Some(marker) = self.landing_marker(change_id)? else {
             return Ok(None);
         };
+        Ok(Some(self.decide_cancelled(marker, change_id, event)?.0))
+    }
+
+    /// The row of the cancelled heal that left `change_id` landing.
+    fn landing_marker(&self, change_id: &str) -> Result<Option<CancelledHeal>, String> {
+        Ok(self.cancelled_rows()?.into_iter().find(|marker| {
+            marker.stage == CancelStage::Landing && marker.change_id.as_deref() == Some(change_id)
+        }))
+    }
+
+    /// Decides the landing event `event` of `change_id`, left landing by the cancelled heal
+    /// `marker`; with what became of its working copy when the landing stopped. Called with the
+    /// pass lock held.
+    fn decide_cancelled(
+        &self,
+        marker: CancelledHeal,
+        change_id: &str,
+        event: &LandingEvent,
+    ) -> Result<(HealEnd, Option<Stopped>), String> {
         let done = HealOp::delete_heal(cancelled_key(&marker.heal.heal_id));
-        match event {
+        let end = match event {
             LandingEvent::Landed { commit } => {
                 let mut ops = vec![done];
                 let row = self
@@ -382,41 +418,90 @@ impl Coordinator {
                 }
                 self.store.commit(&ops)?;
                 self.file_landed_after_cancel(&marker.heal, commit);
-                Ok(Some(HealEnd::Landed {
+                HealEnd::Landed {
                     commit: commit.clone(),
-                }))
+                }
             }
             LandingEvent::Ended { reason } if reason == LANDING_ABANDONED => {
                 // The change and its working copy are gone: so go its rows.
                 self.store
                     .commit(&[done, HealOp::delete_heal(change_key(change_id))])?;
-                Ok(Some(HealEnd::Unchanged))
+                HealEnd::Unchanged
             }
             LandingEvent::Ended { .. }
             | LandingEvent::Refused { .. }
             | LandingEvent::Conflict { .. } => {
-                // The landing stopped without landing (refused, a conflict, it failed or the
-                // change cannot land), so the change no longer holds the landing lock. A heal
-                // ended "run cancelled" leaves no change behind: it is abandoned as an open one
-                // is, and a restart finishes the abandon if this one fails.
-                let marker = CancelledHeal {
-                    stage: CancelStage::Abandon,
-                    ..marker
-                };
-                self.store.commit(&[HealOp::put_heal(
-                    cancelled_key(&marker.heal.heal_id),
-                    marker.to_json(),
-                )])?;
-                if let Err(error) = self.finish_abandon(&marker) {
-                    log::error!(
-                        "supervision: abandoning the working copy of the cancelled {}: {error}",
-                        marker.heal.heal_id
-                    );
-                }
-                Ok(Some(HealEnd::Unchanged))
+                let stopped = self.landing_stopped(marker, change_id, event)?;
+                return Ok((HealEnd::Unchanged, stopped));
             }
             // Queued, checking or waiting (for approval, say): it keeps landing.
-            _ => Ok(Some(HealEnd::Unchanged)),
+            _ => HealEnd::Unchanged,
+        };
+        Ok((end, None))
+    }
+
+    /// The landing of `change_id`, left by the cancelled heal `marker`, stopped without landing
+    /// (refused, a conflict, it failed or the change cannot land as it is), so the change no
+    /// longer holds the landing lock. A heal ended "run cancelled" leaves no change behind, but
+    /// never drops work: the working copy, read again now, is kept and listed when the landing
+    /// stopped for its unsaved edits or it is not clean (a person typed into it); a clean one is
+    /// abandoned as an open one is, and a restart finishes the abandon if this one fails. Its
+    /// commits beyond base are the heal's own fix, so they do not keep it. When the copy cannot
+    /// be read nothing is abandoned and the row stays, so a restart decides again.
+    fn landing_stopped(
+        &self,
+        marker: CancelledHeal,
+        change_id: &str,
+        event: &LandingEvent,
+    ) -> Result<Option<Stopped>, String> {
+        let unsaved = matches!(event, LandingEvent::Ended { reason } if reason == UNSAVED_EDITS);
+        let copy = match &self.recovery {
+            Some(recovery) => recovery.change_copy(self.project(), change_id),
+            None => Err("the healer's working copies cannot be read".to_string()),
+        };
+        let copy = match copy {
+            Ok(copy) => copy,
+            Err(error) => {
+                log::error!(
+                    "supervision: reading the working copy of the cancelled {}: {error}",
+                    marker.heal.heal_id
+                );
+                return Ok(None);
+            }
+        };
+        if let Some(copy) = copy.filter(|copy| unsaved || !copy.clean) {
+            let kept = KeptCopy {
+                heal_id: marker.heal.heal_id.clone(),
+                working_copy: copy.name.clone(),
+                workflow: marker.heal.workflow.clone(),
+                run: copy.run.clone().unwrap_or_else(|| marker.heal.run.clone()),
+                why: CANCELLED_COPY.to_string(),
+                at: (self.clock)(),
+            };
+            self.store.commit(&[
+                HealOp::delete_heal(cancelled_key(&marker.heal.heal_id)),
+                HealOp::delete_heal(change_key(change_id)),
+                HealOp::put_heal(kept_key(&copy.name), kept.to_json()),
+            ])?;
+            return Ok(Some(Stopped::Kept(kept)));
+        }
+        let marker = CancelledHeal {
+            stage: CancelStage::Abandon,
+            ..marker
+        };
+        self.store.commit(&[HealOp::put_heal(
+            cancelled_key(&marker.heal.heal_id),
+            marker.to_json(),
+        )])?;
+        match self.finish_abandon(&marker) {
+            Ok(()) => Ok(Some(Stopped::Abandoned)),
+            Err(error) => {
+                log::error!(
+                    "supervision: abandoning the working copy of the cancelled {}: {error}",
+                    marker.heal.heal_id
+                );
+                Ok(None)
+            }
         }
     }
 
@@ -458,38 +543,6 @@ impl Coordinator {
             return Ok(recovered);
         }
         let project = self.project().to_string();
-
-        for marker in self.cancelled_rows()? {
-            match marker.stage {
-                CancelStage::Abandon => {
-                    let _guard = self.lock();
-                    match self.finish_abandon(&marker) {
-                        Ok(()) => recovered.abandoned.push(marker.heal.heal_id.clone()),
-                        Err(error) => log::error!(
-                            "supervision: abandoning the working copy of the cancelled {}: {error}",
-                            marker.heal.heal_id
-                        ),
-                    }
-                }
-                CancelStage::Landing => {
-                    let Some(change_id) = &marker.change_id else {
-                        continue;
-                    };
-                    let event = match self.seams.landing.change_now(&project, change_id) {
-                        Some(ChangeNow::Landed { commit }) => LandingEvent::Landed { commit },
-                        Some(ChangeNow::Abandoned) => LandingEvent::Ended {
-                            reason: LANDING_ABANDONED.into(),
-                        },
-                        // Open again: its landing stopped while no writer was live.
-                        Some(ChangeNow::Open) => LandingEvent::Ended {
-                            reason: "the change is no longer landing".into(),
-                        },
-                        _ => continue,
-                    };
-                    self.on_landing_event(change_id, &event)?;
-                }
-            }
-        }
 
         let heals: Vec<ActiveHeal> = {
             let _guard = self.lock();
@@ -574,8 +627,67 @@ impl Coordinator {
             }
         }
 
+        // After the heals: one whose run was cancelled while no writer was live left its row.
+        self.finish_cancelled(&project, &mut recovered)?;
         self.recover_copies(&project, &mut recovered)?;
         Ok(recovered)
+    }
+
+    /// After a restart: finishes what cancelled heals left. An unfinished abandon is finished; a
+    /// change left landing is decided by its state now, as its lost event would have decided it.
+    fn finish_cancelled(&self, project: &str, recovered: &mut Recovered) -> Result<(), String> {
+        for marker in self.cancelled_rows()? {
+            let heal_id = marker.heal.heal_id.clone();
+            match marker.stage {
+                CancelStage::Abandon => {
+                    let _guard = self.lock();
+                    match self.finish_abandon(&marker) {
+                        Ok(()) => recovered.abandoned.push(heal_id),
+                        Err(error) => log::error!(
+                            "supervision: abandoning the working copy of the cancelled {heal_id}: {error}"
+                        ),
+                    }
+                }
+                CancelStage::Landing => {
+                    let Some(change_id) = marker.change_id.clone() else {
+                        continue;
+                    };
+                    let stopped = || LandingEvent::Ended {
+                        reason: "the change is no longer landing".into(),
+                    };
+                    let event = match self.seams.landing.change_now(project, &change_id) {
+                        Some(ChangeNow::Landed { commit }) => LandingEvent::Landed { commit },
+                        Some(ChangeNow::Abandoned) => LandingEvent::Ended {
+                            reason: LANDING_ABANDONED.into(),
+                        },
+                        // Its landing stopped while no writer was live (refused, in conflict or
+                        // ended with no verdict, which leave the change `Requested`), or an
+                        // earlier process was landing it: no landing of it runs now, so none
+                        // will report its end. The working copy decides keep or abandon.
+                        Some(ChangeNow::Open) => stopped(),
+                        Some(ChangeNow::Requested)
+                            if self.seams.landing.landing_stopped(project, &change_id) =>
+                        {
+                            stopped()
+                        }
+                        // Still landing (queued, checking or waiting), or unknown: it keeps
+                        // landing and its event decides it.
+                        _ => continue,
+                    };
+                    let _guard = self.lock();
+                    // Read again under the lock: an event may have decided it meanwhile.
+                    let Some(marker) = self.landing_marker(&change_id)? else {
+                        continue;
+                    };
+                    match self.decide_cancelled(marker, &change_id, &event)?.1 {
+                        Some(Stopped::Abandoned) => recovered.abandoned.push(heal_id),
+                        Some(Stopped::Kept(kept)) => recovered.kept.push(kept),
+                        None => {}
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The healer's open working copies that no heal in progress or cancelled heal owns and no

@@ -47,6 +47,8 @@ pub(crate) struct FakeLanding {
     /// Whether the review row of the change was in the store at each landing request.
     pub(crate) review_row_at_land: Mutex<Vec<bool>>,
     pub(crate) now: Mutex<Option<ChangeNow>>,
+    /// A `Requested` change's landing has stopped: none of it runs in this process.
+    pub(crate) stopped: Mutex<bool>,
     pub(crate) reviews: Mutex<Vec<String>>,
     /// A heal run is going: a review started and has not ended.
     pub(crate) alive: Mutex<bool>,
@@ -90,6 +92,10 @@ impl HealLandingSeam for FakeLanding {
 
     fn change_now(&self, _: &str, _: &str) -> Option<ChangeNow> {
         self.now.lock().unwrap().clone()
+    }
+
+    fn landing_stopped(&self, _: &str, _: &str) -> bool {
+        *self.stopped.lock().unwrap()
     }
 
     fn review_again(&self, _: &str, heal: &ActiveHeal, change_id: &str) -> Result<(), String> {
