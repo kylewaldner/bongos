@@ -107,6 +107,15 @@ pub enum RefreshError {
     Ended,
 }
 
+/// What the last refresh that gave no new copy says, until a refresh succeeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefreshProblem {
+    /// GitHub could not be reached.
+    Offline,
+    /// A fetch failed.
+    Failed(RefreshError),
+}
+
 /// What a refresh gave.
 #[derive(Clone, Debug)]
 pub enum Refreshed {
@@ -172,6 +181,8 @@ pub enum PrSessionEvent {
     /// A refresh read GitHub and its copy was kept; sent after [`PrSessionEvent::Updated`]. A
     /// copy from the cache, a test or a write's in-place update does not send it.
     Fetched,
+    /// A refresh did not give a new copy; [`PrSession::problem`] says why.
+    RefreshFailed,
 }
 
 /// A refresh that callers can await together.
@@ -192,6 +203,7 @@ struct RunInputs {
     clock: Arc<dyn Clock>,
     cache_dir: PathBuf,
     previous: Option<Arc<PrData>>,
+    diff_base: DiffBase,
 }
 
 struct Fetched {
@@ -222,6 +234,10 @@ pub struct PrSession {
     /// The number of the run the copy comes from; a run with a lower number never replaces it.
     applied_run: u64,
     ended: bool,
+    /// What the last refresh that gave no new copy says; cleared by a refresh that succeeds.
+    problem: Option<RefreshProblem>,
+    /// What the file list is taken against.
+    diff_base: DiffBase,
 }
 
 impl EventEmitter<PrSessionEvent> for PrSession {}
@@ -265,6 +281,8 @@ impl PrSession {
             next_run: 0,
             applied_run: 0,
             ended: false,
+            problem: None,
+            diff_base: DiffBase::Own,
         }
     }
 
@@ -333,6 +351,29 @@ impl PrSession {
         cx.notify();
     }
 
+    /// Replaces the copy and sends the events of a refresh that found the head moved.
+    #[cfg(test)]
+    pub(crate) fn set_head_moved_for_test(
+        &mut self,
+        data: PrData,
+        moved: HeadMoved,
+        cx: &mut Context<Self>,
+    ) {
+        self.data = Some(Arc::new(data));
+        cx.emit(PrSessionEvent::HeadMoved(moved));
+        cx.emit(PrSessionEvent::Updated);
+        cx.emit(PrSessionEvent::Fetched);
+        cx.notify();
+    }
+
+    /// Records a refresh that gave no new copy, for tests of the views.
+    #[cfg(test)]
+    pub(crate) fn set_problem_for_test(&mut self, problem: RefreshProblem, cx: &mut Context<Self>) {
+        self.problem = Some(problem);
+        cx.emit(PrSessionEvent::RefreshFailed);
+        cx.notify();
+    }
+
     /// Puts `thread` in place of the thread with its id in the copy, as a write changed it.
     /// Gives whether the copy had that thread; the next refresh replaces the copy anyway.
     pub fn replace_thread(&mut self, thread: Thread, cx: &mut Context<Self>) -> bool {
@@ -366,6 +407,51 @@ impl PrSession {
         cx.emit(PrSessionEvent::Updated);
         cx.notify();
         true
+    }
+
+    /// What the last refresh that gave no new copy says, until a refresh succeeds.
+    pub fn problem(&self) -> Option<&RefreshProblem> {
+        self.problem.as_ref()
+    }
+
+    /// What the file list is taken against.
+    pub fn diff_base(&self) -> DiffBase {
+        self.diff_base
+    }
+
+    /// Takes the file list against `base` and fetches it again. Does nothing (and gives `None`)
+    /// when the list is against `base` already.
+    pub fn set_diff_base(&mut self, base: DiffBase, cx: &mut Context<Self>) -> Option<RefreshTask> {
+        if self.diff_base == base {
+            return None;
+        }
+        self.diff_base = base;
+        // A refresh that is fetching may list the files against the old base, so this one runs
+        // after it.
+        Some(self.refetch_after_write(cx))
+    }
+
+    /// Refreshes the copy when it is older than `max_age` by the session's clock, or when there
+    /// is none; joins the refresh that is already running. Gives `None` when the copy is fresh
+    /// enough and nothing runs.
+    pub fn refresh_if_older_than(
+        &mut self,
+        max_age: Duration,
+        cx: &mut Context<Self>,
+    ) -> Option<RefreshTask> {
+        if let Some(run) = self.running.as_ref().or(self.queued.as_ref()) {
+            return Some(run.task.clone());
+        }
+        let age = self.data.as_ref().map(|data| {
+            self.clock
+                .now()
+                .duration_since(data.fetched_at)
+                .unwrap_or_default()
+        });
+        match age {
+            Some(age) if age <= max_age => None,
+            _ => Some(self.start_run(cx)),
+        }
     }
 
     /// Refreshes the copy, or joins the refresh that is already running.
@@ -463,6 +549,7 @@ impl PrSession {
             clock: self.clock.clone(),
             cache_dir: self.cache_dir.clone(),
             previous: self.data.clone(),
+            diff_base: self.diff_base,
         })
     }
 
@@ -482,6 +569,7 @@ impl PrSession {
         match result {
             Ok(fetched) => {
                 let data = Arc::new(fetched.data);
+                self.problem = None;
                 if number > self.applied_run && !self.ended {
                     self.applied_run = number;
                     self.data = Some(data.clone());
@@ -494,13 +582,23 @@ impl PrSession {
                 }
                 Refreshed::Fresh(data)
             }
-            Err(Failure::Offline) => Refreshed::Offline {
-                cached: self.data.clone(),
-            },
-            Err(Failure::Error(error)) => Refreshed::Failed {
-                cached: self.data.clone(),
-                error,
-            },
+            Err(Failure::Offline) => {
+                self.problem = Some(RefreshProblem::Offline);
+                cx.emit(PrSessionEvent::RefreshFailed);
+                cx.notify();
+                Refreshed::Offline {
+                    cached: self.data.clone(),
+                }
+            }
+            Err(Failure::Error(error)) => {
+                self.problem = Some(RefreshProblem::Failed(error.clone()));
+                cx.emit(PrSessionEvent::RefreshFailed);
+                cx.notify();
+                Refreshed::Failed {
+                    cached: self.data.clone(),
+                    error,
+                }
+            }
         }
     }
 
@@ -550,9 +648,15 @@ async fn fetch_all(inputs: &RunInputs, cx: &mut AsyncApp) -> Result<Fetched, Fai
     let previous = inputs.previous.clone();
     let base = pr.base_ref.clone();
     let head = pr.head_oid.clone();
+    let diff_base = inputs.diff_base;
     let (files, head_moved) = cx
         .background_executor()
-        .spawn(async move { fetch_git(&objects, &key, repository, &base, &head, previous).await })
+        .spawn(async move {
+            fetch_git(
+                &objects, &key, repository, &base, &head, previous, diff_base,
+            )
+            .await
+        })
         .await?;
     Ok(Fetched {
         data: PrData {
@@ -575,25 +679,36 @@ async fn fetch_git(
     base: &RefName,
     head: &str,
     previous: Option<Arc<PrData>>,
+    diff_base: DiffBase,
 ) -> Result<(Vec<PrFile>, Option<HeadMoved>), Failure> {
     let store = objects
         .resolve_store(key, repository)
         .await
         .map_err(|error| failed(Fetch::Commits, error))?;
+    // The trunk is only fetched while the diff is against it.
+    let trunk = match diff_base {
+        DiffBase::Own => None,
+        DiffBase::Trunk => Some(
+            objects
+                .default_branch(&store)
+                .await
+                .map_err(|error| failed(Fetch::Commits, error))?,
+        ),
+    };
     let fetched = objects
         .fetch_pr(
             &store,
             key,
             FetchRequest {
                 base: base.as_str(),
-                trunk: None,
+                trunk: trunk.as_deref(),
                 expected_head: head,
             },
         )
         .await
         .map_err(|error| failed(Fetch::Commits, error))?;
     let files = objects
-        .pr_files(&store, key, DiffBase::Own)
+        .pr_files(&store, key, diff_base)
         .await
         .map_err(|error| failed(Fetch::Files, error))?;
     let head_moved = match previous {
@@ -769,7 +884,7 @@ pub struct ReviewStore {
 
 impl EventEmitter<ReviewStoreEvent> for ReviewStore {}
 
-struct GlobalReviewStore(Entity<ReviewStore>);
+pub(crate) struct GlobalReviewStore(pub(crate) Entity<ReviewStore>);
 
 impl Global for GlobalReviewStore {}
 
@@ -853,6 +968,15 @@ impl ReviewStore {
             .insert(entry.clone(), subscription);
         self.sessions.insert(entry, session.clone());
         Ok(session)
+    }
+
+    /// The copy of the pull request `key` of the task `task_id`, when its session exists and has
+    /// one. Makes no session.
+    pub fn session_data(&self, task_id: &str, key: &PrKey, cx: &App) -> Option<Arc<PrData>> {
+        self.sessions
+            .get(&(task_id.to_string(), key.clone()))?
+            .read(cx)
+            .data()
     }
 
     /// Replaces how snapshot files are written, so a test can make a write fail.

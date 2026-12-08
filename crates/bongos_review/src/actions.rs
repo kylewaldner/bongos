@@ -325,6 +325,29 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     );
 }
 
+/// Registers `review: refresh`: the off toast while `review.enabled` is false, else it refreshes
+/// the pull request of the active Review tab (joining a refresh that runs) and says why when the
+/// refresh gave no new copy.
+fn register_refresh(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &review::Refresh, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
+                let refreshed = view.update(cx, |view, cx| view.refresh(cx));
+                cx.spawn(async move |workspace, cx| {
+                    if let Some(message) = refreshed.await.message() {
+                        workspace
+                            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                            .ok();
+                    }
+                })
+                .detach();
+            }
+        },
+    );
+}
+
 /// Registers `review: toggle layout`: the off toast while `review.enabled` is false, else it flips
 /// the layout of the active Review tab, if the active item is one.
 fn register_toggle_layout(workspace: &mut Workspace) {
@@ -772,17 +795,44 @@ fn register_artifact_actions(workspace: &mut Workspace) {
     );
 }
 
+/// Registers the entry commands: `task: new review`, `review: start`, `review: open`,
+/// `review: exit`, `review: switch pr`, `review: diff against trunk` and `review: ask agent`. Each
+/// shows the off toast while `review.enabled` is false.
+fn register_entry_actions(workspace: &mut Workspace) {
+    fn register_entry<A: gpui::Action>(
+        workspace: &mut Workspace,
+        run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        workspace.register_action(
+            move |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
+                if !ReviewSettings::get_global(cx).enabled {
+                    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+                } else {
+                    run(workspace, window, cx);
+                }
+            },
+        );
+    }
+    register_entry::<task::NewReview>(workspace, crate::entry::ask_and_run);
+    register_entry::<review::Start>(workspace, crate::entry::start);
+    register_entry::<review::Open>(workspace, crate::entry::open);
+    register_entry::<review::Exit>(workspace, |workspace, window, cx| {
+        crate::entry::exit(workspace, window, cx);
+    });
+    register_entry::<review::SwitchPr>(workspace, crate::entry::switch_pr);
+    register_entry::<review::DiffAgainstTrunk>(workspace, |workspace, _, cx| {
+        crate::entry::diff_against_trunk(workspace, cx);
+    });
+    register_entry::<review::AskAgent>(workspace, |workspace, window, cx| {
+        crate::entry::ask_agent(workspace, window, cx);
+    });
+}
+
 /// Registers the handlers of the actions of Review mode on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_action::<task::NewReview>(workspace);
-    register_action::<review::Start>(workspace);
-    register_action::<review::Open>(workspace);
-    register_action::<review::Exit>(workspace);
+    register_entry_actions(workspace);
     register_run_workflow(workspace);
     register_artifact_actions(workspace);
-    register_action::<review::AskAgent>(workspace);
-    register_action::<review::SwitchPr>(workspace);
-    register_action::<review::DiffAgainstTrunk>(workspace);
     register_toggle_layout(workspace);
     register_viewed_and_editor(workspace);
     register_details_actions(workspace);
@@ -792,7 +842,7 @@ pub fn register(workspace: &mut Workspace) {
     register_action::<review::CancelInput>(workspace);
     register_post_note(workspace);
     register_submit(workspace);
-    register_action::<review::Refresh>(workspace);
+    register_refresh(workspace);
     register_toggle_file_tree(workspace);
     register_diff_actions(workspace);
     register_dump_state(workspace);

@@ -34,7 +34,8 @@ use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlo
 use editor::scroll::Autoscroll;
 use editor::{Anchor, MultiBufferSnapshot, SelectionEffects, ToPoint as _};
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, WeakEntity,
+    Window,
 };
 use language::Point;
 use multi_buffer::MultiBufferRow;
@@ -82,6 +83,15 @@ pub(crate) struct OpenInput {
     kind: InputKind,
     _subscription: Subscription,
 }
+
+/// What the diff tells its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffEvent {
+    /// The note or reply editor closed (saved, posted or cancelled).
+    InputClosed,
+}
+
+impl EventEmitter<DiffEvent> for DiffSurface {}
 
 /// The notes state of a diff surface.
 #[derive(Default)]
@@ -236,6 +246,11 @@ impl DiffSurface {
     /// How many note blocks are in the diff now (not counting an editor block).
     pub fn note_block_count(&self) -> usize {
         self.notes_ui.blocks.len()
+    }
+
+    /// Whether a note or reply editor is open: the diff must not be rebuilt under it.
+    pub fn has_open_input(&self) -> bool {
+        self.notes_ui.input.is_some()
     }
 
     /// The editor block that is open, if any.
@@ -760,6 +775,7 @@ impl DiffSurface {
         }
         let handle = gpui::Focusable::focus_handle(self, cx);
         window.focus(&handle, cx);
+        cx.emit(DiffEvent::InputClosed);
         cx.notify();
     }
 

@@ -318,9 +318,22 @@ impl GhStatusModel {
         status
     }
 
+    /// The app's status without making the model, or `None` when no call has finished.
+    pub fn current(cx: &App) -> Option<GhStatus> {
+        cx.try_global::<GlobalGhStatus>()?.0.read(cx).status
+    }
+
     /// The status, or `None` before any call has finished.
     pub fn status(&self) -> Option<GhStatus> {
         self.status
+    }
+
+    /// Says the CLI is in `status`, as a call that just finished would, for tests of the views.
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(&mut self, status: GhStatus, cx: &mut Context<Self>) {
+        self.checked = true;
+        let call = self.start_call();
+        self.finish_call(call, Some(status), cx);
     }
 
     fn start_call(&mut self) -> u64 {
