@@ -12,6 +12,7 @@ result = "fenced"
 
 [inputs]
 failure = { type = "text", from = "literal:(no failure was given)" }
+brief = { type = "text", from = "literal:(no brief was given)" }
 
 [defaults]
 agent = "claude"
