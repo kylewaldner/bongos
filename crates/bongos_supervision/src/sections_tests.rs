@@ -166,7 +166,7 @@ fn watcher_states_cover_muted_silent_failed_and_scripts() {
     assert_eq!(state("mine").state, WatcherState::Failed("exit 2".into()));
     assert_eq!(state("mine").source, WatcherSource::Script);
     assert!(!state("stall").enabled);
-    assert_eq!(sections.watchers.len(), 9);
+    assert_eq!(sections.watchers.len(), 10);
 
     with.host_silent = true;
     let silent = SupervisionSections::build(&with);
