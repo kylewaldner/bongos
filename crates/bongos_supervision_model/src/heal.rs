@@ -173,6 +173,10 @@ pub struct ActiveHeal {
     /// The failed node was rerun after the fix landed; the heal verifies the rerun.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun: Option<HealRerun>,
+    /// The key had recurred when the heal started (`bookkeeping::recurring`): its brief says so
+    /// and a landable result becomes a proposal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recurring: bool,
 }
 
 /// The rerun of a heal's failed node after its fix landed.

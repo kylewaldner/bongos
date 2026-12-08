@@ -389,6 +389,11 @@ fn push_section(lines: &mut Vec<String>, heading: &str, body: &[String]) {
     lines.extend(body.iter().cloned());
 }
 
+/// The text of one entry, as the file holds it.
+pub fn entry_text(entry: &NotesEntry) -> String {
+    entry_lines(entry).join("\n")
+}
+
 /// The text of the file. Deterministic.
 pub fn render(notes: &Notes) -> String {
     let mut lines = vec![format!("{TITLE} {}", one_line(&notes.workflow))];

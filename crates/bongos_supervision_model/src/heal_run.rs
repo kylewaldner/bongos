@@ -275,6 +275,8 @@ pub struct FixResult {
     pub reason: String,
     pub proposal: bool,
     pub proposal_why: Option<String>,
+    /// What the try learned so far, for a hand-off to a fresh healer; empty when it said nothing.
+    pub notes_so_far: Option<String>,
 }
 
 impl FixResult {
@@ -295,6 +297,11 @@ impl FixResult {
             proposal_why: value
                 .get("proposal_why")
                 .and_then(Value::as_str)
+                .map(str::to_string),
+            notes_so_far: value
+                .get("notes_so_far")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
                 .map(str::to_string),
         }
     }
@@ -381,19 +388,7 @@ pub fn read(state: &RunState) -> HealRunReading {
     let fix = last(state, &[FIX_NODE])
         .and_then(|finished| finished.result.as_ref())
         .map(FixResult::from_result);
-    let review = last(state, &REVIEW_NODES).map(|finished| {
-        let result = finished.result.clone().unwrap_or(Value::Null);
-        ReviewResult {
-            node: finished.key.node.clone(),
-            verdict: result
-                .get("verdict")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            findings: strings(result.get("findings")),
-            session: finished.session_id.clone(),
-        }
-    });
+    let review = last(state, &REVIEW_NODES).map(review_of);
     let check = last(state, &[CHECK_NODE])
         .and_then(|finished| finished.result.as_ref())
         .and_then(CheckOutput::from_result);
@@ -407,6 +402,43 @@ pub fn read(state: &RunState) -> HealRunReading {
         fix_rounds: count(&[FIX_NODE]),
         review_rounds: count(&REVIEW_NODES),
     }
+}
+
+fn review_of(finished: &FinishedNode) -> ReviewResult {
+    let result = finished.result.clone().unwrap_or(Value::Null);
+    ReviewResult {
+        node: finished.key.node.clone(),
+        verdict: result
+            .get("verdict")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        findings: strings(result.get("findings")),
+        session: finished.session_id.clone(),
+    }
+}
+
+/// Every `fix` result of the run, oldest first.
+pub fn fix_results(state: &RunState) -> Vec<FixResult> {
+    state
+        .finished
+        .iter()
+        .filter(|finished| finished.key.node == FIX_NODE && finished.succeeded())
+        .filter_map(|finished| finished.result.as_ref())
+        .map(FixResult::from_result)
+        .collect()
+}
+
+/// Every review of the run (either review node), oldest first.
+pub fn review_results(state: &RunState) -> Vec<ReviewResult> {
+    state
+        .finished
+        .iter()
+        .filter(|finished| {
+            REVIEW_NODES.contains(&finished.key.node.as_str()) && finished.succeeded()
+        })
+        .map(review_of)
+        .collect()
 }
 
 fn bound_used_up(node: &str) -> String {
