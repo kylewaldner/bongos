@@ -1843,6 +1843,45 @@ impl WorkflowEngine {
         })
     }
 
+    /// Reruns the failed `key` of `run` with its definition read fresh at `commit` (the project
+    /// layer of the run's task read from that commit, which the attempt records as its
+    /// `definition_commit`), keeping every other result. Refused for a run that is not Failed,
+    /// and, with the reason and the restart offer, when the new graph drops a completed node.
+    pub fn retry_fresh_at(
+        &self,
+        run: &RunId,
+        key: &NodeKey,
+        commit: &str,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.refuse_held_run(run)?;
+        let task_dirs = match self.run_task(run) {
+            Some((task_id, _, _)) => {
+                let tree = self.writes.tree(cx);
+                let task = tree.as_ref().and_then(|tree| tree.task_by_id(&task_id));
+                Some(self.dirs_at(task, Some(CommitId(commit.to_string())), cx)?)
+            }
+            None => None,
+        };
+        // Without a task the definition comes from `self.dirs`, not read at `commit`, so no
+        // commit is recorded for it.
+        let (dirs, commit) = match &task_dirs {
+            Some(task_dirs) => (
+                &task_dirs.dirs,
+                Some(
+                    task_dirs
+                        .commit
+                        .clone()
+                        .unwrap_or_else(|| commit.to_string()),
+                ),
+            ),
+            None => (&self.dirs, None),
+        };
+        self.act(cx, |lifecycle, _| {
+            lifecycle.retry_fresh_at(run, key.clone(), dirs, commit)
+        })
+    }
+
     pub fn restart(&self, run: &RunId, cx: &mut App) -> Result<RunId, Refusal> {
         self.refuse_held_run(run)?;
         let task_dirs = self.run_dirs(run, cx)?;

@@ -194,6 +194,7 @@ fn heal() -> ActiveHeal {
         edit_by: None,
         cause: None,
         landing: None,
+        rerun: None,
     }
 }
 

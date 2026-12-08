@@ -32,10 +32,10 @@ use crate::heal_starter::pass_limits;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal_triage::TriageOutcome;
 
-const KEY: &str = "definition:node output invalid:work";
-const CAUSE: &str = "the prompt never names the output field";
-const HEAL_RUN: &str = "heal-run-1";
-const CHANGE: &str = "change-7";
+pub(crate) const KEY: &str = "definition:node output invalid:work";
+pub(crate) const CAUSE: &str = "the prompt never names the output field";
+pub(crate) const HEAL_RUN: &str = "heal-run-1";
+pub(crate) const CHANGE: &str = "change-7";
 const DIGEST: &str = "digest-now";
 
 /// The landing seam: the run state a test drove, the change, and what landing was asked.
@@ -51,6 +51,8 @@ pub(crate) struct FakeLanding {
     /// A heal run is going: a review started and has not ended.
     pub(crate) alive: Mutex<bool>,
     pub(crate) store: Mutex<Option<Arc<FakeStore>>>,
+    /// The heal run that is going, for a wall-time end.
+    pub(crate) going: Mutex<Option<String>>,
 }
 
 impl HealLandingSeam for FakeLanding {
@@ -101,6 +103,10 @@ impl HealLandingSeam for FakeLanding {
 
     fn heal_run_alive(&self, _: &str, _: &str) -> bool {
         *self.alive.lock().unwrap()
+    }
+
+    fn heal_run_of(&self, _: &str, _: &str) -> Option<String> {
+        self.going.lock().unwrap().clone()
     }
 }
 
@@ -238,8 +244,11 @@ fn passing_tests() -> TestsReport {
 }
 
 /// A started heal of a definition failure of run `r1`, past triage.
-fn healing() -> (Fixture, String) {
+pub(crate) fn healing() -> (Fixture, String) {
     let fixture = Fixture::new();
+    // These tests are of the landing: with `rerun` off a landed fix ends the heal. The rerun
+    // that follows a landing is tested with it on.
+    *fixture.bounds.rerun.lock().unwrap() = false;
     *fixture.landing.store.lock().unwrap() = Some(fixture.store.clone());
     *fixture.landing.files.lock().unwrap() = vec!["workflows/build/work.md".into()];
     fixture.run(
@@ -261,7 +270,12 @@ fn healing() -> (Fixture, String) {
     (fixture, heal_id)
 }
 
-fn ended(fixture: &Fixture, heal_id: &str, state: RunState, limits: Vec<PassLimit>) -> HealEnd {
+pub(crate) fn ended(
+    fixture: &Fixture,
+    heal_id: &str,
+    state: RunState,
+    limits: Vec<PassLimit>,
+) -> HealEnd {
     *fixture.landing.record.lock().unwrap() = Some(HealRunRecord {
         state,
         pass_limits: limits,
@@ -273,7 +287,7 @@ fn ended(fixture: &Fixture, heal_id: &str, state: RunState, limits: Vec<PassLimi
         .unwrap()
 }
 
-fn shipping(safe: bool) -> (RunState, Vec<NodeKey>) {
+pub(crate) fn shipping(safe: bool) -> (RunState, Vec<NodeKey>) {
     drive(
         &pass_limits(2, 2, None),
         vec![
@@ -286,7 +300,7 @@ fn shipping(safe: bool) -> (RunState, Vec<NodeKey>) {
 }
 
 /// A heal whose landing was requested.
-fn requested(safe: bool) -> (Fixture, String) {
+pub(crate) fn requested(safe: bool) -> (Fixture, String) {
     let (fixture, heal_id) = healing();
     let (state, _) = shipping(safe);
     assert_eq!(
@@ -314,7 +328,7 @@ fn review_row(fixture: &Fixture) -> Option<HealReviewRow> {
         .ok()
 }
 
-fn log_rows(fixture: &Fixture) -> Vec<HealLogRow> {
+pub(crate) fn log_rows(fixture: &Fixture) -> Vec<HealLogRow> {
     fixture
         .store
         .scan(HEAL_NAMESPACE, LOG_PREFIX)
@@ -324,11 +338,11 @@ fn log_rows(fixture: &Fixture) -> Vec<HealLogRow> {
         .collect()
 }
 
-fn told(fixture: &Fixture) -> Vec<String> {
+pub(crate) fn told(fixture: &Fixture) -> Vec<String> {
     fixture.recorder.told.lock().unwrap().clone()
 }
 
-fn event(fixture: &Fixture, event: LandingEvent) -> HealEnd {
+pub(crate) fn event(fixture: &Fixture, event: LandingEvent) -> HealEnd {
     fixture
         .coordinator
         .on_landing_event(CHANGE, &event)

@@ -4169,6 +4169,25 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Reruns the failed `key` of `run` on the definition read fresh from `dirs`, whose project
+    /// layer was read at `commit`: a [`Self::retry`] with `fresh_definition` and an explicit
+    /// commit, which the attempt records as its `definition_commit`. Every other result is kept.
+    /// Only a run that is still Failed is rerun; one whose new graph drops a completed node is
+    /// refused with the reason and the restart offer (`workflow: restart`).
+    pub fn retry_fresh_at(
+        &mut self,
+        run: &str,
+        key: NodeKey,
+        dirs: &LayerDirs,
+        commit: Option<String>,
+    ) -> Result<(), Refusal> {
+        let status = self.status_of(run)?;
+        if status != RunStatus::Failed {
+            return Err(wrong_state(status, "rerun a step of"));
+        }
+        self.retry(run, Some(key), true, dirs, commit)
+    }
+
     /// Starts `run` over as a new attempt: the latest definition, a fresh run worktree and
     /// branch, the same todo and inputs, and no earlier results. An attempt still active is
     /// cancelled first; earlier attempts stay on disk. The run keeps its id and its one record.

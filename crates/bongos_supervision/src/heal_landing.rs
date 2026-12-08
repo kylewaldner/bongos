@@ -10,8 +10,8 @@
 //!   proposal (`kind = proposal`, landing requested, waiting for a person) and the failed run
 //!   stays failed. A fix denied a permission ends "escalated: permission denied" with the denial
 //!   quoted as the runner recorded it, and is never retried with a wider permission.
-//! - Landing events are decided once each and recorded on the heal's row: `Landed` ends the
-//!   heal (no rerun yet); `Refused` by `compatibility-mark` is requested once more without the
+//! - Landing events are decided once each and recorded on the heal's row: `Landed` reruns the
+//!   failed node (see [`crate::heal_rerun`]); `Refused` by `compatibility-mark` is requested once more without the
 //!   mark, any other `Refused` escalates and leaves a proposal; `Waiting` gets a new review while
 //!   review rounds remain, else stays a proposal; `Conflict` escalates and keeps the working copy
 //!   as a proposal; `Ended` escalates, marks the change a proposal and abandons the working copy.
@@ -79,6 +79,8 @@ pub trait HealLandingSeam: Send + Sync {
     -> Result<(), String>;
     /// Whether a heal run of heal `heal_id` is going.
     fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool;
+    /// The heal run of heal `heal_id` that is going, if any (the one a wall-time end cancels).
+    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String>;
 }
 
 /// Landing is not wired: every call fails, so a heal that reaches it escalates.
@@ -108,6 +110,10 @@ impl HealLandingSeam for NoLanding {
     fn heal_run_alive(&self, _: &str, _: &str) -> bool {
         false
     }
+
+    fn heal_run_of(&self, _: &str, _: &str) -> Option<String> {
+        None
+    }
 }
 
 /// How a heal went past triage.
@@ -129,9 +135,26 @@ pub enum HealEnd {
     },
     /// The event changed nothing (already decided, or not one the heal acts on).
     Unchanged,
-    /// The fix landed; the heal ended.
+    /// The fix landed and the heal ended with no rerun (`rerun` is off).
     Landed {
         commit: String,
+    },
+    /// The fix landed and the failed node reruns on `commit`; the heal verifies the rerun.
+    Rerunning {
+        commit: String,
+    },
+    /// The fix landed but the run's lane may not take it yet: the heal ended, and the rollout
+    /// that applies `commit` reruns the node.
+    AwaitingRollout {
+        commit: String,
+    },
+    /// The rerun succeeded: the heal ended healed.
+    Healed {
+        commit: String,
+    },
+    /// The heal ran past its wall time: its run was cancelled and its working copy kept.
+    TimedOut {
+        working_copy: String,
     },
     /// The heal ended with a change left for a person (`None` when nothing was changed).
     Proposal {
@@ -152,6 +175,9 @@ impl HealEnd {
         matches!(
             self,
             Self::Landed { .. }
+                | Self::AwaitingRollout { .. }
+                | Self::Healed { .. }
+                | Self::TimedOut { .. }
                 | Self::Proposal { .. }
                 | Self::Escalated { .. }
                 | Self::Refused { .. }
@@ -270,11 +296,9 @@ impl Coordinator {
         self.after(heal_id, end)
     }
 
-    /// Ends the heal in the coordinator's books once `end` ended it.
+    /// Ends the heal in the coordinator's books once `end` ended it. (A landed fix was counted
+    /// when its event was decided.)
     pub(crate) fn after(&self, heal_id: &str, end: HealEnd) -> Result<Option<HealEnd>, String> {
-        if let HealEnd::Landed { .. } = end {
-            self.fix_landed(heal_id)?;
-        }
         if end.ended() {
             self.heal_ended(heal_id)?;
         }
@@ -605,14 +629,45 @@ impl Coordinator {
         }]);
     }
 
-    /// The heal's row in the log.
+    /// Tells the person in the inbox that the workflow of `heal` is not healed, with the text
+    /// of the heal's log row `row` and `extra` after it.
+    pub(crate) fn tell_person_row(
+        &self,
+        heal: &ActiveHeal,
+        summary: &str,
+        row: &HealLogRow,
+        extra: &str,
+    ) {
+        self.notify(vec![InboxAlert {
+            kind: INBOX_KIND,
+            target: format!("run:{}", heal.run),
+            summary: format!("{} is not healed: {summary}", heal.workflow),
+            body: format!("{}{extra}", row.text()),
+            at: (self.clock)(),
+        }]);
+    }
+
+    /// The heal's row in the log, written.
     pub(crate) fn end_row(
         &self,
         heal: &ActiveHeal,
         outcome: &str,
         change_id: Option<&str>,
         commit: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<HealLogRow, String> {
+        let (op, row) = self.end_row_op(heal, outcome, change_id, commit);
+        self.store.commit(&[op])?;
+        Ok(row)
+    }
+
+    /// The heal's row in the log and the write of it, for a caller that commits it with more.
+    pub(crate) fn end_row_op(
+        &self,
+        heal: &ActiveHeal,
+        outcome: &str,
+        change_id: Option<&str>,
+        commit: Option<String>,
+    ) -> (HealOp, HealLogRow) {
         let landing = heal.landing.clone().unwrap_or_default();
         let row = HealLogRow {
             at: (self.clock)(),
@@ -633,9 +688,9 @@ impl Coordinator {
             fix_rounds: landing.fix_rounds,
             review_rounds: landing.review_rounds,
         };
-        self.store.commit(&[HealOp::put_heal(
-            log_key(self.next_log_number()),
-            row.to_json(),
-        )])
+        (
+            HealOp::put_heal(log_key(self.next_log_number()), row.to_json()),
+            row,
+        )
     }
 }

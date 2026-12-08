@@ -22,11 +22,13 @@
 //!    row, an admitted one is counted and recorded as the workflow's heal.
 //!
 //! When a heal ends, the alerts it muted are shown again and the next queued item is released.
+//! A landed fix reruns the failed node and the heal verifies the rerun (see
+//! [`crate::heal_rerun`]); a heal past its wall time is cancelled.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, admit};
+use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, Reason, admit};
 use bongos_supervision_model::heal::{
     ACTIVE_PREFIX, ActiveHeal, COUNT_PREFIX, ENDED_PREFIX, HealLine, HealLogRow, HealNow,
     LINE_PREFIX, NEXT_KEY, PAUSED_KEY, QUEUE_PREFIX, QueueItem, RUN_PREFIX, RunSwitch,
@@ -87,6 +89,8 @@ struct Input<'a> {
     /// The person whose yes lets this heal edit although the failure is not of the definition
     /// class.
     edit_by: Option<String>,
+    /// The log row text of the heal whose rerun failed with this trigger, for the person.
+    heal_row: Option<String>,
 }
 
 /// What the coordinator calls out to, and its clock.
@@ -105,6 +109,10 @@ pub struct CoordinatorSeams {
     pub copies: Arc<dyn HealWorkingCopies>,
     /// What a heal run did, its change and the change's landing, once triage sent it to fix.
     pub landing: Arc<dyn crate::heal_landing::HealLandingSeam>,
+    /// Which commit a healed run's lane may take now.
+    pub roll: Arc<dyn crate::heal_rerun::HealRoll>,
+    /// Reruns a healed run's failed node on a fresh definition.
+    pub rerun: Arc<dyn crate::heal_rerun::HealRerunEngine>,
     /// Whether `supervision.enabled` is on.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -292,6 +300,7 @@ impl Coordinator {
             key: row.line.key.clone(),
             row: Some(row),
             edit_by: None,
+            heal_row: None,
         })
     }
 
@@ -342,6 +351,7 @@ impl Coordinator {
             key,
             row: None,
             edit_by,
+            heal_row: None,
         })
     }
 
@@ -416,6 +426,18 @@ impl Coordinator {
             return Ok(Outcome::Shown);
         }
 
+        let workflow = facts.workflow.clone();
+        if let Some(active) = state.active.get(&workflow)
+            && active.rerun.is_some()
+            && active.run == input.run
+            && input.trigger == Trigger::Failure
+        {
+            // The rerun of a landed fix failed: verify ends the heal, then decides the failure.
+            // This comes before the healing-on and paused gates so a heal in verify always ends,
+            // even when a person paused healing or turned it off for the run meanwhile.
+            return self.rerun_failed(active.clone(), input, now);
+        }
+
         if !now_trigger && !state.healing_on(&input.run, &facts, enabled) {
             return Ok(Outcome::Ignored);
         }
@@ -423,7 +445,6 @@ impl Coordinator {
             return Ok(Outcome::Ignored);
         }
 
-        let workflow = facts.workflow.clone();
         if let Some(active) = state.active.get(&workflow) {
             if active.run == input.run && active.key == input.key && !now_trigger {
                 let mut active = active.clone();
@@ -463,6 +484,47 @@ impl Coordinator {
         self.admit_and_start(&input, &facts, &state, now, ops)
     }
 
+    /// The rerun of `heal`'s landed fix failed with `input`: the heal ends (its log row says
+    /// how), then the failure is decided as a new trigger. The same key meets the streak the
+    /// landed fix counted, so at `same_key_limit` healing ends for the run and it goes to the
+    /// person with the heal's row; another key is a new trigger under the bounds. When no new
+    /// heal of the workflow started, the next item of its queue is released.
+    fn rerun_failed(
+        &self,
+        heal: ActiveHeal,
+        input: Input<'_>,
+        now: Timestamp,
+    ) -> Result<Outcome, String> {
+        let why = if input.key == heal.key {
+            "escalated: the rerun failed with the same key".to_string()
+        } else {
+            format!(
+                "escalated: the rerun failed with another key: {}",
+                input.key
+            )
+        };
+        let change_id = heal
+            .landing
+            .as_ref()
+            .map(|landing| landing.change_id.clone())
+            .filter(|id| !id.is_empty());
+        let commit = heal.rerun.as_ref().map(|rerun| rerun.commit.clone());
+        let (op, row) = self.end_row_op(&heal, &why, change_id.as_deref(), commit);
+        let state = State::load(self.store.as_ref())?;
+        let mut ops = self.end_ops(&state, &heal, now)?;
+        ops.push(op);
+        self.store.commit(&ops)?;
+        let outcome = self.decide(Input {
+            heal_row: Some(row.text()),
+            ..input
+        })?;
+        let state = State::load(self.store.as_ref())?;
+        if !state.paused && !state.active.contains_key(&heal.workflow) {
+            self.release_next(&state, &heal.workflow, now, Vec::new())?;
+        }
+        Ok(outcome)
+    }
+
     /// Admits the trigger and starts the workflow's heal, or hands it to the person; `ops` are
     /// the writes the caller already decided, committed in the same transaction.
     fn admit_and_start(
@@ -481,6 +543,14 @@ impl Coordinator {
         };
         let rows = state.job_rows(&facts.job);
         if let Admission::Refuse(reason) = admit(&facts.job, &input.key, &rows, &limits) {
+            if let Reason::SameKey { .. } = reason {
+                // A fix that reproduces its key ends healing for the run: its later alerts are
+                // only shown (until a person turns healing on for it again).
+                ops.push(HealOp::put_heal(
+                    run_key(&input.run),
+                    RunSwitch { on: false }.to_json(),
+                ));
+            }
             let reason = reason.to_string();
             self.refuse(input, facts, &reason, now, &mut ops, &mut notices);
             self.store.commit(&ops)?;
@@ -505,6 +575,7 @@ impl Coordinator {
             edit_by: input.edit_by.clone(),
             cause: None,
             landing: None,
+            rerun: None,
         };
         let mut line = state
             .lines
@@ -602,7 +673,10 @@ impl Coordinator {
             kind: INBOX_KIND,
             target: format!("run:{}", input.run),
             summary: format!("{} is not healed: {reason}", facts.workflow),
-            body: format!("{} ({}): {reason}", facts.workflow, input.key),
+            body: match &input.heal_row {
+                Some(text) => format!("{} ({}): {reason}\n\n{text}", facts.workflow, input.key),
+                None => format!("{} ({}): {reason}", facts.workflow, input.key),
+            },
             at: now,
         });
     }
@@ -668,6 +742,11 @@ impl Coordinator {
     /// `heal: now` heal is counted now (its count and the ledger's with it).
     pub fn fix_landed(&self, heal_id: &str) -> Result<(), String> {
         let _guard = self.lock();
+        self.fix_landed_locked(heal_id)
+    }
+
+    /// [`Self::fix_landed`] with the pass lock held.
+    pub(crate) fn fix_landed_locked(&self, heal_id: &str) -> Result<(), String> {
         let state = State::load(self.store.as_ref())?;
         let Some(heal) = state.active.values().find(|heal| heal.heal_id == heal_id) else {
             return Ok(());
@@ -698,6 +777,11 @@ impl Coordinator {
     /// its workflow is released (decided like a new trigger).
     pub fn heal_ended(&self, heal_id: &str) -> Result<Option<Outcome>, String> {
         let _guard = self.lock();
+        self.heal_ended_locked(heal_id)
+    }
+
+    /// [`Self::heal_ended`] with the pass lock held.
+    pub(crate) fn heal_ended_locked(&self, heal_id: &str) -> Result<Option<Outcome>, String> {
         let now = (self.clock)();
         let state = State::load(self.store.as_ref())?;
         let Some(heal) = state
@@ -708,6 +792,26 @@ impl Coordinator {
         else {
             return Ok(None);
         };
+        let ops = self.end_ops(&state, &heal, now)?;
+        if state.paused {
+            // `heal: resume` releases what waits.
+            self.store.commit(&ops)?;
+            return Ok(Some(Outcome::Ignored));
+        }
+        let mut state = state;
+        state.active.remove(&heal.workflow);
+        Ok(Some(self.release_next(&state, &heal.workflow, now, ops)?))
+    }
+
+    /// The writes that end `heal`, whatever the end: its row goes (so its wall-time timer
+    /// stops and its workflow's queue may move), its line records the end, the alerts it muted
+    /// are shown again, and what [`Self::notes_at_end`] files.
+    pub(crate) fn end_ops(
+        &self,
+        state: &State,
+        heal: &ActiveHeal,
+        now: Timestamp,
+    ) -> Result<Vec<HealOp>, String> {
         let mut ops = vec![HealOp::delete_heal(active_key(&heal.workflow))];
         let mut line = state.lines.get(&heal.workflow).cloned().unwrap_or_default();
         line.last_heal = Some(now);
@@ -726,14 +830,14 @@ impl Coordinator {
                 ops.push(HealOp::put_alert(key, row.to_json()));
             }
         }
-        if state.paused {
-            // `heal: resume` releases what waits.
-            self.store.commit(&ops)?;
-            return Ok(Some(Outcome::Ignored));
-        }
-        let mut state = state;
-        state.active.remove(&heal.workflow);
-        Ok(Some(self.release_next(&state, &heal.workflow, now, ops)?))
+        ops.extend(self.notes_at_end(heal));
+        Ok(ops)
+    }
+
+    /// The one place every heal end passes through, in the end's transaction: where the notes
+    /// of what the heal learned are to be filed. It files nothing yet.
+    pub(crate) fn notes_at_end(&self, _heal: &ActiveHeal) -> Vec<HealOp> {
+        Vec::new()
     }
 
     /// Releases the first queued item of `workflow` (decided like a new trigger), committing
@@ -765,6 +869,7 @@ impl Coordinator {
             key: item.key,
             row: None,
             edit_by: item.edit_by,
+            heal_row: None,
         };
         self.admit_and_start(&input, &facts, state, now, ops)
     }
