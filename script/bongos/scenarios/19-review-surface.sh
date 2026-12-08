@@ -309,12 +309,22 @@ KT
   src add -A
   src commit -q -m "round invoice totals half-even"
 
+  # #421 (a draft above #418) and #405 (on main), which the picker lists.
+  src checkout -q -b invoice-rounding-3
+  printf '// prints the rounding mode in the footer\n' >>"$main_dir/InvoiceTotals.kt"
+  src add -A
+  src commit -q -m "show the rounding mode"
+  src checkout -q -b tax-rounding main
+  printf '// tax rounds per line for EU invoices\n' >>"$main_dir/InvoiceRounding.kt"
+  src add -A
+  src commit -q -m "round tax per line"
   git init -q -b main --bare "$FAKE_GH_SRC/acme/billing.git"
   git -C "$FAKE_GH_SRC/acme/billing.git" config uploadpack.allowFilter true
   git -C "$FAKE_GH_SRC/acme/billing.git" config uploadpack.allowAnySHA1InWant true
   ln -s billing.git "$FAKE_GH_SRC/acme/billing"
   src push -q "$FAKE_GH_SRC/acme/billing.git" main invoice-rounding-1 invoice-rounding-2
-  src push -q "$FAKE_GH_SRC/acme/billing.git" invoice-rounding-1:refs/pull/412/head invoice-rounding-2:refs/pull/418/head
+  src push -q "$FAKE_GH_SRC/acme/billing.git" invoice-rounding-3 tax-rounding
+  src push -q "$FAKE_GH_SRC/acme/billing.git" invoice-rounding-1:refs/pull/412/head invoice-rounding-2:refs/pull/418/head invoice-rounding-3:refs/pull/421/head tax-rounding:refs/pull/405/head
   # The project's repository names the remote by a path that ends in acme/billing, as GitHub's does.
   git clone -q "$FAKE_GH_SRC/acme/billing" "$REPO"
 }
@@ -784,6 +794,15 @@ open(path, "w").write(text)
 PY
 }
 
+# Opens #<$1> in the tab through the picker, so the picker has its title, branch and checks.
+visit_pr() {
+  act keys ctrl+c r p
+  act type_text "$1"
+  act keys Return
+  wait_dump "visit-$1" "^pr: acme/billing#$1\$" 60
+  wait_dump "visit-$1" "^top bar number: #$1\$" 60
+}
+
 # The four pull requests of the task, as a task of a stack has them.
 give_task_four_prs() {
   python3 -I -c 'import sys
@@ -839,6 +858,10 @@ hide_notes_md
 wait_dump locked '^artifact: notes.md .*locked'
 # The workflow reads the task's one pull request: the task has four only once it has run.
 give_task_four_prs "$TASK_TOML"
+sleep 2
+for number in 412 421 405 418; do
+  visit_pr "$number"
+done
 palette "workspace: clear all notifications"
 click_px 100 187
 wait_dump designfile '^selected file: '

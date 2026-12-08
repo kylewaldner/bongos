@@ -106,10 +106,20 @@ def first_line(text):
     return (text.strip().splitlines() or [""])[0]
 
 
-def comment(cid, author, body, days, viewer=False):
+HUNK_HEAD = ("@@ -14,3 +14,%d @@ object InvoiceRounding\n"
+             "     fun total(lines: List<Line>): Money {\n"
+             "         val sum = lines.fold(Money.ZERO) { acc, l -> acc + l.amount }\n")
+# What GitHub quotes with a thread: the hunk up to the commented line.
+HUNK_REMOVED = (HUNK_HEAD % 3) + "-        return sum.round(RoundingMode.HALF_UP)"
+HUNK_ADDED = ((HUNK_HEAD % 4) + "-        return sum.round(RoundingMode.HALF_UP)\n"
+              "+        // spec 4.2: invoice totals round half-even\n"
+              "+        return sum.round(RoundingMode.HALF_EVEN)")
+
+
+def comment(cid, author, body, days, viewer=False, hunk="@@ -1,1 +1,1 @@\n+"):
     return {"id": cid, "author": {"login": author}, "body": body, "createdAt": ago(days),
             "url": "%s/pull/418#discussion_%s" % (BASE_URL, cid), "viewerDidAuthor": viewer,
-            "diffHunk": "@@ -14,4 +14,5 @@ object InvoiceRounding"}
+            "diffHunk": hunk}
 
 
 def thread(tid, path, line, original, side, resolved, outdated, comments):
@@ -123,10 +133,11 @@ def threads_418(state):
     totals = "billing/src/main/kotlin/com/acme/billing/InvoiceTotals.kt"
     threads = [
         thread("PRRT_outdated", ROUNDING, None, 16, "LEFT", False, True,
-               [comment("c1", "Priya", "use banker's rounding here, the ledger does", 3)]),
+               [comment("c1", "Priya", "use banker's rounding here, the ledger does", 3,
+                        hunk=HUNK_REMOVED)]),
         thread("PRRT_open", ROUNDING, 17, 17, "RIGHT", False, False,
-               [comment("c2", "Jonas", "does this cover tax lines too?", 2),
-                comment("c3", "Mara", "checking, one moment", 1)]),
+               [comment("c2", "Jonas", "does this cover tax lines too?", 2, hunk=HUNK_ADDED),
+                comment("c3", "Mara", "checking, one moment", 1, hunk=HUNK_ADDED)]),
         thread("PRRT_resolved_test", tests, 22, 22, "RIGHT", True, False,
                [comment("c4", "Jonas", "add a half-odd case", 3)]),
         thread("PRRT_resolved_totals", totals, 12, 12, "RIGHT", True, False,
