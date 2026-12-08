@@ -20,6 +20,10 @@ pub struct RunFacts {
     pub prerequisite_only: bool,
     /// The key of the run's failure, for `heal: now`.
     pub failure_key: Option<String>,
+    /// The engine's class of the run's failure; `None` when the run has none.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
+    /// The target the run is parked on when its only attention is a prerequisite wait.
+    pub waits_on: Option<String>,
 }
 
 /// Looks up a run.
