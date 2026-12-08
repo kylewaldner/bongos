@@ -229,6 +229,8 @@ pub enum HostAction {
     Bounded,
     /// Starting a host failed.
     Failed,
+    /// The writer was drained or quit; the timer pass wrote nothing.
+    Sealed,
 }
 
 /// Writes one project's snapshots and keeps its watcher host running.
@@ -247,6 +249,8 @@ pub struct SnapshotWriter {
     bound_alerted: bool,
     /// The `live` of the last snapshot written.
     last_live: bool,
+    /// A drain or a quit wrote the last snapshot: timer passes write nothing until `start`.
+    sealed: bool,
 }
 
 impl SnapshotWriter {
@@ -262,6 +266,7 @@ impl SnapshotWriter {
             restarts: VecDeque::new(),
             bound_alerted: false,
             last_live: false,
+            sealed: false,
         }
     }
 
@@ -310,6 +315,7 @@ impl SnapshotWriter {
     /// This process became the writer: the first snapshot, then a live host adopted, or one
     /// started when work is live.
     pub fn start(&mut self, observed: &Observed, now: Timestamp) -> Result<HostAction, PassError> {
+        self.sealed = false;
         let live = observed.is_live();
         self.write(&self.snapshot(observed, now, live, None))?;
         Ok(self.keep_host(live, false, now))
@@ -317,7 +323,12 @@ impl SnapshotWriter {
 
     /// One timer pass: the snapshot, then the host checked (and restarted when it died while
     /// work was live).
+    /// A pass that comes after a drain or a quit writes nothing, so it cannot overwrite their
+    /// snapshot.
     pub fn tick(&mut self, observed: &Observed, now: Timestamp) -> Result<HostAction, PassError> {
+        if self.sealed {
+            return Ok(HostAction::Sealed);
+        }
         let was_live = self.last_live;
         let live = observed.is_live();
         self.write(&self.snapshot(observed, now, live, None))?;
@@ -328,6 +339,7 @@ impl SnapshotWriter {
     /// `handover` mark, naming the process `state/host.json` says the writer moves to. The host
     /// is left running.
     pub fn drain(&mut self, observed: &Observed, now: Timestamp) -> Result<Snapshot, PassError> {
+        self.sealed = true;
         let handover = self.moving_to(now);
         let snapshot = self.snapshot(observed, now, observed.is_live(), handover);
         self.write(&snapshot)?;
@@ -337,6 +349,7 @@ impl SnapshotWriter {
     /// A clean quit: the last snapshot, with `live: false`, so the host leaves after
     /// `supervision.watch.linger_minutes`.
     pub fn quit(&mut self, observed: &Observed, now: Timestamp) -> Result<(), PassError> {
+        self.sealed = true;
         self.write(&self.snapshot(observed, now, false, None))
     }
 

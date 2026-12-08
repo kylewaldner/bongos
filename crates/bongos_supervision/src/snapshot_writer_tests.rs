@@ -727,3 +727,50 @@ fn the_participant_does_nothing_while_supervision_is_off(cx: &mut TestAppContext
     assert!(!fixture.paths.dir.exists(), "not even the folder");
     assert_eq!(fixture.spawn_count(), 0, "no host started");
 }
+
+#[test]
+fn a_timer_pass_after_a_drain_keeps_the_handover_mark() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    writer.start(&live_run(), T0).unwrap();
+    fixture.record_moving();
+    writer.drain(&live_run(), T0 + MINUTE).unwrap();
+    assert_eq!(
+        writer.tick(&live_run(), T0 + 2 * MINUTE).unwrap(),
+        HostAction::Sealed
+    );
+    let snapshot = fixture.snapshot();
+    assert_eq!(snapshot.at, T0 + MINUTE);
+    assert_eq!(
+        snapshot.handover.expect("the handover mark").to_pid,
+        NEXT_WRITER_PID
+    );
+}
+
+#[test]
+fn a_timer_pass_after_a_quit_keeps_live_false() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    writer.start(&live_run(), T0).unwrap();
+    writer.quit(&live_run(), T0 + MINUTE).unwrap();
+    assert_eq!(
+        writer.tick(&live_run(), T0 + 2 * MINUTE).unwrap(),
+        HostAction::Sealed
+    );
+    let snapshot = fixture.snapshot();
+    assert!(!snapshot.live);
+    assert_eq!(snapshot.at, T0 + MINUTE);
+}
+
+#[test]
+fn timer_passes_write_again_after_an_undrain() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    writer.start(&live_run(), T0).unwrap();
+    fixture.record_moving();
+    writer.drain(&live_run(), T0 + MINUTE).unwrap();
+    writer.start(&live_run(), T0 + 2 * MINUTE).unwrap();
+    assert_eq!(fixture.snapshot().handover, None);
+    writer.tick(&live_run(), T0 + 3 * MINUTE).unwrap();
+    assert_eq!(fixture.snapshot().at, T0 + 3 * MINUTE);
+}

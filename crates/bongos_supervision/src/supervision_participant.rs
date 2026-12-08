@@ -133,9 +133,6 @@ impl SupervisionParticipant {
     pub fn quit_all(&self, cx: &mut App) {
         quit_all(&self.inner, cx);
     }
-
-    /// Stops the alert router of `project` at a drain; the router arrives with a later change.
-    fn drain_router(&self, _project: &str, _cx: &mut App) {}
 }
 
 fn enabled(cx: &App) -> bool {
@@ -273,7 +270,6 @@ impl WriterParticipant for SupervisionParticipant {
             entry.drained = true;
             entry.writer.clone()
         };
-        self.drain_router(project, cx);
         if !enabled(cx) {
             return Task::ready(());
         }
