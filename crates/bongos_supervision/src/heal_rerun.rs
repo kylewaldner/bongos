@@ -20,8 +20,6 @@
 //! Every end releases the workflow's queue, and with the heal's row gone its wall-time timer
 //! stops: [`Coordinator::next_deadline`] is the timer, read from the rows.
 
-use std::sync::Arc;
-
 use bongos_supervision_model::heal::{
     ActiveHeal, HealRerun, KeptCopy, STREAK_PREFIX, active_key, kept_key, streak_key,
 };
@@ -41,40 +39,13 @@ pub enum RerunCommit {
     Wait(String),
 }
 
-/// The roll coordinator's answer for a rerun.
+/// The roll coordinator's answer for a rerun (see `roll_coordinator`).
 pub trait HealRoll: Send + Sync {
     /// The commit the job of `lane` may be rerun on now; `None` for a hand-started run, which
     /// takes master.
     fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit;
     /// Whether `commit` includes the commit `landed` (it is `landed` or comes after it).
     fn includes(&self, project: &str, commit: &str, landed: &str) -> bool;
-}
-
-/// Allows master to every lane: until per-lane pickup decides, a rerun takes the project's
-/// verified master, which includes every landed fix (landing is linear on master).
-pub struct MasterRoll {
-    master: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
-}
-
-impl MasterRoll {
-    /// Over `master`, which reads a project's verified master commit.
-    pub fn new(master: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) -> Self {
-        Self { master }
-    }
-}
-
-impl HealRoll for MasterRoll {
-    fn commit_for_rerun(&self, project: &str, _lane: Option<&str>) -> RerunCommit {
-        match (self.master)(project) {
-            Some(master) => RerunCommit::Use(master),
-            None => RerunCommit::Wait("the project's master commit cannot be read".into()),
-        }
-    }
-
-    fn includes(&self, _project: &str, _commit: &str, _landed: &str) -> bool {
-        // Master was read after the fix landed on it.
-        true
-    }
 }
 
 /// Why the engine refused a rerun.

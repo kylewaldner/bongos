@@ -44,7 +44,7 @@ use bongos_workflow_model::record::{EndState, StartedBy};
 use bongos_workflow_model::{EnvEdit, UnattendedChoice, UnattendedSource};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::adopt::LeftWork;
@@ -540,6 +540,30 @@ pub trait JobDefinitionPolicy {
 pub struct VerifiedCommitPolicy;
 
 impl JobDefinitionPolicy for VerifiedCommitPolicy {}
+
+#[derive(Clone)]
+struct PolicyGlobal(Rc<dyn JobDefinitionPolicy>);
+
+impl Global for PolicyGlobal {}
+
+/// The definition policy the app's lanes are made with.
+pub struct JobDefinitionPolicies;
+
+impl JobDefinitionPolicies {
+    /// Replaces the policy of the lanes made from now on; the default is
+    /// [`VerifiedCommitPolicy`].
+    pub fn set(policy: Rc<dyn JobDefinitionPolicy>, cx: &mut App) {
+        cx.set_global(PolicyGlobal(policy));
+    }
+
+    /// The policy set, or [`VerifiedCommitPolicy`].
+    pub fn current(cx: &App) -> Rc<dyn JobDefinitionPolicy> {
+        match cx.try_global::<PolicyGlobal>() {
+            Some(policy) => policy.0.clone(),
+            None => Rc::new(VerifiedCommitPolicy),
+        }
+    }
+}
 
 /// Everything a dispatcher runs over.
 #[derive(Clone)]
