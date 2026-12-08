@@ -89,9 +89,8 @@ impl Coordinator {
                 .unwrap_or_default();
             let decision = self.decide_triage(&heal, &facts, final_text);
             self.cancel_and_abandon(&heal, heal_run, &decision.cancel_reason);
-            let decision = self.act(&heal, decision);
             let now = (self.clock)();
-            let row = HealLogRow {
+            let mut row = HealLogRow {
                 at: now,
                 run: heal.run.clone(),
                 workflow: heal.workflow.clone(),
@@ -101,9 +100,17 @@ impl Coordinator {
                 cause: decision.cause.clone(),
                 cost_usd: self.seams.engine.cost_usd(project, heal_run),
             };
-            let n = self.next_log_number();
+            let key = log_key(self.next_log_number());
+            // The row is written before the engine is told anything, so no action goes unlogged.
             self.store
-                .commit(&[HealOp::put_heal(log_key(n), row.to_json())])?;
+                .commit(&[HealOp::put_heal(key.clone(), row.to_json())])?;
+            let decision = self.act(&heal, decision);
+            if row.action != decision.action {
+                row.action = decision.action.clone();
+                if let Err(error) = self.store.commit(&[HealOp::put_heal(key, row.to_json())]) {
+                    log::error!("supervision: correcting the heal row: {error}");
+                }
+            }
             if let Some(body) = &decision.notice {
                 self.notify(vec![InboxAlert {
                     kind: INBOX_KIND,
@@ -172,10 +179,11 @@ impl Coordinator {
         let parked = facts.prerequisite_only
             && matches!(triage.action, TriageAction::Retry | TriageAction::Revise);
         if parked {
-            return person(
-                "skipped: waiting on a prerequisite".to_string(),
-                triage.cause.clone(),
-            );
+            let why = "skipped: waiting on a prerequisite".to_string();
+            return Decision {
+                action: why.clone(),
+                ..person(why, triage.cause.clone())
+            };
         }
         match triage.action {
             TriageAction::Retry => Decision {

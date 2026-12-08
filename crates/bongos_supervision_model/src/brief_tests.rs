@@ -119,7 +119,7 @@ fn triage_rejects_an_unknown_field_and_a_missing_block() {
 }
 
 #[test]
-fn triage_states_no_cause_for_an_empty_or_unknown_cause_or_layer() {
+fn triage_states_no_cause_only_for_an_empty_or_unknown_cause() {
     for (from, to) in [
         ("the prompt omits the output name", ""),
         ("the prompt omits the output name", "Unknown"),
@@ -129,5 +129,5 @@ fn triage_states_no_cause_for_an_empty_or_unknown_cause_or_layer() {
     }
     let triage =
         parse_triage(&VALID.replace("\"layer\": \"prompt\"", "\"layer\": \"unknown\"")).unwrap();
-    assert!(triage.no_cause());
+    assert!(!triage.no_cause());
 }

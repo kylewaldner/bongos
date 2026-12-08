@@ -55,10 +55,10 @@ pub struct Triage {
 }
 
 impl Triage {
-    /// Triage stated no cause: the cause is empty or says `unknown`, or the layer is `unknown`.
+    /// Triage stated no cause: the cause is empty or says `unknown`.
     pub fn no_cause(&self) -> bool {
         let cause = self.cause.trim();
-        cause.is_empty() || cause.eq_ignore_ascii_case("unknown") || self.layer == "unknown"
+        cause.is_empty() || cause.eq_ignore_ascii_case("unknown")
     }
 }
 

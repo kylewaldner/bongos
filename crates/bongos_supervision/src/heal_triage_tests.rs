@@ -88,11 +88,7 @@ fn a_definition_failure_starts_a_heal_and_the_log_gains_one_row() {
 
 #[test]
 fn a_triage_with_no_cause_is_refused_and_logged() {
-    for (cause, layer) in [
-        ("", "prompt"),
-        ("unknown", "prompt"),
-        ("a guess", "unknown"),
-    ] {
+    for (cause, layer) in [("", "prompt"), ("unknown", "prompt"), (" Unknown ", "task")] {
         let (fixture, heal_id) = started(FailureClass::Definition);
         let text = block(cause, layer, "edit", None);
 
@@ -117,6 +113,19 @@ fn a_triage_with_no_cause_is_refused_and_logged() {
         let inbox = fixture.recorder.inbox.lock().unwrap();
         assert!(inbox[0].body.contains("refused: triage stated no cause"));
     }
+}
+
+#[test]
+fn a_valid_cause_with_layer_unknown_is_not_refused() {
+    let (fixture, heal_id) = started(FailureClass::Definition);
+    let text = block("a real cause", "unknown", "edit", None);
+
+    let outcome = fixture
+        .coordinator
+        .triage_done(&heal_id, HEAL_RUN, &text)
+        .unwrap();
+
+    assert_eq!(outcome, Some(TriageOutcome::WouldFix));
 }
 
 #[test]
@@ -296,7 +305,7 @@ fn a_triage_retry_for_a_parked_key_is_skipped_and_goes_to_the_person() {
         );
         assert_eq!(
             rows(&fixture)[0].action,
-            "person (skipped: waiting on a prerequisite)"
+            "skipped: waiting on a prerequisite"
         );
         assert!(
             told(&fixture)
