@@ -1063,9 +1063,10 @@ overturns it, and `g` refreshes.
 
 ## Supervision
 
-`supervision.enabled` is on by default. It turns on the watchers and the roll marks. Healing has its own
-switch, `supervision.heal.enabled`, and it is off. While `supervision.enabled` is false, nothing is
-healed, watched or rolled, and the supervision commands are hidden from the command palette.
+`supervision.enabled` is on by default. It enables the supervision commands, settings and checks,
+including the roll marks. It does not start the watchers by itself (see "Watchers"). Healing has its own
+switch, `supervision.heal.enabled`, and it is off. While `supervision.enabled` is false, the supervision
+commands are hidden from the command palette and nothing is healed or rolled.
 
 ### Watchers
 
@@ -1077,8 +1078,8 @@ died, runs that go silent or overrun, and disks and drives. A project adds or re
 (`stall_minutes`, `overrun_silence_minutes`, `disk_floor` and the rest).
 
 The watcher host is a process with no window that runs the watchers of one project, so they keep
-running when every window is closed. Bongos starts it itself (`bongos --watcher-host <project id>`,
-a hidden flag) and restarts it at most `watch.host_restarts_per_hour` times an hour. It only reads
+running when every window is closed. It is a separate process (`bongos --watcher-host <project id>`,
+a hidden flag) that you start by hand for now; the app does not yet start or restart it. It only reads
 the project; it never writes run state. Its files are in `<project folder>/state/watchers/`, and its
 log is `<logs dir>/watcher-host-<project 12 hex>.log`.
 
@@ -1142,8 +1143,8 @@ mark. `roll.canary_jobs` (1) jobs run on the new version before the rest follow,
 
 ### Formats
 
-- **`watch-snapshot 1`.** `state/watchers/snapshot.json` is one JSON object that the running window
-  writes and the host reads. Its first field is `"schema": "watch-snapshot 1"`, then `at` (Unix
+- **`watch-snapshot 1`.** `state/watchers/snapshot.json` is one JSON object that a writer leaves
+  for the host to read. No part of the app writes it yet. Its first field is `"schema": "watch-snapshot 1"`, then `at` (Unix
   milliseconds), `writer`, `live`, `runs`, `lanes`, `waits`, `locations`, `drives` and more. Unknown
   fields are ignored and a missing field takes its default. A snapshot with another schema is
   rejected. The full field list is in `crates/bongos_supervision/README.md`.

@@ -3243,9 +3243,10 @@
   },
   // Supervision: healing failed runs, watching the lanes and rolling out an update.
   "supervision": {
-    // Whether supervision is on. It is on by default: the watchers run and a roll can be
-    // marked safe. Healing stays off until `heal.enabled` is set. While this is false, nothing
-    // is healed, watched or rolled.
+    // Whether supervision is on. It is on by default: it enables the supervision commands,
+    // settings and checks. It does not start the watcher host, which is a separate process
+    // (`bongos --watcher-host <project id>`) started by hand for now. Healing stays off until
+    // `heal.enabled` is set. While this is false, nothing is healed or rolled.
     "enabled": true,
     "heal": {
       // Whether failed runs are healed.
