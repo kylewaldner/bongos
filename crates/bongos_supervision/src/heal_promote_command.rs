@@ -2,10 +2,10 @@
 //! log), asks whether to copy the healed definition into the user-level workflows or to write a
 //! patch for the shipped default, then runs [`crate::heal_promote::promote`].
 //!
-//! The copy is not shown before it is written (the question is asked in one line): the diff of
-//! what the copy changes is the one the patch holds, so a person who wants to see it first
-//! answers `patch`. The actions are hidden from the command palette while `supervision.enabled`
-//! is false, like the other heal actions.
+//! A copy is shown before it is written: the diff of what it changes in the user-level workflows
+//! is written to a file and opened, and the person answers whether to copy it. A patch is written
+//! and opened. The actions are hidden from the command palette while `supervision.enabled` is
+//! false, like the other heal actions.
 
 use std::cell::RefCell;
 use std::fs;
@@ -20,7 +20,8 @@ use gpui::{Context, Window};
 use workspace::{OpenOptions, Workspace};
 
 use crate::heal_promote::{
-    CHOICE_QUESTION, PromoteChoice, PromoteHeal, PromoteOutcome, PromoteSeams, offered, promote,
+    CHOICE_QUESTION, PromoteChoice, PromoteHeal, PromoteOutcome, PromoteSeams, diff, offered,
+    promote, short_commit,
 };
 use crate::supervision_commands::{Promote, show_toast, source_or_toast};
 use crate::supervision_participant::system_clock;
@@ -109,6 +110,8 @@ struct ActionSeams {
     project: FileSet,
     dirs: LayerDirs,
     choice: PromoteChoice,
+    /// The person's answer to the diff of a copy.
+    confirmed: bool,
     opened: RefCell<Option<PathBuf>>,
 }
 
@@ -142,7 +145,7 @@ impl PromoteSeams for ActionSeams {
     }
 
     fn confirm(&self, _diff: &str) -> bool {
-        true
+        self.confirmed
     }
 
     fn write(&self, path: &Path, text: &str) -> Result<()> {
@@ -159,18 +162,58 @@ impl PromoteSeams for ActionSeams {
     }
 }
 
+/// What copying `project` into the user-level workflows of `dirs` changes there: the diff a
+/// person sees before answering whether to copy.
+pub fn copy_diff(heal: &PromoteHeal, project: &FileSet, dirs: &LayerDirs) -> Result<String> {
+    let seams = ActionSeams {
+        project: project.clone(),
+        dirs: dirs.clone(),
+        choice: PromoteChoice::Copy,
+        confirmed: false,
+        opened: RefCell::new(None),
+    };
+    let existing = seams.layer_definition(&heal.workflow, Layer::Profile)?;
+    Ok(diff(&existing, project))
+}
+
+/// The file the diff of a copy is shown in:
+/// `<data dir>/supervision/patches/<workflow>-<short commit>.copy.diff`.
+pub fn copy_diff_path(data_dir: &Path, heal: &PromoteHeal) -> PathBuf {
+    let commit = heal.commit.as_deref().unwrap_or("uncommitted");
+    data_dir.join("supervision").join("patches").join(format!(
+        "{}-{}.copy.diff",
+        heal.workflow,
+        short_commit(commit)
+    ))
+}
+
+/// What the person is asked once the diff of a copy is shown.
+pub const COPY_QUESTION: &str = "Copy this change into your user-level workflows? (yes or no)";
+
+/// What the person typed in answer to [`COPY_QUESTION`]; `None` when it is neither.
+pub fn parse_yes(text: &str) -> Option<bool> {
+    match text.trim().to_lowercase().as_str() {
+        "yes" | "y" => Some(true),
+        "no" | "n" => Some(false),
+        _ => None,
+    }
+}
+
 /// Runs the promote of `heal` as `choice`: the files it wrote or opened are the outcome's.
+/// `confirmed` is the person's answer to the diff of a copy (a copy not confirmed is declined).
 pub fn run_promote(
     heal: &PromoteHeal,
     project: FileSet,
     dirs: &LayerDirs,
     data_dir: &Path,
     choice: PromoteChoice,
+    confirmed: bool,
 ) -> Result<(PromoteOutcome, Option<PathBuf>)> {
     let seams = ActionSeams {
         project,
         dirs: dirs.clone(),
         choice,
+        confirmed,
         opened: RefCell::new(None),
     };
     let outcome = promote(heal, dirs, data_dir, &seams)?;
@@ -216,19 +259,72 @@ pub(crate) fn promote_action(
                 return;
             };
             let project = source.workflow_files(&folder);
-            match run_promote(&heal, project, &dirs, paths::data_dir(), choice) {
-                Ok((outcome, opened)) => {
-                    show_toast(workspace, &outcome.message(), cx);
-                    if let Some(path) = opened {
-                        workspace
-                            .open_abs_path(path, OpenOptions::default(), window, cx)
-                            .detach();
-                    }
-                }
-                Err(error) => show_toast(workspace, &format!("{error:#}"), cx),
+            if choice == PromoteChoice::Patch {
+                finish_promote(&heal, project, &dirs, choice, true, workspace, window, cx);
+                return;
             }
+            // A copy is shown first: its diff is opened, then the person answers.
+            let shown = copy_diff(&heal, &project, &dirs).and_then(|text| {
+                let path = copy_diff_path(paths::data_dir(), &heal);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&path, text)?;
+                Ok(path)
+            });
+            match shown {
+                Ok(path) => {
+                    workspace
+                        .open_abs_path(path, OpenOptions::default(), window, cx)
+                        .detach();
+                }
+                Err(error) => {
+                    show_toast(workspace, &format!("{error:#}"), cx);
+                    return;
+                }
+            }
+            bongos_work::ask(
+                workspace,
+                COPY_QUESTION,
+                "",
+                false,
+                Box::new(move |text, workspace, window, cx| {
+                    let Some(yes) = parse_yes(&text) else {
+                        show_toast(workspace, "Answer yes or no", cx);
+                        return;
+                    };
+                    finish_promote(&heal, project, &dirs, choice, yes, workspace, window, cx);
+                }),
+                window,
+                cx,
+            );
         }),
         window,
         cx,
     );
+}
+
+/// Runs the promote the person chose and confirmed, and says what it did.
+#[allow(clippy::too_many_arguments)]
+fn finish_promote(
+    heal: &PromoteHeal,
+    project: FileSet,
+    dirs: &LayerDirs,
+    choice: PromoteChoice,
+    confirmed: bool,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    match run_promote(heal, project, dirs, paths::data_dir(), choice, confirmed) {
+        Ok((outcome, opened)) => {
+            show_toast(workspace, &outcome.message(), cx);
+            if let Some(path) = opened {
+                workspace
+                    .open_abs_path(path, OpenOptions::default(), window, cx)
+                    .detach();
+            }
+        }
+        Err(error) => show_toast(workspace, &format!("{error:#}"), cx),
+    }
 }
