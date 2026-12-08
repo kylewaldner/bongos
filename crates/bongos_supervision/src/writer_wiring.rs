@@ -313,7 +313,9 @@ pub fn init_writer(window: bool, cx: &mut App) {
     if cx.has_global::<SupervisionWriter>() {
         return;
     }
-    // The heal coordinators of the held projects answer the router's healer and healing policy.
+    // The heal coordinators of the held projects answer the router's healer and healing policy;
+    // their roll coordinators answer the lanes, `roll:` commands and heal reruns
+    // (`crate::roll_wiring`), installed before any lanes are made.
     crate::heal_wiring::install(cx);
     let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
         seams: router_seams(window),

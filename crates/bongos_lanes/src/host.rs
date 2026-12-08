@@ -545,6 +545,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let repo = sole_writer_repo(cx).ok()?;
     let writer = repo.state()?.writer()?.clone();
     let engine = WorkflowEngine::ensure(cx)?;
+    let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
     let mut project_host = ProjectLanesHost::new(repo);
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
@@ -554,7 +555,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let lanes = Rc::new(Lanes::new(LanesParts {
         host,
         engine,
-        policy: JobDefinitionPolicies::current(cx),
+        policy,
         writer,
     }));
     cx.set_global(WindowLanes(Some(lanes.clone())));

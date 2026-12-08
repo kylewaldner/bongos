@@ -144,6 +144,10 @@ struct Shared {
     decls: BTreeMap<String, (String, BTreeMap<String, Option<HealDecl>>)>,
     runs: Option<Arc<dyn RunFactsSource>>,
     starts: Option<Arc<dyn RunStarts>>,
+    /// `supervision.roll`.
+    roll: Option<crate::supervision_settings::RollSettings>,
+    /// The inbox's root while it is on.
+    inbox_root: Option<PathBuf>,
 }
 
 /// The heal wiring of this process.
@@ -189,15 +193,39 @@ impl HealContext {
         self.shared().repos.get(project).cloned()
     }
 
-    fn engine(&self) -> Option<WorkflowEngine> {
+    pub(crate) fn engine(&self) -> Option<WorkflowEngine> {
         self.shared().engine.clone()
     }
 
-    fn supervision_on(&self) -> bool {
+    pub(crate) fn supervision_on(&self) -> bool {
         self.shared().supervision_on
     }
 
-    fn runs(self: &Arc<Self>) -> Arc<dyn RunFactsSource> {
+    pub(crate) fn queue(&self) -> &MainQueue {
+        &self.queue
+    }
+
+    pub(crate) fn hub(&self) -> &Arc<HealHub> {
+        &self.hub
+    }
+
+    /// `supervision.roll` as the main thread last read it, or its defaults.
+    pub(crate) fn roll_settings(&self) -> crate::supervision_settings::RollSettings {
+        self.shared()
+            .roll
+            .clone()
+            .unwrap_or(crate::supervision_settings::RollSettings {
+                canary_jobs: 1,
+                automatic: true,
+            })
+    }
+
+    /// The inbox's root as the main thread last read it, while the inbox is on.
+    pub(crate) fn inbox_root(&self) -> Option<PathBuf> {
+        self.shared().inbox_root.clone()
+    }
+
+    pub(crate) fn runs(self: &Arc<Self>) -> Arc<dyn RunFactsSource> {
         match self.shared().runs.clone() {
             Some(runs) => runs,
             None => Arc::new(EngineRunFacts(self.clone())),
@@ -251,7 +279,10 @@ impl HealContext {
         let max_fix_rounds = bongos_workflow::WorkflowsSettings::try_get(cx)
             .map(|settings| settings.unattended_rules.max_fix_rounds);
         let engine = cx.try_global::<WorkflowEngine>().cloned();
+        let inbox_root = bongos_unattended::inbox_bridge::inbox_root(cx);
         let mut shared = self.shared();
+        shared.roll = settings.as_ref().map(|settings| settings.roll.clone());
+        shared.inbox_root = inbox_root;
         shared.supervision_on = settings.as_ref().is_some_and(|settings| settings.enabled);
         shared.watch_interval = settings.as_ref().map(|settings| settings.watch.interval);
         shared.app_heal = settings
@@ -336,7 +367,11 @@ impl HealContext {
         let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
         for project in projects {
             self.hear_landings(&project, cx);
-            if !self.supervision_on() || !self.shared().recovered.insert(project.clone()) {
+            if !self.supervision_on() {
+                continue;
+            }
+            crate::roll_wiring::start_roll(self, &project, cx);
+            if !self.shared().recovered.insert(project.clone()) {
                 continue;
             }
             let hub = self.hub.clone();
@@ -840,7 +875,7 @@ impl HealStart for QueuedHealStart {
 
 /// Reruns a healed run's failed node on the main thread; a refusal the engine gives there ends
 /// the heal.
-struct QueuedRerun(Arc<HealContext>);
+pub(crate) struct QueuedRerun(pub(crate) Arc<HealContext>);
 
 impl HealRerunEngine for QueuedRerun {
     fn retry_fresh_at(
@@ -1511,6 +1546,11 @@ pub fn install_with(
     context.hub.set_factory(Arc::new(move |project| {
         factory_context.build_coordinator(project)
     }));
+    crate::roll_coordinator::install_roll_seams(&context.hub, cx);
+    bongos_engine_host::WriterParticipants::register(
+        std::rc::Rc::new(HealWriter(context.clone())),
+        cx,
+    );
     context.refresh(cx);
     context.start_projects(cx);
     let observed = context.clone();
@@ -1536,4 +1576,29 @@ pub fn install_with(
     })
     .detach();
     context
+}
+
+/// The heal and roll coordinators follow this process's writer: made when it becomes a project's
+/// writer, dropped when the writer moves away, so only the writer's coordinators act during a
+/// handover.
+struct HealWriter(Arc<HealContext>);
+
+impl bongos_engine_host::WriterParticipant for HealWriter {
+    fn started(&self, project: &str, cx: &mut App) {
+        self.0.hub.resume(project);
+        self.0.refresh(cx);
+        self.0.start_projects(cx);
+    }
+
+    fn drain(&self, project: &str, cx: &mut App) -> gpui::Task<()> {
+        self.0.hub.release(project);
+        self.0.shared().recovered.remove(project);
+        crate::roll_wiring::stop_roll(project, cx);
+        gpui::Task::ready(())
+    }
+
+    fn undrain(&self, project: &str, cx: &mut App) -> anyhow::Result<()> {
+        self.started(project, cx);
+        Ok(())
+    }
 }

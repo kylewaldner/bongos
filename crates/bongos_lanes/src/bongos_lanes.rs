@@ -92,8 +92,8 @@ pub use dispatcher::{
     AheadLanding, DEFAULT_DISPATCHER, DISPATCHER_KEY, Dispatcher, DispatcherConfig,
     DispatcherRecord, JobCommit, JobDefinitionPolicies, JobDefinitionPolicy, JobEngine, JobSetup,
     Lanes, LanesHost, LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY,
-    PROJECT_UNATTENDED, RecordedBound, StartLanes, StartRefusal, VerifiedCommitPolicy,
-    dispatcher_record, put_dispatcher,
+    PROJECT_UNATTENDED, PolicyFactory, RecordedBound, StartLanes, StartRefusal,
+    VerifiedCommitPolicy, dispatcher_record, put_dispatcher,
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{

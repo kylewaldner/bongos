@@ -42,6 +42,7 @@ pub mod roll_command;
 pub mod roll_coordinator;
 pub mod roll_mark;
 pub mod roll_rollout;
+pub mod roll_wiring;
 pub mod router_seams;
 pub mod router_store;
 pub mod sections;

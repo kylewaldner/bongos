@@ -2,7 +2,7 @@
 //! the alert router asks (step 10's hand-off): [`HealAlertSink`], whose alerts go to the
 //! project's [`Coordinator`], and [`HealingPolicy`], answered from the coordinator's rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use gpui::{App, Global};
@@ -23,6 +23,8 @@ struct Inner {
     coordinators: BTreeMap<String, Arc<Coordinator>>,
     hand_off: Option<Arc<dyn HandOffRun>>,
     rolls: BTreeMap<String, Arc<RollCoordinator>>,
+    /// The projects whose writer is moving away: no coordinator is made or answered for them.
+    released: BTreeSet<String>,
 }
 
 /// The coordinators by project.
@@ -63,7 +65,26 @@ impl HealHub {
 
     /// The roll coordinator of `project`, when this process holds its writer and installed one.
     pub fn roll(&self, project: &str) -> Option<Arc<RollCoordinator>> {
-        self.inner().rolls.get(project).cloned()
+        let inner = self.inner();
+        if inner.released.contains(project) {
+            return None;
+        }
+        inner.rolls.get(project).cloned()
+    }
+
+    /// The writer of `project` moves to another process: its heal and roll coordinators are
+    /// dropped and none is made or answered until [`Self::resume`], so only the next writer's
+    /// coordinator acts (stops a try, starts a heal, answers a lane).
+    pub fn release(&self, project: &str) {
+        let mut inner = self.inner();
+        inner.released.insert(project.to_string());
+        inner.coordinators.remove(project);
+        inner.rolls.remove(project);
+    }
+
+    /// This process holds the writer of `project` (again): its coordinators may be made.
+    pub fn resume(&self, project: &str) {
+        self.inner().released.remove(project);
     }
 
     /// Uses `coordinator` for its project.
@@ -77,13 +98,21 @@ impl HealHub {
     pub fn coordinator(&self, project: &str) -> Option<Arc<Coordinator>> {
         let factory = {
             let inner = self.inner();
+            if inner.released.contains(project) {
+                return None;
+            }
             if let Some(coordinator) = inner.coordinators.get(project) {
                 return Some(coordinator.clone());
             }
             inner.factory.clone()?
         };
         let coordinator = factory(project)?;
-        self.inner()
+        let mut inner = self.inner();
+        if inner.released.contains(project) {
+            // Released while it was made.
+            return None;
+        }
+        inner
             .coordinators
             .insert(project.to_string(), coordinator.clone());
         Some(coordinator)
