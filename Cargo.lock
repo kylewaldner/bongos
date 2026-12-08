@@ -3497,6 +3497,7 @@ dependencies = [
  "libc",
  "log",
  "menu",
+ "paths",
  "project",
  "serde",
  "serde_json",

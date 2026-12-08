@@ -485,6 +485,7 @@
       "ctrl-c f S S": "supervision::Show",
       "ctrl-c f S t": "heal::Toggle",
       "ctrl-c f S l": "heal::ShowLog",
+      "ctrl-c f S c": "heal::Promote",
       "ctrl-c f S n": "heal::Now",
       "ctrl-c f S p": "heal::Pause",
       "ctrl-c f S P": "heal::Resume",

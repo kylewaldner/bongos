@@ -177,6 +177,17 @@ impl StoreSupervision {
             .ok()?
     }
 
+    /// The files of the project's `workflows/<dir>` at the verified commit, by path relative to it.
+    pub(crate) fn workflow_files(&self, dir: &str) -> bongos_supervision_model::FileSet {
+        let folder = format!("workflows/{dir}");
+        let prefix = format!("{folder}/");
+        bongos_supervision_model::FileSet::new(
+            self.definition_files(&folder)
+                .into_iter()
+                .filter_map(|(path, text)| Some((path.strip_prefix(&prefix)?.to_string(), text))),
+        )
+    }
+
     /// The files of `folder` of the definitions at the verified commit, by path relative to the
     /// definitions folder.
     fn definition_files(&self, folder: &str) -> BTreeMap<String, String> {

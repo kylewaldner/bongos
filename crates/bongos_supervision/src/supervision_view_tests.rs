@@ -501,6 +501,7 @@ fn the_commands_are_in_the_palette_only_while_supervision_is_on(cx: &mut TestApp
             Box::new(crate::supervision_commands::Show),
             Box::new(crate::supervision_commands::HandOff),
             Box::new(crate::supervision_commands::ShowLog),
+            Box::new(crate::supervision_commands::Promote),
             Box::new(crate::supervision_commands::Add),
             Box::new(crate::supervision_commands::List),
             Box::new(crate::supervision_commands::Stop),
@@ -529,7 +530,7 @@ fn the_commands_are_in_the_palette_only_while_supervision_is_on(cx: &mut TestApp
                 });
             });
         });
-        cx.update(|cx| assert_eq!(hidden(cx), vec![hidden_now; 8]));
+        cx.update(|cx| assert_eq!(hidden(cx), vec![hidden_now; 9]));
     }
 }
 

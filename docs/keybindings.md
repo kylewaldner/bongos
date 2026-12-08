@@ -57,6 +57,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `heal::Now` (`f shift-s n`) | `ctrl-c f shift-s n` / `ctrl-c f shift-s n` | `ctrl-k b f shift-s n`, `space f shift-s n` / `cmd-k b f shift-s n`, `space f shift-s n` | `ctrl-k b f shift-s n` / `cmd-k b f shift-s n` |
 | `heal::Pause` (`f shift-s p`) | `ctrl-c f shift-s p` / `ctrl-c f shift-s p` | `ctrl-k b f shift-s p`, `space f shift-s p` / `cmd-k b f shift-s p`, `space f shift-s p` | `ctrl-k b f shift-s p` / `cmd-k b f shift-s p` |
+| `heal::Promote` (`f shift-s c`) | `ctrl-c f shift-s c` / `ctrl-c f shift-s c` | `ctrl-k b f shift-s c`, `space f shift-s c` / `cmd-k b f shift-s c`, `space f shift-s c` | `ctrl-k b f shift-s c` / `cmd-k b f shift-s c` |
 | `heal::Resume` (`f shift-s shift-p`) | `ctrl-c f shift-s shift-p` / `ctrl-c f shift-s shift-p` | `ctrl-k b f shift-s shift-p`, `space f shift-s shift-p` / `cmd-k b f shift-s shift-p`, `space f shift-s shift-p` | `ctrl-k b f shift-s shift-p` / `cmd-k b f shift-s shift-p` |
 | `heal::ShowLog` (`f shift-s l`) | `ctrl-c f shift-s l` / `ctrl-c f shift-s l` | `ctrl-k b f shift-s l`, `space f shift-s l` / `cmd-k b f shift-s l`, `space f shift-s l` | `ctrl-k b f shift-s l` / `cmd-k b f shift-s l` |
 | `heal::Toggle` (`f shift-s t`) | `ctrl-c f shift-s t` / `ctrl-c f shift-s t` | `ctrl-k b f shift-s t`, `space f shift-s t` / `cmd-k b f shift-s t`, `space f shift-s t` | `ctrl-k b f shift-s t` / `cmd-k b f shift-s t` |
