@@ -62,16 +62,19 @@ fn running(node: &Node) -> bool {
 pub fn entries(snap: &Snapshot, th: &Thresholds, now: Timestamp) -> Vec<OverrunEntry> {
     let mut out = Vec::new();
     for run in snap.runs.iter().filter(|run| judged(run)) {
-        let waits = wait_entries(run, th);
-        let waiting_nodes: Vec<String> = waits.iter().map(|entry| entry.key.clone()).collect();
-        out.extend(waits);
         let stalled = th.stall_enabled
             && stall_considers(run)
             && run
                 .nodes
                 .iter()
                 .any(|node| stall_silence(node, now, th.stall_minutes).is_some());
-        if stalled || !run.nodes.iter().any(running) {
+        if stalled {
+            continue;
+        }
+        let waits = wait_entries(run, th);
+        let waiting_nodes: Vec<String> = waits.iter().map(|entry| entry.key.clone()).collect();
+        out.extend(waits);
+        if !run.nodes.iter().any(running) {
             continue;
         }
         out.extend(deadline_entry(snap, run, th, now));
