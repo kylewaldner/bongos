@@ -44,6 +44,7 @@ const NAMES: &[&str] = &[
     "review::PruneNotes",
     "review::Submit",
     "review::SaveDraftBody",
+    "review::CycleVerdict",
     "review::Refresh",
     "review::ToggleFileTree",
     "review::ToggleAllFiles",
@@ -84,6 +85,7 @@ const WRITE_ACTIONS: &[&str] = &[
     "review::PostNote",
     "review::PruneNotes",
     "review::SaveDraftBody",
+    "review::CycleVerdict",
     "review::Submit",
 ];
 

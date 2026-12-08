@@ -177,6 +177,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `review::AddPrNote` (`r shift-a`) | `ctrl-c r shift-a` / `ctrl-c r shift-a` | `ctrl-k b r shift-a`, `space r shift-a` / `cmd-k b r shift-a`, `space r shift-a` | `ctrl-k b r shift-a` / `cmd-k b r shift-a` |
 | `review::AskAgent` (`r k`) | `ctrl-c r k` / `ctrl-c r k` | `ctrl-k b r k`, `space r k` / `cmd-k b r k`, `space r k` | `ctrl-k b r k` / `cmd-k b r k` |
 | `review::CancelInput` (`ctrl-k`, in `ReviewInput`) | `ctrl-c ctrl-k` / `ctrl-c ctrl-k` | `ctrl-k b ctrl-k`, `space ctrl-k` / `cmd-k b ctrl-k`, `space ctrl-k` | `ctrl-k b ctrl-k` / `cmd-k b ctrl-k` |
+| `review::CycleVerdict` (`ctrl-v`, in `ReviewSubmitDialog > Editor`) | `ctrl-c ctrl-v` / `ctrl-c ctrl-v` | `ctrl-k b ctrl-v`, `space ctrl-v` / `cmd-k b ctrl-v`, `space ctrl-v` | `ctrl-k b ctrl-v` / `cmd-k b ctrl-v` |
 | `review::DeleteNote` (`r x`) | `ctrl-c r x` / `ctrl-c r x` | `ctrl-k b r x`, `space r x` / `cmd-k b r x`, `space r x` | `ctrl-k b r x` / `cmd-k b r x` |
 | `review::DiffAgainstTrunk` (`r shift-t`) | `ctrl-c r shift-t` / `ctrl-c r shift-t` | `ctrl-k b r shift-t`, `space r shift-t` / `cmd-k b r shift-t`, `space r shift-t` | `ctrl-k b r shift-t` / `cmd-k b r shift-t` |
 | `review::DumpState` (`r shift-z`) | `ctrl-c r shift-z` / `ctrl-c r shift-z` | `ctrl-k b r shift-z`, `space r shift-z` / `cmd-k b r shift-z`, `space r shift-z` | `ctrl-k b r shift-z` / `cmd-k b r shift-z` |

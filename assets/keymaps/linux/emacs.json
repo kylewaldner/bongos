@@ -560,6 +560,7 @@
     "context": "ReviewSubmitDialog > Editor",
     "bindings": {
       "ctrl-c ctrl-c": "review::Submit", // submit the review
+      "ctrl-c ctrl-v": "review::CycleVerdict", // pick the next verdict: comment, approve, request changes
     },
   },
   {

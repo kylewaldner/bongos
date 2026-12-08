@@ -96,10 +96,11 @@ const KEYS: &[(&str, &[&str], &str)] = &[
     ("ctrl-c ctrl-k", &NOTE_INPUT, "review::CancelInput"),
     ("ctrl-c ctrl-c", &SUBMIT_DIALOG, "review::Submit"),
     ("ctrl-x ctrl-s", &SUBMIT_DIALOG, "review::SaveDraftBody"),
+    ("ctrl-c ctrl-v", &SUBMIT_DIALOG, "review::CycleVerdict"),
 ];
 
 /// Every review action but `review::LoadFile` (RET, bound by the default base) and
-/// `review::SaveDraftBody`/`review::SaveInput`/`review::CancelInput` (bound in their own context).
+/// `review::SaveDraftBody`/`review::CycleVerdict`/`review::SaveInput`/`review::CancelInput` (bound in their own context).
 const ALL_ACTIONS: &[&str] = &[
     "review::Start",
     "review::Open",
@@ -130,6 +131,7 @@ const ALL_ACTIONS: &[&str] = &[
     "review::PruneNotes",
     "review::Submit",
     "review::SaveDraftBody",
+    "review::CycleVerdict",
     "review::Refresh",
     "review::ToggleFileTree",
     "review::ToggleAllFiles",
