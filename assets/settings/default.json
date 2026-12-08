@@ -3289,7 +3289,7 @@
       "disk_rearm_percent": 10,
       // Minutes before an unanswered alert is repeated.
       "repeat_minutes": 30,
-      // Which alerts wake a person: "alerts" or "never".
+      // Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
       "wake": "alerts",
       // Seconds an alert waits for more to join it.
       "debounce_seconds": 30,

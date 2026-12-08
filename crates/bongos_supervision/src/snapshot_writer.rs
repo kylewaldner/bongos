@@ -260,6 +260,8 @@ pub struct SnapshotWriter {
     /// The router's offset into the alert log, which the snapshot carries so the watcher host
     /// may cut the routed prefix. The router stores it after each pass.
     alerts_offset: Arc<AtomicU64>,
+    /// The `seq` of the line that ends at `alerts_offset`.
+    alerts_seq: Arc<AtomicU64>,
 }
 
 impl SnapshotWriter {
@@ -278,7 +280,13 @@ impl SnapshotWriter {
             sealed: false,
             epoch: 0,
             alerts_offset: Arc::new(AtomicU64::new(0)),
+            alerts_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// The cell the alert router keeps the `seq` of its offset row in.
+    pub fn alerts_seq_cell(&self) -> Arc<AtomicU64> {
+        self.alerts_seq.clone()
     }
 
     /// The cell the alert router keeps the offset of its last pass in.
@@ -320,6 +328,7 @@ impl SnapshotWriter {
             stop_requested: observed.stop_requested,
             last_job: observed.last_job.clone(),
             alerts_offset: self.alerts_offset.load(Ordering::Relaxed),
+            alerts_seq: self.alerts_seq.load(Ordering::Relaxed),
         }
     }
 

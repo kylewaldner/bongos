@@ -486,8 +486,10 @@ impl WatcherHost {
             self.config.thresholds.linger_minutes,
             self.config.thresholds.handover_timeout_seconds,
         );
-        if let Some(snapshot) = &snapshot {
-            self.truncate_routed(snapshot.alerts_offset, now);
+        if let Some(snapshot) = &snapshot
+            && writer_alive
+        {
+            self.truncate_routed(snapshot.alerts_offset, snapshot.alerts_seq, now);
         }
         self.write_host_json(now)?;
         Ok(report)
@@ -643,8 +645,10 @@ impl WatcherHost {
     /// Once a day cuts the part of the alert log the router has routed (the snapshot's
     /// `alerts_offset`), keeping the last routed line so the log's last `seq` survives. The
     /// router sees the cut by itself (see [`crate::alert_router`]). Only this host appends to
-    /// the log while it runs, so no line of its own is lost to the rewrite.
-    fn truncate_routed(&mut self, offset: u64, now: Timestamp) {
+    /// the log while it runs, so no line of its own is lost to the rewrite. The offset counts
+    /// only if the line ending at it in the file now has `seq` (the offset may have been measured
+    /// in an earlier generation of the file); the caller cuts only while the writer is alive.
+    fn truncate_routed(&mut self, offset: u64, seq: u64, now: Timestamp) {
         const DAY: Timestamp = 86_400_000;
         let last = *self.last_truncated.get_or_insert(now);
         if now - last < DAY {
@@ -666,6 +670,12 @@ impl WatcherHost {
             .iter()
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |index| index + 1);
+        let last = std::str::from_utf8(&bytes[cut..end - 1])
+            .ok()
+            .and_then(|text| AlertLine::from_json(text).ok());
+        if last.is_none_or(|line| line.seq != seq) {
+            return;
+        }
         if cut == 0 {
             return;
         }

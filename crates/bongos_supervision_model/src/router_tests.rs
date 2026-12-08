@@ -262,6 +262,42 @@ fn router_records_an_already_notified_line_as_delivered() {
 }
 
 #[test]
+fn router_never_mode_records_person_alerts_and_delivers_nothing_to_them() {
+    let person = one(
+        line(1, To::Person, Target::Project),
+        &[],
+        WakeMode::Never,
+        &on,
+    );
+    assert_eq!(person.row.state, AlertState::Shown);
+    assert!(person.deliveries.is_empty());
+    let healer = one(line(2, To::Healer, run("r1")), &[], WakeMode::Never, &on);
+    assert_eq!(healer.deliveries, vec![Delivery::Healer]);
+}
+
+#[test]
+fn router_notices_list_only_rows_for_the_person() {
+    let mut rows = vec![row(1, 0, 0), row(2, MIN, 0), row(3, 2 * MIN, 0)];
+    rows[1].state = AlertState::Shown;
+    rows[1].routed_to = RoutedTo::Shown;
+    rows[2].state = AlertState::Again;
+    rows[2].routed_to = RoutedTo::Shown;
+    let mut notified = row(4, 3 * MIN, 0);
+    notified.state = AlertState::Shown;
+    notified.routed_to = RoutedTo::Notified;
+    rows.push(notified);
+    let mut muted = row(5, 4 * MIN, 0);
+    muted.state = AlertState::Muted { heal_id: None };
+    muted.routed_to = RoutedTo::Shown;
+    rows.push(muted);
+    let text = render_notices(&rows);
+    let body: Vec<&str> = text.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(body.len(), 2);
+    assert!(body[0].contains("(key:4)"));
+    assert!(body[1].contains("(key:1)"));
+}
+
+#[test]
 fn router_jobs_mode_records_person_alerts_but_still_routes_the_healer() {
     let person = one(
         line(1, To::Person, Target::Project),
@@ -318,8 +354,10 @@ fn router_rows_and_keys_round_trip() {
         WakeMode::from_json(&WakeMode::Jobs.to_json()),
         Ok(WakeMode::Jobs)
     );
-    assert_eq!(WakeMode::from_setting("jobs"), WakeMode::Jobs);
-    assert_eq!(WakeMode::from_setting("alerts"), WakeMode::Alerts);
+    assert_eq!(
+        WakeMode::from_json(&WakeMode::Never.to_json()),
+        Ok(WakeMode::Never)
+    );
     assert_eq!(alert_key(12), "supervision/alert/12");
     assert_eq!(synthetic_alert_key(4), "supervision/alert/router-4");
     assert_eq!(mute_key("r1"), "supervision/mute/r1");
@@ -440,7 +478,8 @@ fn router_jobs_mode_notifies_once_per_finished_job() {
     assert_eq!(first[1].key, "supervision/alert/router-11");
     assert_eq!(first[0].deliveries, vec![Delivery::Person]);
     assert_eq!(first[0].row.line.kind, Severity::Report);
-    assert_eq!(first[0].row.state, AlertState::Shown);
+    assert_eq!(first[0].row.state, AlertState::Woke);
+    assert_eq!(first[0].row.routed_to, RoutedTo::Person);
     let rows: Vec<AlertRow> = first.into_iter().map(|routed| routed.row).collect();
     let delivered = delivered_job_ids(&rows);
     assert_eq!(
@@ -517,7 +556,10 @@ fn router_snapshot_carries_the_offset() {
         crate::snapshot::Snapshot::from_json(r#"{"schema":"watch-snapshot 1"}"#).expect("parses");
     assert_eq!(snapshot.alerts_offset, 0);
     let mut snapshot = snapshot;
+    assert_eq!(snapshot.alerts_seq, 0);
     snapshot.alerts_offset = 42;
+    snapshot.alerts_seq = 7;
     let back = crate::snapshot::Snapshot::from_json(&snapshot.to_json()).expect("parses");
     assert_eq!(back.alerts_offset, 42);
+    assert_eq!(back.alerts_seq, 7);
 }

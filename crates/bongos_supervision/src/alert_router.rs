@@ -83,6 +83,8 @@ struct PendingHalt {
     run_id: String,
     key: String,
     text: String,
+    /// When the run failed.
+    at: Timestamp,
 }
 
 pub struct Router {
@@ -96,6 +98,7 @@ pub struct Router {
     pending_jobs: Vec<FinishedJob>,
     last_retention: Option<Timestamp>,
     offset_cell: Option<Arc<AtomicU64>>,
+    seq_cell: Option<Arc<AtomicU64>>,
     sealed: bool,
     epoch: u64,
 }
@@ -121,6 +124,7 @@ impl Router {
             pending_jobs: Vec::new(),
             last_retention: None,
             offset_cell: None,
+            seq_cell: None,
             sealed: false,
             epoch: 0,
         }
@@ -133,6 +137,22 @@ impl Router {
     /// A cell the router writes the offset of each pass into (the snapshot carries it).
     pub fn set_offset_cell(&mut self, cell: Arc<AtomicU64>) {
         self.offset_cell = Some(cell);
+    }
+
+    /// A cell the router writes the `seq` of its offset row into: the line ending at the offset.
+    pub fn set_seq_cell(&mut self, cell: Arc<AtomicU64>) {
+        self.seq_cell = Some(cell);
+    }
+
+    fn publish_offset(&self, offset: StoredOffset) {
+        // The seq first: a reader that sees the new offset also sees its seq or a newer one, and
+        // the host's check against the file then fails safe (no cut).
+        if let Some(cell) = &self.seq_cell {
+            cell.store(offset.seq, Ordering::Relaxed);
+        }
+        if let Some(cell) = &self.offset_cell {
+            cell.store(offset.offset, Ordering::Relaxed);
+        }
     }
 
     pub fn epoch(&self) -> u64 {
@@ -152,12 +172,14 @@ impl Router {
         self.epoch += 1;
     }
 
-    /// A run changed to Failed: a halt alert for the healer in the next pass.
-    pub fn run_failed(&mut self, run_id: &str, key: &str, text: &str) {
+    /// A run changed to Failed at `at`: a halt alert for the healer in the next pass, unless a
+    /// halt alert for that run was already made at or after `at` (a replay of the same failure).
+    pub fn run_failed(&mut self, run_id: &str, key: &str, text: &str, at: Timestamp) {
         self.pending_halts.push(PendingHalt {
             run_id: run_id.into(),
             key: key.into(),
             text: text.into(),
+            at,
         });
     }
 
@@ -204,7 +226,10 @@ impl Router {
         let file_lines: Vec<AlertLine> = read
             .lines
             .iter()
-            .filter(|line| !known.contains(alert_key(line.seq).as_str()))
+            .filter(|line| {
+                !known.contains(alert_key(line.seq).as_str())
+                    && (stored.seq == 0 || line.seq > stored.seq)
+            })
             .cloned()
             .collect();
         let mut incoming: Vec<Incoming> = file_lines.iter().cloned().map(Incoming::file).collect();
@@ -225,7 +250,9 @@ impl Router {
                 .iter()
                 .map(|(_, row)| &row.line)
                 .chain(incoming.iter().map(|item| &item.line))
-                .any(|line| line.watcher == HALT_WATCHER && line.target == target);
+                .any(|line| {
+                    line.watcher == HALT_WATCHER && line.target == target && line.at >= halt.at
+                });
             if !seen {
                 incoming.push(halt_alert(&halt.run_id, &halt.key, &halt.text, now, next_n));
                 next_n += 1;
@@ -321,9 +348,7 @@ impl Router {
         };
         let notices_missing = !self.notices_path.exists();
         if commit.is_empty() && !notices_missing {
-            if let Some(cell) = &self.offset_cell {
-                cell.store(commit.offset.unwrap_or(stored).offset, Ordering::Relaxed);
-            }
+            self.publish_offset(commit.offset.unwrap_or(stored));
             self.pending_halts.clear();
             self.pending_jobs.clear();
             return Ok(Vec::new());
@@ -333,9 +358,7 @@ impl Router {
         }
         self.pending_halts.clear();
         self.pending_jobs.clear();
-        if let Some(cell) = &self.offset_cell {
-            cell.store(commit.offset.unwrap_or(stored).offset, Ordering::Relaxed);
-        }
+        self.publish_offset(commit.offset.unwrap_or(stored));
         if retention_due {
             self.last_retention = Some(now);
         }
