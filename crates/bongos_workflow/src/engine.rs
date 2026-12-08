@@ -1697,6 +1697,19 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.halt(run))
     }
 
+    /// Stops the try of `key` of `run` and finishes it as failed with `reason`, so the node's own
+    /// `retries` follow: a stalled try is stopped this way. Refused when the run is not running
+    /// or `key` has no try in flight.
+    pub fn stop_try(
+        &self,
+        run: &RunId,
+        key: &NodeKey,
+        reason: FailureReason,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| lifecycle.stop_try(run, key, reason))
+    }
+
     /// Resumes `run` for someone who is not a person at a window: a run its judge halted is
     /// refused ([`crate::lifecycle::JUDGE_HALT_NEEDS_PERSON`]).
     pub fn resume(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {

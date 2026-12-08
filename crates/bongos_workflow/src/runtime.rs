@@ -832,6 +832,8 @@ pub enum RuntimeError {
     NoQuestion(String, String),
     #[error("run {0} has no blocked step {1}")]
     NotBlocked(String, String),
+    #[error("run {0} has no try of {1} in flight")]
+    NoTryRunning(String, String),
 }
 
 /// Who a retry step of a blocked step is recorded as letting it go.
@@ -1566,6 +1568,45 @@ impl<R: Runner> Runtime<R> {
             self.held_back.insert(id.to_string());
         }
         self.notify_drained();
+        Ok(())
+    }
+
+    /// Stops the try in flight of `key` of run `id` the way [`Self::halt`] stops every try, and
+    /// finishes it as failed with `reason`, so the node's own `retries` follow. Nothing else of
+    /// the run stops. Refused when `key` has no try in flight.
+    pub fn stop_try(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        reason: FailureReason,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let run = &mut self.runs[index];
+        if key.is_verify() || !run.in_flight.remove(key) {
+            return Err(RuntimeError::NoTryRunning(id.to_string(), key.to_string()));
+        }
+        let try_number = run.next_try(key).saturating_sub(1).max(1);
+        self.stop_tries(vec![(id.to_string(), key.clone())]);
+        self.runs[index].builtins.remove(key);
+        self.append_finish(
+            index,
+            Finish {
+                run: id.to_string(),
+                key: key.clone(),
+                try_number,
+                outcome: Err(Failure::new(
+                    reason,
+                    Some(key.clone()),
+                    format!("stopped: {}", reason.label()),
+                )),
+                cost_usd: 0.0,
+                turns: None,
+                elapsed_ms: 0,
+                session_id: None,
+                confinement_refusals: Vec::new(),
+                agent: AgentEnd::default(),
+            },
+        );
         Ok(())
     }
 

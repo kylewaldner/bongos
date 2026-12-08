@@ -30,10 +30,10 @@ use bongos_workflow_model::record::{
     Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
-    Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, InputValue, LaneRef, Layer,
-    LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
-    ValidationContext, WaitAction, WaitKey, check_fresh_retry, parse, project_subject_problems,
-    retry_set, schema,
+    Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, FailureReason, InputValue,
+    LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord,
+    UnattendedChoice, ValidationContext, WaitAction, WaitKey, check_fresh_retry, parse,
+    project_subject_problems, retry_set, schema,
 };
 use serde_json::Value;
 
@@ -3848,6 +3848,25 @@ impl<R: Runner> Lifecycle<R> {
             return Err(wrong_state(status, "halt"));
         }
         self.runtime.halt(run).map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
+    /// Stops the try of `key` of `run` and finishes it as failed with `reason` (see
+    /// [`Runtime::stop_try`]); the node's own `retries` follow. The rest of the run goes on.
+    pub fn stop_try(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        reason: FailureReason,
+    ) -> Result<(), Refusal> {
+        let status = self.status_of(run)?;
+        if !matches!(status, RunStatus::Running) {
+            return Err(wrong_state(status, "stop a try of"));
+        }
+        self.runtime
+            .stop_try(run, key, reason)
+            .map_err(Refusal::runtime)?;
         self.note(run);
         Ok(())
     }
