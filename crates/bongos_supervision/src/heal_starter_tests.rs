@@ -14,7 +14,7 @@ use bongos_workflow_model::{InputValue, UnattendedChoice, UnattendedSource, reco
 use crate::heal_seams::{HealBoundsSource, HealStart};
 use crate::heal_starter::*;
 
-const TABLE: &str = r#"
+pub(crate) const TABLE: &str = r#"
 [tiers.light]
 runner = "claude"
 model = ""
@@ -32,7 +32,7 @@ runner = "claude"
 model = ""
 "#;
 
-struct Fakes {
+pub(crate) struct Fakes {
     table: Mutex<Option<RoutingTable>>,
     blind_runner: Mutex<Option<String>>,
     program_node: Mutex<bool>,
@@ -42,14 +42,14 @@ struct Fakes {
     bounds: Mutex<HealBounds>,
     started: Mutex<Vec<StartRequest>>,
     authors: Mutex<Vec<Author>>,
-    brief_input: Mutex<BriefInput>,
-    files: Mutex<Vec<(String, String, String)>>,
+    pub(crate) brief_input: Mutex<BriefInput>,
+    pub(crate) files: Mutex<Vec<(String, String, String)>>,
     override_from: Mutex<Option<PathBuf>>,
     root: Mutex<Option<PathBuf>>,
 }
 
 impl Fakes {
-    fn new(table: Option<&str>) -> Arc<Self> {
+    pub(crate) fn new(table: Option<&str>) -> Arc<Self> {
         Arc::new(Self {
             table: Mutex::new(table.map(|text| RoutingTable::parse(text).unwrap())),
             blind_runner: Mutex::new(None),
@@ -67,7 +67,7 @@ impl Fakes {
         })
     }
 
-    fn starter(self: &Arc<Self>) -> HealRunStarter {
+    pub(crate) fn starter(self: &Arc<Self>) -> HealRunStarter {
         HealRunStarter::new(HealRunSeams {
             engine: self.clone(),
             copies: self.clone(),
@@ -178,7 +178,7 @@ impl HealBoundsSource for Fakes {
     }
 }
 
-fn heal() -> ActiveHeal {
+pub(crate) fn heal() -> ActiveHeal {
     ActiveHeal {
         heal_id: "heal-1".into(),
         workflow: "build".into(),
@@ -195,6 +195,7 @@ fn heal() -> ActiveHeal {
         cause: None,
         landing: None,
         rerun: None,
+        recurring: false,
     }
 }
 

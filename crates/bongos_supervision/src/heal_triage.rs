@@ -12,7 +12,7 @@
 //!   nothing, so a merge conflict never changes a definition whatever triage concluded. A run
 //!   parked on a prerequisite is never retried or revised: the person is told.
 
-use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, active_key, log_key};
+use bongos_supervision_model::heal::{ActiveHeal, HealLanding, HealLogRow, active_key, log_key};
 use bongos_supervision_model::triage::{Triage, TriageAction, parse_triage};
 use bongos_workflow_model::FailureClass;
 
@@ -98,6 +98,16 @@ impl Coordinator {
                 return Ok(Some(TriageOutcome::Fixing));
             }
             self.cancel_and_abandon(&heal, heal_run, &decision.cancel_reason);
+            // The heal run is kept on the row so the notes of the end can read what it did.
+            let mut ended = heal.clone();
+            ended.landing = Some(HealLanding {
+                heal_run: heal_run.to_string(),
+                ..HealLanding::default()
+            });
+            self.store.commit(&[HealOp::put_heal(
+                active_key(&heal.workflow),
+                ended.to_json(),
+            )])?;
             let now = (self.clock)();
             let mut row = HealLogRow {
                 at: now,

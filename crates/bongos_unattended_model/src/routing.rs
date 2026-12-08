@@ -42,6 +42,9 @@ pub struct Tier {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub price: Option<Price>,
+    /// The size of the tier's context window in tokens, when the table states it. No default: the
+    /// app names none.
+    pub context_tokens: Option<u64>,
 }
 
 /// The conditions of a rule; every one set must match.
@@ -161,7 +164,7 @@ pub struct RouteInput {
 }
 
 const TOP_KEYS: &[&str] = &["ceiling", "escalate", "tiers", "rules"];
-const TIER_KEYS: &[&str] = &["runner", "model", "effort", "price"];
+const TIER_KEYS: &[&str] = &["runner", "model", "effort", "price", "context_tokens"];
 const RULE_KEYS: &[&str] = &["id", "when", "tier", "tier_from"];
 const WHEN_KEYS: &[&str] = &["step_kind", "risk", "task_kind", "areas", "pass_rate_below"];
 
@@ -209,6 +212,15 @@ impl Collector<'_> {
 }
 
 impl RoutingTable {
+    /// The context window of the tier called `tier`, `None` when the tier is not declared or
+    /// states no `context_tokens`.
+    pub fn context_tokens_for(&self, tier: &str) -> Option<u64> {
+        self.tiers
+            .iter()
+            .find(|candidate| candidate.name == tier)
+            .and_then(|candidate| candidate.context_tokens)
+    }
+
     /// Parse a routing table, or every problem found.
     pub fn parse(text: &str) -> Result<RoutingTable, Vec<RoutingProblem>> {
         let document = match ImDocument::parse(text) {
@@ -355,6 +367,23 @@ fn parse_tier(collector: &mut Collector, name: &str, item: &Item) -> Option<Tier
     };
     let model = optional(collector, "model");
     let effort = optional(collector, "effort");
+    let context_tokens = match table.get("context_tokens") {
+        None => None,
+        Some(item) => match item
+            .as_integer()
+            .and_then(|value| u64::try_from(value).ok())
+        {
+            Some(value) if value > 0 => Some(value),
+            _ => {
+                collector.add(
+                    item.span(),
+                    line,
+                    "context_tokens must be a positive whole number".into(),
+                );
+                None
+            }
+        },
+    };
     let mut price = None;
     if let Some(item) = table.get("price") {
         let fields = item
@@ -392,6 +421,7 @@ fn parse_tier(collector: &mut Collector, name: &str, item: &Item) -> Option<Tier
         model,
         effort,
         price,
+        context_tokens,
     })
 }
 

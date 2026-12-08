@@ -13,10 +13,14 @@ pub mod heal_approval;
 pub mod heal_check;
 pub mod heal_command;
 pub mod heal_coordinator;
+pub mod heal_exporter;
 pub mod heal_guard;
+pub mod heal_handoff;
 pub mod heal_hub;
 pub mod heal_landing;
 mod heal_landing_events;
+pub mod heal_notes;
+pub mod heal_promote;
 pub mod heal_rerun;
 pub mod heal_rows;
 pub mod heal_seams;
@@ -50,9 +54,15 @@ mod heal_command_tests;
 #[cfg(test)]
 mod heal_coordinator_tests;
 #[cfg(test)]
+mod heal_exporter_tests;
+#[cfg(test)]
 mod heal_guard_tests;
 #[cfg(test)]
 mod heal_landing_tests;
+#[cfg(test)]
+mod heal_notes_tests;
+#[cfg(test)]
+mod heal_promote_tests;
 #[cfg(test)]
 mod heal_rerun_tests;
 #[cfg(test)]
@@ -88,6 +98,7 @@ pub use heal_approval::{
 };
 pub use heal_command::{HealCommand, init_palette as init_heal_palette};
 pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
+pub use heal_exporter::HealExporter;
 pub use heal_guard::{HealGuard, register_heal_guard};
 pub use heal_hub::{HealHub, HealHubGlobal};
 pub use heal_rows::{
@@ -161,6 +172,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
         cx,
     );
     register_heal_guard(cx);
+    HealExporter::register(&switch);
     // The check's project side is wired by the app; until then a heal's check fails, naming why.
     heal_check::register_heal_check(Arc::new(heal_check::UnwiredHealCheck), cx);
     heal_command::install(cx);

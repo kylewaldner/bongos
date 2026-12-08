@@ -205,10 +205,6 @@ fn review_limit(limits: &[PassLimit]) -> u32 {
         .unwrap_or(0)
 }
 
-fn notes_path(workflow: &str) -> String {
-    format!("healing/{workflow}.md")
-}
-
 impl Coordinator {
     pub(crate) fn heal_by_id(&self, heal_id: &str) -> Result<Option<ActiveHeal>, String> {
         Ok(State::load(self.store.as_ref())?
@@ -241,7 +237,7 @@ impl Coordinator {
                 heal_id: heal.heal_id.clone(),
                 kind,
                 workflow: heal.workflow.clone(),
-                notes_path: notes_path(&heal.workflow),
+                notes_path: self.notes_file(&heal.workflow),
             }
             .to_value(),
         }
@@ -283,7 +279,8 @@ impl Coordinator {
                     self.finish(&heal, heal_run, None, why, None, None, true)?
                 }
                 Ok(record) => {
-                    let reading = read(&record.state);
+                    let mut reading = read(&record.state);
+                    reading.ending = reading.ending.for_recurrence(heal.recurring);
                     match heal.landing.clone() {
                         Some(landing) if landing.reviewing => {
                             self.reviewed_again(&heal, heal_run, landing, &reading)?
@@ -687,6 +684,7 @@ impl Coordinator {
             untested: landing.untested,
             fix_rounds: landing.fix_rounds,
             review_rounds: landing.review_rounds,
+            recurring: heal.recurring,
         };
         (
             HealOp::put_heal(log_key(self.next_log_number()), row.to_json()),

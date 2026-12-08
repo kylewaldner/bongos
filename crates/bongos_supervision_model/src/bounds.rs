@@ -13,7 +13,9 @@ pub const DEFAULT_TIMEOUT_MINUTES: u32 = 60;
 pub const DEFAULT_RERUN: bool = true;
 pub const DEFAULT_REVIEW_ROUNDS: u32 = 2;
 pub const DEFAULT_REVIEW_TIER: &str = "review";
-pub const DEFAULT_CONTEXT_LIMIT_PERCENT: u32 = 70;
+pub const DEFAULT_CONTEXT_LIMIT_PERCENT: u32 = 60;
+/// The notes file of a workflow, relative to the project; `{workflow}` is the workflow's name.
+pub const DEFAULT_NOTES_PATH: &str = "healing/{workflow}.md";
 pub const DEFAULT_NOTES_MAX_LINES: u32 = 200;
 pub const DEFAULT_RECURRENCE_RUNS: u32 = 3;
 pub const DEFAULT_RECURRENCE_DAYS: u32 = 7;
@@ -56,6 +58,7 @@ pub struct HealBounds {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HealLimits {
     pub context_limit_percent: Option<u32>,
+    pub notes_path: Option<String>,
     pub notes_max_lines: Option<u32>,
     pub recurrence_runs: Option<u32>,
     pub recurrence_days: Option<u32>,
@@ -89,6 +92,7 @@ pub struct EffectiveHeal {
     pub review_rounds: Effective<u32>,
     pub review_tier: Effective<String>,
     pub context_limit_percent: Effective<u32>,
+    pub notes_path: Effective<String>,
     pub notes_max_lines: Effective<u32>,
     pub recurrence_runs: Effective<u32>,
     pub recurrence_days: Effective<u32>,
@@ -218,6 +222,11 @@ pub fn effective(
             &project.limits.context_limit_percent,
             &app.limits.context_limit_percent,
             DEFAULT_CONTEXT_LIMIT_PERCENT,
+        ),
+        notes_path: pick_limit(
+            &project.limits.notes_path,
+            &app.limits.notes_path,
+            DEFAULT_NOTES_PATH.to_string(),
         ),
         notes_max_lines: pick_limit(
             &project.limits.notes_max_lines,

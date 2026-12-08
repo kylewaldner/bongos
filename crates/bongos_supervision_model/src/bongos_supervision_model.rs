@@ -25,12 +25,15 @@ pub mod bookkeeping;
 pub mod bounds;
 pub mod brief;
 pub mod compat;
+pub mod context;
 pub mod debounce;
 mod glob;
 pub mod heal;
+pub mod heal_export;
 pub mod heal_run;
 pub mod host_exit;
 pub mod key;
+pub mod notes;
 pub mod pass;
 pub mod protected;
 pub mod roll;
@@ -50,8 +53,17 @@ mod brief_tests;
 #[path = "compat_tests.rs"]
 mod compat_tests;
 #[cfg(test)]
+#[path = "context_tests.rs"]
+mod context_tests;
+#[cfg(test)]
+#[path = "heal_export_tests.rs"]
+mod heal_export_tests;
+#[cfg(test)]
 #[path = "heal_run_tests.rs"]
 mod heal_run_tests;
+#[cfg(test)]
+#[path = "notes_tests.rs"]
+mod notes_tests;
 #[cfg(test)]
 #[path = "protected_tests.rs"]
 mod protected_tests;

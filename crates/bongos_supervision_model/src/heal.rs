@@ -173,6 +173,10 @@ pub struct ActiveHeal {
     /// The failed node was rerun after the fix landed; the heal verifies the rerun.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun: Option<HealRerun>,
+    /// The key had recurred when the heal started (`bookkeeping::recurring`): its brief says so
+    /// and a landable result becomes a proposal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recurring: bool,
 }
 
 /// The rerun of a heal's failed node after its fix landed.
@@ -294,7 +298,14 @@ pub struct HealLogRow {
     pub fix_rounds: u32,
     #[serde(default)]
     pub review_rounds: u32,
+    /// The key had recurred (D15): the heal's brief said so and a landable result became a
+    /// proposal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recurring: bool,
 }
+
+/// The word the log row and the heal's outcome carry for a recurring key.
+pub const RECURRING_MARK: &str = "recurring";
 
 impl HealLogRow {
     /// The row as one line of text, for the person a heal's end goes to.
@@ -305,6 +316,9 @@ impl HealLogRow {
         }
         if !self.cause.is_empty() {
             text.push_str(&format!("; cause: {}", self.cause));
+        }
+        if self.recurring {
+            text.push_str(&format!("; {RECURRING_MARK}"));
         }
         if let Some(change_id) = &self.change_id {
             text.push_str(&format!("; change {change_id}"));
