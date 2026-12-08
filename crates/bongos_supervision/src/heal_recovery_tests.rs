@@ -729,7 +729,11 @@ fn heal_cancelled_change_whose_landing_stops_without_landing_is_abandoned() {
             .unwrap();
 
         assert_eq!(end, Some(HealEnd::Unchanged), "{stop:?}");
-        assert_eq!(armed.repo.told(), [format!("abandon {heal_id}")], "{stop:?}");
+        assert_eq!(
+            armed.repo.told(),
+            [format!("abandon {heal_id}")],
+            "{stop:?}"
+        );
         assert!(!armed.repo.open(&heal_id), "{stop:?}");
         assert!(!armed.has(&cancelled_key(&heal_id)), "{stop:?}");
         assert!(!armed.has(&change_key(CHANGE)), "{stop:?}");
@@ -876,7 +880,11 @@ fn heal_startup_ends_the_heal_of_a_run_cancelled_while_no_writer_was_live() {
     assert_eq!(recovered.finished, std::slice::from_ref(&heal_id));
     assert!(recovered.continued.is_empty(), "{recovered:?}");
     // Never rerun, and no job commit, for a run that is not failed.
-    assert!(reruns(&armed.fixture).is_empty(), "{:?}", told(&armed.fixture));
+    assert!(
+        reruns(&armed.fixture).is_empty(),
+        "{:?}",
+        told(&armed.fixture)
+    );
     assert!(armed.fixture.roll.asked.lock().unwrap().is_empty());
     let row = cancelled_row(&armed, &heal_id);
     assert_eq!(row.outcome, RUN_CANCELLED);
