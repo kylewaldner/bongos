@@ -9,9 +9,9 @@ use bongos_project_repo::{
     ChangeFilter, ChangeRow, CheckOutcome, LandMode, LandOptions, LandRequest, LandingResult,
     NeedsSignature, ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
 };
-use bongos_project_repo_model::ChangeMeta;
 use bongos_project_repo_model::checks::SizeLimits;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_project_repo_model::{ChangeMeta, CompatibilityMark};
 use chrono::{DateTime, Utc};
 use editor::Editor;
 use gpui::{AppContext as _, Context, Window};
@@ -443,11 +443,65 @@ pub(crate) fn start_landing(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    start_landing_marked(repo, row, mode, subject, None, window, cx)
+}
+
+/// The change whose working copy holds the file of the active editor, with its repository.
+pub fn change_at_point(workspace: &Workspace, cx: &gpui::App) -> Option<(ProjectRepo, ChangeRow)> {
+    let path = active_path(workspace, cx)?;
+    open_repos(cx).into_iter().find_map(|loaded| {
+        let repo = loaded.repo().clone();
+        let rows = repo.changes(&ChangeFilter::default()).log_err()?;
+        let row = change_at(&repo, &rows, &path)?;
+        Some((repo, row))
+    })
+}
+
+/// Asks for the subject of `row`, then lands it as the person at the keyboard with
+/// `compatibility` as the mark its author sets.
+pub fn land_with_mark(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    compatibility: CompatibilityMark,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let initial = format!("Change {}", row.name);
+    modals::ask(
+        workspace,
+        "Subject of the change",
+        &initial,
+        false,
+        Box::new(move |subject, _, window, cx| {
+            start_landing_marked(
+                repo,
+                row,
+                LandMode::Land,
+                subject,
+                Some(compatibility),
+                window,
+                cx,
+            )
+        }),
+        window,
+        cx,
+    );
+}
+
+fn start_landing_marked(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    mode: LandMode,
+    subject: String,
+    compatibility: Option<CompatibilityMark>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     repo.set_land_options(land_options(ProjectRepositorySettings::get_global(cx)));
-    let request = LandRequest {
-        meta: ChangeMeta::new(subject, keyboard_author(window, cx)),
-        mode,
-    };
+    let mut meta = ChangeMeta::new(subject, keyboard_author(window, cx));
+    meta.compatibility = compatibility;
+    let request = LandRequest { meta, mode };
     let copy = repo.working_copy_path(&row.name);
     // A person's `project: land` of the person's own change approves it.
     let landing = match mode {

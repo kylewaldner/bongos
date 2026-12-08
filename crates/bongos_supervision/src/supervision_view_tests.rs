@@ -11,7 +11,9 @@ use bongos_lanes::{DispatcherPhase, LaneStatus, LanesStatus};
 use bongos_lanes_model::{LaneId, LaneState};
 use bongos_supervision_model::compat::{DECLARATION_FILE, Kind, Mark};
 use bongos_supervision_model::heal::{HealLogRow, KeptCopy};
-use bongos_supervision_model::roll::{ChangeRow, SetBy, StopRow, StopState};
+use bongos_supervision_model::roll::{
+    CanaryRow, CanaryState, ChangeRow, LaneCommit, SetBy, StopRow, StopState,
+};
 use bongos_supervision_model::router::{AlertState, WakeMode};
 use bongos_unattended_model::waiting::{WaitingKind, WaitingRow};
 use bongos_work_model::Author;
@@ -949,6 +951,75 @@ async fn the_view_shows_each_estimate_with_the_age_of_its_row(cx: &mut TestAppCo
         assert_eq!(
             text,
             "estimate run r1: 1 h 40 m plus 50 m from 12 earlier jobs, written 5 m ago"
+        );
+    });
+}
+
+#[gpui::test]
+async fn workflow_roll_shows_each_lanes_commit_and_the_lanes_still_waiting(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let mut rows = rows();
+    for (lane, commit) in [("lane-a", "aaa"), ("lane-b", "bbb")] {
+        rows.lane_commits.insert(
+            lane.into(),
+            LaneCommit {
+                commit: commit.into(),
+                run: format!("run-{lane}"),
+                at: T0,
+            },
+        );
+    }
+    rows.changes[1].reason = "marked safe: wording".into();
+    rows.changes[1].set_by = SetBy {
+        kind: "person".into(),
+        name: "kim".into(),
+    };
+    rows.changes[1].landed_at = T0 - 5 * 60_000;
+    rows.canary = Some(CanaryRow {
+        seq: 2,
+        commit: "bbb".into(),
+        lane: "lane-b".into(),
+        passes: 1,
+        state: CanaryState::Probing,
+        note: String::new(),
+    });
+    // How long the waiting lane has waited is read against the clock the sections are built at.
+    let at_t0 = crate::sections::SupervisionSections::build(&SectionsInput {
+        now: T0,
+        ..input(rows.clone())
+    });
+    let waiting = crate::supervision_view::rolling_line(
+        at_t0.rolling.iter().find(|row| row.seq == 2).unwrap(),
+    );
+    assert!(
+        waiting.contains("waiting for a job boundary: lane-a for 5 m"),
+        "{waiting}"
+    );
+    let (source, _) = FakeSource::new(input(rows), temp.path().to_path_buf());
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        crate::roll_command::show_rolling(source, workspace, window, cx)
+    });
+    view.read_with(cx, |view, _| {
+        let line = view
+            .lines()
+            .iter()
+            .find(|line| line.section == Some(Section::Rolling) && line.text.contains("change 2"))
+            .map(|line| line.text.clone())
+            .expect("the rolling change is listed");
+        assert!(line.contains("marked safe: wording"), "{line}");
+        assert!(line.contains("set by person kim"), "{line}");
+        assert!(line.contains("lane-a at aaa, lane-b at bbb"), "{line}");
+        assert!(line.contains("running it: lane-b;"), "{line}");
+        assert!(
+            line.contains("waiting for a job boundary: lane-a for "),
+            "{line}"
+        );
+        assert!(
+            line.contains("canary: probing on lane-b (1 passes)"),
+            "{line}"
         );
     });
 }

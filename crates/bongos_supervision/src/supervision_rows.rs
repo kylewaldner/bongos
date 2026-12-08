@@ -15,8 +15,8 @@ use bongos_supervision_model::heal::{
     LOG_PREFIX, PAUSED_KEY, QUEUE_PREFIX, QueueItem,
 };
 use bongos_supervision_model::roll::{
-    CHANGE_PREFIX, ChangeRow, CommitAt, FLEET_KEY, JsonRow as _, LANE_PREFIX, LaneCommit,
-    ROLL_NAMESPACE, STOP_PREFIX, StopRow,
+    CANARY_KEY, CHANGE_PREFIX, CanaryRow, ChangeRow, CommitAt, FLEET_KEY, JsonRow as _,
+    LANE_PREFIX, LaneCommit, ROLL_NAMESPACE, STOP_PREFIX, StopRow,
 };
 use bongos_supervision_model::router::{AlertRow, WakeMode};
 
@@ -54,6 +54,8 @@ pub struct SupervisionRows {
     /// `lane/<lane id>` rows.
     pub lane_commits: BTreeMap<String, LaneCommit>,
     pub fleet: Option<CommitAt>,
+    /// The `canary` row: the lane probing the newest change marked safe.
+    pub canary: Option<CanaryRow>,
     /// `stop/<seq>` rows in landing order.
     pub stops: Vec<StopRow>,
     /// `supervision/estimate/<run id>` rows, with the run id, by run id.
@@ -91,7 +93,13 @@ impl SupervisionRows {
             raw.heal.extend(heal.scan(prefix)?);
         }
         let roll = read.kv(ROLL_NAMESPACE);
-        for prefix in [CHANGE_PREFIX, LANE_PREFIX, STOP_PREFIX, FLEET_KEY] {
+        for prefix in [
+            CHANGE_PREFIX,
+            LANE_PREFIX,
+            STOP_PREFIX,
+            FLEET_KEY,
+            CANARY_KEY,
+        ] {
             raw.roll.extend(roll.scan(prefix)?);
         }
         Ok(Self::decode(raw))
@@ -171,6 +179,8 @@ impl SupervisionRows {
                 }
             } else if key == FLEET_KEY {
                 rows.fleet = row(value, CommitAt::from_json);
+            } else if key == CANARY_KEY {
+                rows.canary = row(value, CanaryRow::from_json);
             }
         }
         rows.changes.sort_by_key(|change| change.seq);

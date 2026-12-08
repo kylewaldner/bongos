@@ -36,7 +36,9 @@ pub mod heal_triage;
 pub mod notices;
 pub mod overrun_command;
 pub mod progress_input;
+pub mod roll_command;
 pub mod roll_coordinator;
+pub mod roll_mark;
 pub mod roll_rollout;
 pub mod router_seams;
 pub mod router_store;
@@ -103,7 +105,11 @@ mod perf_tests;
 #[cfg(test)]
 mod progress_input_tests;
 #[cfg(test)]
+mod roll_command_tests;
+#[cfg(test)]
 mod roll_coordinator_tests;
+#[cfg(test)]
+mod roll_mark_tests;
 #[cfg(test)]
 mod roll_rollout_tests;
 #[cfg(test)]

@@ -66,6 +66,15 @@ fn declaration(tree: &FileSet) -> Declaration {
         .unwrap_or_default()
 }
 
+/// What is said of a change that touches the never-safe `never_safe` (`<path> (<class>)`) and is
+/// marked safe.
+pub fn never_safe_message(never_safe: &str) -> String {
+    format!(
+        "this change touches {never_safe}; it cannot be marked safe to run beside the \
+         old version. Remove the mark; it will need every lane stopped"
+    )
+}
+
 /// What the check says of the change of `files` from `master` to `change` with `mark`. The
 /// declarations of both trees are used, so a change cannot unshare a path and mark itself safe.
 pub fn compatibility_mark_outcome(
@@ -80,10 +89,7 @@ pub fn compatibility_mark_outcome(
     for declared in [declaration(master), declaration(change)] {
         let kind = classify(files, master, change, &declared, Mark::Safe);
         if let Some(never_safe) = kind.never_safe {
-            return CheckOutcome::fail(format!(
-                "this change touches {never_safe}; it cannot be marked safe to run beside the \
-                 old version. Remove the mark; it will need every lane stopped"
-            ));
+            return CheckOutcome::fail(never_safe_message(&never_safe));
         }
     }
     CheckOutcome::Pass

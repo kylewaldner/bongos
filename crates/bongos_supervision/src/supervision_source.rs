@@ -354,6 +354,34 @@ pub fn only_source(cx: &App) -> Option<StoreSupervision> {
     Some(StoreSupervision::new(loaded.repo().clone()))
 }
 
+/// The author the project repository recorded for the landed change `seq` of the roll, from the
+/// change row of the open project `project`; `None` when the change has no change row.
+pub fn recorded_author_of(
+    project: &str,
+    roll: &crate::RollCoordinator,
+    seq: u64,
+    cx: &App,
+) -> Result<Option<crate::roll_mark::RecordedAuthor>> {
+    let changes = roll.changes().map_err(|error| anyhow!(error))?;
+    let Some(change) = changes.into_iter().find(|change| change.seq == seq) else {
+        return Err(anyhow!("change {seq} is not classified"));
+    };
+    if change.change_id.is_empty() {
+        return Ok(None);
+    }
+    let repo = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .find(|repo| repo.location().id == project)
+        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+    Ok(repo
+        .change(&change.change_id)?
+        .map(|row| crate::roll_mark::RecordedAuthor {
+            kind: row.author.kind(),
+            name: row.author.name,
+        }))
+}
+
 /// The newest hand-off file of `dir`, as Unix milliseconds of its modification time.
 fn last_hand_off(dir: &Path) -> Option<Timestamp> {
     std::fs::read_dir(dir.join(hand_off::HAND_OFF_FOLDER))
