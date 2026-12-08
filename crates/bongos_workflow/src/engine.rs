@@ -1863,15 +1863,19 @@ impl WorkflowEngine {
             }
             None => None,
         };
+        // Without a task the definition comes from `self.dirs`, not read at `commit`, so no
+        // commit is recorded for it.
         let (dirs, commit) = match &task_dirs {
             Some(task_dirs) => (
                 &task_dirs.dirs,
-                task_dirs
-                    .commit
-                    .clone()
-                    .unwrap_or_else(|| commit.to_string()),
+                Some(
+                    task_dirs
+                        .commit
+                        .clone()
+                        .unwrap_or_else(|| commit.to_string()),
+                ),
             ),
-            None => (&self.dirs, commit.to_string()),
+            None => (&self.dirs, None),
         };
         self.act(cx, |lifecycle, _| {
             lifecycle.retry_fresh_at(run, key.clone(), dirs, commit)

@@ -270,6 +270,45 @@ fn heal_rerun_failing_with_another_key_is_a_new_trigger() {
 }
 
 #[test]
+fn heal_verify_ends_when_its_rerun_fails_after_healing_was_turned_off_for_the_run() {
+    let (fixture, heal_id) = rerunning();
+    fixture.run("r2", facts("build", "job2"));
+    assert_eq!(
+        fixture.offer(&alert(2, "halt", "task:z", "r2", To::Healer)),
+        Outcome::Queued
+    );
+    assert!(!fixture.coordinator.toggle_run("r1").unwrap());
+
+    let outcome = fixture.offer(&alert(3, "halt", OTHER_KEY, "r1", To::Healer));
+
+    assert_eq!(outcome, Outcome::Ignored);
+    assert!(
+        log_rows(&fixture)
+            .iter()
+            .any(|row| row.outcome.contains("another key"))
+    );
+    // The heal ended and the queue moved on to the other run.
+    let active = fixture.coordinator.active_heal("build").unwrap().unwrap();
+    assert_ne!(active.heal_id, heal_id);
+    assert_eq!(active.run, "r2");
+}
+
+#[test]
+fn heal_verify_ends_when_its_rerun_fails_while_healing_is_paused() {
+    let (fixture, _) = rerunning();
+    fixture.coordinator.pause().unwrap();
+
+    fixture.offer(&alert(2, "halt", KEY, "r1", To::Healer));
+
+    assert_eq!(fixture.coordinator.active_heal("build").unwrap(), None);
+    assert!(
+        log_rows(&fixture)
+            .iter()
+            .any(|row| row.outcome.contains("the rerun failed with the same key"))
+    );
+}
+
+#[test]
 fn heal_past_timeout_minutes_is_cancelled_its_working_copy_kept_and_its_alerts_unmuted() {
     let (fixture, heal_id) = healing();
     *fixture.bounds.timeout_minutes.lock().unwrap() = 30;

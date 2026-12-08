@@ -913,7 +913,7 @@ fn retry_fresh_at_reruns_the_failed_node_on_the_commits_definition_and_keeps_res
     let commit = "2".repeat(40);
     let work: NodeKey = "work#1".parse().unwrap();
     lifecycle
-        .retry_fresh_at(&run, work, &world.dirs, commit.clone())
+        .retry_fresh_at(&run, work, &world.dirs, Some(commit.clone()))
         .unwrap();
 
     let attempt = attempt_dir(lifecycle.run_dir(&run).unwrap(), 1);
@@ -942,7 +942,7 @@ fn retry_fresh_at_refuses_a_graph_that_drops_a_completed_node_and_offers_a_resta
 
     project_layer(&mut world, "layer-2", TWO_WITHOUT_PLAN, "version 2\n");
     let refusal = lifecycle
-        .retry_fresh_at(&run, "work#1".parse().unwrap(), &world.dirs, "2".repeat(40))
+        .retry_fresh_at(&run, "work#1".parse().unwrap(), &world.dirs, Some("2".repeat(40)))
         .unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::FreshDefinition);
     let text = refusal.to_string();
@@ -966,7 +966,7 @@ fn retry_fresh_at_refuses_a_run_that_is_not_failed() {
     assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
 
     let refusal = lifecycle
-        .retry_fresh_at(&run, "work#1".parse().unwrap(), &world.dirs, "2".repeat(40))
+        .retry_fresh_at(&run, "work#1".parse().unwrap(), &world.dirs, Some("2".repeat(40)))
         .unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::WrongState);
     assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);

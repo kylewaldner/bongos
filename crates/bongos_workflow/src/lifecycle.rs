@@ -4179,13 +4179,13 @@ impl<R: Runner> Lifecycle<R> {
         run: &str,
         key: NodeKey,
         dirs: &LayerDirs,
-        commit: String,
+        commit: Option<String>,
     ) -> Result<(), Refusal> {
         let status = self.status_of(run)?;
         if status != RunStatus::Failed {
             return Err(wrong_state(status, "rerun a step of"));
         }
-        self.retry(run, Some(key), true, dirs, Some(commit))
+        self.retry(run, Some(key), true, dirs, commit)
     }
 
     /// Starts `run` over as a new attempt: the latest definition, a fresh run worktree and
