@@ -48,3 +48,67 @@ fn toggle_writes_the_run_override_and_pause_and_resume_write_the_pause_row() {
 fn there_are_three_actions_to_hide_from_the_palette() {
     assert_eq!(action_types().len(), 3);
 }
+
+#[test]
+fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
+    use bongos_supervision_model::router::{MuteRow, WakeMode, mute_key, wake_key};
+
+    use crate::heal_command::{MUTE_AUTHOR, apply_with};
+    use crate::router_store::SUPERVISION_NAMESPACE;
+
+    let wake = HealCommand::WakeMode {
+        mode: WakeMode::Never,
+    };
+    assert_eq!(
+        wake.payload(),
+        serde_json::json!({ "verb": "wake_mode", "mode": "never" })
+    );
+    let mute = HealCommand::Mute { run: "r1".into() };
+    assert_eq!(
+        mute.payload(),
+        serde_json::json!({ "verb": "mute", "run": "r1" })
+    );
+    assert_eq!(
+        HealCommand::HandOff.payload(),
+        serde_json::json!({ "verb": "hand_off" })
+    );
+    for command in [wake.clone(), mute.clone(), HealCommand::HandOff] {
+        let back: HealCommand = serde_json::from_value(command.payload()).unwrap();
+        assert_eq!(back, command);
+    }
+
+    let fixture = Fixture::new();
+    assert_eq!(
+        apply(&wake, &fixture.coordinator).unwrap(),
+        "Wake mode is never"
+    );
+    let row = fixture
+        .store
+        .get(SUPERVISION_NAMESPACE, wake_key())
+        .expect("the wake row");
+    assert_eq!(
+        WakeMode::from_json(json_of(&row).unwrap()).unwrap(),
+        WakeMode::Never
+    );
+
+    apply(&mute, &fixture.coordinator).unwrap();
+    let row = fixture
+        .store
+        .get(SUPERVISION_NAMESPACE, &mute_key("r1"))
+        .expect("the mute row");
+    assert_eq!(
+        MuteRow::from_json(json_of(&row).unwrap()).unwrap().by,
+        MUTE_AUTHOR
+    );
+
+    // A hand-off needs what writes it.
+    assert!(apply(&HealCommand::HandOff, &fixture.coordinator).is_err());
+    struct Writes;
+    impl crate::hand_off::HandOffRun for Writes {
+        fn write(&self, project: &str) -> Result<std::path::PathBuf, String> {
+            Ok(std::path::PathBuf::from(format!("{project}/hand-off.md")))
+        }
+    }
+    let said = apply_with(&HealCommand::HandOff, &fixture.coordinator, Some(&Writes)).unwrap();
+    assert!(said.starts_with("Hand-off written to "), "{said}");
+}

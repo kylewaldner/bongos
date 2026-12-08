@@ -381,6 +381,10 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ScratchList` | `q` | `scratch_list::Close` |
 | `ScratchList` | `s` | `scratch::Sort` |
 | `ScratchList` | `up` | `menu::SelectPrevious` |
+| `SupervisionView` | `enter` | `supervision_view::Open` |
+| `SupervisionView` | `g` | `supervision_view::Refresh` |
+| `SupervisionView` | `tab` | `supervision_view::NextSection` |
+| `SupervisionView` | `y` | `supervision_view::StopAndRestart` |
 | `TaskDetailView` | `c` | `task::Complete` |
 | `TaskDetailView` | `g` | `task_detail::Refresh` |
 | `TaskDetailView` | `k` | `task::CancelChecks` |

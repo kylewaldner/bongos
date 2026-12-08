@@ -9,6 +9,8 @@
 
 pub mod alert_router;
 pub mod compatibility_mark;
+pub mod declaration_edit;
+pub mod hand_off;
 pub mod heal_approval;
 pub mod heal_check;
 pub mod heal_command;
@@ -29,14 +31,21 @@ pub mod heal_starter;
 pub mod heal_store;
 mod heal_tiers;
 pub mod heal_triage;
+pub mod notices;
+pub mod progress_input;
 pub mod roll_coordinator;
 pub mod roll_rollout;
 pub mod router_seams;
 pub mod router_store;
+pub mod sections;
 pub mod snapshot_writer;
+pub mod supervision_commands;
 pub mod supervision_folders;
 pub mod supervision_participant;
+pub mod supervision_rows;
 mod supervision_settings;
+pub mod supervision_source;
+pub mod supervision_view;
 pub mod test_mode;
 pub mod toast_tracker;
 pub mod watcher_folder;
@@ -48,6 +57,10 @@ pub mod watcher_scripts;
 mod alert_router_tests;
 #[cfg(test)]
 mod compatibility_mark_tests;
+#[cfg(test)]
+mod declaration_edit_tests;
+#[cfg(test)]
+mod hand_off_tests;
 #[cfg(test)]
 mod heal_approval_tests;
 #[cfg(test)]
@@ -77,15 +90,23 @@ mod heal_tiers_tests;
 #[cfg(test)]
 mod heal_triage_tests;
 #[cfg(test)]
+mod notices_tests;
+#[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod progress_input_tests;
 #[cfg(test)]
 mod roll_coordinator_tests;
 #[cfg(test)]
 mod roll_rollout_tests;
 #[cfg(test)]
+mod sections_tests;
+#[cfg(test)]
 mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
+#[cfg(test)]
+mod supervision_view_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
@@ -101,11 +122,12 @@ pub use bongos_supervision_model;
 pub use compatibility_mark::{
     COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck, compatibility_mark_outcome,
 };
+pub use hand_off::{HandOffInput, HandOffRun, OpenDecision};
 pub use heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
-pub use heal_command::{HealCommand, init_palette as init_heal_palette};
+pub use heal_command::{HealCommand, apply_with, init_palette as init_heal_palette};
 pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal_exporter::HealExporter;
 pub use heal_guard::{HealGuard, register_heal_guard};
@@ -120,6 +142,7 @@ pub use heal_starter::{
 };
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use heal_triage::TriageOutcome;
+pub use notices::{InboxOff, NoticeFanout};
 pub use roll_coordinator::{
     Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
     RollPolicy, RollRouting, RollSeams, install_roll,
@@ -128,15 +151,19 @@ pub use roll_rollout::{
     AGREE_NEEDS_A_WINDOW, Agreement, InboxNotices, LanesRollout, LogNotices, RolloutLanes,
     install_rollout,
 };
+pub use sections::{OpenTarget, SectionsInput, SupervisionSections};
 pub use snapshot_writer::{
     HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
 };
 pub use supervision_participant::{
     RouterWiring, SnapshotSource, StoreFactory, SupervisionParticipant,
 };
+pub use supervision_rows::SupervisionRows;
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
+pub use supervision_source::{StoreSupervision, SupervisionSource};
+pub use supervision_view::{SupervisionView, show_supervision_view};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
@@ -193,6 +220,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     // The check's project side is wired by the app; until then a heal's check fails, naming why.
     heal_check::register_heal_check(Arc::new(heal_check::UnwiredHealCheck), cx);
     heal_command::install(cx);
+    progress_input::register(cx);
     (check, switch)
 }
 
