@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::bounds::{
-    AppHeal, EffectiveHeal, HealBounds, ProjectHeal, effective,
+    AppHeal, EffectiveHeal, HealBounds, HealLimits, ProjectHeal, effective,
 };
 use bongos_supervision_model::heal::{
     HealLogRow, PAUSED_KEY, QueueItem, Streak, count_key, log_key, queue_key, streak_key,
@@ -162,6 +162,7 @@ pub(crate) struct Bounds {
     pub(crate) same_key_limit: Mutex<u32>,
     pub(crate) rerun: Mutex<bool>,
     pub(crate) timeout_minutes: Mutex<u32>,
+    pub(crate) notes_max_lines: Mutex<Option<u32>>,
 }
 
 impl HealBoundsSource for Bounds {
@@ -179,7 +180,10 @@ impl HealBoundsSource for Bounds {
                     timeout_minutes: Some(*self.timeout_minutes.lock().unwrap()),
                     ..HealBounds::default()
                 },
-                ..AppHeal::default()
+                limits: HealLimits {
+                    notes_max_lines: *self.notes_max_lines.lock().unwrap(),
+                    ..HealLimits::default()
+                },
             },
         )
     }
@@ -396,6 +400,7 @@ impl Fixture {
             same_key_limit: Mutex::new(2),
             rerun: Mutex::new(true),
             timeout_minutes: Mutex::new(60),
+            notes_max_lines: Mutex::new(None),
         });
         let recorder = Arc::new(Recorder::default());
         let would_heal = Arc::new(WouldHeal::default());

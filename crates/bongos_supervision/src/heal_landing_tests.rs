@@ -136,14 +136,14 @@ fn limited(limits: &[PassLimit]) -> Definition {
     definition
 }
 
-fn triage() -> Scripted {
+pub(crate) fn triage() -> Scripted {
     Scripted::ok(json!({
         "cause": CAUSE, "evidence": ["workflows/build/work.md"], "layer": "prompt",
         "action": "edit", "suspicions": []
     }))
 }
 
-fn fix(safe: bool, proposal: bool) -> Scripted {
+pub(crate) fn fix(safe: bool, proposal: bool) -> Scripted {
     Scripted::ok(json!({
         "summary": "the prompt names `summary`", "files": ["workflows/build/work.md"],
         "compatibility_safe": if safe { "yes" } else { "no" },
@@ -152,12 +152,15 @@ fn fix(safe: bool, proposal: bool) -> Scripted {
     }))
 }
 
-fn review(verdict: &str) -> Scripted {
+pub(crate) fn review(verdict: &str) -> Scripted {
     Scripted::ok(json!({ "verdict": verdict, "findings": [] }))
 }
 
 /// Drives a heal run to its end; every try gets a session id of its own.
-fn drive(limits: &[PassLimit], scripts: Vec<(&str, Vec<Scripted>)>) -> (RunState, Vec<NodeKey>) {
+pub(crate) fn drive(
+    limits: &[PassLimit],
+    scripts: Vec<(&str, Vec<Scripted>)>,
+) -> (RunState, Vec<NodeKey>) {
     let mut runner = FakeRunner::new(limited(limits), Limits::default());
     for (node, script) in scripts {
         runner.script(node, script);
@@ -217,7 +220,7 @@ impl HealCheckWork for Work {
 }
 
 /// What `heal-check` says of a prompt fix (or, with `protected`, of a fix that raises a cap).
-fn check(protected: bool, tests: TestsReport) -> Scripted {
+pub(crate) fn check(protected: bool, tests: TestsReport) -> Scripted {
     let workflow = if protected {
         DEFINITION.replace("max_turns = 10", "max_turns = 50")
     } else {
@@ -234,7 +237,7 @@ fn check(protected: bool, tests: TestsReport) -> Scripted {
     Scripted::ok(output.to_result())
 }
 
-fn passing_tests() -> TestsReport {
+pub(crate) fn passing_tests() -> TestsReport {
     TestsReport::Cases(vec![bongos_supervision_model::heal_run::CaseReport {
         name: "greets".into(),
         verdict: bongos_supervision_model::heal_run::CaseVerdict::Passed,

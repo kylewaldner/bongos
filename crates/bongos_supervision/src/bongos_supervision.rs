@@ -14,9 +14,11 @@ pub mod heal_check;
 pub mod heal_command;
 pub mod heal_coordinator;
 pub mod heal_guard;
+pub mod heal_handoff;
 pub mod heal_hub;
 pub mod heal_landing;
 mod heal_landing_events;
+pub mod heal_notes;
 pub mod heal_rerun;
 pub mod heal_rows;
 pub mod heal_seams;
@@ -53,6 +55,8 @@ mod heal_coordinator_tests;
 mod heal_guard_tests;
 #[cfg(test)]
 mod heal_landing_tests;
+#[cfg(test)]
+mod heal_notes_tests;
 #[cfg(test)]
 mod heal_rerun_tests;
 #[cfg(test)]

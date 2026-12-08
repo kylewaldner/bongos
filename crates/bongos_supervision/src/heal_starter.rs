@@ -20,6 +20,7 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
 
 use crate::heal_coordinator::{Coordinator, Outcome};
+use crate::heal_notes::{HealLearning, notes_file};
 use crate::heal_seams::{HealBoundsSource, HealStart};
 
 /// The shipped workflow a heal runs.
@@ -172,11 +173,21 @@ pub struct HealRunSeams {
 /// The [`HealStart`] that starts the `heal` workflow.
 pub struct HealRunStarter {
     seams: HealRunSeams,
+    learning: Option<Arc<dyn HealLearning>>,
 }
 
 impl HealRunStarter {
     pub fn new(seams: HealRunSeams) -> Self {
-        Self { seams }
+        Self {
+            seams,
+            learning: None,
+        }
+    }
+
+    /// The brief holds the notes as master has them now (a person's landed edit included).
+    pub fn with_learning(mut self, learning: Arc<dyn HealLearning>) -> Self {
+        self.learning = Some(learning);
+        self
     }
 
     /// The tiers of the three nodes, or the refusal. `None` tiers when there is no table.
@@ -266,6 +277,18 @@ impl HealRunStarter {
     pub fn brief(&self, project: &str, heal: &ActiveHeal) -> String {
         let mut input = self.seams.briefs.input(project, heal);
         input.class_by_person = heal.edit_by.clone();
+        input.recurring = heal.recurring;
+        if let Some(learning) = &self.learning {
+            let effective = self.seams.bounds.effective(project, &heal.workflow);
+            let path = notes_file(&effective, &heal.workflow);
+            match learning.master_notes(project, &path) {
+                Ok(text) => input.notes = text.unwrap_or_default(),
+                Err(error) => log::error!(
+                    "supervision: reading the notes {path} from master for {}: {error}",
+                    heal.heal_id
+                ),
+            }
+        }
         build_brief(input)
     }
 

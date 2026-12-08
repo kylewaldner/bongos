@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, Reason, admit};
+use bongos_supervision_model::context::next_generation;
 use bongos_supervision_model::heal::{
     ACTIVE_PREFIX, ActiveHeal, COUNT_PREFIX, ENDED_PREFIX, HealLine, HealLogRow, HealNow,
     LINE_PREFIX, NEXT_KEY, PAUSED_KEY, QUEUE_PREFIX, QueueItem, RUN_PREFIX, RunSwitch,
@@ -122,7 +123,7 @@ pub struct CoordinatorSeams {
 pub(crate) struct State {
     paused: bool,
     switches: BTreeMap<String, bool>,
-    lines: BTreeMap<String, HealLine>,
+    pub(crate) lines: BTreeMap<String, HealLine>,
     pub(crate) active: BTreeMap<String, ActiveHeal>,
     queue: BTreeMap<String, Vec<(u64, QueueItem)>>,
     streaks: BTreeMap<String, Streak>,
@@ -224,6 +225,8 @@ pub struct Coordinator {
     pub(crate) store: Arc<dyn HealStore>,
     pub(crate) seams: CoordinatorSeams,
     pub(crate) clock: Clock,
+    /// Reads the notes from master and attaches them to a failure; none: nothing is filed.
+    pub(crate) learning: Option<Arc<dyn crate::heal_notes::HealLearning>>,
     /// Serializes the passes: the rows are read, decided on and written under it.
     pass: Mutex<()>,
 }
@@ -240,8 +243,15 @@ impl Coordinator {
             store,
             seams,
             clock,
+            learning: None,
             pass: Mutex::new(()),
         }
+    }
+
+    /// The coordinator files what each heal learned through `learning`.
+    pub fn with_learning(mut self, learning: Arc<dyn crate::heal_notes::HealLearning>) -> Self {
+        self.learning = Some(learning);
+        self
     }
 
     pub fn project(&self) -> &str {
@@ -511,7 +521,8 @@ impl Coordinator {
         let commit = heal.rerun.as_ref().map(|rerun| rerun.commit.clone());
         let (op, row) = self.end_row_op(&heal, &why, change_id.as_deref(), commit);
         let state = State::load(self.store.as_ref())?;
-        let mut ops = self.end_ops(&state, &heal, now)?;
+        let notes_lines = self.file_notes(&heal, &row);
+        let mut ops = self.end_ops(&state, &heal, now, notes_lines)?;
         ops.push(op);
         self.store.commit(&ops)?;
         let outcome = self.decide(Input {
@@ -576,6 +587,7 @@ impl Coordinator {
             cause: None,
             landing: None,
             rerun: None,
+            recurring: self.recurs(&facts.workflow, &input.run, &input.key, now),
         };
         let mut line = state
             .lines
@@ -792,7 +804,12 @@ impl Coordinator {
         else {
             return Ok(None);
         };
-        let ops = self.end_ops(&state, &heal, now)?;
+        let row = self.latest_log_row(&heal).unwrap_or_else(|| HealLogRow {
+            outcome: "ended".to_string(),
+            ..HealLogRow::default()
+        });
+        let notes_lines = self.file_notes(&heal, &row);
+        let ops = self.end_ops(&state, &heal, now, notes_lines)?;
         if state.paused {
             // `heal: resume` releases what waits.
             self.store.commit(&ops)?;
@@ -804,17 +821,23 @@ impl Coordinator {
     }
 
     /// The writes that end `heal`, whatever the end: its row goes (so its wall-time timer
-    /// stops and its workflow's queue may move), its line records the end, the alerts it muted
-    /// are shown again, and what [`Self::notes_at_end`] files.
+    /// stops and its workflow's queue may move), its line becomes the next generation (no
+    /// context used, no session; `notes_lines` is the size of the notes just filed) and records
+    /// the end, and the alerts it muted are shown again. The key and count rows are not touched.
     pub(crate) fn end_ops(
         &self,
         state: &State,
         heal: &ActiveHeal,
         now: Timestamp,
+        notes_lines: Option<u32>,
     ) -> Result<Vec<HealOp>, String> {
         let mut ops = vec![HealOp::delete_heal(active_key(&heal.workflow))];
-        let mut line = state.lines.get(&heal.workflow).cloned().unwrap_or_default();
+        let line = state.lines.get(&heal.workflow).cloned().unwrap_or_default();
+        let mut line = next_generation(&line, now);
         line.last_heal = Some(now);
+        if let Some(lines) = notes_lines {
+            line.notes_lines = lines;
+        }
         ops.push(HealOp::put_heal(line_key(&heal.workflow), line.to_json()));
         for (key, value) in self.store.scan(SUPERVISION_NAMESPACE, ALERT_PREFIX)? {
             let Some(mut row) = json_of(&value).and_then(|json| AlertRow::from_json(json).ok())
@@ -830,14 +853,7 @@ impl Coordinator {
                 ops.push(HealOp::put_alert(key, row.to_json()));
             }
         }
-        ops.extend(self.notes_at_end(heal));
         Ok(ops)
-    }
-
-    /// The one place every heal end passes through, in the end's transaction: where the notes
-    /// of what the heal learned are to be filed. It files nothing yet.
-    pub(crate) fn notes_at_end(&self, _heal: &ActiveHeal) -> Vec<HealOp> {
-        Vec::new()
     }
 
     /// Releases the first queued item of `workflow` (decided like a new trigger), committing
