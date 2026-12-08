@@ -25,6 +25,11 @@ use workspace::{Toast, Workspace};
 
 use crate::SupervisionSettings;
 use bongos_supervision_model::heal::HealNow;
+use bongos_supervision_model::router;
+
+use crate::hand_off::HandOffRun;
+use crate::heal_store::HealOp;
+use crate::sections::wake_label;
 
 use crate::heal_coordinator::{Coordinator, Outcome};
 use crate::heal_hub::{HealHub, HealHubGlobal};
@@ -62,6 +67,12 @@ pub enum HealCommand {
     HealResume,
     /// `heal: now` on a run.
     HealNow(HealNow),
+    /// `supervision: wake`: who the router wakes from now on.
+    WakeMode { mode: router::WakeMode },
+    /// `supervision: mute` on a run: its alerts are recorded and wake nobody.
+    Mute { run: String },
+    /// `supervision: hand off`: writes the hand-off file and answers its path.
+    HandOff,
 }
 
 impl HealCommand {
@@ -71,9 +82,58 @@ impl HealCommand {
     }
 }
 
-/// Does `command` in `coordinator` and says what it did.
+/// The author a person's mute row names.
+pub const MUTE_AUTHOR: &str = "person";
+
+impl Coordinator {
+    /// Writes the wake mode the router reads (`supervision/wake`).
+    pub fn set_wake_mode(&self, mode: router::WakeMode) -> Result<(), String> {
+        self.store.commit(&[HealOp::put_alert(
+            router::wake_key().to_string(),
+            mode.to_json(),
+        )])
+    }
+
+    /// Writes a mute row for `run` (`supervision/mute/<run>`).
+    pub fn mute_run(&self, run: &str) -> Result<(), String> {
+        let row = router::MuteRow {
+            by: MUTE_AUTHOR.to_string(),
+            at: (self.clock)(),
+        };
+        self.store
+            .commit(&[HealOp::put_alert(router::mute_key(run), row.to_json())])
+    }
+}
+
+/// Does `command` in `coordinator` and says what it did. A hand-off needs [`apply_with`].
 pub fn apply(command: &HealCommand, coordinator: &Coordinator) -> Result<String> {
+    apply_with(command, coordinator, None)
+}
+
+/// [`apply`], with what writes hand-offs.
+pub fn apply_with(
+    command: &HealCommand,
+    coordinator: &Coordinator,
+    hand_off: Option<&dyn HandOffRun>,
+) -> Result<String> {
     match command {
+        HealCommand::WakeMode { mode } => {
+            coordinator
+                .set_wake_mode(*mode)
+                .map_err(|error| anyhow!(error))?;
+            Ok(format!("Wake mode is {}", wake_label(*mode)))
+        }
+        HealCommand::Mute { run } => {
+            coordinator.mute_run(run).map_err(|error| anyhow!(error))?;
+            Ok(format!("Run {run} is muted"))
+        }
+        HealCommand::HandOff => {
+            let hand_off = hand_off.ok_or_else(|| anyhow!("nothing writes hand-offs here"))?;
+            let path = hand_off
+                .write(coordinator.project())
+                .map_err(|error| anyhow!(error))?;
+            Ok(format!("Hand-off written to {}", path.display()))
+        }
         HealCommand::HealToggle { run } => {
             let on = coordinator
                 .toggle_run(run)
@@ -146,7 +206,8 @@ fn handle(hub: &HealHub, payload: Value, cx: &mut App) -> Task<Result<Value>> {
         let coordinator = hub
             .coordinator(&project)
             .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))?;
-        Ok(json!({ "message": apply(&command, &coordinator)? }))
+        let hand_off = hub.hand_off();
+        Ok(json!({ "message": apply_with(&command, &coordinator, hand_off.as_deref())? }))
     })();
     Task::ready(answer)
 }
