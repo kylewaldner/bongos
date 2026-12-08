@@ -3473,7 +3473,9 @@ dependencies = [
 name = "bongos_supervision"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_confine",
+ "bongos_engine_host",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_supervision_model",

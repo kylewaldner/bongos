@@ -13,7 +13,9 @@ path = "src/bongos_supervision.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
 bongos_confine.workspace = true
+bongos_engine_host.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_supervision_model.workspace = true
@@ -31,10 +33,10 @@ serde_json.workspace = true
 settings.workspace = true
 sha2.workspace = true
 toml.workspace = true
+util.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-util.workspace = true

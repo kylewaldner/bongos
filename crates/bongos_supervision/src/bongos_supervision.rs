@@ -2,15 +2,19 @@
 //! refuses a change that names a healing tier the routing table does not declare), the
 //! tool-call guard of heal runs ([`heal_guard`]), the `watchers/` definition folder and the
 //! watcher host, which runs the watchers over the writer's snapshot in a process of its own
-//! (`bongos --watcher-host <project id>`), the `healing/` and `supervision/` definition folders,
-//! the landing check `compatibility-mark` and the approval hooks of heals' changes.
+//! (`bongos --watcher-host <project id>`), the writer's side of it (the snapshot writer and the
+//! [`SupervisionParticipant`] that keeps the host running), the `healing/` and `supervision/`
+//! definition folders, the landing check `compatibility-mark` and the approval hooks of heals'
+//! changes.
 
 pub mod compatibility_mark;
 pub mod heal_approval;
 pub mod heal_guard;
 pub mod heal_rows;
 mod heal_tiers;
+pub mod snapshot_writer;
 pub mod supervision_folders;
+pub mod supervision_participant;
 mod supervision_settings;
 pub mod test_mode;
 pub mod watcher_folder;
@@ -28,6 +32,8 @@ mod heal_guard_tests;
 mod heal_tiers_tests;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
 #[cfg(test)]
@@ -55,6 +61,10 @@ pub use heal_rows::{
     change_digest, change_key, review_key,
 };
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
+pub use snapshot_writer::{
+    HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
+};
+pub use supervision_participant::{SnapshotSource, SupervisionParticipant};
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
