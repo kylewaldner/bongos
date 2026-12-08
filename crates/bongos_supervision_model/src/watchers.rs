@@ -16,6 +16,7 @@ pub enum Builtin {
     Heartbeat,
     QueueExhausted,
     WaitingTooLong,
+    StuckHolder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,7 +70,7 @@ pub struct BuiltinInfo {
     pub threshold_keys: &'static [&'static str],
 }
 
-pub const BUILTINS: [BuiltinInfo; 8] = [
+pub const BUILTINS: [BuiltinInfo; 9] = [
     BuiltinInfo {
         builtin: Builtin::Stall,
         name: "stall",
@@ -118,10 +119,16 @@ pub const BUILTINS: [BuiltinInfo; 8] = [
         watches: &[Watches::Run],
         threshold_keys: &["hours"],
     },
+    BuiltinInfo {
+        builtin: Builtin::StuckHolder,
+        name: "stuck-holder",
+        watches: &[Watches::Run],
+        threshold_keys: &["hours"],
+    },
 ];
 
 /// Names kept for later built-ins; they are not known yet.
-pub const RESERVED: [&str; 2] = ["stuck-holder", "overrun"];
+pub const RESERVED: [&str; 1] = ["overrun"];
 
 impl Builtin {
     pub fn from_name(name: &str) -> Option<Builtin> {

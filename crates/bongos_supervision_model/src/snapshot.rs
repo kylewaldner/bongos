@@ -30,6 +30,16 @@ pub struct Snapshot {
     /// The `seq` of the line that ends at `alerts_offset`; the host cuts only if the file still
     /// has that line there.
     pub alerts_seq: u64,
+    /// The owner record of each top-level task that has one (the lanes' own records).
+    pub owners: Vec<Owner>,
+    /// Who waits for an area tag another task holds (the pure `explain` of the dispatcher).
+    pub area_waits: Vec<AreaWait>,
+    /// The pool holds, with their waiters (the data of `pool status --json`).
+    pub holds: Vec<Hold>,
+    /// The holds that went past their `max_hold`.
+    pub holds_too_long: Vec<HoldTooLong>,
+    /// The estimate row of each run that has one.
+    pub estimates: Vec<EstimateEntry>,
 }
 
 impl Default for Snapshot {
@@ -51,6 +61,11 @@ impl Default for Snapshot {
             last_job: None,
             alerts_offset: 0,
             alerts_seq: 0,
+            owners: Vec::new(),
+            area_waits: Vec::new(),
+            holds: Vec::new(),
+            holds_too_long: Vec::new(),
+            estimates: Vec::new(),
         }
     }
 }
@@ -145,6 +160,9 @@ pub struct Run {
     pub failure: Option<Failure>,
     /// When the failure happened, for catch-up after a gap.
     pub failed_at: Option<Timestamp>,
+    /// When the event that raised the run's attention happened (the gate opened, the question was
+    /// held, the run was blocked or parked on a prerequisite), from the run log.
+    pub attention_since: Option<Timestamp>,
     pub nodes: Vec<Node>,
 }
 
@@ -231,4 +249,77 @@ pub struct Location {
 pub struct Drive {
     pub name: String,
     pub mount: String,
+}
+
+/// The state of a task's owner record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerState {
+    #[default]
+    Active,
+    Halted,
+    Stopped,
+}
+
+/// A top-level task's owner record: who owns it, and its state since when.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Owner {
+    pub task: String,
+    pub lane: String,
+    pub state: OwnerState,
+    pub since: Timestamp,
+}
+
+/// `task` waits for the area `tag`, which the task `with` holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AreaWait {
+    pub task: String,
+    pub tag: String,
+    pub with: String,
+    /// Where the waiting task would run.
+    pub where_: String,
+}
+
+/// The level a pool hold is kept at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldLevel {
+    #[default]
+    Node,
+    Job,
+    Run,
+}
+
+/// One pool hold: `holder` (a run or job id) keeps `pool` at `level` for `waiters`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hold {
+    pub pool: String,
+    pub holder: String,
+    pub level: HoldLevel,
+    pub since: Timestamp,
+    pub waiters: Vec<String>,
+}
+
+/// A hold that went past its `max_hold`; `held` is that bound in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HoldTooLong {
+    pub pool: String,
+    pub holder: String,
+    pub held: i64,
+}
+
+/// The estimate of one run, as its `supervision/estimate/<run id>` row says.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EstimateEntry {
+    pub run: String,
+    pub estimate: i64,
+    pub margin: i64,
+    pub source: crate::estimate::EstimateSource,
+    /// When the estimate was written: the start of the job or run.
+    pub at: Timestamp,
 }
