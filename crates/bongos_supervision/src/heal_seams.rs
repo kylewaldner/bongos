@@ -1,0 +1,123 @@
+//! What the heal coordinator calls out to. Each is a seam: the application installs the real
+//! one, a test a fake. All of them may be called from a background thread.
+
+use std::sync::Mutex;
+
+use bongos_supervision_model::bounds::EffectiveHeal;
+use bongos_supervision_model::heal::ActiveHeal;
+
+/// What the coordinator needs to know of a run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunFacts {
+    pub workflow: String,
+    /// The id of the job the run counts against: the lane run, or the hand-started run itself.
+    pub job: String,
+    /// The healer started the run: its failures go to the person.
+    pub healer_started: bool,
+    /// A test-mode run: its failures go to the person.
+    pub test_mode: bool,
+    /// The only attention the run has is a prerequisite wait (will-arrive or cannot-arrive).
+    pub prerequisite_only: bool,
+    /// The key of the run's failure, for `heal: now`.
+    pub failure_key: Option<String>,
+}
+
+/// Looks up a run.
+pub trait RunFactsSource: Send + Sync {
+    fn facts(&self, project: &str, run_id: &str) -> Option<RunFacts>;
+}
+
+/// The effective `[heal]` bounds of a workflow (definition, project and app layers settled).
+pub trait HealBoundsSource: Send + Sync {
+    fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal;
+}
+
+/// Starts a heal. In this step nothing runs: the default records that a heal would start.
+pub trait HealStart: Send + Sync {
+    fn start(&self, project: &str, heal: &ActiveHeal);
+}
+
+/// The default [`HealStart`]: keeps a "would heal" entry per heal.
+#[derive(Default)]
+pub struct WouldHeal {
+    entries: Mutex<Vec<(String, ActiveHeal)>>,
+}
+
+impl WouldHeal {
+    /// Every heal that would have started, as `(project, heal)`.
+    pub fn entries(&self) -> Vec<(String, ActiveHeal)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+impl HealStart for WouldHeal {
+    fn start(&self, project: &str, heal: &ActiveHeal) {
+        log::info!(
+            "supervision: would heal {} of {project} for {} ({})",
+            heal.workflow,
+            heal.key,
+            heal.heal_id
+        );
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((project.to_string(), heal.clone()));
+    }
+}
+
+/// Stops the try of a stalled node: the node's own retries follow.
+pub trait StallStops: Send + Sync {
+    /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Stalled`.
+    fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), String>;
+}
+
+/// Stops nothing.
+pub struct NoStallStops;
+
+impl StallStops for NoStallStops {
+    fn stop_stalled(&self, _project: &str, _run_id: &str, _node_key: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Sets the heal count of a job in the ledger.
+pub trait JobHeals: Send + Sync {
+    fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), String>;
+}
+
+impl JobHeals for bongos_unattended::Ledger {
+    fn set_heals(&self, _project: &str, job: &str, heals: u32) -> Result<(), String> {
+        bongos_unattended::Ledger::set_heals(self, job, heals)
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+    }
+}
+
+/// Does not count anywhere.
+pub struct NoJobHeals;
+
+impl JobHeals for NoJobHeals {
+    fn set_heals(&self, _project: &str, _job: &str, _heals: u32) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Changes `[heal] enabled` of a workflow definition as a person's quick edit, or, for a shipped
+/// or user-level definition, writes `[heal.workflow.<name>] enabled` in the project's
+/// `project.toml`.
+pub trait DefinitionHeal: Send + Sync {
+    /// Flips the workflow's `enabled`; the new value.
+    fn toggle(&self, project: &str, workflow: &str) -> Result<bool, String>;
+}
+
+/// The definition edit is not available yet.
+pub struct NoDefinitionEdit;
+
+impl DefinitionHeal for NoDefinitionEdit {
+    fn toggle(&self, _project: &str, _workflow: &str) -> Result<bool, String> {
+        Err("editing a workflow definition's [heal] enabled is not available yet".into())
+    }
+}

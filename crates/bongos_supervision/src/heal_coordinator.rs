@@ -1,0 +1,728 @@
+//! The heal coordinator's bookkeeping: whether healing is on for a run, the healer line of each
+//! workflow, the queue that serializes the heals of one workflow, the bounds on how many heals
+//! a job gets, and the counts the ledger shows. Rows are in the `kv` namespace `heal` (see
+//! [`bongos_supervision_model::heal`]).
+//!
+//! No heal run starts here: an admitted heal is recorded, and [`HealStart`] is told, whose
+//! default only records a "would heal" entry.
+//!
+//! Every trigger is decided in one pass over the rows and written in one transaction:
+//!
+//! 1. an alert about the environment goes to the environment handler and is never a heal;
+//! 2. a stall stops the stalled try (so the node's own retries follow) when healing is on, and is
+//!    never a heal by itself: only a stall on every retry fails the run as a definition failure,
+//!    and that failure is the trigger;
+//! 3. a run that healing never applies to (started by the healer, in test mode) goes to the
+//!    person;
+//! 4. an alert on a run whose only attention is a prerequisite wait is shown, never queued or
+//!    counted, and does not touch the key streak;
+//! 5. the key a heal of the run is handling is muted by it; another key waits in the workflow's
+//!    queue while a heal of the workflow runs;
+//! 6. otherwise the bounds decide ([`admit`]): a refused trigger goes to the person with a log
+//!    row, an admitted one is counted and recorded as the workflow's heal.
+//!
+//! When a heal ends, the alerts it muted are shown again and the next queued item is released.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, admit};
+use bongos_supervision_model::heal::{
+    ACTIVE_PREFIX, ActiveHeal, COUNT_PREFIX, ENDED_PREFIX, HealLine, HealLogRow, LINE_PREFIX,
+    NEXT_KEY, PAUSED_KEY, QUEUE_PREFIX, QueueItem, RUN_PREFIX, RunSwitch, STREAK_PREFIX, Streak,
+    Trigger, active_key, count_key, line_key, log_key, parse_queue_number, queue_key, run_key,
+    streak_key,
+};
+use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, parse_alert_key};
+use bongos_supervision_model::snapshot::Timestamp;
+use bongos_supervision_model::watchers::{Target, To};
+
+use crate::heal_seams::{
+    DefinitionHeal, HealBoundsSource, HealStart, JobHeals, RunFacts, RunFactsSource, StallStops,
+};
+use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
+use crate::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
+use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::supervision_participant::Clock;
+
+const ALERT_PREFIX: &str = "supervision/alert/";
+/// The watcher whose alerts stop a try instead of starting a heal.
+pub const STALL_WATCHER: &str = "stall";
+/// The prefix of the key of a failure of the environment class.
+const ENVIRONMENT_KEY_PREFIX: &str = "environment:";
+
+/// What the coordinator did with one trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// `supervision.enabled` is off, or healing is not on for the run: nothing happened.
+    Ignored,
+    /// Handed to the environment handler; never counted.
+    Environment,
+    /// A stall: the try was stopped as `Stalled` (healing is on); no heal.
+    Stalled,
+    /// Shown only: a prerequisite wait.
+    Shown,
+    /// Healing never applies to the run; the person was told.
+    Person,
+    /// Muted by the heal in progress.
+    Muted { heal_id: String },
+    /// Waits for the heal in progress in the workflow.
+    Queued,
+    /// A heal was recorded (nothing runs yet).
+    Started { heal_id: String },
+    /// A bound refused it; the person was told.
+    Refused { reason: String },
+}
+
+/// One trigger.
+struct Input<'a> {
+    trigger: Trigger,
+    run: String,
+    key: String,
+    row: Option<&'a AlertRow>,
+}
+
+/// What the coordinator calls out to, and its clock.
+#[derive(Clone)]
+pub struct CoordinatorSeams {
+    pub runs: Arc<dyn RunFactsSource>,
+    pub bounds: Arc<dyn HealBoundsSource>,
+    pub environment: Arc<dyn EnvironmentSink>,
+    pub inbox: Arc<dyn InboxSink>,
+    pub start: Arc<dyn HealStart>,
+    pub stalls: Arc<dyn StallStops>,
+    pub jobs: Arc<dyn JobHeals>,
+    pub definitions: Arc<dyn DefinitionHeal>,
+    /// Whether `supervision.enabled` is on.
+    pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// The rows the coordinator decides from.
+#[derive(Default)]
+struct State {
+    paused: bool,
+    switches: BTreeMap<String, bool>,
+    lines: BTreeMap<String, HealLine>,
+    active: BTreeMap<String, ActiveHeal>,
+    queue: BTreeMap<String, Vec<(u64, QueueItem)>>,
+    streaks: BTreeMap<String, Streak>,
+    counts: BTreeMap<String, u32>,
+    ended: BTreeSet<String>,
+    next: u64,
+}
+
+fn decode<T>(value: &toml::Value, from_json: fn(&str) -> Result<T, String>) -> Option<T> {
+    from_json(json_of(value)?).ok()
+}
+
+impl State {
+    fn load(store: &dyn HealStore) -> Result<State, String> {
+        let mut state = State::default();
+        for (key, value) in store.scan(HEAL_NAMESPACE, "")? {
+            if key == PAUSED_KEY {
+                state.paused = true;
+            } else if key == NEXT_KEY {
+                state.next = value
+                    .get("n")
+                    .and_then(toml::Value::as_integer)
+                    .unwrap_or(0) as u64;
+            } else if let Some(run) = key.strip_prefix(RUN_PREFIX) {
+                if let Some(switch) = decode(&value, RunSwitch::from_json) {
+                    state.switches.insert(run.to_string(), switch.on);
+                }
+            } else if let Some(workflow) = key.strip_prefix(LINE_PREFIX) {
+                if let Some(line) = decode(&value, HealLine::from_json) {
+                    state.lines.insert(workflow.to_string(), line);
+                }
+            } else if key.starts_with(ACTIVE_PREFIX) {
+                if let Some(heal) = decode(&value, ActiveHeal::from_json) {
+                    state.active.insert(heal.workflow.clone(), heal);
+                }
+            } else if let Some(rest) = key.strip_prefix(QUEUE_PREFIX) {
+                let parsed = rest.rsplit_once('/').and_then(|(workflow, _)| {
+                    let n = parse_queue_number(&key, workflow)?;
+                    Some((workflow.to_string(), n))
+                });
+                if let (Some((workflow, n)), Some(item)) =
+                    (parsed, decode(&value, QueueItem::from_json))
+                {
+                    state.queue.entry(workflow).or_default().push((n, item));
+                }
+            } else if let Some(job) = key.strip_prefix(STREAK_PREFIX) {
+                if let Some(streak) = decode(&value, Streak::from_json) {
+                    state.streaks.insert(job.to_string(), streak);
+                }
+            } else if let Some(job) = key.strip_prefix(COUNT_PREFIX) {
+                let count = value.get("n").and_then(toml::Value::as_integer);
+                state
+                    .counts
+                    .insert(job.to_string(), count.unwrap_or(0) as u32);
+            } else if let Some(job) = key.strip_prefix(ENDED_PREFIX) {
+                state.ended.insert(job.to_string());
+            }
+        }
+        for items in state.queue.values_mut() {
+            items.sort_by_key(|(n, _)| *n);
+        }
+        Ok(state)
+    }
+
+    fn job_rows(&self, job: &str) -> JobRows {
+        JobRows {
+            count: self.counts.get(job).copied().unwrap_or(0),
+            streak: self.streaks.get(job).cloned(),
+            ended: self.ended.contains(job),
+        }
+    }
+
+    /// Whether healing is on for a run of `facts`' workflow.
+    fn healing_on(&self, run: &str, facts: &RunFacts, enabled: bool) -> bool {
+        !self.paused
+            && !facts.healer_started
+            && !facts.test_mode
+            && self.switches.get(run).copied().unwrap_or(enabled)
+    }
+}
+
+fn int_value(n: i64) -> toml::Value {
+    let mut table = toml::Table::new();
+    table.insert("n".into(), toml::Value::Integer(n));
+    toml::Value::Table(table)
+}
+
+fn count_op(job: &str, n: u32) -> HealOp {
+    HealOp::Put {
+        namespace: HEAL_NAMESPACE,
+        key: count_key(job),
+        value: int_value(i64::from(n)),
+    }
+}
+
+/// The heal coordinator of one project.
+pub struct Coordinator {
+    project: String,
+    store: Arc<dyn HealStore>,
+    seams: CoordinatorSeams,
+    clock: Clock,
+    /// Serializes the passes: the rows are read, decided on and written under it.
+    pass: Mutex<()>,
+}
+
+impl Coordinator {
+    pub fn new(
+        project: impl Into<String>,
+        store: Arc<dyn HealStore>,
+        seams: CoordinatorSeams,
+        clock: Clock,
+    ) -> Self {
+        Self {
+            project: project.into(),
+            store,
+            seams,
+            clock,
+            pass: Mutex::new(()),
+        }
+    }
+
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    fn enabled(&self) -> bool {
+        (self.seams.enabled)()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.pass.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn workflow_enabled(&self, workflow: &str) -> bool {
+        self.seams
+            .bounds
+            .effective(&self.project, workflow)
+            .enabled
+            .value
+    }
+
+    /// Whether healing is on for `run_id`: not paused, not a run healing never applies to, and
+    /// the run's override (else its workflow's effective `[heal] enabled`) says on.
+    pub fn healing_on(&self, run_id: &str) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        let Some(facts) = self.seams.runs.facts(&self.project, run_id) else {
+            return false;
+        };
+        let Ok(state) = State::load(self.store.as_ref()) else {
+            return false;
+        };
+        state.healing_on(run_id, &facts, self.workflow_enabled(&facts.workflow))
+    }
+
+    /// A healer alert the router delivered (the entry point of [`crate::router_seams::HealAlertSink`]).
+    pub fn on_alert(&self, row: &AlertRow) -> Result<Outcome, String> {
+        if !self.enabled() {
+            return Ok(Outcome::Ignored);
+        }
+        let run = match &row.line.target {
+            Target::Run(id) => id.clone(),
+            _ => String::new(),
+        };
+        let trigger = if row.line.watcher == bongos_supervision_model::router::HALT_WATCHER {
+            Trigger::Failure
+        } else {
+            Trigger::Alert
+        };
+        let _guard = self.lock();
+        self.decide(Input {
+            trigger,
+            run,
+            key: row.line.key.clone(),
+            row: Some(row),
+        })
+    }
+
+    /// `heal: now` for `run_id`: a heal of the run's failure, whether or not healing is on for
+    /// it. It is counted only when its fix lands ([`Self::fix_landed`]).
+    pub fn heal_now(&self, run_id: &str) -> Result<Outcome, String> {
+        if !self.enabled() {
+            return Ok(Outcome::Ignored);
+        }
+        let facts = self
+            .seams
+            .runs
+            .facts(&self.project, run_id)
+            .ok_or_else(|| format!("no run {run_id}"))?;
+        let key = facts
+            .failure_key
+            .clone()
+            .ok_or_else(|| format!("run {run_id} has no failure to heal"))?;
+        let _guard = self.lock();
+        self.decide(Input {
+            trigger: Trigger::Now,
+            run: run_id.to_string(),
+            key,
+            row: None,
+        })
+    }
+
+    fn decide(&self, input: Input<'_>) -> Result<Outcome, String> {
+        let now = (self.clock)();
+        let state = State::load(self.store.as_ref())?;
+        let mut ops: Vec<HealOp> = Vec::new();
+        let mut notices: Vec<InboxAlert> = Vec::new();
+
+        if let Some(row) = input.row {
+            let environment = row.routed_to == RoutedTo::Environment
+                || row.line.to == To::Environment
+                || input.key.starts_with(ENVIRONMENT_KEY_PREFIX);
+            if environment {
+                self.seams.environment.alert(&self.project, row);
+                return Ok(Outcome::Environment);
+            }
+        }
+        let Some(facts) = self.seams.runs.facts(&self.project, &input.run) else {
+            return Ok(Outcome::Ignored);
+        };
+        let enabled = self.workflow_enabled(&facts.workflow);
+        let now_trigger = input.trigger == Trigger::Now;
+
+        if let Some(row) = input.row
+            && row.line.watcher == STALL_WATCHER
+        {
+            if !state.healing_on(&input.run, &facts, enabled) {
+                return Ok(Outcome::Ignored);
+            }
+            if let Some(node) = input.key.splitn(3, ':').nth(2) {
+                if let Err(error) = self.seams.stalls.stop_stalled(&self.project, &input.run, node)
+                {
+                    log::error!(
+                        "supervision: stopping the stalled try {node} of {}: {error}",
+                        input.run
+                    );
+                }
+            }
+            return Ok(Outcome::Stalled);
+        }
+
+        if facts.healer_started || facts.test_mode {
+            let why = if facts.healer_started {
+                "the run was started by the healer"
+            } else {
+                "the run is a test-mode run"
+            };
+            self.refuse(&input, &facts, why, now, &mut ops, &mut notices);
+            self.store.commit(&ops)?;
+            self.notify(notices);
+            return Ok(Outcome::Person);
+        }
+
+        if facts.prerequisite_only {
+            if let Some(row) = input.row {
+                self.put_alert_state(row, AlertState::Shown, &mut ops)?;
+                self.store.commit(&ops)?;
+            }
+            return Ok(Outcome::Shown);
+        }
+
+        if !now_trigger && !state.healing_on(&input.run, &facts, enabled) {
+            return Ok(Outcome::Ignored);
+        }
+        if now_trigger && state.paused {
+            return Ok(Outcome::Ignored);
+        }
+
+        let workflow = facts.workflow.clone();
+        if let Some(active) = state.active.get(&workflow) {
+            if active.run == input.run && active.key == input.key && !now_trigger {
+                let mut active = active.clone();
+                active.muted += 1;
+                let heal_id = active.heal_id.clone();
+                if let Some(row) = input.row {
+                    self.put_alert_state(
+                        row,
+                        AlertState::Muted {
+                            heal_id: Some(heal_id.clone()),
+                        },
+                        &mut ops,
+                    )?;
+                }
+                ops.push(HealOp::put_heal(active_key(&workflow), active.to_json()));
+                self.store.commit(&ops)?;
+                return Ok(Outcome::Muted { heal_id });
+            }
+            let n = state
+                .queue
+                .get(&workflow)
+                .and_then(|items| items.last())
+                .map_or(0, |(n, _)| *n)
+                + 1;
+            let item = QueueItem {
+                run: input.run.clone(),
+                key: input.key.clone(),
+                alert_seq: input.row.map_or(0, |row| row.line.seq),
+                trigger: input.trigger,
+            };
+            ops.push(HealOp::put_heal(queue_key(&workflow, n), item.to_json()));
+            self.store.commit(&ops)?;
+            return Ok(Outcome::Queued);
+        }
+
+        self.admit_and_start(&input, &facts, &state, now, ops, notices, None)
+    }
+
+    /// Admits the trigger and starts the workflow's heal, or hands it to the person. `queued` is
+    /// the queue row the trigger comes from; it is deleted in the same transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn admit_and_start(
+        &self,
+        input: &Input<'_>,
+        facts: &RunFacts,
+        state: &State,
+        now: Timestamp,
+        mut ops: Vec<HealOp>,
+        mut notices: Vec<InboxAlert>,
+        queued: Option<String>,
+    ) -> Result<Outcome, String> {
+        if let Some(key) = queued {
+            ops.push(HealOp::delete_heal(key));
+        }
+        let effective = self.seams.bounds.effective(&self.project, &facts.workflow);
+        let limits = Limits {
+            max_per_job: effective.max_per_job.value,
+            same_key_limit: effective.same_key_limit.value,
+        };
+        let rows = state.job_rows(&facts.job);
+        if let Admission::Refuse(reason) = admit(&facts.job, &input.key, &rows, &limits) {
+            let reason = reason.to_string();
+            self.refuse(input, facts, &reason, now, &mut ops, &mut notices);
+            self.store.commit(&ops)?;
+            self.notify(notices);
+            return Ok(Outcome::Refused { reason });
+        }
+        let counted = input.trigger != Trigger::Now;
+        let count = rows.count + u32::from(counted);
+        let heal_id = format!("heal-{}", state.next + 1);
+        let heal = ActiveHeal {
+            heal_id: heal_id.clone(),
+            workflow: facts.workflow.clone(),
+            run: input.run.clone(),
+            job: facts.job.clone(),
+            key: input.key.clone(),
+            trigger: input.trigger,
+            started_at: now,
+            muted: 0,
+            heal_number: rows.count + 1,
+            of: limits.max_per_job,
+        };
+        let mut line = state.lines.get(&facts.workflow).cloned().unwrap_or_default();
+        line.generation += 1;
+        line.assigned_at = now;
+        let streak = match rows.streak {
+            Some(streak) if streak.key == input.key => streak,
+            _ => Streak {
+                key: input.key.clone(),
+                count: 0,
+            },
+        };
+        // `next` is a counter row, not JSON.
+        ops.push(HealOp::Put {
+            namespace: HEAL_NAMESPACE,
+            key: NEXT_KEY.to_string(),
+            value: int_value((state.next + 1) as i64),
+        });
+        ops.push(HealOp::put_heal(active_key(&facts.workflow), heal.to_json()));
+        ops.push(HealOp::put_heal(line_key(&facts.workflow), line.to_json()));
+        ops.push(HealOp::put_heal(streak_key(&facts.job), streak.to_json()));
+        if counted {
+            ops.push(count_op(&facts.job, count));
+        }
+        self.store.commit(&ops)?;
+        if counted
+            && let Err(error) = self.seams.jobs.set_heals(&self.project, &facts.job, count)
+        {
+            log::error!(
+                "supervision: setting the heal count of job {}: {error}",
+                facts.job
+            );
+        }
+        self.seams.start.start(&self.project, &heal);
+        Ok(Outcome::Started { heal_id })
+    }
+
+    /// A trigger the coordinator hands to the person: a log row and a notice.
+    fn refuse(
+        &self,
+        input: &Input<'_>,
+        facts: &RunFacts,
+        reason: &str,
+        now: Timestamp,
+        ops: &mut Vec<HealOp>,
+        notices: &mut Vec<InboxAlert>,
+    ) {
+        let log = HealLogRow {
+            at: now,
+            run: input.run.clone(),
+            workflow: facts.workflow.clone(),
+            key: input.key.clone(),
+            action: format!("person: {reason}"),
+        };
+        let n = self.next_log_number();
+        ops.push(HealOp::put_heal(log_key(n), log.to_json()));
+        notices.push(InboxAlert {
+            kind: INBOX_KIND,
+            target: format!("run:{}", input.run),
+            summary: format!("{} is not healed: {reason}", facts.workflow),
+            body: format!("{} ({}): {reason}", facts.workflow, input.key),
+            at: now,
+        });
+    }
+
+    fn next_log_number(&self) -> u64 {
+        let rows = self
+            .store
+            .scan(HEAL_NAMESPACE, bongos_supervision_model::heal::LOG_PREFIX)
+            .unwrap_or_default();
+        rows.iter()
+            .filter_map(|(key, _)| key.rsplit('/').next()?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    fn notify(&self, notices: Vec<InboxAlert>) {
+        for notice in notices {
+            if let Err(error) = self.seams.inbox.deliver(&self.project, &notice) {
+                log::error!("supervision: notice for {}: {error}", self.project);
+            }
+        }
+    }
+
+    /// The row key of `row` in the router's namespace, found by the line it holds.
+    fn alert_row_key(&self, row: &AlertRow) -> Result<Option<String>, String> {
+        for (key, value) in self.store.scan(SUPERVISION_NAMESPACE, ALERT_PREFIX)? {
+            if parse_alert_key(&key).is_none() {
+                continue;
+            }
+            let Some(stored) = json_of(&value).and_then(|json| AlertRow::from_json(json).ok())
+            else {
+                continue;
+            };
+            if stored.line == row.line {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+
+    fn put_alert_state(
+        &self,
+        row: &AlertRow,
+        state: AlertState,
+        ops: &mut Vec<HealOp>,
+    ) -> Result<(), String> {
+        let Some(key) = self.alert_row_key(row)? else {
+            return Ok(());
+        };
+        let mut updated = row.clone();
+        updated.state = state;
+        ops.push(HealOp::put_alert(key, updated.to_json()));
+        Ok(())
+    }
+
+    /// The heal of `workflow` in progress, if any.
+    pub fn active_heal(&self, workflow: &str) -> Result<Option<ActiveHeal>, String> {
+        Ok(State::load(self.store.as_ref())?.active.remove(workflow))
+    }
+
+    /// The fix of heal `heal_id` landed. The streak of the heal's job counts it, and a
+    /// `heal: now` heal is counted now (its count and the ledger's with it).
+    pub fn fix_landed(&self, heal_id: &str) -> Result<(), String> {
+        let _guard = self.lock();
+        let state = State::load(self.store.as_ref())?;
+        let Some(heal) = state.active.values().find(|heal| heal.heal_id == heal_id) else {
+            return Ok(());
+        };
+        let mut ops = Vec::new();
+        if let Some(mut streak) = state.streaks.get(&heal.job).cloned()
+            && streak.key == heal.key
+        {
+            streak.count += 1;
+            ops.push(HealOp::put_heal(streak_key(&heal.job), streak.to_json()));
+        }
+        let mut counted = None;
+        if heal.trigger == Trigger::Now {
+            let count = state.counts.get(&heal.job).copied().unwrap_or(0) + 1;
+            ops.push(count_op(&heal.job, count));
+            counted = Some((heal.job.clone(), count));
+        }
+        self.store.commit(&ops)?;
+        if let Some((job, count)) = counted
+            && let Err(error) = self.seams.jobs.set_heals(&self.project, &job, count)
+        {
+            log::error!("supervision: setting the heal count of job {job}: {error}");
+        }
+        Ok(())
+    }
+
+    /// Heal `heal_id` ended: the alerts it muted are shown again, and the next queued item of
+    /// its workflow is released (decided like a new trigger).
+    pub fn heal_ended(&self, heal_id: &str) -> Result<Option<Outcome>, String> {
+        let _guard = self.lock();
+        let now = (self.clock)();
+        let state = State::load(self.store.as_ref())?;
+        let Some(heal) = state
+            .active
+            .values()
+            .find(|heal| heal.heal_id == heal_id)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let mut ops = vec![HealOp::delete_heal(active_key(&heal.workflow))];
+        let mut line = state.lines.get(&heal.workflow).cloned().unwrap_or_default();
+        line.last_heal = Some(now);
+        ops.push(HealOp::put_heal(line_key(&heal.workflow), line.to_json()));
+        for (key, value) in self.store.scan(SUPERVISION_NAMESPACE, ALERT_PREFIX)? {
+            let Some(mut row) = json_of(&value).and_then(|json| AlertRow::from_json(json).ok())
+            else {
+                continue;
+            };
+            if row.state
+                == (AlertState::Muted {
+                    heal_id: Some(heal.heal_id.clone()),
+                })
+            {
+                row.state = AlertState::Shown;
+                ops.push(HealOp::put_alert(key, row.to_json()));
+            }
+        }
+        let next = state
+            .queue
+            .get(&heal.workflow)
+            .and_then(|items| items.first())
+            .cloned();
+        let Some((n, item)) = next else {
+            self.store.commit(&ops)?;
+            return Ok(Some(Outcome::Ignored));
+        };
+        let mut state = state;
+        state.active.remove(&heal.workflow);
+        let Some(facts) = self.seams.runs.facts(&self.project, &item.run) else {
+            ops.push(HealOp::delete_heal(queue_key(&heal.workflow, n)));
+            self.store.commit(&ops)?;
+            return Ok(Some(Outcome::Ignored));
+        };
+        let input = Input {
+            trigger: item.trigger,
+            run: item.run.clone(),
+            key: item.key.clone(),
+            row: None,
+        };
+        let outcome = self.admit_and_start(
+            &input,
+            &facts,
+            &state,
+            now,
+            ops,
+            Vec::new(),
+            Some(queue_key(&heal.workflow, n)),
+        )?;
+        Ok(Some(outcome))
+    }
+
+    /// The job ended: no heal starts for it after.
+    pub fn job_ended(&self, job: &str) -> Result<(), String> {
+        let _guard = self.lock();
+        self.store.commit(&[HealOp::Put {
+            namespace: HEAL_NAMESPACE,
+            key: bongos_supervision_model::heal::ended_key(job),
+            value: json_value("{}".into()),
+        }])
+    }
+
+    /// `heal: toggle` on a run: flips the run's override (from what healing is now), and says
+    /// whether healing is on for it now.
+    pub fn toggle_run(&self, run_id: &str) -> Result<bool, String> {
+        let _guard = self.lock();
+        let facts = self
+            .seams
+            .runs
+            .facts(&self.project, run_id)
+            .ok_or_else(|| format!("no run {run_id}"))?;
+        let state = State::load(self.store.as_ref())?;
+        let current = state
+            .switches
+            .get(run_id)
+            .copied()
+            .unwrap_or_else(|| self.workflow_enabled(&facts.workflow));
+        let on = !current;
+        self.store.commit(&[HealOp::put_heal(
+            run_key(run_id),
+            RunSwitch { on }.to_json(),
+        )])?;
+        Ok(on)
+    }
+
+    /// `heal: toggle` on a workflow definition: changes its `[heal] enabled` through the
+    /// definition seam.
+    pub fn toggle_definition(&self, workflow: &str) -> Result<bool, String> {
+        self.seams.definitions.toggle(&self.project, workflow)
+    }
+
+    /// `heal: pause`: no new heal starts; a run or a running heal goes on.
+    pub fn pause(&self) -> Result<(), String> {
+        let _guard = self.lock();
+        self.store.commit(&[HealOp::put_heal(
+            PAUSED_KEY.to_string(),
+            "{}".to_string(),
+        )])
+    }
+
+    /// `heal: resume`.
+    pub fn resume(&self) -> Result<(), String> {
+        let _guard = self.lock();
+        self.store
+            .commit(&[HealOp::delete_heal(PAUSED_KEY.to_string())])
+    }
+}
