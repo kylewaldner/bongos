@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use bongos_supervision_model::router_delivery::format_time;
 use bongos_supervision_model::snapshot::Timestamp;
+use bongos_supervision_model::stuck::{self, StuckAction};
 use bongos_supervision_model::watchers::Target as AlertTarget;
 use bongos_unattended::decision_command::keyboard_context;
 use futures::StreamExt as _;
@@ -27,7 +28,7 @@ use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, 
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
-use crate::declaration_edit::compatibility_template_if_missing;
+use crate::declaration_edit::{FileEdit, compatibility_template_if_missing};
 use crate::heal_command::OFF_MESSAGE;
 use crate::sections::{
     AlertOutcome, AskAction, HealerContext, OpenTarget, SectionsInput, SupervisionSections,
@@ -138,7 +139,25 @@ pub enum SupervisionViewCommand {
     OpenFile(std::path::PathBuf),
     /// Opens the Ledger view.
     ShowLedger,
+    /// Offers the actions of a `stuck-holder` line in a minibuffer choice; the one chosen goes
+    /// back to [`SupervisionView::choose`].
+    Offer {
+        title: String,
+        choices: Vec<StuckAction>,
+    },
+    /// Runs the existing command `action` (`task::Drop`); `run` is the run it is about, shown
+    /// first.
+    Dispatch {
+        action: &'static str,
+        run: Option<String>,
+    },
 }
+
+/// The lane table, in the definitions folder.
+const LANE_TABLE: &str = "lanes/lanes.toml";
+
+/// The `stuck-holder` watcher's name, whose rows `RET` offers actions on.
+const STUCK_WATCHER: &str = "stuck-holder";
 
 fn minutes(ms: i64) -> String {
     let minutes = ms / 60_000;
@@ -184,6 +203,14 @@ pub fn lines_of(sections: &SupervisionSections, compatibility_missing: bool) -> 
         let start = lines.len();
         match section {
             Section::Watchers => {
+                for estimate in &sections.estimates {
+                    lines.push(row(
+                        estimate.text(),
+                        section,
+                        estimate.open.clone(),
+                        Tone::Muted,
+                    ));
+                }
                 let texts = sections.watcher_lines();
                 for (watcher, text) in sections.watchers.iter().zip(texts) {
                     let tone = match watcher.state {
@@ -530,6 +557,11 @@ impl SupervisionView {
         self.shift_section(-1, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn move_point_for_test(&mut self, by: isize, cx: &mut Context<Self>) {
+        self.move_point(by, cx);
+    }
+
     fn move_point(&mut self, by: isize, cx: &mut Context<Self>) {
         let mut index = self.point as isize;
         loop {
@@ -670,8 +702,74 @@ impl SupervisionView {
         })
     }
 
-    /// `enter`: opens the row at point.
+    /// The actions the `stuck-holder` row at point offers, with the title of the choice; `None`
+    /// when the point is on no such row. The line is looked up in the snapshot the writer last
+    /// wrote; a line that holds nothing now offers nothing (an empty list).
+    pub fn stuck_offer_at_point(&self) -> Option<(String, Vec<StuckAction>)> {
+        let Some(Target::Open(OpenTarget::Alert { key })) = self.point_line()?.target.as_ref()
+        else {
+            return None;
+        };
+        let (_, alert) = self
+            .input
+            .as_ref()?
+            .rows
+            .alerts
+            .iter()
+            .find(|(k, _)| k == key)?;
+        if alert.line.watcher != STUCK_WATCHER {
+            return None;
+        }
+        let title = format!("Stuck holder {}", alert.line.key);
+        let (task, name) = stuck::parse_key(&alert.line.key)?;
+        let offered = self
+            .source
+            .watch_snapshot()
+            .and_then(|snapshot| stuck::locate(&snapshot, task, name))
+            .map(|entry| stuck::offer(&entry))
+            .unwrap_or_default();
+        Some((title, offered))
+    }
+
+    /// The action `choice` of a `stuck-holder` offer: the existing command runs with its own
+    /// confirmation, author rule and writer path; the lane-table change is written into a working
+    /// copy for the person to land. The view changes no state itself.
+    pub fn choose(&mut self, choice: StuckAction, window: &mut Window, cx: &mut Context<Self>) {
+        let dispatch = |action: &'static str, run: Option<String>| {
+            SupervisionViewCommand::Dispatch { action, run }
+        };
+        match choice {
+            StuckAction::TaskDrop { .. } => cx.emit(dispatch("task::Drop", None)),
+            StuckAction::LanesAdopt { .. } => cx.emit(dispatch("lanes::Adopt", None)),
+            StuckAction::PoolRelease { .. } => cx.emit(dispatch("pool::Release", None)),
+            StuckAction::WorkflowCancel { run } => cx.emit(dispatch("workflow::Cancel", Some(run))),
+            StuckAction::Exempt { tasks, .. } => {
+                if !self.enabled(cx) {
+                    return;
+                }
+                let Some(table) = self.source.definition_text(LANE_TABLE) else {
+                    self.say("the project has no lane table to add an exemption to", cx);
+                    return;
+                };
+                let edit = FileEdit {
+                    path: LANE_TABLE.to_string(),
+                    text: stuck::exempt_entry(&table, &tasks),
+                };
+                self.write_edit_and_open(edit, "lane-table-exemption", window, cx);
+            }
+        }
+    }
+
+    /// `enter`: opens the row at point; on a `stuck-holder` row, offers its actions.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((title, choices)) = self.stuck_offer_at_point() {
+            if choices.is_empty() {
+                self.say("this line no longer holds anything someone waits for", cx);
+            } else {
+                cx.emit(SupervisionViewCommand::Offer { title, choices });
+            }
+            return;
+        }
         match self.point_line().and_then(|line| line.target.clone()) {
             Some(Target::Open(target)) => match self.command_for(&target) {
                 Some(command) => cx.emit(command),
@@ -736,10 +834,20 @@ impl SupervisionView {
             self.say("the project has a compatibility declaration already", cx);
             return;
         };
+        self.write_edit_and_open(edit, "compatibility-declaration", window, cx);
+    }
+
+    /// Writes `edit` into a new working copy called `name` as the person at this keyboard, and
+    /// opens the file for them to edit and land.
+    fn write_edit_and_open(
+        &mut self,
+        edit: FileEdit,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let author = keyboard_context(window, cx).author;
-        let writing =
-            self.source
-                .write_edit(edit, "compatibility-declaration".to_string(), author, cx);
+        let writing = self.source.write_edit(edit, name.to_string(), author, cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let outcome = writing.await;
             this.update(cx, |this, cx| {
@@ -876,7 +984,7 @@ pub fn show_supervision_view(
 
 fn carry_out_command(
     workspace: &mut Workspace,
-    _view: &gpui::Entity<SupervisionView>,
+    view: &gpui::Entity<SupervisionView>,
     command: &SupervisionViewCommand,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -896,6 +1004,34 @@ fn carry_out_command(
             workspace
                 .open_abs_path(path.clone(), workspace::OpenOptions::default(), window, cx)
                 .detach();
+        }
+        SupervisionViewCommand::Offer { title, choices } => {
+            let labels = choices.iter().map(StuckAction::label).collect();
+            let choices = choices.clone();
+            let view = view.clone();
+            bongos_work::pick(
+                workspace,
+                title.clone(),
+                labels,
+                0,
+                Box::new(move |index, _, window, cx| {
+                    if let Some(choice) = choices.get(index) {
+                        let choice = choice.clone();
+                        view.update(cx, |view, cx| view.choose(choice, window, cx));
+                    }
+                }),
+                window,
+                cx,
+            );
+        }
+        SupervisionViewCommand::Dispatch { action, run } => {
+            if let Some(run) = run {
+                bongos_workflow::run_view::focus_run(run, workspace, window, cx);
+            }
+            match cx.build_action(action, None) {
+                Ok(action) => window.dispatch_action(action, cx),
+                Err(error) => log::error!("supervision: no command {action}: {error:#}"),
+            }
         }
         SupervisionViewCommand::ShowLedger => {
             window.dispatch_action(

@@ -10,6 +10,7 @@
 pub mod alert_router;
 pub mod compatibility_mark;
 pub mod declaration_edit;
+pub mod estimate_writer;
 pub mod hand_off;
 pub mod heal_approval;
 pub mod heal_check;
@@ -59,6 +60,8 @@ mod alert_router_tests;
 mod compatibility_mark_tests;
 #[cfg(test)]
 mod declaration_edit_tests;
+#[cfg(test)]
+mod estimate_writer_tests;
 #[cfg(test)]
 mod hand_off_tests;
 #[cfg(test)]
@@ -239,6 +242,7 @@ pub fn watch_thresholds(
         debounce_seconds: watch.debounce.as_secs(),
         linger_minutes: watch.linger_minutes,
         long_hours,
+        stuck_hold_hours: watch.stuck_hold_hours,
         disk_min_bytes: watch.disk_floor.min_bytes,
         disk_min_percent: u64::from(watch.disk_floor.min_percent),
         disk_rearm_percent: u64::from(watch.disk_rearm_percent),

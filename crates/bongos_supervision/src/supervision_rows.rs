@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use bongos_project_repo::StateRead;
+use bongos_supervision_model::estimate::{ESTIMATE_PREFIX, Estimate};
 use bongos_supervision_model::heal::{
     ACTIVE_PREFIX, ActiveHeal, HealLine, HealLogRow, KEPT_PREFIX, KeptCopy, LINE_PREFIX,
     LOG_PREFIX, PAUSED_KEY, QUEUE_PREFIX, QueueItem,
@@ -55,6 +56,8 @@ pub struct SupervisionRows {
     pub fleet: Option<CommitAt>,
     /// `stop/<seq>` rows in landing order.
     pub stops: Vec<StopRow>,
+    /// `supervision/estimate/<run id>` rows, with the run id, by run id.
+    pub estimates: Vec<(String, Estimate)>,
 }
 
 /// The scans of the three namespaces, as the state store returns them.
@@ -101,11 +104,21 @@ impl SupervisionRows {
             mutes,
             wake,
             ..
-        } = decode_rows(raw.supervision);
+        } = decode_rows(raw.supervision.clone());
+        let mut estimates: Vec<(String, Estimate)> = raw
+            .supervision
+            .iter()
+            .filter_map(|(key, value)| {
+                let run = key.strip_prefix(ESTIMATE_PREFIX)?;
+                Some((run.to_string(), row(value, Estimate::from_json)?))
+            })
+            .collect();
+        estimates.sort_by(|a, b| a.0.cmp(&b.0));
         let mut rows = Self {
             alerts,
             mutes,
             wake,
+            estimates,
             ..Self::default()
         };
         for (key, value) in &raw.heal {

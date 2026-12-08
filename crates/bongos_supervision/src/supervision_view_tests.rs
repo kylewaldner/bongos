@@ -40,7 +40,11 @@ use crate::supervision_source::{
 use crate::supervision_view::{
     ADD_COMPATIBILITY, Section, SupervisionView, SupervisionViewCommand, Target,
 };
-use bongos_supervision_model::snapshot::Timestamp;
+use bongos_supervision_model::estimate::{Estimate, EstimateSource};
+use bongos_supervision_model::snapshot::{
+    AreaWait, Attention, Hold, HoldLevel, Lifecycle, Owner, OwnerState, Run, Snapshot, Timestamp,
+};
+use bongos_supervision_model::stuck::StuckAction;
 
 /// What a key sent to the writer or wrote.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,19 +62,31 @@ struct FakeSource {
     decisions: Vec<OpenDecision>,
     files: Vec<(&'static str, &'static str)>,
     sent: Log,
+    snapshot: Option<Snapshot>,
 }
 
 impl FakeSource {
     fn new(input: SectionsInput, state_dir: PathBuf) -> (Rc<Self>, Log) {
+        Self::with_snapshot(input, state_dir, None, Vec::new())
+    }
+
+    /// A source whose watch snapshot is `snapshot` and whose definitions hold `files`.
+    fn with_snapshot(
+        input: SectionsInput,
+        state_dir: PathBuf,
+        snapshot: Option<Snapshot>,
+        files: Vec<(&'static str, &'static str)>,
+    ) -> (Rc<Self>, Log) {
         let sent = Log::default();
         let source = Rc::new(Self {
+            snapshot,
             input,
             state_dir,
             decisions: vec![OpenDecision {
                 id: "d1".into(),
                 summary: "keep the cache (took yes)".into(),
             }],
-            files: Vec::new(),
+            files,
             sent: sent.clone(),
         });
         (source, sent)
@@ -125,6 +141,9 @@ impl SupervisionSource for FakeSource {
             name,
         });
         Task::ready(Ok(PathBuf::from("/copy/definitions").join(edit.path)))
+    }
+    fn watch_snapshot(&self) -> Option<Snapshot> {
+        self.snapshot.clone()
     }
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<bongos_project_repo::StateEvent>> {
         None
@@ -290,7 +309,7 @@ async fn the_view_opens_from_the_rows_with_every_section_and_a_header_naming_the
 }
 
 #[gpui::test]
-async fn watch_list_shows_the_eight_shipped_watchers_with_the_last_report_time(
+async fn watch_list_shows_the_nine_shipped_watchers_with_the_last_report_time(
     cx: &mut TestAppContext,
 ) {
     let temp = TempDir::new().unwrap();
@@ -305,7 +324,7 @@ async fn watch_list_shows_the_eight_shipped_watchers_with_the_last_report_time(
             .filter(|line| line.section == Some(Section::Watchers) && line.target.is_some())
             .map(|line| line.text.as_str())
             .collect();
-        assert_eq!(rows.len(), 8, "{rows:?}");
+        assert_eq!(rows.len(), 9, "{rows:?}");
         let stall = rows.iter().find(|row| row.starts_with("stall")).unwrap();
         assert!(stall.contains("last report 2027-"), "{stall}");
         assert!(stall.contains("run r1 is stalled"), "{stall}");
@@ -662,4 +681,274 @@ fn every_row_of_the_sections_names_what_enter_opens() {
             .iter()
             .any(|line| matches!(line.target, Some(Target::Open(OpenTarget::Ask { seq: 2 }))))
     );
+}
+
+const MIN: i64 = 60_000;
+
+/// A snapshot with a halted `t-a` holding the area `editor` for `t-b`, and `t-c` held at a gate
+/// keeping the pool `gpu` for `r9`.
+fn stuck_snapshot() -> Snapshot {
+    let run = |id: &str, lane: &str, lifecycle, attention| Run {
+        id: id.into(),
+        workflow: "ship".into(),
+        lane: lane.into(),
+        lifecycle,
+        attention,
+        ..Run::default()
+    };
+    Snapshot {
+        at: T0,
+        owners: vec![
+            Owner {
+                task: "t-a".into(),
+                lane: "l1".into(),
+                state: OwnerState::Halted,
+                since: T0 - 300 * MIN,
+            },
+            Owner {
+                task: "t-c".into(),
+                lane: "l2".into(),
+                state: OwnerState::Active,
+                since: T0 - 300 * MIN,
+            },
+        ],
+        runs: vec![
+            run("r1", "l1", Lifecycle::Halted, Attention::Failure),
+            run("r2", "l2", Lifecycle::Running, Attention::Waiting),
+        ],
+        area_waits: vec![AreaWait {
+            task: "t-b".into(),
+            tag: "editor".into(),
+            with: "t-a".into(),
+            where_: "l3".into(),
+        }],
+        holds: vec![Hold {
+            pool: "gpu".into(),
+            holder: "r2".into(),
+            level: HoldLevel::Job,
+            since: T0 - 200 * MIN,
+            waiters: vec!["r9".into()],
+        }],
+        ..Snapshot::default()
+    }
+}
+
+fn stuck_alert(seq: u64, key: &str) -> (String, bongos_supervision_model::router::AlertRow) {
+    let (row_key, mut row) = alert(seq, "stuck-holder", "t holds something", AlertState::Woke);
+    row.line.key = key.into();
+    (row_key, row)
+}
+
+fn stuck_rows() -> SupervisionRows {
+    let mut rows = SupervisionRows::default();
+    rows.alerts.push(stuck_alert(1, "stuck:t-a:editor"));
+    rows.alerts.push(stuck_alert(2, "stuck:t-c:gpu"));
+    rows.alerts.push(stuck_alert(3, "stuck:t-z:gone"));
+    rows
+}
+
+fn offer_at(
+    view: &Entity<SupervisionView>,
+    key: &str,
+    seen: &Rc<RefCell<Vec<SupervisionViewCommand>>>,
+    cx: &mut VisualTestContext,
+) -> Option<Vec<StuckAction>> {
+    seen.borrow_mut().clear();
+    // The alert text of every row is the same; each row is found by its position in the list.
+    let index = view.read_with(cx, |view, _| {
+        view.sections()
+            .unwrap()
+            .alerts
+            .iter()
+            .position(|alert| alert.key.ends_with(key))
+    });
+    let index = index.expect("the alert row");
+    view.update(cx, |view, cx| {
+        view.show_section(Section::Alerts, cx);
+        for _ in 0..index {
+            view.move_point_for_test(1, cx);
+        }
+    });
+    view.update_in(cx, |view, window, cx| view.open(window, cx));
+    seen.borrow().iter().find_map(|command| match command {
+        SupervisionViewCommand::Offer { choices, .. } => Some(choices.clone()),
+        _ => None,
+    })
+}
+
+#[gpui::test]
+async fn ret_on_a_stuck_holder_row_offers_that_lines_actions(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (source, sent) = FakeSource::with_snapshot(
+        input(stuck_rows()),
+        temp.path().to_path_buf(),
+        Some(stuck_snapshot()),
+        Vec::new(),
+    );
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = open(source, &workspace, cx);
+    let seen = commands(&view, cx);
+
+    // Newest first: seq 3 (nothing held now), 2 (pool), 1 (area).
+    let pool = offer_at(&view, "2", &seen, cx).expect("an offer for the pool line");
+    assert_eq!(
+        pool,
+        vec![
+            StuckAction::PoolRelease { pool: "gpu".into() },
+            StuckAction::WorkflowCancel { run: "r2".into() },
+        ]
+    );
+    let area = offer_at(&view, "1", &seen, cx).expect("an offer for the area line");
+    let names: Vec<&str> = area.iter().map(StuckAction::command).collect();
+    assert_eq!(
+        names,
+        ["task: drop", "[[exempt]] in the lane table", "lanes: adopt"]
+    );
+    // A line that holds nothing now offers nothing and says so.
+    assert!(offer_at(&view, "3", &seen, cx).is_none());
+    assert!(view.read_with(cx, |view, _| view.message().unwrap().contains("no longer")));
+    // Choosing nothing changed no state: the view sent nothing to the writer.
+    assert!(sent.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn ret_on_another_alert_still_opens_it(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (source, _) = FakeSource::new(input(rows()), temp.path().to_path_buf());
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = open(source, &workspace, cx);
+    let seen = commands(&view, cx);
+    view.update(cx, |view, cx| view.show_section(Section::Alerts, cx));
+    view.update_in(cx, |view, window, cx| view.open(window, cx));
+    assert!(
+        seen.borrow()
+            .iter()
+            .all(|command| !matches!(command, SupervisionViewCommand::Offer { .. }))
+    );
+    assert_eq!(seen.borrow().len(), 1);
+}
+
+#[gpui::test]
+async fn a_chosen_action_runs_the_existing_command_or_the_lane_table_change(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (source, sent) = FakeSource::with_snapshot(
+        input(stuck_rows()),
+        temp.path().to_path_buf(),
+        Some(stuck_snapshot()),
+        vec![(
+            "lanes/lanes.toml",
+            "schema = 1\n\n[[kind]]\nname = \"build\"\n",
+        )],
+    );
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = open(source, &workspace, cx);
+    let seen = commands(&view, cx);
+
+    for (choice, action, run) in [
+        (
+            StuckAction::TaskDrop { task: "t-a".into() },
+            "task::Drop",
+            None,
+        ),
+        (
+            StuckAction::LanesAdopt { task: "t-a".into() },
+            "lanes::Adopt",
+            None,
+        ),
+        (
+            StuckAction::PoolRelease { pool: "gpu".into() },
+            "pool::Release",
+            None,
+        ),
+        (
+            StuckAction::WorkflowCancel { run: "r2".into() },
+            "workflow::Cancel",
+            Some("r2".to_string()),
+        ),
+    ] {
+        seen.borrow_mut().clear();
+        view.update_in(cx, |view, window, cx| view.choose(choice, window, cx));
+        assert_eq!(
+            *seen.borrow(),
+            vec![SupervisionViewCommand::Dispatch { action, run }]
+        );
+    }
+    // The commands run elsewhere, with their own confirmation: the view wrote nothing.
+    assert!(sent.borrow().is_empty());
+
+    // The lane-table change is written into a working copy, as a definition change to land.
+    view.update_in(cx, |view, window, cx| {
+        view.choose(
+            StuckAction::Exempt {
+                tag: "editor".into(),
+                tasks: vec!["t-a".into(), "t-b".into()],
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *sent.borrow(),
+        vec![Sent::Edit {
+            path: "lanes/lanes.toml".into(),
+            name: "lane-table-exemption".into()
+        }]
+    );
+}
+
+#[gpui::test]
+async fn the_exempt_change_needs_a_lane_table(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (source, sent) = FakeSource::with_snapshot(
+        input(stuck_rows()),
+        temp.path().to_path_buf(),
+        Some(stuck_snapshot()),
+        Vec::new(),
+    );
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = open(source, &workspace, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.choose(
+            StuckAction::Exempt {
+                tag: "editor".into(),
+                tasks: vec!["t-a".into(), "t-b".into()],
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(sent.borrow().is_empty());
+    assert!(view.read_with(cx, |view, _| view.message().unwrap().contains("lane table")));
+}
+
+#[gpui::test]
+async fn the_view_shows_each_estimate_with_the_age_of_its_row(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let mut rows = SupervisionRows::default();
+    rows.estimates.push((
+        "r1".into(),
+        Estimate {
+            estimate: 100 * MIN,
+            margin: 50 * MIN,
+            source: EstimateSource::History { n: 12 },
+            at: T0 - 5 * MIN,
+        },
+    ));
+    let (source, _) = FakeSource::new(input(rows), temp.path().to_path_buf());
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = open(source, &workspace, cx);
+    view.read_with(cx, |view, _| {
+        let texts = view.line_texts();
+        let text = texts
+            .iter()
+            .find(|text| text.starts_with("estimate run r1"))
+            .expect("an estimate row");
+        assert_eq!(
+            text,
+            "estimate run r1: 1 h 40 m plus 50 m from 12 earlier jobs, written 5 m ago"
+        );
+    });
 }

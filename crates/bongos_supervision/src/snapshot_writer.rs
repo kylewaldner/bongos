@@ -29,7 +29,12 @@
 //!   "locations": [ { "name", "path", "floor" } ],
 //!   "drives": [ { "name", "mount" } ],
 //!   "stop_requested": <bool>,
-//!   "last_job": null | <text>
+//!   "last_job": null | <text>,
+//!   "owners": [ { "task", "lane", "state", "since" } ],
+//!   "area_waits": [ { "task", "tag", "with", "where_" } ],
+//!   "holds": [ { "pool", "holder", "level", "since", "waiters" } ],
+//!   "holds_too_long": [ { "pool", "holder", "held" } ],
+//!   "estimates": [ { "run", "estimate", "margin", "source", "at" } ]
 //! }
 //! ```
 //!
@@ -61,8 +66,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bongos_engine_host::{HOST_FILE, HostInfo};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::snapshot::{
-    Attention, CheckWaiting, Drive, Failure, Handover, Lane, LaneState, Lifecycle, Location, Node,
-    QueueExhausted, Run, SNAPSHOT_SCHEMA, Snapshot, Timestamp, Wait, Writer,
+    AreaWait, Attention, CheckWaiting, Drive, EstimateEntry, Failure, Handover, Hold, HoldTooLong,
+    Lane, LaneState, Lifecycle, Location, Node, Owner, QueueExhausted, Run, SNAPSHOT_SCHEMA,
+    Snapshot, Timestamp, Wait, Writer,
 };
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use bongos_workflow_model::record::RunToml;
@@ -92,6 +98,8 @@ pub struct ObservedRun {
     pub attention: Attention,
     pub failure: Option<Failure>,
     pub failed_at: Option<Timestamp>,
+    /// When the event that raised the run's attention happened, from the run log.
+    pub attention_since: Option<Timestamp>,
     pub nodes: Vec<Node>,
 }
 
@@ -107,6 +115,14 @@ pub struct Observed {
     pub drives: Vec<Drive>,
     pub stop_requested: bool,
     pub last_job: Option<String>,
+    /// What `stuck-holder` reads: the owner records, who waits for an area, the pool holds with
+    /// their waiters and the holds past their `max_hold`.
+    pub owners: Vec<Owner>,
+    pub area_waits: Vec<AreaWait>,
+    pub holds: Vec<Hold>,
+    pub holds_too_long: Vec<HoldTooLong>,
+    /// The `supervision/estimate/<run id>` rows.
+    pub estimates: Vec<EstimateEntry>,
 }
 
 impl Observed {
@@ -329,6 +345,11 @@ impl SnapshotWriter {
             last_job: observed.last_job.clone(),
             alerts_offset: self.alerts_offset.load(Ordering::Relaxed),
             alerts_seq: self.alerts_seq.load(Ordering::Relaxed),
+            owners: observed.owners.clone(),
+            area_waits: observed.area_waits.clone(),
+            holds: observed.holds.clone(),
+            holds_too_long: observed.holds_too_long.clone(),
+            estimates: observed.estimates.clone(),
         }
     }
 
@@ -554,6 +575,7 @@ fn run_entry(run: &ObservedRun) -> Run {
         test_mode: definition.is_test_mode(),
         failure: run.failure.clone(),
         failed_at: run.failed_at,
+        attention_since: run.attention_since,
         nodes: run.nodes.clone(),
     }
 }

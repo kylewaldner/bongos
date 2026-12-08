@@ -276,6 +276,7 @@ fn live_run() -> Observed {
             attention: Default::default(),
             failure: None,
             failed_at: None,
+            attention_since: None,
             nodes: vec![Node {
                 key: "compile".to_string(),
                 attempt: Some(1),

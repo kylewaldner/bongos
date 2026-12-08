@@ -27,6 +27,7 @@ pub mod brief;
 pub mod compat;
 pub mod context;
 pub mod debounce;
+pub mod estimate;
 mod glob;
 pub mod heal;
 pub mod heal_export;
@@ -41,6 +42,7 @@ pub mod roll;
 pub mod router;
 pub mod router_delivery;
 pub mod snapshot;
+pub mod stuck;
 pub mod triage;
 pub mod watchers;
 
@@ -74,6 +76,9 @@ mod protected_tests;
 #[cfg(test)]
 #[path = "router_tests.rs"]
 mod router_tests;
+#[cfg(test)]
+#[path = "stuck_tests.rs"]
+mod stuck_tests;
 #[cfg(test)]
 mod tests;
 

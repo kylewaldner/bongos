@@ -87,6 +87,21 @@ pub struct WatchSettings {
     pub script: Duration,
     pub host_restarts_per_hour: u32,
     pub alert_retention_days: u64,
+    pub stuck_hold_hours: u64,
+    pub estimate_history: u64,
+    pub estimate_min_jobs: u64,
+    pub estimate_margin_percent: u64,
+}
+
+impl WatchSettings {
+    /// The estimate parameters `watch.estimate_*` give.
+    pub fn estimate_params(&self) -> bongos_supervision_model::estimate::EstimateParams {
+        bongos_supervision_model::estimate::EstimateParams {
+            history: self.estimate_history as usize,
+            min_jobs: self.estimate_min_jobs as usize,
+            margin_percent: self.estimate_margin_percent,
+        }
+    }
 }
 
 /// The `supervision.roll` settings.
@@ -141,6 +156,10 @@ impl Settings for SupervisionSettings {
                 script: Duration::from_secs(watch.script_seconds.expect(DEFINED)),
                 host_restarts_per_hour: watch.host_restarts_per_hour.expect(DEFINED),
                 alert_retention_days: watch.alert_retention_days.expect(DEFINED),
+                stuck_hold_hours: watch.stuck_hold_hours.expect(DEFINED),
+                estimate_history: watch.estimate_history.expect(DEFINED),
+                estimate_min_jobs: watch.estimate_min_jobs.expect(DEFINED),
+                estimate_margin_percent: watch.estimate_margin_percent.expect(DEFINED),
             },
             roll: RollSettings {
                 canary_jobs: roll.canary_jobs.expect(DEFINED),

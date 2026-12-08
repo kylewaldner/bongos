@@ -18,7 +18,7 @@ use bongos_project_repo::{ProjectRepo, StateEvent};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_supervision_model::compat::DECLARATION_FILE;
 use bongos_supervision_model::heal::HealLogRow;
-use bongos_supervision_model::snapshot::Timestamp;
+use bongos_supervision_model::snapshot::{Snapshot, Timestamp};
 use bongos_unattended::UnattendedRuns;
 use bongos_unattended::decisions::read_all;
 use bongos_unattended::waiting::{pending_first, waiting_in};
@@ -72,6 +72,11 @@ pub trait SupervisionSource {
         author: Author,
         cx: &mut App,
     ) -> Task<Result<PathBuf>>;
+    /// The watch snapshot the writer last wrote, which a `stuck-holder` row is looked up in; `None`
+    /// when there is none.
+    fn watch_snapshot(&self) -> Option<Snapshot> {
+        None
+    }
     /// A stream that yields whenever the project's state changed, so the view reads again.
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
         None
@@ -314,6 +319,11 @@ impl SupervisionSource for StoreSupervision {
             write_into_copy(&copy.path, &edit).map_err(|error| anyhow!(error))?;
             Ok(copy.path.join(DEFINITIONS_DIR).join(&edit.path))
         })
+    }
+
+    fn watch_snapshot(&self) -> Option<Snapshot> {
+        let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
+        Snapshot::from_json(&std::fs::read_to_string(paths.snapshot()).ok()?).ok()
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {

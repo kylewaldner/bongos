@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::alert::{ALERT_SCHEMA, AlertLine};
 use crate::debounce::{self, DebounceState, Observation};
+use crate::estimate::duration_text;
 use crate::key::normalize_key;
 use crate::snapshot::{Attention, LaneState, Lifecycle, NodeWaiting, Run, Snapshot, Timestamp};
+use crate::stuck;
 use crate::watchers::{Builtin, Declaration, Filter, Severity, Target, To};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +21,8 @@ pub struct Thresholds {
     pub debounce_seconds: u64,
     pub linger_minutes: u64,
     pub long_hours: u64,
+    /// `watch.stuck_hold_hours`.
+    pub stuck_hold_hours: u64,
     pub disk_min_bytes: u64,
     pub disk_min_percent: u64,
     pub disk_rearm_percent: u64,
@@ -35,6 +39,7 @@ impl Default for Thresholds {
             debounce_seconds: 30,
             linger_minutes: 5,
             long_hours: 6,
+            stuck_hold_hours: 4,
             disk_min_bytes: 5_368_709_120,
             disk_min_percent: 5,
             disk_rearm_percent: 10,
@@ -58,6 +63,7 @@ impl Thresholds {
                 (Builtin::Stall, "minutes") => out.stall_minutes = n,
                 (Builtin::Heartbeat, "minutes") => out.heartbeat_minutes = n,
                 (Builtin::WaitingTooLong, "hours") => out.long_hours = n,
+                (Builtin::StuckHolder, "hours") => out.stuck_hold_hours = n,
                 (Builtin::LowDisk, "min_bytes") => out.disk_min_bytes = n,
                 (Builtin::LowDisk, "min_percent") => out.disk_min_percent = n,
                 (Builtin::LowDisk, "rearm_percent") => out.disk_rearm_percent = n,
@@ -168,6 +174,7 @@ pub fn pass(
         Builtin::Heartbeat => heartbeat(&ctx, state),
         Builtin::QueueExhausted => queue_exhausted(&ctx, state),
         Builtin::WaitingTooLong => waiting_too_long(&ctx),
+        Builtin::StuckHolder => stuck_holder(&ctx, state),
     };
     state.last_pass.insert(builtin.name().into(), now);
     lines
@@ -473,13 +480,16 @@ fn queue_exhausted(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
 
 fn waiting_too_long(ctx: &Ctx) -> Vec<Line> {
     let long = |since: Timestamp| ctx.now - since >= ctx.th.long_hours as i64 * 3_600_000;
+    // A run that owns a live stuck-holder line is spoken for by that watcher.
+    let owners: BTreeSet<String> = stuck::entries(ctx.snap, ctx.th.stuck_hold_hours, ctx.now)
+        .into_iter()
+        .filter(|entry| entry.over)
+        .filter_map(|entry| entry.run)
+        .collect();
     let mut lines = Vec::new();
-    for wait in ctx
-        .snap
-        .waits
-        .iter()
-        .filter(|w| w.reason == "environment" && (w.long || long(w.since)))
-    {
+    for wait in ctx.snap.waits.iter().filter(|w| {
+        w.reason == "environment" && (w.long || long(w.since)) && !owners.contains(&w.run)
+    }) {
         let text = format!(
             "run {} has waited on the environment since {}",
             wait.run, wait.since
@@ -506,6 +516,46 @@ fn waiting_too_long(ctx: &Ctx) -> Vec<Line> {
         ));
     }
     lines
+}
+
+fn stuck_holder(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
+    let seen = stuck::entries(ctx.snap, ctx.th.stuck_hold_hours, ctx.now)
+        .into_iter()
+        .filter(|entry| entry.over)
+        .map(|entry| {
+            let target = entry.run.clone().map_or(Target::Project, Target::Run);
+            (entry.key(), target, To::Person, stuck_text(ctx, &entry))
+        })
+        .collect();
+    debounced(ctx, state, "stuck:", seen)
+}
+
+/// The text of a stuck-holder line: who holds what, since when, the limit and its source, and who
+/// waits; a hold past its `max_hold` adds "over max_hold <n>".
+fn stuck_text(ctx: &Ctx, entry: &stuck::StuckEntry) -> String {
+    let held = match &entry.held {
+        stuck::Held::Area { tag, .. } => format!("area {tag}"),
+        stuck::Held::Pool { pool, .. } => format!("pool {pool}"),
+    };
+    let mut text = format!(
+        "{} on {} is {} since {} ago and holds {held}; {} wait; limit {}",
+        entry.task,
+        entry.lane,
+        entry.kind.text(),
+        duration_text(ctx.now - entry.stuck_since),
+        entry.held.waiters().join(", "),
+        entry.limit.text(),
+    );
+    if let stuck::Held::Pool { pool, holder, .. } = &entry.held
+        && let Some(too_long) = ctx
+            .snap
+            .holds_too_long
+            .iter()
+            .find(|hold| &hold.pool == pool && &hold.holder == holder)
+    {
+        text.push_str(&format!("; over max_hold {}", duration_text(too_long.held)));
+    }
+    text
 }
 
 /// Turns lines into alert lines: assigns `seq` and marks a repeat of a key that already woke

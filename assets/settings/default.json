@@ -3301,6 +3301,15 @@
       "host_restarts_per_hour": 3,
       // Days an alert is kept.
       "alert_retention_days": 30,
+      // Hours a stuck owner with no estimate keeps something others wait for before it is
+      // reported.
+      "stuck_hold_hours": 4,
+      // Earlier finished jobs an estimated duration is taken from.
+      "estimate_history": 20,
+      // Fewest earlier jobs that give an estimate; with fewer there is none.
+      "estimate_min_jobs": 3,
+      // Percent of the median an estimate's margin is at least.
+      "estimate_margin_percent": 50,
     },
     "roll": {
       // Jobs the new version runs alone before the rest follow.

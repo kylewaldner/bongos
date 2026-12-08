@@ -2418,6 +2418,23 @@ pub struct SupervisionWatchSettingsContent {
     ///
     /// Default: 30
     pub alert_retention_days: Option<u64>,
+    /// Hours a stuck owner with no estimate keeps something others wait for before it is
+    /// reported.
+    ///
+    /// Default: 4
+    pub stuck_hold_hours: Option<u64>,
+    /// Earlier finished jobs an estimated duration is taken from.
+    ///
+    /// Default: 20
+    pub estimate_history: Option<u64>,
+    /// Fewest earlier jobs that give an estimate; with fewer there is none.
+    ///
+    /// Default: 3
+    pub estimate_min_jobs: Option<u64>,
+    /// Percent of the median an estimate's margin is at least.
+    ///
+    /// Default: 50
+    pub estimate_margin_percent: Option<u64>,
 }
 
 /// The free space below which a disk raises an alert: either bound alone does.

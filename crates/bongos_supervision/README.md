@@ -10,7 +10,7 @@ A declaration is `definitions/watchers/<name>.toml` (see `bongos_supervision_mod
 The `watchers` definition folder is registered with its validator, which names the file and line
 of each problem; files deeper in the folder (scripts) are not declarations.
 
-The eight shipped declarations (`assets/watchers/`) are written to the shipped layer,
+The nine shipped declarations (`assets/watchers/`) are written to the shipped layer,
 `<data dir>/supervision/shipped/<version>/watchers/`. A project declaration with the same name
 replaces a shipped one; `enabled = false` (alone, or in a full declaration) turns it off. The
 watcher host reads the project's declarations at master's verified commit at the start of every
@@ -49,7 +49,7 @@ missing field takes its default:
   "handover": { "to_pid": 200, "to_alive": true, "since": 1800000000000 },
   "runs": [ { "id": "", "workflow": "", "lane": "", "lifecycle": "running", "attention": "none",
               "test_mode": false, "failure": { "class": "", "reason": "", "key": "" },
-              "failed_at": null,
+              "failed_at": null, "attention_since": null,
               "nodes": [ { "key": "", "try": 1, "pid": 0, "start_time": 0,
                            "last_output_at": 0, "waiting": "none", "process_gone": false } ] } ],
   "lanes": [ { "id": "", "kind": "", "state": "running", "halt_reason": null, "halted_at": null,
@@ -61,9 +61,23 @@ missing field takes its default:
   "locations": [ { "name": "", "path": "", "floor": null } ],
   "drives": [ { "name": "", "mount": "" } ],
   "stop_requested": false,
-  "last_job": null
+  "last_job": null,
+  "owners": [ { "task": "", "lane": "", "state": "halted", "since": 0 } ],
+  "area_waits": [ { "task": "", "tag": "", "with": "", "where_": "" } ],
+  "holds": [ { "pool": "", "holder": "", "level": "job", "since": 0, "waiters": [] } ],
+  "holds_too_long": [ { "pool": "", "holder": "", "held": 0 } ],
+  "estimates": [ { "run": "", "estimate": 0, "margin": 0, "source": { "history": { "n": 12 } },
+                   "at": 0 } ]
 }
 ```
+
+The last five fields serve `stuck-holder`: an `owners` entry is a task's owner record (`state`
+is `active`, `halted` or `stopped`), `area_waits` says which task waits for an area tag another
+holds, `holds` are the pool holds with their waiters (`level` is `node`, `job` or `run`),
+`holds_too_long` the holds past their `max_hold` (`held`, in milliseconds), and `estimates` the
+`supervision/estimate/<run id>` rows (`source` is `{ "history": { "n": <jobs> } }` or
+`"fallback"`; `estimate` and `margin` are milliseconds). `attention_since` on a run is the time of
+the event that raised its attention.
 
 Times are Unix milliseconds. The host decides `writer.gone` itself (the writer's pid and start
 time) and reads free space and mounts live; the other fields are the writer's. With a `live`
