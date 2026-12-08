@@ -302,6 +302,10 @@ pub struct HealLogRow {
     /// proposal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recurring: bool,
+    /// The heal whose end the row records; `None` for a trigger handed to the person. A restart
+    /// finds by it a heal whose end was written but not finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heal_id: Option<String>,
 }
 
 /// The word the log row and the heal's outcome carry for a recurring key.

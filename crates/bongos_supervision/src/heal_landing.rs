@@ -171,7 +171,7 @@ pub enum HealEnd {
 }
 
 impl HealEnd {
-    fn ended(&self) -> bool {
+    pub(crate) fn ended(&self) -> bool {
         matches!(
             self,
             Self::Landed { .. }
@@ -685,6 +685,7 @@ impl Coordinator {
             fix_rounds: landing.fix_rounds,
             review_rounds: landing.review_rounds,
             recurring: heal.recurring,
+            heal_id: Some(heal.heal_id.clone()),
         };
         (
             HealOp::put_heal(log_key(self.next_log_number()), row.to_json()),

@@ -14,7 +14,8 @@ use crate::heal_rows::{
 use crate::heal_store::{HEAL_NAMESPACE, HealOp};
 
 impl Coordinator {
-    /// A landing event of a heal's change. `None` when no heal in progress owns the change.
+    /// A landing event of a heal's change. `None` when no heal in progress owns the change and
+    /// no heal ended "run cancelled" left it landing.
     pub fn on_landing_event(
         &self,
         change_id: &str,
@@ -23,7 +24,7 @@ impl Coordinator {
         let (heal_id, end) = {
             let _guard = self.lock();
             let Some(heal) = self.heal_by_change(change_id)? else {
-                return Ok(None);
+                return self.cancelled_landing_event(change_id, event);
             };
             let end = self.decide_landing(&heal, change_id, event)?;
             (heal.heal_id, end)

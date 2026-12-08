@@ -118,6 +118,7 @@ impl Coordinator {
                 class: class_label(&heal),
                 cause: decision.cause.clone(),
                 cost_usd: self.seams.engine.cost_usd(project, heal_run),
+                heal_id: Some(heal.heal_id.clone()),
                 ..HealLogRow::default()
             };
             let key = log_key(self.next_log_number());

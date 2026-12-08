@@ -20,6 +20,7 @@ fn row(at: i64, run: &str) -> HealLogRow {
         fix_rounds: 2,
         review_rounds: 1,
         recurring: true,
+        heal_id: None,
     }
 }
 
