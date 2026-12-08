@@ -37,6 +37,7 @@ fn input() -> BriefInput {
         }],
         wait: None,
         recurrence: None,
+        recurring: false,
         class_by_person: None,
     }
 }
@@ -131,4 +132,15 @@ fn triage_states_no_cause_only_for_an_empty_or_unknown_cause() {
     let triage =
         parse_triage(&VALID.replace("\"layer\": \"prompt\"", "\"layer\": \"unknown\"")).unwrap();
     assert!(!triage.no_cause());
+}
+
+#[test]
+fn a_recurring_brief_says_so_and_asks_for_a_guard() {
+    let plain = build(input());
+    assert!(!plain.contains("Recurring"));
+    let mut recurring = input();
+    recurring.recurring = true;
+    let text = build(recurring);
+    assert!(text.contains("## Recurring"));
+    assert!(text.contains("test case or a validation rule"));
 }

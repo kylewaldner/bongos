@@ -1,5 +1,5 @@
-use crate::bookkeeping::{Admission, JobRows, Limits, Reason, admit};
-use crate::heal::Streak;
+use crate::bookkeeping::{Admission, JobRows, Limits, Reason, admit, recurring};
+use crate::heal::{HealLogRow, Streak};
 
 const LIMITS: Limits = Limits {
     max_per_job: 3,
@@ -82,4 +82,40 @@ fn a_job_whose_healing_ended_is_refused() {
         admit("job", "k", &ended, &LIMITS),
         Admission::Refuse(Reason::JobEnded)
     );
+}
+
+const DAY: i64 = 86_400_000;
+const NOW: i64 = 100 * DAY;
+
+fn log(key: &str, run: &str, days_ago: i64) -> HealLogRow {
+    HealLogRow {
+        at: NOW - days_ago * DAY,
+        run: run.into(),
+        key: key.into(),
+        ..HealLogRow::default()
+    }
+}
+
+#[test]
+fn three_distinct_runs_within_seven_days_recur() {
+    let rows = [log("k", "a", 1), log("k", "b", 3), log("k", "c", 6)];
+    assert!(recurring(&rows, "k", NOW, 3, 7));
+}
+
+#[test]
+fn two_runs_do_not_recur() {
+    let rows = [log("k", "a", 1), log("k", "b", 3), log("other", "c", 2)];
+    assert!(!recurring(&rows, "k", NOW, 3, 7));
+}
+
+#[test]
+fn three_runs_spread_over_ten_days_do_not_recur() {
+    let rows = [log("k", "a", 0), log("k", "b", 5), log("k", "c", 10)];
+    assert!(!recurring(&rows, "k", NOW, 3, 7));
+}
+
+#[test]
+fn the_same_run_twice_counts_once() {
+    let rows = [log("k", "a", 1), log("k", "a", 2), log("k", "b", 3)];
+    assert!(!recurring(&rows, "k", NOW, 3, 7));
 }

@@ -687,6 +687,7 @@ impl Coordinator {
             untested: landing.untested,
             fix_rounds: landing.fix_rounds,
             review_rounds: landing.review_rounds,
+            recurring: false,
         };
         (
             HealOp::put_heal(log_key(self.next_log_number()), row.to_json()),

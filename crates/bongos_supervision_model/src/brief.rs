@@ -50,6 +50,9 @@ pub struct BriefInput {
     pub wait: Option<String>,
     /// How often this failure recurred; filled by the code that counts recurrences.
     pub recurrence: Option<String>,
+    /// The key recurred (`bookkeeping::recurring`): the brief says so and asks for a test case or
+    /// a validation rule.
+    pub recurring: bool,
     /// The person who allowed this heal to edit definitions although the failure is not of the
     /// definition class (`heal: now`).
     pub class_by_person: Option<String>,
@@ -57,6 +60,11 @@ pub struct BriefInput {
 
 /// The name of the brief file in a heal run's files.
 pub const BRIEF_FILE: &str = "heal-brief.md";
+
+/// What the fix prompt is asked when the key recurred: a guard, not another edit of the prompt or
+/// the script that keeps failing.
+pub const RECURRING_ASK: &str = "This failure key recurred. Do not edit prompts or scripts again. \
+Propose a workflow test case or a validation rule that catches it; a person decides.";
 
 /// One heal log row as a line of the brief.
 pub fn log_line(row: &HealLogRow) -> String {
@@ -119,6 +127,13 @@ pub fn build(input: BriefInput) -> String {
     }
     if let Some(recurrence) = &input.recurrence {
         section(&mut out, "Recurrence", recurrence);
+    }
+    if input.recurring {
+        section(
+            &mut out,
+            "Recurring",
+            &format!("This key is recurring.\n\n{RECURRING_ASK}"),
+        );
     }
     out
 }

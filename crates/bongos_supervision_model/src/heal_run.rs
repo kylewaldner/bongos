@@ -325,6 +325,19 @@ pub enum HealEnding {
     Refused { why: String },
 }
 
+impl HealEnding {
+    /// A recurring key's landable result becomes a proposal: a person decides (D15). Any other
+    /// ending, and any ending of a key that did not recur, is unchanged.
+    pub fn for_recurrence(self, recurring: bool) -> HealEnding {
+        match self {
+            HealEnding::Landable if recurring => HealEnding::Proposal {
+                why: "proposal: the failure key recurred, a person decides".into(),
+            },
+            other => other,
+        }
+    }
+}
+
 /// What the coordinator reads of a heal run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealRunReading {

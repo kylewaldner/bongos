@@ -146,3 +146,17 @@ fn heal_check_raises_the_review_for_routing_policy_declaration_and_shared_paths(
     }
     assert!(!raises_review(&["workflows/build/work.md"], false, raising));
 }
+
+#[test]
+fn a_recurring_landable_result_becomes_a_proposal() {
+    assert!(matches!(
+        HealEnding::Landable.for_recurrence(true),
+        HealEnding::Proposal { .. }
+    ));
+    assert_eq!(
+        HealEnding::Landable.for_recurrence(false),
+        HealEnding::Landable
+    );
+    let escalated = HealEnding::Escalated { why: "x".into() };
+    assert_eq!(escalated.clone().for_recurrence(true), escalated);
+}

@@ -3,7 +3,10 @@
 
 use std::fmt;
 
-use crate::heal::Streak;
+use std::collections::BTreeSet;
+
+use crate::heal::{HealLogRow, Streak};
+use crate::snapshot::Timestamp;
 
 /// What a job's rows say, read before a heal for it starts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -88,4 +91,25 @@ pub fn admit(job: &str, key: &str, rows: &JobRows, limits: &Limits) -> Admission
         });
     }
     Admission::Admit
+}
+
+const DAY_MILLIS: i64 = 86_400_000;
+
+/// Whether `key` recurred: it was healed in `runs` distinct runs within the last `days` days
+/// before `now`. A run counts once however many rows it has. A row after `now` or older than
+/// `days` days does not count; the clock is injected.
+pub fn recurring(
+    log_rows: &[HealLogRow],
+    key: &str,
+    now: Timestamp,
+    runs: u32,
+    days: u32,
+) -> bool {
+    let since = now.saturating_sub(i64::from(days).saturating_mul(DAY_MILLIS));
+    let distinct: BTreeSet<&str> = log_rows
+        .iter()
+        .filter(|row| row.key == key && row.at >= since && row.at <= now)
+        .map(|row| row.run.as_str())
+        .collect();
+    runs > 0 && distinct.len() >= runs as usize
 }
