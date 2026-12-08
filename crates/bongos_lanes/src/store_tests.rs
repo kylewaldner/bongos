@@ -54,7 +54,10 @@ fn set_job_commit_refuses_another_runs_job_and_a_lane_with_no_job() {
         .transact(|tx| set_job_commit(tx, &build_1(), "another-run", "c2"))
         .unwrap_err();
     let text = format!("{error:#}");
-    assert!(text.contains("run-lane") && text.contains("another-run"), "{text}");
+    assert!(
+        text.contains("run-lane") && text.contains("another-run"),
+        "{text}"
+    );
     assert_eq!(job_commit(&writer, &build_1()).as_deref(), Some("c1"));
 
     // `docs-1` is idle: it runs no job.

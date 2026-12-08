@@ -19,16 +19,16 @@ use bongos_workflow::StartRequest;
 
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal_landing_tests::FakeLanding;
+use crate::heal_rerun::{HealRerunEngine, HealRoll, MasterRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{
     HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
 };
-use crate::heal_rerun::{HealRerunEngine, HealRoll, MasterRoll, RerunCommit, RetryRefusal};
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
-use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
-use bongos_lanes_model::LaneRecord;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
 use crate::router_store::SUPERVISION_NAMESPACE;
+use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
+use bongos_lanes_model::LaneRecord;
 
 pub(crate) const NOW: Timestamp = 1_800_000_000_000;
 pub(crate) const PROJECT: &str = "p1";
@@ -242,10 +242,9 @@ impl HealRoll for TestRoll {
     }
 
     fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
-        self.includes
-            .lock()
-            .unwrap()
-            .unwrap_or_else(|| MasterRoll::new(Arc::new(|_| None)).includes(project, commit, landed))
+        self.includes.lock().unwrap().unwrap_or_else(|| {
+            MasterRoll::new(Arc::new(|_| None)).includes(project, commit, landed)
+        })
     }
 }
 

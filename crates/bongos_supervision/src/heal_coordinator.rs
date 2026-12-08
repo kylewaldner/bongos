@@ -495,7 +495,10 @@ impl Coordinator {
         let why = if input.key == heal.key {
             "escalated: the rerun failed with the same key".to_string()
         } else {
-            format!("escalated: the rerun failed with another key: {}", input.key)
+            format!(
+                "escalated: the rerun failed with another key: {}",
+                input.key
+            )
         };
         let change_id = heal
             .landing

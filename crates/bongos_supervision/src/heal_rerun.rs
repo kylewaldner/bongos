@@ -164,10 +164,10 @@ impl Coordinator {
                 return self.awaiting_rollout(heal, change_id, landed, &why);
             }
         };
-        if let Err(refusal) =
-            self.seams
-                .rerun
-                .retry_fresh_at(project, &heal.run, &heal.key, &commit)
+        if let Err(refusal) = self
+            .seams
+            .rerun
+            .retry_fresh_at(project, &heal.run, &heal.key, &commit)
         {
             let why = format!("escalated: the rerun was refused: {}", refusal.reason);
             let row = self.end_row(heal, &why, Some(change_id), Some(landed.to_string()))?;
@@ -235,7 +235,9 @@ impl Coordinator {
             self.tell_person(
                 heal,
                 "the lane's commit was not recorded",
-                format!("the rerun runs on {commit}, but lane {lane} records no new commit: {error}"),
+                format!(
+                    "the rerun runs on {commit}, but lane {lane} records no new commit: {error}"
+                ),
             );
         }
         Ok(HealEnd::Rerunning { commit })
@@ -370,9 +372,7 @@ impl Coordinator {
             );
         }
         let working_copy = heal.heal_id.clone();
-        let why = format!(
-            "timed out after {minutes} minutes; working copy {working_copy} kept"
-        );
+        let why = format!("timed out after {minutes} minutes; working copy {working_copy} kept");
         let change_id = heal
             .landing
             .as_ref()

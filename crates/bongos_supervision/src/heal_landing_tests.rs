@@ -270,7 +270,12 @@ pub(crate) fn healing() -> (Fixture, String) {
     (fixture, heal_id)
 }
 
-pub(crate) fn ended(fixture: &Fixture, heal_id: &str, state: RunState, limits: Vec<PassLimit>) -> HealEnd {
+pub(crate) fn ended(
+    fixture: &Fixture,
+    heal_id: &str,
+    state: RunState,
+    limits: Vec<PassLimit>,
+) -> HealEnd {
     *fixture.landing.record.lock().unwrap() = Some(HealRunRecord {
         state,
         pass_limits: limits,

@@ -9,9 +9,7 @@ use bongos_lanes_model::{JobRecord, LaneId, LaneRecord, LaneState, RunSubject, T
 use bongos_project_repo::{LandingEvent, Location, StateApplyHooks, StateStore};
 use bongos_supervision_model::bounds::DEFAULT_SAME_KEY_LIMIT;
 use bongos_supervision_model::heal::{KeptCopy, Streak, kept_key, streak_key};
-use bongos_supervision_model::roll::{
-    LaneCommit, ROLL_NAMESPACE, RerunRow, lane_key, rerun_key,
-};
+use bongos_supervision_model::roll::{LaneCommit, ROLL_NAMESPACE, RerunRow, lane_key, rerun_key};
 use bongos_supervision_model::watchers::To;
 use bongos_workflow_model::FailureClass;
 use tempfile::TempDir;
@@ -116,7 +114,10 @@ fn rerunning() -> (Fixture, String) {
 fn heal_rerun_after_landing_reruns_the_node_fresh_and_the_lane_rows_carry_the_new_commit() {
     let (fixture, heal_id) = rerunning();
 
-    assert_eq!(reruns(&fixture), [format!("retry_fresh_at r1 {KEY} {LANDED}")]);
+    assert_eq!(
+        reruns(&fixture),
+        [format!("retry_fresh_at r1 {KEY} {LANDED}")]
+    );
     assert_eq!(
         *fixture.roll.asked.lock().unwrap(),
         [Some(LANE.to_string())]
@@ -394,7 +395,12 @@ fn heal_awaiting_rollout_when_the_lanes_commit_lacks_the_fix() {
         }
     );
     assert!(reruns(&fixture).is_empty());
-    assert!(fixture.store.json(ROLL_NAMESPACE, &rerun_key("r1")).is_some());
+    assert!(
+        fixture
+            .store
+            .json(ROLL_NAMESPACE, &rerun_key("r1"))
+            .is_some()
+    );
     assert_eq!(fixture.coordinator.active_heal("build").unwrap(), None);
 }
 
