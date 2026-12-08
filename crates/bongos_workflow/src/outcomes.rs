@@ -487,7 +487,7 @@ pub fn worktree_outputs(
                 (source_root(worktree, &reported.key, &path) == worktree.path)
                     .then(|| PathBuf::from(path))
             }
-            RunOutcome::Pr { .. } => None,
+            RunOutcome::Pr { .. } | RunOutcome::MergedPr { .. } => None,
         })
         .collect()
 }

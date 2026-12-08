@@ -1,7 +1,7 @@
 # Scenario for feature 19-review-surface. Sourced by script/bongos/smoke after the base flow (the app
 # is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY,
 # the proxy and the helpers of lib.sh. Debug builds only: it reads the Review tab through `review:
-# dump state` (`C-c r Z`, <logs>/review-state.txt).
+# dump state` (from the palette, <logs>/review-state.txt).
 #
 # The world: a throwaway HOME whose git config sends https://github.com/ to a local directory, a
 # bare repository there with acme/billing (main, invoice-rounding-1 and invoice-rounding-2, and the
@@ -11,13 +11,13 @@
 # `chats.agents.claude.command` naming a wrapper that plays the fake Claude of the chat tests and
 # writes pr-explanation.md for the "explain PR" workflow. No request leaves the machine.
 #   1. `C-c w r`, the URL of #418: a review task exists, the tab opens; the dump says "against
-#      invoice-rounding-1", "stacked on #412" and lists only #418's five files; `C-c r T` shows the
-#      cumulative diff, labelled "(cumulative)" with #412's file too; `C-c r T` again goes back.
+#      invoice-rounding-1", "stacked on #412" and lists only #418's five files; `C-c r t` shows the
+#      cumulative diff, labelled "(cumulative)" with #412's file too; `C-c r t` again goes back.
 #   2. `C-c r w`, key 1, RET: the explain workflow runs on the fake agent; pr-explanation.md is a chip
 #      of the strip and listed by `chat: show artifacts`.
 #   3. `N`, `P`, `n`, `]`, `[` move; `C-c r a`, text, `C-c C-c` writes one note `by: kyle` to notes.md; a note
 #      appended to notes.md from the shell shows in the dump as `by: agent`.
-#   4. `artifact: hide` on notes.md: the context.md of a new review chat (`C-c r k`) lists pr.md and
+#   4. `artifact: hide` on notes.md: the context.md of a new review chat (`C-c r h`) lists pr.md and
 #      not notes.md.
 #   5. `s` on the note, `y`: fake-gh.log has one comment and the note reads posted; `C-c r r` on a
 #      thread, text, `n`: nothing logged; `C-c r X`, `y`: one resolve.
@@ -150,7 +150,7 @@ wait_toml() { poll 15 "$1: $2 == $3" toml_is "$1" "$2" "$3"; }
 # Writes the dump of the active Review tab to $REVIEW_STATE and keeps a copy named after <$1>.
 review_dump() {
   rm -f "$REVIEW_STATE"
-  keys ctrl+c r shift+z
+  palette "review: dump state"
   poll 10 "the review state dump" file_has "$REVIEW_STATE" || return 1
   cp "$REVIEW_STATE" "$RUN/review-dump-$1.txt"
 }
@@ -522,15 +522,15 @@ dump_has '^top bar stacked on: #412$' "the parent"
 dump_has "^file: $ROUNDING " "the changed file"
 dump_lacks "^file: $MONEY " "a file of #412"
 say "smoke: #418 against invoice-rounding-1 (stacked on #412): $(grep -c '^file: ' "$REVIEW_STATE") files, none of #412's"
-act keys ctrl+c r shift+t
+act keys ctrl+c r t
 wait_dump cumulative '^top bar base: against main \(cumulative\)$'
 wait_dump cumulative '^file: .*Money.kt '
 dump_has '^files: 6$' "the cumulative list"
 shot review-cumulative
-act keys ctrl+c r shift+t
+act keys ctrl+c r t
 wait_dump stacked '^top bar base: against invoice-rounding-1$'
 wait_dump stacked '^files: 5$'
-say "smoke: C-c r T shows the cumulative list labelled (against main (cumulative), 6 files) and back"
+say "smoke: C-c r t shows the cumulative list labelled (against main (cumulative), 6 files) and back"
 
 # ---------------------------------------------------------------------------------------------
 step "Review 2: the explain workflow on the fake agent writes pr-explanation.md into the strip and chat: show artifacts"
@@ -591,7 +591,7 @@ hide_notes_md
 poll 20 "notes.md human-only in a manifest" sh -c 'grep -rqs "human-only" "$1" --include=artifacts.toml' _ "$(dirname "$TASK_TOML")"
 wait_dump locked '^artifact: notes.md .*locked'
 focus_diff
-act keys ctrl+c r k
+act keys ctrl+c r h
 choose claude
 poll 60 "context.md of the review chat" sh -c 'find "$1/chats" -name context.md 2>/dev/null | grep -q .' _ "$DATA_DIR"
 CONTEXT=$(find "$DATA_DIR/chats" -name context.md | head -n1)
@@ -729,7 +729,7 @@ wait_dump back '^top bar number: #418$'
 
 # ---------------------------------------------------------------------------------------------
 step "Review 9: quit and relaunch restore the tab, the pull request, the file and the layout; no github.com request"
-act keys ctrl+c r t
+act keys ctrl+c r l
 wait_dump layout '^layout: bottom$'
 review_dump beforequit
 SELECTED_BEFORE=$(sed -n 's/^selected file: //p' "$REVIEW_STATE")
@@ -741,7 +741,7 @@ dump_has '^layout: bottom$' "the layout after the relaunch"
 shot review-restored
 if grep -q 'github\.com' "$RUN/proxy.log"; then fail "the proxy saw a github.com request: $(grep 'github\.com' "$RUN/proxy.log")"; fi
 say "smoke: relaunch restored the Review tab of #418, $SELECTED_BEFORE and the bottom layout; the proxy saw no github.com request"
-act keys ctrl+c r t
+act keys ctrl+c r l
 quit_any
 
 # ---------------------------------------------------------------------------------------------
@@ -793,15 +793,15 @@ visit_pr() {
   wait_dump "visit-$1" "^top bar number: #$1\$" 60
 }
 
-# The four pull requests of the task, as a task of a stack has them.
+# The four pull requests of the task, as a task of a stack has them: the palette command `task: set
+# result` with the kind prs, the four URLs and no state.
 give_task_four_prs() {
-  python3 -I -c 'import sys
-p = sys.argv[1]
-t = open(p).read()
-old = "kind = \"pr\"\nurl = \"https://github.com/acme/billing/pull/418\""
-urls = ", ".join("\"https://github.com/acme/billing/pull/%s\"" % n for n in (412, 418, 421, 405))
-assert old in t, t
-open(p, "w").write(t.replace(old, "kind = \"prs\"\nurls = [%s]" % urls))' "$1"
+  palette "task: set result"
+  choose "Review acme/billing#418"
+  choose "prs"
+  choose "https://github.com/acme/billing/pull/412 https://github.com/acme/billing/pull/418 https://github.com/acme/billing/pull/421 https://github.com/acme/billing/pull/405"
+  act keys Return
+  wait_for_settled
 }
 
 # True once the picker lists #<$1> and opens it; closes the picker and fails when it does not.
@@ -861,8 +861,7 @@ run_explain
 hide_notes_md
 wait_dump locked '^artifact: notes.md .*locked'
 # The workflow reads the task's one pull request: the task has four only once it has run.
-# Staging task.toml has no user path: the app has no way to add pull requests to a task, so the file is rewritten in place.
-give_task_four_prs "$TASK_TOML"
+give_task_four_prs
 poll 60 "the app to pick up the four pull requests (the picker takes #412)" picker_takes 412
 for number in 412 421 405 418; do
   visit_pr "$number"

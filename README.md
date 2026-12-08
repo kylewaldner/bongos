@@ -1828,9 +1828,9 @@ first.
 request it is stacked on, head, checks, age), a strip of artifacts (the explanation and findings
 workflows write, and `notes.md`; a stale one is marked, a human-only one is locked), then three
 columns: the files, a unified diff with the review threads and your notes drawn between its lines,
-and the description with the threads list. `review: toggle layout` (`C-c r t`) moves the right
+and the description with the threads list. `review: toggle layout` (`C-c r l`) moves the right
 column under the diff. A stacked pull request is diffed against the branch it is stacked on;
-`review: diff against trunk` (`C-c r T`) shows the cumulative diff, labelled. `review.file_list`,
+`review: diff against trunk` (`C-c r t`) shows the cumulative diff, labelled. `review.file_list`,
 `review.show_artifacts_strip`, `review.collapse_changed_lines`, `review.generated_patterns` and the
 others are on the settings page.
 
@@ -1875,15 +1875,15 @@ saving. `review.gh_command` names another program and `review.gh_timeout_seconds
 | Key | Command |
 |---|---|
 | `s` `o` `q` | start, open, exit |
-| `p` `t` `T` | switch pull request, toggle layout, diff against trunk |
+| `p` `t` `T` `l` | switch pull request, diff against trunk, threads list, toggle layout |
 | `g` `S` | refresh, submit |
 | `a` `A` `E` `x` `P` | add note, add pull request note, edit note, discard note, post note |
-| `]` `[` `N` | next note, previous note, open `notes.md` |
-| `r` `n` `X` `u` | reply, new thread, resolve, unresolve |
-| `w` `R` `v` `V` | run workflow, regenerate artifact, show artifacts, toggle the strip |
-| `d` `h` `f` `F` `e` `b` | description, threads list, file tree, all files, expand context, open in browser |
+| `n` `N` `F` `k` | next note, previous note, open `notes.md`, prune discarded notes |
+| `r` `c` `X` `u` | reply, new thread, resolve, unresolve |
+| `w` `R` `i` `Z` | run workflow, regenerate artifact, show artifacts, toggle the strip |
+| `D` `h` `f` `;` `e` `b` | description, ask the agent, open in editor, all files, expand context, open in browser |
 
-In the diff: `n` `p` move by hunk, `N` `P` by file, `]` `[` by thread, `v` marks the file viewed, `o`
+In the file list, `t` toggles the file tree. In the diff: `n` `p` move by hunk, `N` `P` by file, `]` `[` by thread, `v` marks the file viewed, `o`
 opens it in an editor, and `e`, `d`, `s` edit, discard and post the note at point. In a note or reply
 editor, `C-c C-c` saves and `C-c C-k` cancels; in the submit dialog `C-c C-c` submits, `C-x C-s`
 saves the summary as a draft and `C-g` closes it.

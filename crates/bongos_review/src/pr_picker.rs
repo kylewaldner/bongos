@@ -444,7 +444,7 @@ impl gpui::Render for PrPicker {
             .border_color(colors.border_variant)
             .child(hint("Enter", "open"))
             .child(hint("M-o", "actions"))
-            .child(hint("C-c r T", "cumulative diff"))
+            .child(hint("C-c r t", "cumulative diff"))
             .when_some(self.model.footer(), |footer, text| {
                 footer.child(
                     div()
