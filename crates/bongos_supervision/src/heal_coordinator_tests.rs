@@ -536,6 +536,65 @@ fn pause_stops_new_heals_and_stops_no_run_or_running_heal() {
 }
 
 #[test]
+fn a_heal_that_ends_while_paused_starts_nothing_and_resume_releases_the_queue() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    let heal_id = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    assert_eq!(
+        fixture.offer(&alert(2, "halt", "task:b", "r1", To::Healer)),
+        Outcome::Queued
+    );
+
+    fixture.coordinator.pause().unwrap();
+    fixture.coordinator.heal_ended(&heal_id).unwrap();
+
+    assert_eq!(fixture.would_heal.entries().len(), 1);
+    assert!(fixture.coordinator.active_heal("build").unwrap().is_none());
+    assert!(
+        fixture
+            .store
+            .get(HEAL_NAMESPACE, &queue_key("build", 1))
+            .is_some()
+    );
+
+    fixture.coordinator.resume().unwrap();
+
+    assert_eq!(fixture.would_heal.entries().len(), 2);
+    assert!(
+        fixture
+            .store
+            .get(HEAL_NAMESPACE, &queue_key("build", 1))
+            .is_none()
+    );
+    assert!(fixture.coordinator.active_heal("build").unwrap().is_some());
+}
+
+#[test]
+fn a_stall_key_without_a_node_is_ignored_and_stops_nothing() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+
+    let outcome = fixture.offer(&alert(1, "stall", "stall:build", "r1", To::Healer));
+
+    assert_eq!(outcome, Outcome::Ignored);
+    assert!(fixture.recorder.stalls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_healer_started_run_with_healing_off_tells_nobody() {
+    let fixture = Fixture::new();
+    *fixture.bounds.enabled.lock().unwrap() = false;
+    let mut by_healer = facts("build", "job1");
+    by_healer.healer_started = true;
+    fixture.run("r1", by_healer);
+
+    let outcome = fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer));
+
+    assert_eq!(outcome, Outcome::Ignored);
+    assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_stall_with_healing_on_stops_the_try_and_is_never_a_heal() {
     let fixture = Fixture::new();
     fixture.run("r1", facts("build", "job1"));

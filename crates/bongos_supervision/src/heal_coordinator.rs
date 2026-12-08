@@ -332,22 +332,31 @@ impl Coordinator {
             if !state.healing_on(&input.run, &facts, enabled) {
                 return Ok(Outcome::Ignored);
             }
-            if let Some(node) = input.key.splitn(3, ':').nth(2) {
-                if let Err(error) = self
-                    .seams
-                    .stalls
-                    .stop_stalled(&self.project, &input.run, node)
-                {
-                    log::error!(
-                        "supervision: stopping the stalled try {node} of {}: {error}",
-                        input.run
-                    );
-                }
+            let Some(node) = input.key.splitn(3, ':').nth(2) else {
+                log::error!(
+                    "supervision: no node in the stall key {} of {}",
+                    input.key,
+                    input.run
+                );
+                return Ok(Outcome::Ignored);
+            };
+            if let Err(error) = self
+                .seams
+                .stalls
+                .stop_stalled(&self.project, &input.run, node)
+            {
+                log::error!(
+                    "supervision: stopping the stalled try {node} of {}: {error}",
+                    input.run
+                );
             }
             return Ok(Outcome::Stalled);
         }
 
         if facts.healer_started || facts.test_mode {
+            if !now_trigger && !state.switches.get(&input.run).copied().unwrap_or(enabled) {
+                return Ok(Outcome::Ignored);
+            }
             let why = if facts.healer_started {
                 "the run was started by the healer"
             } else {
@@ -639,21 +648,38 @@ impl Coordinator {
                 ops.push(HealOp::put_alert(key, row.to_json()));
             }
         }
+        if state.paused {
+            // `heal: resume` releases what waits.
+            self.store.commit(&ops)?;
+            return Ok(Some(Outcome::Ignored));
+        }
+        let mut state = state;
+        state.active.remove(&heal.workflow);
+        Ok(Some(self.release_next(&state, &heal.workflow, now, ops)?))
+    }
+
+    /// Releases the first queued item of `workflow` (decided like a new trigger), committing
+    /// `ops` with it; with nothing queued, only `ops` are committed.
+    fn release_next(
+        &self,
+        state: &State,
+        workflow: &str,
+        now: Timestamp,
+        mut ops: Vec<HealOp>,
+    ) -> Result<Outcome, String> {
         let next = state
             .queue
-            .get(&heal.workflow)
+            .get(workflow)
             .and_then(|items| items.first())
             .cloned();
         let Some((n, item)) = next else {
             self.store.commit(&ops)?;
-            return Ok(Some(Outcome::Ignored));
+            return Ok(Outcome::Ignored);
         };
-        let mut state = state;
-        state.active.remove(&heal.workflow);
+        ops.push(HealOp::delete_heal(queue_key(workflow, n)));
         let Some(facts) = self.seams.runs.facts(&self.project, &item.run) else {
-            ops.push(HealOp::delete_heal(queue_key(&heal.workflow, n)));
             self.store.commit(&ops)?;
-            return Ok(Some(Outcome::Ignored));
+            return Ok(Outcome::Ignored);
         };
         let input = Input {
             trigger: item.trigger,
@@ -661,9 +687,7 @@ impl Coordinator {
             key: item.key,
             row: None,
         };
-        ops.push(HealOp::delete_heal(queue_key(&heal.workflow, n)));
-        let outcome = self.admit_and_start(&input, &facts, &state, now, ops)?;
-        Ok(Some(outcome))
+        self.admit_and_start(&input, &facts, state, now, ops)
     }
 
     /// The job ended: no heal starts for it after.
@@ -713,9 +737,24 @@ impl Coordinator {
     }
 
     /// `heal: resume`.
+    /// It releases the first queued item of each workflow with no running heal.
     pub fn resume(&self) -> Result<(), String> {
         let _guard = self.lock();
         self.store
-            .commit(&[HealOp::delete_heal(PAUSED_KEY.to_string())])
+            .commit(&[HealOp::delete_heal(PAUSED_KEY.to_string())])?;
+        let now = (self.clock)();
+        let workflows: Vec<String> = State::load(self.store.as_ref())?
+            .queue
+            .keys()
+            .cloned()
+            .collect();
+        for workflow in workflows {
+            let state = State::load(self.store.as_ref())?;
+            if state.active.contains_key(&workflow) {
+                continue;
+            }
+            self.release_next(&state, &workflow, now, Vec::new())?;
+        }
+        Ok(())
     }
 }
