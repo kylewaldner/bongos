@@ -100,7 +100,10 @@ fn a_checked_note_has_the_agent_badge_the_verdict_row_and_the_edit_hint() {
         data.verdict.as_deref(),
         Some("confirmed, tax rounds per line.")
     );
-    assert_eq!(data.hints(), [("e", "edit")]);
+    assert_eq!(
+        data.hints(),
+        [("e", "edit"), ("d", "discard"), ("s", "post as thread")]
+    );
     assert_eq!(data.height(), 4, "header, text, verdict and hints");
     assert!(!data.struck());
 }
@@ -139,7 +142,11 @@ fn each_state_has_its_badge_tone_and_hints() {
         (stale.badge().as_str(), stale.tone()),
         ("note, stale", BadgeTone::Stale)
     );
-    assert_eq!(stale.hints(), [("e", "edit")]);
+    assert_eq!(
+        stale.hints(),
+        [("e", "re-anchor or pr note"), ("d", "discard")],
+        "a stale note has no plain edit: e asks, d discards"
+    );
 
     let discarded = note("discarded", line);
     assert_eq!(discarded.badge(), "note, discarded");

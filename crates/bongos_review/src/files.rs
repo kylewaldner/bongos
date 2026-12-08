@@ -308,6 +308,9 @@ pub struct FileList {
     /// Paths marked changed by a head move; they lose their viewed marks.
     changed: BTreeSet<String>,
     focus_handle: FocusHandle,
+    /// The file that was open when the tab was last closed, chosen again once its row exists and
+    /// the host listens ([`FileList::restore_open_file`]).
+    restore: Option<String>,
     _session_subscription: Subscription,
     notes_subscription: Option<Subscription>,
 }
@@ -349,6 +352,7 @@ impl FileList {
             generated: HashSet::new(),
             changed: BTreeSet::new(),
             focus_handle: cx.focus_handle(),
+            restore: None,
             _session_subscription: subscription,
             notes_subscription: None,
         };
@@ -363,6 +367,33 @@ impl FileList {
             self.update_state(cx, |state| !state.drop_stale_viewed(&files).is_empty());
         }
         self.refresh_rows(cx);
+        self.choose_restored_file(cx);
+    }
+
+    /// Chooses again the file that was open when the tab was last closed, as soon as it is a row
+    /// of the list (now, or when the copy of the pull request arrives). Call it once the host
+    /// listens to [`FileListEvent::FileChosen`]; nothing is chosen when a file is selected already.
+    pub fn restore_open_file(&mut self, cx: &mut Context<Self>) {
+        self.restore = self.state.open_file.as_ref().map(|open| open.path.clone());
+        self.choose_restored_file(cx);
+    }
+
+    fn choose_restored_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.restore.clone() else {
+            return;
+        };
+        if self.selected.is_some() {
+            self.restore = None;
+            return;
+        }
+        let found = self.rows.iter().find_map(|row| match row {
+            Row::File(row) if row.file.path == path => Some(row.file.clone()),
+            _ => None,
+        });
+        if let Some(file) = found {
+            self.restore = None;
+            self.choose(file, cx);
+        }
     }
 
     /// Reads the view state again, applies `change` to it and saves it when `change` says it
@@ -575,6 +606,16 @@ impl FileList {
     pub fn select(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.rows.iter().any(|row| row.key() == key) {
             self.selected = Some(key.to_string());
+            // A file the diff was moved to is the open file, which a relaunch opens again.
+            if let Some(path) = key.strip_prefix("f:").map(str::to_string) {
+                self.update_state(cx, |state| {
+                    if state.open_file.as_ref().map(|open| &open.path) == Some(&path) {
+                        return false;
+                    }
+                    state.open_file = Some(OpenFile { path, line: None });
+                    true
+                });
+            }
             cx.notify();
         }
     }

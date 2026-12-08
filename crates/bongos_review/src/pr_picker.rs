@@ -198,6 +198,7 @@ impl PrPicker {
         let status = cx.theme().status().clone();
         let selected = index == self.model.selected_index();
         let mut title = h_flex()
+            .w_full()
             .gap_1()
             .min_w_0()
             .child(
@@ -209,6 +210,7 @@ impl PrPicker {
             )
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -442,7 +444,7 @@ impl gpui::Render for PrPicker {
             .border_color(colors.border_variant)
             .child(hint("Enter", "open"))
             .child(hint("M-o", "actions"))
-            .child(hint("C-c r t", "cumulative diff"))
+            .child(hint("C-c r T", "cumulative diff"))
             .when_some(self.model.footer(), |footer, text| {
                 footer.child(
                     div()

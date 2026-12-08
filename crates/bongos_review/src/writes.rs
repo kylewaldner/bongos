@@ -416,10 +416,19 @@ pub fn new_thread_prompt(new: &NewThread) -> String {
 }
 
 /// The thread of `threads` that is new (not one of `known`) and starts with the viewer's comment
-/// with the body of `new`, on its file.
-fn find_new_thread(threads: Vec<Thread>, new: &NewThread, known: &[String]) -> Option<Thread> {
+/// with the body of `new`, on its file, side and lines. A first line equal to the last is no
+/// range, as GitHub may write it either way.
+pub(crate) fn find_new_thread(
+    threads: Vec<Thread>,
+    new: &NewThread,
+    known: &[String],
+) -> Option<Thread> {
+    let range_start = |start: Option<u32>, line: u32| start.filter(|start| *start != line);
     threads.into_iter().find(|thread| {
         thread.path == new.path
+            && thread.side == new.side
+            && thread.line == Some(new.line)
+            && range_start(thread.start_line, new.line) == range_start(new.start_line, new.line)
             && !known.contains(&thread.id)
             && thread
                 .comments

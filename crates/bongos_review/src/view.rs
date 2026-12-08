@@ -301,6 +301,8 @@ pub struct ReviewView {
     diff: Option<Entity<DiffSurface>>,
     /// A file chosen that the diff has not been told about yet.
     pending_file: Option<PrFile>,
+    /// Whether the runs that ended before the tab opened were recorded ([`ReviewView::catch_up_runs`]).
+    pub(crate) caught_up: bool,
     /// Whether the diff shows every file (`review: toggle all files`).
     all_files: bool,
     clock: Arc<dyn Clock>,
@@ -315,6 +317,8 @@ pub struct ReviewView {
     pub(crate) strip: StripState,
     relocator: Option<Arc<dyn Relocator>>,
     relocation: Task<()>,
+    /// Watches the task's manifest, so the strip shows a lock the moment an artifact is hidden.
+    manifest_watch: Task<()>,
     focus_handle: FocusHandle,
     pub(crate) threads_focus: FocusHandle,
     pub(crate) threads_list: ThreadsList,
@@ -395,6 +399,7 @@ impl ReviewView {
         let subscription = Self::subscribe_session(&session, cx);
         let files = cx.new(|cx| FileList::new(session.clone(), state_store.clone(), cx));
         let files_subscription = Self::subscribe_files(&files, cx);
+        files.update(cx, |files, cx| files.restore_open_file(cx));
         if let Some(text) = notes_file
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
@@ -411,6 +416,7 @@ impl ReviewView {
             files,
             diff: None,
             pending_file: None,
+            caught_up: false,
             all_files: false,
             clock,
             notes_path: notes_file,
@@ -420,6 +426,7 @@ impl ReviewView {
             strip: StripState::default(),
             relocator: None,
             relocation: Task::ready(()),
+            manifest_watch: Task::ready(()),
             focus_handle: cx.focus_handle(),
             threads_focus: cx.focus_handle(),
             threads_list: ThreadsList::default(),
@@ -477,6 +484,10 @@ impl ReviewView {
                 this.mark_artifacts_stale(&moved.new, cx);
                 this.note_head_moved(moved.clone(), cx);
             }
+            // The pull request may only now have its data, which the catch-up needs.
+            if this.diff.is_some() {
+                this.catch_up_runs(cx);
+            }
             this.sync_description_markdown(cx);
             let shown = this.visible_threads(cx).len();
             this.threads_list.clamp(shown);
@@ -526,6 +537,8 @@ impl ReviewView {
         self.relocation = Task::ready(());
         self.start_notes(cx);
         self.state.open_pr = Some(key);
+        // The strip is the new pull request's: its artifacts, and its notes chip.
+        self.refresh_strip(cx);
         self.threads_list = ThreadsList::default();
         self.current_thread = None;
         self.sync_description_markdown(cx);
@@ -548,8 +561,29 @@ impl ReviewView {
     pub fn open_notes(&mut self, fs: Arc<dyn Fs>, cx: &mut gpui::Context<Self>) {
         if self.fs.is_none() {
             self.fs = Some(fs);
+            self.watch_manifest(cx);
         }
         self.start_notes(cx);
+    }
+
+    /// Builds the strip again whenever the task's `artifacts.toml` changes (an artifact hidden or
+    /// shown, a description written).
+    fn watch_manifest(&mut self, cx: &mut gpui::Context<Self>) {
+        use futures::StreamExt as _;
+        let (Some(fs), Some(dir)) = (self.fs.clone(), self.task_dir.clone()) else {
+            return;
+        };
+        self.manifest_watch = cx.spawn(async move |this, cx| {
+            let (mut events, _watcher) = fs.watch(&dir, Duration::from_millis(200)).await;
+            while let Some(batch) = events.next().await {
+                let touches = batch.iter().any(|event| {
+                    event.path.file_name() == Some(std::ffi::OsStr::new("artifacts.toml"))
+                });
+                if touches && this.update(cx, |this, cx| this.refresh_strip(cx)).is_err() {
+                    return;
+                }
+            }
+        });
     }
 
     fn start_notes(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1064,6 +1098,17 @@ impl ReviewView {
         task
     }
 
+    /// Starts refreshing the copy (see [`Self::focus_refresh`]) whenever the window gives the tab
+    /// the focus.
+    pub(crate) fn watch_focus(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self._focus_subscription =
+            Some(
+                cx.on_focus_in(&self.focus_handle, window, |this, _window, cx| {
+                    this.focus_refresh(cx);
+                }),
+            );
+    }
+
     /// The tab gained the focus: refreshes when the copy is older than
     /// `review.refresh_after_seconds` by the clock of the session, and joins a refresh that runs.
     /// Gives `None` when the copy is recent enough.
@@ -1201,6 +1246,55 @@ impl ReviewView {
             out.push_str(&dump_threads(&data.threads, self.threads_list.filter));
         }
         out.push_str(&crate::strip::dump_artifacts(&self.strip));
+        for banner in self.banners(cx) {
+            out.push_str(&format!("banner: {}\n", banner.text));
+        }
+        out.push_str(&self.dump_files_and_notes(cx));
+        out
+    }
+
+    /// The files column and the notes of the pull request, for [`Self::dump`].
+    fn dump_files_and_notes(&self, cx: &App) -> String {
+        let files = self.files.read(cx);
+        let mut out = format!("files: {}\n", files.file_rows().count());
+        for row in files.file_rows() {
+            out.push_str(&format!(
+                "file: {} +{} -{}{}{}\n",
+                row.file.path,
+                row.file.added,
+                row.file.removed,
+                if row.viewed { " viewed" } else { "" },
+                if row.changed { " changed" } else { "" },
+            ));
+        }
+        if let Some(selected) = files.selected() {
+            out.push_str(&format!("selected file: {selected}\n"));
+        }
+        if let Some((path, point)) = self.diff.as_ref().and_then(|diff| diff.read(cx).cursor(cx)) {
+            out.push_str(&format!("cursor: {path}:{}\n", point.row + 1));
+        }
+        if let Some(id) = &self.current_thread {
+            out.push_str(&format!("current thread: {id}\n"));
+        }
+        let doc = self.notes.as_ref().map(|notes| notes.read(cx).doc());
+        let notes = doc.as_ref().map(|doc| doc.notes()).unwrap_or_default();
+        out.push_str(&format!("notes: {}\n", notes.len()));
+        for note in notes {
+            let place = match note.anchor() {
+                bongos_review_model::NoteAnchor::Pr => "pr".to_string(),
+                bongos_review_model::NoteAnchor::Line { path, line, .. } => {
+                    format!("{path}:{line}")
+                }
+            };
+            let state = note
+                .state()
+                .map_or("none".to_string(), |state| state.to_string());
+            out.push_str(&format!(
+                "note: {place} by: {} state: {state} | {}\n",
+                note.author().name,
+                note.heading()
+            ));
+        }
         out
     }
 
@@ -1461,12 +1555,7 @@ impl Item for ReviewView {
             return;
         }
         let this_view = cx.entity();
-        self._focus_subscription =
-            Some(
-                cx.on_focus_in(&self.focus_handle, window, |this, _window, cx| {
-                    this.focus_refresh(cx);
-                }),
-            );
+        self.watch_focus(window, cx);
         self._thread_subscription = Some(cx.subscribe_in(
             &this_view,
             window,
@@ -1497,6 +1586,8 @@ impl Item for ReviewView {
                     cx.notify();
                 }));
                 this.diff = Some(diff);
+                // Runs that ended while no tab was open have their outputs recorded now.
+                this.catch_up_runs(cx);
                 cx.emit(ReviewEvent::Opened);
                 cx.notify();
             })

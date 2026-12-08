@@ -2331,7 +2331,18 @@ pub struct TaskChecksSettingsContent {
 
 /// Where the review panes sit.
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewLayout {
@@ -2344,7 +2355,18 @@ pub enum ReviewLayout {
 
 /// How the review file list shows the changed files.
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewFileList {
@@ -2362,7 +2384,7 @@ pub struct ReviewSettingsContent {
     /// Whether Review mode is on. While false every review command is hidden and only says
     /// "Review mode is off (review.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The GitHub command line program.
     ///

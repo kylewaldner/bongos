@@ -50,7 +50,7 @@ use crate::note_blocks::{
 use crate::notes_file::{NotesFile, NotesFileError, NotesFileEvent};
 use crate::settings::ReviewSettings;
 use crate::store::{PrData, PrSession};
-use crate::surface::RevealTarget;
+use crate::surface::{HunkSummary, RevealTarget};
 use crate::view::ReviewView;
 use crate::writes::PROMPT_HOST;
 use crate::writes::{
@@ -1024,6 +1024,19 @@ impl DiffSurface {
             );
             return;
         }
+        // The lines were read at the head the editor opened on; a refresh since then may have
+        // moved them, so the thread is not sent against another commit.
+        if self.head_sha(cx).as_deref() != Some(new.commit.as_str()) {
+            show_in_input(&view, HEAD_MOVED, cx);
+            return;
+        }
+        if let Some(start) = new.start_line {
+            let hunks = self.hunks(&new.path);
+            if region_crosses_hunks(&hunks, new.side, start, new.line) {
+                show_in_input(&view, CROSSES_HUNKS, cx);
+                return;
+            }
+        }
         let known: Vec<String> = self
             .session
             .read(cx)
@@ -1514,6 +1527,51 @@ pub(crate) fn open_notes_file(
         }
     })
     .detach();
+}
+
+/// What the editor of a new thread says when the pull request moved to another commit since it
+/// opened.
+pub(crate) const HEAD_MOVED: &str = "The pull request moved to a newer commit since this editor opened, so its lines may have changed. Your text is kept: C-c C-k, refresh, and start the thread again.";
+
+/// What the editor of a new thread says when its lines are in more than one hunk, which GitHub
+/// rejects (a 422) for a thread on a range of lines.
+pub(crate) const CROSSES_HUNKS: &str = "GitHub takes a thread on several lines only inside one hunk, and these lines cross hunks. Your text is kept: select lines inside one hunk (or one line) and start the thread again.";
+
+/// Unchanged lines GitHub shows around a change; changes closer than twice this share a hunk.
+const HUNK_CONTEXT: u32 = 3;
+
+/// Whether the lines `start..=end` of `side` are not all inside one hunk as GitHub shows it: a
+/// hunk is a run of changes with at most `2 * HUNK_CONTEXT` unchanged lines between them, and
+/// `HUNK_CONTEXT` lines around it.
+pub(crate) fn region_crosses_hunks(
+    hunks: &[HunkSummary],
+    side: Side,
+    start: u32,
+    end: u32,
+) -> bool {
+    let mut ranges: Vec<std::ops::Range<u32>> = hunks
+        .iter()
+        .map(|hunk| match side {
+            Side::Left => hunk.old_range.clone(),
+            Side::Right => hunk.new_range.clone(),
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut groups: Vec<std::ops::Range<u32>> = Vec::new();
+    for range in ranges {
+        match groups.last_mut() {
+            Some(group) if range.start <= group.end + 2 * HUNK_CONTEXT => {
+                group.end = group.end.max(range.end);
+            }
+            _ => groups.push(range),
+        }
+    }
+    let (start, end) = (start.min(end), start.max(end));
+    !groups.iter().any(|group| {
+        let from = group.start.saturating_sub(HUNK_CONTEXT);
+        let to = group.end + HUNK_CONTEXT;
+        from <= start && end < to
+    })
 }
 
 /// `review: edit note`. On a stale note it asks what to do instead: `r` re-anchors the note at the

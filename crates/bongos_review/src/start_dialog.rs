@@ -672,24 +672,24 @@ impl gpui::Render for StartDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let status = cx.theme().status().clone();
-        let mut summary_line = h_flex()
-            .flex_wrap()
-            .gap_1()
-            .text_sm()
-            .text_color(colors.text_muted);
+        // One text that wraps as a line does, with the counts colored.
+        let mut summary_line = div().w_full().text_sm().text_color(colors.text_muted);
         if let Some(summary) = &self.summary {
-            summary_line = summary_line
-                .child(summary.text())
-                .child(
-                    div()
-                        .text_color(status.success)
-                        .child(format!("+{}", summary.added)),
-                )
-                .child(
-                    div()
-                        .text_color(status.error)
-                        .child(format!("-{}", summary.removed)),
-                );
+            let mut line = summary.text();
+            let added = format!("+{}", summary.added);
+            let removed = format!("-{}", summary.removed);
+            let added_at = line.len() + 1;
+            let removed_at = added_at + added.len() + 1;
+            line.push_str(&format!(" {added} {removed}"));
+            let color = |color| gpui::HighlightStyle {
+                color: Some(color),
+                ..Default::default()
+            };
+            summary_line =
+                summary_line.child(gpui::StyledText::new(line.clone()).with_highlights([
+                    (added_at..added_at + added.len(), color(status.success)),
+                    (removed_at..removed_at + removed.len(), color(status.error)),
+                ]));
         }
         let title = self
             .summary

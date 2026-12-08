@@ -113,6 +113,8 @@ pub mod review {
             Submit,
             /// Review: save draft body.
             SaveDraftBody,
+            /// Review: cycle verdict.
+            CycleVerdict,
             /// Review: refresh.
             Refresh,
             /// Review: toggle file tree.
@@ -254,6 +256,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<review::PruneNotes>(),
         TypeId::of::<review::Submit>(),
         TypeId::of::<review::SaveDraftBody>(),
+        TypeId::of::<review::CycleVerdict>(),
         TypeId::of::<review::Refresh>(),
         TypeId::of::<review::ToggleFileTree>(),
         TypeId::of::<review::ToggleAllFiles>(),
@@ -702,9 +705,10 @@ fn register_post_note(workspace: &mut Workspace) {
     );
 }
 
-/// Registers `review: submit` and `review: save draft body`: the off toast while `review.enabled`
+/// Registers `review: submit`, `review: save draft body` and `review: cycle verdict`: the off toast while `review.enabled`
 /// is false, else `review: submit` opens the submit dialog of the active Review tab and
-/// `review: save draft body` saves the summary of the open submit dialog.
+/// `review: save draft body` saves the summary of the open submit dialog and `review: cycle verdict`
+/// picks its next verdict.
 fn register_submit(workspace: &mut Workspace) {
     workspace.register_action(
         |workspace, _: &review::Submit, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -721,6 +725,15 @@ fn register_submit(workspace: &mut Workspace) {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else {
                 crate::submit::save_draft_body(workspace, cx);
+            }
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &review::CycleVerdict, _: &mut Window, cx: &mut Context<Workspace>| {
+            if !ReviewSettings::get_global(cx).enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else {
+                crate::submit::cycle_verdict(workspace, cx);
             }
         },
     );

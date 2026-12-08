@@ -40,7 +40,8 @@ pub const NO_PROJECT: &str = "create a project first";
 /// The name of the chip a task row shows while a Review tab of the task is open.
 pub const CHIP_SOURCE: &str = "review";
 
-/// The action `task: new review` runs when a repository of the project has the pull request.
+/// The action a test sees `task: new review` run when a repository of the project has the pull request.
+#[cfg(test)]
 const START_ACTION: &str = "task::Start";
 
 /// The action `review: ask agent` runs on the task.
@@ -618,6 +619,29 @@ fn dispatch_by_name(name: &str, window: &mut Window, cx: &mut App) -> bool {
     }
 }
 
+/// Runs `task: start` on the task `task_id` itself, without the picker the command asks with, so
+/// the review has its worktree when its start dialog opens. (A test records the action's name.)
+fn start_new_task(
+    task_id: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    #[cfg(test)]
+    {
+        let _ = (task_id, &workspace, &window);
+        cx.default_global::<tests_support::Dispatched>()
+            .0
+            .push(START_ACTION.to_string());
+        true
+    }
+    #[cfg(not(test))]
+    {
+        bongos_work::start_task(task_id, workspace, window, cx);
+        true
+    }
+}
+
 /// The names of the actions [`dispatch_by_name`] ran, for tests.
 #[cfg(test)]
 pub(crate) mod tests_support {
@@ -890,14 +914,14 @@ pub fn new_review(
 
         let repository = matched.as_ref().map(|r| bongos_work::expand_home(&r.path));
         let started = workspace
-            .update_in(cx, |_, window, cx| {
+            .update_in(cx, |workspace, window, cx| {
                 if matched.is_none() {
                     return false;
                 }
                 if let Some(focus) = Focus::global(cx) {
                     focus.update(cx, |focus, cx| focus.set(Some(task_id.clone()), cx));
                 }
-                dispatch_by_name(START_ACTION, window, cx)
+                start_new_task(&task_id, workspace, window, cx)
             })
             .map_err(|error| error.to_string())?;
 

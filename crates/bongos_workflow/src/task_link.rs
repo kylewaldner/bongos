@@ -311,6 +311,12 @@ impl Finale {
         }
     }
 
+    /// Whether a run that has nothing to merge may skip the final merge gate: it has no `merge`
+    /// node and its todo is not the ships todo, which always waits for the sign-off.
+    pub fn may_skip_merge_gate(&self) -> bool {
+        !self.merge_node && !self.ship_todo
+    }
+
     /// A ship todo whose merge is not its ship completes only after a confirmed deploy: the
     /// definition's `deploy` wait, else the engine's own confirmation.
     pub fn needs_deploy_gate(&self) -> bool {

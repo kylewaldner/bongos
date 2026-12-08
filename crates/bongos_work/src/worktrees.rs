@@ -221,7 +221,8 @@ pub(crate) enum Plan {
     ChoosePullRequest { request: Request, urls: Vec<String> },
 }
 
-fn start_task(
+/// Starts the task `id` without asking which task: the worktree and the branch of `task: start`.
+pub fn start_task(
     id: &str,
     workspace: &mut Workspace,
     window: &mut Window,
