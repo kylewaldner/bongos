@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use bongos_project_repo::LandingEvent;
 use bongos_project_repo_model::ChangeMeta;
 use bongos_supervision_model::FileSet;
-use bongos_supervision_model::heal::ActiveHeal;
+use bongos_supervision_model::heal::{ActiveHeal, active_key};
 use bongos_supervision_model::heal::{HealLogRow, LOG_PREFIX};
 use bongos_supervision_model::heal_run::{
     CheckOutput, FIX_ROUNDS_USED_UP, PERMISSION_DENIED, REVIEW_ROUNDS_USED_UP, TestsReport,
@@ -29,7 +29,7 @@ use crate::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealR
 use crate::heal_rows::{HealChangeKind, HealChangeRow, HealReviewRow, change_key, review_key};
 use crate::heal_seams::RunFacts;
 use crate::heal_starter::pass_limits;
-use crate::heal_store::{HEAL_NAMESPACE, HealStore, json_of};
+use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal_triage::TriageOutcome;
 
 const KEY: &str = "definition:node output invalid:work";
@@ -48,6 +48,8 @@ pub(crate) struct FakeLanding {
     pub(crate) review_row_at_land: Mutex<Vec<bool>>,
     pub(crate) now: Mutex<Option<ChangeNow>>,
     pub(crate) reviews: Mutex<Vec<String>>,
+    /// A heal run is going: a review started and has not ended.
+    pub(crate) alive: Mutex<bool>,
     pub(crate) store: Mutex<Option<Arc<FakeStore>>>,
 }
 
@@ -93,7 +95,12 @@ impl HealLandingSeam for FakeLanding {
             .lock()
             .unwrap()
             .push(format!("{} {change_id}", heal.heal_id));
+        *self.alive.lock().unwrap() = true;
         Ok(())
+    }
+
+    fn heal_run_alive(&self, _: &str, _: &str) -> bool {
+        *self.alive.lock().unwrap()
     }
 }
 
@@ -655,6 +662,44 @@ fn heal_other_refusal_escalates_and_leaves_a_proposal() {
         "{end:?}"
     );
     assert_eq!(change_row(&fixture).unwrap().kind, HealChangeKind::Proposal);
+    assert_eq!(
+        fixture.landing.lands.lock().unwrap().len(),
+        2,
+        "the proposal's landing is requested and waits for a person"
+    );
+    assert!(
+        inbox_bodies(&fixture)
+            .last()
+            .unwrap()
+            .contains("waits for your approval")
+    );
+}
+
+#[test]
+fn heal_landing_ended_marks_a_proposal_abandons_the_copy_and_tells_the_person() {
+    let (fixture, heal_id) = requested(false);
+    let end = event(
+        &fixture,
+        LandingEvent::Ended {
+            reason: "abandoned by a person".into(),
+        },
+    );
+    assert_eq!(
+        end,
+        HealEnd::Escalated {
+            why: "escalated: landing ended: abandoned by a person".into(),
+            change_id: Some(CHANGE.into())
+        }
+    );
+    assert_eq!(change_row(&fixture).unwrap().kind, HealChangeKind::Proposal);
+    assert!(told(&fixture).contains(&format!("abandon {heal_id}")));
+    assert!(
+        inbox_bodies(&fixture)
+            .last()
+            .unwrap()
+            .contains("working copy was abandoned")
+    );
+    assert_eq!(fixture.coordinator.active_heal("build").unwrap(), None);
 }
 
 #[test]
@@ -675,6 +720,7 @@ fn heal_conflict_keeps_the_working_copy_as_a_proposal() {
     );
     assert_eq!(change_row(&fixture).unwrap().kind, HealChangeKind::Proposal);
     assert!(!told(&fixture).contains(&format!("abandon {heal_id}")));
+    assert_eq!(fixture.landing.lands.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -730,6 +776,8 @@ fn heal_waiting_gets_a_new_review_only_while_review_rounds_remain() {
     );
     assert_eq!(change_row(&fixture).unwrap().kind, HealChangeKind::Proposal);
     assert_eq!(fixture.landing.reviews.lock().unwrap().len(), 1);
+    // The first request, the request after the second review, and the proposal's.
+    assert_eq!(fixture.landing.lands.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -741,6 +789,154 @@ fn heal_restart_resumes_from_the_row_and_the_change_state() {
     assert_eq!(ends.len(), 1);
     assert_eq!(ends[0].1, HealEnd::Landed { commit: "e".into() });
     assert_eq!(fixture.coordinator.active_heal("build").unwrap(), None);
+}
+
+fn inbox_bodies(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .recorder
+        .inbox
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|item| item.body.clone())
+        .collect()
+}
+
+/// Puts the heal's row back as it was after its last write but one: the crash came before the
+/// step that the last write recorded. The steps landing saw are forgotten with it.
+fn crash_before_landing_accepted(fixture: &Fixture) {
+    let mut active = fixture.coordinator.active_heal("build").unwrap().unwrap();
+    let mut landing = active.landing.clone().unwrap();
+    assert!(landing.land_requested);
+    landing.land_requested = false;
+    active.landing = Some(landing);
+    fixture
+        .store
+        .commit(&[HealOp::put_heal(active_key("build"), active.to_json())])
+        .unwrap();
+    fixture.landing.lands.lock().unwrap().pop();
+}
+
+fn resumed(fixture: &Fixture) -> Vec<HealEnd> {
+    fixture
+        .coordinator
+        .resume_landings()
+        .unwrap()
+        .into_iter()
+        .map(|(_, end)| end)
+        .collect()
+}
+
+#[test]
+fn heal_restart_between_the_rows_and_the_landing_request_requests_it_once() {
+    let (fixture, _) = requested(true);
+    crash_before_landing_accepted(&fixture);
+    assert!(fixture.landing.lands.lock().unwrap().is_empty());
+    *fixture.landing.now.lock().unwrap() = Some(ChangeNow::Open);
+
+    assert_eq!(
+        resumed(&fixture),
+        vec![HealEnd::Requested {
+            change_id: CHANGE.into()
+        }]
+    );
+    let lands = fixture.landing.lands.lock().unwrap().clone();
+    assert_eq!(lands.len(), 1);
+    assert_eq!(
+        lands[0].1.compatibility.as_ref().map(|mark| mark.safe),
+        Some(true),
+        "the mark the fix gave"
+    );
+    assert_eq!(lands[0].1.subject, format!("Heal build: {CAUSE}"));
+    let landing = fixture
+        .coordinator
+        .active_heal("build")
+        .unwrap()
+        .unwrap()
+        .landing
+        .unwrap();
+    assert!(landing.land_requested);
+    assert!(
+        landing
+            .decisions
+            .iter()
+            .any(|d| d == "restart: landing requested")
+    );
+
+    // Decided once: another restart asks nothing.
+    assert!(resumed(&fixture).is_empty());
+    assert_eq!(fixture.landing.lands.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn heal_restart_after_the_mark_was_dropped_requests_landing_without_it() {
+    let (fixture, _) = requested(true);
+    let refused = LandingEvent::Refused {
+        reasons: vec!["compatibility-mark: this change touches state/queue.toml".into()],
+    };
+    assert_eq!(
+        event(&fixture, refused),
+        HealEnd::RequestedWithoutMark {
+            change_id: CHANGE.into()
+        }
+    );
+    crash_before_landing_accepted(&fixture);
+    assert_eq!(fixture.landing.lands.lock().unwrap().len(), 1);
+    *fixture.landing.now.lock().unwrap() = Some(ChangeNow::Requested);
+
+    assert_eq!(
+        resumed(&fixture),
+        vec![HealEnd::RequestedWithoutMark {
+            change_id: CHANGE.into()
+        }]
+    );
+    let lands = fixture.landing.lands.lock().unwrap().clone();
+    assert_eq!(lands.len(), 2);
+    assert_eq!(lands[1].1.compatibility, None);
+    assert!(resumed(&fixture).is_empty());
+    assert_eq!(fixture.landing.lands.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn heal_restart_while_reviewing_with_no_run_going_reviews_again_once() {
+    let (fixture, heal_id) = requested(false);
+    let waiting = LandingEvent::Waiting {
+        reason: "the digest no longer matches".into(),
+        approvals: 0,
+    };
+    assert_eq!(
+        event(&fixture, waiting),
+        HealEnd::Reviewing {
+            change_id: CHANGE.into()
+        }
+    );
+    // The crash came after `reviewing` was recorded and before the review run started.
+    fixture.landing.reviews.lock().unwrap().clear();
+    *fixture.landing.alive.lock().unwrap() = false;
+    *fixture.landing.now.lock().unwrap() = Some(ChangeNow::Requested);
+
+    assert_eq!(
+        resumed(&fixture),
+        vec![HealEnd::Reviewing {
+            change_id: CHANGE.into()
+        }]
+    );
+    assert_eq!(
+        *fixture.landing.reviews.lock().unwrap(),
+        vec![format!("{heal_id} {CHANGE}")]
+    );
+    let landing = fixture
+        .coordinator
+        .active_heal("build")
+        .unwrap()
+        .unwrap()
+        .landing
+        .unwrap();
+    assert_eq!(landing.review_rounds, 2, "the round is not counted twice");
+    // The review run is going: another restart starts none.
+    assert!(resumed(&fixture).is_empty());
+    assert_eq!(fixture.landing.reviews.lock().unwrap().len(), 1);
+    assert_eq!(fixture.landing.lands.lock().unwrap().len(), 1);
 }
 
 #[test]

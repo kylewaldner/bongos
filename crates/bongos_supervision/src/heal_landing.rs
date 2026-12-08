@@ -14,7 +14,10 @@
 //!   heal (no rerun yet); `Refused` by `compatibility-mark` is requested once more without the
 //!   mark, any other `Refused` escalates and leaves a proposal; `Waiting` gets a new review while
 //!   review rounds remain, else stays a proposal; `Conflict` escalates and keeps the working copy
-//!   as a proposal. After a restart, [`Coordinator::resume_landings`] reads the change's state.
+//!   as a proposal; `Ended` escalates, marks the change a proposal and abandons the working copy.
+//!   A proposal's landing is requested so it waits for a person. After a restart,
+//!   [`Coordinator::resume_landings`] reads the change's state and takes a recorded step a crash
+//!   cut short.
 
 use bongos_project_repo_model::{ChangeMeta, CompatibilityMark};
 use bongos_supervision_model::heal::{ActiveHeal, HealLanding, HealLogRow, active_key, log_key};
@@ -74,6 +77,8 @@ pub trait HealLandingSeam: Send + Sync {
     /// Starts a heal run that reviews the rebased change `change_id` of `heal`.
     fn review_again(&self, project: &str, heal: &ActiveHeal, change_id: &str)
     -> Result<(), String>;
+    /// Whether a heal run of heal `heal_id` is going.
+    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool;
 }
 
 /// Landing is not wired: every call fails, so a heal that reaches it escalates.
@@ -98,6 +103,10 @@ impl HealLandingSeam for NoLanding {
 
     fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), String> {
         Err(format!("reviewing {change_id} again is not available"))
+    }
+
+    fn heal_run_alive(&self, _: &str, _: &str) -> bool {
+        false
     }
 }
 
@@ -372,6 +381,7 @@ impl Coordinator {
         landing.change_id = change.change_id.clone();
         landing.heal_run = heal_run.to_string();
         landing.reviewing = false;
+        landing.land_requested = false;
         landing.last_event = None;
         landing.decisions.push(format!(
             "review round {}: ship; landing requested",
@@ -398,17 +408,43 @@ impl Coordinator {
             self.change_row(heal, &change.change_id, HealChangeKind::Fix),
             HealOp::put_heal(active_key(&heal.workflow), active.to_json()),
         ])?;
-        let meta = Self::meta(heal, &landing);
-        if let Err(error) = self
-            .seams
-            .landing
-            .land(self.project(), &change.change_id, meta)
-        {
-            let why = format!("escalated: landing was not requested: {error}");
-            return self.leave_proposal(&active, why, Some(&change.change_id), false);
+        self.land_recorded(
+            &active,
+            &change.change_id,
+            "landing was not requested",
+            false,
+        )
+    }
+
+    /// Requests landing of the heal's change `change_id` as its row records it (the landing
+    /// decided and committed before), then records that landing accepted the request. A refused
+    /// request leaves the change as a proposal. `without_mark`: the request after the mark was
+    /// dropped.
+    pub(crate) fn land_recorded(
+        &self,
+        active: &ActiveHeal,
+        change_id: &str,
+        failed: &str,
+        without_mark: bool,
+    ) -> Result<HealEnd, String> {
+        let mut landing = active.landing.clone().unwrap_or_default();
+        let meta = Self::meta(active, &landing);
+        if let Err(error) = self.seams.landing.land(self.project(), change_id, meta) {
+            let why = format!("escalated: {failed}: {error}");
+            return self.leave_proposal(active, why, Some(change_id), false);
         }
-        Ok(HealEnd::Requested {
-            change_id: change.change_id,
+        landing.land_requested = true;
+        let mut requested = active.clone();
+        requested.landing = Some(landing);
+        self.store.commit(&[HealOp::put_heal(
+            active_key(&active.workflow),
+            requested.to_json(),
+        )])?;
+        let change_id = change_id.to_string();
+        Ok(if without_mark {
+            HealEnd::RequestedWithoutMark { change_id }
+        } else {
+            HealEnd::Requested { change_id }
         })
     }
 
@@ -521,25 +557,30 @@ impl Coordinator {
             self.change_row(heal, change_id, HealChangeKind::Proposal),
             HealOp::put_heal(active_key(&heal.workflow), active.to_json()),
         ])?;
-        if request
-            && let Err(error) =
-                self.seams
-                    .landing
-                    .land(self.project(), change_id, Self::meta(&active, &landing))
-        {
-            log::error!("supervision: requesting landing of the proposal {change_id}: {error}");
+        let mut requested = false;
+        if request {
+            match self
+                .seams
+                .landing
+                .land(self.project(), change_id, Self::meta(&active, &landing))
+            {
+                Ok(()) => requested = true,
+                Err(error) => log::error!(
+                    "supervision: requesting landing of the proposal {change_id}: {error}"
+                ),
+            }
         }
         self.end_row(&active, &why, Some(change_id), None)?;
-        self.notify(vec![InboxAlert {
-            kind: INBOX_KIND,
-            target: format!("run:{}", heal.run),
-            summary: format!("{} is not healed: a proposal waits for you", heal.workflow),
-            body: format!(
-                "{} ({}): {why}; change {change_id}",
-                heal.workflow, heal.key
-            ),
-            at: (self.clock)(),
-        }]);
+        let next = if requested {
+            "landing is requested and waits for your approval"
+        } else {
+            "landing was not requested: request it yourself"
+        };
+        self.tell_person(
+            heal,
+            "a proposal waits for you",
+            format!("{why}; change {change_id}; {next}"),
+        );
         Ok(if why.starts_with("proposal") {
             HealEnd::Proposal {
                 why,
@@ -551,6 +592,17 @@ impl Coordinator {
                 change_id: Some(change_id.to_string()),
             }
         })
+    }
+
+    /// Tells the person in the inbox that the workflow of `heal` is not healed.
+    pub(crate) fn tell_person(&self, heal: &ActiveHeal, summary: &str, detail: String) {
+        self.notify(vec![InboxAlert {
+            kind: INBOX_KIND,
+            target: format!("run:{}", heal.run),
+            summary: format!("{} is not healed: {summary}", heal.workflow),
+            body: format!("{} ({}): {detail}", heal.workflow, heal.key),
+            at: (self.clock)(),
+        }]);
     }
 
     /// The heal's row in the log.

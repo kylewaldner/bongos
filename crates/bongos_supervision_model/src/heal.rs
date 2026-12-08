@@ -183,6 +183,10 @@ pub struct HealLanding {
     /// Landing was requested again without the mark after `compatibility-mark` refused it.
     #[serde(default)]
     pub mark_dropped: bool,
+    /// Landing accepted the last landing request; `false` from the moment one is decided until
+    /// it is, so a restart in between requests it again.
+    #[serde(default)]
+    pub land_requested: bool,
     /// Reviews so far, and the bound on them for this heal.
     pub review_rounds: u32,
     pub review_limit: u32,
