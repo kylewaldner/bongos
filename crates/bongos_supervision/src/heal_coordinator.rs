@@ -426,13 +426,6 @@ impl Coordinator {
             return Ok(Outcome::Shown);
         }
 
-        if !now_trigger && !state.healing_on(&input.run, &facts, enabled) {
-            return Ok(Outcome::Ignored);
-        }
-        if now_trigger && state.paused {
-            return Ok(Outcome::Ignored);
-        }
-
         let workflow = facts.workflow.clone();
         if let Some(active) = state.active.get(&workflow)
             && active.rerun.is_some()
@@ -440,8 +433,18 @@ impl Coordinator {
             && input.trigger == Trigger::Failure
         {
             // The rerun of a landed fix failed: verify ends the heal, then decides the failure.
+            // This comes before the healing-on and paused gates so a heal in verify always ends,
+            // even when a person paused healing or turned it off for the run meanwhile.
             return self.rerun_failed(active.clone(), input, now);
         }
+
+        if !now_trigger && !state.healing_on(&input.run, &facts, enabled) {
+            return Ok(Outcome::Ignored);
+        }
+        if now_trigger && state.paused {
+            return Ok(Outcome::Ignored);
+        }
+
         if let Some(active) = state.active.get(&workflow) {
             if active.run == input.run && active.key == input.key && !now_trigger {
                 let mut active = active.clone();
