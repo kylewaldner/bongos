@@ -98,13 +98,7 @@ const DAY_MILLIS: i64 = 86_400_000;
 /// Whether `key` recurred: it was healed in `runs` distinct runs within the last `days` days
 /// before `now`. A run counts once however many rows it has. A row after `now` or older than
 /// `days` days does not count; the clock is injected.
-pub fn recurring(
-    log_rows: &[HealLogRow],
-    key: &str,
-    now: Timestamp,
-    runs: u32,
-    days: u32,
-) -> bool {
+pub fn recurring(log_rows: &[HealLogRow], key: &str, now: Timestamp, runs: u32, days: u32) -> bool {
     let since = now.saturating_sub(i64::from(days).saturating_mul(DAY_MILLIS));
     let distinct: BTreeSet<&str> = log_rows
         .iter()

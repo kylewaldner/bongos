@@ -256,9 +256,7 @@ fn parse_entry(block: &[String]) -> Option<NotesEntry> {
                 }
                 None => entry.seen = text.to_string(),
             }
-        } else if let (false, Some(rounds)) =
-            (tried, field("- Tried:").and_then(parse_rounds))
-        {
+        } else if let (false, Some(rounds)) = (tried, field("- Tried:").and_then(parse_rounds)) {
             tried = true;
             entry.tried = rounds;
         } else if let (Some(text), false) = (field("- Worked:"), result) {
@@ -429,7 +427,10 @@ pub fn append(notes: &Notes, entry: NotesEntry, run: &str, state: Option<&str>) 
     let mut next = notes.clone();
     next.state = match state {
         Some(text) => {
-            let mut lines: Vec<String> = text.lines().map(|line| line.trim_end().to_string()).collect();
+            let mut lines: Vec<String> = text
+                .lines()
+                .map(|line| line.trim_end().to_string())
+                .collect();
             trim_blank_edges(&mut lines);
             lines
         }

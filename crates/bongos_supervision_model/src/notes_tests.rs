@@ -28,8 +28,18 @@ fn entry(id: &str, key: &str, date: &str) -> NotesEntry {
 
 fn two_entries() -> Notes {
     let notes = parse("", "build");
-    let notes = append(&notes, entry("h1", "k1", "2026-01-01"), "run-1", Some("idle"));
-    append(&notes, entry("h2", "k1", "2026-01-02"), "run-2", Some("idle"))
+    let notes = append(
+        &notes,
+        entry("h1", "k1", "2026-01-01"),
+        "run-1",
+        Some("idle"),
+    );
+    append(
+        &notes,
+        entry("h2", "k1", "2026-01-02"),
+        "run-2",
+        Some("idle"),
+    )
 }
 
 #[test]
@@ -42,7 +52,11 @@ fn append_then_render_then_parse_round_trips() {
     assert!(text.contains(
         "- Tried: round 1 named the output field (review: the field name is wrong; no test); round 2 fixed the field name"
     ));
-    assert!(text.contains("- Seen: the prompt omits the schema; evidence stream.jsonl:12, policy.jsonl:3"));
+    assert!(
+        text.contains(
+            "- Seen: the prompt omits the schema; evidence stream.jsonl:12, policy.jsonl:3"
+        )
+    );
     let parsed = parse(&text, "ignored");
     assert_eq!(parsed, notes);
     assert_eq!(render(&parsed), text);
@@ -70,7 +84,12 @@ fn a_persons_text_is_kept_everywhere() {
     assert_eq!(notes.entries_head, vec!["intro by a person".to_string()]);
     assert_eq!(notes.lessons.len(), 2);
     assert_eq!(notes.other.len(), 1);
-    let appended = append(&notes, entry("h2", "k1", "2026-01-03"), "run-2", Some("busy"));
+    let appended = append(
+        &notes,
+        entry("h2", "k1", "2026-01-03"),
+        "run-2",
+        Some("busy"),
+    );
     let out = render(&appended);
     for kept in [
         "preface by a person",
@@ -90,7 +109,12 @@ fn a_persons_text_is_kept_everywhere() {
 #[test]
 fn append_rewrites_only_the_generated_blocks() {
     let before = two_entries();
-    let after = append(&before, entry("h3", "k2", "2026-01-03"), "run-3", Some("new state"));
+    let after = append(
+        &before,
+        entry("h3", "k2", "2026-01-03"),
+        "run-3",
+        Some("new state"),
+    );
     assert_eq!(after.state, vec!["new state".to_string()]);
     assert_eq!(after.keys.len(), 2);
     assert_eq!(after.keys[0], before.keys[0]);

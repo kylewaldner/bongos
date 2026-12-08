@@ -52,11 +52,11 @@ mod brief_tests;
 #[path = "compat_tests.rs"]
 mod compat_tests;
 #[cfg(test)]
-#[path = "heal_run_tests.rs"]
-mod heal_run_tests;
-#[cfg(test)]
 #[path = "context_tests.rs"]
 mod context_tests;
+#[cfg(test)]
+#[path = "heal_run_tests.rs"]
+mod heal_run_tests;
 #[cfg(test)]
 #[path = "notes_tests.rs"]
 mod notes_tests;

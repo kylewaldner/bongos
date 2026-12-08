@@ -369,7 +369,10 @@ fn parse_tier(collector: &mut Collector, name: &str, item: &Item) -> Option<Tier
     let effort = optional(collector, "effort");
     let context_tokens = match table.get("context_tokens") {
         None => None,
-        Some(item) => match item.as_integer().and_then(|value| u64::try_from(value).ok()) {
+        Some(item) => match item
+            .as_integer()
+            .and_then(|value| u64::try_from(value).ok())
+        {
             Some(value) if value > 0 => Some(value),
             _ => {
                 collector.add(
