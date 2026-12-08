@@ -6,7 +6,7 @@
 use bongos_builder_model::By;
 use bongos_work_model::commands::Write;
 use bongos_work_model::{ResultKind, ResultState, Visibility};
-use bongos_workflow_model::FailureReason;
+use bongos_workflow_model::{Failure, FailureReason};
 use gpui::TestAppContext;
 
 use super::task_link_tests::{Linked, auto_runner, linked};
@@ -309,8 +309,8 @@ fn channel_world(declared: bool) -> World {
 }
 
 /// Starts `channel`, reports kind `none` from `work` when `report` is set, lets the try end and
-/// returns the run's failure and status.
-fn channel_end(
+/// returns the first try's failure and the run's status.
+async fn channel_end(
     declared: bool,
     report: bool,
     cx: &mut TestAppContext,
@@ -323,27 +323,28 @@ fn channel_end(
         let done = cx.update(|cx| linked.engine.report_outcome(&run, &key, None, cx));
         // A second report for the key adds nothing and is no error.
         let again = cx.update(|cx| linked.engine.report_outcome(&run, &key, None, cx));
-        cx.executor().block_test(async {
-            assert_eq!(done.await.unwrap(), None);
-            assert_eq!(again.await.unwrap(), None);
-        });
+        assert_eq!(done.await.unwrap(), None);
+        assert_eq!(again.await.unwrap(), None);
     }
     linked.release(cx);
-    linked.approve(&run, MERGE_GATE, cx);
+    if !linked.open_gates(&run).is_empty() {
+        linked.approve(&run, MERGE_GATE, cx);
+    }
     let state = linked.engine.lifecycle().state(&run).unwrap();
+    // A failed try is retried, so the run itself may still be going: read the first try.
     (
-        state.ended.and_then(|(_, failure)| failure),
+        state.finished.first().and_then(|first| first.failure.clone()),
         linked.status(&run),
     )
 }
 
 #[gpui::test]
-fn outcome_channel_without_a_report_fails_the_try(cx: &mut TestAppContext) {
-    let (failure, status) = channel_end(true, false, cx);
-    assert_eq!(status, RunStatus::Failed);
+async fn outcome_channel_without_a_report_fails_the_try(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(true, false, cx).await;
+    assert_ne!(status, RunStatus::Succeeded);
     let failure = failure.unwrap();
     assert_eq!(failure.reason, FailureReason::NoOutcomeReported);
-    assert_eq!(failure.to_string(), "no outcome reported at work");
+    assert_eq!(failure.to_string(), "no outcome reported at work#1");
 }
 
 #[gpui::test]
@@ -377,13 +378,13 @@ async fn outcome_channel_with_a_report_succeeds(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn outcome_channel_with_a_none_report_succeeds(cx: &mut TestAppContext) {
-    let (failure, status) = channel_end(true, true, cx);
+async fn outcome_channel_with_a_none_report_succeeds(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(true, true, cx).await;
     assert_eq!((failure, status), (None, RunStatus::Succeeded));
 }
 
 #[gpui::test]
-fn a_node_without_an_outcome_channel_needs_no_report(cx: &mut TestAppContext) {
-    let (failure, status) = channel_end(false, false, cx);
+async fn a_node_without_an_outcome_channel_needs_no_report(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(false, false, cx).await;
     assert_eq!((failure, status), (None, RunStatus::Succeeded));
 }
