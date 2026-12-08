@@ -416,6 +416,11 @@ impl WatcherHost {
             })
             .map(|(name, declaration)| (name.clone(), self.interval_ms(declaration)))
             .collect();
+        // The enabled `stall` declaration, which the overrun pass defers to.
+        let stall = declarations
+            .values()
+            .find(|declaration| declaration.builtin() == Some(Builtin::Stall))
+            .cloned();
         let mut inputs: Option<Inputs> = None;
         let mut report = PassReport {
             lines: Vec::new(),
@@ -443,7 +448,15 @@ impl WatcherHost {
                     Some(builtin) => {
                         let inputs =
                             inputs.get_or_insert_with(|| self.seams.probe.inputs(snapshot));
-                        self.run_builtin(builtin, declaration, snapshot, record, inputs, now)
+                        self.run_builtin(
+                            builtin,
+                            declaration,
+                            stall.as_ref(),
+                            snapshot,
+                            record,
+                            inputs,
+                            now,
+                        )
                     }
                     None => self.run_script(name, declaration, snapshot, record, &files, now),
                 };
@@ -499,12 +512,22 @@ impl WatcherHost {
         &self,
         builtin: Builtin,
         declaration: &Declaration,
+        stall: Option<&Declaration>,
         snapshot: &Snapshot,
         mut record: WatcherRecord,
         inputs: &Inputs,
         now: Timestamp,
     ) -> Result<(Vec<Line>, WatcherRecord), String> {
-        let thresholds = self.config.thresholds.for_declaration(declaration);
+        let mut thresholds = self.config.thresholds.for_declaration(declaration);
+        if builtin == Builtin::Overrun {
+            // The overrun pass leaves a stalled run to the stall key, with the stall watcher's
+            // own bound, while that watcher is enabled.
+            thresholds.stall_enabled = stall.is_some();
+            if let Some(stall) = stall {
+                thresholds.stall_minutes =
+                    self.config.thresholds.for_declaration(stall).stall_minutes;
+            }
+        }
         let filtered = pass::filtered(snapshot, &declaration.filter());
         let builtin_pass = &self.builtin_pass;
         let lines = catch_unwind(AssertUnwindSafe(|| {
