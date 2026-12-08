@@ -14,6 +14,8 @@
 //!   and one row per heal that ran (its class, cause, action and cost).
 //! - `kept/<heal id>`: [`KeptCopy`], the working copy of a heal that ended with its work kept
 //!   (past its wall time), listed for a person.
+//! - `overrun/<task or run id>`: [`OverrunStop`], the last overrun stop of a task (or of a run
+//!   with no task), written before the try is stopped.
 //! - `next`: the number the next heal id and log row take.
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,11 @@ pub const COUNT_PREFIX: &str = "count/";
 pub const ENDED_PREFIX: &str = "ended/";
 pub const LOG_PREFIX: &str = "log/";
 pub const KEPT_PREFIX: &str = "kept/";
+pub const OVERRUN_PREFIX: &str = "overrun/";
+
+/// The start of the action of every log row that records an overrun line, stop, refused stop or
+/// dismissal. Such a row counts no heal by itself.
+pub const OVERRUN_ACTION: &str = "overrun: ";
 
 pub fn run_key(run_id: &str) -> String {
     format!("{RUN_PREFIX}{run_id}")
@@ -77,6 +84,24 @@ pub fn log_key(n: u64) -> String {
 
 pub fn kept_key(heal_id: &str) -> String {
     format!("{KEPT_PREFIX}{heal_id}")
+}
+
+/// The key of the overrun stop row of a task, or of a run with no task.
+pub fn overrun_key(task_or_run: &str) -> String {
+    format!("{OVERRUN_PREFIX}{task_or_run}")
+}
+
+/// Row `overrun/<task or run id>`: the last overrun stop of the task (or run). Written in the
+/// writer's transaction before the try is stopped, so a restart never gives a second uncounted
+/// stop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrunStop {
+    /// The test that fired, and for a wait its reason (`overrun::OverrunTest::cause`).
+    pub cause: String,
+    pub run: String,
+    pub at: Timestamp,
+    /// The uncounted stop of the task is used; only progress newer than `at` clears it.
+    pub uncounted_used: bool,
 }
 
 /// What started a heal.
@@ -137,6 +162,9 @@ pub struct QueueItem {
     /// The person whose yes let this `heal: now` heal edit definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_by: Option<String>,
+    /// The text of the overrun line that triggered it, for an overrun heal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_line: Option<String>,
 }
 
 /// Row `active/<workflow>`: the heal in progress.
@@ -177,6 +205,10 @@ pub struct ActiveHeal {
     /// and a landable result becomes a proposal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recurring: bool,
+    /// The text of the overrun line the heal started for; `None` for any other heal. Its
+    /// snapshot values go into the brief, and a triage must quote one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_line: Option<String>,
 }
 
 /// The rerun of a heal's failed node after its fix landed.
@@ -312,6 +344,12 @@ pub struct HealLogRow {
 pub const RECURRING_MARK: &str = "recurring";
 
 impl HealLogRow {
+    /// Whether the row records an overrun line, stop, refused stop or dismissal (which counts no
+    /// heal by itself).
+    pub fn is_overrun_record(&self) -> bool {
+        self.action.starts_with(OVERRUN_ACTION)
+    }
+
     /// The row as one line of text, for the person a heal's end goes to.
     pub fn text(&self) -> String {
         let mut text = format!("{} ({}) in run {}", self.workflow, self.key, self.run);
@@ -349,5 +387,12 @@ macro_rules! json_row {
 }
 
 json_row!(
-    RunSwitch, HealLine, QueueItem, ActiveHeal, Streak, HealLogRow, KeptCopy
+    RunSwitch,
+    HealLine,
+    QueueItem,
+    ActiveHeal,
+    Streak,
+    HealLogRow,
+    KeptCopy,
+    OverrunStop
 );

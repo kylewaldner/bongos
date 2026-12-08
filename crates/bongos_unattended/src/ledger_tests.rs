@@ -130,6 +130,7 @@ pub(crate) fn limited_run() -> Vec<Event> {
                 cache_read: 0,
                 cache_write: 0,
             }),
+            stop: Default::default(),
         },
         Event::UsageLimited {
             key: key(),

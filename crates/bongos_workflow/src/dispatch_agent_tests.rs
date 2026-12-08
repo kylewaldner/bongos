@@ -252,6 +252,7 @@ fn an_earlier_result_fills_a_node_name() {
             elapsed_ms: 0,
             session_id: None,
             tokens: None,
+            stop: Default::default(),
             had_start: true,
         });
     let (_, stdin) = run(&world, &state, None).unwrap();

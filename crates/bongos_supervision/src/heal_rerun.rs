@@ -118,11 +118,23 @@ impl Coordinator {
                 commit: landed.to_string(),
             });
         }
-        let lane = self
-            .seams
-            .runs
-            .facts(project, &heal.run)
-            .and_then(|facts| facts.lane);
+        let facts = self.seams.runs.facts(project, &heal.run);
+        let failed = facts
+            .as_ref()
+            .is_some_and(|facts| facts.status == Some(bongos_workflow::RunStatus::Failed));
+        if heal.overrun_line.is_some()
+            && !failed
+            && let Some(facts) = &facts
+        {
+            // A live run has no failed node to rerun: the restart rule decides.
+            return self.overrun_landed(heal, change_id, landed, facts);
+        }
+        // An overrun heal whose run failed meanwhile reruns the node its failure names.
+        let failure_key = match (&heal.overrun_line, &facts) {
+            (Some(_), Some(facts)) => facts.failure_key.clone().unwrap_or(heal.key.clone()),
+            _ => heal.key.clone(),
+        };
+        let lane = facts.and_then(|facts| facts.lane);
         let commit = match self.seams.roll.commit_for_rerun(project, lane.as_deref()) {
             RerunCommit::Use(commit) if self.seams.roll.includes(project, &commit, landed) => {
                 commit
@@ -135,10 +147,10 @@ impl Coordinator {
                 return self.awaiting_rollout(heal, change_id, landed, &why);
             }
         };
-        if let Err(refusal) = self
-            .seams
-            .rerun
-            .retry_fresh_at(project, &heal.run, &heal.key, &commit)
+        if let Err(refusal) =
+            self.seams
+                .rerun
+                .retry_fresh_at(project, &heal.run, &failure_key, &commit)
         {
             let why = format!("escalated: the rerun was refused: {}", refusal.reason);
             let row = self.end_row(heal, &why, Some(change_id), Some(landed.to_string()))?;

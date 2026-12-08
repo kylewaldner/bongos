@@ -148,7 +148,7 @@ pub fn show_text(
     );
 }
 
-fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
+pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
     struct SupervisionToast;
     workspace.show_toast(
         Toast::new(
@@ -160,7 +160,7 @@ fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspa
 }
 
 /// The source of the only project repository open, or a toast that says why there is none.
-fn source_or_toast(
+pub(crate) fn source_or_toast(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Option<Rc<StoreSupervision>> {
@@ -176,7 +176,7 @@ fn source_or_toast(
 }
 
 /// Sends `command` and toasts what the writer answered; `then` gets the answer.
-fn send_and_say(
+pub(crate) fn send_and_say(
     source: &dyn SupervisionSource,
     command: HealCommand,
     then: impl FnOnce(&mut Workspace, &Value, &mut Window, &mut Context<Workspace>) + 'static,
@@ -447,4 +447,5 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(stop_action);
     workspace.register_action(wake_mode_action);
     workspace.register_action(toggle_mute_action);
+    crate::overrun_command::register(workspace);
 }

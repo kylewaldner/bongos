@@ -77,6 +77,10 @@ pub trait SupervisionSource {
     fn watch_snapshot(&self) -> Option<Snapshot> {
         None
     }
+    /// The project's `[heal]` tables (its layer over the app settings); empty when it has none.
+    fn project_heal(&self) -> bongos_supervision_model::bounds::ProjectHeal {
+        Default::default()
+    }
     /// A stream that yields whenever the project's state changed, so the view reads again.
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
         None

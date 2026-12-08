@@ -73,7 +73,7 @@ use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
     FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait, Reply,
-    ResumeWhy, RunState, Tokens, WaitAction, WaitKey, record, replay, scheduler,
+    ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, record, replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -1572,13 +1572,15 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Stops the try in flight of `key` of run `id` the way [`Self::halt`] stops every try, and
-    /// finishes it as failed with `reason`, so the node's own `retries` follow. Nothing else of
-    /// the run stops. Refused when `key` has no try in flight.
+    /// finishes it as failed with `reason`, so the node's own `retries` follow (unless `stop`
+    /// holds the retry; an uncounted stop uses none of them). `stop` is recorded on the finish.
+    /// Nothing else of the run stops. Refused when `key` has no try in flight.
     pub fn stop_try(
         &mut self,
         id: &str,
         key: &NodeKey,
         reason: FailureReason,
+        stop: StopOptions,
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         let run = &mut self.runs[index];
@@ -1588,7 +1590,7 @@ impl<R: Runner> Runtime<R> {
         let try_number = run.next_try(key).saturating_sub(1).max(1);
         self.stop_tries(vec![(id.to_string(), key.clone())]);
         self.runs[index].builtins.remove(key);
-        self.append_finish(
+        self.append_finish_with(
             index,
             Finish {
                 run: id.to_string(),
@@ -1606,6 +1608,7 @@ impl<R: Runner> Runtime<R> {
                 confinement_refusals: Vec::new(),
                 agent: AgentEnd::default(),
             },
+            stop,
         );
         Ok(())
     }
@@ -2483,6 +2486,7 @@ impl<R: Runner> Runtime<R> {
                             session_id: None,
                             confinement_refusals: Vec::new(),
                             tokens: None,
+                            stop: Default::default(),
                         });
                         return (false, true);
                     }
@@ -2607,6 +2611,7 @@ impl<R: Runner> Runtime<R> {
                     session_id: None,
                     confinement_refusals: Vec::new(),
                     tokens: None,
+                    stop: Default::default(),
                 });
                 let id = run.id.clone();
                 self.admission_finished(&id, &key);
@@ -2773,6 +2778,7 @@ impl<R: Runner> Runtime<R> {
                     session_id: None,
                     confinement_refusals: Vec::new(),
                     tokens: None,
+                    stop: Default::default(),
                 });
             }
         }
@@ -2825,6 +2831,7 @@ impl<R: Runner> Runtime<R> {
                 session_id: None,
                 confinement_refusals: Vec::new(),
                 tokens: None,
+                stop: Default::default(),
             });
         }
     }
@@ -3065,7 +3072,13 @@ impl<R: Runner> Runtime<R> {
     /// Appends `NodeFinished` for `finish` of run `index`; then, for a try that stopped at its
     /// runner's usage limit, `UsageLimited` with the session it stopped in, and for a try whose
     /// resumed session was lost, `SessionLost`.
-    fn append_finish(&mut self, index: usize, mut finish: Finish) {
+    fn append_finish(&mut self, index: usize, finish: Finish) {
+        self.append_finish_with(index, finish, StopOptions::default());
+    }
+
+    /// [`Self::append_finish`] for a try stopped from outside: `stop` is recorded on its
+    /// `NodeFinished`.
+    fn append_finish_with(&mut self, index: usize, mut finish: Finish, stop: StopOptions) {
         let id = self.runs[index].id.clone();
         // Only an agent step runs under the tool-call policy (a program's try directory has a
         // `policy.json` of its own, the sandbox's).
@@ -3154,6 +3167,7 @@ impl<R: Runner> Runtime<R> {
             session_id: session_id.clone(),
             confinement_refusals: finish.confinement_refusals,
             tokens,
+            stop,
         });
         if limited {
             let limit = limit.unwrap_or_default();
@@ -3968,6 +3982,7 @@ impl<R: Runner> Runtime<R> {
             session_id: None,
             confinement_refusals: Vec::new(),
             tokens: None,
+            stop: Default::default(),
         });
         if run.status == Status::Executing {
             run.status = Status::Held;

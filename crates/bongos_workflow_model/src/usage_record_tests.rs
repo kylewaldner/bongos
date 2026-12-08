@@ -54,6 +54,7 @@ fn finished(try_number: u32, failure: Option<FailureReason>, tokens: Option<Toke
         session_id: Some(SESSION.to_string()),
         confinement_refusals: Vec::new(),
         tokens,
+        stop: Default::default(),
     }
 }
 

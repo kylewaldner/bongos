@@ -38,7 +38,7 @@ use bongos_workflow_model::definition::{AgentKind, Outcome};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{Attempt, RunSubject, RunToml, StartedBy, TodoRef};
 use bongos_workflow_model::{
-    Definition, Event, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState,
+    Definition, Event, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState, StopOptions,
     ValidationContext,
 };
 use futures::StreamExt as _;
@@ -1698,16 +1698,21 @@ impl WorkflowEngine {
     }
 
     /// Stops the try of `key` of `run` and finishes it as failed with `reason`, so the node's own
-    /// `retries` follow: a stalled try is stopped this way. Refused when the run is not running
-    /// or `key` has no try in flight.
+    /// `retries` follow: a stalled try is stopped this way. `stop` says whether the try uses one
+    /// of those retries and whether the retry follows at all (with `hold_retry` the run ends
+    /// `Failed`, for a retry step); both are recorded on the try's finish, so replay agrees.
+    /// Refused when the run is not running or `key` has no try in flight.
     pub fn stop_try(
         &self,
         run: &RunId,
         key: &NodeKey,
         reason: FailureReason,
+        stop: StopOptions,
         cx: &mut App,
     ) -> Result<(), Refusal> {
-        self.act(cx, |lifecycle, _| lifecycle.stop_try(run, key, reason))
+        self.act(cx, |lifecycle, _| {
+            lifecycle.stop_try(run, key, reason, stop)
+        })
     }
 
     /// Resumes `run` for someone who is not a person at a window: a run its judge halted is

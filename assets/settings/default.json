@@ -3270,6 +3270,9 @@
       // The routing tiers that triage and fix a failure.
       "triage_tier": "light",
       "fix_tier": "standard",
+      // Whether the heal coordinator may stop a try that overran by a wait or by silence
+      // (off: an overrun is only reported and healed).
+      "overrun_cancel": false,
       "review": {
         // Rounds of review and the routing tier that reviews.
         "rounds": 2,
