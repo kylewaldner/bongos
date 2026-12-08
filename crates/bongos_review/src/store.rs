@@ -42,8 +42,8 @@ use gpui::{
     WeakEntity,
 };
 use serde::Serialize;
-use settings::Settings as _;
 use serde::de::DeserializeOwned;
+use settings::Settings as _;
 
 use crate::gh::{gh_client, track};
 use crate::objects::{DiffBase, FetchRequest, ObjectStore, mirror_dir_for};
