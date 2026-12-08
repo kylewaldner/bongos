@@ -18,7 +18,9 @@ use bongos_project_repo::{Location, StateApplyHooks, StateStore, StateWriter};
 use bongos_project_repo_model::{DefinitionTree, RelPath};
 use bongos_supervision_model::FileSet;
 use bongos_supervision_model::compat::{Kind, Mark};
-use bongos_supervision_model::roll::{CanaryState, JsonRow, MarkRow, SetBy, lane_key, mark_key};
+use bongos_supervision_model::roll::{
+    CanaryState, JsonRow, MarkRow, RerunRow, SetBy, StopRow, lane_key, mark_key,
+};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{VerificationEvent, VerificationEvents};
 use bongos_workflow::{Refusal, RunId, RunStatus, StartRequest, StartSubject, WorkflowEvent};
@@ -26,33 +28,39 @@ use bongos_workflow_model::FailureClass;
 use gpui::{App, TestAppContext};
 use tempfile::TempDir;
 
-use crate::heal_rerun::{HealRoll, RerunCommit};
+use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{RunFacts, RunFactsSource};
 use crate::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::roll_coordinator::{
-    Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts, RollCoordinator,
-    RollJobHook, RollLanes, RollPolicy, RollRepo, RollSeams, VerificationLog, WriterLanes,
+    HandStartedRuns, Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts,
+    RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
+    VerificationLog, WriterLanes,
 };
 use crate::supervision_settings::RollSettings;
 
-const PROJECT: &str = "project-1";
-const NOW: Timestamp = 1_000_000;
+pub(crate) const PROJECT: &str = "project-1";
+pub(crate) const NOW: Timestamp = 1_000_000;
 const DISPATCHER_RUN: &str = "dispatcher-run";
-const PROMPT: &str = "workflows/w/prompts/work.md";
-const DEFINITION: &str = "workflows/w/workflow.toml";
+pub(crate) const PROMPT: &str = "workflows/w/prompts/work.md";
+pub(crate) const DEFINITION: &str = "workflows/w/workflow.toml";
 const PROFILE: &str = "profiles/desk/profile.toml";
 const ROUTING: &str = "routing/routing.toml";
-const LIVE_PROMPTS: &str = "live = [\"workflows/*/prompts/**\"]\n";
+pub(crate) const LIVE_PROMPTS: &str = "live = [\"workflows/*/prompts/**\"]\n";
 
 /// Master: landings in order, each with its files before and after.
 #[derive(Default)]
-struct FakeRepo {
+pub(crate) struct FakeRepo {
     landings: Mutex<Vec<(Landing, LandingDetails)>>,
 }
 
 impl FakeRepo {
     /// Lands `c<seq>` changing `files` (path, before, after), with `message` (its trailers).
-    fn land(&self, files: &[(&str, Option<&str>, &str)], declaration: &str, message: &str) {
+    pub(crate) fn land(
+        &self,
+        files: &[(&str, Option<&str>, &str)],
+        declaration: &str,
+        message: &str,
+    ) {
         let mut landings = self.landings.lock().unwrap();
         let seq = landings.len() as u64 + 1;
         let mut before = FileSet::default();
@@ -115,11 +123,54 @@ impl RollRepo for FakeRepo {
 }
 
 #[derive(Default)]
-struct FakeRuns {
-    facts: Mutex<BTreeMap<String, RunFacts>>,
+pub(crate) struct FakeRuns {
+    pub(crate) facts: Mutex<BTreeMap<String, RunFacts>>,
     /// The runs whose success-end checks ran.
     verified: Mutex<BTreeSet<String>>,
     alerts: Mutex<Vec<(String, String, String)>>,
+    /// The asks a person was told of.
+    pub(crate) asks: Mutex<Vec<StopRow>>,
+    /// The rerun notes: (run, note).
+    pub(crate) notes: Mutex<Vec<(String, String)>>,
+    /// The reruns: (run, commit).
+    pub(crate) reruns: Mutex<Vec<(String, String)>>,
+    /// The live hand-started runs.
+    pub(crate) hand_started: Mutex<Vec<String>>,
+}
+
+impl RollNotices for FakeRuns {
+    fn ask(&self, _project: &str, row: &StopRow) {
+        self.asks.lock().unwrap().push(row.clone());
+    }
+
+    fn rerun_note(&self, _project: &str, row: &RerunRow, note: &str) {
+        self.notes
+            .lock()
+            .unwrap()
+            .push((row.run.clone(), note.to_string()));
+    }
+}
+
+impl HandStartedRuns for FakeRuns {
+    fn live(&self, _project: &str) -> Vec<String> {
+        self.hand_started.lock().unwrap().clone()
+    }
+}
+
+impl HealRerunEngine for FakeRuns {
+    fn retry_fresh_at(
+        &self,
+        _project: &str,
+        run: &str,
+        _failure_key: &str,
+        commit: &str,
+    ) -> Result<(), RetryRefusal> {
+        self.reruns
+            .lock()
+            .unwrap()
+            .push((run.to_string(), commit.to_string()));
+        Ok(())
+    }
 }
 
 impl RunFactsSource for FakeRuns {
@@ -144,11 +195,11 @@ impl RollAlerts for FakeRuns {
 }
 
 /// Lanes with no dispatcher, for the tests of the coordinator alone.
-struct NoLanes(usize);
+pub(crate) struct NoLanes(usize);
 
 impl RollLanes for NoLanes {
-    fn lane_count(&self) -> usize {
-        self.0
+    fn lane_count(&self) -> Result<usize, String> {
+        Ok(self.0)
     }
 
     fn table_commit(&self) -> Option<String> {
@@ -160,7 +211,7 @@ impl RollLanes for NoLanes {
     }
 }
 
-fn writer(root: &TempDir) -> Arc<StateWriter> {
+pub(crate) fn writer(root: &TempDir) -> Arc<StateWriter> {
     let folder = root.path().join("project");
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -177,15 +228,15 @@ fn writer(root: &TempDir) -> Arc<StateWriter> {
     Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap())
 }
 
-struct Roll {
-    repo: Arc<FakeRepo>,
-    runs: Arc<FakeRuns>,
-    store: Arc<dyn HealStore>,
-    coordinator: Arc<RollCoordinator>,
-    automatic: Arc<Mutex<bool>>,
+pub(crate) struct Roll {
+    pub(crate) repo: Arc<FakeRepo>,
+    pub(crate) runs: Arc<FakeRuns>,
+    pub(crate) store: Arc<dyn HealStore>,
+    pub(crate) coordinator: Arc<RollCoordinator>,
+    pub(crate) automatic: Arc<Mutex<bool>>,
 }
 
-fn roll_over(
+pub(crate) fn roll_over(
     store: Arc<dyn HealStore>,
     repo: Arc<FakeRepo>,
     lanes: Arc<dyn RollLanes>,
@@ -207,6 +258,9 @@ fn roll_over(
             runs: runs.clone(),
             verification: runs.clone(),
             alerts: runs.clone(),
+            notices: runs.clone(),
+            hand_started: runs.clone(),
+            rerun: runs.clone(),
         },
         Arc::new(|| NOW),
     ));
@@ -221,7 +275,7 @@ fn roll_over(
 
 /// A coordinator over a fresh state writer, master at `c1`, with `lanes` lanes and no
 /// dispatcher.
-fn bare_roll(root: &TempDir, lanes: usize) -> Roll {
+pub(crate) fn bare_roll(root: &TempDir, lanes: usize) -> Roll {
     let repo = Arc::new(FakeRepo::default());
     repo.land(&[("plan.md", None, "plan")], "", "");
     let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(root)));
@@ -230,11 +284,11 @@ fn bare_roll(root: &TempDir, lanes: usize) -> Roll {
     roll
 }
 
-fn safe() -> &'static str {
+pub(crate) fn safe() -> &'static str {
     "Bongos-Author-Kind: person\nBongos-Author: kim\nBongos-Compatibility: safe; prompt wording only"
 }
 
-fn use_of(answer: JobCommit) -> String {
+pub(crate) fn use_of(answer: JobCommit) -> String {
     match answer {
         JobCommit::Use(commit) => commit,
         other => panic!("expected Use, got {other:?}"),
@@ -243,8 +297,10 @@ fn use_of(answer: JobCommit) -> String {
 
 // --- The dispatcher bench ---
 
-struct TestHost {
-    graph: RefCell<PickGraph>,
+pub(crate) struct TestHost {
+    pub(crate) graph: RefCell<PickGraph>,
+    /// Each commit the lane table was read at.
+    pub(crate) tables: RefCell<Vec<String>>,
 }
 
 impl LanesHost for TestHost {
@@ -256,7 +312,8 @@ impl LanesHost for TestHost {
         true
     }
 
-    fn lane_table(&self, _commit: &str) -> Result<LaneTable, String> {
+    fn lane_table(&self, commit: &str) -> Result<LaneTable, String> {
+        self.tables.borrow_mut().push(commit.to_string());
         bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 3\n")
             .map_err(|error| error.message)
     }
@@ -294,16 +351,25 @@ impl LanesHost for TestHost {
 type Observer = Box<dyn Fn(&WorkflowEvent, &mut App)>;
 
 #[derive(Default)]
-struct FakeEngine {
+pub(crate) struct FakeEngine {
     status: RefCell<BTreeMap<String, (String, RunStatus)>>,
     observers: RefCell<Vec<Rc<Observer>>>,
-    cancels: Cell<usize>,
+    pub(crate) cancels: Cell<usize>,
+    /// The next lane job's start is refused (its lane halts).
+    pub(crate) refuse_next: Cell<bool>,
 }
 
 impl JobEngine for FakeEngine {
     fn start(&self, request: StartRequest, _cx: &mut App) -> Result<RunId, Refusal> {
         if matches!(request.subject, StartSubject::Project { .. }) && request.run_id.is_none() {
             return Ok(DISPATCHER_RUN.to_string());
+        }
+        if self.refuse_next.replace(false) {
+            return Err(Refusal::new(
+                bongos_workflow::RefusalKind::Unsupported,
+                "refused in this test",
+                "",
+            ));
         }
         let run = request.run_id.clone().unwrap();
         self.status.borrow_mut().insert(
@@ -361,7 +427,7 @@ impl JobEngine for FakeEngine {
 }
 
 impl FakeEngine {
-    fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
+    pub(crate) fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
         if let Some(entry) = self.status.borrow_mut().get_mut(run) {
             entry.1 = status;
         }
@@ -377,7 +443,7 @@ impl FakeEngine {
     }
 }
 
-fn leaf(id: &str) -> PickTask {
+pub(crate) fn leaf(id: &str) -> PickTask {
     let mut task = PickTask::leaf(id);
     task.open_todo = Some(OpenTodo {
         index: 0,
@@ -387,7 +453,7 @@ fn leaf(id: &str) -> PickTask {
     task
 }
 
-fn definitions() -> DefinitionTree {
+pub(crate) fn definitions() -> DefinitionTree {
     DefinitionTree::parse_files(vec![
         (
             RelPath::new("project.toml").unwrap(),
@@ -403,18 +469,18 @@ fn definitions() -> DefinitionTree {
 }
 
 /// Three lanes over the roll coordinator, with nine tasks to work on and master at `c1`.
-struct Bench {
+pub(crate) struct Bench {
     _root: TempDir,
-    writer: Arc<StateWriter>,
-    host: Rc<TestHost>,
-    engine: Rc<FakeEngine>,
-    lanes: Lanes,
-    roll: Roll,
-    started: Option<LanesStarted>,
+    pub(crate) writer: Arc<StateWriter>,
+    pub(crate) host: Rc<TestHost>,
+    pub(crate) engine: Rc<FakeEngine>,
+    pub(crate) lanes: Rc<Lanes>,
+    pub(crate) roll: Roll,
+    pub(crate) started: Option<LanesStarted>,
 }
 
 impl Bench {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         let root = TempDir::new().unwrap();
         let writer = writer(&root);
         writer
@@ -434,14 +500,15 @@ impl Bench {
         let top = tasks.iter().map(|task| task.id.clone()).collect();
         let host = Rc::new(TestHost {
             graph: RefCell::new(PickGraph::new(top, tasks)),
+            tables: RefCell::default(),
         });
         let engine = Rc::new(FakeEngine::default());
-        let lanes = Lanes::new(LanesParts {
+        let lanes = Rc::new(Lanes::new(LanesParts {
             host: host.clone(),
             engine: engine.clone(),
             policy: Rc::new(RollPolicy(roll.coordinator.clone())),
             writer: writer.clone(),
-        });
+        }));
         let failed = roll.coordinator.clone();
         cx.update(|cx| {
             engine.observe(
@@ -490,7 +557,7 @@ impl Bench {
         }
     }
 
-    async fn start(&mut self, cx: &mut TestAppContext) {
+    pub(crate) async fn start(&mut self, cx: &mut TestAppContext) {
         let request = StartLanes {
             bound: None,
             max_jobs: None,
@@ -503,7 +570,7 @@ impl Bench {
     }
 
     /// Lands a change on master and tells the dispatcher.
-    fn land(
+    pub(crate) fn land(
         &self,
         files: &[(&str, Option<&str>, &str)],
         declaration: &str,
@@ -519,12 +586,12 @@ impl Bench {
         master
     }
 
-    fn state(&self) -> bongos_lanes_model::LanesState {
+    pub(crate) fn state(&self) -> bongos_lanes_model::LanesState {
         self.writer.read(bongos_lanes::read_state).unwrap()
     }
 
     /// Each lane's job: (lane, run, task, commit).
-    fn jobs(&self) -> Vec<(String, String, String, String)> {
+    pub(crate) fn jobs(&self) -> Vec<(String, String, String, String)> {
         self.state()
             .lanes
             .iter()
@@ -544,7 +611,7 @@ impl Bench {
             .collect()
     }
 
-    fn job_of(&self, lane: &str) -> (String, String, String) {
+    pub(crate) fn job_of(&self, lane: &str) -> (String, String, String) {
         let (_, run, task, commit) = self
             .jobs()
             .into_iter()
@@ -553,12 +620,12 @@ impl Bench {
         (run, task, commit)
     }
 
-    fn commit_of(&self, lane: &str) -> String {
+    pub(crate) fn commit_of(&self, lane: &str) -> String {
         self.job_of(lane).2
     }
 
     /// The job of `lane` ends with `status`; its task is done when it succeeded.
-    fn end(&self, lane: &str, status: RunStatus, cx: &mut TestAppContext) {
+    pub(crate) fn end(&self, lane: &str, status: RunStatus, cx: &mut TestAppContext) {
         let (run, task, _) = self.job_of(lane);
         if status == RunStatus::Succeeded {
             let mut graph = self.host.graph.borrow_mut();
@@ -576,7 +643,7 @@ impl Bench {
         cx.run_until_parked();
     }
 
-    fn assert_nothing_stopped(&self) {
+    pub(crate) fn assert_nothing_stopped(&self) {
         assert_eq!(self.engine.cancels.get(), 0, "no job was cancelled");
         for (id, lane) in &self.state().lanes {
             assert!(
@@ -587,7 +654,7 @@ impl Bench {
     }
 }
 
-const LANES: [&str; 3] = ["build-1", "build-2", "build-3"];
+pub(crate) const LANES: [&str; 3] = ["build-1", "build-2", "build-3"];
 
 /// A marked prompt change lands while every lane runs a job on `c1`: the first lane to finish
 /// takes it as the canary; the second to finish keeps `c1`.
