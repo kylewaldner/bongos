@@ -18,8 +18,8 @@ pub mod heal_rows;
 pub mod heal_seams;
 pub mod heal_starter;
 pub mod heal_store;
-pub mod heal_triage;
 mod heal_tiers;
+pub mod heal_triage;
 pub mod router_seams;
 pub mod router_store;
 pub mod snapshot_writer;
@@ -48,9 +48,9 @@ mod heal_guard_tests;
 #[cfg(test)]
 mod heal_starter_tests;
 #[cfg(test)]
-mod heal_triage_tests;
-#[cfg(test)]
 mod heal_tiers_tests;
+#[cfg(test)]
+mod heal_triage_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
@@ -78,7 +78,6 @@ pub use heal_approval::{
 };
 pub use heal_command::{HealCommand, init_palette as init_heal_palette};
 pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
-pub use heal_triage::TriageOutcome;
 pub use heal_guard::{HealGuard, register_heal_guard};
 pub use heal_hub::{HealHub, HealHubGlobal};
 pub use heal_rows::{
@@ -90,6 +89,7 @@ pub use heal_starter::{
     HealRunStarter, HealWorkingCopies,
 };
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
+pub use heal_triage::TriageOutcome;
 pub use snapshot_writer::{
     HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
 };
