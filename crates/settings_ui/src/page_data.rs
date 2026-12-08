@@ -13812,8 +13812,9 @@ mod task_checks_tests {
         let defaults =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
         let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
-        assert_eq!(block["enabled"], false);
+        assert_eq!(block["enabled"], true);
         assert_eq!(block["heal"]["enabled"], false);
+        assert_eq!(block["heal"]["overrun_cancel"], false);
         let mut strings = Vec::new();
         fn collect(value: &serde_json::Value, strings: &mut Vec<String>) {
             match value {
