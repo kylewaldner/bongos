@@ -3147,7 +3147,7 @@
   "review": {
     // Whether Review mode is on. While false every review command is hidden and only says
     // "Review mode is off (review.enabled)".
-    "enabled": false,
+    "enabled": true,
     // The GitHub command line program.
     "gh_command": "gh",
     // Seconds a gh call may run.

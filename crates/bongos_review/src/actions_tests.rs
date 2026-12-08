@@ -118,13 +118,13 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
 }
 
 #[gpui::test]
-fn review_default_settings_are_off_with_the_documented_values(cx: &mut TestAppContext) {
+fn review_default_settings_are_on_with_the_documented_values(cx: &mut TestAppContext) {
     use settings::{ReviewFileList, ReviewLayout};
 
     use_default_settings(cx);
     cx.update(|cx| {
         let settings = ReviewSettings::get_global(cx);
-        assert!(!settings.enabled);
+        assert!(settings.enabled);
         assert_eq!(settings.gh_command, "gh");
         assert_eq!(settings.gh_timeout_seconds, 30);
         assert_eq!(settings.layout, ReviewLayout::Right);
@@ -154,15 +154,15 @@ async fn review_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestApp
 
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden by default");
-    }
-    set_enabled(cx, true);
-    for name in NAMES {
-        assert!(!palette_hidden(name, cx), "{name} shows while on");
+        assert!(!palette_hidden(name, cx), "{name} shows by default");
     }
     set_enabled(cx, false);
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden again while off");
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+    set_enabled(cx, true);
+    for name in NAMES {
+        assert!(!palette_hidden(name, cx), "{name} shows again while on");
     }
 }
 
