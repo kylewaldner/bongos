@@ -1,6 +1,6 @@
 use crate::definition::{
     AgentKind, Condition, EndKind, FieldType, GateWhen, ItemType, JoinWait, LandAt, NodeKind,
-    Outcome, Scope, Target, parse,
+    McpScope, Outcome, OutcomeChannel, Scope, Target, parse,
 };
 
 const FULL: &str = include_str!("../test-fixtures/full.toml");
@@ -440,4 +440,31 @@ fn graph_edits_is_a_known_top_level_key() {
     ))
     .unwrap();
     assert!(definition.unknown_keys.is_empty());
+}
+
+#[test]
+fn outcome_channel_parses_and_an_unknown_value_is_an_error() {
+    let text = format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\noutcome_channel = \"report_outcome\"\n");
+    let definition = parse(&text).unwrap();
+    let channel = definition.node("a").unwrap().outcome_channel.as_ref().unwrap();
+    assert_eq!(channel.value, OutcomeChannel::ReportOutcome);
+    assert_eq!(channel.line, line_of(&text, "outcome_channel"));
+
+    let text = format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\noutcome_channel = \"smoke\"\n");
+    let error = parse(&text).unwrap_err();
+    assert_eq!(error.line, line_of(&text, "outcome_channel"));
+    assert!(error.message.contains("'a'"), "{}", error.message);
+    assert!(error.message.contains("smoke"), "{}", error.message);
+}
+
+#[test]
+fn mcp_scope_defaults_to_task_and_parses_project() {
+    let text = format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\n");
+    assert_eq!(parse(&text).unwrap().mcp_scope, McpScope::Task);
+
+    let text = format!("{BASE_TEXT}mcp_scope = \"project\"\n\n[nodes.a]\nkind = \"agent\"\n");
+    assert_eq!(parse(&text).unwrap().mcp_scope, McpScope::Project);
+
+    let text = format!("{BASE_TEXT}mcp_scope = \"world\"\n\n[nodes.a]\nkind = \"agent\"\n");
+    assert!(parse(&text).unwrap_err().message.contains("world"));
 }

@@ -233,18 +233,18 @@ async fn outcomes_report_outcome_records_a_document(cx: &mut TestAppContext) {
         linked.engine.report_outcome(
             &run,
             &key,
-            RunOutcome::Document {
+            Some(RunOutcome::Document {
                 path: "report.md".to_string(),
-            },
+            }),
             cx,
         )
     });
     let delivered = task.await.unwrap();
     assert_eq!(
         delivered,
-        Delivered::Document {
+        Some(Delivered::Document {
             name: "report.md".to_string()
-        }
+        })
     );
     assert_eq!(
         fs::read_to_string(leaf_dir(&world).join("report.md")).unwrap(),
@@ -254,9 +254,9 @@ async fn outcomes_report_outcome_records_a_document(cx: &mut TestAppContext) {
         linked.engine.report_outcome(
             &run,
             &key,
-            RunOutcome::Document {
+            Some(RunOutcome::Document {
                 path: "../outside.md".to_string(),
-            },
+            }),
             cx,
         )
     });
@@ -286,4 +286,104 @@ fn outcomes_source_paths_stay_in_the_worktree() {
     assert!(outcomes::source_file(&root, "../outside.md").is_err());
     assert!(outcomes::source_file(&root, "/etc/passwd").is_err());
     assert!(outcomes::source_file(&root, "link.md").is_err());
+}
+
+/// One node `work`; `declared` gives it an `outcome_channel`.
+fn channel_world(declared: bool) -> World {
+    let key = if declared {
+        "outcome_channel = \"report_outcome\"\n"
+    } else {
+        ""
+    };
+    let text = format!(
+        "schema = 1\nname = \"channel\"\nstart = \"work\"\n\n[nodes.work]\nkind = \"agent\"\n\
+         {key}prompt = \"work.md\"\noutput = {{ summary = {{ type = \"text\" }} }}\n\
+         routes = [{{ to = \"done\" }}]\n\n[ends.done]\nkind = \"success\"\n"
+    );
+    let mut world = World::new();
+    write_definition(world.profile(), "channel", &text);
+    world.leaf_file().todos[1].workflow = Some("channel".to_string());
+    let leaf_dir = world.tree.projects[0].task.children[0].dir.clone();
+    fs::create_dir_all(&leaf_dir).unwrap();
+    world
+}
+
+/// Starts `channel`, reports kind `none` from `work` when `report` is set, lets the try end and
+/// returns the run's failure and status.
+fn channel_end(
+    declared: bool,
+    report: bool,
+    cx: &mut TestAppContext,
+) -> (Option<Failure>, RunStatus) {
+    let world = channel_world(declared);
+    let linked = linked(&world, FakeRunner::new(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    if report {
+        let key = NodeKey::new("work", 1);
+        let done = cx.update(|cx| linked.engine.report_outcome(&run, &key, None, cx));
+        // A second report for the key adds nothing and is no error.
+        let again = cx.update(|cx| linked.engine.report_outcome(&run, &key, None, cx));
+        cx.executor().block_test(async {
+            assert_eq!(done.await.unwrap(), None);
+            assert_eq!(again.await.unwrap(), None);
+        });
+    }
+    linked.release(cx);
+    linked.approve(&run, MERGE_GATE, cx);
+    let state = linked.engine.lifecycle().state(&run).unwrap();
+    (
+        state.ended.and_then(|(_, failure)| failure),
+        linked.status(&run),
+    )
+}
+
+#[gpui::test]
+fn outcome_channel_without_a_report_fails_the_try(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(true, false, cx);
+    assert_eq!(status, RunStatus::Failed);
+    let failure = failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::NoOutcomeReported);
+    assert_eq!(failure.to_string(), "no outcome reported at work");
+}
+
+#[gpui::test]
+async fn outcome_channel_with_a_report_succeeds(cx: &mut TestAppContext) {
+    let world = channel_world(true);
+    let linked = linked(&world, FakeRunner::new(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    let worktree = linked
+        .engine
+        .lifecycle()
+        .worktree(&run)
+        .unwrap()
+        .path
+        .clone();
+    fs::write(worktree.join("report.md"), "reported\n").unwrap();
+    let key = NodeKey::new("work", 1);
+    let task = cx.update(|cx| {
+        linked.engine.report_outcome(
+            &run,
+            &key,
+            Some(RunOutcome::Document {
+                path: "report.md".to_string(),
+            }),
+            cx,
+        )
+    });
+    assert!(task.await.unwrap().is_some());
+    linked.release(cx);
+    linked.approve(&run, MERGE_GATE, cx);
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+}
+
+#[gpui::test]
+fn outcome_channel_with_a_none_report_succeeds(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(true, true, cx);
+    assert_eq!((failure, status), (None, RunStatus::Succeeded));
+}
+
+#[gpui::test]
+fn a_node_without_an_outcome_channel_needs_no_report(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(false, false, cx);
+    assert_eq!((failure, status), (None, RunStatus::Succeeded));
 }

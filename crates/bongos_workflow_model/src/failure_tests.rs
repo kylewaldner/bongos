@@ -49,6 +49,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 29] = [
     (PartlyMerged, "partly merged", Task),
     (PoolRefused, "pool request refused", Definition),
     (ProfileVerifyFailed, "project profile verify failed", Task),
+    (NoOutcomeReported, "no outcome reported", Task),
 ];
 
 #[test]
@@ -105,6 +106,7 @@ fn serde_names_are_stable_and_distinct() {
         (PartlyMerged, "partly_merged"),
         (PoolRefused, "pool_refused"),
         (ProfileVerifyFailed, "profile_verify_failed"),
+        (NoOutcomeReported, "no_outcome_reported"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
