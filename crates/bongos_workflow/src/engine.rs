@@ -2722,11 +2722,24 @@ impl WorkflowEngine {
                 &context.todo,
                 context.merge_is_ship,
             );
-            let merged = context
+            let mut merged = context
                 .state
                 .merged
                 .iter()
                 .any(|merged| merged.join == task_link::MERGE_GATE);
+            // A read-only run (explain, risk findings, review) makes no commit: there is nothing
+            // to merge, so it does not wait on Kyle for the final merge.
+            if !merged
+                && !finale.merge_node
+                && let Some(request) = merge_request(&context)
+            {
+                let git = Git::new("git");
+                merged = cx
+                    .background_spawn(async move {
+                        builtin_merge::nothing_to_merge(&git, &request).await
+                    })
+                    .await;
+            }
             let delivered = context.attempt_dir.join(DELIVERED_FILE).exists();
             match task_link::next(&finale, &context.state, merged, delivered) {
                 Next::Wait { key, question } => return Settlement::Wait { key, question },

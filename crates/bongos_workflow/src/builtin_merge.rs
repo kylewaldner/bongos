@@ -102,6 +102,23 @@ pub enum MergeRefusal {
     Git(#[from] GitError),
 }
 
+/// Whether the run branch holds nothing the task branch lacks, so merging it would change
+/// nothing (a read-only run, which makes no commit). Any git failure answers `false`: the merge
+/// then goes on as usual.
+pub async fn nothing_to_merge(git: &Git, request: &MergeRequest) -> bool {
+    let Ok(task_git_dir) = task_git_dir(&request.task_worktree, &request.run_git_dir) else {
+        return false;
+    };
+    let worktree = At {
+        git_dir: &task_git_dir,
+        directory: &request.task_worktree,
+        job: request.job,
+    };
+    is_ancestor(git, worktree, &request.run_branch, &request.task_branch)
+        .await
+        .unwrap_or(false)
+}
+
 /// Merges the run branch into the task branch in the task worktree, in `request.style`.
 pub async fn merge(git: &Git, request: &MergeRequest) -> Result<Merged, MergeRefusal> {
     let task_git_dir =

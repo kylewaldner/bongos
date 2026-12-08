@@ -606,3 +606,34 @@ fn partly_landed_names_what_merged_and_what_failed() {
     });
     assert_eq!(partly_landed(&state, &definition, &task), None);
 }
+
+#[test]
+fn a_run_branch_with_no_commit_beyond_the_task_branch_has_nothing_to_merge() {
+    let world = world();
+    let app = world.repo("app", true);
+    let request = crate::builtin_merge::MergeRequest {
+        task_worktree: app.main.clone(),
+        run_git_dir: app.run_git_dir.clone(),
+        task_branch: TASK.to_string(),
+        run_branch: RUN_BRANCH.to_string(),
+        run_id: RUN.to_string(),
+        workflow: "explain PR".to_string(),
+        todo: "review".to_string(),
+        style: crate::builtin_merge::MergeStyle::default(),
+        job: false,
+    };
+    let nothing = |request: &crate::builtin_merge::MergeRequest| {
+        futures::executor::block_on(crate::builtin_merge::nothing_to_merge(&world.git, request))
+    };
+    // The run made a commit the task branch lacks: there is something to merge.
+    assert!(!nothing(&request));
+    // Once the task branch holds it, there is nothing left.
+    world.git(&app.main, &["merge", "-q", "--ff-only", RUN_BRANCH]);
+    assert!(nothing(&request));
+    // A run branch that does not exist is not "nothing": the merge decides.
+    let missing = crate::builtin_merge::MergeRequest {
+        run_branch: "task/ship-run-missing".to_string(),
+        ..request
+    };
+    assert!(!nothing(&missing));
+}
