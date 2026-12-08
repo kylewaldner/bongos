@@ -339,3 +339,20 @@ fn no_model_name_in_this_crates_source() {
         }
     }
 }
+
+#[test]
+fn context_tokens_is_optional_and_read_per_tier() {
+    let text = "[tiers.a]\nrunner = \"r\"\ncontext_tokens = 200000\n\n[tiers.b]\nrunner = \"r\"\n";
+    let table = RoutingTable::parse(text).unwrap();
+    assert_eq!(table.context_tokens_for("a"), Some(200_000));
+    assert_eq!(table.context_tokens_for("b"), None);
+    assert_eq!(table.context_tokens_for("missing"), None);
+}
+
+#[test]
+fn context_tokens_must_be_a_positive_whole_number() {
+    for bad in ["0", "-5", "\"big\"", "1.5"] {
+        let text = format!("[tiers.a]\nrunner = \"r\"\ncontext_tokens = {bad}\n");
+        assert!(!validate_routing_table(&text).is_empty(), "{bad}");
+    }
+}
