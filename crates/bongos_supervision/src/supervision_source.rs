@@ -188,6 +188,30 @@ impl StoreSupervision {
         )
     }
 
+    /// The workflows of the project's definitions at the verified commit, each with the `[heal]`
+    /// table of its definition.
+    pub(crate) fn project_workflow_decls(
+        &self,
+    ) -> Vec<(String, Option<bongos_workflow_model::definition::HealDecl>)> {
+        let Some(commit) = self.verified_commit() else {
+            return Vec::new();
+        };
+        let tree = format!("{DEFINITIONS_DIR}/workflows");
+        let Ok(listing) = self.git(&["ls-tree", "-r", "--name-only", &commit, "--", &tree]) else {
+            return Vec::new();
+        };
+        listing
+            .lines()
+            .filter_map(|path| path.strip_prefix(&format!("{DEFINITIONS_DIR}/")))
+            .filter(|relative| {
+                relative.ends_with("/workflow.toml") && relative.matches('/').count() == 2
+            })
+            .filter_map(|relative| self.definition_text(relative))
+            .filter_map(|text| bongos_workflow_model::definition::parse(&text).ok())
+            .map(|parsed| (parsed.name, parsed.heal))
+            .collect()
+    }
+
     /// The files of `folder` of the definitions at the verified commit, by path relative to the
     /// definitions folder.
     fn definition_files(&self, folder: &str) -> BTreeMap<String, String> {

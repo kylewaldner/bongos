@@ -44,6 +44,7 @@ pub mod roll_rollout;
 pub mod router_seams;
 pub mod router_store;
 pub mod sections;
+pub mod settings_rows;
 pub mod snapshot_writer;
 pub mod supervision_commands;
 pub mod supervision_folders;
