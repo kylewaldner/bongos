@@ -21,6 +21,7 @@ pub mod heal_landing;
 mod heal_landing_events;
 pub mod heal_notes;
 pub mod heal_promote;
+pub mod heal_recovery;
 pub mod heal_rerun;
 pub mod heal_rows;
 pub mod heal_seams;
@@ -64,6 +65,8 @@ mod heal_landing_tests;
 mod heal_notes_tests;
 #[cfg(test)]
 mod heal_promote_tests;
+#[cfg(test)]
+mod heal_recovery_tests;
 #[cfg(test)]
 mod heal_rerun_tests;
 #[cfg(test)]

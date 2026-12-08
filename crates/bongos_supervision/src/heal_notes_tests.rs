@@ -36,14 +36,14 @@ use crate::heal_starter::pass_limits;
 use crate::heal_starter_tests::{Fakes, TABLE, heal};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore};
 
-const NOTES_PATH: &str = "healing/build.md";
+pub(crate) const NOTES_PATH: &str = "healing/build.md";
 const DAY: i64 = 86_400_000;
 
 /// Master's copy of the notes, and what was attached to failed runs.
 #[derive(Default)]
-struct Learning {
-    master: Mutex<Option<String>>,
-    attached: Mutex<Vec<(String, String)>>,
+pub(crate) struct Learning {
+    pub(crate) master: Mutex<Option<String>>,
+    pub(crate) attached: Mutex<Vec<(String, String)>>,
 }
 
 impl HealLearning for Learning {
@@ -89,15 +89,15 @@ impl crate::heal_starter::HealWorkingCopies for Copies {
 
 /// The landing seam of the fix tests, plus a notes change per notes working copy: landing it
 /// puts the file on master (what the landed change does), unless a test makes it fail.
-struct Landing {
-    inner: Arc<crate::heal_landing_tests::FakeLanding>,
-    root: PathBuf,
-    learning: Arc<Learning>,
-    notes_lands: Mutex<Vec<(String, ChangeMeta)>>,
-    fail: Mutex<Option<String>>,
+pub(crate) struct Landing {
+    pub(crate) inner: Arc<crate::heal_landing_tests::FakeLanding>,
+    pub(crate) root: PathBuf,
+    pub(crate) learning: Arc<Learning>,
+    pub(crate) notes_lands: Mutex<Vec<(String, ChangeMeta)>>,
+    pub(crate) fail: Mutex<Option<String>>,
 }
 
-const NOTES_CHANGE: &str = "notes-";
+pub(crate) const NOTES_CHANGE: &str = "notes-";
 
 impl HealLandingSeam for Landing {
     fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, String> {
@@ -133,6 +133,10 @@ impl HealLandingSeam for Landing {
 
     fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
         self.inner.change_now(project, change_id)
+    }
+
+    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
+        self.inner.landing_stopped(project, change_id)
     }
 
     fn review_again(

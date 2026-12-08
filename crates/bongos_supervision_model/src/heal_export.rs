@@ -181,6 +181,7 @@ pub fn parse_log(text: &str) -> Result<Vec<(String, HealLogRow)>, String> {
                 fix_rounds: number(&f[13], "fix_rounds")?,
                 review_rounds: number(&f[14], "review_rounds")?,
                 recurring: flag(&f[15], "recurring")?,
+                heal_id: None,
             },
         ));
     }
