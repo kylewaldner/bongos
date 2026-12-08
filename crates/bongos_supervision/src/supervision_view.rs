@@ -62,6 +62,51 @@ pub mod supervision_view {
     );
 }
 
+/// The line of a change that is still rolling: its kind and mark, why, who set the mark, the
+/// commit of each lane's job, which lanes run it, which wait for a job boundary and for how long,
+/// and the canary state.
+pub fn rolling_line(change: &crate::sections::RollingRow) -> String {
+    let join = |lanes: &[String]| {
+        if lanes.is_empty() {
+            "none".to_string()
+        } else {
+            lanes.join(", ")
+        }
+    };
+    let kind = format!("{:?}", change.kind).to_lowercase();
+    let mut text = format!(
+        "change {} ({}): {kind}, {:?}",
+        change.seq, change.subject, change.mark
+    );
+    if !change.reason.is_empty() {
+        text.push_str(&format!(", {}", change.reason));
+    }
+    if !change.set_by.is_empty() {
+        text.push_str(&format!(", set by {}", change.set_by));
+    }
+    let commits: Vec<String> = change
+        .lane_commits
+        .iter()
+        .map(|(lane, commit)| format!("{lane} at {commit}"))
+        .collect();
+    text.push_str(&format!("; lane commits: {}", join(&commits)));
+    text.push_str(&format!("; running it: {}", join(&change.lanes_running)));
+    text.push_str(&format!(
+        "; waiting for a job boundary: {}",
+        join(&change.lanes_waiting)
+    ));
+    if let Some(ms) = change.waiting_ms {
+        text.push_str(&format!(
+            " for {}",
+            bongos_supervision_model::estimate::duration_text(ms)
+        ));
+    }
+    if let Some(canary) = &change.canary {
+        text.push_str(&format!("; canary: {canary}"));
+    }
+    text
+}
+
 /// What the person sees when supervision is off.
 pub const NOTHING_AT_POINT: &str = "put the point on a row first";
 /// What the compatibility row says.
@@ -318,17 +363,8 @@ pub fn lines_of(sections: &SupervisionSections, compatibility_missing: bool) -> 
                     });
                 }
                 for change in &sections.rolling {
-                    let waiting = if change.lanes_waiting.is_empty() {
-                        "none".to_string()
-                    } else {
-                        change.lanes_waiting.join(", ")
-                    };
-                    let kind = format!("{:?}", change.kind).to_lowercase();
                     lines.push(row(
-                        format!(
-                            "change {} ({}): {kind}, {:?}, lanes waiting: {waiting}",
-                            change.seq, change.subject, change.mark
-                        ),
+                        rolling_line(change),
                         section,
                         change.open.clone(),
                         Tone::Plain,
@@ -469,6 +505,14 @@ impl SupervisionView {
     pub fn watcher_at_point(&self) -> Option<String> {
         match self.point_line()?.target.as_ref()? {
             Target::Open(OpenTarget::Watcher { name }) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    /// The sequence number of the rolling change the point is on.
+    pub fn change_at_point(&self) -> Option<u64> {
+        match self.point_line()?.target.as_ref()? {
+            Target::Open(OpenTarget::Change { seq }) => Some(*seq),
             _ => None,
         }
     }

@@ -43,6 +43,8 @@ actions!(
         Pause,
         /// Lets heals start again after `heal: pause`.
         Resume,
+        /// Starts a heal of the run in front now, as the person at the keyboard.
+        Now,
     ]
 );
 
@@ -78,6 +80,13 @@ pub enum HealCommand {
     /// `y` on an ask to stop every lane first, from a client window: the roll coordinator's
     /// `apply` agrees to every pending ask as `person`, trusted only from a window's peer.
     RollApply { person: String },
+    /// `roll: mark safe` on the landed change `seq` by `person`, trusted only from a window's
+    /// peer, with the `reason` the person gave.
+    RollMark {
+        seq: u64,
+        reason: String,
+        person: String,
+    },
     /// `overrun: dismiss` on `run` by `person`, trusted only from a window's peer: the run is
     /// legitimately long.
     OverrunDismiss { run: String, person: String },
@@ -150,6 +159,7 @@ pub fn apply_with(
             Ok(format!("Run {run} is not muted"))
         }
         HealCommand::RollApply { .. } => bail!("agreeing to a stop needs the roll coordinator"),
+        HealCommand::RollMark { .. } => bail!("marking a change needs the roll coordinator"),
         HealCommand::OverrunDismiss { run, person } => {
             coordinator
                 .dismiss_overrun(run, person)
@@ -230,6 +240,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<Toggle>(),
         TypeId::of::<Pause>(),
         TypeId::of::<Resume>(),
+        TypeId::of::<Now>(),
     ]
 }
 
@@ -263,6 +274,27 @@ fn handle(
                     .apply(crate::Agreement::Client { person, peer })
                     .map_err(|error| anyhow!(error))?;
                 return Ok(json!({ "message": roll_message(&applied) }));
+            }
+            HealCommand::RollMark {
+                seq,
+                reason,
+                person,
+            } => {
+                if !peer.may_attest_person() || person.trim().is_empty() {
+                    bail!("only a person at a window marks a change");
+                }
+                let roll = hub.roll(&project).ok_or_else(|| {
+                    anyhow!("this process does not hold the roll of project {project}")
+                })?;
+                let author =
+                    crate::supervision_source::recorded_author_of(&project, &roll, *seq, cx)?;
+                let message = roll
+                    .mark_safe(*seq, person, reason, author.as_ref())
+                    .map_err(|error| anyhow!(error))?;
+                return Ok(json!({ "message": message }));
+            }
+            HealCommand::HealNow(now) if !peer.may_attest_person() && now.person.is_some() => {
+                bail!("only a person at a window heals as a person");
             }
             HealCommand::OverrunDismiss { .. } if !peer.may_attest_person() => {
                 bail!("only a person at a window dismisses an overrun");
@@ -299,6 +331,7 @@ fn sync_palette(cx: &mut App) {
     let mut types = action_types();
     types.extend(crate::supervision_commands::action_types());
     types.extend(crate::overrun_command::action_types());
+    types.extend(crate::roll_command::action_types());
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if on {
             filter.show_action_types(&types);
@@ -313,6 +346,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(toggle_action);
     workspace.register_action(pause_action);
     workspace.register_action(resume_action);
+    workspace.register_action(now_action);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
@@ -347,15 +381,14 @@ fn send(
     .detach();
 }
 
-fn toggle_action(
+/// The engine access of the project of the run in front, and the run; a toast says why not.
+fn run_in_front(
     workspace: &mut Workspace,
-    _: &Toggle,
-    window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> Option<(EngineAccess, String)> {
     if !enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
-        return;
+        return None;
     }
     let target = bongos_workflow::run_view::active_run(workspace, cx).and_then(|run| {
         let index = bongos_workflow::live_run_index()?;
@@ -366,7 +399,7 @@ fn toggle_action(
     });
     let Some((project, run)) = target else {
         show_toast(workspace, NO_RUN_MESSAGE, cx);
-        return;
+        return None;
     };
     let Some(access) = EngineAccesses::get(&project, cx) else {
         show_toast(
@@ -374,9 +407,39 @@ fn toggle_action(
             "The project has no engine to toggle healing with",
             cx,
         );
-        return;
+        return None;
     };
-    send(access, HealCommand::HealToggle { run }, window, cx);
+    Some((access, run))
+}
+
+fn toggle_action(
+    workspace: &mut Workspace,
+    _: &Toggle,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let Some((access, run)) = run_in_front(workspace, cx) {
+        send(access, HealCommand::HealToggle { run }, window, cx);
+    }
+}
+
+fn now_action(
+    workspace: &mut Workspace,
+    _: &Now,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let Some((access, run)) = run_in_front(workspace, cx) {
+        let person = bongos_unattended::decision_command::keyboard_context(window, cx)
+            .author
+            .name;
+        let now = HealNow {
+            run,
+            person: Some(person),
+            allow_edit: false,
+        };
+        send(access, HealCommand::HealNow(now), window, cx);
+    }
 }
 
 fn only_project(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<EngineAccess> {

@@ -89,6 +89,8 @@ mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
+mod supervision_keymap_tests;
+#[cfg(test)]
 mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
@@ -5920,6 +5922,7 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "roll",
                 "routing",
                 "scratch",
                 "scratch_list",

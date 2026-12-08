@@ -44,6 +44,9 @@ actions!(
     [
         /// Shows every heal of the project, newest first, with the change each made.
         ShowLog,
+        /// Copies the definition the heal in front healed into your user-level workflows, or
+        /// writes a patch for the shipped default.
+        Promote,
     ]
 );
 
@@ -77,6 +80,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<Show>(),
         TypeId::of::<HandOff>(),
         TypeId::of::<ShowLog>(),
+        TypeId::of::<Promote>(),
         TypeId::of::<Add>(),
         TypeId::of::<List>(),
         TypeId::of::<Stop>(),
@@ -442,10 +446,12 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(show_action);
     workspace.register_action(hand_off_action);
     workspace.register_action(show_log_action);
+    workspace.register_action(crate::heal_promote_command::promote_action);
     workspace.register_action(add_action);
     workspace.register_action(list_action);
     workspace.register_action(stop_action);
     workspace.register_action(wake_mode_action);
     workspace.register_action(toggle_mute_action);
     crate::overrun_command::register(workspace);
+    crate::roll_command::register(workspace);
 }

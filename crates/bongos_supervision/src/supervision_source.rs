@@ -177,6 +177,41 @@ impl StoreSupervision {
             .ok()?
     }
 
+    /// The files of the project's `workflows/<dir>` at the verified commit, by path relative to it.
+    pub(crate) fn workflow_files(&self, dir: &str) -> bongos_supervision_model::FileSet {
+        let folder = format!("workflows/{dir}");
+        let prefix = format!("{folder}/");
+        bongos_supervision_model::FileSet::new(
+            self.definition_files(&folder)
+                .into_iter()
+                .filter_map(|(path, text)| Some((path.strip_prefix(&prefix)?.to_string(), text))),
+        )
+    }
+
+    /// The workflows of the project's definitions at the verified commit, each with the `[heal]`
+    /// table of its definition.
+    pub(crate) fn project_workflow_decls(
+        &self,
+    ) -> Vec<(String, Option<bongos_workflow_model::definition::HealDecl>)> {
+        let Some(commit) = self.verified_commit() else {
+            return Vec::new();
+        };
+        let tree = format!("{DEFINITIONS_DIR}/workflows");
+        let Ok(listing) = self.git(&["ls-tree", "-r", "--name-only", &commit, "--", &tree]) else {
+            return Vec::new();
+        };
+        listing
+            .lines()
+            .filter_map(|path| path.strip_prefix(&format!("{DEFINITIONS_DIR}/")))
+            .filter(|relative| {
+                relative.ends_with("/workflow.toml") && relative.matches('/').count() == 2
+            })
+            .filter_map(|relative| self.definition_text(relative))
+            .filter_map(|text| bongos_workflow_model::definition::parse(&text).ok())
+            .map(|parsed| (parsed.name, parsed.heal))
+            .collect()
+    }
+
     /// The files of `folder` of the definitions at the verified commit, by path relative to the
     /// definitions folder.
     fn definition_files(&self, folder: &str) -> BTreeMap<String, String> {
@@ -352,6 +387,34 @@ pub fn only_source(cx: &App) -> Option<StoreSupervision> {
         return None;
     };
     Some(StoreSupervision::new(loaded.repo().clone()))
+}
+
+/// The author the project repository recorded for the landed change `seq` of the roll, from the
+/// change row of the open project `project`; `None` when the change has no change row.
+pub fn recorded_author_of(
+    project: &str,
+    roll: &crate::RollCoordinator,
+    seq: u64,
+    cx: &App,
+) -> Result<Option<crate::roll_mark::RecordedAuthor>> {
+    let changes = roll.changes().map_err(|error| anyhow!(error))?;
+    let Some(change) = changes.into_iter().find(|change| change.seq == seq) else {
+        return Err(anyhow!("change {seq} is not classified"));
+    };
+    if change.change_id.is_empty() {
+        return Ok(None);
+    }
+    let repo = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .find(|repo| repo.location().id == project)
+        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+    Ok(repo
+        .change(&change.change_id)?
+        .map(|row| crate::roll_mark::RecordedAuthor {
+            kind: row.author.kind(),
+            name: row.author.name,
+        }))
 }
 
 /// The newest hand-off file of `dir`, as Unix milliseconds of its modification time.

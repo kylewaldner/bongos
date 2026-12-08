@@ -45,8 +45,8 @@ fn toggle_writes_the_run_override_and_pause_and_resume_write_the_pause_row() {
 }
 
 #[test]
-fn there_are_three_actions_to_hide_from_the_palette() {
-    assert_eq!(action_types().len(), 3);
+fn there_are_four_actions_to_hide_from_the_palette() {
+    assert_eq!(action_types().len(), 4);
 }
 
 #[test]

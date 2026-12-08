@@ -42,6 +42,7 @@ pub mod protected;
 pub mod roll;
 pub mod router;
 pub mod router_delivery;
+pub mod settings_rows;
 pub mod snapshot;
 pub mod stuck;
 pub mod triage;
@@ -80,6 +81,9 @@ mod protected_tests;
 #[cfg(test)]
 #[path = "router_tests.rs"]
 mod router_tests;
+#[cfg(test)]
+#[path = "settings_rows_tests.rs"]
+mod settings_rows_tests;
 #[cfg(test)]
 #[path = "stuck_tests.rs"]
 mod stuck_tests;

@@ -43,7 +43,7 @@ use bongos_supervision_model::roll::{
     APPLIED_UPTO_KEY, CANARY_KEY, CHANGE_PREFIX, CanaryRow, CanaryState, ChangeRow, CommitAt,
     FLEET_KEY, JsonRow, LANE_PREFIX, LaneCommit, MARK_PREFIX, MarkRow, RERUN_PREFIX,
     ROLL_NAMESPACE, RerunRow, Restart, STOP_PREFIX, SetBy, StopRow, StopState, agreed_stop_first,
-    change_key, lane_key, rerun_key, seq_of_key, stop_key,
+    change_key, lane_key, mark_key, rerun_key, seq_of_key, stop_key,
 };
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{RoutingSource, RoutingSources, VerificationEvent, VerificationEvents};
@@ -56,6 +56,7 @@ use gpui::{App, AppContext as _, Task};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::heal_seams::RunFactsSource;
 use crate::heal_store::{HealOp, HealStore, json_of};
+use crate::roll_mark::{RecordedAuthor, decide_landed_mark};
 use crate::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
@@ -1059,6 +1060,51 @@ impl RollCoordinator {
             rows.canary.as_ref(),
             None,
         ))
+    }
+
+    /// A person's `roll: mark safe` on the landed change `seq`: when `author`, the author the
+    /// project repository recorded for it, is `person` and no lane has taken the change, the
+    /// person's mark row is written and the classifier applies it. What to say.
+    pub fn mark_safe(
+        &self,
+        seq: u64,
+        person: &str,
+        reason: &str,
+        author: Option<&RecordedAuthor>,
+    ) -> Result<String, String> {
+        if !self.enabled() {
+            return Err("supervision is off".into());
+        }
+        {
+            let _guard = self.guard();
+            let rows = Rows::load(self.store.as_ref())?;
+            let change = rows
+                .changes
+                .iter()
+                .find(|change| change.seq == seq)
+                .ok_or_else(|| format!("change {seq} is not classified"))?;
+            let taken_by: Vec<String> = rows
+                .lanes
+                .iter()
+                .filter(|(_, lane)| {
+                    rows.point_of(&lane.commit)
+                        .is_some_and(|point| point.seq >= seq)
+                })
+                .map(|(lane, _)| lane.clone())
+                .collect();
+            let mark = decide_landed_mark(
+                change,
+                rows.marks.get(&seq),
+                &taken_by,
+                author,
+                person,
+                reason,
+                (self.clock)(),
+            )?;
+            self.store.commit(&[put(mark_key(seq), &mark)])?;
+        }
+        self.reconcile()?;
+        Ok(format!("Change {seq} is marked safe by {person}"))
     }
 
     /// The rows of the classified changes, in landing order.

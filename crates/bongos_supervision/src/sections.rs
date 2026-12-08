@@ -267,6 +267,18 @@ pub struct RollingRow {
     pub mark: Mark,
     /// Lanes that have not taken the change yet.
     pub lanes_waiting: Vec<String>,
+    /// Why the change has its kind.
+    pub reason: String,
+    /// Who set the mark: the author kind and name, empty when nobody did.
+    pub set_by: String,
+    /// Every lane with the commit of its job (short), in lane order.
+    pub lane_commits: Vec<(String, String)>,
+    /// Lanes whose job commit is at or after the change: they run it.
+    pub lanes_running: Vec<String>,
+    /// How long the waiting lanes have waited for a job boundary, since the change landed.
+    pub waiting_ms: Option<i64>,
+    /// The canary state when the canary probes this change, e.g. "probing (1 passes)".
+    pub canary: Option<String>,
     pub open: OpenTarget,
 }
 
@@ -489,7 +501,7 @@ fn healer_rows(input: &SectionsInput) -> Vec<HealerRow> {
 
 /// Changes some lane has not taken yet: a lane takes a change once its commit is at or after it
 /// in landing order. A lane that records no commit is not counted as waiting.
-fn rolling_rows(rows: &SupervisionRows) -> Vec<RollingRow> {
+fn rolling_rows(rows: &SupervisionRows, now: Timestamp) -> Vec<RollingRow> {
     let seq_of: BTreeMap<&str, u64> = rows
         .changes
         .iter()
@@ -500,6 +512,11 @@ fn rolling_rows(rows: &SupervisionRows) -> Vec<RollingRow> {
         .iter()
         .filter_map(|(lane, commit)| Some((lane, *seq_of.get(commit.commit.as_str())?)))
         .collect();
+    let lane_commits: Vec<(String, String)> = rows
+        .lane_commits
+        .iter()
+        .map(|(lane, commit)| (lane.clone(), commit.commit.chars().take(8).collect()))
+        .collect();
     rows.changes
         .iter()
         .filter(|change| change.kind != Kind::Outside)
@@ -509,16 +526,45 @@ fn rolling_rows(rows: &SupervisionRows) -> Vec<RollingRow> {
                 .filter(|(_, seq)| *seq < change.seq)
                 .map(|(lane, _)| (*lane).clone())
                 .collect();
+            let lanes_running: Vec<String> = lanes
+                .iter()
+                .filter(|(_, seq)| *seq >= change.seq)
+                .map(|(lane, _)| (*lane).clone())
+                .collect();
             let fleet_behind = rows
                 .fleet
                 .as_ref()
                 .is_none_or(|fleet| fleet.seq < change.seq);
+            let canary = rows
+                .canary
+                .as_ref()
+                .filter(|canary| canary.seq == change.seq)
+                .map(|canary| {
+                    format!(
+                        "{} on {} ({} passes)",
+                        format!("{:?}", canary.state).to_lowercase(),
+                        canary.lane,
+                        canary.passes
+                    )
+                });
+            let waiting_ms =
+                (!lanes_waiting.is_empty()).then(|| now.saturating_sub(change.landed_at));
             (!lanes_waiting.is_empty() || fleet_behind).then(|| RollingRow {
                 seq: change.seq,
                 subject: change.subject.clone(),
                 kind: change.kind,
                 mark: change.mark,
                 lanes_waiting,
+                reason: change.reason.clone(),
+                set_by: if change.set_by.name.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} {}", change.set_by.kind, change.set_by.name)
+                },
+                lane_commits: lane_commits.clone(),
+                lanes_running,
+                waiting_ms,
+                canary,
                 open: OpenTarget::Change { seq: change.seq },
             })
         })
@@ -604,7 +650,7 @@ impl SupervisionSections {
                     },
                 })
                 .collect(),
-            rolling: rolling_rows(rows),
+            rolling: rolling_rows(rows, input.now),
             kept: rows
                 .kept
                 .iter()
