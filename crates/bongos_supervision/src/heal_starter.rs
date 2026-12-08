@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bongos_supervision_model::bounds::EffectiveHeal;
+use bongos_supervision_model::brief::{BRIEF_FILE, BriefInput, build as build_brief};
 use bongos_supervision_model::heal::ActiveHeal;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
@@ -23,17 +24,35 @@ use crate::heal_seams::{HealBoundsSource, HealStart};
 pub const HEAL_WORKFLOW: &str = "heal";
 /// The workflow input that carries the failure.
 pub const FAILURE_INPUT: &str = "failure";
+/// The workflow input that carries the brief ([`BRIEF_FILE`]).
+pub const BRIEF_INPUT: &str = "brief";
 
 /// Starts a workflow run (the engine, on its own thread).
 pub trait HealEngine: Send + Sync {
     /// Starts `request` in `project`; the id of the run.
     fn start(&self, project: &str, request: StartRequest) -> Result<String, String>;
+    /// Cancels the heal run `run` with `reason`. Cancelling a run that has ended is not an error.
+    fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), String>;
+    /// Retries the failed node of `run` at `key` (`fresh_session` starts it without the session
+    /// of the failed try).
+    fn retry(&self, project: &str, run: &str, key: &str, fresh_session: bool)
+    -> Result<(), String>;
+    /// Revises the person's last answer of `run` at `key` with `comment`.
+    fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), String>;
+    /// What the ledger records the run `run` cost, in US dollars.
+    fn cost_usd(&self, project: &str, run: &str) -> f64;
 }
 
 /// Makes the working copy a heal works in.
 pub trait HealWorkingCopies: Send + Sync {
     /// A working copy called `name` of `project`, authored by `author`; its path.
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
+    /// Abandons the working copy `name` of `project`: its changes are dropped.
+    fn abandon(&self, project: &str, name: &str) -> Result<(), String>;
+    /// Writes `file` (`heal-brief.md`, say) into the files of the heal run made for the copy
+    /// `name`; the file is the run's, never part of the working copy's changes.
+    fn put_run_file(&self, project: &str, name: &str, file: &str, text: &str)
+    -> Result<(), String>;
 }
 
 /// The project's routing table and what its runners can do.
@@ -66,6 +85,13 @@ pub trait HealFailures: Send + Sync {
     fn failure(&self, project: &str, heal: &ActiveHeal) -> HealFailure;
 }
 
+/// What a heal's brief is made of, gathered from the project (the notes file on main, the heal
+/// log, the failure record and the paths of the run's evidence, the watchers' last reports, the
+/// waiting list and the recurrence).
+pub trait HealBriefs: Send + Sync {
+    fn input(&self, project: &str, heal: &ActiveHeal) -> BriefInput;
+}
+
 /// Why a heal does not start, before anything is made.
 fn refusal(tier: &str) -> String {
     format!("heal tier {tier} is not in the routing table")
@@ -79,6 +105,7 @@ pub struct HealRunSeams {
     pub routing: Arc<dyn HealRouting>,
     pub project: Arc<dyn HealProject>,
     pub failures: Arc<dyn HealFailures>,
+    pub briefs: Arc<dyn HealBriefs>,
     pub bounds: Arc<dyn HealBoundsSource>,
 }
 
@@ -175,6 +202,13 @@ impl HealRunStarter {
         ]
     }
 
+    /// The text of `heal-brief.md` of `heal`.
+    pub fn brief(&self, project: &str, heal: &ActiveHeal) -> String {
+        let mut input = self.seams.briefs.input(project, heal);
+        input.class_by_person = heal.edit_by.clone();
+        build_brief(input)
+    }
+
     /// The request that starts the heal, with its working copy made. Refused before anything is
     /// made when a tier is not usable.
     pub fn request(&self, project: &str, heal: &ActiveHeal) -> Result<StartRequest, String> {
@@ -186,10 +220,16 @@ impl HealRunStarter {
         let mut author = Author::healer("healer");
         author.run = Some(heal.run.clone());
         let path = self.seams.copies.create(project, &heal.heal_id, &author)?;
+        let brief = self.brief(project, heal);
+        self.seams
+            .copies
+            .put_run_file(project, &heal.heal_id, BRIEF_FILE, &brief)?;
         let mut request = StartRequest::project(project);
         request.workflow = Some(HEAL_WORKFLOW.to_string());
-        request.overrides =
-            BTreeMap::from([(FAILURE_INPUT.to_string(), InputValue::Text(failure.text))]);
+        request.overrides = BTreeMap::from([
+            (FAILURE_INPUT.to_string(), InputValue::Text(failure.text)),
+            (BRIEF_INPUT.to_string(), InputValue::Text(brief)),
+        ]);
         request.started_by = StartedBy::Healer;
         request.tree = RunTree::Existing { path };
         request.unattended = Some(unattended);
