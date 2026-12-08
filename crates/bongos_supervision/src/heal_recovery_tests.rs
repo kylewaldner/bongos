@@ -24,8 +24,8 @@ use crate::heal_landing_tests::{
 };
 use crate::heal_notes_tests::{Landing, Learning, NOTES_CHANGE};
 use crate::heal_recovery::{
-    CRASHED_COPY, CancelEnd, HealRecovery, HealerCopy, LANDED_AFTER_CANCEL, RUN_CANCELLED,
-    Recovered, cancelled_key,
+    CRASHED_COPY, CancelEnd, HealRecovery, HealerCopy, LANDED_AFTER_CANCEL, NO_WORKING_COPY,
+    RUN_CANCELLED, Recovered, cancelled_key,
 };
 use crate::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
@@ -53,8 +53,12 @@ struct Repo {
     copies: Mutex<BTreeMap<String, Copy>>,
     /// An abandon fails with this (the writer died before it finished).
     fail_abandon: Mutex<Option<String>>,
+    /// Changes the copies right after a listing was taken: the listing goes stale.
+    after_list: Mutex<Option<AfterList>>,
     told: Mutex<Vec<String>>,
 }
+
+type AfterList = Box<dyn Fn(&mut BTreeMap<String, Copy>) + Send>;
 
 impl Repo {
     /// A healer working copy `name` with its worktree `clean` or not and `commits` beyond its
@@ -111,10 +115,11 @@ impl HealWorkingCopies for Repo {
         if let Some(error) = self.fail_abandon.lock().unwrap().clone() {
             return Err(error);
         }
-        self.told.lock().unwrap().push(format!("abandon {name}"));
-        if let Some(copy) = self.copies.lock().unwrap().get_mut(name) {
-            copy.open = false;
+        match self.copies.lock().unwrap().get_mut(name) {
+            Some(copy) if copy.open => copy.open = false,
+            _ => return Err(format!("{NO_WORKING_COPY}: {name}")),
         }
+        self.told.lock().unwrap().push(format!("abandon {name}"));
         Ok(())
     }
 
@@ -123,8 +128,8 @@ impl HealWorkingCopies for Repo {
     }
 }
 
-impl HealRecovery for Repo {
-    fn open_healer_copies(&self, _: &str) -> Result<Vec<HealerCopy>, String> {
+impl Repo {
+    fn listed(&self) -> Vec<HealerCopy> {
         let requested: Vec<String> = self
             .landing
             .notes_lands
@@ -133,8 +138,7 @@ impl HealRecovery for Repo {
             .iter()
             .map(|(change_id, _)| change_id.clone())
             .collect();
-        Ok(self
-            .copies
+        self.copies
             .lock()
             .unwrap()
             .iter()
@@ -146,7 +150,24 @@ impl HealRecovery for Repo {
                 clean: copy.clean,
                 commits_beyond_base: copy.commits,
             })
-            .collect())
+            .collect()
+    }
+}
+
+impl HealRecovery for Repo {
+    fn open_healer_copies(&self, _: &str) -> Result<Vec<HealerCopy>, String> {
+        let listed = self.listed();
+        if let Some(after) = self.after_list.lock().unwrap().take() {
+            after(&mut self.copies.lock().unwrap());
+        }
+        Ok(listed)
+    }
+
+    fn healer_copy(&self, _: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
+        Ok(self
+            .listed()
+            .into_iter()
+            .find(|copy| copy.change_id == change_id))
     }
 
     fn abandon_change(&self, _: &str, change_id: &str) -> Result<(), String> {
@@ -219,6 +240,7 @@ fn arm(mut fixture: Fixture) -> Armed {
         landing: landing.clone(),
         copies: Mutex::new(BTreeMap::new()),
         fail_abandon: Mutex::new(None),
+        after_list: Mutex::new(None),
         told: Mutex::new(Vec::new()),
     });
     fixture.coordinator = coordinator(&fixture, &landing, &learning, &repo);
@@ -634,4 +656,233 @@ fn heal_startup_takes_up_a_heal_run_that_ended_while_no_writer_was_live() {
         .unwrap()
         .unwrap();
     assert_eq!(active.landing.unwrap().change_id, CHANGE);
+}
+
+#[test]
+fn heal_startup_never_abandons_a_copy_that_gained_work_after_it_was_listed() {
+    let armed = arm(Fixture::new());
+    // Both clean with no commits when listed; then one gains an edit and the other's landing
+    // is requested (it is no longer open), before either is abandoned.
+    armed.repo.add("heal-6", true, 0);
+    armed.repo.add("heal-7", true, 0);
+    *armed.repo.after_list.lock().unwrap() = Some(Box::new(|copies| {
+        let edited = copies.get_mut("heal-7").unwrap();
+        edited.clean = false;
+        edited.commits = 1;
+        copies.get_mut("heal-6").unwrap().open = false;
+    }));
+
+    let recovered = armed.fixture.coordinator.started().unwrap();
+
+    assert!(recovered.abandoned.is_empty(), "{recovered:?}");
+    assert!(armed.repo.told().is_empty(), "{:?}", armed.repo.told());
+    assert!(armed.repo.open("heal-7"));
+    let kept: Vec<String> = armed
+        .kept()
+        .into_iter()
+        .map(|kept| kept.working_copy)
+        .collect();
+    assert_eq!(kept, ["heal-7"]);
+    assert_eq!(recovered.kept.len(), 1);
+}
+
+/// A heal ended "run cancelled" while its change waited for approval, with the fix's working
+/// copy open.
+fn cancelled_while_landing() -> (Armed, String) {
+    let (fixture, heal_id) = requested(false);
+    let armed = arm(fixture);
+    armed.repo.add(&heal_id, false, 1);
+    *armed.fixture.landing.now.lock().unwrap() = Some(ChangeNow::Requested);
+    assert_eq!(
+        armed.adopt(),
+        Some((
+            heal_id.clone(),
+            CancelEnd::StillLanding {
+                change_id: CHANGE.into()
+            }
+        ))
+    );
+    assert!(armed.has(&cancelled_key(&heal_id)));
+    (armed, heal_id)
+}
+
+#[test]
+fn heal_cancelled_change_whose_landing_stops_without_landing_is_abandoned() {
+    let stops = [
+        LandingEvent::Refused {
+            reasons: vec!["tests failed".into()],
+        },
+        LandingEvent::Conflict {
+            files: vec!["workflows/build/work.md".into()],
+        },
+        LandingEvent::Ended {
+            reason: "the landing failed".into(),
+        },
+    ];
+    for stop in stops {
+        let (mut armed, heal_id) = cancelled_while_landing();
+
+        let end = armed
+            .fixture
+            .coordinator
+            .on_landing_event(CHANGE, &stop)
+            .unwrap();
+
+        assert_eq!(end, Some(HealEnd::Unchanged), "{stop:?}");
+        assert_eq!(armed.repo.told(), [format!("abandon {heal_id}")], "{stop:?}");
+        assert!(!armed.repo.open(&heal_id), "{stop:?}");
+        assert!(!armed.has(&cancelled_key(&heal_id)), "{stop:?}");
+        assert!(!armed.has(&change_key(CHANGE)), "{stop:?}");
+        assert_eq!(cancelled_row(&armed, &heal_id).commit, None);
+
+        // No stray working copy: a restart finds nothing to keep or abandon.
+        *armed.fixture.landing.now.lock().unwrap() = Some(ChangeNow::Open);
+        armed.restart();
+        assert_eq!(
+            armed.fixture.coordinator.started().unwrap(),
+            Recovered::default(),
+            "{stop:?}"
+        );
+        assert!(armed.kept().is_empty(), "{:?}", armed.kept());
+    }
+}
+
+#[test]
+fn heal_cancelled_change_abandoned_by_landing_leaves_no_row() {
+    let (armed, heal_id) = cancelled_while_landing();
+    armed
+        .repo
+        .copies
+        .lock()
+        .unwrap()
+        .get_mut(&heal_id)
+        .unwrap()
+        .open = false;
+
+    let end = armed
+        .fixture
+        .coordinator
+        .on_landing_event(
+            CHANGE,
+            &LandingEvent::Ended {
+                reason: bongos_project_repo::LANDING_ABANDONED.into(),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(end, Some(HealEnd::Unchanged));
+    assert!(armed.repo.told().is_empty(), "{:?}", armed.repo.told());
+    assert!(!armed.has(&cancelled_key(&heal_id)));
+    assert!(!armed.has(&change_key(CHANGE)));
+}
+
+#[test]
+fn heal_startup_abandons_a_cancelled_change_whose_landing_stopped_while_no_writer_was_live() {
+    let (mut armed, heal_id) = cancelled_while_landing();
+    // Refused while no writer was live: the change is open again.
+    *armed.fixture.landing.now.lock().unwrap() = Some(ChangeNow::Open);
+    armed.restart();
+
+    let recovered = armed.fixture.coordinator.started().unwrap();
+
+    assert!(recovered.kept.is_empty(), "{recovered:?}");
+    assert_eq!(armed.repo.told(), [format!("abandon {heal_id}")]);
+    assert!(!armed.repo.open(&heal_id));
+    assert!(!armed.has(&cancelled_key(&heal_id)));
+    assert!(!armed.has(&change_key(CHANGE)));
+    assert!(armed.kept().is_empty(), "{:?}", armed.kept());
+}
+
+#[test]
+fn heal_startup_finishes_an_abandon_whose_copy_is_gone_already() {
+    let (fixture, heal_id) = requested(false);
+    let mut armed = arm(fixture);
+    *armed.fixture.landing.now.lock().unwrap() = Some(ChangeNow::Open);
+    armed.repo.add(&heal_id, false, 1);
+    *armed.repo.fail_abandon.lock().unwrap() = Some("the writer died".into());
+    assert_eq!(
+        armed.adopt(),
+        Some((
+            heal_id.clone(),
+            CancelEnd::AbandonPending {
+                change_id: Some(CHANGE.into())
+            }
+        ))
+    );
+    // The abandon went through; the writer died before the rows that follow it.
+    *armed.repo.fail_abandon.lock().unwrap() = None;
+    armed
+        .repo
+        .copies
+        .lock()
+        .unwrap()
+        .get_mut(&heal_id)
+        .unwrap()
+        .open = false;
+    armed.restart();
+
+    let recovered = armed.fixture.coordinator.started().unwrap();
+
+    assert_eq!(recovered.abandoned, std::slice::from_ref(&heal_id));
+    assert!(armed.repo.told().is_empty(), "{:?}", armed.repo.told());
+    assert!(!armed.has(&cancelled_key(&heal_id)));
+    assert!(!armed.has(&change_key(CHANGE)));
+    assert!(armed.kept().is_empty(), "{:?}", armed.kept());
+
+    // Done for good: a second restart has nothing left.
+    assert_eq!(
+        armed.fixture.coordinator.started().unwrap(),
+        Recovered::default()
+    );
+}
+
+#[test]
+fn heal_startup_ends_the_heal_of_a_run_cancelled_while_no_writer_was_live() {
+    let (fixture, heal_id) = requested(false);
+    *fixture.bounds.rerun.lock().unwrap() = true;
+    *fixture.roll.master.lock().unwrap() = Some("abc".into());
+    let mut armed = arm(fixture);
+    // The landing was recorded; the rerun that follows it was not taken.
+    let mut heal = armed
+        .fixture
+        .coordinator
+        .active_heal("build")
+        .unwrap()
+        .unwrap();
+    heal.landing
+        .as_mut()
+        .unwrap()
+        .decisions
+        .push("landed abc".into());
+    armed
+        .fixture
+        .store
+        .commit(&[HealOp::put_heal(active_key("build"), heal.to_json())])
+        .unwrap();
+    // The run was cancelled (a person, say) while no writer was live: its event was missed.
+    armed
+        .fixture
+        .runs
+        .0
+        .lock()
+        .unwrap()
+        .get_mut("r1")
+        .unwrap()
+        .status = Some(RunStatus::Cancelled);
+    armed.restart();
+
+    let recovered = armed.fixture.coordinator.started().unwrap();
+
+    assert_eq!(recovered.finished, std::slice::from_ref(&heal_id));
+    assert!(recovered.continued.is_empty(), "{recovered:?}");
+    // Never rerun, and no job commit, for a run that is not failed.
+    assert!(reruns(&armed.fixture).is_empty(), "{:?}", told(&armed.fixture));
+    assert!(armed.fixture.roll.asked.lock().unwrap().is_empty());
+    let row = cancelled_row(&armed, &heal_id);
+    assert_eq!(row.outcome, RUN_CANCELLED);
+    assert_eq!(row.commit.as_deref(), Some("abc"));
+    assert_eq!(
+        armed.fixture.coordinator.active_heal("build").unwrap(),
+        None
+    );
 }

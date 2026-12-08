@@ -52,7 +52,9 @@ pub trait HealEngine: Send + Sync {
 pub trait HealWorkingCopies: Send + Sync {
     /// A working copy called `name` of `project`, authored by `author`; its path.
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
-    /// Abandons the working copy `name` of `project`: its changes are dropped.
+    /// Abandons the working copy `name` of `project`: its changes are dropped. A copy that is
+    /// gone already (abandoned before) fails with an error that starts with
+    /// [`crate::heal_recovery::NO_WORKING_COPY`].
     fn abandon(&self, project: &str, name: &str) -> Result<(), String>;
     /// Writes `file` (`heal-brief.md`, say) into the files of the heal run made for the copy
     /// `name`; the file is the run's, never part of the working copy's changes.
