@@ -60,7 +60,7 @@ fn log_rows_split_by_month_and_round_trip_with_escapes() {
         back.extend(parse_log(text).unwrap());
     }
     back.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut expected = rows.clone();
+    let mut expected = rows;
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(back, expected);
 }
