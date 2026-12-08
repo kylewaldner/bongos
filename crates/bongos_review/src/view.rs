@@ -1064,6 +1064,17 @@ impl ReviewView {
         task
     }
 
+    /// Starts refreshing the copy (see [`Self::focus_refresh`]) whenever the window gives the tab
+    /// the focus.
+    pub(crate) fn watch_focus(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self._focus_subscription =
+            Some(
+                cx.on_focus_in(&self.focus_handle, window, |this, _window, cx| {
+                    this.focus_refresh(cx);
+                }),
+            );
+    }
+
     /// The tab gained the focus: refreshes when the copy is older than
     /// `review.refresh_after_seconds` by the clock of the session, and joins a refresh that runs.
     /// Gives `None` when the copy is recent enough.
@@ -1461,12 +1472,7 @@ impl Item for ReviewView {
             return;
         }
         let this_view = cx.entity();
-        self._focus_subscription =
-            Some(
-                cx.on_focus_in(&self.focus_handle, window, |this, _window, cx| {
-                    this.focus_refresh(cx);
-                }),
-            );
+        self.watch_focus(window, cx);
         self._thread_subscription = Some(cx.subscribe_in(
             &this_view,
             window,
@@ -1497,6 +1503,8 @@ impl Item for ReviewView {
                     cx.notify();
                 }));
                 this.diff = Some(diff);
+                // Runs that ended while no tab was open have their outputs recorded now.
+                this.catch_up_runs(cx);
                 cx.emit(ReviewEvent::Opened);
                 cx.notify();
             })

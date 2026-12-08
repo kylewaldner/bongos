@@ -915,6 +915,48 @@ async fn a_focus_refresh_fetches_at_61_seconds_and_not_at_59(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn the_window_focusing_the_tab_refreshes_an_old_copy(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let head = simple_pr(&fixture);
+    let setup = Setup::new(fixture, cx);
+    setup.fake.set_pr(pull_request(&head, "main"));
+    let session = setup.session(cx);
+    fresh(refresh(&session, cx).await);
+    assert_eq!(setup.client.calls(Operation::FetchPr), 1);
+
+    cx.update(|cx| {
+        if !cx.has_global::<SettingsStore>() {
+            let store = SettingsStore::new(cx, &settings::default_settings());
+            cx.set_global(store);
+        }
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let state = tempfile::tempdir().unwrap();
+    let clock: Arc<dyn Clock> = setup.clock.clone();
+    let store = ViewStateStore::new(state.path().to_path_buf());
+    let window = cx.add_window(|window, cx| {
+        let mut view = ReviewView::new(session.clone(), store, clock, cx);
+        view.watch_focus(window, cx);
+        view
+    });
+    let view = window.root(cx).unwrap();
+    let handle = view.read_with(cx, |view, cx| gpui::Focusable::focus_handle(view, cx));
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+
+    // Focus given while the copy is old: the focus event itself fetches.
+    setup.clock.advance(Duration::from_secs(61));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, _| window.blur());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus(&handle, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    assert_eq!(setup.client.calls(Operation::FetchPr), 2);
+}
+
+#[gpui::test]
 async fn a_focus_refresh_during_a_manual_refresh_joins_it(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let head = simple_pr(&fixture);

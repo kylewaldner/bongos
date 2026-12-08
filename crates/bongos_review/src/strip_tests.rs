@@ -175,6 +175,37 @@ fn provenance(file: &str, kind: &str, workflow: &str) -> ArtifactProvenance {
 }
 
 #[gpui::test]
+async fn runs_that_ended_before_the_tab_opened_are_caught_up_once(cx: &mut TestAppContext) {
+    let rig = rig(TASK, cx).await;
+    fs::write(rig.task_dir.join("pr-explanation.md"), "# What this does\n").unwrap();
+    fs::write(rig.task_dir.join("review-findings.md"), FINDINGS_TEXT).unwrap();
+    assert_eq!(
+        titles(&rig, cx),
+        ["notes.md"],
+        "nothing before the catch-up"
+    );
+
+    let ended = vec![("run-1".to_string(), "full PR review".to_string())];
+    for _ in 0..2 {
+        let ended = ended.clone();
+        rig.view
+            .update(cx, |view, cx| view.catch_up_with(ended, cx));
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        titles(&rig, cx),
+        ["pr-explanation.md", "review-findings.md", "notes.md"]
+    );
+    assert_eq!(notes_on_disk(&rig).await.notes().len(), 2, "imported once");
+    assert_eq!(saved_state(&rig, cx).handled_runs, ["run-1"]);
+    // Without an engine nothing is caught up and nothing breaks.
+    rig.view.update(cx, |view, cx| view.catch_up_runs(cx));
+    cx.run_until_parked();
+    assert_eq!(titles(&rig, cx).len(), 3);
+}
+
+#[gpui::test]
 async fn a_succeeded_run_adds_the_explanation_to_the_strip_and_imports_the_findings_once(
     cx: &mut TestAppContext,
 ) {

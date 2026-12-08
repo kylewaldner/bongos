@@ -491,6 +491,48 @@ impl ReviewView {
         }
     }
 
+    /// The succeeded runs of this task that the engine knows, as `(run, workflow)`.
+    fn succeeded_runs(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(engine) = cx.try_global::<WorkflowEngine>() else {
+            return Vec::new();
+        };
+        let lifecycle = engine.lifecycle();
+        lifecycle
+            .all_runs()
+            .into_iter()
+            .filter(|run| {
+                lifecycle.task_of(run) == Some(self.task_id.as_str())
+                    && lifecycle.status(run) == Some(RunStatus::Succeeded)
+            })
+            .map(|run| {
+                let workflow = lifecycle
+                    .record(&run)
+                    .map(|record| record.workflow.clone())
+                    .unwrap_or_default();
+                (run, workflow)
+            })
+            .collect()
+    }
+
+    /// A tab opened for a task whose runs ended while no tab was open: records the outputs of
+    /// those runs, once each, as if their events had been heard.
+    pub(crate) fn catch_up_runs(&mut self, cx: &mut Context<Self>) {
+        let runs = self.succeeded_runs(cx);
+        self.catch_up_with(runs, cx);
+    }
+
+    /// Hears a `Succeeded` event for each of `runs` (`(run, workflow)`).
+    pub(crate) fn catch_up_with(&mut self, runs: Vec<(String, String)>, cx: &mut Context<Self>) {
+        for (run, workflow) in runs {
+            let event = WorkflowEvent::Changed {
+                run,
+                task_id: self.task_id.clone(),
+                state: RunStatus::Succeeded,
+            };
+            self.on_workflow_event(&event, &workflow, cx);
+        }
+    }
+
     /// Adds the agent notes of the findings file at `path` to the notes, as drafts.
     fn import_findings(&mut self, run: String, path: std::path::PathBuf, cx: &mut Context<Self>) {
         let Some(notes) = self.notes.clone() else {
