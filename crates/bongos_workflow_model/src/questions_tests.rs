@@ -30,6 +30,7 @@ fn started_and_finished(session: &str) -> Vec<Event> {
             session_id: Some(session.to_string()),
             confinement_refusals: Vec::new(),
             tokens: None,
+            stop: Default::default(),
         },
     ]
 }

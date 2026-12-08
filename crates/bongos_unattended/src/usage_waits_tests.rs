@@ -704,6 +704,7 @@ fn the_thirteenth_resume_leaves_the_run_waiting_on_you(_cx: &mut TestAppContext)
             session_id: Some("sess-limit-0006".to_string()),
             confinement_refusals: Vec::new(),
             tokens: None,
+            stop: Default::default(),
         });
         events.push(Event::UsageLimited {
             key: key.clone(),

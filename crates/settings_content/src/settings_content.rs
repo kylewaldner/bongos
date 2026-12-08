@@ -2350,6 +2350,11 @@ pub struct SupervisionHealSettingsContent {
     ///
     /// Default: "standard"
     pub fix_tier: Option<String>,
+    /// Whether the heal coordinator may stop a try that overran by a wait or by silence. Off,
+    /// an overrun is only reported and healed.
+    ///
+    /// Default: false
+    pub overrun_cancel: Option<bool>,
     /// How a fix is reviewed.
     pub review: Option<SupervisionHealReviewSettingsContent>,
 }

@@ -56,7 +56,23 @@ pub struct BriefInput {
     /// The person who allowed this heal to edit definitions although the failure is not of the
     /// definition class (`heal: now`).
     pub class_by_person: Option<String>,
+    /// The overrun line the heal is about, with the snapshot values it read; `None` for any
+    /// other heal.
+    pub overrun: Option<OverrunBrief>,
 }
+
+/// The overrun line of an overrun heal, for its brief.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OverrunBrief {
+    pub text: String,
+    /// The snapshot values the line read, word for word.
+    pub values: Vec<String>,
+}
+
+/// What the brief asks of the triage of an overrun heal.
+pub const OVERRUN_ASK: &str = "The run is still live and has no failure. Quote at least one of \
+these snapshot values word for word in `evidence`, or the heal is refused; a cause counts as a \
+definition cause only in a definition layer.";
 
 /// The name of the brief file in a heal run's files.
 pub const BRIEF_FILE: &str = "heal-brief.md";
@@ -122,6 +138,22 @@ pub fn build(input: BriefInput) -> String {
             .join("\n")
     };
     section(&mut out, "Watcher reports", &reports);
+    if let Some(overrun) = &input.overrun {
+        let values = overrun
+            .values
+            .iter()
+            .map(|value| format!("- {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section(
+            &mut out,
+            "Overrun",
+            &format!(
+                "{}\n\nSnapshot values:\n{values}\n\n{OVERRUN_ASK}",
+                overrun.text
+            ),
+        );
+    }
     if let Some(wait) = &input.wait {
         section(&mut out, "Waiting list", wait);
     }

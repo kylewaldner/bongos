@@ -192,6 +192,26 @@ pub enum EndState {
 }
 
 /// One checkpoint in `events.jsonl`, tagged by `event`.
+/// How a try stopped from outside (`stop_try`) counts, recorded on its finishing event so replay
+/// agrees with what the stop asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StopOptions {
+    /// The stopped try uses none of the node's retries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncounted: bool,
+    /// The node's own retry does not follow: its branch fails, so the run ends `Failed` and
+    /// waits for a retry step (on a fresh definition, for example).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_retry: bool,
+}
+
+impl StopOptions {
+    /// Neither option: the stop counts as any failed try and the node's retries follow.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event")]
 pub enum Event {
@@ -229,6 +249,9 @@ pub enum Event {
         /// that reported none (a program, a start that never ran).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens: Option<Tokens>,
+        /// How a try stopped from outside counts: absent for every other finish.
+        #[serde(default, skip_serializing_if = "StopOptions::is_default")]
+        stop: StopOptions,
     },
     GateOpened {
         key: NodeKey,
@@ -1447,6 +1470,8 @@ pub struct FinishedNode {
     pub session_id: Option<String>,
     /// The tokens the try used, when its runner reported them.
     pub tokens: Option<Tokens>,
+    /// How the try counts when it was stopped from outside; the default for any other finish.
+    pub stop: StopOptions,
     /// Whether the log had a `NodeStarted` for this try. A finish without one is still recorded:
     /// replay never invents or discards what the log says. The one finish replay makes itself is
     /// a stopped `ConsentAnswered`'s `SandboxRefused`, try 0, for each key held on the ask.
@@ -2093,6 +2118,7 @@ fn apply(state: &mut RunState, event: &Event) {
             session_id,
             confinement_refusals: _,
             tokens,
+            stop,
         } => {
             let had_start = match state.running.get(key) {
                 Some(running) if running.try_number == *try_number => {
@@ -2118,6 +2144,7 @@ fn apply(state: &mut RunState, event: &Event) {
                 elapsed_ms: *elapsed_ms,
                 session_id: session_id.clone(),
                 tokens: *tokens,
+                stop: *stop,
                 had_start,
             });
         }
@@ -2619,6 +2646,7 @@ fn apply(state: &mut RunState, event: &Event) {
                         elapsed_ms: 0,
                         session_id: None,
                         tokens: None,
+                        stop: StopOptions::default(),
                         had_start: false,
                     });
                 }

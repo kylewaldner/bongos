@@ -62,6 +62,7 @@ pub(crate) fn active(workflow: &str) -> ActiveHeal {
         landing: None,
         rerun: None,
         recurring: false,
+        overrun_line: None,
     }
 }
 
@@ -229,6 +230,7 @@ fn heals_healers_kept_copies_rolling_changes_and_asks_are_listed() {
             alert_seq: 0,
             trigger: Trigger::Now,
             edit_by: None,
+            overrun_line: None,
         },
     });
     rows.log.push((

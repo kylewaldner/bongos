@@ -78,6 +78,9 @@ pub enum HealCommand {
     /// `y` on an ask to stop every lane first, from a client window: the roll coordinator's
     /// `apply` agrees to every pending ask as `person`, trusted only from a window's peer.
     RollApply { person: String },
+    /// `overrun: dismiss` on `run` by `person`, trusted only from a window's peer: the run is
+    /// legitimately long.
+    OverrunDismiss { run: String, person: String },
 }
 
 impl HealCommand {
@@ -147,6 +150,14 @@ pub fn apply_with(
             Ok(format!("Run {run} is not muted"))
         }
         HealCommand::RollApply { .. } => bail!("agreeing to a stop needs the roll coordinator"),
+        HealCommand::OverrunDismiss { run, person } => {
+            coordinator
+                .dismiss_overrun(run, person)
+                .map_err(|error| anyhow!(error))?;
+            Ok(format!(
+                "Run {run} is dismissed as legitimately long: no further deadline line"
+            ))
+        }
         HealCommand::HandOff => {
             let hand_off = hand_off.ok_or_else(|| anyhow!("nothing writes hand-offs here"))?;
             let path = hand_off
@@ -253,6 +264,9 @@ fn handle(
                     .map_err(|error| anyhow!(error))?;
                 return Ok(json!({ "message": roll_message(&applied) }));
             }
+            HealCommand::OverrunDismiss { .. } if !peer.may_attest_person() => {
+                bail!("only a person at a window dismisses an overrun");
+            }
             HealCommand::HandOff if hub.hand_off().is_none() => {
                 let path = crate::supervision_source::write_hand_off_of(&project, cx)?;
                 return Ok(json!({
@@ -284,6 +298,7 @@ fn sync_palette(cx: &mut App) {
     let on = enabled(cx);
     let mut types = action_types();
     types.extend(crate::supervision_commands::action_types());
+    types.extend(crate::overrun_command::action_types());
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if on {
             filter.show_action_types(&types);

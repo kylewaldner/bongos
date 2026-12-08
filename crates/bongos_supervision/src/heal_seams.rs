@@ -28,6 +28,13 @@ pub struct RunFacts {
     pub lane: Option<String>,
     /// The run's status now; `None` when it is not known.
     pub status: Option<bongos_workflow::RunStatus>,
+    /// The task the run works on; `None` for a run with no task.
+    pub task: Option<String>,
+    /// The run's last progress (a passed check or build, a landed result); `None` when it has
+    /// made none.
+    pub progress_at: Option<bongos_supervision_model::snapshot::Timestamp>,
+    /// The definition commit the run's attempt is pinned to; `None` when it is not known.
+    pub definition_commit: Option<String>,
 }
 
 /// Looks up a run.
@@ -93,6 +100,124 @@ impl StallStops for NoStallStops {
     }
 }
 
+/// Stops the try of a node whose overrun line fired.
+pub trait OverrunStops: Send + Sync {
+    /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Overrun`, with `stop`.
+    /// An error is a refusal: the run or the try has ended, and nothing was stopped.
+    fn stop_overrun(
+        &self,
+        project: &str,
+        run_id: &str,
+        node_key: &str,
+        stop: bongos_workflow_model::StopOptions,
+    ) -> Result<(), String>;
+}
+
+/// Stops nothing: every stop is refused, so it is recorded as refused.
+pub struct NoOverrunStops;
+
+impl OverrunStops for NoOverrunStops {
+    fn stop_overrun(
+        &self,
+        _project: &str,
+        _run_id: &str,
+        _node_key: &str,
+        _stop: bongos_workflow_model::StopOptions,
+    ) -> Result<(), String> {
+        Err("no engine stops tries in this process".into())
+    }
+}
+
+/// Whether an overrun line's test still fires on the watch snapshot.
+pub trait OverrunFiring: Send + Sync {
+    fn fires(&self, project: &str, run_id: &str, key: &str) -> bool;
+}
+
+/// Knows of no snapshot: no test is said to fire, so nothing is restarted.
+pub struct NoOverrunFiring;
+
+impl OverrunFiring for NoOverrunFiring {
+    fn fires(&self, _project: &str, _run_id: &str, _key: &str) -> bool {
+        false
+    }
+}
+
+/// What the coordinator needs for the overrun stop and restart rules.
+#[derive(Clone)]
+pub struct OverrunSeams {
+    pub stops: std::sync::Arc<dyn OverrunStops>,
+    pub firing: std::sync::Arc<dyn OverrunFiring>,
+    /// `watch.interval_seconds`, in milliseconds: at most one stop per interval.
+    pub interval_ms: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl Default for OverrunSeams {
+    fn default() -> Self {
+        Self {
+            stops: std::sync::Arc::new(NoOverrunStops),
+            firing: std::sync::Arc::new(NoOverrunFiring),
+            interval_ms: std::sync::Arc::new(|| 60_000),
+        }
+    }
+}
+
+/// Overrun stops for a process whose engine lives on the main thread: the coordinator queues
+/// each stop, and [`Self::apply`] (called where the engine handle is) stops the tries, in order.
+#[derive(Default)]
+pub struct QueuedOverrunStops {
+    queue: Mutex<Vec<(String, String, bongos_workflow_model::StopOptions)>>,
+}
+
+impl QueuedOverrunStops {
+    /// Stops every queued try through `engine`, as `Overrun` with its options; the refusals
+    /// (the run or the try had ended), as `(run, node, why)`.
+    pub fn apply(
+        &self,
+        engine: &bongos_workflow::WorkflowEngine,
+        cx: &mut gpui::App,
+    ) -> Vec<(String, String, String)> {
+        let queued =
+            std::mem::take(&mut *self.queue.lock().unwrap_or_else(|error| error.into_inner()));
+        let mut refused = Vec::new();
+        for (run, node_key, stop) in queued {
+            let Ok(key) = node_key.parse::<bongos_workflow_model::NodeKey>() else {
+                refused.push((
+                    run,
+                    node_key.clone(),
+                    format!("{node_key} is not a node key"),
+                ));
+                continue;
+            };
+            if let Err(refusal) = engine.stop_try(
+                &run,
+                &key,
+                bongos_workflow_model::FailureReason::Overrun,
+                stop,
+                cx,
+            ) {
+                refused.push((run, node_key, format!("{refusal:?}")));
+            }
+        }
+        refused
+    }
+}
+
+impl OverrunStops for QueuedOverrunStops {
+    fn stop_overrun(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key: &str,
+        stop: bongos_workflow_model::StopOptions,
+    ) -> Result<(), String> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((run_id.to_string(), node_key.to_string(), stop));
+        Ok(())
+    }
+}
+
 /// Sets the heal count of a job in the ledger.
 pub trait JobHeals: Send + Sync {
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), String>;
@@ -154,6 +279,7 @@ impl QueuedStallStops {
                 &run,
                 &key,
                 bongos_workflow_model::FailureReason::Stalled,
+                bongos_workflow_model::StopOptions::default(),
                 cx,
             ) {
                 log::info!("supervision: no stalled try of {run} stopped: {refusal:?}");

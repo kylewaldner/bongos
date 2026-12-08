@@ -9,7 +9,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::record::{CapReached, EndState, Lifecycle};
-use bongos_workflow_model::{Definition, Event, FailureReason, Limits, NodeKey, parse, replay};
+use bongos_workflow_model::{
+    Definition, Event, FailureReason, Limits, NodeKey, StopOptions, parse, replay,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -1154,7 +1156,12 @@ fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
     assert_eq!(runtime.runner().started.len(), 1);
 
     runtime
-        .stop_try(&run_id(1), &key("work"), FailureReason::Stalled)
+        .stop_try(
+            &run_id(1),
+            &key("work"),
+            FailureReason::Stalled,
+            StopOptions::default(),
+        )
         .unwrap();
     let state = runtime.state(&run_id(1)).unwrap();
     let failure = state
@@ -1174,7 +1181,12 @@ fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
 
     // A stall on every retry fails the run with a definition failure.
     runtime
-        .stop_try(&run_id(1), &key("work"), FailureReason::Stalled)
+        .stop_try(
+            &run_id(1),
+            &key("work"),
+            FailureReason::Stalled,
+            StopOptions::default(),
+        )
         .unwrap();
     runtime.tick();
     let state = runtime.state(&run_id(1)).unwrap();
@@ -1188,6 +1200,103 @@ fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
     );
 }
 
+/// A node with no retries of its own.
+const NO_RETRIES: &str = r#"
+schema = 1
+name = "once"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+retries = 0
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// Run `n`'s log as written to its file, replayed afresh.
+fn replayed(temp: &TempDir, n: u32, text: &str) -> bongos_workflow_model::RunState {
+    let path = spec(temp.path(), n, text).attempt_dir.join(EVENTS_FILE);
+    let parsed = bongos_workflow_model::record::parse_log(fs::read(path).unwrap()).unwrap();
+    replay(&parsed.events)
+}
+
+#[test]
+fn an_uncounted_overrun_stop_uses_none_of_the_nodes_retries_and_replay_agrees() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, NO_RETRIES)).unwrap();
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 1);
+
+    let uncounted = StopOptions {
+        uncounted: true,
+        hold_retry: false,
+    };
+    runtime
+        .stop_try(&run_id(1), &key("work"), FailureReason::Overrun, uncounted)
+        .unwrap();
+    let finish = runtime
+        .state(&run_id(1))
+        .unwrap()
+        .last_finish(&key("work"))
+        .cloned()
+        .unwrap();
+    assert_eq!(finish.failure.unwrap().reason, FailureReason::Overrun);
+    assert_eq!(finish.stop, uncounted);
+    // Replay of the written log reads the same option back.
+    let replayed = replayed(&temp, 1, NO_RETRIES);
+    assert_eq!(replayed.last_finish(&key("work")).unwrap().stop, uncounted);
+
+    // With no retries of its own, the node still gets a new try: the stop used none.
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 2);
+    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Running);
+
+    // A counted stop then fails the run, as a task failure (an overrun never becomes a
+    // definition failure by itself).
+    runtime
+        .stop_try(
+            &run_id(1),
+            &key("work"),
+            FailureReason::Overrun,
+            StopOptions::default(),
+        )
+        .unwrap();
+    runtime.tick();
+    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    let failure = failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::Overrun);
+    assert_eq!(failure.class, bongos_workflow_model::FailureClass::Task);
+}
+
+#[test]
+fn an_overrun_stop_that_holds_the_retry_leaves_the_run_failed_and_replay_agrees() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
+    runtime.tick();
+    let held = StopOptions {
+        uncounted: true,
+        hold_retry: true,
+    };
+    runtime
+        .stop_try(&run_id(1), &key("work"), FailureReason::Overrun, held)
+        .unwrap();
+    runtime.tick();
+    // The node's own retry did not follow.
+    assert_eq!(runtime.runner().started.len(), 1);
+    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(failure.unwrap().reason, FailureReason::Overrun);
+    let replayed = replayed(&temp, 1, RETRIED);
+    assert_eq!(replayed.last_finish(&key("work")).unwrap().stop, held);
+    assert!(matches!(replayed.ended, Some((EndState::Failed, _))));
+}
+
 #[test]
 fn stopping_a_try_that_does_not_run_is_refused() {
     let temp = TempDir::new().unwrap();
@@ -1195,7 +1304,12 @@ fn stopping_a_try_that_does_not_run_is_refused() {
     runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
     runtime.tick();
     let refused = runtime
-        .stop_try(&run_id(1), &key("other"), FailureReason::Stalled)
+        .stop_try(
+            &run_id(1),
+            &key("other"),
+            FailureReason::Stalled,
+            StopOptions::default(),
+        )
         .unwrap_err();
     assert!(matches!(refused, RuntimeError::NoTryRunning(..)));
     assert_eq!(runtime.runner().started.len(), 1);

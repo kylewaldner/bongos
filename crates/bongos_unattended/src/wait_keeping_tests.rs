@@ -605,6 +605,7 @@ fn judge_halted_state(tries: usize) -> RunState {
             elapsed_ms: 0,
             session_id: None,
             tokens: None,
+            stop: Default::default(),
             had_start: true,
         })
         .collect();

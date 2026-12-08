@@ -1057,6 +1057,7 @@ fn an_unconfined_try_is_unchanged_by_confinement() {
         session_id: None,
         confinement_refusals: finish.confinement_refusals,
         tokens: None,
+        stop: Default::default(),
     };
     assert!(!event.to_line().contains("confinement_refusals"));
 }

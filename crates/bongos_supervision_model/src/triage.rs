@@ -23,6 +23,22 @@ pub const LAYERS: &[&str] = &[
     "unknown",
 ];
 
+/// The layers that are a workflow's definition: a cause there is one the healer may edit.
+pub const DEFINITION_LAYERS: &[&str] = &[
+    "prompt",
+    "script",
+    "route",
+    "routing",
+    "watcher",
+    "notes",
+    "protected",
+];
+
+/// Whether `layer` is one of the [`DEFINITION_LAYERS`].
+pub fn is_definition_layer(layer: &str) -> bool {
+    DEFINITION_LAYERS.contains(&layer.trim())
+}
+
 /// What triage says would remove the cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriageAction {

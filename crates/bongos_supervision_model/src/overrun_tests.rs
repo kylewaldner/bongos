@@ -349,3 +349,251 @@ fn snapshots_without_the_run_fields_still_parse() {
     assert!(!snap.runs[0].overrun_dismissed);
     assert_eq!(snap.runs[0].nodes[0].uncounted_wait, None);
 }
+
+/// The one entry of `snap` with `key`.
+fn entry(snap: &Snapshot, key: &str) -> crate::overrun::OverrunEntry {
+    crate::overrun::entries(snap, &th(), NOW)
+        .into_iter()
+        .find(|entry| entry.key == key)
+        .unwrap_or_else(|| panic!("no entry {key}"))
+}
+
+#[test]
+fn each_line_reads_back_with_its_test_cause_and_snapshot_values() {
+    use crate::overrun::{OverrunTest, job_key, node_key, read_line};
+
+    // A wait past its bound.
+    let mut waits = run(10);
+    waits.nodes[0].uncounted_wait = waiting(Some(4), Some(2));
+    let snap = snapshot(waits, history());
+    let line = entry(&snap, &node_key(RUN, "n-12"));
+    let read = read_line(RUN, &line.key, &line.text).unwrap();
+    assert_eq!(read.node.as_deref(), Some("n-12"));
+    assert_eq!(
+        read.test,
+        OverrunTest::Wait {
+            reason: "usage".into()
+        }
+    );
+    assert_eq!(read.test.cause(), "wait: usage");
+    assert!(read.test.is_hard());
+    assert_eq!(read.values, ["usage taken 4 times"]);
+
+    // Silence, with no estimate.
+    let mut silent = run(60);
+    silent.last_event_at = Some(NOW - 60 * MIN);
+    let snap = snapshot(silent, EstimateSource::Fallback);
+    let line = entry(&snap, &node_key(RUN, "n-12"));
+    let read = read_line(RUN, &line.key, &line.text).unwrap();
+    assert_eq!(read.test, OverrunTest::Silence);
+    assert_eq!(read.test.cause(), "silence");
+    assert_eq!(
+        read.values,
+        [
+            "nothing for 1 h",
+            "last agent event 1 h ago",
+            "try started 1 h ago"
+        ]
+    );
+
+    // The deadline: no node, never a hard test.
+    let mut late = run(200);
+    late.last_event_at = Some(NOW);
+    let snap = snapshot(late, history());
+    let line = entry(&snap, &job_key(RUN));
+    let read = read_line(RUN, &line.key, &line.text).unwrap();
+    assert_eq!(read.node, None);
+    assert_eq!(read.test, OverrunTest::Deadline);
+    assert!(!read.test.is_hard());
+    assert_eq!(
+        read.values,
+        ["past its limit by 50 m", "started 3 h 20 m ago"]
+    );
+
+    // Another run's key is not this run's line.
+    assert_eq!(read_line("r9", &line.key, &line.text), None);
+}
+
+#[test]
+fn evidence_counts_only_when_it_quotes_a_snapshot_value() {
+    use crate::overrun::quotes_values;
+    let values = vec!["usage taken 4 times".to_string()];
+    assert!(quotes_values(
+        &["the log shows usage taken 4 times in a row".to_string()],
+        &values
+    ));
+    assert!(!quotes_values(&["prompts/work.md".to_string()], &values));
+    assert!(!quotes_values(&["anything".to_string()], &[]));
+}
+
+#[test]
+fn an_alert_whose_run_succeeded_within_the_cap_scores_false() {
+    use crate::overrun::{Score, ScoreInput, score};
+    let started = NOW - 300 * MIN;
+    let input = |ended: Option<(Timestamp, bool)>, progress: Vec<Timestamp>| ScoreInput {
+        started_at: started,
+        ended,
+        length: Some(150 * MIN),
+        extend_factor: 2,
+        progress,
+        silence_minutes: 45,
+    };
+    let steady: Vec<Timestamp> = (1..10).map(|n| started + n * 30 * MIN).collect();
+
+    // Succeeded within 2 times L, progress never older than 45 minutes: a false alert.
+    assert_eq!(
+        score(&input(Some((started + 290 * MIN, true)), steady.clone())),
+        Score::False
+    );
+    // Still running: open.
+    assert_eq!(score(&input(None, steady.clone())), Score::Open);
+    // Failed: the alert was right.
+    assert_eq!(
+        score(&input(Some((started + 290 * MIN, false)), steady.clone())),
+        Score::True
+    );
+    // Succeeded, but past the cap.
+    assert_eq!(
+        score(&input(Some((started + 301 * MIN, true)), steady.clone())),
+        Score::True
+    );
+    // Succeeded within the cap, but progress aged past the silence bound once.
+    assert_eq!(
+        score(&input(
+            Some((started + 290 * MIN, true)),
+            vec![started + 30 * MIN, started + 200 * MIN, started + 240 * MIN]
+        )),
+        Score::True
+    );
+    // No estimate: nothing shows the alert was false.
+    let mut no_estimate = input(Some((started + 100 * MIN, true)), steady);
+    no_estimate.length = None;
+    assert_eq!(score(&no_estimate), Score::True);
+}
+
+/// A hard test with healing and stops on, no row and no stop in the interval.
+fn stop_facts(test: &crate::overrun::OverrunTest) -> crate::overrun::StopFacts<'_> {
+    crate::overrun::StopFacts {
+        test,
+        healing_on: true,
+        cancel_on: true,
+        row: None,
+        row_done: false,
+        progress_at: None,
+        last_stop_at: None,
+        interval_ms: MIN,
+        now: NOW,
+    }
+}
+
+#[test]
+fn the_stop_rules_decide_from_the_test_the_switches_the_row_and_the_interval() {
+    use crate::heal::OverrunStop;
+    use crate::overrun::{OverrunTest, StopFacts, StopPlan, plan_stop};
+    let wait = OverrunTest::Wait {
+        reason: "usage".into(),
+    };
+    const DEADLINE: OverrunTest = OverrunTest::Deadline;
+    assert_eq!(
+        plan_stop(&stop_facts(&wait)),
+        StopPlan::Stop { uncounted: true }
+    );
+    assert_eq!(plan_stop(&stop_facts(&DEADLINE)), StopPlan::NotHard);
+    assert_eq!(
+        plan_stop(&StopFacts {
+            cancel_on: false,
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Off
+    );
+    assert_eq!(
+        plan_stop(&StopFacts {
+            healing_on: false,
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Off
+    );
+    assert_eq!(
+        plan_stop(&StopFacts {
+            last_stop_at: Some(NOW - MIN / 2),
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Interval
+    );
+    let row = OverrunStop {
+        cause: wait.cause(),
+        run: RUN.into(),
+        at: NOW - 10 * MIN,
+        uncounted_used: true,
+    };
+    // The same cause, carried out, no progress since: the person.
+    assert!(matches!(
+        plan_stop(&StopFacts {
+            row: Some(&row),
+            row_done: true,
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Person(_)
+    ));
+    // Not carried out (a crash after the row): stopped, but counted.
+    assert_eq!(
+        plan_stop(&StopFacts {
+            row: Some(&row),
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Stop { uncounted: false }
+    );
+    // Progress newer than the row: uncounted again.
+    assert_eq!(
+        plan_stop(&StopFacts {
+            row: Some(&row),
+            row_done: true,
+            progress_at: Some(NOW - 5 * MIN),
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Stop { uncounted: true }
+    );
+    // Progress older than the row clears nothing.
+    assert!(matches!(
+        plan_stop(&StopFacts {
+            row: Some(&row),
+            row_done: true,
+            progress_at: Some(NOW - 20 * MIN),
+            ..stop_facts(&wait)
+        }),
+        StopPlan::Person(_)
+    ));
+}
+
+#[test]
+fn explain_says_which_test_fires_or_why_none_does() {
+    use crate::overrun::explain;
+    let mut waits = run(10);
+    waits.nodes[0].uncounted_wait = waiting(Some(4), Some(2));
+    let text = explain(&snapshot(waits, history()), RUN, &th(), NOW);
+    assert!(
+        text.contains("estimate: 1 h 40 m plus margin 50 m from 5 earlier jobs"),
+        "{text}"
+    );
+    assert!(
+        text.contains("uncounted waits: n-12: usage taken 4 times, bound 2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fires: run r1234 node n-12 overran by wait"),
+        "{text}"
+    );
+
+    let quiet = explain(
+        &snapshot(run(10), EstimateSource::Fallback),
+        RUN,
+        &th(),
+        NOW,
+    );
+    assert!(quiet.contains("no deadline"), "{quiet}");
+    assert!(quiet.contains("fires: nothing"), "{quiet}");
+    assert!(
+        explain(&snapshot(run(10), history()), "r9", &th(), NOW)
+            .contains("not in the watch snapshot")
+    );
+}

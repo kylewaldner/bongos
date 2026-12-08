@@ -39,6 +39,7 @@ fn input() -> BriefInput {
         recurrence: None,
         recurring: false,
         class_by_person: None,
+        overrun: None,
     }
 }
 

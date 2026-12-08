@@ -21,6 +21,9 @@
 //! 6. otherwise the bounds decide ([`admit`]): a refused trigger goes to the person with a log
 //!    row, an admitted one is counted and recorded as the workflow's heal.
 //!
+//! An `overrun` line is a healer trigger like any alert on a live run; before it is decided, it
+//! is recorded and may stop the overrunning try (see [`crate::heal_overrun`]).
+//!
 //! When a heal ends, the alerts it muted are shown again and the next queued item is released.
 //! A landed fix reruns the failed node and the heal verifies the rerun (see
 //! [`crate::heal_rerun`]); a heal past its wall time is cancelled.
@@ -42,7 +45,8 @@ use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
 use crate::heal_seams::{
-    DefinitionHeal, HealBoundsSource, HealStart, JobHeals, RunFacts, RunFactsSource, StallStops,
+    DefinitionHeal, HealBoundsSource, HealStart, JobHeals, OverrunSeams, RunFacts, RunFactsSource,
+    StallStops,
 };
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
@@ -82,16 +86,18 @@ pub enum Outcome {
 }
 
 /// One trigger.
-struct Input<'a> {
-    trigger: Trigger,
-    run: String,
-    key: String,
+pub(crate) struct Input<'a> {
+    pub(crate) trigger: Trigger,
+    pub(crate) run: String,
+    pub(crate) key: String,
     row: Option<&'a AlertRow>,
     /// The person whose yes lets this heal edit although the failure is not of the definition
     /// class.
     edit_by: Option<String>,
     /// The log row text of the heal whose rerun failed with this trigger, for the person.
     heal_row: Option<String>,
+    /// The text of the overrun line this trigger is, for an overrun heal.
+    overrun_line: Option<String>,
 }
 
 /// What the coordinator calls out to, and its clock.
@@ -197,7 +203,7 @@ impl State {
     }
 
     /// Whether healing is on for a run of `facts`' workflow.
-    fn healing_on(&self, run: &str, facts: &RunFacts, enabled: bool) -> bool {
+    pub(crate) fn healing_on(&self, run: &str, facts: &RunFacts, enabled: bool) -> bool {
         !self.paused
             && !facts.healer_started
             && !facts.test_mode
@@ -229,6 +235,8 @@ pub struct Coordinator {
     pub(crate) learning: Option<Arc<dyn crate::heal_notes::HealLearning>>,
     /// Lists and abandons the healer's working copies at a restart; none: none is touched.
     pub(crate) recovery: Option<Arc<dyn crate::heal_recovery::HealRecovery>>,
+    /// What the overrun stop and restart rules call out to.
+    pub(crate) overrun: OverrunSeams,
     /// Serializes the passes: the rows are read, decided on and written under it.
     pass: Mutex<()>,
 }
@@ -247,6 +255,7 @@ impl Coordinator {
             clock,
             learning: None,
             recovery: None,
+            overrun: OverrunSeams::default(),
             pass: Mutex::new(()),
         }
     }
@@ -254,6 +263,13 @@ impl Coordinator {
     /// The coordinator files what each heal learned through `learning`.
     pub fn with_learning(mut self, learning: Arc<dyn crate::heal_notes::HealLearning>) -> Self {
         self.learning = Some(learning);
+        self
+    }
+
+    /// The coordinator stops overrunning tries through `overrun` (when `heal.overrun_cancel` is
+    /// on) and asks it whether a line still fires.
+    pub fn with_overrun(mut self, overrun: OverrunSeams) -> Self {
+        self.overrun = overrun;
         self
     }
 
@@ -306,6 +322,8 @@ impl Coordinator {
         } else {
             Trigger::Alert
         };
+        let overrun_line = (row.line.watcher == bongos_supervision_model::overrun::WATCHER)
+            .then(|| row.line.text.clone());
         let _guard = self.lock();
         self.decide(Input {
             trigger,
@@ -314,6 +332,7 @@ impl Coordinator {
             row: Some(row),
             edit_by: None,
             heal_row: None,
+            overrun_line,
         })
     }
 
@@ -341,7 +360,17 @@ impl Coordinator {
             .runs
             .facts(&self.project, run_id)
             .ok_or_else(|| format!("no run {run_id}"))?;
-        let Some(key) = facts.failure_key.clone() else {
+        // A live run with an overrun line: the overrun heal starts at once.
+        let live_overrun = match facts.failure_key {
+            Some(_) => None,
+            None => self.live_overrun_line(run_id, &facts)?,
+        };
+        let overrun_line = live_overrun.as_ref().map(|(_, text)| text.clone());
+        let Some(key) = facts
+            .failure_key
+            .clone()
+            .or_else(|| live_overrun.map(|(key, _)| key))
+        else {
             if let Some(target) = &facts.waits_on {
                 return Ok(Outcome::Declined {
                     message: format!(
@@ -365,6 +394,7 @@ impl Coordinator {
             row: None,
             edit_by,
             heal_row: None,
+            overrun_line,
         })
     }
 
@@ -388,6 +418,13 @@ impl Coordinator {
         };
         let enabled = self.workflow_enabled(&facts.workflow);
         let now_trigger = input.trigger == Trigger::Now;
+
+        if let Some(row) = input.row
+            && row.line.watcher == bongos_supervision_model::overrun::WATCHER
+            && let Some(outcome) = self.overrun_alert(row, &input, &facts, &state, enabled, now)?
+        {
+            return Ok(outcome);
+        }
 
         if let Some(row) = input.row
             && row.line.watcher == STALL_WATCHER
@@ -444,6 +481,17 @@ impl Coordinator {
             && active.rerun.is_some()
             && active.run == input.run
             && input.trigger == Trigger::Failure
+            && active.overrun_line.is_some()
+            && facts.status == Some(bongos_workflow::RunStatus::Running)
+        {
+            // The stop that restarted an overrunning try on the fix failed the run for a moment;
+            // the rerun runs again, so the failure is stale.
+            return Ok(Outcome::Ignored);
+        }
+        if let Some(active) = state.active.get(&workflow)
+            && active.rerun.is_some()
+            && active.run == input.run
+            && input.trigger == Trigger::Failure
         {
             // The rerun of a landed fix failed: verify ends the heal, then decides the failure.
             // This comes before the healing-on and paused gates so a heal in verify always ends,
@@ -488,6 +536,7 @@ impl Coordinator {
                 alert_seq: input.row.map_or(0, |row| row.line.seq),
                 trigger: input.trigger,
                 edit_by: input.edit_by.clone(),
+                overrun_line: input.overrun_line.clone(),
             };
             ops.push(HealOp::put_heal(queue_key(&workflow, n), item.to_json()));
             self.store.commit(&ops)?;
@@ -591,6 +640,7 @@ impl Coordinator {
             landing: None,
             rerun: None,
             recurring: self.recurs(&facts.workflow, &input.run, &input.key, now),
+            overrun_line: input.overrun_line.clone(),
         };
         let mut line = state
             .lines
@@ -658,7 +708,7 @@ impl Coordinator {
     }
 
     /// A trigger the coordinator hands to the person: a log row and a notice.
-    fn refuse(
+    pub(crate) fn refuse(
         &self,
         input: &Input<'_>,
         facts: &RunFacts,
@@ -889,6 +939,7 @@ impl Coordinator {
             row: None,
             edit_by: item.edit_by,
             heal_row: None,
+            overrun_line: item.overrun_line,
         };
         self.admit_and_start(&input, &facts, state, now, ops)
     }

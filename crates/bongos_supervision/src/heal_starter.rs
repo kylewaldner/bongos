@@ -284,6 +284,7 @@ impl HealRunStarter {
         let mut input = self.seams.briefs.input(project, heal);
         input.class_by_person = heal.edit_by.clone();
         input.recurring = heal.recurring;
+        input.overrun = crate::heal_overrun::overrun_brief(heal);
         if let Some(learning) = &self.learning {
             let effective = self.seams.bounds.effective(project, &heal.workflow);
             let path = notes_file(&effective, &heal.workflow);
