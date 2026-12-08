@@ -1,8 +1,19 @@
 //! The IDE MCP server: lets agent sessions call back into the IDE.
 
+#[cfg(unix)]
+pub mod listener;
+#[cfg(unix)]
+pub mod sessions;
 mod settings;
 
 pub use bongos_mcp_model as model;
+#[cfg(unix)]
+pub use listener::{
+    ConnectionContext, ConnectionEvent, ConnectionId, LineHandler, McpServer, PeerCheck, PeerInfo,
+    Spawner, SystemPeerCheck,
+};
+#[cfg(unix)]
+pub use sessions::{Registration, SessionRegistry, SessionToken};
 pub use settings::McpSettings;
 
 use ::settings::Settings as _;
