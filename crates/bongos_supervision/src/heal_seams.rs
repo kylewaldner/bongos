@@ -24,6 +24,8 @@ pub struct RunFacts {
     pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The target the run is parked on when its only attention is a prerequisite wait.
     pub waits_on: Option<String>,
+    /// The lane whose job the run is (`build-1`); `None` for a hand-started run.
+    pub lane: Option<String>,
 }
 
 /// Looks up a run.

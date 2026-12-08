@@ -69,10 +69,9 @@ impl Coordinator {
         match event {
             LandingEvent::Landed { commit } => {
                 record(&mut active, &mut landing, format!("landed {commit}"))?;
-                self.end_row(&active, "landed", Some(change_id), Some(commit.clone()))?;
-                Ok(HealEnd::Landed {
-                    commit: commit.clone(),
-                })
+                // Counted before anything reruns, so the rerun's failure meets the streak.
+                self.fix_landed_locked(&active.heal_id)?;
+                self.rerun_landed(&active, change_id, commit)
             }
             LandingEvent::Refused { reasons }
                 if landing.mark_safe == Some(true)

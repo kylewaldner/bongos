@@ -12,6 +12,8 @@
 //! - `ended/<job run id>`: present once the job ended; no heal starts for it after.
 //! - `log/<n>`: [`HealLogRow`], what the coordinator did about a trigger it handed to a person,
 //!   and one row per heal that ran (its class, cause, action and cost).
+//! - `kept/<heal id>`: [`KeptCopy`], the working copy of a heal that ended with its work kept
+//!   (past its wall time), listed for a person.
 //! - `next`: the number the next heal id and log row take.
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,7 @@ pub const STREAK_PREFIX: &str = "streak/";
 pub const COUNT_PREFIX: &str = "count/";
 pub const ENDED_PREFIX: &str = "ended/";
 pub const LOG_PREFIX: &str = "log/";
+pub const KEPT_PREFIX: &str = "kept/";
 
 pub fn run_key(run_id: &str) -> String {
     format!("{RUN_PREFIX}{run_id}")
@@ -70,6 +73,10 @@ pub fn ended_key(job: &str) -> String {
 
 pub fn log_key(n: u64) -> String {
     format!("{LOG_PREFIX}{n}")
+}
+
+pub fn kept_key(heal_id: &str) -> String {
+    format!("{KEPT_PREFIX}{heal_id}")
 }
 
 /// What started a heal.
@@ -163,6 +170,34 @@ pub struct ActiveHeal {
     /// recorded here, so a restart resumes from this row and the change's state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing: Option<HealLanding>,
+    /// The failed node was rerun after the fix landed; the heal verifies the rerun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun: Option<HealRerun>,
+}
+
+/// The rerun of a heal's failed node after its fix landed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HealRerun {
+    /// The commit the fix landed as.
+    pub landed: String,
+    /// The commit the rerun reads its definition from (it includes `landed`).
+    pub commit: String,
+    /// The lane whose job the run is; `None` for a hand-started run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    pub at: Timestamp,
+}
+
+/// Row `kept/<heal id>`: a heal's working copy kept for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptCopy {
+    pub heal_id: String,
+    /// The working copy's name.
+    pub working_copy: String,
+    pub workflow: String,
+    pub run: String,
+    pub why: String,
+    pub at: Timestamp,
 }
 
 /// Where the landing of a heal's change stands, on the heal's row.
@@ -261,6 +296,26 @@ pub struct HealLogRow {
     pub review_rounds: u32,
 }
 
+impl HealLogRow {
+    /// The row as one line of text, for the person a heal's end goes to.
+    pub fn text(&self) -> String {
+        let mut text = format!("{} ({}) in run {}", self.workflow, self.key, self.run);
+        if !self.outcome.is_empty() {
+            text.push_str(&format!(": {}", self.outcome));
+        }
+        if !self.cause.is_empty() {
+            text.push_str(&format!("; cause: {}", self.cause));
+        }
+        if let Some(change_id) = &self.change_id {
+            text.push_str(&format!("; change {change_id}"));
+        }
+        if let Some(commit) = &self.commit {
+            text.push_str(&format!("; commit {commit}"));
+        }
+        text
+    }
+}
+
 macro_rules! json_row {
     ($($row:ty),*) => {$(
         impl $row {
@@ -276,5 +331,5 @@ macro_rules! json_row {
 }
 
 json_row!(
-    RunSwitch, HealLine, QueueItem, ActiveHeal, Streak, HealLogRow
+    RunSwitch, HealLine, QueueItem, ActiveHeal, Streak, HealLogRow, KeptCopy
 );

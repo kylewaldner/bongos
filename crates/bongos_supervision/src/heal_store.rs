@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
+use bongos_lanes_model::LaneId;
 use bongos_project_repo::StateWriter;
+use bongos_supervision_model::roll::ROLL_NAMESPACE;
 
 use crate::router_store::SUPERVISION_NAMESPACE;
 
@@ -23,6 +25,14 @@ pub enum HealOp {
         namespace: &'static str,
         key: String,
     },
+    /// Records `commit` as the definition commit of the job of lane `lane` in the lanes' own
+    /// record (`LaneRecord.job.definition_commit`). Refused, and the whole commit with it, when
+    /// the lane's job is not the run `run`.
+    SetJobCommit {
+        lane: String,
+        run: String,
+        commit: String,
+    },
 }
 
 impl HealOp {
@@ -39,6 +49,15 @@ impl HealOp {
         Self::Delete {
             namespace: HEAL_NAMESPACE,
             key,
+        }
+    }
+
+    /// Writes the row `json` under `key` in the roll coordinator's namespace.
+    pub fn put_roll(key: String, json: String) -> Self {
+        Self::Put {
+            namespace: ROLL_NAMESPACE,
+            key,
+            value: json_value(json),
         }
     }
 
@@ -93,6 +112,12 @@ impl HealStore for StateWriterHealStore {
                         } => tx.kv(namespace).put(key, value.clone())?,
                         HealOp::Delete { namespace, key } => {
                             tx.kv(namespace).delete(key)?;
+                        }
+                        HealOp::SetJobCommit { lane, run, commit } => {
+                            let Some(id) = LaneId::parse(lane) else {
+                                anyhow::bail!("{lane} is not a lane id");
+                            };
+                            bongos_lanes::set_job_commit(tx, &id, run, commit)?;
                         }
                     }
                 }

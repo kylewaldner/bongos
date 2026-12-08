@@ -33,6 +33,7 @@ pub mod host_exit;
 pub mod key;
 pub mod pass;
 pub mod protected;
+pub mod roll;
 pub mod router;
 pub mod router_delivery;
 pub mod snapshot;

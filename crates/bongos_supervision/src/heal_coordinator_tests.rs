@@ -22,7 +22,10 @@ use crate::heal_landing_tests::FakeLanding;
 use crate::heal_seams::{
     HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
 };
+use crate::heal_rerun::{HealRerunEngine, HealRoll, MasterRoll, RerunCommit, RetryRefusal};
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
+use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
+use bongos_lanes_model::LaneRecord;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
 use crate::router_store::SUPERVISION_NAMESPACE;
@@ -48,9 +51,12 @@ impl HealStore for FakeStore {
             .collect())
     }
 
+    /// All of `ops` or none, like the writer's transaction; a lane's job commit is checked as
+    /// the lanes' own store checks it.
     fn commit(&self, ops: &[HealOp]) -> Result<(), String> {
         *self.commits.lock().unwrap() += 1;
         let mut rows = self.rows.lock().unwrap();
+        let mut next = rows.clone();
         for op in ops {
             match op {
                 HealOp::Put {
@@ -58,18 +64,58 @@ impl HealStore for FakeStore {
                     key,
                     value,
                 } => {
-                    rows.insert((namespace.to_string(), key.clone()), value.clone());
+                    next.insert((namespace.to_string(), key.clone()), value.clone());
                 }
                 HealOp::Delete { namespace, key } => {
-                    rows.remove(&(namespace.to_string(), key.clone()));
+                    next.remove(&(namespace.to_string(), key.clone()));
+                }
+                HealOp::SetJobCommit { lane, run, commit } => {
+                    let at = (LANES_NAMESPACE.to_string(), format!("{LANE_PREFIX}{lane}"));
+                    let mut record: LaneRecord = next
+                        .get(&at)
+                        .cloned()
+                        .ok_or_else(|| format!("lane {lane} has no record"))?
+                        .try_into()
+                        .map_err(|error| format!("{error}"))?;
+                    let job = record
+                        .job
+                        .as_mut()
+                        .ok_or_else(|| format!("lane {lane} runs no job"))?;
+                    if job.run_id != *run {
+                        return Err(format!(
+                            "lane {lane} runs the job of run {}, not of run {run}",
+                            job.run_id
+                        ));
+                    }
+                    job.definition_commit = Some(commit.clone());
+                    next.insert(at, toml::Value::try_from(&record).unwrap());
                 }
             }
         }
+        *rows = next;
         Ok(())
     }
 }
 
 impl FakeStore {
+    /// Writes the lanes' record of `lane`.
+    pub(crate) fn put_lane(&self, record: &LaneRecord) {
+        self.rows.lock().unwrap().insert(
+            (
+                LANES_NAMESPACE.to_string(),
+                format!("{LANE_PREFIX}{}", record.id()),
+            ),
+            toml::Value::try_from(record).unwrap(),
+        );
+    }
+
+    /// The lanes' record of `lane`.
+    pub(crate) fn lane(&self, lane: &str) -> Option<LaneRecord> {
+        self.get(LANES_NAMESPACE, &format!("{LANE_PREFIX}{lane}"))?
+            .try_into()
+            .ok()
+    }
+
     pub(crate) fn get(&self, namespace: &str, key: &str) -> Option<toml::Value> {
         self.rows
             .lock()
@@ -83,7 +129,7 @@ impl FakeStore {
             .and_then(|value| json_of(&value).map(str::to_string))
     }
 
-    fn count(&self, job: &str) -> Option<i64> {
+    pub(crate) fn count(&self, job: &str) -> Option<i64> {
         self.get(HEAL_NAMESPACE, &count_key(job))?
             .get("n")?
             .as_integer()
@@ -96,7 +142,7 @@ impl FakeStore {
         );
     }
 
-    fn alert(&self, seq: u64) -> AlertRow {
+    pub(crate) fn alert(&self, seq: u64) -> AlertRow {
         AlertRow::from_json(&self.json(SUPERVISION_NAMESPACE, &alert_key(seq)).unwrap()).unwrap()
     }
 }
@@ -110,10 +156,12 @@ impl RunFactsSource for Runs {
     }
 }
 
-struct Bounds {
+pub(crate) struct Bounds {
     enabled: Mutex<bool>,
     max_per_job: Mutex<u32>,
-    same_key_limit: Mutex<u32>,
+    pub(crate) same_key_limit: Mutex<u32>,
+    pub(crate) rerun: Mutex<bool>,
+    pub(crate) timeout_minutes: Mutex<u32>,
 }
 
 impl HealBoundsSource for Bounds {
@@ -127,6 +175,8 @@ impl HealBoundsSource for Bounds {
                     enabled: Some(*self.enabled.lock().unwrap()),
                     max_per_job: Some(*self.max_per_job.lock().unwrap()),
                     same_key_limit: Some(*self.same_key_limit.lock().unwrap()),
+                    rerun: Some(*self.rerun.lock().unwrap()),
+                    timeout_minutes: Some(*self.timeout_minutes.lock().unwrap()),
                     ..HealBounds::default()
                 },
                 ..AppHeal::default()
@@ -147,6 +197,56 @@ pub(crate) struct Recorder {
     pub(crate) cost: Mutex<f64>,
     /// A retry or revise the engine refuses, with its reason.
     pub(crate) refuse_retry: Mutex<Option<String>>,
+    /// A rerun on a fresh definition the engine refuses.
+    pub(crate) refuse_rerun: Mutex<Option<RetryRefusal>>,
+}
+
+impl HealRerunEngine for Recorder {
+    fn retry_fresh_at(
+        &self,
+        _project: &str,
+        run: &str,
+        failure_key: &str,
+        commit: &str,
+    ) -> Result<(), RetryRefusal> {
+        self.told
+            .lock()
+            .unwrap()
+            .push(format!("retry_fresh_at {run} {failure_key} {commit}"));
+        match self.refuse_rerun.lock().unwrap().clone() {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The roll coordinator's answer: the stub that allows master, unless a test sets another.
+#[derive(Default)]
+pub(crate) struct TestRoll {
+    pub(crate) master: Arc<Mutex<Option<String>>>,
+    pub(crate) answer: Mutex<Option<RerunCommit>>,
+    pub(crate) includes: Mutex<Option<bool>>,
+    /// The lanes asked about, in order.
+    pub(crate) asked: Mutex<Vec<Option<String>>>,
+}
+
+impl HealRoll for TestRoll {
+    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
+        self.asked.lock().unwrap().push(lane.map(str::to_string));
+        if let Some(answer) = self.answer.lock().unwrap().clone() {
+            return answer;
+        }
+        let master = self.master.clone();
+        MasterRoll::new(Arc::new(move |_| master.lock().unwrap().clone()))
+            .commit_for_rerun(project, lane)
+    }
+
+    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
+        self.includes
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| MasterRoll::new(Arc::new(|_| None)).includes(project, commit, landed))
+    }
 }
 
 impl HealEngine for Recorder {
@@ -234,10 +334,13 @@ impl JobHeals for Recorder {
 pub(crate) struct Fixture {
     pub(crate) store: Arc<FakeStore>,
     pub(crate) runs: Arc<Runs>,
-    bounds: Arc<Bounds>,
+    pub(crate) bounds: Arc<Bounds>,
     pub(crate) recorder: Arc<Recorder>,
-    would_heal: Arc<WouldHeal>,
+    pub(crate) would_heal: Arc<WouldHeal>,
     pub(crate) landing: Arc<FakeLanding>,
+    pub(crate) roll: Arc<TestRoll>,
+    /// The coordinator's clock.
+    pub(crate) now: Arc<Mutex<Timestamp>>,
     pub(crate) coordinator: Coordinator,
 }
 
@@ -285,17 +388,22 @@ impl Fixture {
         Self::with_start(None)
     }
 
-    fn with_start(start: Option<Arc<dyn crate::heal_seams::HealStart>>) -> Self {
+    pub(crate) fn with_start(start: Option<Arc<dyn crate::heal_seams::HealStart>>) -> Self {
         let store = Arc::new(FakeStore::default());
         let runs = Arc::new(Runs::default());
         let bounds = Arc::new(Bounds {
             enabled: Mutex::new(true),
             max_per_job: Mutex::new(3),
             same_key_limit: Mutex::new(2),
+            rerun: Mutex::new(true),
+            timeout_minutes: Mutex::new(60),
         });
         let recorder = Arc::new(Recorder::default());
         let would_heal = Arc::new(WouldHeal::default());
         let landing = Arc::new(FakeLanding::default());
+        let roll = Arc::new(TestRoll::default());
+        let now = Arc::new(Mutex::new(NOW));
+        let clock = now.clone();
         let coordinator = Coordinator::new(
             PROJECT,
             store.clone(),
@@ -311,9 +419,11 @@ impl Fixture {
                 engine: recorder.clone(),
                 copies: recorder.clone(),
                 landing: landing.clone(),
+                roll: roll.clone(),
+                rerun: recorder.clone(),
                 enabled: Arc::new(|| true),
             },
-            Arc::new(|| NOW),
+            Arc::new(move || *clock.lock().unwrap()),
         );
         Self {
             store,
@@ -322,6 +432,8 @@ impl Fixture {
             recorder,
             would_heal,
             landing,
+            roll,
+            now,
             coordinator,
         }
     }
@@ -801,6 +913,8 @@ fn nothing_happens_while_supervision_is_off() {
             engine: fixture.recorder.clone(),
             copies: fixture.recorder.clone(),
             landing: fixture.landing.clone(),
+            roll: fixture.roll.clone(),
+            rerun: fixture.recorder.clone(),
         },
         Arc::new(|| NOW),
     );
