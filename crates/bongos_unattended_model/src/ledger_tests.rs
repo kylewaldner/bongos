@@ -58,6 +58,8 @@ fn run_toml() -> RunToml {
         inputs: Vec::new(),
         attempts: Vec::new(),
         test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 
