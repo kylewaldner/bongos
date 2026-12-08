@@ -104,9 +104,15 @@ pub enum MergeRefusal {
 
 /// Whether the run branch holds nothing the task branch lacks, so merging it would change
 /// nothing (a read-only run, which makes no commit) and the run worktree `run_worktree` holds no
-/// uncommitted edit or untracked file. Any git failure answers `false`: the merge then goes on as
-/// usual.
-pub async fn nothing_to_merge(git: &Git, request: &MergeRequest, run_worktree: &Path) -> bool {
+/// uncommitted edit or untracked file besides the run's own output files `outputs` (paths
+/// relative to `run_worktree`, such as the document an explain run delivers to its task). Any git
+/// failure answers `false`: the merge then goes on as usual.
+pub async fn nothing_to_merge(
+    git: &Git,
+    request: &MergeRequest,
+    run_worktree: &Path,
+    outputs: &[PathBuf],
+) -> bool {
     let Ok(task_git_dir) = task_git_dir(&request.task_worktree, &request.run_git_dir) else {
         return false;
     };
@@ -115,18 +121,31 @@ pub async fn nothing_to_merge(git: &Git, request: &MergeRequest, run_worktree: &
         directory: &request.task_worktree,
         job: request.job,
     };
-    let merged = is_ancestor(git, worktree, &request.run_branch, &request.task_branch)
+    if !is_ancestor(git, worktree, &request.run_branch, &request.task_branch)
         .await
-        .unwrap_or(false);
+        .unwrap_or(false)
+    {
+        return false;
+    }
     let run_tree = At {
         git_dir: &request.run_git_dir,
         directory: run_worktree,
         job: true,
     };
-    if !matches!(git.is_dirty(run_tree).await, Ok(false)) {
-        return false;
+    let outputs: Vec<PathBuf> = outputs.iter().map(|path| normalized(path)).collect();
+    match git.changed_paths(run_tree).await {
+        Ok(changed) => changed
+            .iter()
+            .all(|path| outputs.contains(&normalized(path))),
+        Err(_) => false,
     }
-    merged && matches!(git.is_dirty(run_tree).await, Ok(false))
+}
+
+/// `path` without its `.` components, so `./out.md` and `out.md` compare equal.
+fn normalized(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .collect()
 }
 
 /// Merges the run branch into the task branch in the task worktree, in `request.style`.

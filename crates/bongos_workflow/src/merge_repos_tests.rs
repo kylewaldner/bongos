@@ -627,6 +627,7 @@ fn a_run_branch_with_no_commit_beyond_the_task_branch_has_nothing_to_merge() {
             &world.git,
             request,
             &app.run_tree,
+            &[],
         ))
     };
     // The run made a commit the task branch lacks: there is something to merge.
@@ -658,24 +659,39 @@ fn a_run_worktree_with_uncommitted_edits_has_something_to_merge() {
         style: crate::builtin_merge::MergeStyle::default(),
         job: false,
     };
+    let outputs = [
+        std::path::PathBuf::from("./pr-explanation.md"),
+        std::path::PathBuf::from("out/review-findings.md"),
+    ];
     let nothing = || {
         futures::executor::block_on(crate::builtin_merge::nothing_to_merge(
             &world.git,
             &request,
             &app.run_tree,
+            &outputs,
         ))
     };
     assert!(nothing());
+    // The run's own output files, at the root and in a new directory, are not edits.
+    std::fs::write(app.run_tree.join("pr-explanation.md"), "# What this does\n").unwrap();
+    std::fs::create_dir(app.run_tree.join("out")).unwrap();
+    std::fs::write(app.run_tree.join("out/review-findings.md"), "none\n").unwrap();
+    assert!(nothing());
     // An untracked file, then an edit to a tracked one: both are work the merge would lose.
-    std::fs::write(app.run_tree.join("scratch.txt"), "new").unwrap();
+    std::fs::write(app.run_tree.join("out/scratch.txt"), "new").unwrap();
     assert!(!nothing());
-    std::fs::remove_file(app.run_tree.join("scratch.txt")).unwrap();
+    std::fs::remove_file(app.run_tree.join("out/scratch.txt")).unwrap();
     assert!(nothing());
     std::fs::write(app.run_tree.join("app.txt"), "edited").unwrap();
     assert!(!nothing());
     // A run tree that is not a worktree answers false.
     assert!(!futures::executor::block_on(
-        crate::builtin_merge::nothing_to_merge(&world.git, &request, &app.run_tree.join("gone"))
+        crate::builtin_merge::nothing_to_merge(
+            &world.git,
+            &request,
+            &app.run_tree.join("gone"),
+            &outputs,
+        )
     ));
 }
 
