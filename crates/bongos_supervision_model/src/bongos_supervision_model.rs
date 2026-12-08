@@ -29,6 +29,7 @@ pub mod context;
 pub mod debounce;
 mod glob;
 pub mod heal;
+pub mod heal_export;
 pub mod heal_run;
 pub mod host_exit;
 pub mod key;
@@ -54,6 +55,9 @@ mod compat_tests;
 #[cfg(test)]
 #[path = "context_tests.rs"]
 mod context_tests;
+#[cfg(test)]
+#[path = "heal_export_tests.rs"]
+mod heal_export_tests;
 #[cfg(test)]
 #[path = "heal_run_tests.rs"]
 mod heal_run_tests;
