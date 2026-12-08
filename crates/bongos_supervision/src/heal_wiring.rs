@@ -1401,9 +1401,10 @@ impl HealLandingSeam for RepoLanding {
 }
 
 /// The `heal-check` work over the project: the heal run's working copy, the protected section
-/// and compatibility declaration of master, the commit of the copy. The healed workflow's tests
-/// are not run by the check: `workflow: run tests` has no entry a check can call, so the change is
-/// reported untested (and its review raised a tier).
+/// and compatibility declaration of master, the commit of the copy, and the healed workflow's
+/// tests, run in test mode on the copy's commit through the runner `workflow: run tests` uses
+/// ([`crate::run_tests`]), live cases skipped. A workflow with no `tests/` folder, or whose cases
+/// all lack a verdict, is reported untested (and its review raised a tier).
 pub struct RepoHealCheck(pub Arc<HealContext>);
 
 impl RepoHealCheck {
@@ -1508,10 +1509,59 @@ impl HealCheckWork for RepoHealCheck {
         })
     }
 
-    fn tests(&self, _run: &str, _copy: &Path, _commit: &str, _dir: &str) -> TestsReport {
-        TestsReport::Untested
+    fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
+        let definition_dir = copy
+            .join(DEFINITIONS_DIR)
+            .join(crate::heal_starter::WORKFLOWS_DIR)
+            .join(dir);
+        if !definition_dir
+            .join(bongos_workflow::workflow_tests::TESTS_DIR)
+            .is_dir()
+        {
+            return TestsReport::Untested;
+        }
+        let no_verdict = |why: String| {
+            TestsReport::Cases(vec![bongos_supervision_model::heal_run::CaseReport {
+                name: dir.to_string(),
+                verdict: bongos_supervision_model::heal_run::CaseVerdict::NoVerdict,
+                why,
+                refusals: Vec::new(),
+            }])
+        };
+        let project = match self.project_of(run) {
+            Ok((project, _)) => project,
+            Err(why) => return no_verdict(why),
+        };
+        // The bench is made on the main thread; the cases run here, on the check's own thread.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let commit = commit.to_string();
+        self.0.queue().run(move |cx| {
+            let made = crate::run_tests::TestsTarget::read(
+                &definition_dir,
+                project,
+                Some(commit),
+                &crate::run_tests::engine_dirs(cx),
+            )
+            .and_then(|target| {
+                crate::run_tests::bench_for(&target, StartedBy::Healer, cx)
+                    .map(|bench| (target, bench))
+            });
+            sender.send(made).ok();
+        });
+        let (target, mut bench) = match receiver.recv_timeout(BENCH_TIMEOUT) {
+            Ok(Ok(made)) => made,
+            Ok(Err(why)) => return no_verdict(why),
+            Err(_) => return no_verdict("the app did not make a test bench".to_string()),
+        };
+        match crate::run_tests::run_all(&mut bench, &target, StartedBy::Healer, true) {
+            Ok(results) => crate::run_tests::tests_report(results.as_deref()),
+            Err(why) => no_verdict(why),
+        }
     }
 }
+
+/// How long a heal's check waits for the main thread to make its test bench.
+const BENCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Installs the heal wiring: the hub's coordinator factory over the held projects, the run and
 /// landing events, and the wall-time timer. Once per process; the participant's router asks the

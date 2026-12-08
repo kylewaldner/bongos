@@ -174,6 +174,11 @@ fn dump_dir(cx: &App) -> PathBuf {
         .map_or_else(|| paths::logs_dir().clone(), |dir| dir.0.clone())
 }
 
+/// Writes `text` to `file` in the dump folder (the logs folder unless a test set [`DumpDir`]).
+pub fn write_dump(text: &str, file: &str, cx: &App) -> anyhow::Result<PathBuf> {
+    write(text, &dump_dir(cx), file)
+}
+
 fn write_and_say(text: &str, file: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     let message = match write(text, &dump_dir(cx), file) {
         Ok(path) => format!("Wrote {}", path.display()),

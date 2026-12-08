@@ -54,9 +54,16 @@ pub fn test_mode_rule_text(project: Option<&str>) -> Result<String, String> {
 }
 
 /// Registers the test-mode rules (the shipped ones plus `project`'s) with the workflow crate.
-/// Does nothing while `supervision.enabled` is off.
+/// While `supervision.enabled` is off it registers none and clears any registered before, so no
+/// test run starts or goes on.
 pub fn register_test_mode_rules(project: Option<&str>, cx: &mut App) -> Result<(), String> {
     if !SupervisionSettings::get_global(cx).enabled {
+        if cx.has_global::<TestModeRules>() && !TestModeRules::rules(cx).is_empty() {
+            TestModeRules::set("", cx).map_err(|problems| {
+                let words: Vec<String> = problems.into_iter().map(|p| p.message).collect();
+                words.join("; ")
+            })?;
+        }
         return Ok(());
     }
     let text = test_mode_rule_text(project)?;
@@ -64,6 +71,42 @@ pub fn register_test_mode_rules(project: Option<&str>, cx: &mut App) -> Result<(
         let words: Vec<String> = problems.into_iter().map(|p| p.message).collect();
         words.join("; ")
     })
+}
+
+/// The project's own test-mode rules: `policy/test-mode.toml` in the definitions of the first
+/// open project repository that has one.
+fn project_rule_text(cx: &App) -> Option<String> {
+    bongos_work::OpenProjectRepos::listed(cx)
+        .iter()
+        .find_map(|loaded| {
+            let file = loaded
+                .repo()
+                .location()
+                .repository
+                .join(bongos_project_repo_model::layout::DEFINITIONS_DIR)
+                .join("policy")
+                .join("test-mode.toml");
+            std::fs::read_to_string(file).ok()
+        })
+}
+
+/// Registers the test-mode rules now and again whenever the settings change, so a test run,
+/// which is refused while no rules are loaded, can start while supervision is on and not while it
+/// is off. A project file that
+/// does not parse is logged and the shipped rules alone are registered.
+pub fn install(cx: &mut App) {
+    fn register(cx: &mut App) {
+        let project = project_rule_text(cx);
+        if let Err(problem) = register_test_mode_rules(project.as_deref(), cx) {
+            log::warn!("supervision: the project's test-mode rules are not used: {problem}");
+            if let Err(problem) = register_test_mode_rules(None, cx) {
+                log::error!("supervision: the shipped test-mode rules do not load: {problem}");
+            }
+        }
+    }
+    register(cx);
+    cx.observe_global::<settings::SettingsStore>(register)
+        .detach();
 }
 
 /// What `workflow: run tests` is about to do for one workflow.

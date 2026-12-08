@@ -45,6 +45,7 @@ pub mod roll_rollout;
 pub mod roll_wiring;
 pub mod router_seams;
 pub mod router_store;
+pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
 pub mod snapshot_writer;
@@ -124,6 +125,8 @@ mod roll_coordinator_tests;
 mod roll_mark_tests;
 #[cfg(test)]
 mod roll_rollout_tests;
+#[cfg(test)]
+mod run_tests_tests;
 #[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
@@ -251,6 +254,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
     heal_command::install(cx);
     progress_input::register(cx);
+    test_mode::install(cx);
     (check, switch)
 }
 
