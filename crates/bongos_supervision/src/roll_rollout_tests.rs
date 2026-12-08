@@ -1,16 +1,18 @@
-//! The stop-first rollout over the bench of the roll coordinator's tests: three lanes of feature
-//! 48's dispatcher, a fake run engine, a real state writer and an injected clock. Every step waits
-//! on events; nothing sleeps.
+//! The stop-first rollout over the bench of the roll coordinator's tests: three lanes of the lanes
+//! crate's dispatcher, a fake run engine, a real state writer and an injected clock. Every step
+//! waits on events; nothing sleeps.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 
-use bongos_lanes::{DispatcherRecord, JobCommit, LaneEvent, Lanes};
-use bongos_lanes_model::LaneState;
+use bongos_lanes::{DispatcherRecord, JobCommit, JobEngine as _, LaneEvent, Lanes, RecordedBound};
+use bongos_lanes_model::{LaneState, PickBound, TaskId};
+use bongos_project_repo::{ClientKind, PeerIdentity, peer_identity};
 use bongos_supervision_model::roll::{
-    CommitAt, NO_LANE_RUNNING, RerunRow, Restart, StopRow, StopState, WAITING_FOR_A_HELD_JOB,
-    rerun_key,
+    CommitAt, NO_LANE_RUNNING, RerunRow, Restart, RestartBound, StopRow, StopState,
+    WAITING_FOR_A_HELD_JOB, rerun_key,
 };
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::{Author, PersonAtKeyboard};
@@ -22,7 +24,7 @@ use tempfile::TempDir;
 use crate::heal_seams::RunFacts;
 use crate::heal_store::HealOp;
 use crate::roll_coordinator_tests::{
-    Bench, DEFINITION, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
+    Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
 };
 use crate::roll_rollout::{
     AGREE_NEEDS_A_WINDOW, Agreement, LanesRollout, RolloutLanes, install_rollout,
@@ -115,7 +117,16 @@ fn keyboard() -> WorkContext {
 /// The command-line client: it claims a person but holds no keyboard marker.
 fn cli() -> WorkContext {
     let claimed: Author = serde_json::from_str(r#"{"kind":"person","name":"kim"}"#).unwrap();
-    WorkContext::new("cli", bongos_work_model::now()).with_author(claimed)
+    WorkContext::new("cli", at_now()).with_author(claimed)
+}
+
+/// The bench clock's `NOW` as a command time.
+fn at_now() -> bongos_work_model::Timestamp {
+    chrono::DateTime::from_timestamp_millis(NOW)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        .parse()
+        .unwrap()
 }
 
 fn only_stop(roll: &Roll) -> StopRow {
@@ -288,6 +299,100 @@ fn an_agreement_from_the_cli_is_refused_and_the_ask_stays() {
     );
 }
 
+/// The identity of a client of this process over a socket pair, as it says it is `client`.
+fn peer(client: ClientKind) -> PeerIdentity {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    peer_identity(&ours, client).unwrap()
+}
+
+#[test]
+fn an_agreement_from_a_trusted_window_client_agrees() {
+    let root = TempDir::new().unwrap();
+    let roll = bare_roll(&root, 3);
+    roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
+    roll.coordinator.verified_commit_changed().unwrap();
+    let window = peer(ClientKind::Window);
+    assert!(window.may_attest_person(), "{window:?}");
+
+    let row = roll
+        .coordinator
+        .agree(
+            2,
+            Agreement::Client {
+                person: "kim",
+                peer: &window,
+            },
+        )
+        .unwrap();
+    assert_eq!(row.agreed_by(), Some("kim"));
+    assert!(matches!(only_stop(&roll).state, StopState::Agreed { .. }));
+}
+
+#[test]
+fn an_agreement_from_an_untrusted_client_is_refused() {
+    let root = TempDir::new().unwrap();
+    let roll = bare_roll(&root, 3);
+    roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
+    roll.coordinator.verified_commit_changed().unwrap();
+    let cli = peer(ClientKind::Cli);
+    let window = peer(ClientKind::Window);
+
+    for (person, peer) in [("kim", &cli), ("  ", &window)] {
+        assert_eq!(
+            roll.coordinator
+                .agree(2, Agreement::Client { person, peer }),
+            Err(AGREE_NEEDS_A_WINDOW.to_string()),
+            "{person:?} {peer:?}"
+        );
+    }
+    assert_eq!(only_stop(&roll).state, StopState::Asked);
+}
+
+#[gpui::test]
+async fn the_restart_keeps_the_stopped_dispatchers_bound_and_unattended_choice(
+    cx: &mut TestAppContext,
+) {
+    let counts = Counts::default();
+    let mut bench = Bench::new(cx);
+    bench
+        .start_with(
+            Some(PickBound::Until(TaskId("i".to_string()))),
+            Some(true),
+            cx,
+        )
+        .await;
+    let _rollout = install(&bench.roll, counted(&bench.lanes, &counts), cx);
+    bench.land(&[(LANE_TABLE, Some("a"), "b")], "", "", cx);
+    bench
+        .roll
+        .coordinator
+        .agree(2, Agreement::Keyboard(&mut keyboard()))
+        .unwrap();
+    cx.run_until_parked();
+    for lane in LANES {
+        bench.end(lane, RunStatus::Succeeded, cx);
+    }
+
+    let row = only_stop(&bench.roll);
+    assert_eq!(row.state, StopState::Applied);
+    let restart = row.restart.unwrap();
+    assert_eq!(restart.bound, Some(RestartBound::Until("i".to_string())));
+    assert_eq!(restart.unattended, Some(true));
+    assert!(restart.restarted);
+    assert_eq!(counts.starts.get(), 1);
+    let record = bench
+        .writer
+        .transact(bongos_lanes::dispatcher_record)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.ended, None, "the restarted dispatcher runs");
+    assert_eq!(
+        record.bound,
+        Some(RecordedBound::Until(TaskId("i".to_string())))
+    );
+    assert_eq!(record.unattended.map(|choice| choice.value), Some(true));
+}
+
 #[gpui::test]
 async fn apply_with_automatic_off_moves_the_applied_commit_to_master(cx: &mut TestAppContext) {
     let mut bench = Bench::new(cx);
@@ -447,14 +552,31 @@ async fn the_ask_is_written_once_and_a_half_done_rollout_resumes_without_a_secon
 }
 
 #[gpui::test]
-async fn a_halted_lanes_failed_run_holds_the_rollout_until_it_ends(cx: &mut TestAppContext) {
+async fn a_lane_halted_by_a_failed_run_stays_halted_through_the_rollout_and_its_run_reruns(
+    cx: &mut TestAppContext,
+) {
     let counts = Counts::default();
     let mut bench = Bench::new(cx);
     bench.start(cx).await;
     let _rollout = install(&bench.roll, counted(&bench.lanes, &counts), cx);
+    let (run, _, _) = bench.job_of("build-3");
     bench.end("build-3", RunStatus::Failed, cx);
     assert_eq!(lane_state(&bench, "build-3"), LaneState::Halted);
+    let halted = task_of(&bench, "build-3");
+    assert!(halted.is_some());
+    // The heal's fix for the failure is a stop-first change; its run waits for the rollout.
     let c2 = bench.land(&[(LANE_TABLE, Some("a"), "b")], "", "", cx);
+    put_rerun(&bench.roll, &run, &c2);
+    bench.roll.runs.facts.lock().unwrap().insert(
+        run.clone(),
+        RunFacts {
+            workflow: "w".into(),
+            status: Some(RunStatus::Failed),
+            lane: Some("build-3".to_string()),
+            ..RunFacts::default()
+        },
+    );
+
     bench
         .roll
         .coordinator
@@ -462,24 +584,89 @@ async fn a_halted_lanes_failed_run_holds_the_rollout_until_it_ends(cx: &mut Test
         .unwrap();
     cx.run_until_parked();
     bench.end("build-1", RunStatus::Succeeded, cx);
+    assert_eq!(counts.starts.get(), 0, "build-2 still runs its job");
     bench.end("build-2", RunStatus::Succeeded, cx);
-    // The lanes' dispatcher waits for the halted lane's hooked run before its run ends.
-    let row = only_stop(&bench.roll);
-    assert!(matches!(row.state, StopState::Agreed { .. }), "{row:?}");
-    assert_eq!(row.note, WAITING_FOR_A_HELD_JOB);
-    assert_eq!(counts.starts.get(), 0);
 
-    // A person cancels it: the dispatcher's run ends and the rollout completes.
-    bench.end("build-3", RunStatus::Cancelled, cx);
-    assert_eq!(only_stop(&bench.roll).state, StopState::Applied);
-    assert_eq!(counts.starts.get(), 1);
+    // The halted lane's failed run does not hold the rollout.
+    let row = only_stop(&bench.roll);
+    assert_eq!(row.state, StopState::Applied);
+    assert_eq!(counts.starts.get(), 1, "the dispatcher starts again once");
     assert_eq!(
         bench.lanes.status().unwrap().table_commit.as_deref(),
         Some(c2.as_str())
+    );
+    // The halted lane keeps its state, task and job through the restart.
+    assert_eq!(lane_state(&bench, "build-3"), LaneState::Halted);
+    assert_eq!(task_of(&bench, "build-3"), halted);
+    assert_eq!(bench.job_of("build-3").0, run);
+    assert_eq!(bench.engine.run_status(&run), Some(RunStatus::Failed));
+    // Its run, still failed, is rerun on the fix.
+    assert!(rerun_rows(&bench.roll).is_empty(), "the row is gone");
+    assert_eq!(
+        *bench.roll.runs.reruns.lock().unwrap(),
+        [(run.clone(), c2.clone())]
+    );
+    let notes = bench.roll.runs.notes.lock().unwrap().clone();
+    assert_eq!(
+        notes,
+        [(run, format!("rerun after rollout: rerun on {c2}"))]
     );
     assert_eq!(
         bench.engine.cancels.get(),
         0,
         "the rollout cancelled nothing"
     );
+}
+
+#[test]
+fn a_waiting_rollout_notes_its_ask_and_tells_a_person_once() {
+    let root = TempDir::new().unwrap();
+    let roll = bare_roll(&root, 3);
+    roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
+    roll.coordinator.verified_commit_changed().unwrap();
+
+    for _ in 0..2 {
+        roll.coordinator.waiting(2, WAITING_FOR_A_HELD_JOB).unwrap();
+    }
+
+    assert_eq!(only_stop(&roll).note, WAITING_FOR_A_HELD_JOB);
+    let waits = roll.runs.waits.lock().unwrap().clone();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(waits[0].note, WAITING_FOR_A_HELD_JOB);
+}
+
+#[gpui::test]
+async fn a_refused_rerun_keeps_its_row_for_the_next_rollout(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let (roll, _rollout) = no_dispatcher(&root, cx);
+    roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
+    roll.coordinator.verified_commit_changed().unwrap();
+    put_rerun(&roll, "r-refused", "c2");
+    set_status(&roll, "r-refused", RunStatus::Failed);
+    *roll.runs.refuse.lock().unwrap() = true;
+
+    roll.coordinator
+        .agree(2, Agreement::Keyboard(&mut keyboard()))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(only_stop(&roll).state, StopState::Applied);
+    let rows = rerun_rows(&roll);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("r-refused"),
+        "the row stays: {rows:?}"
+    );
+    let notes = roll.runs.notes.lock().unwrap().clone();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].1.starts_with("rerun after rollout: refused: "),
+        "{notes:?}"
+    );
+
+    // The next pass reruns it and the row goes.
+    *roll.runs.refuse.lock().unwrap() = false;
+    assert_eq!(
+        roll.coordinator.rerun_after_rollout().unwrap(),
+        ["r-refused"]
+    );
+    assert!(rerun_rows(&roll).is_empty());
 }

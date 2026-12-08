@@ -1,6 +1,6 @@
-//! Per-lane pickup: three lanes of feature 48's dispatcher over a test host and a fake run engine,
-//! the roll coordinator as their definition policy and job hook over a real state writer in a
-//! temporary directory, a fake master and an injected clock. Nothing sleeps.
+//! Per-lane pickup: three lanes of the lanes crate's dispatcher over a test host and a fake run
+//! engine, the roll coordinator as their definition policy and job hook over a real state writer
+//! in a temporary directory, a fake master and an injected clock. Nothing sleeps.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,10 +130,14 @@ pub(crate) struct FakeRuns {
     alerts: Mutex<Vec<(String, String, String)>>,
     /// The asks a person was told of.
     pub(crate) asks: Mutex<Vec<StopRow>>,
+    /// The waits of agreed asks a person was told of.
+    pub(crate) waits: Mutex<Vec<StopRow>>,
     /// The rerun notes: (run, note).
     pub(crate) notes: Mutex<Vec<(String, String)>>,
     /// The reruns: (run, commit).
     pub(crate) reruns: Mutex<Vec<(String, String)>>,
+    /// Every rerun is refused while set.
+    pub(crate) refuse: Mutex<bool>,
     /// The live hand-started runs.
     pub(crate) hand_started: Mutex<Vec<String>>,
 }
@@ -148,6 +152,10 @@ impl RollNotices for FakeRuns {
             .lock()
             .unwrap()
             .push((row.run.clone(), note.to_string()));
+    }
+
+    fn waiting(&self, _project: &str, row: &StopRow) {
+        self.waits.lock().unwrap().push(row.clone());
     }
 }
 
@@ -165,6 +173,12 @@ impl HealRerunEngine for FakeRuns {
         _failure_key: &str,
         commit: &str,
     ) -> Result<(), RetryRefusal> {
+        if *self.refuse.lock().unwrap() {
+            return Err(RetryRefusal {
+                reason: format!("{run} is refused in this test"),
+                restart: false,
+            });
+        }
         self.reruns
             .lock()
             .unwrap()
@@ -558,10 +572,20 @@ impl Bench {
     }
 
     pub(crate) async fn start(&mut self, cx: &mut TestAppContext) {
+        self.start_with(None, None, cx).await;
+    }
+
+    /// Starts the lanes with `bound` and the unattended choice `unattended`.
+    pub(crate) async fn start_with(
+        &mut self,
+        bound: Option<bongos_lanes_model::PickBound>,
+        unattended: Option<bool>,
+        cx: &mut TestAppContext,
+    ) {
         let request = StartLanes {
-            bound: None,
+            bound,
             max_jobs: None,
-            unattended: None,
+            unattended,
             by: Author::Person("kim".to_string()),
         };
         let task = cx.update(|cx| self.lanes.start(request, cx));

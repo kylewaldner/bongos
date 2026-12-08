@@ -42,9 +42,10 @@ pub const APPLIED_UPTO_KEY: &str = "applied_upto";
 pub const STOP_PREFIX: &str = "stop/";
 /// The note of a stop-first change applied while no dispatcher ran.
 pub const NO_LANE_RUNNING: &str = "no lane is running; the next start takes it";
-/// The note of an agreed ask whose lanes are at rest while the dispatcher still waits for a job
-/// (a halted lane's run) to end before its run ends.
-pub const WAITING_FOR_A_HELD_JOB: &str = "every lane is at rest; the dispatcher waits for a halted lane's run to end (cancel or retry it)";
+/// The note of an agreed ask whose lanes are at rest while the dispatcher still waits for a lane
+/// job's hooks to finish before its run ends.
+pub const WAITING_FOR_A_HELD_JOB: &str =
+    "every lane is at rest; the dispatcher waits for a lane job's hooks to finish before it stops";
 /// What the view offers on an ask that is not agreed yet.
 pub const STOP_AND_RESTART: &str = "Stop and restart";
 pub const NOT_NOW: &str = "Not now";

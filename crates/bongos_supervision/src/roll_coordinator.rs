@@ -126,6 +126,8 @@ pub trait RollNotices: Send + Sync {
     /// The rollout handled the rerun row `row` of a heal: `note` is
     /// "rerun after rollout: <outcome>".
     fn rerun_note(&self, project: &str, row: &RerunRow, note: &str);
+    /// The rollout of the agreed ask `row` waits: its `note` says why. Called once per wait.
+    fn waiting(&self, project: &str, row: &StopRow);
 }
 
 /// The live runs of a project no lane started, which a stop of every lane does not touch.
@@ -632,15 +634,23 @@ impl RollCoordinator {
         self.store.commit(&ops)
     }
 
-    /// Sets the note of the ask of `seq`.
-    pub(crate) fn note(&self, seq: u64, note: &str) -> Result<(), String> {
-        let _guard = self.guard();
-        let rows = Rows::load(self.store.as_ref())?;
-        let Some(mut row) = rows.stops.get(&seq).cloned() else {
-            return Ok(());
+    /// Sets the note of the ask of `seq` to why its rollout waits, and tells a person once.
+    pub(crate) fn waiting(&self, seq: u64, note: &str) -> Result<(), String> {
+        let row = {
+            let _guard = self.guard();
+            let rows = Rows::load(self.store.as_ref())?;
+            let Some(mut row) = rows.stops.get(&seq).cloned() else {
+                return Ok(());
+            };
+            if row.note == note {
+                return Ok(());
+            }
+            row.note = note.to_string();
+            self.store.commit(&[put(stop_key(seq), &row)])?;
+            row
         };
-        row.note = note.to_string();
-        self.store.commit(&[put(stop_key(seq), &row)])
+        self.seams.notices.waiting(&self.project, &row);
+        Ok(())
     }
 
     /// The dispatcher of the rollout of `seq` started again.
@@ -659,11 +669,17 @@ impl RollCoordinator {
     /// After a rollout: each `rerun/<run id>` row whose run is still Failed is rerun on the
     /// commit its lane may take now, and its heal gets "rerun after rollout: <outcome>"; one whose
     /// run is no longer Failed (cancelled, restarted) is skipped. Each row is deleted once it is
-    /// rerun or skipped, so a crash resumes where it stopped. The runs rerun.
+    /// rerun or skipped, so a crash resumes where it stopped; a row whose rerun the engine refused,
+    /// or whose lane may not take the fix yet, stays for the next rollout. The runs rerun.
     pub fn rerun_after_rollout(&self) -> Result<Vec<String>, String> {
         if !self.enabled() {
             return Ok(Vec::new());
         }
+        let master = self.seams.repo.master();
+        if let Some(master) = &master {
+            self.ensure_classified(master);
+        }
+        let _guard = self.guard();
         let reruns = Rows::load(self.store.as_ref())?.reruns;
         let mut rerun = Vec::new();
         for row in reruns {
@@ -681,8 +697,19 @@ impl RollCoordinator {
                 continue;
             }
             let lane = facts.and_then(|facts| facts.lane);
-            let outcome = match self.commit_for_rerun(&self.project, lane.as_deref()) {
-                RerunCommit::Use(commit) if self.includes(&self.project, &commit, &row.commit) => {
+            let decision = match (&master, &lane) {
+                (None, _) => RerunCommit::Wait("the project's master commit cannot be read".into()),
+                (Some(master), None) => RerunCommit::Use(master.clone()),
+                (Some(master), Some(lane)) => self.rerun_commit_locked(lane, master),
+            };
+            let includes = |commit: &str| {
+                Rows::load(self.store.as_ref())
+                    .ok()
+                    .and_then(|rows| includes_in(&rows, commit, &row.commit))
+                    .unwrap_or(false)
+            };
+            let outcome = match decision {
+                RerunCommit::Use(commit) if includes(&commit) => {
                     match self.seams.rerun.retry_fresh_at(
                         &self.project,
                         &row.run,
@@ -702,7 +729,19 @@ impl RollCoordinator {
                             rerun.push(row.run.clone());
                             format!("rerun on {commit}")
                         }
-                        Err(refusal) => format!("refused: {}", refusal.reason),
+                        Err(refusal) => {
+                            // Kept: the next rollout tries it again.
+                            self.seams.notices.rerun_note(
+                                &self.project,
+                                &row,
+                                &format!(
+                                    "rerun after rollout: refused: {}; tried again at the next \
+                                     rollout",
+                                    refusal.reason
+                                ),
+                            );
+                            continue;
+                        }
                     }
                 }
                 RerunCommit::Use(commit) => {
@@ -1051,6 +1090,42 @@ impl HealRoll for RollCoordinator {
         }
         self.ensure_classified(&master);
         let _guard = self.guard();
+        self.rerun_commit_locked(lane, &master)
+    }
+
+    fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
+        if let Some(includes) = Rows::load(self.store.as_ref())
+            .ok()
+            .and_then(|rows| includes_in(&rows, commit, landed))
+        {
+            return includes;
+        }
+        if let Err(error) = self.reconcile() {
+            log::error!(
+                "supervision: classifying the changes of {}: {error}",
+                self.project
+            );
+        }
+        Rows::load(self.store.as_ref())
+            .ok()
+            .and_then(|rows| includes_in(&rows, commit, landed))
+            .unwrap_or(false)
+    }
+}
+
+/// Whether `commit` is `landed` or comes after it, when `rows` know both.
+fn includes_in(rows: &Rows, commit: &str, landed: &str) -> Option<bool> {
+    if commit == landed {
+        return Some(true);
+    }
+    rows.point_of(commit)
+        .zip(rows.point_of(landed))
+        .map(|(commit, landed)| commit.seq >= landed.seq)
+}
+
+impl RollCoordinator {
+    /// [`HealRoll::commit_for_rerun`] of `lane` with `master` classified, under the guard.
+    fn rerun_commit_locked(&self, lane: &str, master: &str) -> RerunCommit {
         let rows = match Rows::load(self.store.as_ref()) {
             Ok(rows) => rows,
             Err(error) => {
@@ -1062,8 +1137,7 @@ impl HealRoll for RollCoordinator {
             .get(lane)
             .and_then(|row| rows.point_of(&row.commit));
         let stop_first = agreed_stop_first(&rows.stops);
-        let decision = match self.input(&rows, Some(lane), lane_commit, &master, &stop_first, true)
-        {
+        let decision = match self.input(&rows, Some(lane), lane_commit, master, &stop_first, true) {
             Ok(input) => pickup::decide(&input),
             Err(reason) => return RerunCommit::Wait(reason),
         };
@@ -1080,33 +1154,6 @@ impl HealRoll for RollCoordinator {
             }
             Answer::Wait(reason) | Answer::StopFirst(reason) => RerunCommit::Wait(reason),
         }
-    }
-
-    fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
-        if commit == landed {
-            return true;
-        }
-        let seqs = |rows: &Rows| {
-            rows.point_of(commit)
-                .zip(rows.point_of(landed))
-                .map(|(commit, landed)| commit.seq >= landed.seq)
-        };
-        let known = Rows::load(self.store.as_ref())
-            .ok()
-            .and_then(|rows| seqs(&rows));
-        if let Some(includes) = known {
-            return includes;
-        }
-        if let Err(error) = self.reconcile() {
-            log::error!(
-                "supervision: classifying the changes of {}: {error}",
-                self.project
-            );
-        }
-        Rows::load(self.store.as_ref())
-            .ok()
-            .and_then(|rows| seqs(&rows))
-            .unwrap_or(false)
     }
 }
 

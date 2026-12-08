@@ -26,8 +26,7 @@ use bongos_lanes::{
 use bongos_lanes_model::{Author as LaneAuthor, LaneState, PickBound, TaskId};
 use bongos_project_repo::{PeerIdentity, StateWriter};
 use bongos_supervision_model::roll::{
-    NO_LANE_RUNNING, NOT_NOW, RerunRow, Restart, RestartBound, STOP_AND_RESTART, StopRow,
-    WAITING_FOR_A_HELD_JOB,
+    NO_LANE_RUNNING, RerunRow, Restart, RestartBound, StopRow, WAITING_FOR_A_HELD_JOB,
 };
 use bongos_work_model::AuthorKind;
 use bongos_work_model::commands::Context as WorkContext;
@@ -270,8 +269,8 @@ async fn step(
                         cx.update(|cx| lanes.stop_all(&by, cx))?;
                         continue;
                     }
-                    if lanes.at_rest()? && row.note != WAITING_FOR_A_HELD_JOB {
-                        coordinator.note(row.seq, WAITING_FOR_A_HELD_JOB)?;
+                    if lanes.at_rest()? {
+                        coordinator.waiting(row.seq, WAITING_FOR_A_HELD_JOB)?;
                     }
                     return Ok(rolled);
                 }
@@ -308,6 +307,14 @@ impl RollNotices for LogNotices {
             row.heal_id
         );
     }
+
+    fn waiting(&self, project: &str, row: &StopRow) {
+        log::info!(
+            "supervision: {project}: the stop for change {} waits: {}",
+            row.seq,
+            row.note
+        );
+    }
 }
 
 /// The inbox's source and kind of an ask.
@@ -327,7 +334,7 @@ pub fn ask_item(project: &str, row: &StopRow) -> Item {
         "Change {} ({}) needs every lane stopped before it applies: {}\n\
          Until a person agrees every lane keeps taking jobs on the commit before it.\n\
          A stop lets each running lane finish its job; no job is killed.\n\
-         Choose \"{STOP_AND_RESTART}\" or \"{NOT_NOW}\" in the rollout view.\n",
+         A person agrees to the stop from a bongos window.\n",
         row.seq, row.commit, row.reason
     );
     if !row.hand_started.is_empty() {
@@ -389,5 +396,9 @@ impl RollNotices for InboxNotices {
 
     fn rerun_note(&self, project: &str, row: &RerunRow, note: &str) {
         LogNotices.rerun_note(project, row, note);
+    }
+
+    fn waiting(&self, project: &str, row: &StopRow) {
+        LogNotices.waiting(project, row);
     }
 }
