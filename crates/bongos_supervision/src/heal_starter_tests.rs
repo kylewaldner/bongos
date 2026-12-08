@@ -44,6 +44,8 @@ struct Fakes {
     authors: Mutex<Vec<Author>>,
     brief_input: Mutex<BriefInput>,
     files: Mutex<Vec<(String, String, String)>>,
+    override_from: Mutex<Option<PathBuf>>,
+    root: Mutex<Option<PathBuf>>,
 }
 
 impl Fakes {
@@ -60,6 +62,8 @@ impl Fakes {
             authors: Mutex::new(Vec::new()),
             brief_input: Mutex::new(BriefInput::default()),
             files: Mutex::new(Vec::new()),
+            override_from: Mutex::new(None),
+            root: Mutex::new(None),
         })
     }
 
@@ -108,6 +112,9 @@ impl HealBriefs for Fakes {
 impl HealWorkingCopies for Fakes {
     fn create(&self, _project: &str, name: &str, author: &Author) -> Result<PathBuf, String> {
         self.authors.lock().unwrap().push(author.clone());
+        if let Some(root) = self.root.lock().unwrap().clone() {
+            return Ok(root.join(name));
+        }
         Ok(PathBuf::from(format!("/copies/{name}")))
     }
 
@@ -152,6 +159,7 @@ impl HealFailures for Fakes {
         HealFailure {
             text: "node work failed".into(),
             program_node: *self.program_node.lock().unwrap(),
+            override_from: self.override_from.lock().unwrap().clone(),
         }
     }
 }
@@ -184,6 +192,8 @@ fn heal() -> ActiveHeal {
         of: 3,
         class: None,
         edit_by: None,
+        cause: None,
+        landing: None,
     }
 }
 
@@ -310,6 +320,7 @@ fn brief_input() -> BriefInput {
             class: "task".into(),
             cause: "a flaky tool".into(),
             cost_usd: 0.25,
+            ..HealLogRow::default()
         }],
         failure: BriefFailure {
             class: "definition".into(),
@@ -363,4 +374,54 @@ fn heal_starter_marks_a_heal_a_person_allowed_to_edit() {
     let brief = fakes.starter().brief("p", &allowed);
     assert!(brief.contains("class: definition (by ada)"), "{brief}");
     assert!(!fakes.starter().brief("p", &heal()).contains("(by "));
+}
+
+#[test]
+fn heal_starter_copies_a_shipped_definition_into_the_copy_as_a_project_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let shipped = temp.path().join("shipped").join("build");
+    std::fs::create_dir_all(shipped.join("tests")).unwrap();
+    std::fs::write(shipped.join("workflow.toml"), "name = \"build\"\n").unwrap();
+    std::fs::write(
+        shipped.join("tests").join("one.toml"),
+        "description = \"x\"\n",
+    )
+    .unwrap();
+    let fakes = Fakes::new(Some(TABLE));
+    *fakes.root.lock().unwrap() = Some(temp.path().join("copies"));
+    *fakes.override_from.lock().unwrap() = Some(shipped.clone());
+    start_one(&fakes);
+    let copied = temp
+        .path()
+        .join("copies/heal-1/definitions/workflows/build");
+    assert_eq!(
+        std::fs::read_to_string(copied.join("workflow.toml")).unwrap(),
+        "name = \"build\"\n"
+    );
+    assert!(copied.join("tests/one.toml").is_file());
+
+    // A project that already overrides the definition keeps its own files.
+    std::fs::write(copied.join("workflow.toml"), "name = \"mine\"\n").unwrap();
+    assert_eq!(
+        copy_as_override(&shipped, &temp.path().join("copies/heal-1")),
+        Ok(None)
+    );
+    assert_eq!(
+        std::fs::read_to_string(copied.join("workflow.toml")).unwrap(),
+        "name = \"mine\"\n"
+    );
+}
+
+#[test]
+fn heal_starter_raised_review_is_one_tier_up_never_above_the_ceiling() {
+    let fakes = Fakes::new(Some(TABLE));
+    fakes.limits.lock().unwrap().fix_tier = Some("light".into());
+    fakes.bounds.lock().unwrap().review_tier = Some("standard".into());
+    let request = start_one(&fakes);
+    assert_eq!(tier_of(&request, "review"), "standard");
+    assert_eq!(tier_of(&request, "review_raised"), "review");
+    let ceiling = format!("ceiling = \"standard\"\n{TABLE}");
+    *fakes.table.lock().unwrap() = Some(RoutingTable::parse(&ceiling).unwrap());
+    let request = start_one(&fakes);
+    assert_eq!(tier_of(&request, "review_raised"), "standard");
 }
