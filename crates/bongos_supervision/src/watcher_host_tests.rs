@@ -615,6 +615,155 @@ fn a_torn_last_line_is_cut_at_start_and_no_later_line_is_lost() {
 }
 
 #[test]
+fn a_line_the_host_notified_says_so_in_the_log() {
+    let fixture = Fixture::new();
+    let mut quiet = snapshot(T0);
+    quiet.live = false;
+    quiet.queues_exhausted.push(QueueExhausted {
+        queue: "nightly".to_string(),
+        item: "item-3".to_string(),
+        at: T0,
+    });
+    fixture.write_snapshot(&quiet);
+    fixture.writer_alive.set(false);
+    fixture.start().pass(T0).expect("a pass");
+    let lines = fixture.alerts();
+    let notified: Vec<&AlertLine> = lines.iter().filter(|line| line.notified).collect();
+    assert_eq!(notified.len(), 1, "{lines:?}");
+    assert_eq!(notified[0].text, "queue nightly ran out at item-3");
+
+    let alive = Fixture::new();
+    alive.write_snapshot(&quiet);
+    alive.start().pass(T0).expect("a pass");
+    assert!(alive.alerts().iter().all(|line| !line.notified));
+}
+
+#[test]
+fn the_routed_prefix_of_the_log_is_cut_once_a_day_keeping_the_last_routed_line() {
+    const DAY: i64 = 86_400_000;
+    let fixture = Fixture::new();
+    let mut routed = snapshot(T0);
+    let lines: Vec<AlertLine> = (1..=3)
+        .map(|seq| AlertLine {
+            schema: bongos_supervision_model::alert::ALERT_SCHEMA.to_string(),
+            seq,
+            at: T0,
+            watcher: "stall".to_string(),
+            kind: bongos_supervision_model::watchers::Severity::Alert,
+            key: format!("k{seq}"),
+            target: bongos_supervision_model::watchers::Target::Project,
+            severity: bongos_supervision_model::watchers::Severity::Alert,
+            to: To::Person,
+            text: format!("line {seq}"),
+            late: false,
+            again: false,
+            notified: false,
+        })
+        .collect();
+    let text: String = lines
+        .iter()
+        .map(|line| format!("{}\n", line.to_json()))
+        .collect();
+    std::fs::create_dir_all(&fixture.paths.dir).unwrap();
+    std::fs::write(fixture.paths.alerts(), &text).unwrap();
+    // The router routed the first two lines.
+    routed.alerts_offset = (lines[0].to_json().len() + lines[1].to_json().len() + 2) as u64;
+    routed.alerts_seq = 2;
+    fixture.write_snapshot(&routed);
+    let mut host = fixture.start();
+    host.pass(T0).expect("a pass");
+    host.pass(T0 + DAY - 1).expect("a pass");
+    assert_eq!(
+        fixture
+            .alerts()
+            .iter()
+            .filter(|line| line.watcher == "stall")
+            .count(),
+        3
+    );
+    host.pass(T0 + DAY).expect("a pass");
+    let kept: Vec<u64> = fixture
+        .alerts()
+        .iter()
+        .filter(|line| line.watcher == "stall")
+        .map(|line| line.seq)
+        .collect();
+    assert_eq!(kept, vec![2, 3]);
+}
+
+fn stall_line(seq: u64) -> AlertLine {
+    AlertLine {
+        schema: bongos_supervision_model::alert::ALERT_SCHEMA.to_string(),
+        seq,
+        at: T0,
+        watcher: "stall".to_string(),
+        kind: bongos_supervision_model::watchers::Severity::Alert,
+        key: format!("k{seq}"),
+        target: bongos_supervision_model::watchers::Target::Project,
+        severity: bongos_supervision_model::watchers::Severity::Alert,
+        to: To::Person,
+        text: format!("line {seq}"),
+        late: false,
+        again: false,
+        notified: false,
+    }
+}
+
+fn stall_seqs(fixture: &Fixture) -> Vec<u64> {
+    fixture
+        .alerts()
+        .iter()
+        .filter(|line| line.watcher == "stall")
+        .map(|line| line.seq)
+        .collect()
+}
+
+#[test]
+fn a_stale_offset_after_an_earlier_cut_does_not_cut_unrouted_lines() {
+    const DAY: i64 = 86_400_000;
+    let fixture = Fixture::new();
+    // The file as an earlier cut left it: line 3 kept, 4 and 5 not routed yet. The snapshot still
+    // has the offset of line 3 in the old file (after lines 1 to 3), which now ends line 4.
+    let lines: Vec<AlertLine> = (3..=5).map(stall_line).collect();
+    let text: String = lines
+        .iter()
+        .map(|line| format!("{}\n", line.to_json()))
+        .collect();
+    std::fs::create_dir_all(&fixture.paths.dir).unwrap();
+    std::fs::write(fixture.paths.alerts(), &text).unwrap();
+    let mut stale = snapshot(T0);
+    stale.alerts_offset = (lines[0].to_json().len() + lines[1].to_json().len() + 2) as u64;
+    stale.alerts_seq = 3;
+    fixture.write_snapshot(&stale);
+    let mut host = fixture.start();
+    host.pass(T0).expect("a pass");
+    host.pass(T0 + DAY).expect("a pass");
+    assert_eq!(stall_seqs(&fixture)[..3], [3, 4, 5]);
+}
+
+#[test]
+fn the_log_is_not_cut_while_no_writer_is_alive() {
+    const DAY: i64 = 86_400_000;
+    let fixture = Fixture::new();
+    let lines: Vec<AlertLine> = (1..=3).map(stall_line).collect();
+    let text: String = lines
+        .iter()
+        .map(|line| format!("{}\n", line.to_json()))
+        .collect();
+    std::fs::create_dir_all(&fixture.paths.dir).unwrap();
+    std::fs::write(fixture.paths.alerts(), &text).unwrap();
+    let mut routed = snapshot(T0);
+    routed.alerts_offset = (lines[0].to_json().len() + lines[1].to_json().len() + 2) as u64;
+    routed.alerts_seq = 2;
+    fixture.write_snapshot(&routed);
+    fixture.writer_alive.set(false);
+    let mut host = fixture.start();
+    host.pass(T0).expect("a pass");
+    host.pass(T0 + DAY).expect("a pass");
+    assert_eq!(stall_seqs(&fixture)[..3], [1, 2, 3]);
+}
+
+#[test]
 fn the_notice_is_sent_before_the_state_is_saved_and_not_again_after_a_crash() {
     let fixture = Fixture::new();
     let mut quiet = snapshot(T0);

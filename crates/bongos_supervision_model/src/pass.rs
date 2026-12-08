@@ -541,6 +541,7 @@ pub fn finalize(
                 text: line.text,
                 late: line.late,
                 again,
+                notified: false,
             }
         })
         .collect()

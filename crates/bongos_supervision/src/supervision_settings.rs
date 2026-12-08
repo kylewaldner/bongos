@@ -44,14 +44,20 @@ pub struct ReviewSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wake {
     Alerts,
+    /// A person is told once per finished job; alerts to them are only recorded.
+    Jobs,
+    /// Nobody is told; alerts to a person are only recorded.
     Never,
 }
 
 impl Wake {
-    /// The wake policy `text` names; anything but `never` is `alerts`.
+    /// The wake policy `text` names; anything but `jobs` or `never` is `alerts`.
     pub fn parse(text: &str) -> Self {
-        if text.trim().eq_ignore_ascii_case("never") {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("never") {
             Wake::Never
+        } else if text.eq_ignore_ascii_case("jobs") {
+            Wake::Jobs
         } else {
             Wake::Alerts
         }

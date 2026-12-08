@@ -23,6 +23,10 @@ pub struct AlertLine {
     pub text: String,
     pub late: bool,
     pub again: bool,
+    /// The watcher host already showed this line to the person (a desktop notification), so the
+    /// router records it as delivered. Absent in older lines, and left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notified: bool,
 }
 
 impl AlertLine {
