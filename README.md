@@ -122,6 +122,49 @@ as one commit on `main` with trailers saying who made it; state changes never ma
 - **Old projects.** `C-c w g C` (`project: convert`) copies an old-format project into a project
   repository after showing what it will make. The old folder is only read.
 
+### Approval integrity
+
+Landing a change into a project's `main` needs an approval: a person's, signed by a key the
+approver enrolled, or a rule's (automatic) approval, which lands with no person's signature.
+Landing verifies each signature present, and `project: verify approvals` (`C-c w g V`, Emacs keymap) checks
+every landing on `main` again. Enforcement is always on; there is no setting for it.
+
+- **Approvals.** An approval is a statement about one change, signed with the approver's Ed25519
+  key. Only a person at a window can approve; no headless or agent path can sign one. Approvers
+  are the people whose keys are in the project's trusted approvers list.
+- **Keys.** The key is made the first time it is needed and kept in the system keyring. Debug
+  builds use a test key store (a directory named by `BONGOS_APPROVAL_TEST_KEY_DIR`) instead.
+  `project: enroll approval key` trusts this machine's key. The first enrolled key is the root of
+  the trusted approvers, and every later key is signed by one already trusted, so a hand-edited
+  approvers file trusts nothing. The root is pinned on each machine. If the root changes, no key
+  is trusted until `project: re-enroll approval root` accepts it. `project: retire approval key`
+  retires a key; keys are never removed.
+- **Pairing.** A machine with no key store shows a request line and a code. On a machine that has
+  your key, `project: confirm pairing` signs it and shows a
+  response to paste back (`project: show approval key` only prints this machine's key). An approval made this way counts as weaker verification.
+- **Grants.** `project: grant approval` signs an advance approval of named open changes or of a
+  class of changes, with an expiry (24 hours by default), and `project: revoke approval grant`
+  picks a live grant from a list and revokes it. Grants are signed at a window like any
+  approval, so no agent can create one.
+- **Verify buffer.** `project: verify approvals` shows a read-only buffer with one row per
+  landing and keeps the last result, which the landing view warns about after a failing run.
+  `project: dump approvals` writes the evidence out. A failing row says why:
+  - `evidence differs from the commit's record`: the approval stored for the landing is not the
+    one the commit recorded.
+  - `commit on main with no landing record or approval`: a commit reached `main` some other way.
+  - `no verifiable approval (landed before approval integrity)`: an older landing; it is
+    reported, not failed as forged.
+- **Weaker verification.** A row is labeled weaker when the approval came through pairing or a
+  debug build's test key store, or when the approving process could not keep the key from
+  agents: `weaker (unconfined agents can reach the key)`.
+- **Platform promise.** On Linux with Bubblewrap, confined jobs cannot write the run-state
+  database, the master repository or the approval keys, and cannot reach the engine host or the
+  keyring. On macOS confinement is best effort, and where jobs are not confined a job could read
+  the approval key. Agent steps are confined only when `confinement.agent_steps` is on, and an
+  agent in a chat is never confined, so today every approval row carries the weaker label
+  `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
+  the settings window states which case applies on this machine.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -466,7 +509,12 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   worktrees of those older than `workflows.keep_finished_days`). `C-c f n`, `C-c f e` and `C-c f V`
   are `workflow: new`, `edit definition` and `validate`. A run waiting at a gate or failed marks its
   task as needing you. A run survives a restart of bongos; a run that was running comes back
-  interrupted and waits for `resume`. Runs execute: `workflow: run` starts the agent, program and
+  interrupted and waits for `resume`. With `unattended_runs.enabled` (on by default), a step that
+  fails because of the machine (an agent CLI logged out, a missing interpreter, a full disk) is not
+  retried and does not fail the run; the run shows Waiting on environment: no session, no tokens,
+  the reason and what it waits for, and its other steps finish and start nothing new. A step only you
+  can fix waits on you; `C-c f c` clears the wait and the step reruns, every finished step kept.
+  Runs execute: `workflow: run` starts the agent, program and
   built-in nodes of the definition you pick, in the run's own worktree.
 - **Settings.** All under `workflows`, the main ones also on the Work page of the settings window:
   `enabled` (true), `worktrees_dir` (null), `min_free_disk_mb` (2048), `keep_finished_days` (14),
@@ -881,6 +929,137 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
+
+## Unattended runs
+
+Unattended runs carry workflow runs on when nobody is there to answer. A run stopped by the machine or
+the account waits instead of failing; a question with a default is answered with that default and
+recorded as a decision; and a step that meets the stop list ends blocked. `unattended_runs.enabled`
+(on by default) turns this on; while it is off, runs behave as before and `wait` and `decision` are
+refused.
+
+### Failure classes
+
+Every failed node or run has one reason from a closed list, and each reason belongs to a class:
+`definition` (the definition's text is the likely cause, such as an invalid output or a pool that can
+never be granted), `task` (the task or its content, such as a merge conflict or unmet checks) or
+`environment` (the machine or a service around it). The run view shows the class as a word.
+
+Only environment failures become waits:
+
+- a usage limit, the network, an MCP server or a pool that never frees waits and is rechecked;
+- a disk below its floor is cleaned up, up to `wait.cleanup_tries` (3) times, then asks a person;
+- a reason the workflow declares in `[failure_reasons]` waits, cleans up or asks, as declared;
+- every other environment reason (an agent CLI logged out, a missing interpreter, a policy hook that
+  did not run) asks a person.
+
+### Waits
+
+A waiting run appears in the Ledger's Waits tab, under "Waiting on environment", with its reason, its
+age and the time of its next check. Rechecks run every `wait.recheck_seconds` (60).
+
+- **Usage limits.** The limit belongs to the runner's account, so one record per runner holds it, and
+  no agent step starts on that runner, in any project, while it is in the future. The time is the
+  reset the agent stated plus `wait.usage_margin_seconds` (60), or `wait.usage_retry_minutes` (15) when
+  none is stated. The wait is checked every `wait.usage_chunk_minutes` (5); once the time has passed,
+  one probe per runner clears the record for every waiting run. A wait asks a person when the reset is
+  more than `wait.usage_ceiling_hours` (24) away or the node has resumed `wait.max_resumes` (12) times.
+- **Long waits** (older than `wait.long_hours`, 6) are marked only; they never fail or heal.
+- **Holds.** A waiting run releases its pools declared releasable at once, and every hold after
+  `wait.hold_limit_minutes` (30).
+- **Cleanup** runs the `cleanup` hook of the lane binding. Without one, a disk wait asks a person.
+- **Probes.** A probe rechecks a wait now instead of at its next check. Probe a run, a lane or a trigger
+  from a shell with `bongos wait probe <run>`, `bongos wait probe --lane <id>` or
+  `bongos wait probe --trigger <name>`. In the Ledger, `e` probes the selected row, and `C-c f S e`
+  rechecks now (`wait::ProbeNow`).
+
+### Tool-call policy
+
+Each agent step runs under a `PreToolUse` hook (`bongos --policy-hook`) that decides every tool call
+against the step's rules. `policy.mode` is `enforce` (the default: a refused call is refused and a
+stop ends the session) or `audit` (the hook logs what it would do and allows every call, stops
+included). Each rule's action is `count`, `ask_once`, `refuse` or `stop`; when several rules match a
+call the strongest wins, in that order.
+
+Rules come from the project's `policy/default.toml`, a workflow's `[policy]` table and a node's
+`policy` key, and nothing in a lower layer removes a rule from a higher one. Every agent step also gets
+built-in rules. A command rule checks each simple command of a Bash command line; a line that does not
+parse, or whose program is a variable, is refused under any command rule. `C-c f S o` opens the policy.
+
+### Stop list
+
+The stop list (`unattended.stop_list`) names what an unattended run never decides alone. A step that
+meets an item ends blocked, not failed, and waits for a person. Three items are always on: a secret
+(`secret`), a third fix round (`fix-rounds`, after `unattended.max_fix_rounds`, 2) and deleting more
+files than the task plans (`deletions`, up to `unattended.max_deletions`, 20). Two shipped items may be
+dropped in `unattended.stop_list.drop`: `merge-unresolved` and `permission-no-route`. A project adds
+its own items to `unattended.stop_list.items`, each with an `id` and a `text`.
+
+### Model routing
+
+The routing table is `routing/routing.toml` in the project (`unattended_runs.routing.table`). It is read
+from the project's verified commit, so a new commit gives the next try the new table without a restart.
+A table declares its tiers, `[tiers.<name>]`, lightest first, each with a runner, model and effort, and
+its `[[rules]]`, which pick a tier by `step_kind`, `risk`, `task_kind`, `areas` or `pass_rate_below`
+(the first-try pass rate of the lightest tier for the step's kind; with no history a rule never
+matches). A node's explicit tier wins over the rules. A step no rule matches runs on the node's own
+runner and model.
+
+- `ceiling` (`unattended_runs.routing.ceiling`) holds any tier above it down to the ceiling; `null`
+  means the heaviest declared tier.
+- `escalate` (`unattended_runs.routing.escalate`, on by default) lets a failed step retry on a heavier
+  tier.
+
+### Decisions
+
+When an unattended run would have asked a question that has a default, it takes the default and records
+a decision with the step and the alternatives it rejected. It also posts a `decision-default` item to
+the inbox. `bongos ledger decisions` lists them, pending first.
+
+- **Accept** (`y` in the Ledger's Decisions tab, `C-c f S y`, `bongos decision accept <id>`) agrees with
+  the default.
+- **Overturn** (`Y`, `C-c f S Y`, `bongos decision overturn <id> <option>`) says another option should
+  have been taken. It makes a rework change under the decision's task. That change lands only through
+  your own landing or `project: approve`; it is never landed by the run.
+
+### Ledger
+
+`C-c f S g` opens the Ledger, which reads the project's state and works without a running host. It has
+four tabs:
+
+- **Jobs**: one row per job, newest first. `enter` expands a job to its steps, its judge and its probes.
+- **Waits**: three groups, "Waiting on you", "Waiting on environment" and "Waiting on work". An item in
+  two groups is listed in both.
+- **Decisions**: pending decisions first, then the reviewed ones.
+- **Samples**: the latest machine samples (load, memory, swap, I/O, free space) with a sparkline of the
+  last hour. Samples are written every `ledger.sample_seconds` while a lane runs, and deleted after
+  `ledger.sample_retention_days`.
+
+From the command line, `bongos ledger jobs [--since <time>] [--json]`, `bongos ledger waits [--json]`,
+`bongos ledger decisions [--json]` and `bongos ledger throughput [--hours <n>] [--json]` print the same
+rows. `throughput` counts finished work items per hour per lane, each lane's idle gaps with their
+reasons, and routing suggestions; `C-c f S T` opens it.
+
+`C-c f S i` runs the progress report: a summary of the ledger, answered in at most ten lines by an
+agent that has no tools. The summary is built from ledger rows only, so no log or transcript reaches it.
+
+### Keys
+
+Commands under `C-c f S`, in the Emacs keymap:
+
+| Key | Command |
+|---|---|
+| `C-c f S e` | Recheck the waits now (`wait::ProbeNow`) |
+| `C-c f S o` | Open the tool-call policy (`workflow::ToolPolicy`) |
+| `C-c f S g` | Open the Ledger (`ledger::Show`) |
+| `C-c f S T` | Open the throughput report (`ledger::ThroughputReport`) |
+| `C-c f S y` | Accept a decision (`decision::Accept`) |
+| `C-c f S Y` | Overturn a decision (`decision::Overturn`) |
+| `C-c f S i` | Run the progress report (`supervision::ProgressReport`) |
+
+Keys in the Ledger view: `tab` and `shift-tab` move between tabs, `enter` opens a row (expands a job),
+`e` probes the wait now, `a` answers the question the run waits on, `y` accepts a decision, `Y`
+overturns it, and `g` refreshes.
 
 ## Project profiles
 
@@ -2029,6 +2208,33 @@ Before a release, a developer runs `script/bongos/check-language-list` by hand, 
 fetches every listed commit, runs the preflight, builds each extension and checks its extension
 API version. No gate runs it, since it needs the network and a Rust toolchain.
 
+## Notion sync
+
+Pull a Notion page into a note, edit it as Markdown, and push your edits back. It is on by default
+and does nothing until you run a `notion:` command or add a Notion link, and set a token:
+`notion.enabled` set to `false` hides the commands and stops every request. The six commands are in
+the command palette and have no key binding.
+
+- **Docs home.** `project: set docs home` chooses where a project keeps its documents: `git` (the
+  default) or `notion`, with an optional root page. In a git home every `notion:` command only says
+  so; run it again in a project whose docs home is `notion`.
+- **Pull.** `notion: pull` lists the Notion links and pulled notes of the focused task or project.
+  A link becomes a Markdown note beside a hidden record of the page; the blocks bongos cannot
+  write back (a database, say) are kept as placeholders and never touched. Pulling a note you edited
+  asks `Merge the Notion changes into your edits of "<title>"?`; a merge that conflicts leaves `<<<<<<<` markers
+  to resolve before you push. Nothing is written until the whole page has been read.
+- **Push.** `notion: push` sends the blocks you changed (one update each, never the whole page).
+  It refuses when the page changed in Notion since the pull: pull first. A note that only its owner
+  may see asks `Send it to Notion?` first and sends nothing unless you answer yes.
+- **New page.** `notion: new page` publishes a text note as a page under the docs home root or a
+  page you pick, then keeps it in sync like a pulled one.
+- **Token.** `notion: set token` asks for a Notion integration token in a masked box, checks it with
+  one request and keeps it in the system credential store; `notion: clear token` removes it. The
+  `NOTION_TOKEN` environment variable is the fallback when the store has none. The token is never
+  written to a note, log, toast or clipboard. A page the integration cannot see says so and names
+  the page.
+- **Not there yet.** Databases are not synced, and there is no polling or webhook.
+
 ## Privacy
 
 bongos's own code, and the telemetry and update checks of the language servers it runs, contact
@@ -2041,6 +2247,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
 The kill ring is saved in the app database so it survives a restart. Text marked secret on Linux
 and the contents of masked fields (passwords) are never saved, nor is an entry over 1 MiB. Setting

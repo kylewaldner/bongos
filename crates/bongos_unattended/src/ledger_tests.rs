@@ -1,0 +1,546 @@
+//! The ledger writer: rows rebuilt per run, lane and dispatcher rows, the readers with and
+//! without a writer, restart and the snapshot's files. Real SQLite, each project in its own
+//! `TempDir`; times are fixed and the runs are synthetic.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState};
+use bongos_project_repo::{Location, StateApplyHooks, StateExporter as _, StateStore, StateWriter};
+use bongos_unattended_model::ledger::{DispatcherEvent, JobOutcome, StepKind, WaitKind, job_key};
+use bongos_unattended_model::secrets::SecretPatterns;
+use bongos_workflow_model::failure::{Failure, FailureReason};
+use bongos_workflow_model::record::{
+    EnvWait, Event, NodeKey, Route, RunSubject, RunToml, StartedBy, Tokens, WaitAction, replay,
+};
+use chrono::{DateTime, Utc};
+use tempfile::TempDir;
+
+use crate::ledger::{Ledger, LedgerExporter, Rebuild, jobs_in, steps_in, waits_in};
+
+pub(crate) const RUN: &str = "0190aaaa-0000-7000-8000-000000000001";
+const OTHER: &str = "0190aaaa-0000-7000-8000-000000000002";
+
+fn at(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+pub(crate) fn now() -> DateTime<Utc> {
+    at("2026-12-01T12:00:00Z")
+}
+
+pub(crate) fn location(temp: &TempDir) -> Location {
+    let folder = std::fs::canonicalize(temp.path()).unwrap().join("project");
+    let location = Location {
+        id: "project-1".to_string(),
+        folder: folder.clone(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        state: folder.join("state"),
+        files: folder.join("files"),
+        remote: None,
+        converted_from: None,
+    };
+    std::fs::create_dir_all(&location.state).unwrap();
+    std::fs::create_dir_all(&location.files).unwrap();
+    location
+}
+
+pub(crate) fn writer(location: &Location) -> Arc<StateWriter> {
+    Arc::new(StateStore::open_writer_with_hooks(location, &StateApplyHooks::new()).unwrap())
+}
+
+pub(crate) fn run_toml(id: &str, created: &str) -> RunToml {
+    RunToml {
+        schema: 1,
+        id: id.to_string(),
+        workflow: "ship".to_string(),
+        layer: "project".to_string(),
+        subject: RunSubject::Task {
+            id: "task-1".to_string(),
+        },
+        task_id: "task-1".to_string(),
+        created: created.to_string(),
+        started_by: StartedBy::Lane,
+        parent: None,
+        lane: None,
+        unattended: None,
+        origin: None,
+        tree: None,
+        definitions: None,
+        env: Vec::new(),
+        lane_dirs: BTreeMap::new(),
+        todo: None,
+        repos: Vec::new(),
+        inputs: Vec::new(),
+        attempts: Vec::new(),
+    }
+}
+
+fn key() -> NodeKey {
+    NodeKey::new("work", 1)
+}
+
+/// A run stopped at a usage limit: one try, one wait, one probe, a secret in a wait text.
+pub(crate) fn limited_run() -> Vec<Event> {
+    let limit = Failure::new(
+        FailureReason::UsageLimit,
+        Some(key()),
+        "limit reached for tok_AbCdEfGhIjKl",
+    );
+    vec![
+        Event::Created,
+        Event::NodeRouted {
+            key: key(),
+            route: Route {
+                tier: "light".to_string(),
+                runner: "claude".to_string(),
+                model: Some("model-light".to_string()),
+                effort: None,
+                rule: "rule-1".to_string(),
+                escalated_from: None,
+            },
+            commit: String::new(),
+            effort_dropped: false,
+        },
+        Event::NodeStarted {
+            key: key(),
+            try_number: 1,
+            pid: 0,
+            pid_start_time: 0,
+        },
+        Event::NodeFinished {
+            key: key(),
+            try_number: 1,
+            result: None,
+            failure: Some(limit.clone()),
+            cost_usd: 0.25,
+            turns: Some(2),
+            elapsed_ms: 60_000,
+            session_id: Some("sess-1".to_string()),
+            confinement_refusals: Vec::new(),
+            tokens: Some(Tokens {
+                input: 10,
+                output: 5,
+                cache_read: 0,
+                cache_write: 0,
+            }),
+        },
+        Event::UsageLimited {
+            key: key(),
+            runner: "claude".to_string(),
+            resets_at: None,
+            session_id: Some("sess-1".to_string()),
+        },
+        Event::EnvWaitStarted {
+            key: Some(key()),
+            wait: EnvWait::for_failure(&limit, WaitAction::Wait, "2026-12-01T11:00:00Z"),
+        },
+        Event::UsageProbe {
+            ok: false,
+            cost_usd: 0.0,
+        },
+    ]
+}
+
+pub(crate) fn rebuild(ledger: &Ledger, id: &str, created: &str, events: &[Event]) -> bool {
+    let patterns = SecretPatterns::compile(&[bongos_unattended_model::secrets::PatternList::new(
+        bongos_unattended_model::secrets::PROJECT_LIST,
+        &["tok_[A-Za-z0-9]{12}".to_string()],
+    )]);
+    let logs = BTreeMap::new();
+    ledger
+        .rebuild_run(
+            &run_toml(id, created),
+            &replay(events),
+            events,
+            &Rebuild {
+                now: now(),
+                patterns: &patterns,
+                tier_order: &[],
+                policy_logs: &logs,
+                refusal_retention_days: 90,
+                task: None,
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_run_is_kept_as_one_job_row_with_its_steps_and_waits() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    let jobs = ledger.jobs(None).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].run, RUN);
+    assert_eq!(jobs[0].outcome, JobOutcome::Waiting);
+    assert_eq!(jobs[0].tier_max.as_deref(), Some("light"));
+    assert_eq!(jobs[0].model.as_deref(), Some("model-light"));
+    assert!((jobs[0].minutes_waiting - 60.0).abs() < 1e-9);
+    assert_eq!(jobs[0].tokens.input, 10);
+
+    let steps = ledger.steps(RUN).unwrap();
+    let kinds: Vec<StepKind> = steps.iter().map(|step| step.kind).collect();
+    assert_eq!(kinds, [StepKind::Probe, StepKind::Agent]);
+    let probe = steps
+        .iter()
+        .find(|step| step.kind == StepKind::Probe)
+        .unwrap();
+    assert_eq!(probe.tokens, Tokens::default());
+
+    let waits = ledger.waits(Some(RUN)).unwrap();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].kind, WaitKind::Environment);
+    assert!(!waits[0].waits_for.contains("tok_AbCdEfGhIjKl"));
+    assert_eq!(ledger.waits(None).unwrap(), waits);
+    assert_eq!(ledger.waits(Some(OTHER)).unwrap(), []);
+    assert!(ledger.samples().unwrap().is_empty());
+    assert!(
+        ledger
+            .throughput(None, &[], now())
+            .unwrap()
+            .lanes
+            .is_empty()
+    );
+
+    // No row of the store holds the seeded secret, in any namespace of the ledger.
+    let stored = ledger
+        .writer()
+        .read(|read| {
+            Ok(read
+                .kv("ledger")
+                .scan("")?
+                .into_iter()
+                .map(|(key, value)| format!("{key} {value}"))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        })
+        .unwrap();
+    assert!(!stored.contains("tok_AbCdEfGhIjKl"), "{stored}");
+    assert!(stored.contains("[redacted: secret pattern 1"), "{stored}");
+}
+
+#[test]
+fn a_rebuild_that_changes_nothing_writes_nothing_and_one_that_changes_replaces() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    rebuild(&ledger, RUN, "2026-12-01T10:00:00Z", &limited_run());
+    let mut events = ledger.writer().subscribe();
+    assert!(!rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    assert!(events.try_recv().is_err());
+
+    // The wait clears: its row gets its end, no row is left over.
+    let mut cleared = limited_run();
+    cleared.push(Event::EnvWaitCleared {
+        key: Some(key()),
+        by: bongos_workflow_model::record::ClearedBy::Probe,
+        at: Some("2026-12-01T11:20:00Z".to_string()),
+    });
+    assert!(rebuild(&ledger, RUN, "2026-12-01T10:00:00Z", &cleared));
+    let waits = ledger.waits(Some(RUN)).unwrap();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].until.as_deref(), Some("2026-12-01T11:20:00Z"));
+    // A run's rows are its own: another run is untouched.
+    rebuild(&ledger, OTHER, "2026-12-01T09:00:00Z", &[Event::Created]);
+    let runs: Vec<String> = ledger
+        .jobs(None)
+        .unwrap()
+        .into_iter()
+        .map(|job| job.run)
+        .collect();
+    assert_eq!(runs, [RUN, OTHER]);
+    let since = ledger.jobs(Some(at("2026-12-01T09:30:00Z"))).unwrap();
+    assert_eq!(since.len(), 1);
+}
+
+#[test]
+fn heals_are_set_through_the_ledger_and_kept_by_a_rebuild() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    assert!(!ledger.set_heals(RUN, 1).unwrap());
+    rebuild(&ledger, RUN, "2026-12-01T10:00:00Z", &limited_run());
+    assert_eq!(ledger.jobs(None).unwrap()[0].heals, None);
+    assert!(ledger.set_heals(RUN, 3).unwrap());
+    let mut more = limited_run();
+    more.push(Event::UsageProbe {
+        ok: true,
+        cost_usd: 0.0,
+    });
+    rebuild(&ledger, RUN, "2026-12-01T10:00:00Z", &more);
+    let job = ledger.jobs(None).unwrap().remove(0);
+    assert_eq!(job.heals, Some(3));
+    assert_eq!(ledger.steps(RUN).unwrap().len(), 3);
+}
+
+#[test]
+fn rows_survive_a_restart_and_read_with_no_writer() {
+    let temp = TempDir::new().unwrap();
+    let location = location(&temp);
+    let ledger = Ledger::new(writer(&location));
+    rebuild(&ledger, RUN, "2026-12-01T10:00:00Z", &limited_run());
+    let before = ledger.jobs(None).unwrap();
+
+    // A reader of the same state sees the rows while the writer still runs.
+    let reader = StateStore::open_reader(&location).unwrap();
+    assert_eq!(reader.read(|read| jobs_in(read, None)).unwrap(), before);
+    assert_eq!(reader.read(|read| steps_in(read, RUN)).unwrap().len(), 2);
+    assert_eq!(reader.read(|read| waits_in(read, None)).unwrap().len(), 1);
+    drop(reader);
+
+    drop(ledger);
+    let restarted = Ledger::new(writer(&location));
+    assert_eq!(restarted.jobs(None).unwrap(), before);
+    // The restarted writer rebuilds the same rows, so nothing is written.
+    assert!(!rebuild(
+        &restarted,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+}
+
+#[test]
+fn rows_restore_from_a_snapshot() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    rebuild(&ledger, RUN, "2026-12-01T10:00:00Z", &limited_run());
+    rebuild(&ledger, OTHER, "2026-11-30T10:00:00Z", &[Event::Created]);
+    ledger.set_heals(RUN, 2).unwrap();
+    let files = ledger
+        .writer()
+        .read(|read| LedgerExporter.export(read))
+        .unwrap();
+    let names: Vec<&str> = files.iter().map(|(path, _)| path.as_unix_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "ledger/jobs-2026-11.tsv",
+            "ledger/jobs-2026-12.tsv",
+            "ledger/waits.tsv",
+            "ledger/refusals-summary.tsv",
+            "ledger/samples-summary.tsv"
+        ]
+    );
+
+    let other = TempDir::new().unwrap();
+    let restored = Ledger::new(writer(&location(&other)));
+    // Whatever was there before is replaced by the snapshot's rows.
+    rebuild(
+        &restored,
+        "0190aaaa-0000-7000-8000-0000000000ff",
+        "2026-01-01T00:00:00Z",
+        &[Event::Created],
+    );
+    restored
+        .writer()
+        .transact(|tx| LedgerExporter.import(tx, &files))
+        .unwrap();
+    assert_eq!(restored.jobs(None).unwrap(), ledger.jobs(None).unwrap());
+    assert_eq!(restored.steps(RUN).unwrap(), ledger.steps(RUN).unwrap());
+    assert_eq!(restored.waits(None).unwrap(), ledger.waits(None).unwrap());
+    assert_eq!(restored.jobs(None).unwrap().len(), 2);
+    assert_eq!(restored.jobs(None).unwrap()[0].heals, Some(2));
+
+    // A file of another state refuses the import and changes nothing.
+    let mut bad = files.clone();
+    bad.push((
+        util::rel_path::RelPath::unix("ledger/other.txt")
+            .unwrap()
+            .to_rel_path_buf(),
+        String::new(),
+    ));
+    assert!(
+        restored
+            .writer()
+            .transact(|tx| LedgerExporter.import(tx, &bad))
+            .is_err()
+    );
+    assert_eq!(restored.jobs(None).unwrap().len(), 2);
+    assert!(
+        restored
+            .writer()
+            .read(|read| Ok(read.kv("ledger").get(&job_key(RUN))?.is_some()))
+            .unwrap()
+    );
+}
+
+fn lanes(state: LaneState) -> LanesState {
+    let id = LaneId::new("build", 1);
+    let mut lanes = LanesState::default();
+    lanes.lanes.insert(id.clone(), LaneRecord::new(&id, state));
+    lanes
+}
+
+#[test]
+fn lane_rows_are_written_when_a_lane_changes_and_the_dispatcher_is_noted() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    assert_eq!(
+        ledger
+            .record_lanes(
+                &lanes(LaneState::Idle),
+                at("2026-12-01T10:00:00Z"),
+                &SecretPatterns::default()
+            )
+            .unwrap(),
+        1
+    );
+    // The same state again is no new row.
+    assert_eq!(
+        ledger
+            .record_lanes(
+                &lanes(LaneState::Idle),
+                at("2026-12-01T10:05:00Z"),
+                &SecretPatterns::default()
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        ledger
+            .record_lanes(
+                &lanes(LaneState::Running),
+                at("2026-12-01T10:10:00Z"),
+                &SecretPatterns::default()
+            )
+            .unwrap(),
+        1
+    );
+    ledger
+        .dispatcher_event(
+            DispatcherEvent::Started,
+            "abc123",
+            at("2026-12-01T09:59:00Z"),
+        )
+        .unwrap();
+    ledger
+        .dispatcher_event(DispatcherEvent::Ended, "abc123", at("2026-12-01T11:00:00Z"))
+        .unwrap();
+    let (lane_rows, dispatcher_rows) = ledger
+        .writer()
+        .read(|read| {
+            Ok((
+                crate::ledger::lane_rows_in(read)?,
+                crate::ledger::dispatcher_rows_in(read)?,
+            ))
+        })
+        .unwrap();
+    let states: Vec<(&str, &str)> = lane_rows
+        .iter()
+        .map(|row| (row.lane.as_str(), row.state.as_str()))
+        .collect();
+    assert_eq!(states, [("build-1", "idle"), ("build-1", "running")]);
+    let events: Vec<(DispatcherEvent, &str)> = dispatcher_rows
+        .iter()
+        .map(|row| (row.event, row.table_commit.as_str()))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (DispatcherEvent::Started, "abc123"),
+            (DispatcherEvent::Ended, "abc123")
+        ]
+    );
+    // Lane and dispatcher rows are no job's.
+    assert!(ledger.jobs(None).unwrap().is_empty());
+}
+
+// The first-try pass rate and cost per tier and step kind are read from the rows the writer kept:
+// the job rows name the workflow and the step rows the node and tier.
+#[test]
+fn the_ledger_reads_the_first_try_results_of_its_agent_steps() {
+    use bongos_unattended_model::ledger::{JobRow, Row, StepRow};
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    let job: JobRow = serde_json::from_value(json!({
+        "run": RUN, "workflow": "ship", "subject": "project:p",
+        "started": "2026-12-01T10:00:00Z", "outcome": "succeeded",
+    }))
+    .unwrap();
+    let step = |try_number: u32, outcome: &str, cost: f64| -> Row {
+        Row::Step(
+            serde_json::from_value::<StepRow>(json!({
+                "run": RUN, "key": "write#1", "try": try_number, "node": "write",
+                "kind": "agent", "tier": "light", "cost_usd": cost, "outcome": outcome,
+            }))
+            .unwrap(),
+        )
+    };
+    ledger
+        .replace_run(
+            RUN,
+            &[
+                Row::Job(job),
+                step(1, "failed", 1.0),
+                step(2, "succeeded", 3.0),
+            ],
+        )
+        .unwrap();
+    let stats = ledger.writer().read(crate::ledger::try_stats_in).unwrap();
+    let nodes = [(
+        "write".to_string(),
+        bongos_workflow_model::StepKind::EditCode,
+    )];
+    let history = stats.history("ship", &nodes);
+    assert_eq!(history.pass_rate("light", "edit_code"), Some(0.0));
+    assert_eq!(history.mean_cost("light", "edit_code"), Some(2.0));
+}
+
+// The tool policy buffer's finished refusals are the ledger's refusal rows as hook lines, in order
+// within each step key, with a refusal row of a tally (no tool or rule) kept as it is.
+#[test]
+fn the_ledger_refusal_rows_read_as_the_hook_lines_of_their_step() {
+    use bongos_unattended_model::ledger::{RefusalRow, Row};
+
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    let refusal = |key: &str, n: u32, command: &str, rule: &str| RefusalRow {
+        run: RUN.to_string(),
+        key: key.to_string(),
+        n,
+        at: format!("2026-12-01T10:00:0{n}Z"),
+        tool: "Bash".to_string(),
+        command_redacted: command.to_string(),
+        rule: rule.to_string(),
+        decision: "refuse".to_string(),
+    };
+    ledger
+        .replace_run(
+            RUN,
+            &[
+                Row::Refusal(refusal("work#1", 2, "second", "no-tree-search")),
+                Row::Refusal(refusal("work#1", 1, "first", "no-tree-search")),
+                Row::Refusal(refusal("review#1", 1, "tallied", "")),
+            ],
+        )
+        .unwrap();
+    let rows = ledger
+        .writer()
+        .read(|read| crate::ledger::refusals_in(read, RUN))
+        .unwrap();
+    let lines = crate::ledger::refusal_lines(rows);
+    let work: Vec<&str> = lines["work#1"]
+        .iter()
+        .map(|line| line.command.as_str())
+        .collect();
+    assert_eq!(work, ["first", "second"]);
+    assert_eq!(lines["work#1"][0].rule.as_deref(), Some("no-tree-search"));
+    assert_eq!(lines["work#1"][0].decision, "refuse");
+    assert_eq!(lines["review#1"][0].rule, None);
+    assert_eq!(lines.len(), 2);
+}

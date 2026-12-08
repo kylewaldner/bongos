@@ -150,6 +150,8 @@ const ANSWERS: &[(&str, Answer)] = &[
     ("workflow::ShowRunDiff", Answer::Toast),
     ("workflow::CopyResumeCommand", Answer::Toast),
     ("workflow::DumpRunView", Answer::Toast),
+    // Hidden from the palette until unattended runs are on; with no run it says so.
+    ("workflow::ToolPolicy", Answer::Toast),
     // No run view open.
     ("workflow::ToggleGraph", Answer::Toast),
     // "No finished runs to clear".
@@ -240,9 +242,9 @@ async fn every_workflow_action_is_covered(cx: &mut TestAppContext) {
         "the workflow actions and ANSWERS differ"
     );
     assert_eq!(
-        bongos_workflow::action_types().len(),
+        bongos_workflow::action_types().len() + bongos_workflow::unattended_action_types().len(),
         ANSWERS.len(),
-        "the palette list and ANSWERS differ"
+        "the palette lists and ANSWERS differ"
     );
 }
 

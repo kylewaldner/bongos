@@ -31,6 +31,10 @@ const ALLOWED: &[&str] = &[
     "bongos_project_profile/src/install_view.rs",
     // `project profile: new` makes a working copy as the person who pressed the key.
     "bongos_project_profile/src/actions.rs",
+    // `decision: accept` and `decision: overturn` act as the person who pressed the key.
+    "bongos_unattended/src/decision_command.rs",
+    // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
+    "bongos_workflow/src/commands.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
     "bongos_notes/src/commands.rs",
     // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
@@ -42,6 +46,10 @@ const ALLOWED: &[&str] = &[
     "bongos_review/src/submit.rs",
     // The note edit actions write the note as the person who pressed the key.
     "bongos_notes/src/edit_commands.rs",
+    // The Notion pull, push and new page commands write the note as the person who ran them.
+    "bongos_notion/src/bridge.rs",
+    // `docs home` writes the setting as the person who chose the home.
+    "bongos_notion/src/docs_home.rs",
 ];
 
 /// The one file that defines `from_action`.

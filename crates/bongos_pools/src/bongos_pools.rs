@@ -46,6 +46,7 @@ pub mod queues;
 mod queues_exporter;
 mod read_modes;
 mod references;
+pub mod run_release;
 mod settings;
 mod shows;
 mod store;
@@ -130,6 +131,7 @@ pub use references::{
     ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText, items_may_lack_task,
     read_inputs, reference_problems,
 };
+pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
     EffectiveLines, HISTORY_SHOWN, HoldFacts, effective_lines, holds_of, hook_show_text,

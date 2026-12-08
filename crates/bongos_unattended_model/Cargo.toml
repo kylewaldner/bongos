@@ -1,0 +1,29 @@
+[package]
+name = "bongos_unattended_model"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_unattended_model.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_work_model.workspace = true
+bongos_workflow_model.workspace = true
+chrono.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shell_command_parser.workspace = true
+shlex.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

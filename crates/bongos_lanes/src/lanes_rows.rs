@@ -11,6 +11,29 @@ use crate::dry_run::idle_reasons;
 use crate::lane_control::{DispatcherPhase, LanesStatus};
 use crate::wait_text::WaitTextFormatters;
 
+/// The lifecycle of run `run` as the Lanes view row and `bongos lanes status` show it
+/// ([`run_lifecycle_line`]). `None` when `lifecycle` does not have the run.
+pub fn run_lifecycle_text<R: bongos_workflow::runtime::Runner>(
+    lifecycle: &bongos_workflow::lifecycle::Lifecycle<R>,
+    run: &str,
+) -> Option<String> {
+    let status = lifecycle.status(run)?;
+    Some(run_lifecycle_line(status, lifecycle.state(run).as_ref()))
+}
+
+/// A run's status (`running`, `halted`, ...), and while it waits on the environment what it
+/// waits for ("running: Waiting on environment: disk below floor, build: ...").
+pub fn run_lifecycle_line(
+    status: bongos_workflow::lifecycle::RunStatus,
+    state: Option<&bongos_workflow_model::RunState>,
+) -> String {
+    let status = format!("{status:?}").to_lowercase();
+    match state.and_then(bongos_workflow::runs_panel::env_wait_text) {
+        Some(wait) => format!("{status}: {wait}"),
+        None => status,
+    }
+}
+
 /// What the rows need besides the status.
 pub struct RowFacts<'a> {
     /// The goal of a task.

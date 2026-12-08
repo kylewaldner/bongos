@@ -28,7 +28,7 @@
 //!   leave every pool's line, and a lease it was holding until a later step answered.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ use bongos_pools_model::{
 use bongos_work::OpenProjectRepos;
 use gpui::{App, AppContext as _, ForegroundExecutor, Global, Task};
 
-use crate::broker::{Lease, PoolBroker, Request, StatusSource, WaitStatus51};
+use crate::broker::{Lease, PoolBroker, Refused, Request, StatusSource, WaitStatus51};
 use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::references::LANE_TABLE_KEYS;
@@ -269,6 +269,9 @@ struct Inner {
     goals: RefCell<Option<TaskGoals>>,
     /// The lease of each job that said `Go`, by run id, until its `after_job`.
     held: RefCell<BTreeMap<String, Lease>>,
+    /// The other leases a job holds beside its own, by run id: what it kept while it asked
+    /// again for holds it released during a wait. Dropped at its `after_job` too.
+    kept: RefCell<BTreeMap<String, Vec<Lease>>>,
     /// The jobs whose request waits, by run id.
     waiting: RefCell<BTreeMap<String, Waiter>>,
     next_token: Cell<u64>,
@@ -294,6 +297,42 @@ impl Drop for WaitGuard {
                 waiting.remove(&self.run);
             }
         }
+    }
+}
+
+/// What [`release_from`] took of a lease.
+enum Released {
+    /// It holds none of the chosen pools.
+    Nothing,
+    /// It holds only chosen pools: dropping the lease releases them.
+    All,
+    /// Its holds of the chosen pools, split off to be dropped; the rest stay with the lease.
+    Part(Option<Lease>),
+}
+
+/// Takes the holds of `lease` in the pools `chosen` answers true for, adding their needs to
+/// `released`.
+fn release_from(
+    lease: &Lease,
+    chosen: &dyn Fn(&str) -> bool,
+    released: &mut Vec<Need>,
+) -> Released {
+    let pools: BTreeSet<String> = lease.hold_ids().into_iter().map(|hold| hold.pool).collect();
+    let going: BTreeSet<String> = pools.iter().filter(|pool| chosen(pool)).cloned().collect();
+    if going.is_empty() {
+        return Released::Nothing;
+    }
+    released.extend(
+        lease
+            .needs()
+            .iter()
+            .filter(|need| going.contains(&need.pool))
+            .cloned(),
+    );
+    if going.len() == pools.len() {
+        Released::All
+    } else {
+        Released::Part(lease.split_off(&going))
     }
 }
 
@@ -323,6 +362,7 @@ impl JobPools {
             tree_created: RefCell::new(None),
             goals: RefCell::new(None),
             held: RefCell::new(BTreeMap::new()),
+            kept: RefCell::new(BTreeMap::new()),
             waiting: RefCell::new(BTreeMap::new()),
             next_token: Cell::new(0),
             refresh_scheduled: Cell::new(false),
@@ -374,14 +414,113 @@ impl JobPools {
     /// The pools the job of run `run` holds now, by name.
     pub fn job_pools(&self, run: &str) -> Vec<String> {
         let held = self.inner.held.borrow();
+        let kept = self.inner.kept.borrow();
         let mut pools: Vec<String> = held
             .get(run)
             .into_iter()
+            .chain(kept.get(run).into_iter().flatten())
             .flat_map(|lease| lease.hold_ids().into_iter().map(|hold| hold.pool))
             .collect();
         pools.sort();
         pools.dedup();
         pools
+    }
+
+    /// Releases the holds of the job of run `run` in the pools `chosen` answers true for; returns
+    /// the needs released and its holder's label. The holds of other pools stay with the job.
+    /// The holds kept from before a reacquire (see [`JobPools::reacquire_job`]) are released the
+    /// same way.
+    pub fn release_job(&self, run: &str, chosen: &dyn Fn(&str) -> bool) -> (Vec<Need>, String) {
+        let mut released = Vec::new();
+        let mut label = None;
+        let mut dropped = Vec::new();
+        {
+            let mut held = self.inner.held.borrow_mut();
+            let mut kept = self.inner.kept.borrow_mut();
+            if let Some(lease) = held.get(run) {
+                label = Some(lease.label().0.clone());
+                match release_from(lease, chosen, &mut released) {
+                    Released::Nothing => {}
+                    Released::All => dropped.extend(held.remove(run)),
+                    Released::Part(part) => dropped.extend(part),
+                }
+            }
+            if let Some(leases) = kept.get_mut(run) {
+                let mut staying = Vec::new();
+                for lease in std::mem::take(leases) {
+                    label.get_or_insert_with(|| lease.label().0.clone());
+                    match release_from(&lease, chosen, &mut released) {
+                        Released::Nothing => staying.push(lease),
+                        Released::All => dropped.push(lease),
+                        Released::Part(part) => {
+                            dropped.extend(part);
+                            staying.push(lease);
+                        }
+                    }
+                }
+                if staying.is_empty() {
+                    kept.remove(run);
+                } else {
+                    *leases = staying;
+                }
+            }
+        }
+        // Dropped outside the borrows: a release goes to the broker's queue.
+        drop(dropped);
+        (released, label.unwrap_or_default())
+    }
+
+    /// Asks `broker` again for `needs` as the job of run `run` (`Level::Job`, labeled `label`), in
+    /// line behind the requests already waiting for them; the task resolves once they are held
+    /// (released at the job's end, as before) or refused.
+    pub fn reacquire_job(
+        &self,
+        broker: &Rc<PoolBroker>,
+        run: &str,
+        needs: Vec<Need>,
+        label: String,
+    ) -> Task<Result<(), Refused>> {
+        if needs.is_empty() {
+            return Task::ready(Ok(()));
+        }
+        if broker.is_draining() {
+            return Task::ready(Err(Refused::Draining));
+        }
+        let holder = Holder {
+            // The broker sets its own project and host.
+            project: String::new(),
+            path: HolderPath {
+                owner: OwnerKey(run.to_string()),
+                level: Level::Job,
+            },
+            label: HolderLabel(label),
+            host: HostRef { pid: 0, start: 0 },
+            process: None,
+        };
+        let waiting = broker.acquire(Request { needs, holder });
+        let weak = Rc::downgrade(&self.inner);
+        let run = run.to_string();
+        broker.foreground().spawn(async move {
+            let lease = waiting.ready().await?;
+            if let Some(inner) = weak.upgrade() {
+                let replaced = inner.held.borrow_mut().remove(&run);
+                let joined = match replaced {
+                    // The job kept holds of other pools: both stay with it until its end.
+                    Some(kept) => {
+                        inner
+                            .kept
+                            .borrow_mut()
+                            .entry(run.clone())
+                            .or_default()
+                            .push(kept);
+                        lease
+                    }
+                    None => lease,
+                };
+                inner.held.borrow_mut().insert(run, joined);
+            }
+            Ok(())
+        })
     }
 
     /// The runs whose job holds a lease now.
@@ -557,6 +696,8 @@ impl JobPools {
     /// Drops the lease of `job`, if it holds one.
     pub fn after_job(&self, lane: &LaneId, job: &JobRecord, end: &JobEnd) {
         let lease = self.inner.held.borrow_mut().remove(&job.run_id);
+        let kept = self.inner.kept.borrow_mut().remove(&job.run_id);
+        drop(kept);
         if let Some(lease) = lease {
             log::debug!(
                 "pools: {lane} job {} ended ({end:?}); releasing {:?}",

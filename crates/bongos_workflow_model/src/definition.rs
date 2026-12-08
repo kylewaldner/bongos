@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
+use crate::failure::{FailureClass, FailureWait};
 use crate::schema::OutputSchema;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -28,6 +29,10 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "nodes",
     "ends",
     "graph_edits",
+    "failure_reasons",
+    "result",
+    "verify",
+    "judge",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -53,6 +58,9 @@ const NODE_KEYS: &[&str] = &[
     "max_minutes",
     "retries",
     "needs",
+    "tier",
+    "step_kind",
+    "risk",
 ];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
@@ -121,6 +129,53 @@ pub struct Definition {
     pub unknown_keys: Vec<UnknownKey>,
     /// The `[graph_edits]` table; `None` when absent, which means [`Scope::None`].
     pub graph_edits: Option<GraphEditsDecl>,
+    /// The `[failure_reasons]` table: reasons this workflow adds, in line order.
+    pub failure_reasons: Vec<FailureReasonDecl>,
+    /// How a Claude agent node hands its result back (`result`).
+    pub result: ResultMode,
+    /// The `[verify]` table: what checks an unattended run's success end besides the engine's
+    /// own checks; `None` when absent.
+    pub verify: Option<VerifyDecl>,
+    /// `judge = true | false`: whether a judge reads an unattended run's success end after its
+    /// checks passed; `None` when unset (the user setting `unattended_runs.judge` decides).
+    pub judge: Option<bool>,
+}
+
+/// The `[verify]` table of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyDecl {
+    /// `program = "<script>"`: a Python script, relative to the workflow's directory, run at a
+    /// success end as a program step whose result names its `verdict` (`pass`, `fail` or
+    /// `no_verdict`) and may give a `summary`.
+    pub program: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawVerify {
+    #[serde(default)]
+    program: Option<String>,
+}
+
+/// How an agent's result reaches the engine (`result`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResultMode {
+    /// The CLI's structured output (`--json-schema`); the default.
+    #[default]
+    Structured,
+    /// No `--json-schema`: the prompt ends with the schema and asks for one fenced json block.
+    Fenced,
+}
+
+/// One reason declared in `[failure_reasons]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureReasonDecl {
+    pub name: String,
+    pub line: usize,
+    pub class: FailureClass,
+    /// What an environment failure of this reason does; only valid with the environment class.
+    pub wait: Option<FailureWait>,
 }
 
 /// Which tasks a workflow's graph edits may touch.
@@ -277,6 +332,50 @@ pub enum AgentKind {
     Codex,
 }
 
+/// What a step does, which model routing reads (`step_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Triage,
+    EditDocs,
+    EditCode,
+    Review,
+    Judge,
+    Heal,
+}
+
+impl StepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepKind::Triage => "triage",
+            StepKind::EditDocs => "edit_docs",
+            StepKind::EditCode => "edit_code",
+            StepKind::Review => "review",
+            StepKind::Judge => "judge",
+            StepKind::Heal => "heal",
+        }
+    }
+}
+
+/// How much a step's mistakes cost, which model routing reads (`risk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    Normal,
+    High,
+}
+
+impl Risk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Normal => "normal",
+            Risk::High => "high",
+        }
+    }
+}
+
 /// The keys a node may set and `[defaults]` supplies to every node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -339,6 +438,12 @@ pub struct Node {
     /// `{ pool, mode, count }` table, or an array of them). The pools feature reads it; without
     /// it, validation refuses a node that has it, so it is never silently ignored.
     pub needs: Option<Located<toml::Value>>,
+    /// `tier`: a tier name of the routing table, or `auto` to let the rules choose.
+    pub tier: Option<Located<String>>,
+    /// `step_kind`: what the step does, for model routing.
+    pub step_kind: Option<Located<StepKind>>,
+    /// `risk`: how much the step's mistakes cost, for model routing.
+    pub risk: Option<Located<Risk>>,
     pub settings: Settings,
 }
 
@@ -440,6 +545,9 @@ pub enum Outcome {
     Pr,
     Document,
     Tasks,
+    /// A pull request the run claims is merged: a success end checks it is (`gh pr view`).
+    #[serde(rename = "merged_pr")]
+    MergedPr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -511,6 +619,22 @@ struct RawDefinition {
     ends: HashMap<String, Spanned<RawEnd>>,
     #[serde(default)]
     graph_edits: Option<Spanned<RawGraphEdits>>,
+    #[serde(default)]
+    failure_reasons: HashMap<String, Spanned<RawFailureReason>>,
+    #[serde(default)]
+    result: Option<Spanned<String>>,
+    #[serde(default)]
+    verify: Option<Spanned<RawVerify>>,
+    #[serde(default)]
+    judge: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFailureReason {
+    class: String,
+    #[serde(default)]
+    wait: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -619,6 +743,9 @@ struct RawNode {
     gate: Option<Spanned<RawGate>>,
     polls: Option<Polls>,
     needs: Option<Spanned<toml::Value>>,
+    tier: Option<Spanned<String>>,
+    step_kind: Option<Spanned<StepKind>>,
+    risk: Option<Spanned<Risk>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -791,6 +918,36 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         .map(|decl| convert_graph_edits(decl, &lines))
         .transpose()?;
 
+    let mut failure_reasons = raw
+        .failure_reasons
+        .into_iter()
+        .map(|(name, decl)| convert_failure_reason(name, decl, &lines))
+        .collect::<Result<Vec<_>, _>>()?;
+    failure_reasons.sort_by_key(|decl| (decl.line, decl.name.clone()));
+
+    let result = match raw.result.as_ref().map(|mode| mode.get_ref().as_str()) {
+        None | Some("structured") => ResultMode::Structured,
+        Some("fenced") => ResultMode::Fenced,
+        Some(other) => {
+            let line = raw.result.as_ref().map_or(1, |mode| lines.line_of(mode));
+            return Err(ParseError {
+                line,
+                message: format!("unknown result '{other}'; use structured or fenced"),
+            });
+        }
+    };
+
+    let verify = raw.verify.map(|decl| {
+        let line = lines.line_of(&decl);
+        VerifyDecl {
+            program: decl
+                .into_inner()
+                .program
+                .filter(|program| !program.trim().is_empty()),
+            line,
+        }
+    });
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -805,6 +962,53 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         ends: ends.into_iter().map(|(_, end)| end).collect(),
         unknown_keys,
         graph_edits,
+        failure_reasons,
+        result,
+        verify,
+        judge: raw.judge,
+    })
+}
+
+fn convert_failure_reason(
+    name: String,
+    decl: Spanned<RawFailureReason>,
+    lines: &LineIndex,
+) -> Result<FailureReasonDecl, ParseError> {
+    let line = lines.line_of(&decl);
+    let raw = decl.into_inner();
+    let class = match raw.class.as_str() {
+        "task" => FailureClass::Task,
+        "environment" => FailureClass::Environment,
+        "definition" => FailureClass::Definition,
+        other => {
+            return Err(ParseError {
+                line,
+                message: format!(
+                    "failure reason '{name}': unknown class '{other}'; use task, environment or \
+                     definition"
+                ),
+            });
+        }
+    };
+    let wait = match raw.wait.as_deref() {
+        None => None,
+        Some("wait") => Some(FailureWait::Wait),
+        Some("cleanup") => Some(FailureWait::Cleanup),
+        Some("ask") => Some(FailureWait::Ask),
+        Some(other) => {
+            return Err(ParseError {
+                line,
+                message: format!(
+                    "failure reason '{name}': unknown wait '{other}'; use wait, cleanup or ask"
+                ),
+            });
+        }
+    };
+    Ok(FailureReasonDecl {
+        name,
+        line,
+        class,
+        wait,
     })
 }
 
@@ -992,6 +1196,9 @@ fn convert_node(
         }),
         polls: raw.polls,
         needs: raw.needs.map(|needs| located(needs, lines)),
+        tier: raw.tier.map(|tier| located(tier, lines)),
+        step_kind: raw.step_kind.map(|kind| located(kind, lines)),
+        risk: raw.risk.map(|risk| located(risk, lines)),
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,

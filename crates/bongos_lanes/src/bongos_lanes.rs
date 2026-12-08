@@ -81,6 +81,7 @@ pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// and other features register theirs here.
 pub use bongos_engine_host::{WriterParticipant, WriterParticipants};
 pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, Problem, StopCause};
+pub use bongos_workflow::ProjectUnattended;
 pub use create::{CreateError, check_root, create_below_existing, lexical};
 pub use definitions::{
     LANES_FILE, LANES_FOLDER, LaneTableFields, prompt_lane_diagnostics, validate_folder,

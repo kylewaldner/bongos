@@ -124,6 +124,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "LanesView"],
     &["Workspace", "Pane", "LanesView", "LanesPoolsSection"],
     &["Workspace", "Pane", "QueueView"],
+    &["Workspace", "Pane", "LedgerView"],
     &["Workspace", "ProjectProfileInstall"],
     &["Workspace", "ProjectProfileInstall", "Editor mode=full"],
     &["Workspace", "ProjectProfileStatus"],

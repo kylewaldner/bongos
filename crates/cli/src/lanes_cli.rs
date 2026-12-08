@@ -1,15 +1,18 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
-//! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool` and
-//! `bongos profile`.
+//! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
+//! `bongos profile`, `bongos wait`, `bongos decision` and `bongos ledger`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
-//! `run`, `trigger fire` and `queue push` start an engine host; `status`, `dry-run`, `pick`,
+//! `run`, `trigger fire`, `queue push`, `wait probe`, `wait answer`, `wait unblock`, `decision accept` and
+//! `decision overturn` start an engine host; `status`, `dry-run`, `pick`,
 //! `profile`, `trigger list`, `queue list` and `pool status` run the app binary once in its read
 //! mode and start nothing; the other commands say no lanes are running (or, for `queue requeue`
-//! and `queue close`, that nothing was changed). `trigger`, `queue` and `pool` carry their
-//! subcommands to the writer as an extension command of the same name (`HostCommands::register`
-//! in the writer serves it). `profile` needs only `work.enabled` and
+//! and `queue close`, that nothing was changed). `trigger`, `queue`, `pool`, `wait` and
+//! `decision` carry their subcommands to the writer as an extension command of the same name
+//! (`HostCommands::register` in the writer serves it; `wait` and `decision` are refused there
+//! while `unattended_runs.enabled` is off). The command line never names a person, so the writer
+//! records its answers and decisions as from the command line. `profile` needs only `work.enabled` and
 //! `project_repository.enabled`; `trigger`, `queue` and `pool` need `lanes.enabled` and
 //! `pools.enabled`; every other word needs `lanes.enabled`. Everything that touches the machine
 //! (settings, project list, `host.json`, the socket, the app binary) goes through [`Env`], so the
@@ -26,8 +29,8 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 7] = [
-    "lanes", "run", "host", "trigger", "queue", "pool", "profile",
+pub const WORDS: [&str; 10] = [
+    "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -128,6 +131,78 @@ enum Word {
         /// What the profile reads are told, as they are written.
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Waits on the environment of unattended runs.
+    Wait {
+        #[command(subcommand)]
+        verb: WaitWord,
+    },
+    /// The decisions unattended runs took for a person.
+    Decision {
+        #[command(subcommand)]
+        verb: DecisionWord,
+    },
+    /// The ledger of unattended runs: jobs, waits, decisions and throughput, read from the
+    /// project without a running host.
+    Ledger {
+        /// `jobs [--since <time>] [--json]`, `waits`, `decisions` or `throughput`, as written.
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DecisionWord {
+    /// Agree with the default a run took.
+    Accept {
+        /// The decision, by id.
+        id: String,
+    },
+    /// Say another option should have been taken: a rework change waits for a person to run
+    /// project: approve.
+    Overturn {
+        /// The decision, by id.
+        id: String,
+        /// The option that should have been taken.
+        option: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum WaitWord {
+    /// Recheck now what a run, a lane or a trigger waits on.
+    #[command(group(clap::ArgGroup::new("target").required(true).args(["run", "lane", "trigger"])))]
+    Probe {
+        /// The run, by id.
+        run: Option<String>,
+        /// A lane waiting on the environment, like build-2.
+        #[arg(long)]
+        lane: Option<String>,
+        /// A trigger that did not fire because of the environment.
+        #[arg(long)]
+        trigger: Option<String>,
+    },
+    /// Answer the question a run waits on you for; the run goes on with the answer.
+    Answer {
+        /// The run, by id.
+        run: String,
+        /// The step whose question to answer, like build#1; with none, the run's only one.
+        #[arg(long)]
+        key: Option<String>,
+        /// The answer.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Let a step blocked on the stop list go on, with an answer when one is given.
+    Unblock {
+        /// The run, by id.
+        run: String,
+        /// The blocked step, like build#1; with none, the run's only one.
+        #[arg(long)]
+        key: Option<String>,
+        /// The answer the step resumes with.
+        #[arg(num_args = 0..)]
+        text: Vec<String>,
     },
 }
 
@@ -378,8 +453,9 @@ fn line(mut text: String) -> String {
     text
 }
 
-/// `args` with a `--project` that follows the `profile` word moved in front of it: the word
-/// passes its arguments on as they are written, which would otherwise swallow the option.
+/// `args` with a `--project` that follows the `profile` or `ledger` word moved in front of it:
+/// the word passes its arguments on as they are written, which would otherwise swallow the
+/// option.
 fn hoist_project(args: &[String]) -> Vec<String> {
     // The word is the first argument that is not a leading `--project` and its value.
     let mut at = 0;
@@ -390,9 +466,12 @@ fn hoist_project(args: &[String]) -> Vec<String> {
             _ => break,
         }
     }
-    if args.get(at).map(String::as_str) != Some("profile") {
+    let Some(word) = args
+        .get(at)
+        .filter(|word| matches!(word.as_str(), "profile" | "ledger"))
+    else {
         return args.to_vec();
-    }
+    };
     let mut front: Vec<String> = args[..at].to_vec();
     let mut rest = Vec::new();
     let mut tail = args[at + 1..].iter();
@@ -408,7 +487,7 @@ fn hoist_project(args: &[String]) -> Vec<String> {
             rest.push(arg.clone());
         }
     }
-    front.push("profile".to_string());
+    front.push(word.clone());
     front.extend(rest);
     front
 }
@@ -528,6 +607,9 @@ fn check_lanes(word: &Word) -> Result<(), String> {
             LanesWord::DryRun { lane, .. } => lane.iter().collect(),
             LanesWord::Start { .. } | LanesWord::Status { .. } => Vec::new(),
         },
+        Word::Wait {
+            verb: WaitWord::Probe { lane, .. },
+        } => lane.iter().collect(),
         _ => Vec::new(),
     };
     for lane in lanes {
@@ -738,6 +820,58 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
+        Word::Ledger { args } => Command::Read(
+            std::iter::once("ledger".to_string())
+                .chain(args.clone())
+                .collect(),
+        ),
+        Word::Wait {
+            verb: WaitWord::Probe { run, lane, trigger },
+        } => {
+            // Exactly one is given: clap's group requires it.
+            let target = match (run, lane, trigger) {
+                (Some(run), _, _) => json!({ "run": run }),
+                (_, Some(lane), _) => json!({ "lane": lane }),
+                (_, _, trigger) => json!({ "trigger": trigger }),
+            };
+            // Named `wait probe` on the command line; the writer's verb is `probe_now`.
+            let mut command = extension("wait", "probe", json!({ "target": target }));
+            if let Command::Extension { payload, .. } = &mut command {
+                payload["verb"] = json!("probe_now");
+            }
+            command
+        }
+        // The command line never names a person: the writer records these as from the command
+        // line, and an overturn's change waits for `project: approve`.
+        Word::Wait {
+            verb: WaitWord::Answer { run, key, text },
+        } => {
+            let mut payload = json!({ "run": run, "text": text.join(" ") });
+            if let Some(key) = key {
+                payload["key"] = json!(key);
+            }
+            extension("wait", "answer", payload)
+        }
+        Word::Wait {
+            verb: WaitWord::Unblock { run, key, text },
+        } => {
+            let mut payload = json!({ "run": run });
+            if let Some(key) = key {
+                payload["key"] = json!(key);
+            }
+            if !text.is_empty() {
+                payload["text"] = json!(text.join(" "));
+            }
+            extension("wait", "unblock", payload)
+        }
+        Word::Decision { verb } => match verb {
+            DecisionWord::Accept { id } => extension("decision", "accept", json!({ "id": id })),
+            DecisionWord::Overturn { id, option } => extension(
+                "decision",
+                "overturn",
+                json!({ "id": id, "option": option }),
+            ),
+        },
     }
 }
 

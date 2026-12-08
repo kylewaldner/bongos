@@ -288,6 +288,8 @@ pub struct SettingsContent {
 
     /// Settings for the Linear sync of tasks.
     pub linear: Option<LinearSettingsContent>,
+    /// Settings for the Notion sync of documents.
+    pub notion: Option<NotionSettingsContent>,
     /// Settings for workflows: runs of node graphs on a task.
     pub workflows: Option<WorkflowsSettingsContent>,
 
@@ -319,6 +321,10 @@ pub struct SettingsContent {
     /// lane sizes, timers, variables) kept in a profile of the project.
     pub project_profile: Option<ProjectProfileSettingsContent>,
 
+    /// Settings for unattended runs: runs that wait out usage limits and environment problems
+    /// and carry on without a person.
+    pub unattended_runs: Option<UnattendedRunsSettingsContent>,
+
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
@@ -327,6 +333,9 @@ pub struct SettingsContent {
 
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
+
+    /// Settings for signed, verifiable person approvals of changes.
+    pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
     /// Settings related to Vim mode in bongos.
     pub vim: Option<VimSettingsContent>,
@@ -1771,6 +1780,18 @@ pub struct LinearSettingsContent {
     pub enabled: Option<bool>,
 }
 
+/// Settings for the Notion sync.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotionSettingsContent {
+    /// Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    /// request to Notion and every Notion command is hidden and only says "Notion sync is off
+    /// (notion.enabled)".
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+}
+
 /// Settings for scratch notes.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -2048,6 +2069,212 @@ pub struct ProjectProfileSettingsContent {
     ///
     /// Default: ["token", "secret", "password", "key"]
     pub secret_name_patterns: Option<Vec<String>>,
+}
+
+/// Settings for unattended runs.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedRunsSettingsContent {
+    /// Whether unattended runs are on. While it is off, runs behave as they did without this
+    /// feature and its commands are hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether a project's runs are unattended unless the project says otherwise.
+    ///
+    /// Default: true
+    pub runs_unattended: Option<bool>,
+    /// How a run waits for usage limits and environment problems.
+    pub wait: Option<UnattendedWaitSettingsContent>,
+    /// Which model tier a step runs on.
+    pub routing: Option<UnattendedRoutingSettingsContent>,
+    /// How strictly the run policy is applied.
+    pub policy: Option<UnattendedPolicySettingsContent>,
+    /// Limits on what a run may do without a person.
+    pub unattended: Option<UnattendedLimitsSettingsContent>,
+    /// Wording in an agent's output that marks a usage limit.
+    ///
+    /// Default: ["usage limit", "rate limit", "limit reached", "resets at"]
+    pub usage_limit_patterns: Option<Vec<String>>,
+    /// Whether a judge reads the end of a run to decide whether it succeeded.
+    ///
+    /// Default: false
+    pub judge: Option<bool>,
+    /// Lines of text events from the end of a run that the judge reads.
+    ///
+    /// Default: 200
+    pub judge_tail_lines: Option<u32>,
+    /// The ledger of runs, its samples and its throughput reports.
+    pub ledger: Option<UnattendedLedgerSettingsContent>,
+}
+
+/// Settings for how an unattended run waits.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedWaitSettingsContent {
+    /// Seconds added after a stated reset time before trying again.
+    ///
+    /// Default: 60
+    pub usage_margin_seconds: Option<u64>,
+    /// Minutes between tries when no reset time is stated.
+    ///
+    /// Default: 15
+    pub usage_retry_minutes: Option<u64>,
+    /// Minutes a long usage wait is cut into.
+    ///
+    /// Default: 5
+    pub usage_chunk_minutes: Option<u64>,
+    /// Most times a run resumes after waits.
+    ///
+    /// Default: 12
+    pub max_resumes: Option<u32>,
+    /// Hours a usage wait may last before it asks for a person.
+    ///
+    /// Default: 24
+    pub usage_ceiling_hours: Option<u64>,
+    /// Minutes a held run waits before it gives up its hold.
+    ///
+    /// Default: 30
+    pub hold_limit_minutes: Option<u64>,
+    /// Tries made to clean up after a failed run.
+    ///
+    /// Default: 3
+    pub cleanup_tries: Option<u32>,
+    /// Hours after which a wait counts as long.
+    ///
+    /// Default: 6
+    pub long_hours: Option<u64>,
+    /// Seconds between checks of whether a wait has cleared.
+    ///
+    /// Default: 60
+    pub recheck_seconds: Option<u64>,
+}
+
+/// Settings for routing steps to model tiers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedRoutingSettingsContent {
+    /// The routing table, relative to the project.
+    ///
+    /// Default: "routing/routing.toml"
+    pub table: Option<String>,
+    /// The heaviest tier a step may use. Null means the heaviest declared tier.
+    ///
+    /// Default: null
+    pub ceiling: Option<String>,
+    /// Whether a failed step may be retried on a heavier tier.
+    ///
+    /// Default: true
+    pub escalate: Option<bool>,
+}
+
+/// How strictly the run policy is applied.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedPolicySettingsContent {
+    /// `enforce` refuses what the policy forbids; other modes are named by the policy.
+    ///
+    /// Default: "enforce"
+    pub mode: Option<String>,
+}
+
+/// Limits on what a run may do without a person.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedLimitsSettingsContent {
+    /// The name of the unattended policy.
+    ///
+    /// Default: "default"
+    pub policy: Option<String>,
+    /// Most files a run may delete.
+    ///
+    /// Default: 20
+    pub max_deletions: Option<u32>,
+    /// Most rounds of fixing a failed check.
+    ///
+    /// Default: 2
+    pub max_fix_rounds: Option<u32>,
+    /// Most questions a node may ask before the run waits for a person.
+    ///
+    /// Default: 5
+    pub max_questions_per_node: Option<u32>,
+    /// Most missing prerequisites one node may report; the next report cannot arrive.
+    ///
+    /// Default: 3
+    pub max_prereq_reports: Option<u32>,
+    /// Patterns that mark text as a secret, added to the project's own.
+    ///
+    /// Default: []
+    pub secret_patterns: Option<Vec<String>>,
+    /// What a run never decides alone, beyond the baked-in items.
+    pub stop_list: Option<UnattendedStopListSettingsContent>,
+}
+
+/// A project's own stop list: items it adds and shipped items it drops.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedStopListSettingsContent {
+    /// Items added to the list, by id and text. An item with the id of a shipped editable item
+    /// replaces its text.
+    ///
+    /// Default: []
+    pub items: Option<Vec<UnattendedStopItemContent>>,
+    /// Ids of shipped editable items to drop (`merge-unresolved`, `permission-no-route`). The
+    /// baked-in items (`secret`, `fix-rounds`, `deletions`) are never dropped.
+    ///
+    /// Default: []
+    pub drop: Option<Vec<String>>,
+}
+
+/// One item of a project's stop list.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct UnattendedStopItemContent {
+    /// The item's id, such as `schema-change`.
+    pub id: String,
+    /// What the item stops, in plain words.
+    pub text: String,
+}
+
+/// Settings for the ledger of unattended runs.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedLedgerSettingsContent {
+    /// Seconds between samples of the machine while a lane is live.
+    ///
+    /// Default: 60
+    pub sample_seconds: Option<u64>,
+    /// Days a sample is kept.
+    ///
+    /// Default: 30
+    pub sample_retention_days: Option<u64>,
+    /// Days a refusal is kept.
+    ///
+    /// Default: 90
+    pub refusal_retention_days: Option<u64>,
+    /// Minutes after a start before a throughput report is offered.
+    ///
+    /// Default: 30
+    pub throughput_offer_minutes: Option<u64>,
+    /// Work kinds a throughput report counts. Empty means all.
+    ///
+    /// Default: []
+    pub throughput_kinds: Option<Vec<String>>,
+    /// Scripts a project adds to each sample: the first line a script prints is the value (for
+    /// example how many holders a pool has). A script is cut off after 10 seconds.
+    ///
+    /// Default: []
+    pub samplers: Option<Vec<UnattendedSamplerContent>>,
+}
+
+/// One script that adds a value to every sample of the machine.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct UnattendedSamplerContent {
+    /// The name the value is kept under.
+    pub name: String,
+    /// The shell command to run.
+    pub run: String,
 }
 
 /// Settings for workflows.
@@ -2452,6 +2679,15 @@ pub struct ConfinementSettingsContent {
     pub task_checks: Option<bool>,
     /// Paths each agent CLI must write to keep its session and login; `~` is the job's HOME.
     pub agent_state_paths: Option<ConfinementAgentStatePathsContent>,
+}
+
+/// Settings for signed, verifiable person approvals of changes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ApprovalIntegritySettingsContent {
+    /// Removed: signed approvals are always enforced. A value here is ignored, with a warning in
+    /// the log.
+    pub enforce: Option<bool>,
 }
 
 /// Paths each agent CLI may write while confined.

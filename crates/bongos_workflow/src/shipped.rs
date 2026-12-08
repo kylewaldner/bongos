@@ -87,6 +87,28 @@ pub const LANDING_WORKFLOWS: &[Template] = &[
     },
 ];
 
+/// The name of the shipped workflow that looks for why the lanes were slow.
+pub const INVESTIGATE_THROUGHPUT: &str = "investigate throughput";
+
+/// The name of the shipped workflow that says where the unattended runs stand.
+pub const PROGRESS_REPORT: &str = "progress report";
+
+/// The shipped definitions a person starts on the project itself, as a project run. They are in
+/// the shipped layer like the others, but are not templates: `workflow: new` never copies one,
+/// and none starts on a task.
+pub const PROJECT_WORKFLOWS: &[Template] = &[
+    Template {
+        name: INVESTIGATE_THROUGHPUT,
+        dir: "investigate-throughput",
+        description: "Find why the lanes were slow, from the throughput report and the exported ledger files",
+    },
+    Template {
+        name: PROGRESS_REPORT,
+        dir: "progress-report",
+        description: "Say in ten lines where the unattended runs stand, from a summary of the ledger",
+    },
+];
+
 macro_rules! shipped_file {
     ($dir:literal, $file:literal) => {
         ShippedFile {
@@ -136,6 +158,10 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("review-graph-edit", "review.md"),
     shipped_file!("rebalance", "workflow.toml"),
     shipped_file!("rebalance", "propose.md"),
+    shipped_file!("investigate-throughput", "workflow.toml"),
+    shipped_file!("investigate-throughput", "investigate.md"),
+    shipped_file!("progress-report", "workflow.toml"),
+    shipped_file!("progress-report", "report.md"),
 ];
 
 /// The template whose workflow name or directory is `key`.

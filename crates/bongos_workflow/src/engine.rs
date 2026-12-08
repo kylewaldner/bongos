@@ -26,18 +26,20 @@ use std::time::{Duration, Instant};
 use bongos_chat::model::Agent;
 use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
-    ActivitySources, CommitId, LiveSources, PinGuard, ProjectRepo, SnapshotReason,
+    ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
 use bongos_work::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::WORKFLOWS_DIR;
 use bongos_work_model::now;
 use bongos_work_model::store::{Task, WorkTree};
+use bongos_work_model::{Author, AuthorKind};
 use bongos_workflow_model::definition::{AgentKind, Outcome};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{Attempt, RunSubject, RunToml, StartedBy, TodoRef};
 use bongos_workflow_model::{
-    Definition, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState, ValidationContext,
+    Definition, Event, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState,
+    ValidationContext,
 };
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Global};
@@ -69,6 +71,7 @@ use crate::runtime::{GraphEditSubmission, Runner, Settlement};
 use crate::sandbox_switch;
 use crate::shipped::Template;
 use crate::start_preflight::StartPreflights;
+use crate::start_refusal::{OnRefusal, StartRefusalPolicy};
 use crate::task_link::{self, Completed, Finale, Next, StoreWrites, TaskWrites, WriteCommand};
 use crate::worktrees::{Git, RunWorktree, TaskCheckout};
 
@@ -158,6 +161,9 @@ pub struct WorkflowEngine {
     /// run-end graph edits are never landed by two, and a new attempt is never held up by the
     /// settlement of an earlier one.
     settling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    /// The attempts offered for settling again while a settlement of theirs ran (a verification
+    /// process stopped by an interrupt, say): settled again once that settlement is over.
+    resettle: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
     /// The attempts cancelled while their run-end graph edits land: the cancel waits for the
     /// landing's end, since a change holding the landing lock cannot be abandoned. A change that
     /// lands ends the run Succeeded with [`crate::graph_edits::RUN_END_CANCEL_NOTE`]; any other end
@@ -278,10 +284,21 @@ type GateWaiters = Arc<
     Mutex<
         std::collections::HashMap<
             RunId,
-            Vec<futures::channel::oneshot::Sender<Result<(), String>>>,
+            Vec<futures::channel::oneshot::Sender<Result<StartOutcome, String>>>,
         >,
     >,
 >;
+
+/// How the start of a run settled ([`WorkflowEngine::started`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The run started: it was not held for a start preflight, or the preflight passed.
+    Started,
+    /// The preflight refused it and the run waits on the environment instead of ending
+    /// ([`crate::OnRefusal::Wait`]), with the text to show: "run <id> is waiting on the
+    /// environment: <first problem>".
+    Waiting(String),
+}
 
 impl Global for WorkflowEngine {}
 
@@ -294,6 +311,41 @@ pub struct EngineRoots {
 }
 
 impl Global for EngineRoots {}
+
+/// Where the runner snapshot gets the texts that explain the engine-owned result fields; the app
+/// sets it, and with none set the texts stay empty.
+pub struct UnattendedTextsSource {
+    shipped: Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>,
+    /// The texts of a project that replaces the shipped ones; `None` keeps them.
+    project: Option<ProjectTexts>,
+}
+
+type ProjectTexts = Rc<dyn Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts>>;
+
+impl Global for UnattendedTextsSource {}
+
+impl UnattendedTextsSource {
+    pub fn set(source: impl Fn(&App) -> crate::dispatch::UnattendedTexts + 'static, cx: &mut App) {
+        let project = cx
+            .try_global::<Self>()
+            .and_then(|source| source.project.clone());
+        cx.set_global(Self {
+            shipped: Rc::new(source),
+            project,
+        });
+    }
+
+    /// Reads the texts of a run's project where its run starts: `Some` for a project that
+    /// replaces the shipped texts. Needs [`Self::set`] first.
+    pub fn set_for_project(
+        read: impl Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts> + 'static,
+        cx: &mut App,
+    ) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().project = Some(Rc::new(read));
+        }
+    }
+}
 
 /// What the app knows now that the runner snapshot is built from, read on the main thread. A
 /// part that could not be read leaves the snapshot's last value in place.
@@ -362,6 +414,7 @@ impl SnapshotBuilder {
         next.mcp_exclude = reading.settings.mcp_exclude.clone();
         next.programs = reading.settings.programs.clone();
         next.agent_confinement = reading.settings.agent_confinement.clone();
+        next.usage_limit_patterns = reading.settings.usage_limit_patterns.clone();
         match reading.health {
             Some(found) => {
                 let failed = found.health.state == HealthState::Unchecked;
@@ -397,6 +450,11 @@ impl SnapshotBuilder {
 struct Observers(Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>);
 
 impl Global for Observers {}
+
+#[derive(Default)]
+struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
+
+impl Global for DecisionObservers {}
 
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
@@ -450,6 +508,7 @@ impl WorkflowEngine {
             snapshots: Arc::default(),
             ticker: Arc::default(),
             settling: Arc::default(),
+            resettle: Arc::default(),
             cancelling: Arc::default(),
             landing_ends: Arc::default(),
         }
@@ -470,6 +529,7 @@ impl WorkflowEngine {
     /// value ([`SnapshotBuilder::refresh`]). No lock is held while another is taken.
     fn refresh_runner_inputs(&self, cx: &App) {
         let reading = AppReading::read(&self.mcp.cache, cx);
+        let prerequisite = reading.settings.env_waits;
         let previous = self.inputs.snapshot();
         let mut next = self
             .snapshots
@@ -477,9 +537,76 @@ impl WorkflowEngine {
             .unwrap_or_else(PoisonError::into_inner)
             .refresh(&previous, reading);
         next.refusing_runs = self.refusing_runs(cx);
+        next.prerequisite = prerequisite;
+        if let Some(source) = cx.try_global::<UnattendedTextsSource>() {
+            next.unattended_texts = (source.shipped)(cx);
+            next.run_texts = match &source.project {
+                Some(read) => self
+                    .projects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                    .into_iter()
+                    .filter_map(|(run, repo)| read(&repo, cx).map(|texts| (run, texts)))
+                    .collect(),
+                None => BTreeMap::new(),
+            };
+        }
+        next.routing = self.routing_of_runs(cx);
+        next.policy = self.policy_inputs(cx);
         if next != previous {
             self.inputs.set(next);
         }
+    }
+
+    /// What the tool-call policy of agent steps reads, at every refresh: whether it is on
+    /// (`unattended_runs.enabled`), the secret patterns and the definitions folder of each run's
+    /// project, whose `policy/` files its steps take.
+    fn policy_inputs(&self, cx: &App) -> crate::tool_policy::PolicyInputs {
+        let settings = WorkflowsSettings::get_global(cx);
+        if !settings.env_waits {
+            return crate::tool_policy::PolicyInputs::default();
+        }
+        let definitions = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(run, repo)| {
+                (
+                    run.clone(),
+                    repo.location()
+                        .repository
+                        .join(bongos_project_repo_model::layout::DEFINITIONS_DIR),
+                )
+            })
+            .collect();
+        crate::tool_policy::PolicyInputs {
+            enabled: true,
+            mode: None,
+            secret_patterns: settings.policy_secret_patterns.clone(),
+            definitions,
+            hook_program: None,
+        }
+    }
+
+    /// The routing table landed for the project of each run, read at every refresh through the
+    /// app's [`crate::model_routing::RoutingSeam`]; empty while none is set.
+    fn routing_of_runs(&self, cx: &App) -> BTreeMap<RunId, crate::model_routing::LandedRouting> {
+        if !cx.has_global::<crate::model_routing::RoutingSeam>() {
+            return BTreeMap::new();
+        }
+        let projects = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        projects
+            .into_iter()
+            .filter_map(|(run, repo)| {
+                crate::model_routing::RoutingSeam::read(&repo, cx).map(|landed| (run, landed))
+            })
+            .collect()
     }
 
     /// The runs whose project's `runs.unsandboxed` refuses unsandboxed starts, read at every
@@ -610,6 +737,9 @@ impl WorkflowEngine {
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
+        lifecycle
+            .runtime_mut()
+            .set_start_gates(crate::env_waits::NodeStartGates::any(cx));
         lifecycle.tick()
     }
 
@@ -1090,6 +1220,12 @@ impl WorkflowEngine {
         cx.default_global::<Observers>().0.push(Rc::new(f));
     }
 
+    /// Calls `f` with every decision a run records, for the life of the app. A reload hands the
+    /// decisions of each loaded run on again ([`crate::NewDecision`]).
+    pub fn observe_decisions(cx: &mut App, f: impl Fn(&crate::NewDecision, &mut App) + 'static) {
+        cx.default_global::<DecisionObservers>().0.push(Rc::new(f));
+    }
+
     /// The active run of `task_id` as the `workflows` source reports it.
     pub fn active_run(&self, task_id: &str) -> Option<ActiveRun> {
         self.lifecycle().active_run(task_id)
@@ -1183,6 +1319,17 @@ impl WorkflowEngine {
         let task_dirs = self.dirs_at(subject_task, request.definition_commit.clone(), cx)?;
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
+        }
+        // A start that states no choice (a hand start) records the project's, whoever started it.
+        if request.unattended.is_none() {
+            let project = task_dirs
+                .repo
+                .as_ref()
+                .map(|repo| repo.location().id.clone());
+            request.unattended = Some(crate::ProjectUnattended::choice(
+                project.as_deref().unwrap_or_default(),
+                cx,
+            ));
         }
         // A lane run takes the trees of its further repositories from its job's trees in the
         // request, which the lane made from the task's branch in each; the task's own trees there
@@ -1307,24 +1454,43 @@ impl WorkflowEngine {
         cx.spawn(async move |cx| {
             let verdict = check.await;
             cx.update(|cx| {
+                // What a refusal becomes is chosen before the lifecycle is locked: the policy
+                // may read settings, never the engine.
+                let refusal = verdict.err().map(|detail| {
+                    let failure = bongos_workflow_model::Failure::new(
+                        bongos_workflow_model::FailureReason::ProfileVerifyFailed,
+                        None,
+                        detail.clone(),
+                    );
+                    let choice = StartRefusalPolicy::choose(&record, &failure, cx);
+                    (detail, failure, choice)
+                });
                 let answer = {
                     let mut lifecycle = engine.lifecycle();
-                    match verdict {
-                        Ok(()) => {
+                    match refusal {
+                        None => {
                             lifecycle.release_gate(&run);
-                            Ok(())
+                            Ok(StartOutcome::Started)
                         }
-                        Err(detail) => {
-                            lifecycle.refuse_gate(
-                                &run,
-                                bongos_workflow_model::FailureReason::ProfileVerifyFailed,
-                                detail.clone(),
-                            );
+                        Some((detail, failure, OnRefusal::Wait))
+                            if lifecycle.wait_gate(&run, failure.clone()) =>
+                        {
+                            Ok(StartOutcome::Waiting(crate::start_refusal::waiting_text(
+                                &run, &detail,
+                            )))
+                        }
+                        Some((detail, failure, _)) => {
+                            lifecycle.refuse_gate(&run, failure.reason, detail.clone());
                             Err(crate::start_preflight::refusal_text(&detail))
                         }
                     }
                 };
+                let started = matches!(answer, Ok(StartOutcome::Started));
                 engine.answer_start(&run, answer);
+                // Its trees are made now: what it starts from can be read.
+                if started {
+                    engine.record_start_fingerprint(&run, cx);
+                }
                 engine.tick_runs(cx);
                 engine.publish(cx);
             });
@@ -1333,7 +1499,7 @@ impl WorkflowEngine {
     }
 
     /// Tells whoever waits on the start of `run` how its start preflight ended.
-    fn answer_start(&self, run: &str, answer: Result<(), String>) {
+    fn answer_start(&self, run: &str, answer: Result<StartOutcome, String>) {
         let waiters = self
             .gate_waiters
             .lock()
@@ -1345,9 +1511,14 @@ impl WorkflowEngine {
         }
     }
 
-    /// Resolves once the start of `run` is settled: `Ok` when it is not held for a start
-    /// preflight, or the preflight passed, and `Err(message)` when the preflight refused it.
-    pub fn started(&self, run: &str) -> futures::future::BoxFuture<'static, Result<(), String>> {
+    /// Resolves once the start of `run` is settled: `Ok(Started)` when it is not held for a start
+    /// preflight, or the preflight passed; `Ok(Waiting(text))` when the preflight refused it and
+    /// it waits on the environment ([`crate::OnRefusal::Wait`]); and `Err(message)` when the
+    /// preflight refused it and it ended.
+    pub fn started(
+        &self,
+        run: &str,
+    ) -> futures::future::BoxFuture<'static, Result<StartOutcome, String>> {
         let (sender, receiver) = futures::channel::oneshot::channel();
         {
             // The check is made under the waiters' lock, so an answer cannot slip between them.
@@ -1355,28 +1526,45 @@ impl WorkflowEngine {
                 .gate_waiters
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if self.lifecycle().is_gated(run) {
+            let lifecycle = self.lifecycle();
+            if let Some(problems) = lifecycle.start_wait(run) {
+                let text = crate::start_refusal::waiting_text(run, &problems);
+                sender.send(Ok(StartOutcome::Waiting(text))).ok();
+            } else if lifecycle.is_gated(run) {
                 waiters.entry(run.to_string()).or_default().push(sender);
             } else {
-                sender.send(Ok(())).ok();
+                sender.send(Ok(StartOutcome::Started)).ok();
             }
         }
-        Box::pin(async move { receiver.await.unwrap_or(Ok(())) })
+        Box::pin(async move { receiver.await.unwrap_or(Ok(StartOutcome::Started)) })
     }
 
     /// Marks the run's todo started and records `run started: <workflow>` on its task.
+    /// Once the start is on the task, what the attempt starts from is recorded
+    /// ([`Self::record_start_fingerprint`]), so a run that did nothing ends where it began.
     fn link_start(&self, run: &str, cx: &mut App) {
         let Some((task_id, todo, workflow)) = self.run_task(run) else {
+            self.record_start_fingerprint(run, cx);
             return;
         };
         let name = workflow.clone();
-        self.write_detached(
-            &workflow,
+        let ctx = WorkContext::new(task_link::by(&workflow), now());
+        let write = self.writes.write(
+            ctx,
             Box::new(move |tree, ctx| {
                 task_link::start_change(tree, ctx, &task_id, todo.index, &name)
             }),
             cx,
         );
+        let engine = self.clone();
+        let run = run.to_string();
+        cx.spawn(async move |cx| {
+            if let Err(error) = write.await {
+                log::warn!("workflows: could not record the run on its task: {error}");
+            }
+            cx.update(|cx| engine.record_start_fingerprint(&run, cx));
+        })
+        .detach();
     }
 
     /// The task id, todo and workflow of `run`.
@@ -1430,9 +1618,54 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.halt(run))
     }
 
+    /// Resumes `run` for someone who is not a person at a window: a run its judge halted is
+    /// refused ([`crate::lifecycle::JUDGE_HALT_NEEDS_PERSON`]).
     pub fn resume(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
+        self.resume_by(run, None, cx)
+    }
+
+    /// Resumes `run` as `author`. Past a judge's halt only an author of kind
+    /// [`AuthorKind::Person`] (a person at this process's keyboard) goes on: the pass is
+    /// recorded as theirs (`Verified { Pre, PassedByPerson }`); any other author is refused.
+    pub fn resume_as(&self, run: &RunId, author: &Author, cx: &mut App) -> Result<(), Refusal> {
+        let person = (author.kind() == AuthorKind::Person).then_some(author.name.as_str());
+        self.resume_by(run, person, cx)
+    }
+
+    /// Passes the judge's halt of `run` for the person a peer names (a client window's
+    /// `workflow: resume`): believed only when `peer` may attest a person, else refused like any
+    /// resume that is not a person's. Refused for a run its judge did not halt.
+    pub fn pass_judge_for_peer(
+        &self,
+        run: &RunId,
+        person: Option<&str>,
+        peer: &PeerIdentity,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.load_runs_once(cx);
+        let judge_halted = self
+            .lifecycle()
+            .state(run)
+            .is_some_and(|state| state.judge_halt().is_some());
+        if !judge_halted {
+            return Err(Refusal::new(
+                RefusalKind::WrongState,
+                crate::lifecycle::NOT_JUDGE_HALTED,
+                "",
+            ));
+        }
+        let person = person
+            .map(str::trim)
+            .filter(|name| peer.may_attest_person() && !name.is_empty());
+        self.resume_by(run, person, cx)
+    }
+
+    fn resume_by(&self, run: &RunId, person: Option<&str>, cx: &mut App) -> Result<(), Refusal> {
         self.refuse_held_run(run)?;
-        self.act(cx, |lifecycle, _| lifecycle.resume(run))
+        // A resume may let a start that waited on the environment go on.
+        self.act_on_start(run, cx, |engine, cx| {
+            engine.act(cx, |lifecycle, _| lifecycle.resume_as(run, person))
+        })
     }
 
     /// Cancels `run`; its task records `run cancelled` and the todo stays open.
@@ -1526,6 +1759,7 @@ impl WorkflowEngine {
             None => (&self.dirs, None),
         };
         let restarted = self.act(cx, |lifecycle, _| lifecycle.restart(run, dirs, commit))?;
+        self.record_start_fingerprint(&restarted, cx);
         // The earlier attempt's changes (a run-end landing waiting for approval) are its own.
         Self::graph_edits_stopped(run, cx);
         Ok(restarted)
@@ -1599,6 +1833,22 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| {
             lifecycle.answer_unsandboxed(run, allowed, by)
         })
+    }
+
+    /// The keys of `run` holding a question, in key order.
+    pub fn held_questions(&self, run: &str) -> Vec<NodeKey> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.questions.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The blocked steps of `run`, in key order.
+    pub fn blocked_steps(&self, run: &str) -> Vec<NodeKey> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.blocked.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// The worktrees a halted run is edited in.
@@ -1805,7 +2055,7 @@ impl WorkflowEngine {
 
     /// Runs `command` on the lifecycle, then ticks once so what it set going begins at once, then
     /// publishes. The runs on disk are loaded first when they are not yet.
-    fn act<T>(
+    pub(crate) fn act<T>(
         &self,
         cx: &mut App,
         command: impl FnOnce(&mut Lifecycle<EngineRunner>, &LayerDirs) -> Result<T, Refusal>,
@@ -1826,13 +2076,29 @@ impl WorkflowEngine {
     /// A run that failed or was cancelled records it on its task; a run held at a succeeded end
     /// is settled ([`WorkflowEngine::settle_run`]).
     pub fn publish(&self, cx: &mut App) {
+        self.drive_env_waits(cx);
         self.submit_graph_edits(cx);
-        let (events, settling) = {
+        let (events, settling, decisions) = {
             let mut lifecycle = self.lifecycle();
-            (lifecycle.take_events(), lifecycle.take_settling())
+            (
+                lifecycle.take_events(),
+                lifecycle.take_settling(),
+                lifecycle.take_new_decisions(),
+            )
         };
         for run in settling {
             self.settle_run(run, cx);
+        }
+        if !decisions.is_empty() {
+            let observers: Vec<_> = cx
+                .try_global::<DecisionObservers>()
+                .map(|observers| observers.0.clone())
+                .unwrap_or_default();
+            for decision in &decisions {
+                for observer in &observers {
+                    observer(decision, cx);
+                }
+            }
         }
         if events.is_empty() {
             return;
@@ -2469,32 +2735,89 @@ impl WorkflowEngine {
             .insert((run.clone(), attempt))
         {
             log::info!("workflows: run {run}, attempt {attempt} is being settled already");
-            return;
-        }
-        let landing = self.run_end_landing(&run, attempt, cx);
-        if matches!(landing, Ok(Some(_))) {
-            // A cancel from now on waits for the landing's end (`cancel_at_end`).
-            self.landing_ends
+            self.resettle
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert((run.clone(), attempt));
+                .insert((run, attempt));
+            return;
         }
+        // The verification of the success end (`crate::run_end_checks`), from its markers: a
+        // run that may have advanced its todo goes straight to the advance's re-entry (its
+        // landing and merge are behind it), one whose checks before the advance passed to what
+        // follows them, and any other runs those checks first.
+        let state = self.lifecycle().state(&run).unwrap_or_default();
+        let verify_first = self.verifies_ends(cx) && state.advancing.is_none() && !state.pre_passed;
         let engine = self.clone();
+        if verify_first {
+            cx.spawn(async move |cx| {
+                if engine.verify_before_advance(&run, attempt, cx).await {
+                    let landing = cx.update(|cx| engine.begin_landing(&run, attempt, cx));
+                    engine
+                        .settle_after_landing(&run, attempt, landing, cx)
+                        .await;
+                }
+                engine.settled(run, attempt, cx);
+            })
+            .detach();
+            return;
+        }
+        let landing = if state.advancing.is_some() {
+            Ok(None)
+        } else {
+            self.begin_landing(&run, attempt, cx)
+        };
         cx.spawn(async move |cx| {
             engine
                 .settle_after_landing(&run, attempt, landing, cx)
                 .await;
-            engine
-                .settling
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&(run, attempt));
+            engine.settled(run, attempt, cx);
         })
         .detach();
     }
 
+    /// The settlement of attempt `attempt` of `run` is over: a request to settle it that came
+    /// meanwhile is taken now, while the runtime still offers the run for settling.
+    fn settled(&self, run: RunId, attempt: u32, cx: &mut AsyncApp) {
+        let key = (run, attempt);
+        self.settling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        let again = self
+            .resettle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        if again {
+            let (run, _) = key;
+            cx.update(|cx| {
+                if self.lifecycle().runtime().wants_settling(&run) {
+                    self.settle_run(run, cx);
+                }
+            });
+        }
+    }
+
+    /// [`Self::run_end_landing`], marking a landing that began in flight, so a cancel from now
+    /// on waits for its end (`cancel_at_end`).
+    fn begin_landing(
+        &self,
+        run: &str,
+        attempt: u32,
+        cx: &mut App,
+    ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
+        let landing = self.run_end_landing(run, attempt, cx);
+        if matches!(landing, Ok(Some(_))) {
+            self.landing_ends
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((run.to_string(), attempt));
+        }
+        landing
+    }
+
     /// The number of the current attempt of `run`.
-    fn attempt_of(&self, run: &str) -> Option<u32> {
+    pub(crate) fn attempt_of(&self, run: &str) -> Option<u32> {
         let lifecycle = self.lifecycle();
         lifecycle
             .record(run)
@@ -2566,13 +2889,37 @@ impl WorkflowEngine {
         let project_end = cx.update(|_| self.lifecycle().project_end(run));
         if let Some(end) = project_end {
             // A run with no task: its merge, if it names one, and nothing of a task's.
-            let settled = cx
+            let mut settled = cx
                 .background_spawn(async move {
                     crate::lifecycle::project_settlement(&Git::new("git"), &end).await
                 })
                 .await;
             if cx.update(|_| self.attempt_of(run)) != Some(attempt) {
                 return;
+            }
+            // It has no todo to advance: the checks after the advance run once its merge and
+            // documents are in, before it ends. Its merge is recorded before them, so a crash
+            // after they passed never leaves a merge unrecorded.
+            if settled.settlement == Settlement::Succeed && cx.update(|cx| self.verifies_ends(cx)) {
+                if let Some(head) = settled.merged_head.take() {
+                    let recorded = cx.update(|_| {
+                        self.lifecycle()
+                            .record_merge(run, task_link::MERGE_GATE, head)
+                    });
+                    if let Err(refusal) = recorded {
+                        settled.settlement = Settlement::Fail(Failure::new(
+                            FailureReason::WorktreeUnavailable,
+                            None,
+                            refusal.to_string(),
+                        ));
+                    }
+                }
+            }
+            if settled.settlement == Settlement::Succeed && cx.update(|cx| self.verifies_ends(cx)) {
+                match self.verify_after_advance(run, attempt, cx).await {
+                    Some(settlement) => settled.settlement = settlement,
+                    None => return,
+                }
             }
             let result = cx.update(|cx| {
                 let result = self.lifecycle().settle_project(run, settled);
@@ -2584,7 +2931,9 @@ impl WorkflowEngine {
             }
             return;
         }
-        let settlement = self.settlement(run, cx).await;
+        let Some(settlement) = self.settlement(run, attempt, cx).await else {
+            return;
+        };
         if cx.update(|_| self.attempt_of(run)) != Some(attempt) {
             return;
         }
@@ -2707,14 +3056,14 @@ impl WorkflowEngine {
         }
     }
 
-    async fn settlement(&self, run: &str, cx: &mut AsyncApp) -> Settlement {
+    async fn settlement(&self, run: &str, attempt: u32, cx: &mut AsyncApp) -> Option<Settlement> {
         loop {
             let Some(context) = cx.update(|cx| self.settle_context(run, cx)) else {
-                return Settlement::Fail(Failure::new(
+                return Some(Settlement::Fail(Failure::new(
                     FailureReason::WorktreeUnavailable,
                     None,
                     "the run's task is not loaded",
-                ));
+                )));
             };
             let finale = Finale::read(
                 &context.definition,
@@ -2752,14 +3101,14 @@ impl WorkflowEngine {
             }
             let delivered = context.attempt_dir.join(DELIVERED_FILE).exists();
             match task_link::next(&finale, &context.state, merged, delivered) {
-                Next::Wait { key, question } => return Settlement::Wait { key, question },
+                Next::Wait { key, question } => return Some(Settlement::Wait { key, question }),
                 Next::Merge => {
                     let Some(request) = merge_request(&context) else {
-                        return Settlement::Fail(Failure::new(
+                        return Some(Settlement::Fail(Failure::new(
                             FailureReason::WorktreeUnavailable,
                             None,
                             "the task has no worktree and branch to merge the run into",
-                        ));
+                        )));
                     };
                     let merger = self.merger.clone();
                     let merged = cx.background_spawn(async move { merger(&request) }).await;
@@ -2769,11 +3118,11 @@ impl WorkflowEngine {
                                 self.lifecycle()
                                     .record_merge(run, task_link::MERGE_GATE, head)
                             {
-                                return Settlement::Fail(Failure::new(
+                                return Some(Settlement::Fail(Failure::new(
                                     FailureReason::WorktreeUnavailable,
                                     None,
                                     refusal.to_string(),
-                                ));
+                                )));
                             }
                         }
                         Err(refusal) => {
@@ -2781,32 +3130,60 @@ impl WorkflowEngine {
                                 MergeRefusal::Conflict(_) => FailureReason::MergeConflict,
                                 _ => FailureReason::WorktreeUnavailable,
                             };
-                            return Settlement::Fail(Failure::new(
+                            return Some(Settlement::Fail(Failure::new(
                                 reason,
                                 None,
                                 refusal.to_string(),
-                            ));
+                            )));
                         }
                     }
                 }
                 Next::Deliver => {
                     if let Some(failure) = self.deliver_all(&context, cx).await {
-                        return Settlement::Fail(failure);
+                        return Some(Settlement::Fail(failure));
                     }
                 }
                 Next::CompleteTodo => {
+                    let verify = cx.update(|cx| self.verifies_ends(cx));
+                    let advancing = context.state.advancing.clone();
                     let (task_id, todo) = (context.task_id.clone(), context.todo.clone());
+                    let command: WriteCommand = match advancing.clone() {
+                        // The advance may have happened before a crash or a wait: exactly the
+                        // todo `Advancing` named, and only while it is still open.
+                        Some(todo_id) => Box::new(move |tree, ctx| {
+                            task_link::advance_if_open(
+                                tree,
+                                ctx,
+                                &task_id,
+                                todo_id.as_deref(),
+                                &todo,
+                            )
+                        }),
+                        None => Box::new(move |tree, ctx| {
+                            task_link::complete_change(tree, ctx, &task_id, &todo)
+                        }),
+                    };
+                    if verify && advancing.is_none() {
+                        let todo_id = task_link::todo_id(context.task.as_ref(), &context.todo);
+                        if !cx.update(|_| self.mark_end(run, Event::Advancing { todo_id })) {
+                            return None;
+                        }
+                    }
                     let write = cx.update(|cx| {
                         self.writes.write(
                             WorkContext::new(task_link::by(&context.workflow), now()),
-                            Box::new(move |tree, ctx| {
-                                task_link::complete_change(tree, ctx, &task_id, &todo)
-                            }),
+                            command,
                             cx,
                         )
                     });
                     let result = write.await;
-                    if result.is_ok() {
+                    let advanced = match &result {
+                        Err(bongos_work::WriteError::Refused(reason)) => {
+                            reason == task_link::ALREADY_ADVANCED
+                        }
+                        other => other.is_ok(),
+                    };
+                    if advanced {
                         // The hooks look at the run's worktree, so the run ends only after them.
                         let hooks = cx.update(|cx| {
                             CompletionHooks::after_complete(
@@ -2827,9 +3204,20 @@ impl WorkflowEngine {
                             );
                         }
                     }
-                    return match task_link::completed(&context.state, &result) {
-                        Completed::Done => Settlement::Succeed,
-                        Completed::Wait { key, question } => Settlement::Wait { key, question },
+                    let completed = if advanced {
+                        Completed::Done
+                    } else {
+                        task_link::completed(&context.state, &result)
+                    };
+                    return match completed {
+                        // The checks after the advance, before the run ends.
+                        Completed::Done if verify => {
+                            self.verify_after_advance(run, attempt, cx).await
+                        }
+                        Completed::Done => Some(Settlement::Succeed),
+                        Completed::Wait { key, question } => {
+                            Some(Settlement::Wait { key, question })
+                        }
                     };
                 }
             }
@@ -2945,6 +3333,9 @@ impl WorkflowEngine {
                 let written = outcomes::copy_proposal(task, &source, &context.workflow)?;
                 Ok(Delivered::Proposal { path: written })
             }
+            // A claim, checked before the advance when success ends are verified: nothing of
+            // it is written to the task.
+            RunOutcome::MergedPr { url } => Ok(Delivered::Pr { url: url.clone() }),
         }
     }
 }

@@ -26,7 +26,7 @@ use crate::agent_confinement::{AgentJob, CONFINEMENT_LOG};
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
     AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
-    RESULT_FILE, classify, confined_env, launch_env,
+    RESULT_FILE, Session, classify, confined_env, launch_env,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};
@@ -160,9 +160,12 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         task_id: "task-1".to_string(),
         task_dir: root.join("task"),
         node_result: try_dir.join("node-result.json"),
-        session_id: SESSION.to_string(),
+        session: Session::New(SESSION.to_string()),
+        usage_limit_patterns: Vec::new(),
         confinement: None,
         env: Vec::new(),
+        fenced: false,
+        policy: None,
     }
 }
 
@@ -277,6 +280,118 @@ fn argv_for_a_node() {
     let turns = args.iter().position(|arg| arg == "--max-turns").unwrap();
     assert_eq!(args[turns + 1], "3");
     assert!(args.contains(&"--json-schema".to_string()));
+}
+
+#[test]
+fn argv_of_a_policy_try_carries_its_settings_file_before_the_extra_arguments() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.policy = Some(crate::tool_policy::StepPolicy {
+        file: bongos_unattended_model::policy::PolicyFile::default(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    });
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(
+        &command(&["--verbose"]),
+        &ready(caps),
+        &base_env(root.path()),
+    )
+    .unwrap();
+    let args = cli.args(&claude_node, Path::new("/record/system.md"));
+    let at = args.iter().position(|arg| arg == "--settings").unwrap();
+    assert_eq!(
+        Path::new(&args[at + 1]),
+        claude_node.try_dir.join("claude-settings.json")
+    );
+    assert_eq!(args.last().map(String::as_str), Some("--verbose"));
+    assert_eq!(cli.policy_refusal(&claude_node), None);
+
+    // A try under no policy gets no settings file.
+    claude_node.policy = None;
+    assert!(
+        !cli.args(&claude_node, Path::new("/record/system.md"))
+            .contains(&"--settings".to_string())
+    );
+}
+
+#[test]
+fn the_policy_start_of_a_hooked_try_reaches_its_finish_and_proves_its_files() {
+    use bongos_unattended_model::enforcement::{self, PolicyFiles};
+    use bongos_unattended_model::policy::{Mode, PolicyFile};
+
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    let file = PolicyFile {
+        mode: Mode::Enforce,
+        ..PolicyFile::default()
+    };
+    claude_node.policy = Some(crate::tool_policy::StepPolicy {
+        file: file.clone(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    });
+    let try_dir = claude_node.try_dir.clone();
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(
+        &command(&["--fake-scenario", "success"]),
+        &ready(caps),
+        &base_env(root.path()),
+    )
+    .unwrap();
+    assert!(cli.runs_hook(&claude_node));
+    let mut runner = ClaudeRunner::new(cli, base_env(root.path()));
+    runner
+        .start("run-1", &key("triage"), 1, claude_node)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let finish = loop {
+        if let Some(finish) = runner.poll().pop() {
+            break finish;
+        }
+        assert!(Instant::now() < deadline, "the fake did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // The start the runner recorded is the one the finish hands to the proof.
+    let start = finish
+        .agent
+        .policy
+        .expect("a hooked try hands its policy start on");
+    assert_eq!(start.mode, Mode::Enforce);
+    assert_eq!(start.log, PolicyFiles::log(&try_dir));
+    assert_eq!(
+        start.policy,
+        std::fs::read_to_string(PolicyFiles::location(&try_dir)).unwrap()
+    );
+    let proof = enforcement::prove(
+        &start,
+        &try_dir,
+        &try_dir.join(crate::runner_claude::STREAM_FILE),
+    );
+    assert_eq!(proof.mode, Mode::Enforce);
+    assert_eq!(proof.file_problem, None);
+
+    // A policy.json the agent rewrote is caught against that start.
+    std::fs::write(
+        PolicyFiles::location(&try_dir),
+        serde_json::to_string_pretty(&PolicyFile {
+            mode: Mode::Audit,
+            ..file
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let proof = enforcement::prove(
+        &start,
+        &try_dir,
+        &try_dir.join(crate::runner_claude::STREAM_FILE),
+    );
+    assert!(proof.file_problem.is_some(), "{proof:?}");
 }
 
 #[test]
@@ -941,6 +1056,7 @@ fn an_unconfined_try_is_unchanged_by_confinement() {
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: finish.confinement_refusals,
+        tokens: None,
     };
     assert!(!event.to_line().contains("confinement_refusals"));
 }
@@ -1149,4 +1265,123 @@ fn commit_reaches_the_shared_branch(probe: impl FnOnce(&Path) -> Option<SandboxP
             .any(|line| line == "git imported: refs/heads/run"),
         "{log}"
     );
+}
+
+/// The stream of a clean run whose final event has `text` and, when given, a structured output.
+fn stream_of(text: &str, structured: Option<Value>) -> String {
+    let mut result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": text,
+        "session_id": SESSION,
+        "total_cost_usd": 0.01,
+    });
+    if let Some(structured) = structured {
+        result["structured_output"] = structured;
+    }
+    format!("{result}\n")
+}
+
+fn classify_text(node: &ClaudeNode, stream: &str) -> Result<Value, bongos_workflow_model::Failure> {
+    classify(
+        &key("triage"),
+        node,
+        "claude",
+        true,
+        stream,
+        "",
+        Exit::Code(0),
+    )
+    .outcome
+}
+
+#[test]
+fn a_fenced_block_after_prose_is_the_result() {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let text = "Looks small.\n\n```json\n{\"mode\": \"one-shot\", \"why\": \"tiny\"}\n```\n";
+    let value = classify_text(&node, &stream_of(text, None)).unwrap();
+    assert_eq!(value, json!({ "mode": "one-shot", "why": "tiny" }));
+}
+
+#[test]
+fn a_fenced_result_that_fails_the_schema_names_the_path_and_value() {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let text = "```json\n{\"mode\": \"maybe\", \"why\": \"tiny\"}\n```";
+    let failure = classify_text(&node, &stream_of(text, None)).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::NodeOutputInvalid);
+    assert!(
+        failure.detail.contains("`/mode`") && failure.detail.contains("\"maybe\""),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn engine_fields_pass_the_schema_and_stay_in_the_result() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let plain = classify_text(
+        &node,
+        &stream_of(
+            "",
+            Some(
+                json!({ "mode": "planned", "why": "w", "bongos_stop": { "item": "a", "detail": "b" } }),
+            ),
+        ),
+    );
+    assert!(plain.is_err(), "the plain schema refuses engine fields");
+    node.schema = std::sync::Arc::new(node.schema.with_engine_fields(false).unwrap());
+    let value = classify_text(
+        &node,
+        &stream_of(
+            "",
+            Some(json!({ "mode": "planned", "why": "w", "bongos_stop": { "item": "a", "detail": "b" } })),
+        ),
+    )
+    .unwrap();
+    assert_eq!(value["bongos_stop"], json!({ "item": "a", "detail": "b" }));
+    assert_eq!(value["mode"], "planned");
+}
+
+#[test]
+fn a_fenced_result_node_gets_no_json_schema_flag() {
+    let home = TempDir::new().unwrap();
+    let cli = cli(&[], home.path());
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    assert!(
+        cli.args(&node, Path::new("system.md"))
+            .contains(&"--json-schema".to_string())
+    );
+    node.fenced = true;
+    let args = cli.args(&node, Path::new("system.md"));
+    assert!(!args.contains(&"--json-schema".to_string()));
+    assert!(args.contains(&"--append-system-prompt-file".to_string()));
+}
+
+#[test]
+fn a_routed_effort_is_passed_only_when_the_cli_lists_it() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.caps.effort = Some("high".to_string());
+    let system = Path::new("/record/system.md");
+    let mut cli = cli(&["--fake-scenario", "success"], root.path());
+    let value_after = |args: &[String]| {
+        args.iter()
+            .position(|arg| arg == "--effort")
+            .map(|at| args[at + 1].clone())
+    };
+    // The fake's help lists no `--effort`.
+    assert_eq!(value_after(&cli.args(&claude_node, system)), None);
+    cli.caps = Capabilities::from_names(cli.caps.version(), &["--effort"], &[]);
+    assert_eq!(
+        value_after(&cli.args(&claude_node, system)).as_deref(),
+        Some("high")
+    );
+    claude_node.caps.effort = None;
+    assert_eq!(value_after(&cli.args(&claude_node, system)), None);
 }

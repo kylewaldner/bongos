@@ -29,7 +29,7 @@ pub mod worktree_path;
 
 pub use artifacts::{
     ProjectSessionContext, SessionContext, SharedArtifact, project_session_context,
-    session_context, session_context_in_tree, shared_artifacts,
+    session_context, session_context_in_tree, session_context_of, shared_artifacts,
 };
 pub use author::{Author, AuthorKind, PersonAtKeyboard};
 pub use error::{Error, ErrorKind, Result};
@@ -38,6 +38,7 @@ pub use io::{
     read_artifacts, read_history, read_link, read_project, read_task, serialize_artifacts,
     serialize_history, serialize_link, serialize_project, serialize_task,
 };
+pub use rules::{DocsHomeKind, effective_docs_home};
 pub use types::*;
 
 #[cfg(test)]

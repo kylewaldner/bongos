@@ -343,6 +343,7 @@
       "ctrl-c w g l": "project::Land",
       "ctrl-c w g c": "project::Check",
       "ctrl-c w g A": "project::Approve",
+      "ctrl-c w g V": "project::VerifyApprovals",
       "ctrl-c w n": "task::New",
       "ctrl-c w N": "task::NewChild",
       "ctrl-c w o": "task::NewOneOff",
@@ -471,6 +472,14 @@
       "ctrl-c f L f": "trigger::Fire",
       "ctrl-c f L z": "pool::Release",
       "ctrl-c f L h": "hook::Show",
+      // Unattended runs (C-c f S): the waits, the ledger, the decisions and the progress report.
+      "ctrl-c f S e": "wait::ProbeNow",
+      "ctrl-c f S o": "workflow::ToolPolicy",
+      "ctrl-c f S g": "ledger::Show",
+      "ctrl-c f S T": "ledger::ThroughputReport",
+      "ctrl-c f S y": "decision::Accept",
+      "ctrl-c f S Y": "decision::Overturn",
+      "ctrl-c f S i": "supervision::ProgressReport",
       "ctrl-c i": "inbox::Open",
       // Scratch notes (C-c s): a new note, the list of notes, and the list's sort choice.
       "ctrl-c s n": "scratch::New",

@@ -7,7 +7,7 @@ use std::time::Duration;
 use ::project::File as ProjectFile;
 use bongos_project_repo::{
     ChangeFilter, ChangeRow, CheckOutcome, LandMode, LandOptions, LandRequest, LandingResult,
-    ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
+    NeedsSignature, ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_project_repo_model::checks::SizeLimits;
@@ -508,7 +508,7 @@ fn approve(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
                 return;
             };
             cx.spawn_in(window, async move |workspace, cx| {
-                let message = match repo.approve_outside(marker).await {
+                let message = match repo.approve_outside(marker, now()).await {
                     Ok(commit) => {
                         let message = format!(
                             "Approved the outside commit {} on master",
@@ -550,6 +550,24 @@ pub(crate) fn approve_change(
     let ctx = keyboard_context(window, cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let message = match repo.approve(&row.change_id, ctx, now()).await {
+            Err(error) if error.downcast_ref::<NeedsSignature>().is_some() => {
+                let Some(needs) = error.downcast::<NeedsSignature>().ok() else {
+                    return;
+                };
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        crate::landing_commands::offer_pairing(
+                            repo,
+                            row,
+                            needs.statement,
+                            workspace,
+                            window,
+                            cx,
+                        )
+                    })
+                    .log_err();
+                return;
+            }
             Ok(approval) => format!(
                 "Approved change {} on {} at {} ({})",
                 row.change_id,

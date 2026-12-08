@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use bongos_workflow_model::RunState;
 use bongos_workflow_model::record::CapReached;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -23,7 +24,7 @@ use crate::actions::{OFF_MESSAGE, show_toast, workflow};
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
-use crate::run_view::{format_cost, format_ms};
+use crate::run_view::{format_cost, format_ms, unattended_text};
 use crate::runtime::Runner;
 
 /// The key under which the dock remembers the panel.
@@ -49,8 +50,14 @@ pub struct RunRow {
     pub cap_reason: Option<String>,
     /// One chip per outcome the run reported, such as `pr`.
     pub outcomes: Vec<String>,
+    /// The class of the run's failure.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The problems, one per line, that the start preflight refused the run with.
     pub refusal: Option<String>,
+    /// What the run waits on the environment for, while it does ([`RunState::attention`]).
+    pub env_wait: Option<String>,
+    /// Whether the run is unattended and why.
+    pub unattended: Option<bongos_workflow_model::UnattendedChoice>,
 }
 
 impl RunRow {
@@ -103,7 +110,13 @@ impl RunRow {
             cost_usd: state.cost_usd,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             outcomes,
+            failure_class: match &state.ended {
+                Some((_, Some(failure))) => Some(failure.class),
+                _ => None,
+            },
             refusal: crate::start_preflight::refused_problems(&state),
+            env_wait: env_wait_text(&state),
+            unattended: record.unattended,
         })
     }
 
@@ -112,7 +125,11 @@ impl RunRow {
     pub fn status_text(&self) -> String {
         match &self.refusal {
             Some(problems) => crate::start_preflight::cancelled_text(problems),
-            None => self.status.label().to_string(),
+            None if self.env_wait.is_some() => self.env_wait.clone().unwrap_or_default(),
+            None => match (self.status, self.failure_class) {
+                (RunStatus::Failed, Some(class)) => format!("failed ({})", class.label()),
+                _ => self.status.label().to_string(),
+            },
         }
     }
 
@@ -134,11 +151,24 @@ impl RunRow {
         for chip in &self.outcomes {
             line.push_str(&format!(" [{chip}]"));
         }
+        line.push_str(&format!(" | {}", unattended_text(self.unattended)));
         if let Some(reason) = &self.cap_reason {
             line.push_str(&format!(" | {reason}"));
         }
         line
     }
+}
+
+/// The attention text of a run that waits ([`RunState::attention`]): on the environment, a
+/// prerequisite, a held question, a blocked step or a judge halt. `None` for any other run, whose
+/// status says what it waits for.
+pub fn env_wait_text(state: &RunState) -> Option<String> {
+    if state.cancelled || state.ended.is_some() {
+        return None;
+    }
+    state
+        .attention()
+        .map(|attention| attention.text().to_string())
 }
 
 /// The cap reason `render_row` draws in the warning color, if the run halted on the cost cap.
@@ -151,6 +181,7 @@ fn chip(outcome: &RunOutcome) -> &'static str {
         RunOutcome::Pr { .. } => "pr",
         RunOutcome::Document { .. } => "document",
         RunOutcome::Tasks { .. } => "tasks",
+        RunOutcome::MergedPr { .. } => "merged pr",
     }
 }
 
@@ -421,7 +452,12 @@ impl RunsPanel {
             )
             .child(Label::new(nodes).size(LabelSize::Small))
             .child(Label::new(format_ms(row.elapsed_ms)).size(LabelSize::Small))
-            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small));
+            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small))
+            .child(
+                Label::new(unattended_text(row.unattended))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
         if let Some(reason) = cap_label(row) {
             line = line.child(
                 Label::new(reason)

@@ -1712,12 +1712,16 @@ mod completion_tests;
 mod enable_tests;
 #[path = "engine_tests.rs"]
 mod engine_tests;
+#[path = "env_waits_engine_tests.rs"]
+mod env_waits_engine_tests;
 #[path = "gates_tests.rs"]
 mod gates_tests;
 #[path = "outcomes_tests.rs"]
 mod outcomes_tests;
 #[path = "picker_tests.rs"]
 mod picker_tests;
+#[path = "questions_engine_tests.rs"]
+mod questions_engine_tests;
 #[path = "run_end_tests.rs"]
 mod run_end_tests;
 #[path = "run_view_tests.rs"]
@@ -1726,8 +1730,12 @@ mod run_view_tests;
 mod runs_panel_tests;
 #[path = "start_preflight_tests.rs"]
 mod start_preflight_tests;
+#[path = "start_refusal_tests.rs"]
+mod start_refusal_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
+#[path = "verify_tests.rs"]
+mod verify_tests;
 
 #[test]
 fn a_lifecycle_binds_each_attempt_to_its_worktree_and_unbinds_at_a_restart() {

@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 
 use bongos_workflow_model::unsandboxed::{Launch, Mode, Permit, decide};
-use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey};
+use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, Reply, VERIFY_PRE_NODE};
 use serde_json::{Value, json};
 
-use super::{Finish, NodeStart, Runner};
+use super::{AgentEnd, Finish, LimitStop, NodeStart, ProcessOutput, ProcessRequest, Runner};
 use crate::dispatch_program::program_permit;
+use crate::reports::Deletions;
 
 /// What the fake's probe says when a `no_sandbox` node starts.
 pub const NO_SANDBOX_REASON: &str = "bwrap not found";
@@ -19,6 +20,10 @@ struct Try {
     try_number: u32,
     process: Option<NodeProcess>,
     released: bool,
+    /// The session the try resumed.
+    resumed: Option<String>,
+    /// A verification process held by `hold_processes`: it finishes only when released.
+    held: bool,
 }
 
 /// A scripted [`Runner`] for tests. Each start takes the node's scripted result (or the default
@@ -54,11 +59,40 @@ pub struct FakeRunner {
     pub permits: Vec<(NodeKey, Permit)>,
     /// The mode the run's built-ins start under ([`Runner::unsandboxed_mode`]).
     pub unsandboxed_mode: Mode,
+    /// Whether its nodes can resume their sessions ([`Runner::can_resume`]).
+    pub resumable: bool,
+    /// The session every start resumed (`None` for a new session), in order.
+    pub resumes: Vec<(NodeKey, Option<String>)>,
+    /// What every start was told after an answer (`None` for none), in order.
+    pub replies: Vec<(NodeKey, Option<Reply>)>,
+    /// The deleted files each node's finished tries report ([`Runner::deletions`]).
+    pub deletions: BTreeMap<String, Deletions>,
+    /// The stops the policy hook made in a node's try, by node and try ([`Runner::policy_stop`]).
+    pub policy_stops: BTreeMap<(String, u32), String>,
+    /// The policy proofs of a node's tries, by node and try ([`Runner::policy_proof`]).
+    pub policy_proofs: BTreeMap<(String, u32), bongos_unattended_model::enforcement::Proof>,
+    /// Every verification process asked to start, in order, as `(run, request)`. Each finishes
+    /// with the result scripted for [`VERIFY_PRE_NODE`], else exit code 0 and no output.
+    pub processes_started: Vec<(String, ProcessRequest)>,
+    /// Verification processes finish only when released, even with `auto_finish`.
+    pub hold_processes: bool,
+    /// Where each node's tries are routed ([`Runner::route`]); a node with no entry is not.
+    pub routes: BTreeMap<String, bongos_workflow_model::RoutedTry>,
+    /// The route every start was handed (`None` for none), in order.
+    pub routed_starts: Vec<(NodeKey, Option<bongos_workflow_model::RoutedTry>)>,
+    /// The reset time a node's scripted `UsageLimit` failures report.
+    resets: BTreeMap<String, Option<String>>,
+    /// Resumed tries of each node still to find their session lost.
+    lost: BTreeMap<String, u32>,
     results: BTreeMap<String, Value>,
+    /// Results the next tries of each node finish with, in order, before its `results` one.
+    next_results: BTreeMap<String, std::collections::VecDeque<Value>>,
     /// The cost each node's tries report.
     costs: BTreeMap<String, f64>,
-    /// Tries of each node still to fail, `agent exited nonzero`.
+    /// Tries of each node still to fail, `agent exited nonzero` unless `failure_reasons` says.
     failures: BTreeMap<String, u32>,
+    /// The reason each node's scripted failures fail with.
+    failure_reasons: BTreeMap<String, FailureReason>,
     /// The session id each node's tries report.
     sessions: BTreeMap<String, String>,
     running: Vec<Try>,
@@ -72,6 +106,16 @@ impl FakeRunner {
     /// The result every try of `node` finishes with.
     pub fn script(&mut self, node: &str, result: Value) -> &mut Self {
         self.results.insert(node.to_string(), result);
+        self
+    }
+
+    /// The next try of `node` finishes with `result`; later calls queue more, taken in order
+    /// before the [`FakeRunner::script`] result.
+    pub fn script_next(&mut self, node: &str, result: Value) -> &mut Self {
+        self.next_results
+            .entry(node.to_string())
+            .or_default()
+            .push_back(result);
         self
     }
 
@@ -90,6 +134,25 @@ impl FakeRunner {
     /// The next `times` tries of `node` fail `agent exited nonzero`.
     pub fn fail(&mut self, node: &str, times: u32) -> &mut Self {
         self.failures.insert(node.to_string(), times);
+        self
+    }
+
+    /// The next `times` tries of `node` fail with `reason`.
+    pub fn fail_as(&mut self, node: &str, times: u32, reason: FailureReason) -> &mut Self {
+        self.failure_reasons.insert(node.to_string(), reason);
+        self.fail(node, times)
+    }
+
+    /// The next `times` tries of `node` stop at the usage limit, which resets at `resets_at`.
+    pub fn limit(&mut self, node: &str, times: u32, resets_at: Option<&str>) -> &mut Self {
+        self.resets
+            .insert(node.to_string(), resets_at.map(str::to_string));
+        self.fail_as(node, times, FailureReason::UsageLimit)
+    }
+
+    /// The next `times` resumed tries of `node` find their session lost.
+    pub fn lose_sessions(&mut self, node: &str, times: u32) -> &mut Self {
+        self.lost.insert(node.to_string(), times);
         self
     }
 
@@ -162,9 +225,45 @@ impl Runner for FakeRunner {
             try_number,
             process,
             released: false,
+            resumed: None,
+            held: false,
         });
         self.max_in_flight = self.max_in_flight.max(self.running.len());
         Ok(record)
+    }
+
+    fn start_process(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        request: &ProcessRequest,
+    ) -> Result<ProcessRecord, Failure> {
+        self.processes_started
+            .push((run.to_string(), request.clone()));
+        if !self.results.contains_key(VERIFY_PRE_NODE) {
+            self.results.insert(
+                VERIFY_PRE_NODE.to_string(),
+                serde_json::to_value(ProcessOutput {
+                    exit_code: Some(0),
+                    output: String::new(),
+                })
+                .unwrap_or_default(),
+            );
+        }
+        self.running.push(Try {
+            run: run.to_string(),
+            key: key.clone(),
+            try_number,
+            process: None,
+            released: false,
+            resumed: None,
+            held: self.hold_processes,
+        });
+        Ok(ProcessRecord {
+            pid: 9000 + self.processes_started.len() as u32,
+            start_time: 0,
+        })
     }
 
     fn unsandboxed_mode(&self, _run: &str) -> Mode {
@@ -189,14 +288,58 @@ impl Runner for FakeRunner {
                 Launch::Refuse { message } => return fail(FailureReason::SandboxRefused, message),
             }
         }
-        self.start(node.run, node.definition, node.key, node.try_number)
+        self.routed_starts
+            .push((node.key.clone(), node.routed.clone()));
+        self.resumes.push((node.key.clone(), node.resume.clone()));
+        self.replies.push((node.key.clone(), node.reply.clone()));
+        let record = self.start(node.run, node.definition, node.key, node.try_number)?;
+        if let Some(last) = self.running.last_mut() {
+            last.resumed = node.resume.clone();
+        }
+        Ok(record)
+    }
+
+    fn route(
+        &mut self,
+        _run: &str,
+        _definition: &Definition,
+        key: &NodeKey,
+        _state: &bongos_workflow_model::RunState,
+    ) -> Option<bongos_workflow_model::RoutedTry> {
+        self.routes.get(&key.node).cloned()
+    }
+
+    fn can_resume(&self, _definition: &Definition, _key: &NodeKey) -> bool {
+        self.resumable
+    }
+
+    fn deletions(&mut self, _run: &str, key: &NodeKey) -> Option<Deletions> {
+        self.deletions.get(&key.node).copied()
+    }
+
+    fn policy_stop(&mut self, _run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
+        self.policy_stops
+            .get(&(key.node.clone(), try_number))
+            .cloned()
+    }
+
+    fn policy_proof(
+        &mut self,
+        _run: &str,
+        key: &NodeKey,
+        try_number: u32,
+        _start: Option<&bongos_unattended_model::enforcement::PolicyStart>,
+    ) -> Option<bongos_unattended_model::enforcement::Proof> {
+        self.policy_proofs
+            .get(&(key.node.clone(), try_number))
+            .cloned()
     }
 
     fn poll(&mut self) -> Vec<Finish> {
         let auto_finish = self.auto_finish;
         let (done, running): (Vec<Try>, Vec<Try>) = std::mem::take(&mut self.running)
             .into_iter()
-            .partition(|running| auto_finish || running.released);
+            .partition(|running| (auto_finish && !running.held) || running.released);
         self.running = running;
         done.into_iter()
             .map(|mut done| {
@@ -204,27 +347,63 @@ impl Runner for FakeRunner {
                     process.stop();
                 }
                 let cost_usd = self.costs.get(&done.key.node).copied().unwrap_or(0.0);
-                if let Some(left) = self.failures.get_mut(&done.key.node)
+                let session_id = done
+                    .resumed
+                    .clone()
+                    .or_else(|| self.sessions.get(&done.key.node).cloned());
+                if let Some(resumed) = done.resumed.clone()
+                    && let Some(left) = self.lost.get_mut(&done.key.node)
                     && *left > 0
                 {
                     *left -= 1;
+                    let why = format!("No conversation found with session ID: {resumed}");
                     let failure = Failure::new(
                         FailureReason::AgentExitedNonzero,
                         Some(done.key.clone()),
-                        "scripted failure",
+                        why.clone(),
                     );
                     return Finish {
                         outcome: Err(failure),
                         cost_usd,
+                        session_id,
+                        agent: AgentEnd {
+                            session_lost: Some(why),
+                            ..AgentEnd::default()
+                        },
+                        ..Finish::ok(done.run, done.key, done.try_number, Value::Null)
+                    };
+                }
+                if let Some(left) = self.failures.get_mut(&done.key.node)
+                    && *left > 0
+                {
+                    *left -= 1;
+                    let reason = self
+                        .failure_reasons
+                        .get(&done.key.node)
+                        .copied()
+                        .unwrap_or(FailureReason::AgentExitedNonzero);
+                    let failure = Failure::new(reason, Some(done.key.clone()), "scripted failure");
+                    let limit = (reason == FailureReason::UsageLimit).then(|| LimitStop {
+                        runner: "claude".to_string(),
+                        resets_at: self.resets.get(&done.key.node).cloned().flatten(),
+                    });
+                    return Finish {
+                        outcome: Err(failure),
+                        cost_usd,
+                        session_id,
+                        agent: AgentEnd {
+                            limit,
+                            ..AgentEnd::default()
+                        },
                         ..Finish::ok(done.run, done.key, done.try_number, Value::Null)
                     };
                 }
                 let result = self
-                    .results
-                    .get(&done.key.node)
-                    .cloned()
+                    .next_results
+                    .get_mut(&done.key.node)
+                    .and_then(std::collections::VecDeque::pop_front)
+                    .or_else(|| self.results.get(&done.key.node).cloned())
                     .unwrap_or_else(|| json!({ "summary": "ok" }));
-                let session_id = self.sessions.get(&done.key.node).cloned();
                 Finish {
                     session_id,
                     cost_usd,

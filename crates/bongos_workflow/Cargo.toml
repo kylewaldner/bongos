@@ -23,6 +23,7 @@ bongos_graph_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_unattended_model.workspace = true
 bongos_work.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow_model.workspace = true
@@ -49,6 +50,7 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_builder_model.workspace = true
 bongos_review_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }

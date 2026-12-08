@@ -28,7 +28,7 @@ use crate::engine::WorkflowEngine;
 use crate::lifecycle::{StartRequest, open_todo};
 use crate::runner_claude::AgentDefaults;
 use crate::runner_program::ProgramSettings;
-use crate::summary::{SandboxState, Summary, SummaryFacts, SummaryLines};
+use crate::summary::{SandboxState, Summary, SummaryChoices, SummaryFacts, SummaryLines};
 
 /// One definition the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +132,8 @@ pub fn todo_workflow(tree: &WorkTree, task_id: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Start,
+    /// Flips the registered choice of this name.
+    Toggle(String),
     Override(String),
 }
 
@@ -141,6 +143,8 @@ pub enum Choice {
     Start(StartRequest),
     /// Enter is refused until these inputs have a value.
     Blocked(Vec<String>),
+    /// Flip the choice of this name and show the review again.
+    Toggle(String),
     /// Ask for a new value of this input, starting from `initial`.
     Ask {
         name: String,
@@ -154,6 +158,8 @@ pub struct Review {
     pub task_id: String,
     pub workflow: String,
     pub overrides: BTreeMap<String, InputValue>,
+    /// The values the person flipped the registered choices to, by name.
+    pub toggled: BTreeMap<String, bool>,
 }
 
 impl Review {
@@ -162,7 +168,13 @@ impl Review {
             task_id: task_id.into(),
             workflow: workflow.into(),
             overrides: BTreeMap::new(),
+            toggled: BTreeMap::new(),
         }
+    }
+
+    /// Flips the choice `name`, which shows `current`.
+    pub fn toggle(&mut self, name: &str, current: bool) {
+        self.toggled.insert(name.to_string(), !current);
     }
 
     /// The summary of a run of the workflow on the task, with the overrides applied.
@@ -231,6 +243,12 @@ impl Review {
             format!("Start (blocked, missing: {})", names.join(", "))
         };
         let mut rows = vec![(Row::Start, start)];
+        for (name, choice) in &summary.choices {
+            rows.push((
+                Row::Toggle(name.clone()),
+                format!("Change {}", choice.line()),
+            ));
+        }
         for input in &summary.inputs {
             let value = match &input.value {
                 Some(value) => value
@@ -257,7 +275,7 @@ impl Review {
             .inputs
             .iter()
             .position(|input| input.missing)
-            .map_or(0, |position| position + 1)
+            .map_or(0, |position| position + 1 + summary.choices.len())
     }
 
     /// What choosing `row` does.
@@ -270,6 +288,7 @@ impl Review {
                     Choice::Blocked(summary.missing().iter().map(|i| i.name.clone()).collect())
                 }
             }
+            Row::Toggle(name) => Choice::Toggle(name.clone()),
             Row::Override(name) => Choice::Ask {
                 name: name.clone(),
                 initial: summary
@@ -465,6 +484,14 @@ fn review_step(
     if let Some(facts) = &facts {
         summary.notes = SummaryLines::lines(facts, cx);
     }
+    summary.choices = SummaryChoices::read(
+        task_dirs
+            .repo
+            .as_ref()
+            .map(|repo| repo.location().id.as_str()),
+        &review.toggled,
+        cx,
+    );
     if show_summary {
         open_report(
             SUMMARY_TITLE.to_string(),
@@ -487,7 +514,8 @@ fn review_step(
                 return;
             };
             match review.choose(row, &summary) {
-                Choice::Start(request) => {
+                Choice::Start(mut request) => {
+                    SummaryChoices::apply(&review.toggled, &mut request, cx);
                     // Enter on Start, in this action's window: the person saw the summary's lines.
                     if let Some(facts) = &facts {
                         for line in SummaryLines::all(cx) {
@@ -497,6 +525,16 @@ fn review_step(
                         }
                     }
                     start(&engine, request, workspace, cx)
+                }
+                Choice::Toggle(name) => {
+                    let mut review = review;
+                    let current = summary
+                        .choices
+                        .iter()
+                        .find(|(known, _)| *known == name)
+                        .is_some_and(|(_, choice)| choice.value);
+                    review.toggle(&name, current);
+                    review_step(engine, review, sandbox, false, workspace, window, cx);
                 }
                 Choice::Blocked(names) => {
                     show_toast(
@@ -535,9 +573,30 @@ fn start(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) {
-    let message = match engine.start(request, cx) {
-        Ok(_) => "Workflow run started".to_string(),
-        Err(refusal) => refusal.to_string(),
+    let run = match engine.start(request, cx) {
+        Ok(run) => run,
+        Err(refusal) => {
+            show_toast(workspace, refusal.to_string(), cx);
+            return;
+        }
     };
-    show_toast(workspace, message, cx);
+    // The toast says how the start settled: a start held for its preflight answers once the
+    // preflight did.
+    let started = engine.started(&run);
+    cx.spawn(async move |workspace, cx| {
+        let message = start_toast(started.await);
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .ok();
+    })
+    .detach();
+}
+
+/// The start toast's text for how a start settled.
+pub(crate) fn start_toast(outcome: Result<crate::StartOutcome, String>) -> String {
+    match outcome {
+        Ok(crate::StartOutcome::Started) => "Workflow run started".to_string(),
+        Ok(crate::StartOutcome::Waiting(text)) => text,
+        Err(refusal) => refusal,
+    }
 }

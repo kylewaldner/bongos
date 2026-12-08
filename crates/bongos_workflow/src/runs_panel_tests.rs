@@ -154,3 +154,63 @@ fn a_cap_halted_row_shows_its_reason(cx: &mut TestAppContext) {
     );
     assert!(row.text().contains("cost cap of $1.00"), "{}", row.text());
 }
+
+#[gpui::test]
+fn a_row_shows_whether_its_run_is_unattended_and_why(cx: &mut TestAppContext) {
+    let world = two_task_world();
+    let engine = engine_of(&world, cx);
+    start_task(&engine, &world, LEAF, cx);
+    let mut row = rows_of(&engine).remove(0);
+    assert_eq!(
+        row.unattended,
+        Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        })
+    );
+    assert!(
+        row.text().contains("unattended: on (project setting)"),
+        "{}",
+        row.text()
+    );
+    row.unattended = None;
+    assert!(row.text().contains("unattended: not recorded"));
+    row.unattended = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Start,
+    });
+    assert!(row.text().contains("unattended: off (your choice)"));
+}
+
+#[test]
+fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
+    use bongos_workflow_model::record::{NodeKey, Question};
+
+    let mut state = bongos_workflow_model::RunState::default();
+    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+    state.questions.insert(
+        NodeKey::new("work", 1),
+        Question {
+            question: "Which parser?".to_string(),
+            options: vec!["nom".to_string(), "pest".to_string()],
+            recommended: None,
+            why: String::new(),
+        },
+    );
+    assert!(state.env_waits.is_empty());
+    let text = crate::runs_panel::env_wait_text(&state).expect("a held question shows");
+    assert!(text.contains("Which parser?"), "{text}");
+}
+
+#[test]
+fn a_cancelled_run_at_a_gate_shows_no_attention_text() {
+    use bongos_workflow_model::record::NodeKey;
+
+    let mut state = bongos_workflow_model::RunState::default();
+    state
+        .open_gates
+        .insert(NodeKey::new("review", 1), "Ship it?".to_string());
+    assert!(crate::runs_panel::env_wait_text(&state).is_some());
+    state.cancelled = true;
+    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+}

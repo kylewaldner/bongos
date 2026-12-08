@@ -20,13 +20,16 @@ use crate::definitions::{
     DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
 };
 use crate::shipped::{
-    DISPATCHERS, FILES, LANDING_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template,
-    files_of, template,
+    DISPATCHERS, FILES, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
+    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of, template,
 };
 
 /// The templates and the workflows landing checks start: every shipped definition with nodes.
 fn with_nodes() -> impl Iterator<Item = &'static Template> {
-    TEMPLATES.iter().chain(LANDING_WORKFLOWS)
+    TEMPLATES
+        .iter()
+        .chain(LANDING_WORKFLOWS)
+        .chain(PROJECT_WORKFLOWS)
 }
 
 fn contents(dir: &str, file: &str) -> &'static str {
@@ -181,7 +184,7 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len()
+        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len() + PROJECT_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
@@ -953,4 +956,48 @@ fn only_seven_shipped_workflows_run_programs_or_waits() {
         .into_iter()
         .collect::<BTreeSet<_>>()
     );
+}
+
+#[test]
+fn investigate_throughput_is_one_read_only_agent_node_routed_by_its_step_kind() {
+    use bongos_workflow_model::definition::NodeKind;
+    let shipped = &PROJECT_WORKFLOWS[0];
+    assert_eq!(shipped.name, INVESTIGATE_THROUGHPUT);
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.nodes.len(), 1);
+    let node = &definition.nodes[0];
+    assert_eq!(node.kind.value, NodeKind::Agent);
+    assert_eq!(node.tier.as_ref().unwrap().value, "auto");
+    let text = contents(shipped.dir, DEFINITION_FILE);
+    assert!(text.contains("step_kind = \"review\"") && text.contains("risk = \"high\""));
+    assert!(text.contains("outcome = \"document\""));
+    for tool in ["Edit", "Write", "Bash"] {
+        assert!(
+            !text.contains(&format!("\"{tool}")),
+            "{tool} is not read-only"
+        );
+    }
+}
+
+#[test]
+fn the_progress_report_prompt_is_the_summary_and_the_ask_and_the_node_has_no_tools() {
+    use bongos_workflow_model::definition::NodeKind;
+    let shipped = PROJECT_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == PROGRESS_REPORT)
+        .unwrap();
+    assert_eq!(shipped.name, bongos_unattended_model::progress::WORKFLOW);
+    assert_eq!(
+        contents(shipped.dir, "report.md"),
+        format!(
+            "{{{{inputs.summary}}}}\n\n{}\n",
+            bongos_unattended_model::progress::ASK
+        )
+    );
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.nodes.len(), 1);
+    assert_eq!(definition.nodes[0].kind.value, NodeKind::Agent);
+    let text = contents(shipped.dir, DEFINITION_FILE);
+    assert!(text.contains("allowed_tools = []"));
+    assert!(text.contains("tier = \"auto\"") && text.contains("risk = \"low\""));
 }

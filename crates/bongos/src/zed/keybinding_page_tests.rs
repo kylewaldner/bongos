@@ -545,12 +545,17 @@ async fn every_command_is_registered_and_not_hidden_by_the_palette_filter(cx: &m
             let registered = cx.all_action_names().to_vec();
             let filter = command_palette_hooks::CommandPaletteFilter::try_global(cx)
                 .expect("the command palette filter is set");
+            let until_enabled = bongos_workflow::unattended_action_types();
             for row in &rows {
                 let name = row.action().name();
                 assert!(
                     registered.contains(&name),
                     "platform {index}: {name} is not a registered action"
                 );
+                // Actions of unattended runs stay hidden until that setting is on.
+                if until_enabled.contains(&row.action().type_id()) {
+                    continue;
+                }
                 assert!(
                     !filter.is_hidden(row.action()),
                     "platform {index}: {name} is hidden from the command palette"
