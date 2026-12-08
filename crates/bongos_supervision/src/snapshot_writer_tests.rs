@@ -774,3 +774,156 @@ fn timer_passes_write_again_after_an_undrain() {
     writer.tick(&live_run(), T0 + 3 * MINUTE).unwrap();
     assert_eq!(fixture.snapshot().at, T0 + 3 * MINUTE);
 }
+
+#[test]
+fn a_stale_first_pass_after_a_drain_keeps_the_handover_mark() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    let epoch = writer.open();
+    fixture.record_moving();
+    writer.drain(&live_run(), T0 + MINUTE).unwrap();
+    // The first pass of the stopped timer gets the lock only now.
+    assert_eq!(
+        writer
+            .pass(epoch, true, &live_run(), T0 + 2 * MINUTE)
+            .unwrap(),
+        HostAction::Sealed
+    );
+    assert_eq!(
+        writer
+            .pass(epoch, false, &live_run(), T0 + 3 * MINUTE)
+            .unwrap(),
+        HostAction::Sealed
+    );
+    let snapshot = fixture.snapshot();
+    assert_eq!(snapshot.at, T0 + MINUTE);
+    assert_eq!(
+        snapshot.handover.expect("the handover mark").to_pid,
+        NEXT_WRITER_PID
+    );
+    assert_eq!(fixture.spawn_count(), 0);
+}
+
+#[test]
+fn a_stale_first_pass_after_a_quit_keeps_live_false() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    let epoch = writer.open();
+    writer.quit(&live_run(), T0 + MINUTE).unwrap();
+    assert_eq!(
+        writer
+            .pass(epoch, true, &live_run(), T0 + 2 * MINUTE)
+            .unwrap(),
+        HostAction::Sealed
+    );
+    assert_eq!(
+        writer.tick(&live_run(), T0 + 3 * MINUTE).unwrap(),
+        HostAction::Sealed
+    );
+    let snapshot = fixture.snapshot();
+    assert!(!snapshot.live);
+    assert_eq!(snapshot.at, T0 + MINUTE);
+    assert_eq!(fixture.spawn_count(), 0);
+}
+
+#[test]
+fn a_pass_of_a_replaced_timer_writes_nothing() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    let old = writer.open();
+    fixture.record_moving();
+    writer.drain(&live_run(), T0 + MINUTE).unwrap();
+    let new = writer.open();
+    assert_eq!(
+        writer
+            .pass(new, true, &live_run(), T0 + 2 * MINUTE)
+            .unwrap(),
+        HostAction::Started
+    );
+    assert_eq!(
+        writer
+            .pass(old, true, &live_run(), T0 + 3 * MINUTE)
+            .unwrap(),
+        HostAction::Sealed
+    );
+    assert_eq!(fixture.snapshot().at, T0 + 2 * MINUTE);
+    // A drain after the reopen still wins over the old timer's late pass.
+    writer.drain(&live_run(), T0 + 4 * MINUTE).unwrap();
+    assert_eq!(
+        writer
+            .pass(old, false, &live_run(), T0 + 5 * MINUTE)
+            .unwrap(),
+        HostAction::Sealed
+    );
+    assert_eq!(
+        writer
+            .pass(new, false, &live_run(), T0 + 5 * MINUTE)
+            .unwrap(),
+        HostAction::Sealed
+    );
+    let snapshot = fixture.snapshot();
+    assert_eq!(snapshot.at, T0 + 4 * MINUTE);
+    assert!(snapshot.handover.is_some());
+}
+
+#[test]
+fn a_drain_overtaken_by_a_reopen_writes_nothing() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.window_writer();
+    writer.start(&live_run(), T0).unwrap();
+    fixture.record_moving();
+    let drain = writer.seal();
+    let epoch = writer.open();
+    assert_eq!(
+        writer.drain_pass(drain, &live_run(), T0 + MINUTE).unwrap(),
+        None
+    );
+    assert_eq!(fixture.snapshot().at, T0);
+    writer
+        .pass(epoch, true, &live_run(), T0 + 2 * MINUTE)
+        .unwrap();
+    let snapshot = fixture.snapshot();
+    assert_eq!(snapshot.at, T0 + 2 * MINUTE);
+    assert_eq!(snapshot.handover, None);
+}
+
+#[gpui::test]
+fn a_drain_before_the_first_pass_keeps_the_handover_mark(cx: &mut TestAppContext) {
+    use bongos_engine_host::WriterParticipant as _;
+    let fixture = Fixture::new();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let participant = participant(&fixture, live_run(), clock, true, cx);
+    fixture.record_moving();
+    cx.update(|cx| {
+        participant.started("project-1", cx);
+        participant.drain("project-1", cx).detach();
+    });
+    cx.run_until_parked();
+    let interval = interval(cx);
+    cx.executor().advance_clock(interval * 3);
+    cx.run_until_parked();
+    let snapshot = fixture.snapshot();
+    assert_eq!(
+        snapshot.handover.map(|handover| handover.to_pid),
+        Some(NEXT_WRITER_PID)
+    );
+    assert_eq!(fixture.spawn_count(), 0, "no pass ran after the drain");
+}
+
+#[gpui::test]
+fn a_quit_before_the_first_pass_keeps_live_false(cx: &mut TestAppContext) {
+    use bongos_engine_host::WriterParticipant as _;
+    let fixture = Fixture::new();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let participant = participant(&fixture, live_run(), clock, true, cx);
+    cx.update(|cx| {
+        participant.started("project-1", cx);
+        participant.quit_all(cx);
+    });
+    cx.run_until_parked();
+    let interval = interval(cx);
+    cx.executor().advance_clock(interval * 3);
+    cx.run_until_parked();
+    assert!(!fixture.snapshot().live);
+    assert_eq!(fixture.spawn_count(), 0, "no pass ran after the quit");
+}

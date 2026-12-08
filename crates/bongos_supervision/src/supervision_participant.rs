@@ -168,6 +168,9 @@ fn resume(inner: &Rc<Inner>, project: &str, cx: &mut App) {
     }
     let interval = SupervisionSettings::get_global(cx).watch.interval;
     let writer = entry.writer.clone();
+    // Opened here, before the timer exists, so a pass of an earlier timer still waiting for the
+    // lock is stale, and a later drain or quit makes this timer's passes stale too.
+    let epoch = lock(&writer).open();
     let source = inner.source.clone();
     let clock = inner.clock.clone();
     let project = project.to_string();
@@ -187,12 +190,7 @@ fn resume(inner: &Rc<Inner>, project: &str, cx: &mut App) {
             let project = project.clone();
             cx.background_executor()
                 .spawn(async move {
-                    let mut writer = writer.lock().unwrap_or_else(|error| error.into_inner());
-                    let result = if first {
-                        writer.start(&observed, now)
-                    } else {
-                        writer.tick(&observed, now)
-                    };
+                    let result = lock(&writer).pass(epoch, first, &observed, now);
                     if let Err(error) = result {
                         log::error!("watchers: writing the snapshot of {project}: {error}");
                     }
@@ -215,6 +213,10 @@ fn follow_setting(inner: &Rc<Inner>, cx: &mut App) {
     }
 }
 
+fn lock(writer: &Mutex<SnapshotWriter>) -> std::sync::MutexGuard<'_, SnapshotWriter> {
+    writer.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 fn quit_all(inner: &Rc<Inner>, cx: &mut App) {
     if !enabled(cx) {
         return;
@@ -232,8 +234,7 @@ fn quit_all(inner: &Rc<Inner>, cx: &mut App) {
         .collect();
     for (project, writer) in projects {
         let observed = inner.source.observe(&project, cx);
-        let mut writer = writer.lock().unwrap_or_else(|error| error.into_inner());
-        if let Err(error) = writer.quit(&observed, now) {
+        if let Err(error) = lock(&writer).quit(&observed, now) {
             log::error!("watchers: writing the last snapshot of {project}: {error}");
         }
     }
@@ -270,6 +271,9 @@ impl WriterParticipant for SupervisionParticipant {
             entry.drained = true;
             entry.writer.clone()
         };
+        // Sealed here, before the drain snapshot is written, so no pass of the stopped timer can
+        // write after it, and an undrain that comes first makes the drain snapshot stale.
+        let epoch = lock(&writer).seal();
         if !enabled(cx) {
             return Task::ready(());
         }
@@ -277,8 +281,7 @@ impl WriterParticipant for SupervisionParticipant {
         let now = (self.inner.clock)();
         let project = project.to_string();
         cx.background_executor().spawn(async move {
-            let mut writer = writer.lock().unwrap_or_else(|error| error.into_inner());
-            if let Err(error) = writer.drain(&observed, now) {
+            if let Err(error) = lock(&writer).drain_pass(epoch, &observed, now) {
                 log::error!("watchers: writing the handover snapshot of {project}: {error}");
             }
         })

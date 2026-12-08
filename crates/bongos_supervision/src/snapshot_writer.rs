@@ -229,7 +229,8 @@ pub enum HostAction {
     Bounded,
     /// Starting a host failed.
     Failed,
-    /// The writer was drained or quit; the timer pass wrote nothing.
+    /// The writer was drained or quit, or the pass belongs to a timer that was replaced; the
+    /// pass wrote nothing.
     Sealed,
 }
 
@@ -249,8 +250,11 @@ pub struct SnapshotWriter {
     bound_alerted: bool,
     /// The `live` of the last snapshot written.
     last_live: bool,
-    /// A drain or a quit wrote the last snapshot: timer passes write nothing until `start`.
+    /// A drain or a quit wrote the last snapshot: timer passes write nothing until `open`.
     sealed: bool,
+    /// The epoch of the current timer: bumped by `open`, `seal` and `quit`, so a pass of an
+    /// earlier timer, still waiting for the lock, writes nothing.
+    epoch: u64,
 }
 
 impl SnapshotWriter {
@@ -267,6 +271,7 @@ impl SnapshotWriter {
             bound_alerted: false,
             last_live: false,
             sealed: false,
+            epoch: 0,
         }
     }
 
@@ -312,34 +317,78 @@ impl SnapshotWriter {
         Ok(())
     }
 
-    /// This process became the writer: the first snapshot, then a live host adopted, or one
-    /// started when work is live.
-    pub fn start(&mut self, observed: &Observed, now: Timestamp) -> Result<HostAction, PassError> {
+    /// A new timer starts: the writer is unsealed and the passes of every earlier timer go
+    /// stale. Returns the epoch the new timer's passes carry.
+    pub fn open(&mut self) -> u64 {
         self.sealed = false;
-        let live = observed.is_live();
-        self.write(&self.snapshot(observed, now, live, None))?;
-        Ok(self.keep_host(live, false, now))
+        self.epoch += 1;
+        self.epoch
     }
 
-    /// One timer pass: the snapshot, then the host checked (and restarted when it died while
-    /// work was live).
-    /// A pass that comes after a drain or a quit writes nothing, so it cannot overwrite their
-    /// snapshot.
-    pub fn tick(&mut self, observed: &Observed, now: Timestamp) -> Result<HostAction, PassError> {
-        if self.sealed {
+    /// The writer is drained: timer passes write nothing until `open`, and the passes of every
+    /// earlier timer go stale. Returns the epoch the drain snapshot is written with
+    /// ([`Self::drain_pass`]).
+    pub fn seal(&mut self) -> u64 {
+        self.sealed = true;
+        self.epoch += 1;
+        self.epoch
+    }
+
+    /// One pass of the timer whose epoch is `epoch`; `first` for the first pass after `open`.
+    /// A pass of a timer that was replaced, or one after a drain or a quit, writes nothing, so
+    /// it cannot overwrite their snapshot or unseal the writer.
+    pub fn pass(
+        &mut self,
+        epoch: u64,
+        first: bool,
+        observed: &Observed,
+        now: Timestamp,
+    ) -> Result<HostAction, PassError> {
+        if self.sealed || epoch != self.epoch {
             return Ok(HostAction::Sealed);
         }
-        let was_live = self.last_live;
+        let was_live = !first && self.last_live;
         let live = observed.is_live();
         self.write(&self.snapshot(observed, now, live, None))?;
         Ok(self.keep_host(live, was_live, now))
+    }
+
+    /// This process became the writer: the first snapshot, then a live host adopted, or one
+    /// started when work is live.
+    pub fn start(&mut self, observed: &Observed, now: Timestamp) -> Result<HostAction, PassError> {
+        let epoch = self.open();
+        self.pass(epoch, true, observed, now)
+    }
+
+    /// One pass of the current timer: the snapshot, then the host checked (and restarted when
+    /// it died while work was live).
+    pub fn tick(&mut self, observed: &Observed, now: Timestamp) -> Result<HostAction, PassError> {
+        self.pass(self.epoch, false, observed, now)
     }
 
     /// The writer moves to another process: the snapshot with the true `live` and the
     /// `handover` mark, naming the process `state/host.json` says the writer moves to. The host
     /// is left running.
     pub fn drain(&mut self, observed: &Observed, now: Timestamp) -> Result<Snapshot, PassError> {
-        self.sealed = true;
+        self.seal();
+        self.write_drain(observed, now)
+    }
+
+    /// The drain snapshot of the drain that sealed the writer at `epoch`; nothing (`None`) when
+    /// the writer was opened again since.
+    pub fn drain_pass(
+        &mut self,
+        epoch: u64,
+        observed: &Observed,
+        now: Timestamp,
+    ) -> Result<Option<Snapshot>, PassError> {
+        if !self.sealed || epoch != self.epoch {
+            return Ok(None);
+        }
+        self.write_drain(observed, now).map(Some)
+    }
+
+    fn write_drain(&mut self, observed: &Observed, now: Timestamp) -> Result<Snapshot, PassError> {
         let handover = self.moving_to(now);
         let snapshot = self.snapshot(observed, now, observed.is_live(), handover);
         self.write(&snapshot)?;
@@ -349,7 +398,7 @@ impl SnapshotWriter {
     /// A clean quit: the last snapshot, with `live: false`, so the host leaves after
     /// `supervision.watch.linger_minutes`.
     pub fn quit(&mut self, observed: &Observed, now: Timestamp) -> Result<(), PassError> {
-        self.sealed = true;
+        self.seal();
         self.write(&self.snapshot(observed, now, false, None))
     }
 
