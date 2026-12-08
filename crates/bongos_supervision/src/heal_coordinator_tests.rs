@@ -19,7 +19,7 @@ use bongos_workflow::StartRequest;
 
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal_landing_tests::FakeLanding;
-use crate::heal_rerun::{HealRerunEngine, HealRoll, MasterRoll, RerunCommit, RetryRefusal};
+use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{
     HealBoundsSource, JobHeals, NoDefinitionEdit, RunFacts, RunFactsSource, StallStops, WouldHeal,
 };
@@ -224,7 +224,7 @@ impl HealRerunEngine for Recorder {
     }
 }
 
-/// The roll coordinator's answer: the stub that allows master, unless a test sets another.
+/// The roll coordinator's answer: master, unless a test sets another.
 #[derive(Default)]
 pub(crate) struct TestRoll {
     pub(crate) master: Arc<Mutex<Option<String>>>,
@@ -235,20 +235,20 @@ pub(crate) struct TestRoll {
 }
 
 impl HealRoll for TestRoll {
-    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
+    fn commit_for_rerun(&self, _project: &str, lane: Option<&str>) -> RerunCommit {
         self.asked.lock().unwrap().push(lane.map(str::to_string));
         if let Some(answer) = self.answer.lock().unwrap().clone() {
             return answer;
         }
-        let master = self.master.clone();
-        MasterRoll::new(Arc::new(move |_| master.lock().unwrap().clone()))
-            .commit_for_rerun(project, lane)
+        match self.master.lock().unwrap().clone() {
+            Some(master) => RerunCommit::Use(master),
+            None => RerunCommit::Wait("the project's master commit cannot be read".into()),
+        }
     }
 
-    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
-        self.includes.lock().unwrap().unwrap_or_else(|| {
-            MasterRoll::new(Arc::new(|_| None)).includes(project, commit, landed)
-        })
+    fn includes(&self, _project: &str, _commit: &str, _landed: &str) -> bool {
+        // Master was read after the fix landed on it.
+        self.includes.lock().unwrap().unwrap_or(true)
     }
 }
 

@@ -61,6 +61,13 @@ impl HealOp {
         }
     }
 
+    pub fn delete_roll(key: String) -> Self {
+        Self::Delete {
+            namespace: ROLL_NAMESPACE,
+            key,
+        }
+    }
+
     /// Writes the alert row `json` under `key` in the router's namespace.
     pub fn put_alert(key: String, json: String) -> Self {
         Self::Put {

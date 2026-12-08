@@ -90,10 +90,10 @@ pub use definitions::{
 pub use dispatch_job::{DROPPED_BEFORE_START, HISTORY_BY};
 pub use dispatcher::{
     AheadLanding, DEFAULT_DISPATCHER, DISPATCHER_KEY, Dispatcher, DispatcherConfig,
-    DispatcherRecord, JobCommit, JobDefinitionPolicy, JobEngine, JobSetup, Lanes, LanesHost,
-    LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY, PROJECT_UNATTENDED,
-    RecordedBound, StartLanes, StartRefusal, VerifiedCommitPolicy, dispatcher_record,
-    put_dispatcher,
+    DispatcherRecord, JobCommit, JobDefinitionPolicies, JobDefinitionPolicy, JobEngine, JobSetup,
+    Lanes, LanesHost, LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY,
+    PROJECT_UNATTENDED, RecordedBound, StartLanes, StartRefusal, VerifiedCommitPolicy,
+    dispatcher_record, put_dispatcher,
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
