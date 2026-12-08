@@ -714,6 +714,101 @@ fn region_thread(body: &str) -> NewThread {
     }
 }
 
+/// A thread by the viewer with `body`, as the refetch would show it.
+fn viewers_thread(id: &str, body: &str, line: u32, start: Option<u32>, side: Side) -> Thread {
+    let mut thread = thread();
+    thread.id = id.into();
+    thread.line = Some(line);
+    thread.start_line = start;
+    thread.side = side;
+    thread.comments[0].body = body.into();
+    thread.comments[0].by_viewer = true;
+    thread
+}
+
+#[test]
+fn the_refetch_finds_a_new_thread_only_on_the_same_side_line_and_range() {
+    use crate::writes::find_new_thread;
+
+    let new = region_thread("Same text");
+    let known = vec![THREAD.to_string()];
+    let find = |thread: Thread| find_new_thread(vec![thread], &new, &known).map(|found| found.id);
+    assert_eq!(
+        find(viewers_thread("t1", "Same text", 3, Some(2), Side::Right)),
+        Some("t1".into())
+    );
+    for (why, other) in [
+        (
+            "another line",
+            viewers_thread("t2", "Same text", 4, Some(2), Side::Right),
+        ),
+        (
+            "another first line",
+            viewers_thread("t3", "Same text", 3, Some(1), Side::Right),
+        ),
+        (
+            "no range",
+            viewers_thread("t4", "Same text", 3, None, Side::Right),
+        ),
+        (
+            "another side",
+            viewers_thread("t5", "Same text", 3, Some(2), Side::Left),
+        ),
+    ] {
+        assert_eq!(find(other), None, "{why}");
+    }
+
+    // A single line: GitHub may write the first line as the line itself, or leave it out.
+    let single = NewThread {
+        start_line: None,
+        ..region_thread("Same text")
+    };
+    for start in [None, Some(3)] {
+        let thread = viewers_thread("t6", "Same text", 3, start, Side::Right);
+        assert_eq!(
+            find_new_thread(vec![thread], &single, &known).map(|found| found.id),
+            Some("t6".into()),
+            "{start:?}"
+        );
+    }
+}
+
+#[test]
+fn a_region_is_inside_one_hunk_only_within_the_context_github_shows() {
+    use crate::diff_notes::region_crosses_hunks;
+    use crate::surface::HunkSummary;
+
+    let hunk = |index, old: std::ops::Range<u32>, new: std::ops::Range<u32>| HunkSummary {
+        index,
+        old_range: old,
+        new_range: new,
+    };
+    // Changes at 10..12 and 15..16 (gap of 3: one hunk), and 40..41 (far away).
+    let hunks = [
+        hunk(0, 10..12, 10..12),
+        hunk(1, 15..16, 15..16),
+        hunk(2, 40..41, 44..45),
+    ];
+    assert!(!region_crosses_hunks(&hunks, Side::Right, 10, 15));
+    assert!(
+        !region_crosses_hunks(&hunks, Side::Right, 7, 18),
+        "context counts"
+    );
+    assert!(
+        region_crosses_hunks(&hunks, Side::Right, 10, 44),
+        "two hunks"
+    );
+    assert!(
+        region_crosses_hunks(&hunks, Side::Right, 30, 31),
+        "no hunk there"
+    );
+    assert!(!region_crosses_hunks(&hunks, Side::Right, 44, 44));
+    // The old side has its own lines.
+    assert!(!region_crosses_hunks(&hunks, Side::Left, 40, 40));
+    assert!(region_crosses_hunks(&hunks, Side::Left, 15, 44));
+    assert!(region_crosses_hunks(&[], Side::Right, 1, 2));
+}
+
 #[test]
 fn the_questions_name_the_place_and_the_text() {
     assert_eq!(
