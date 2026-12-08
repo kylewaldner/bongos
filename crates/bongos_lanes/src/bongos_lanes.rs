@@ -164,7 +164,7 @@ pub use staleness::{
 pub use status_doc::{STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with};
 pub use store::{
     LANE_PREFIX, LANES_NAMESPACE, OWNER_PREFIX, delete_lane, delete_owner, put_lane, put_owner,
-    read_state, read_state_in, write_state,
+    read_state, read_state_in, set_job_commit, write_state,
 };
 pub use summary::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
@@ -265,6 +265,8 @@ mod runs_tests;
 mod scope_tests;
 #[cfg(test)]
 mod staleness_tests;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod task_trees_tests;
 #[cfg(test)]
