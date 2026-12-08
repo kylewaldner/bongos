@@ -36,7 +36,9 @@ use bongos_workflow_model::{
 };
 use serde::Deserialize;
 
-use crate::lifecycle::{Lifecycle, RunStatus, RunTree, StartContext, StartRequest, StartSubject};
+use crate::lifecycle::{
+    Lifecycle, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
+};
 use crate::runtime::{Runner, Settlement};
 use crate::worktrees::Git;
 
@@ -413,6 +415,251 @@ pub fn run_case<R: Runner>(
     let mut outcome = judge_state(case, lifecycle.state(&id).as_ref(), status);
     outcome.run = Some(id);
     outcome
+}
+
+/// One case to run on a [`CaseBench`]: [`CaseRun`] with owned parts.
+#[derive(Debug, Clone)]
+pub struct BenchCase {
+    pub project_id: String,
+    pub workflow: String,
+    pub definition_dir: PathBuf,
+    pub dirs: LayerDirs,
+    /// The commit under test, recorded by the run when the workflow is in the project layer.
+    pub definition_commit: Option<String>,
+    /// A fresh directory the case's scratch repository is made in.
+    pub scratch: PathBuf,
+    pub started_by: StartedBy,
+    pub for_heal: bool,
+}
+
+/// What the cases of `workflow: run tests` and of a heal's check run on in the app: a lifecycle
+/// of their own (so [`run_case`] settles only their runs), driving the app's runner over a copy
+/// of the engine's runner inputs in which every run the bench starts gets the extra policy rules
+/// the app's sources add to a test run, the work tree and start checks of the app, and the
+/// engine's runs, so a case that counts toward `max_concurrent_runs` waits for a free slot there.
+/// Made by [`crate::WorkflowEngine::case_bench`]; run off the main thread.
+pub struct CaseBench {
+    pub(crate) lifecycle: Lifecycle<crate::EngineRunner>,
+    pub(crate) checks: Box<dyn StartChecks + Send>,
+    pub(crate) tree: std::sync::Arc<bongos_work_model::store::WorkTree>,
+    pub(crate) engine_runs: Option<crate::SharedLifecycle>,
+}
+
+impl CaseBench {
+    /// Runs `case` as `run` says ([`run_case`]). A case that counts toward `max_concurrent_runs`
+    /// waits, calling `wait`, while the engine's hand-started runs fill every slot; when `wait`
+    /// returns `false` first, the case gets no verdict and starts nothing.
+    pub fn run(
+        &mut self,
+        case: &CaseFile,
+        run: &BenchCase,
+        wait: &mut dyn FnMut() -> bool,
+    ) -> CaseOutcome {
+        if run.started_by.counts_toward_run_limit() {
+            while self.engine_full() {
+                if !wait() {
+                    return CaseOutcome::new(
+                        CaseVerdict::NoVerdict,
+                        "every slot for a hand-started run stayed taken",
+                    );
+                }
+            }
+        }
+        let checks = CaseChecks {
+            inner: self.checks.as_ref(),
+            live: case.live,
+        };
+        let context = StartContext {
+            tree: &self.tree,
+            active_run: None,
+            checks: &checks,
+            definition_commit: run.definition_commit.clone(),
+            definitions: None,
+            repos: Vec::new(),
+        };
+        run_case(
+            &mut self.lifecycle,
+            case,
+            &CaseRun {
+                project_id: run.project_id.clone(),
+                workflow: run.workflow.clone(),
+                definition_dir: &run.definition_dir,
+                dirs: &run.dirs,
+                context: &context,
+                scratch: &run.scratch,
+                started_by: run.started_by,
+                for_heal: run.for_heal,
+            },
+            wait,
+        )
+    }
+
+    /// Whether the engine runs as many hand-started runs as `max_concurrent_runs` allows.
+    fn engine_full(&self) -> bool {
+        self.engine_runs.as_ref().is_some_and(|runs| {
+            !runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .runtime()
+                .admits_hand_started()
+        })
+    }
+
+    /// The bench's lifecycle (tests).
+    pub fn lifecycle(&self) -> &Lifecycle<crate::EngineRunner> {
+        &self.lifecycle
+    }
+}
+
+/// The start checks of a case: the app's, except that a case that is not live needs no agent CLI
+/// and no MCP server, since every agent node of it is scripted ([`CaseFile::validate`]) and runs no process.
+struct CaseChecks<'a> {
+    inner: &'a dyn StartChecks,
+    live: bool,
+}
+
+impl StartChecks for CaseChecks<'_> {
+    fn agent(&self, kind: bongos_workflow_model::definition::AgentKind) -> Result<(), String> {
+        if self.live {
+            self.inner.agent(kind)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn interpreter(&self) -> Result<(), String> {
+        self.inner.interpreter()
+    }
+
+    fn mcp_servers(
+        &self,
+        kind: bongos_workflow_model::definition::AgentKind,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        // `None` skips the check: a scripted node starts no CLI to have servers.
+        self.live.then(|| self.inner.mcp_servers(kind)).flatten()
+    }
+
+    fn validation(&self) -> bongos_workflow_model::validate::ValidationContext {
+        self.inner.validation()
+    }
+
+    fn mcp_exclude(&self) -> Vec<String> {
+        self.inner.mcp_exclude()
+    }
+}
+
+/// The runner of a [`CaseBench`]: the app's runner, over inputs of the bench's own in which each
+/// run gets `extra` as its extra policy rules when it is bound (before any of its nodes starts).
+pub(crate) struct BenchRunner {
+    pub(crate) inner: crate::EngineRunner,
+    pub(crate) inputs: crate::dispatch::RunnerInputs,
+    pub(crate) extra: crate::tool_policy::ExtraRunPolicy,
+}
+
+impl crate::runtime::Runner for BenchRunner {
+    fn start(
+        &mut self,
+        run: &str,
+        definition: &Definition,
+        key: &bongos_workflow_model::NodeKey,
+        try_number: u32,
+    ) -> Result<crate::process::ProcessRecord, bongos_workflow_model::Failure> {
+        self.inner.start(run, definition, key, try_number)
+    }
+
+    fn bind(&mut self, run: &str, binding: crate::runtime::RunBinding) {
+        let mut snapshot = self.inputs.snapshot();
+        snapshot.extra_policy.sources = true;
+        snapshot
+            .extra_policy
+            .runs
+            .insert(run.to_string(), self.extra.clone());
+        self.inputs.set(snapshot);
+        self.inner.bind(run, binding);
+    }
+
+    fn unbind(&mut self, run: &str) {
+        self.inner.unbind(run);
+    }
+
+    fn unsandboxed_mode(&self, run: &str) -> bongos_workflow_model::unsandboxed::Mode {
+        self.inner.unsandboxed_mode(run)
+    }
+
+    fn route(
+        &mut self,
+        run: &str,
+        definition: &Definition,
+        key: &bongos_workflow_model::NodeKey,
+        state: &RunState,
+    ) -> Option<bongos_workflow_model::record::RoutedTry> {
+        self.inner.route(run, definition, key, state)
+    }
+
+    fn start_node(
+        &mut self,
+        node: crate::runtime::NodeStart<'_>,
+    ) -> Result<crate::process::ProcessRecord, bongos_workflow_model::Failure> {
+        self.inner.start_node(node)
+    }
+
+    fn can_resume(&self, definition: &Definition, key: &bongos_workflow_model::NodeKey) -> bool {
+        self.inner.can_resume(definition, key)
+    }
+
+    fn deletions(
+        &mut self,
+        run: &str,
+        key: &bongos_workflow_model::NodeKey,
+    ) -> Option<crate::reports::Deletions> {
+        self.inner.deletions(run, key)
+    }
+
+    fn policy_stop(
+        &mut self,
+        run: &str,
+        key: &bongos_workflow_model::NodeKey,
+        try_number: u32,
+    ) -> Option<String> {
+        self.inner.policy_stop(run, key, try_number)
+    }
+
+    fn policy_proof(
+        &mut self,
+        run: &str,
+        key: &bongos_workflow_model::NodeKey,
+        try_number: u32,
+        start: Option<&bongos_unattended_model::enforcement::PolicyStart>,
+    ) -> Option<bongos_unattended_model::enforcement::Proof> {
+        self.inner.policy_proof(run, key, try_number, start)
+    }
+
+    fn start_process(
+        &mut self,
+        run: &str,
+        key: &bongos_workflow_model::NodeKey,
+        try_number: u32,
+        request: &crate::runtime::ProcessRequest,
+    ) -> Result<crate::process::ProcessRecord, bongos_workflow_model::Failure> {
+        self.inner.start_process(run, key, try_number, request)
+    }
+
+    fn poll(&mut self) -> Vec<crate::runtime::Finish> {
+        self.inner.poll()
+    }
+
+    fn stop(&mut self, tries: &[(String, bongos_workflow_model::NodeKey)]) {
+        self.inner.stop(tries);
+    }
+
+    fn merge_branch(
+        &mut self,
+        run: &str,
+        join: &str,
+        branch: &bongos_workflow_model::scheduler::Branch,
+    ) -> Result<String, bongos_workflow_model::Failure> {
+        self.inner.merge_branch(run, join, branch)
+    }
 }
 
 /// Judges a case's run from its state and status.

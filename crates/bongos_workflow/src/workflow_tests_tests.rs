@@ -3,7 +3,7 @@
 //! results runs as a project-subject test run on a scratch copy of its fixture and passes, one with
 //! the wrong `expect.end` fails naming the mismatch; a live case is skipped for a heal; a case
 //! whose program node cannot run in the OS sandbox gets no verdict; a test run sends no
-//! notification and no lane sees it. A child of the lifecycle tests: their world, scripted runner
+//! notification and no lane sees it, and never lands anything. A child of the lifecycle tests: their world, scripted runner
 //! and real git isolated from the real configuration.
 
 use super::*;
@@ -463,4 +463,76 @@ fn a_case_that_leaves_an_agent_unscripted_fails_and_runs_nothing() {
         assert!(lifecycle.all_runs().is_empty());
         assert!(lifecycle.runtime().runner().started.is_empty());
     }
+}
+
+/// The commits on `main` of the repository at `dir`, newest first.
+fn main_log(dir: &Path) -> Vec<String> {
+    let out = futures::executor::block_on(
+        Git::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .run(dir, &["log", "--format=%H %s", "main"]),
+    )
+    .unwrap();
+    out.lines().map(str::to_string).collect()
+}
+
+#[test]
+fn a_test_run_never_lands_anything() {
+    let mut world = World::new();
+    let dir = review_loop(&world);
+    let case = CaseFile::parse(PASSING_CASE).unwrap();
+    let (outcome, mut lifecycle) = run(
+        &mut world,
+        "review-loop",
+        &dir,
+        &case,
+        false,
+        FakeRunner::new(),
+    );
+    assert_eq!(outcome.verdict, CaseVerdict::Passed, "{}", outcome.why);
+    let run_id = outcome.run.clone().unwrap();
+    assert_eq!(lifecycle.status(&run_id), Some(RunStatus::Succeeded));
+    // The merge node was reached and refused: its end merges nothing anywhere.
+    assert!(
+        outcome
+            .refusals
+            .iter()
+            .any(|refusal| refusal.what == "merge")
+    );
+    let end = lifecycle.project_end(&run_id);
+    assert!(
+        end.as_ref().is_none_or(|end| end.merge.is_none()),
+        "{end:?}"
+    );
+    // The scratch repository's main is still the one fixture commit, and the project's
+    // repository is still at its first commit.
+    let scratch_repo = world.root.join("scratch-review-loop").join("repo");
+    let scratch_log = main_log(&scratch_repo);
+    assert_eq!(scratch_log.len(), 1, "{scratch_log:?}");
+    assert!(scratch_log[0].ends_with(" fixture"), "{scratch_log:?}");
+    let project_log = main_log(&world.root.join("repo"));
+    assert_eq!(project_log.len(), 1, "{project_log:?}");
+    // The definition under test and its fixture are as they were.
+    assert_eq!(
+        fs::read_to_string(dir.join(TESTS_DIR).join("ships.toml")).unwrap(),
+        PASSING_CASE
+    );
+    assert_eq!(
+        fs::read_to_string(
+            dir.join(TESTS_DIR)
+                .join("fixtures")
+                .join("small")
+                .join("README")
+        )
+        .unwrap(),
+        "small\n"
+    );
+    // No graph edit was handed on to land.
+    assert!(
+        lifecycle
+            .runtime_mut()
+            .take_graph_edit_submissions()
+            .is_empty()
+    );
 }

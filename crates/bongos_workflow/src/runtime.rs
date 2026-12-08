@@ -1334,6 +1334,22 @@ impl<R: Runner> Runtime<R> {
         &self.limits
     }
 
+    /// How many executing runs count toward `max_concurrent_runs`
+    /// ([`StartedBy::counts_toward_run_limit`]).
+    pub fn hand_started_executing(&self) -> usize {
+        self.runs
+            .iter()
+            .filter(|run| {
+                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
+            })
+            .count()
+    }
+
+    /// Whether a new hand-started run would be admitted now, under `max_concurrent_runs`.
+    pub fn admits_hand_started(&self) -> bool {
+        self.limits.admits_run(self.hand_started_executing())
+    }
+
     /// The ids of the loaded runs, in start order.
     pub fn run_ids(&self) -> Vec<String> {
         self.runs.iter().map(|run| run.id.clone()).collect()
