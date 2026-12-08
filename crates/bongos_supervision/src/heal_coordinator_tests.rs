@@ -519,6 +519,37 @@ impl Fixture {
         }
     }
 
+    /// Another coordinator of the project over the fixture's store and seams: another process's.
+    pub(crate) fn another_coordinator(&self) -> Coordinator {
+        let clock = self.now.clone();
+        Coordinator::new(
+            PROJECT,
+            self.store.clone(),
+            CoordinatorSeams {
+                runs: self.runs.clone(),
+                bounds: self.bounds.clone(),
+                environment: self.recorder.clone(),
+                inbox: self.recorder.clone(),
+                start: self.would_heal.clone(),
+                stalls: self.recorder.clone(),
+                jobs: self.recorder.clone(),
+                definitions: Arc::new(NoDefinitionEdit),
+                engine: self.recorder.clone(),
+                copies: self.recorder.clone(),
+                landing: self.landing.clone(),
+                roll: self.roll.clone(),
+                rerun: self.recorder.clone(),
+                enabled: Arc::new(|| true),
+            },
+            Arc::new(move || *clock.lock().unwrap()),
+        )
+        .with_overrun(OverrunSeams {
+            stops: self.overrun_stops.clone(),
+            firing: self.firing.clone(),
+            interval_ms: Arc::new(|| INTERVAL_MS),
+        })
+    }
+
     pub(crate) fn add_run(&self, id: &str, facts: RunFacts) {
         self.run(id, facts);
     }
