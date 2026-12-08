@@ -51,9 +51,9 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     for index in 0..a.len().max(b.len()) {
         let left = a.get(index).copied().unwrap_or(0);
         let right = b.get(index).copied().unwrap_or(0);
-        difference |= usize::from(left ^ right);
+        difference = std::hint::black_box(difference | usize::from(left ^ right));
     }
-    difference == 0
+    std::hint::black_box(difference) == 0
 }
 
 struct Entry {

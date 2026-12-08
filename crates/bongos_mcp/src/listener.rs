@@ -7,7 +7,8 @@
 //! are written back in order. Connections run concurrently.
 //!
 //! Before reading the hello, the peer's uid must be this process's uid. Every outcome is sent as a
-//! [`ConnectionEvent`]; no event, reply or `Debug` output holds a token.
+//! [`ConnectionEvent`]; no event, reply or `Debug` output holds a token. The event channel is
+//! bounded: when its receiver falls [`EVENT_CAPACITY`] events behind, later events are dropped.
 
 use std::fmt;
 use std::future::Future;
@@ -16,6 +17,7 @@ use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bongos_mcp_model::{HelloReply, PROTOCOL_VERSION, SessionIdentity};
 use serde_json::Value;
@@ -35,16 +37,55 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// The reason given to a client that closes its end before finishing the hello line.
 pub const DISCONNECTED_DURING_HANDSHAKE: &str = "disconnected during handshake";
 
+/// The reason given to a client that sends no complete hello line within the handshake timeout.
+pub const HANDSHAKE_TIMED_OUT: &str = "handshake timed out";
+
+/// How long a client has to send its hello line by default. Only a guard against hung clients.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many events the event channel holds before later ones are dropped.
+pub const EVENT_CAPACITY: usize = 1024;
+
+/// How long the accept loop waits after running out of descriptors, buffers or memory.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// The server's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// A peer passes the credential check when its uid is this one.
+    pub own_uid: u32,
+    /// How long a client has to send its hello line before it is refused.
+    pub handshake_timeout: Duration,
+}
+
+impl ServerConfig {
+    /// The default settings for a server run by `own_uid`.
+    pub fn new(own_uid: u32) -> Self {
+        Self {
+            own_uid,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+        }
+    }
+}
+
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
-/// Runs futures in the background: gpui's background executor in the app, anything in tests.
+/// Runs futures and timers in the background: gpui's background executor in the app, anything in
+/// tests.
 pub trait Spawner: Send + Sync + 'static {
     fn spawn_detached(&self, future: BoxFuture<()>);
+
+    /// A future that finishes after `duration`.
+    fn timer(&self, duration: Duration) -> BoxFuture<()>;
 }
 
 impl Spawner for gpui::BackgroundExecutor {
     fn spawn_detached(&self, future: BoxFuture<()>) {
         self.spawn(future).detach();
+    }
+
+    fn timer(&self, duration: Duration) -> BoxFuture<()> {
+        Box::pin(gpui::BackgroundExecutor::timer(self, duration))
     }
 }
 
@@ -150,7 +191,7 @@ struct Inner {
     handler: Arc<dyn LineHandler>,
     spawner: Arc<dyn Spawner>,
     peer_check: Arc<dyn PeerCheck>,
-    own_uid: u32,
+    config: ServerConfig,
     events: Sender<ConnectionEvent>,
     active: AtomicUsize,
     next_connection: AtomicU64,
@@ -166,7 +207,7 @@ impl fmt::Debug for McpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpServer")
             .field("registry", &self.inner.registry)
-            .field("own_uid", &self.inner.own_uid)
+            .field("config", &self.inner.config)
             .field("connections", &self.connection_count())
             .finish()
     }
@@ -219,24 +260,50 @@ fn reply_line(reply: &HelloReply) -> String {
     serde_json::to_string(reply).unwrap_or_else(|_| r#"{"ok":false}"#.to_string())
 }
 
+/// Whether an accept error means the process ran out of something, rather than that the socket
+/// is broken.
+fn is_resource_exhaustion(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+    )
+}
+
+/// One accepted connection in the count. Dropping it, however the connection ends (closed,
+/// panicking handler, cancelled task), takes it out of the count and sends its `Closed` event.
+struct OpenConnection<'a> {
+    server: &'a McpServer,
+    connection: ConnectionId,
+}
+
+impl Drop for OpenConnection<'_> {
+    fn drop(&mut self) {
+        self.server.inner.active.fetch_sub(1, Ordering::SeqCst);
+        self.server.emit(ConnectionEvent::Closed {
+            connection: self.connection,
+        });
+    }
+}
+
 impl McpServer {
     /// A server answering hellos from `registry` and handing lines to `handler`. Connections run
-    /// on `spawner`; a peer passes when `peer_check` reports `own_uid`. Returns the event stream.
+    /// on `spawner`; a peer passes when `peer_check` reports `config.own_uid`. Returns the event
+    /// stream, which drops events while it holds [`EVENT_CAPACITY`] undelivered ones.
     pub fn new(
         registry: SessionRegistry,
         handler: Arc<dyn LineHandler>,
         spawner: Arc<dyn Spawner>,
         peer_check: Arc<dyn PeerCheck>,
-        own_uid: u32,
+        config: ServerConfig,
     ) -> (Self, Receiver<ConnectionEvent>) {
-        let (events, receiver) = smol::channel::unbounded();
+        let (events, receiver) = smol::channel::bounded(EVENT_CAPACITY);
         let server = Self {
             inner: Arc::new(Inner {
                 registry,
                 handler,
                 spawner,
                 peer_check,
-                own_uid,
+                config,
                 events,
                 active: AtomicUsize::new(0),
                 next_connection: AtomicU64::new(0),
@@ -280,11 +347,18 @@ impl McpServer {
                             | io::ErrorKind::Interrupted
                             | io::ErrorKind::WouldBlock
                     ) => {}
+                Err(error) if is_resource_exhaustion(&error) => {
+                    // Out of descriptors, buffers or memory: the socket still works, so wait for
+                    // open connections to close and try again.
+                    log::warn!("MCP server could not accept a connection: {error}");
+                    self.inner.spawner.timer(ACCEPT_BACKOFF).await;
+                }
                 Err(error) => return Err(error),
             }
         }
     }
 
+    /// Sends `event` unless the channel is full, in which case it is dropped.
     fn emit(&self, event: ConnectionEvent) {
         self.inner.events.try_send(event).ok();
     }
@@ -328,15 +402,30 @@ impl McpServer {
         let mut reader = BufReader::new(stream);
         let outcome = match peer_uid {
             Err(_) => Err("peer credentials unavailable"),
-            Ok(uid) if uid != self.inner.own_uid => Err("peer uid mismatch"),
-            Ok(_) => match read_line(&mut reader, MAX_HELLO_BYTES).await {
-                Ok(Line::Complete(line)) => self.check_hello(&line),
-                Ok(Line::TooLong) => Err("hello too long"),
-                Ok(Line::Eof) | Err(_) => {
-                    self.refuse(DISCONNECTED_DURING_HANDSHAKE, peer);
-                    return;
+            Ok(uid) if uid != self.inner.config.own_uid => Err("peer uid mismatch"),
+            Ok(_) => {
+                let timer = self
+                    .inner
+                    .spawner
+                    .timer(self.inner.config.handshake_timeout);
+                let hello = smol::future::or(
+                    async { Some(read_line(&mut reader, MAX_HELLO_BYTES).await) },
+                    async {
+                        timer.await;
+                        None
+                    },
+                )
+                .await;
+                match hello {
+                    None => Err(HANDSHAKE_TIMED_OUT),
+                    Some(Ok(Line::Complete(line))) => self.check_hello(&line),
+                    Some(Ok(Line::TooLong)) => Err("hello too long"),
+                    Some(Ok(Line::Eof) | Err(_)) => {
+                        self.refuse(DISCONNECTED_DURING_HANDSHAKE, peer);
+                        return;
+                    }
                 }
-            },
+            }
         };
         let (identity, resume) = match outcome {
             Ok(accepted) => accepted,
@@ -348,14 +437,8 @@ impl McpServer {
                 return;
             }
         };
-        if write_line(&mut writer, &reply_line(&HelloReply::accepted()))
-            .await
-            .is_err()
-        {
-            self.refuse(DISCONNECTED_DURING_HANDSHAKE, peer);
-            return;
-        }
-
+        // The connection is numbered, counted and announced before the client hears it was
+        // accepted, so a client that has read `{"ok":true}` sees all three.
         let connection = ConnectionId(self.inner.next_connection.fetch_add(1, Ordering::SeqCst));
         self.inner.active.fetch_add(1, Ordering::SeqCst);
         self.emit(ConnectionEvent::Accepted {
@@ -363,14 +446,22 @@ impl McpServer {
             identity: identity.clone(),
             resume,
         });
+        let _open = OpenConnection {
+            server: self,
+            connection,
+        };
+        if write_line(&mut writer, &reply_line(&HelloReply::accepted()))
+            .await
+            .is_err()
+        {
+            return;
+        }
         let context = ConnectionContext {
             connection,
             identity,
             resume,
         };
         self.serve_lines(&context, &mut reader, &mut writer).await;
-        self.inner.active.fetch_sub(1, Ordering::SeqCst);
-        self.emit(ConnectionEvent::Closed { connection });
     }
 
     async fn serve_lines(
@@ -407,6 +498,14 @@ mod tests {
     impl Spawner for SmolSpawner {
         fn spawn_detached(&self, future: BoxFuture<()>) {
             smol::spawn(future).detach();
+        }
+
+        // Only the handshake timeout test lets a timer fire; it waits on nothing else.
+        #[allow(clippy::disallowed_methods)]
+        fn timer(&self, duration: Duration) -> BoxFuture<()> {
+            Box::pin(async move {
+                smol::Timer::after(duration).await;
+            })
         }
     }
 
@@ -454,6 +553,7 @@ mod tests {
                     "release" => {
                         release.send(()).await.ok();
                     }
+                    "panic" => panic!("handler panicked on purpose"),
                     _ => {}
                 }
                 vec![reply]
@@ -469,6 +569,10 @@ mod tests {
     }
 
     fn harness_with_peer(peer: Arc<dyn PeerCheck>) -> Harness {
+        harness_with(peer, ServerConfig::new(current_uid()))
+    }
+
+    fn harness_with(peer: Arc<dyn PeerCheck>, config: ServerConfig) -> Harness {
         let registry = SessionRegistry::new();
         let handler = Recorder::new();
         let (server, events) = McpServer::new(
@@ -476,7 +580,7 @@ mod tests {
             handler.clone(),
             Arc::new(SmolSpawner),
             peer,
-            current_uid(),
+            config,
         );
         Harness {
             server,
@@ -746,6 +850,107 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(harness.server.connection_count(), 0);
+    }
+
+    #[test]
+    fn handshake_silent_client_is_refused_after_the_timeout() {
+        let harness = harness_with(
+            Arc::new(FixedPeer(current_uid())),
+            ServerConfig {
+                own_uid: current_uid(),
+                handshake_timeout: Duration::from_millis(1),
+            },
+        );
+        let _registration = register(&harness, "a");
+        // The client sends nothing and waits for the refusal, so only the timer can end this.
+        let events = over_pair(&harness, |mut client| async move {
+            let reply = client.receive().await.unwrap();
+            assert_eq!(
+                reply,
+                format!(r#"{{"ok":false,"error":"{HANDSHAKE_TIMED_OUT}"}}"#)
+            );
+            client.assert_closed().await;
+        });
+        assert_eq!(events, vec![refused(HANDSHAKE_TIMED_OUT)]);
+        assert_eq!(harness.server.connection_count(), 0);
+    }
+
+    fn accepted_then_closed(id: &str) -> Vec<ConnectionEvent> {
+        vec![
+            ConnectionEvent::Accepted {
+                connection: ConnectionId(0),
+                identity: identity(id),
+                resume: false,
+            },
+            ConnectionEvent::Closed {
+                connection: ConnectionId(0),
+            },
+        ]
+    }
+
+    #[test]
+    fn handler_panic_still_closes_the_connection() {
+        let harness = harness();
+        let (_registration, token) = register(&harness, "a");
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let mut client = Client::new(client_end);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            smol::block_on(smol::future::zip(
+                harness.server.serve_connection(server_end),
+                async {
+                    client.send(&hello(&token, false)).await;
+                    assert_eq!(client.receive().await.unwrap(), r#"{"ok":true}"#);
+                    assert_eq!(harness.server.connection_count(), 1);
+                    client.send("panic").await;
+                    // Never answered: the handler's panic ends both futures.
+                    client.receive().await;
+                },
+            ))
+        }));
+        assert!(outcome.is_err());
+        let mut events = Vec::new();
+        while let Ok(event) = harness.events.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(events, accepted_then_closed("a"));
+        assert_eq!(harness.server.connection_count(), 0);
+    }
+
+    #[test]
+    fn cancelled_connection_is_closed() {
+        let harness = harness();
+        let (_registration, token) = register(&harness, "a");
+        // `or` finishes with the client and drops the still-running connection future.
+        let events = over_pair_until_client_done(&harness, |mut client| async move {
+            client.send(&hello(&token, false)).await;
+            assert_eq!(client.receive().await.unwrap(), r#"{"ok":true}"#);
+            client
+        });
+        assert_eq!(events, accepted_then_closed("a"));
+        assert_eq!(harness.server.connection_count(), 0);
+    }
+
+    /// Runs one connection over a socket pair until `client` finishes, then drops the connection
+    /// future, and returns every event it produced.
+    fn over_pair_until_client_done<F: Future<Output = Client>>(
+        harness: &Harness,
+        client: impl FnOnce(Client) -> F,
+    ) -> Vec<ConnectionEvent> {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let client = client(Client::new(client_end));
+        let _client = smol::block_on(smol::future::or(
+            async {
+                harness.server.serve_connection(server_end).await;
+                panic!("the connection ended before the client");
+            },
+            client,
+        ));
+        assert_eq!(harness.server.connection_count(), 0);
+        let mut events = Vec::new();
+        while let Ok(event) = harness.events.try_recv() {
+            events.push(event);
+        }
+        events
     }
 
     /// A short temporary directory (socket paths must stay under 100 bytes), removed when dropped.
