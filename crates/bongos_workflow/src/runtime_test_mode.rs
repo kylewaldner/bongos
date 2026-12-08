@@ -17,7 +17,9 @@
 //! Scripted nodes ([`Runtime::set_script`]): a try of an agent node with a script finishes at
 //! once with the script's next result, checked against the node's output, and runs no process,
 //! so it holds no session slot. A node with no result left fails `node output invalid`. Agent
-//! nodes with no script run as any other.
+//! nodes with no script run as any other, but in a test-mode run with no test-mode rules loaded
+//! they fail `permission denied` without starting (a run resumed, retried, restarted or reloaded
+//! while the rules are missing).
 
 use std::collections::VecDeque;
 
@@ -111,19 +113,28 @@ impl<R: Runner> Runtime<R> {
             return false;
         };
         let shortcut = match node.kind.value {
-            NodeKind::Agent => {
-                let Some(script) = run.scripts.get_mut(&key.node) else {
-                    return false;
-                };
-                Shortcut::Scripted(match script.pop_front() {
+            NodeKind::Agent => match run.scripts.get_mut(&key.node) {
+                Some(script) => Shortcut::Scripted(match script.pop_front() {
                     Some(value) => scripted_result(node, key, value),
                     None => Err(Failure::new(
                         FailureReason::NodeOutputInvalid,
                         Some(key.clone()),
                         format!("the script of node '{}' has no result left", key.node),
                     )),
-                })
-            }
+                }),
+                // Fail closed: with no test-mode rules its tool calls would be refused nothing,
+                // so a live agent of a test run never starts, however the run got here.
+                None if test_mode && rules.is_empty() => Shortcut::Scripted(Err(Failure::new(
+                    FailureReason::PermissionDenied,
+                    Some(key.clone()),
+                    format!(
+                        "test-mode rules are not loaded, so agent node '{}' of a test run was \
+                         not started",
+                        key.node
+                    ),
+                ))),
+                None => return false,
+            },
             NodeKind::Program if test_mode => match program_refusal(node, rules) {
                 Some(shortcut) => shortcut,
                 None => return false,

@@ -393,6 +393,53 @@ fn a_test_run_is_refused_while_no_test_mode_rules_are_loaded() {
 }
 
 #[test]
+fn a_test_run_is_not_resumed_or_restarted_while_no_test_mode_rules_are_loaded() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    with_test_rules(&mut lifecycle);
+    let snapshot = world.root.join("snapshot");
+    fs::create_dir_all(&snapshot).unwrap();
+    let run = world
+        .start(
+            &mut lifecycle,
+            StartRequest {
+                test_mode: true,
+                tree: RunTree::Snapshot { path: snapshot },
+                ..project_request("single")
+            },
+        )
+        .unwrap();
+    settle(&mut lifecycle);
+    assert_eq!(started_nodes(&lifecycle), ["work"]);
+    lifecycle.halt(&run).unwrap();
+
+    // The rules are gone (supervision turned off): nothing goes on with the test run.
+    lifecycle.runtime_mut().set_test_mode_rules(Vec::new());
+    let refusals = [
+        lifecycle.resume(&run).unwrap_err(),
+        lifecycle.restart(&run, &world.dirs, None).unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal.kind, RefusalKind::BadRequest);
+        assert!(
+            refusal
+                .to_string()
+                .contains("No test-mode rules are loaded"),
+            "{refusal}"
+        );
+    }
+    settle(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Halted));
+    assert_eq!(started_nodes(&lifecycle), ["work"]);
+
+    // With the rules back it resumes and its agent runs again.
+    with_test_rules(&mut lifecycle);
+    lifecycle.resume(&run).unwrap();
+    settle(&mut lifecycle);
+    assert_eq!(started_nodes(&lifecycle), ["work", "work"]);
+}
+
+#[test]
 fn a_case_that_leaves_an_agent_unscripted_fails_and_runs_nothing() {
     let mut case = CaseFile::parse(PASSING_CASE).unwrap();
     case.script.remove("review");

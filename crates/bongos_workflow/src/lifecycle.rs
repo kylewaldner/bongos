@@ -2928,6 +2928,21 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Refuses to go on with the test-mode run `run` (a resume, retry or restart) while no
+    /// test-mode rules are loaded, as [`Self::check_request`] refuses to start one: its agents
+    /// would be refused nothing. A run that is not in test mode passes.
+    fn check_test_mode_rules(&self, run: &str) -> Result<(), Refusal> {
+        let test_mode = self.runtime.is_test_mode(run) || self.is_test_run(run);
+        if test_mode && self.runtime.test_mode_rules().is_empty() {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "No test-mode rules are loaded, so a test run cannot be kept on this machine.",
+                "Turn supervision on so its test-mode rules load, then try again.",
+            ));
+        }
+        Ok(())
+    }
+
     /// A start with a project subject: the project must be loaded, the workflow named, and every
     /// input given in `overrides` or `literal:`; a workflow with a `task.*` or `todo.*` input is
     /// refused naming it. Then the workflow's `instances`, and the tree:
@@ -3887,6 +3902,7 @@ impl<R: Runner> Lifecycle<R> {
     /// end goes on after its checks before the advance with neither them nor the judge run again.
     pub fn resume_as(&mut self, run: &str, person: Option<&str>) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        self.check_test_mode_rules(run)?;
         let judge_halted = state.judge_halt().is_some();
         if judge_halted && person.is_none() {
             return Err(Refusal::new(
@@ -3959,6 +3975,7 @@ impl<R: Runner> Lifecycle<R> {
         commit: Option<String>,
     ) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        self.check_test_mode_rules(run)?;
         let status = RunStatus::of(&state);
         // A blocked step is retried from its start, in a new session.
         if !state.blocked.is_empty() && !state.is_over() {
@@ -4044,6 +4061,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<RunId, Refusal> {
         let index = self.index(run)?;
         self.refuse_moving(&self.runs[index].dir)?;
+        self.check_test_mode_rules(run)?;
         let status = self.status_of(run)?;
         if status == RunStatus::Succeeded {
             return Err(wrong_state(status, "restart"));

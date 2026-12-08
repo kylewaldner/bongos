@@ -482,6 +482,7 @@ fn graph_edits_of_a_test_run_are_refused_and_recorded() {
         json!({ "edits": { "ops": [{ "op": "create", "parent": "t", "goal": "g" }] } }),
     );
     let mut runtime = Runtime::new(Limits::default(), runner);
+    runtime.set_test_mode_rules(TestModeRules::parse(TEST_RULES).unwrap());
     // Even with a sink set, a test run lands nothing.
     runtime.set_graph_edits(true);
     add(&mut runtime, temp.path(), RUN, PLANNER);
@@ -676,6 +677,61 @@ fn a_scripted_node_with_no_result_left_or_one_that_does_not_match_fails() {
         );
     }
     assert!(runtime.runner().started.is_empty());
+}
+
+#[test]
+fn a_live_agent_of_a_resumed_test_run_with_no_test_mode_rules_fails_and_starts_nothing() {
+    let temp = temp();
+    let mut runtime = Runtime::new(Limits::default(), FakeRunner::new());
+    runtime.set_test_mode_rules(TestModeRules::parse(TEST_RULES).unwrap());
+    add(&mut runtime, temp.path(), RUN, SINGLE);
+    runtime.set_test_mode(RUN, true);
+    settle(&mut runtime);
+    let first = (RUN.to_string(), NodeKey::new("work", 1));
+    assert_eq!(runtime.runner().started, vec![first.clone()]);
+    runtime.halt(RUN).unwrap();
+
+    // Resumed while no test-mode rules are loaded, past every check of the lifecycle: the live
+    // agent node fails at its dispatch and no process starts.
+    runtime.set_test_mode_rules(Vec::new());
+    runtime.resume(RUN).unwrap();
+    settle(&mut runtime);
+    assert_eq!(runtime.runner().started, vec![first]);
+    let state = runtime.state(RUN).unwrap();
+    let failure = state
+        .last_finish(&NodeKey::new("work", 1))
+        .and_then(|finish| finish.failure.clone())
+        .unwrap();
+    assert_eq!(failure.reason, FailureReason::PermissionDenied);
+    assert!(
+        failure.detail.contains("test-mode rules are not loaded"),
+        "{}",
+        failure.detail
+    );
+    assert_eq!(
+        state.ended.as_ref().map(|end| end.0),
+        Some(EndState::Failed)
+    );
+
+    // A scripted agent of a test run, and a live agent of a run not in test mode, still go on.
+    add(&mut runtime, temp.path(), "scripted", SINGLE);
+    runtime.set_test_mode("scripted", true);
+    runtime.set_script("scripted", "work", vec![json!({ "summary": "s" })]);
+    add(&mut runtime, temp.path(), "person", SINGLE);
+    settle(&mut runtime);
+    assert_eq!(
+        runtime
+            .state("scripted")
+            .unwrap()
+            .ended
+            .as_ref()
+            .map(|end| end.0),
+        Some(EndState::Succeeded)
+    );
+    assert_eq!(
+        runtime.runner().started.last(),
+        Some(&("person".to_string(), NodeKey::new("work", 1)))
+    );
 }
 
 #[test]
