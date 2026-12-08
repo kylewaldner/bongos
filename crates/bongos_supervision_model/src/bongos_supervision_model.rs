@@ -29,6 +29,8 @@ pub mod host_exit;
 pub mod key;
 pub mod pass;
 pub mod protected;
+pub mod router;
+pub mod router_delivery;
 pub mod snapshot;
 pub mod watchers;
 
@@ -38,6 +40,9 @@ mod compat_tests;
 #[cfg(test)]
 #[path = "protected_tests.rs"]
 mod protected_tests;
+#[cfg(test)]
+#[path = "router_tests.rs"]
+mod router_tests;
 #[cfg(test)]
 mod tests;
 

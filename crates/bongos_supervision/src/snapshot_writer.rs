@@ -308,6 +308,7 @@ impl SnapshotWriter {
             drives: observed.drives.clone(),
             stop_requested: observed.stop_requested,
             last_job: observed.last_job.clone(),
+            alerts_offset: 0,
         }
     }
 
@@ -509,6 +510,7 @@ impl SnapshotWriter {
             text,
             late: false,
             again: false,
+            notified: false,
         };
         if let Err(error) = append_lines(&path, &[line]) {
             log::error!("watchers: could not append the watcher host alert: {error}");

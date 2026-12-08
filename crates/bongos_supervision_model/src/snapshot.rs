@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub drives: Vec<Drive>,
     pub stop_requested: bool,
     pub last_job: Option<String>,
+    /// Byte offset into `alerts.jsonl` the router has already routed.
+    pub alerts_offset: u64,
 }
 
 impl Default for Snapshot {
@@ -44,6 +46,7 @@ impl Default for Snapshot {
             drives: Vec::new(),
             stop_requested: false,
             last_job: None,
+            alerts_offset: 0,
         }
     }
 }
