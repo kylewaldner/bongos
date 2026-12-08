@@ -295,6 +295,43 @@ impl Coordinator {
         }))
     }
 
+    /// The engine refused the rerun of `run_id` after it was recorded (the rerun is asked of the
+    /// engine on another thread): the heal verifying it ends escalated, as a refusal at once
+    /// would have, with the restart offer when `restart`. `None` when no heal verifies the run.
+    pub fn rerun_refused(
+        &self,
+        run_id: &str,
+        reason: &str,
+        restart: bool,
+    ) -> Result<Option<HealEnd>, String> {
+        let _guard = self.lock();
+        let state = State::load(self.store.as_ref())?;
+        let Some(heal) = state
+            .active
+            .values()
+            .find(|heal| heal.run == run_id && heal.rerun.is_some())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let landed = heal.rerun.as_ref().map(|rerun| rerun.landed.clone());
+        let change_id = heal
+            .landing
+            .as_ref()
+            .map(|landing| landing.change_id.clone())
+            .filter(|id| !id.is_empty());
+        let why = format!("escalated: the rerun was refused: {reason}");
+        let row = self.end_row(&heal, &why, change_id.as_deref(), landed)?;
+        let offer = if restart {
+            format!("; {RESTART_OFFER}")
+        } else {
+            String::new()
+        };
+        self.tell_person_row(&heal, "the rerun was refused", &row, &offer);
+        self.heal_ended_locked(&heal.heal_id)?;
+        Ok(Some(HealEnd::Escalated { why, change_id }))
+    }
+
     /// When the earliest wall time of the heals in progress runs out; `None` with none to time.
     /// The application's timer sleeps until it, then runs [`Self::wall_time_pass`].
     pub fn next_deadline(&self) -> Result<Option<Timestamp>, String> {

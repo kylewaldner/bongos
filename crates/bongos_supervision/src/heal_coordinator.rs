@@ -707,6 +707,59 @@ impl Coordinator {
         Ok(Outcome::Started { heal_id })
     }
 
+    /// The engine refused to start the heal run of `heal_id` after the heal was recorded (the
+    /// start is asked of the engine on another thread): the heal's count is given back, its
+    /// working copy abandoned, its log row says why, and the heal ends (its muted alerts shown
+    /// again, its workflow's queue released).
+    pub fn start_refused(&self, heal_id: &str, error: &str) -> Result<Option<Outcome>, String> {
+        let _guard = self.lock();
+        let state = State::load(self.store.as_ref())?;
+        let Some(heal) = state
+            .active
+            .values()
+            .find(|heal| heal.heal_id == heal_id)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let count = state.counts.get(&heal.job).copied().unwrap_or(0);
+        if heal.trigger != Trigger::Now && count > 0 {
+            self.store.commit(&[count_op(&heal.job, count - 1)])?;
+            if let Err(error) = self
+                .seams
+                .jobs
+                .set_heals(&self.project, &heal.job, count - 1)
+            {
+                log::error!(
+                    "supervision: setting the heal count of job {}: {error}",
+                    heal.job
+                );
+            }
+        }
+        if let Err(error) = self.seams.copies.abandon(&self.project, heal_id)
+            && !crate::heal_recovery::copy_gone(&error)
+        {
+            log::error!("supervision: abandoning the working copy of {heal_id}: {error}");
+        }
+        self.end_row(
+            &heal,
+            &format!("refused: the heal run did not start: {error}"),
+            None,
+            None,
+        )?;
+        // A heal that never ran learned nothing: no notes are filed, unlike `heal_ended`.
+        let now = (self.clock)();
+        let state = State::load(self.store.as_ref())?;
+        let ops = self.end_ops(&state, &heal, now, None)?;
+        if state.paused {
+            self.store.commit(&ops)?;
+            return Ok(Some(Outcome::Ignored));
+        }
+        let mut state = state;
+        state.active.remove(&heal.workflow);
+        Ok(Some(self.release_next(&state, &heal.workflow, now, ops)?))
+    }
+
     /// A trigger the coordinator hands to the person: a log row and a notice.
     pub(crate) fn refuse(
         &self,

@@ -1,5 +1,6 @@
 //! The app's wiring of the writer side of supervision: the [`SupervisionParticipant`] over the
-//! projects open in this process ([`EngineSnapshotSource`]), with the alert router installed, and
+//! projects open in this process ([`EngineSnapshotSource`]), with the alert router installed (its
+//! healer and healing policy the heal coordinators of [`crate::heal_wiring`]), and
 //! the workflow-run lifecycle events that feed the router (`on_run_failed`, `on_job_ended`).
 //!
 //! [`init_writer`] is called by the window app and by the engine host, never by the watcher host.
@@ -29,6 +30,7 @@ use bongos_workflow_model::record::{Attention as RunAttention, EndState};
 use gpui::{App, Global};
 
 use crate::alert_router::RouterSeams;
+use crate::heal_hub::HealHubGlobal;
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, HealingOff, InboxAlert, InboxSink,
     LoggingHealSink,
@@ -273,7 +275,8 @@ impl InboxSink for NoInboxBridge {
     }
 }
 
-/// The router's seams of this process. `window`: this process is a window (its own client).
+/// The router's base seams of this process, before the heal hub takes the healer and the healing
+/// policy. `window`: this process is a window (its own client).
 pub fn router_seams(window: bool) -> RouterSeams {
     RouterSeams {
         healing: Arc::new(HealingOff),
@@ -310,11 +313,14 @@ pub fn init_writer(window: bool, cx: &mut App) {
     if cx.has_global::<SupervisionWriter>() {
         return;
     }
+    // The heal coordinators of the held projects answer the router's healer and healing policy.
+    crate::heal_wiring::install(cx);
+    let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
+        seams: router_seams(window),
+        store_for: Rc::new(store_of),
+    });
     let participant = SupervisionParticipant::new(Rc::new(EngineSnapshotSource))
-        .with_router(RouterWiring {
-            seams: router_seams(window),
-            store_for: Rc::new(store_of),
-        })
+        .with_router(wiring)
         .register(cx);
     cx.set_global(SupervisionWriter(participant.clone()));
     let writers: Vec<String> = OpenProjectRepos::listed(cx)

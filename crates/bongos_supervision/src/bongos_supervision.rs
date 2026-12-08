@@ -34,6 +34,7 @@ pub mod heal_starter;
 pub mod heal_store;
 mod heal_tiers;
 pub mod heal_triage;
+pub mod heal_wiring;
 pub mod notices;
 pub mod overrun_command;
 pub mod progress_input;
@@ -106,6 +107,8 @@ mod heal_starter_tests;
 mod heal_tiers_tests;
 #[cfg(test)]
 mod heal_triage_tests;
+#[cfg(test)]
+mod heal_wiring_tests;
 #[cfg(test)]
 mod notices_tests;
 #[cfg(test)]
@@ -241,8 +244,10 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     );
     register_heal_guard(cx);
     HealExporter::register(&switch);
-    // The check's project side is wired by the app; until then a heal's check fails, naming why.
-    heal_check::register_heal_check(Arc::new(heal_check::UnwiredHealCheck), cx);
+    // The check works in the heal run's working copy of a project this process holds the writer
+    // of, read through the app's heal wiring.
+    let heal = heal_wiring::HealContext::global(cx);
+    heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
     heal_command::install(cx);
     progress_input::register(cx);
     (check, switch)
