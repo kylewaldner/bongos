@@ -20,7 +20,7 @@ use crate::definitions::{
     DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
 };
 use crate::shipped::{
-    DISPATCHERS, FILES, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
+    DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
     PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of, template,
 };
 
@@ -935,7 +935,7 @@ fn only_four_shipped_workflows_run_programs_or_waits() {
     }
     assert_eq!(
         running,
-        ["babysit-pr", "implement-pr", "rebalance", "ship-pr"]
+        ["babysit-pr", "heal", "implement-pr", "rebalance", "ship-pr"]
             .map(String::from)
             .into_iter()
             .collect::<BTreeSet<_>>()
@@ -984,4 +984,57 @@ fn the_progress_report_prompt_is_the_summary_and_the_ask_and_the_node_has_no_too
     let text = contents(shipped.dir, DEFINITION_FILE);
     assert!(text.contains("allowed_tools = []"));
     assert!(text.contains("tier = \"auto\"") && text.contains("risk = \"low\""));
+}
+
+#[test]
+fn the_heal_definition_names_its_tiers_and_reads_every_result_from_a_fenced_block() {
+    use bongos_workflow_model::definition::{NodeKind, ResultMode};
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, None).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    let shipped = PROJECT_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == HEAL)
+        .unwrap();
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.result, ResultMode::Fenced);
+    for (name, tier) in [
+        ("triage", "light"),
+        ("fix", "standard"),
+        ("review", "standard"),
+    ] {
+        let node = definition.node(name).unwrap();
+        assert_eq!(node.kind.value, NodeKind::Agent);
+        assert_eq!(node.tier.as_ref().unwrap().value, tier);
+    }
+    for node in &definition.nodes {
+        assert_ne!(
+            node.tier.as_ref().map(|tier| tier.value.as_str()),
+            Some("auto")
+        );
+    }
+    let check = definition.node("check").unwrap();
+    assert_eq!(check.use_node.as_ref().unwrap().value, "heal-check");
+    let ends: BTreeSet<_> = definition
+        .ends
+        .iter()
+        .map(|end| end.name.as_str())
+        .collect();
+    assert_eq!(
+        ends,
+        ["escalated", "landable", "proposal", "refused"]
+            .into_iter()
+            .collect()
+    );
+    assert!(
+        definition.defaults.model.is_none(),
+        "the tier chooses the model"
+    );
+    assert!(
+        definition
+            .nodes
+            .iter()
+            .all(|node| node.settings.model.is_none())
+    );
+    assert!(contents(shipped.dir, "triage.md").contains("at most 15 lines"));
 }
