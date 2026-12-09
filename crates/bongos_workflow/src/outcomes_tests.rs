@@ -6,7 +6,7 @@
 use bongos_builder_model::By;
 use bongos_work_model::commands::Write;
 use bongos_work_model::{ResultKind, ResultState, Visibility};
-use bongos_workflow_model::FailureReason;
+use bongos_workflow_model::{Failure, FailureReason};
 use gpui::TestAppContext;
 
 use super::task_link_tests::{Linked, auto_runner, linked};
@@ -233,18 +233,18 @@ async fn outcomes_report_outcome_records_a_document(cx: &mut TestAppContext) {
         linked.engine.report_outcome(
             &run,
             &key,
-            RunOutcome::Document {
+            Some(RunOutcome::Document {
                 path: "report.md".to_string(),
-            },
+            }),
             cx,
         )
     });
     let delivered = task.await.unwrap();
     assert_eq!(
         delivered,
-        Delivered::Document {
+        Some(Delivered::Document {
             name: "report.md".to_string()
-        }
+        })
     );
     assert_eq!(
         fs::read_to_string(leaf_dir(&world).join("report.md")).unwrap(),
@@ -254,9 +254,9 @@ async fn outcomes_report_outcome_records_a_document(cx: &mut TestAppContext) {
         linked.engine.report_outcome(
             &run,
             &key,
-            RunOutcome::Document {
+            Some(RunOutcome::Document {
                 path: "../outside.md".to_string(),
-            },
+            }),
             cx,
         )
     });
@@ -286,4 +286,206 @@ fn outcomes_source_paths_stay_in_the_worktree() {
     assert!(outcomes::source_file(&root, "../outside.md").is_err());
     assert!(outcomes::source_file(&root, "/etc/passwd").is_err());
     assert!(outcomes::source_file(&root, "link.md").is_err());
+}
+
+/// One node `work`; `declared` gives it an `outcome_channel`.
+fn channel_world(declared: bool) -> World {
+    let key = if declared {
+        "outcome_channel = \"report_outcome\"\n"
+    } else {
+        ""
+    };
+    let text = format!(
+        "schema = 1\nname = \"channel\"\nstart = \"work\"\n\n[nodes.work]\nkind = \"agent\"\n\
+         {key}prompt = \"work.md\"\noutput = {{ summary = {{ type = \"text\" }} }}\n\
+         routes = [{{ to = \"done\" }}]\n\n[ends.done]\nkind = \"success\"\n"
+    );
+    let mut world = World::new();
+    write_definition(world.profile(), "channel", &text);
+    world.leaf_file().todos[1].workflow = Some("channel".to_string());
+    let leaf_dir = world.tree.projects[0].task.children[0].dir.clone();
+    fs::create_dir_all(&leaf_dir).unwrap();
+    world
+}
+
+/// Starts `channel`, reports kind `none` from `work` when `report` is set, lets the try end and
+/// returns the first try's failure and the run's status.
+async fn channel_end(
+    declared: bool,
+    report: bool,
+    cx: &mut TestAppContext,
+) -> (Option<Failure>, RunStatus) {
+    let world = channel_world(declared);
+    let linked = linked(&world, FakeRunner::new(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    if report {
+        let key = NodeKey::new("work", 1);
+        let done = cx.update(|cx| linked.engine.report_outcome(&run, &key, None, cx));
+        // A second report for the key adds nothing and is no error.
+        let again = cx.update(|cx| linked.engine.report_outcome(&run, &key, None, cx));
+        assert_eq!(done.await.unwrap(), None);
+        assert_eq!(again.await.unwrap(), None);
+    }
+    linked.release(cx);
+    if !linked.open_gates(&run).is_empty() {
+        linked.approve(&run, MERGE_GATE, cx);
+    }
+    let state = linked.engine.lifecycle().state(&run).unwrap();
+    // A failed try is retried, so the run itself may still be going: read the first try.
+    (
+        state
+            .finished
+            .first()
+            .and_then(|first| first.failure.clone()),
+        linked.status(&run),
+    )
+}
+
+#[gpui::test]
+async fn outcome_channel_without_a_report_fails_the_try(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(true, false, cx).await;
+    assert_ne!(status, RunStatus::Succeeded);
+    let failure = failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::NoOutcomeReported);
+    assert_eq!(failure.to_string(), "no outcome reported at work#1");
+}
+
+#[gpui::test]
+async fn outcome_channel_with_a_report_succeeds(cx: &mut TestAppContext) {
+    let world = channel_world(true);
+    let linked = linked(&world, FakeRunner::new(), cx);
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    let worktree = linked
+        .engine
+        .lifecycle()
+        .worktree(&run)
+        .unwrap()
+        .path
+        .clone();
+    fs::write(worktree.join("report.md"), "reported\n").unwrap();
+    let key = NodeKey::new("work", 1);
+    let task = cx.update(|cx| {
+        linked.engine.report_outcome(
+            &run,
+            &key,
+            Some(RunOutcome::Document {
+                path: "report.md".to_string(),
+            }),
+            cx,
+        )
+    });
+    assert!(task.await.unwrap().is_some());
+    linked.release(cx);
+    linked.approve(&run, MERGE_GATE, cx);
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+}
+
+#[gpui::test]
+async fn outcome_channel_with_a_none_report_succeeds(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(true, true, cx).await;
+    assert_eq!((failure, status), (None, RunStatus::Succeeded));
+}
+
+#[gpui::test]
+async fn a_node_without_an_outcome_channel_needs_no_report(cx: &mut TestAppContext) {
+    let (failure, status) = channel_end(false, false, cx).await;
+    assert_eq!((failure, status), (None, RunStatus::Succeeded));
+}
+
+/// One agent node `work` with an `outcome_channel` and no retries, for the runtime alone.
+const CHANNEL: &str = r#"
+schema = 1
+name = "channel"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+outcome_channel = "report_outcome"
+prompt = "p"
+retries = 0
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn a_report_before_a_usage_limit_counts_for_the_resumed_session() {
+    use bongos_workflow_model::record::EndState;
+    use bongos_workflow_model::{ClearedBy, EnvWait, Event, Limits, WaitAction};
+
+    use crate::runtime::fake::FakeRunner;
+    use crate::runtime::{RunSpec, Runtime};
+
+    const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000021";
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.resumable = true;
+    runner
+        .session("work", "sess-work-0021")
+        .limit("work", 1, Some("2026-03-04T06:00:00Z"));
+    let mut runtime = Runtime::new(Limits::default(), runner);
+    runtime.set_env_waits(true);
+    runtime
+        .add(RunSpec {
+            id: RUN.to_string(),
+            definition: bongos_workflow_model::parse(CHANNEL).unwrap(),
+            attempt_dir: temp.path().join("runs/1/attempts/1"),
+            loop_bound: 5,
+        })
+        .unwrap();
+    let ticks = |runtime: &mut Runtime<FakeRunner>| {
+        for _ in 0..5 {
+            runtime.tick();
+        }
+    };
+    let key = NodeKey::new("work", 1);
+
+    // The session reports, then stops at the usage limit and waits on the environment.
+    ticks(&mut runtime);
+    assert_eq!(
+        runtime.runner().in_flight(),
+        [(RUN.to_string(), key.clone())]
+    );
+    runtime.mark_reported(RUN, &key).unwrap();
+    runtime.runner_mut().release_all();
+    ticks(&mut runtime);
+    runtime.record_env_waits(
+        &|due: &crate::env_waits::WaitDue<'_>| {
+            EnvWait::for_failure(due.failure, WaitAction::Wait, due.now)
+        },
+        "2026-03-04T05:00:00Z",
+    );
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(
+        state.env_waits[&Some(key.clone())].reason,
+        FailureReason::UsageLimit
+    );
+
+    // The limit resets: the key resumes the same session, which does not report again.
+    runtime
+        .clear_wait(RUN, &Some(key.clone()), ClearedBy::Probe, None)
+        .unwrap();
+    ticks(&mut runtime);
+    assert_eq!(
+        runtime.runner().resumes.last(),
+        Some(&(key.clone(), Some("sess-work-0021".to_string())))
+    );
+    runtime.runner_mut().release_all();
+    ticks(&mut runtime);
+
+    let events = runtime.events(RUN).unwrap();
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            Event::NodeFinished { failure: Some(failure), .. }
+                if failure.reason == FailureReason::NoOutcomeReported
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        runtime.state(RUN).unwrap().ended,
+        Some((EndState::Succeeded, None))
+    );
 }

@@ -74,6 +74,7 @@ pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
+pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
@@ -114,8 +115,8 @@ pub use working_copy_commands::{
     working_copy_to_edit,
 };
 pub use worktrees::{
-    BranchStart, REVIEW_HEAD_FILE, exclude_for, expand_home, github_repository, make_branch,
-    plan_branch_start, probe_writable, pull_request, start_task,
+    BranchStart, REVIEW_HEAD_FILE, StartRecord, exclude_for, expand_home, github_repository,
+    make_branch, plan_branch_start, probe_writable, pull_request, start_task, start_task_headless,
 };
 
 /// Where the work tree lives. The app passes `~/.bongos`; tests pass a temporary directory, so no

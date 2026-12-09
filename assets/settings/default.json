@@ -3051,6 +3051,11 @@
     // Whether opening a chat also opens the task's or project's default note beside it.
     "open_default_with_chat": true,
   },
+  "mcp": {
+    // Whether the IDE MCP server is on. On by default. While it is off, no socket is opened
+    // and agent sessions get no IDE tools.
+    "enabled": true,
+  },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only
     // says "lanes are off (lanes.enabled)".

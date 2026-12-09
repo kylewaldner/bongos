@@ -609,6 +609,11 @@ struct LiveRun {
     /// Keys whose start the admission answered `Wait`: nothing was appended for them and they hold
     /// no session slot.
     pool_waiting: BTreeMap<NodeKey, PoolWait>,
+    /// The keys whose session reported an outcome ([`Runtime::mark_reported`]) during the try now
+    /// running or the session it resumes; a key leaves it when a try of it starts in a new
+    /// session, so a retry try needs its own report, while a resumed try (after a usage limit or
+    /// a reply) keeps the report its session already made.
+    reported: BTreeSet<NodeKey>,
     /// Keys a start gate answered `Wait` for, with why, until their environment wait is
     /// appended ([`Runtime::record_env_waits`]). In memory only: after a crash the key is simply
     /// asked again.
@@ -1909,6 +1914,15 @@ impl<R: Runner> Runtime<R> {
         self.queue.clear();
     }
 
+    /// Marks that the session of `key` in run `id` reported an outcome during its try. A second
+    /// report for the key adds nothing. The try's end checks the mark when its node declares an
+    /// `outcome_channel`.
+    pub fn mark_reported(&mut self, id: &str, key: &NodeKey) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        self.runs[index].reported.insert(key.clone());
+        Ok(())
+    }
+
     fn find(&self, id: &str) -> Option<usize> {
         self.runs.iter().position(|run| run.id == id)
     }
@@ -2055,7 +2069,7 @@ impl<R: Runner> Runtime<R> {
                 changed = true;
             }
         }
-        for finish in finishes {
+        for mut finish in finishes {
             let Some(index) = self.find(&finish.run) else {
                 log::warn!("workflows: a try of unknown run {} finished", finish.run);
                 continue;
@@ -2071,6 +2085,22 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             run.builtins.remove(&finish.key);
+            // Kept past the finish: the key may resume this session ([`RunState::resume_due`]),
+            // whose agent will not report again. A fresh try clears it when it starts.
+            let reported = run.reported.contains(&finish.key);
+            if finish.outcome.is_ok()
+                && !reported
+                && run
+                    .definition
+                    .node(&finish.key.node)
+                    .is_some_and(|node| node.outcome_channel.is_some())
+            {
+                finish.outcome = Err(Failure::new(
+                    FailureReason::NoOutcomeReported,
+                    Some(finish.key.clone()),
+                    "",
+                ));
+            }
             if let Some(admission) = self.admission.as_mut() {
                 admission.finished(&run.id, &finish.key);
             }
@@ -2745,6 +2775,10 @@ impl<R: Runner> Runtime<R> {
             Ok(process) => {
                 if let Some(builtin) = builtin {
                     run.builtins.insert(key.clone(), builtin);
+                }
+                if resumed.is_none() {
+                    // A new session: an earlier try's report does not count for it.
+                    run.reported.remove(&key);
                 }
                 if let Some((session_id, why, n)) = resumed {
                     run.append(Event::SessionResumed {
@@ -4157,6 +4191,7 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         started_by: StartedBy::Person,
         landing: BTreeMap::new(),
         pool_waiting: BTreeMap::new(),
+        reported: BTreeSet::new(),
         gate_waits: BTreeMap::new(),
         unattended: None,
         process_pending: None,

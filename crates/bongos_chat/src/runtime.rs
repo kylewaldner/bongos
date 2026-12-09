@@ -39,6 +39,7 @@
 //! `--session-id`) replaces it (D11). A new chat with a live channel is judged by the cleanup from
 //! its reports, without reading the CLI's files.
 
+use std::any::Any;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -195,6 +196,8 @@ pub struct LiveChat {
     launched: Instant,
     /// What a launch with a channel needs to start again without it after an early exit.
     relaunch: Option<(LaunchRequest, WeakEntity<Project>)>,
+    /// What the launch seam keeps alive for this process; dropped when it exits.
+    extras_guard: Option<Box<dyn Any>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -844,6 +847,17 @@ impl ChatRuntime {
                 Ok((plan, token)) => (Some(plan), Some(token), None),
                 Err(reason) => (None, None, Some(reason)),
             };
+        let info = launch::ChatLaunchInfo {
+            chat_id: chat_id.clone(),
+            agent,
+            chat_type: request.record.chat_type.clone(),
+            launch_dir: runtime_root.join(&chat_id),
+            cwd: request.record.cwd.clone(),
+            scope_dir: request.scope_dir.clone(),
+            task_id: request.task_id.clone(),
+            project_dir: request.facts.project_dir.clone(),
+        };
+        let mut extras = launch::launch_extras(&info, &caps, cx);
         let prepared = launch::prepare_with_channel(
             &request,
             &runtime_root,
@@ -851,7 +865,10 @@ impl ChatRuntime {
             &command,
             &caps,
             plan,
+            extras.as_ref(),
         )?;
+        // Kept with the chat's process; a failed launch drops it with the rest of the launch.
+        let extras_guard = extras.as_mut().and_then(|extras| extras.guard.take());
         // The token is registered before the terminal starts, and only when the launch really
         // carries it; the registration lives as long as this launch (dropped if the launch fails).
         let channel = match token.filter(|_| prepared.spec.channel) {
@@ -956,6 +973,7 @@ impl ChatRuntime {
                         started,
                         capture_done,
                         channel,
+                        extras_guard,
                         fresh,
                         cx,
                     );
@@ -1016,6 +1034,7 @@ impl ChatRuntime {
         started: SystemTime,
         capture_done: Option<oneshot::Sender<()>>,
         channel: LaunchChannel,
+        extras_guard: Option<Box<dyn Any>>,
         fresh: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1121,6 +1140,7 @@ impl ChatRuntime {
             registration: channel.registration,
             launched: Instant::now(),
             relaunch: channel.relaunch,
+            extras_guard,
             _tasks: tasks,
             _subscriptions: vec![subscription],
         };
@@ -1311,6 +1331,7 @@ impl ChatRuntime {
         // The launch ended: its token is forgotten whatever happens next.
         chat.registration = None;
         chat.token = None;
+        chat.extras_guard = None;
         let relaunch = chat.relaunch.take().filter(|_| {
             early_error
                 && matches!(

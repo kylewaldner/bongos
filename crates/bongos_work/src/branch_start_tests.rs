@@ -10,7 +10,7 @@ use bongos_work_model::store::load;
 use bongos_work_model::worktree_path::Source;
 use bongos_work_model::{Kind, layout};
 use fs::RealFs;
-use gpui::{App, TestAppContext, VisualTestContext};
+use gpui::{App, AppContext as _, TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
@@ -22,7 +22,9 @@ use crate::start_hooks::{StartHookFailure, TaskStartHook, TaskStartHooks, TaskSt
 use crate::worktree_tests::{
     central, git, init_repository, set_repository_root, setup, test_layout, test_repository,
 };
-use crate::worktrees::{Plan, branch_start, make_branch, plan, plan_with, writable_spot};
+use crate::worktrees::{
+    Plan, branch_start, make_branch, plan, plan_with, start_task_headless, writable_spot,
+};
 use crate::{WorktreeRootResolver, WorktreeRootResolvers};
 
 /// A resolver that answers every repository with `answer` and records what it was asked.
@@ -408,4 +410,78 @@ async fn a_failing_start_hook_leaves_task_start_recorded_and_says_so(cx: &mut Te
         toast.as_deref(),
         Some("started in invoicing; docs failed: boom")
     );
+}
+
+/// An entity to hold the context a window-free start runs in.
+struct Probe;
+
+#[gpui::test]
+async fn a_window_free_start_makes_the_worktree_and_records_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (setup, cx) = setup(cx, Some("make setup")).await;
+    let harness = &setup.harness;
+    let main = git(&setup.real, &["rev-parse", "main"]);
+    let probe = cx.new(|_| Probe);
+
+    let record = probe
+        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .await
+        .unwrap();
+
+    let worktree = central(harness, "backfill");
+    assert_eq!(record.started.branch, "backfill");
+    assert_eq!(record.started.base.as_deref(), Some("main"));
+    assert_eq!(record.started.base_sha.as_deref(), Some(main.as_str()));
+    assert_eq!(record.started.worktree, worktree.to_string_lossy());
+    assert_eq!(record.skipped, ["setup command not run"]);
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "backfill");
+    let file = harness.file(cx, &["backfill"]);
+    assert_eq!(file.worktree.as_deref(), Some(&*worktree.to_string_lossy()));
+    assert_eq!(file.branch.as_deref(), Some("backfill"));
+    assert!(file.todos[0].started.is_some());
+}
+
+#[gpui::test]
+async fn a_window_free_start_whose_git_fails_records_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (setup, cx) = setup(cx, None).await;
+    let harness = &setup.harness;
+    // A stale lock on the branch's ref makes `git worktree add -b` fail, whoever runs the test.
+    let lock = setup.real.join(".git/refs/heads/backfill.lock");
+    std::fs::write(&lock, "").unwrap();
+    let probe = cx.new(|_| Probe);
+    let writes = harness.writes(cx);
+
+    let error = probe
+        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .await
+        .unwrap_err();
+
+    assert!(!error.is_empty());
+    assert_eq!(harness.writes(cx), writes);
+    let file = harness.file(cx, &["backfill"]);
+    assert_eq!(file.worktree, None);
+    assert_eq!(file.branch, None);
+    assert!(file.todos[0].started.is_none());
+}
+
+#[gpui::test]
+async fn a_second_window_free_start_of_the_same_task_is_refused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (setup, cx) = setup(cx, None).await;
+    let harness = &setup.harness;
+    let probe = cx.new(|_| Probe);
+    probe
+        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .await
+        .unwrap();
+    let writes = harness.writes(cx);
+
+    let error = probe
+        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .await
+        .unwrap_err();
+
+    assert!(error.contains("already has its worktree"), "{error}");
+    assert_eq!(harness.writes(cx), writes);
 }

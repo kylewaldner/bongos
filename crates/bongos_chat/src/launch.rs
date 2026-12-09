@@ -8,6 +8,7 @@
 //! `bongos_chat_model`, whose only source of artifact paths is the request's `SessionContext`
 //! (the task's shared artifacts). Nothing here lists a task directory.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -18,8 +19,8 @@ use std::rc::Rc;
 use bongos_chat_model::{
     Agent, Capabilities, ChannelPlan, ChatRecord, Fallback, GeneratedFiles, HandoffParent,
     LaunchKind, LaunchPlan, LaunchSpec, RenderInput, ResolvedType, TaskFacts, adapter_for,
-    context_digest, render_codex_instructions, render_context, render_env, render_settings,
-    render_system,
+    context_digest, render_codex_instructions, render_context, render_env,
+    render_settings_allowing, render_system,
 };
 use bongos_work_model::{SessionContext, SharedArtifact};
 use gpui::{App, Global};
@@ -123,6 +124,114 @@ pub(crate) fn extension_section(
     (!sections.is_empty()).then(|| sections.join("\n"))
 }
 
+/// The permission rule that lets a Claude chat use every tool of the `bongos` MCP server.
+const MCP_ALLOW: &str = "mcp__bongos__*";
+
+/// What a launch tells the [`ChatLaunchExtras`] seam about the chat it is about to start.
+#[derive(Clone, Debug)]
+pub struct ChatLaunchInfo {
+    pub chat_id: String,
+    pub agent: Agent,
+    /// The chat type (`implement`, ...).
+    pub chat_type: String,
+    /// The chat's launch directory, `<runtime>/<chat id>`: where its generated files (and the
+    /// seam's `files`) are written. It does not exist yet when the seam is called.
+    pub launch_dir: PathBuf,
+    /// Where the CLI runs.
+    pub cwd: PathBuf,
+    /// The task or project directory the chat's record lives in.
+    pub scope_dir: PathBuf,
+    /// The task the chat is on; `None` for a chat on no task.
+    pub task_id: Option<String>,
+    /// The project directory, when the chat's task has one.
+    pub project_dir: Option<PathBuf>,
+}
+
+/// What the [`ChatLaunchExtras`] seam adds to one Claude launch.
+#[derive(Default)]
+pub struct LaunchExtras {
+    /// Appended to the CLI's arguments.
+    pub args: Vec<String>,
+    /// Added to the CLI's environment, over the launch's own variables.
+    pub env: Vec<(String, String)>,
+    /// Files written (mode `0600`) in the launch directory beside the settings file: a plain file
+    /// name and its text. A name that is not one plain path component, or that is one of the
+    /// launch's own files, makes the launch go without the extras.
+    pub files: Vec<(String, String)>,
+    /// Kept for as long as the chat's process runs and dropped when it exits (or the launch fails).
+    pub guard: Option<Box<dyn Any>>,
+}
+
+impl LaunchExtras {
+    /// Why the launch cannot take these extras, if it cannot.
+    fn check(&self) -> Result<(), String> {
+        let reserved = [CONTEXT_FILE, SYSTEM_FILE, CLAUDE_SETTINGS_FILE, PLUGIN_DIR];
+        let mut seen = Vec::new();
+        for (name, _) in &self.files {
+            if !valid_id(name) || reserved.contains(&name.as_str()) || seen.contains(&name) {
+                return Err(format!("`{name}` is not a usable file name"));
+            }
+            seen.push(name);
+        }
+        Ok(())
+    }
+}
+
+/// The seam through which a Claude chat's launch is given more, such as an MCP server (design D9).
+/// Optional: with none installed ([`set_launch_extras`]) a launch is what it always was.
+pub trait ChatLaunchExtras {
+    /// What to add to the launch of `chat`, or why there is nothing to add (the launch then goes
+    /// without). Called for Claude chats only, and only when the CLI lists `--mcp-config`.
+    fn prepare(&self, chat: &ChatLaunchInfo, cx: &mut App) -> Result<LaunchExtras, String>;
+}
+
+struct GlobalLaunchExtras(Rc<dyn ChatLaunchExtras>);
+
+impl Global for GlobalLaunchExtras {}
+
+/// Installs the launch seam. Replaces an earlier one.
+pub fn set_launch_extras(extras: impl ChatLaunchExtras + 'static, cx: &mut App) {
+    cx.set_global(GlobalLaunchExtras(Rc::new(extras)));
+}
+
+/// Removes the launch seam: launches go as they always did.
+pub fn clear_launch_extras(cx: &mut App) {
+    if cx.has_global::<GlobalLaunchExtras>() {
+        cx.remove_global::<GlobalLaunchExtras>();
+    }
+}
+
+/// Whether a launch seam is installed.
+pub fn has_launch_extras(cx: &App) -> bool {
+    cx.has_global::<GlobalLaunchExtras>()
+}
+
+/// What the seam adds to a launch of `info`, or `None` when no seam is installed, the CLI takes no
+/// `--mcp-config`, or the seam says no (logged).
+pub(crate) fn launch_extras(
+    info: &ChatLaunchInfo,
+    caps: &Capabilities,
+    cx: &mut App,
+) -> Option<LaunchExtras> {
+    if info.agent != Agent::Claude || !caps.has_flag("--mcp-config") {
+        return None;
+    }
+    let seam = cx.try_global::<GlobalLaunchExtras>()?.0.clone();
+    let extras = seam
+        .prepare(info, cx)
+        .and_then(|extras| extras.check().map(|()| extras));
+    match extras {
+        Ok(extras) => Some(extras),
+        Err(reason) => {
+            log::warn!(
+                "chats: {} starts without the extras of the launch seam: {reason}",
+                info.chat_id
+            );
+            None
+        }
+    }
+}
+
 /// Why a launch did not start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchError {
@@ -202,7 +311,7 @@ pub(crate) fn prepare(
     command: &AgentCommand,
     caps: &Capabilities,
 ) -> Result<Prepared, LaunchError> {
-    prepare_with_channel(request, runtime_root, home, command, caps, None)
+    prepare_with_channel(request, runtime_root, home, command, caps, None, None)
 }
 
 /// [`prepare`] with the chat channel `channel`: its hooks go into the settings file and the
@@ -215,6 +324,7 @@ pub(crate) fn prepare_with_channel(
     command: &AgentCommand,
     caps: &Capabilities,
     channel: Option<ChannelPlan>,
+    extras: Option<&LaunchExtras>,
 ) -> Result<Prepared, LaunchError> {
     let agent = request
         .record
@@ -223,6 +333,8 @@ pub(crate) fn prepare_with_channel(
     if !valid_id(&request.record.id) {
         return Err(LaunchError::InvalidId(request.record.id.clone()));
     }
+    // Only a Claude launch takes the seam's extras.
+    let extras = extras.filter(|_| agent == Agent::Claude);
     let adapter = adapter_for(agent, &command.command);
     let shape = adapter.shape(caps);
 
@@ -268,7 +380,8 @@ pub(crate) fn prepare_with_channel(
                 }
                 text.push_str(&context_text);
             } else {
-                let settings = render_settings(&context_path, channel.as_ref())
+                let allow: &[&str] = if extras.is_some() { &[MCP_ALLOW] } else { &[] };
+                let settings = render_settings_allowing(&context_path, channel.as_ref(), allow)
                     .map_err(|error| LaunchError::Files(error.to_string()))?;
                 files.push((PathBuf::from(CLAUDE_SETTINGS_FILE), settings));
                 settings_path = Some(dir.join(CLAUDE_SETTINGS_FILE));
@@ -282,6 +395,11 @@ pub(crate) fn prepare_with_channel(
         Agent::Codex => (CODEX_INSTRUCTIONS_FILE, render_codex_instructions(&input)),
     };
     files.push((PathBuf::from(system_name), system_text.clone()));
+    if let Some(extras) = extras {
+        for (name, text) in &extras.files {
+            files.push((PathBuf::from(name), text.clone()));
+        }
+    }
 
     let env = render_env(&input);
     let mut extra_args = command.extra_args.clone();
@@ -306,7 +424,11 @@ pub(crate) fn prepare_with_channel(
         // Only a Claude launch writes the settings file that carries the hooks (D7).
         channel: channel.filter(|_| agent == Agent::Claude),
     };
-    let spec = adapter.launch(&plan, caps);
+    let mut spec = adapter.launch(&plan, caps);
+    if let Some(extras) = extras {
+        spec.args.extend(extras.args.iter().cloned());
+        spec.env.extend(extras.env.iter().cloned());
+    }
     let given = request.context.artifacts.clone();
     let digest = context_digest(&given);
     Ok(Prepared {

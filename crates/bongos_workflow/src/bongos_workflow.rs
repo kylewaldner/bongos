@@ -24,6 +24,7 @@ pub mod env_waits;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
+pub mod launch_extras;
 pub mod lifecycle;
 pub mod mcp;
 pub mod merge_repos;

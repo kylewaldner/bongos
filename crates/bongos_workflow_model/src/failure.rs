@@ -115,10 +115,12 @@ pub enum FailureReason {
     /// stopped for it. Always a task failure: unlike a stall it never becomes a definition
     /// failure by itself.
     Overrun,
+    /// A node that declares `outcome_channel` ended its try without reporting an outcome.
+    NoOutcomeReported,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 43] = [
+    pub const ALL: [FailureReason; 44] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -162,6 +164,7 @@ impl FailureReason {
         Self::ProgramDeclared,
         Self::Stalled,
         Self::Overrun,
+        Self::NoOutcomeReported,
     ];
 
     /// The text the run view and the run record show.
@@ -210,6 +213,7 @@ impl FailureReason {
             Self::ProgramDeclared => "program declared failure",
             Self::Stalled => "stalled",
             Self::Overrun => "overrun",
+            Self::NoOutcomeReported => "no outcome reported",
         }
     }
 
@@ -256,7 +260,8 @@ impl FailureReason {
             | Self::Overrun
             // A declared reason's class comes from its declaration ([`Failure::declared`]); this
             // is only the fallback.
-            | Self::ProgramDeclared => FailureClass::Task,
+            | Self::ProgramDeclared
+            | Self::NoOutcomeReported => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable

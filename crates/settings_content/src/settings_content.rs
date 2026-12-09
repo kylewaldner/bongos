@@ -302,6 +302,9 @@ pub struct SettingsContent {
     /// Settings for task notes: notes attached to tasks and projects.
     pub notes: Option<NotesSettingsContent>,
 
+    /// Settings for the IDE MCP server: lets agent sessions call back into the IDE.
+    pub mcp: Option<McpSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -1828,6 +1831,17 @@ pub struct NotesSettingsContent {
     ///
     /// Default: true
     pub open_default_with_chat: Option<bool>,
+}
+
+/// Settings for the IDE MCP server.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct McpSettingsContent {
+    /// Whether the IDE MCP server is on. While it is off, no socket is opened and agent
+    /// sessions get no IDE tools.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
 }
 
 /// Settings for lanes.
