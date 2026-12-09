@@ -180,13 +180,14 @@ async fn the_minimap_is_off_toggles_and_is_still_on_when_the_tab_opens_again(
     first.read_with(cx, |view, _| {
         assert!(!view.minimap_shown(), "off by default")
     });
-    assert!(!view_state::read_diagram(&file, "flow").minimap);
+    assert_eq!(view_state::read_diagram(&file, "flow").minimap, None);
 
     first.update(cx, |view, cx| view.toggle_minimap(cx));
     cx.run_until_parked();
     first.read_with(cx, |view, _| assert!(view.minimap_shown()));
-    assert!(
+    assert_eq!(
         view_state::read_diagram(&file, "flow").minimap,
+        Some(true),
         "it is written"
     );
 
@@ -204,7 +205,10 @@ async fn the_minimap_is_off_toggles_and_is_still_on_when_the_tab_opens_again(
     reopened.update(cx, |view, cx| view.toggle_minimap(cx));
     cx.run_until_parked();
     reopened.read_with(cx, |view, _| assert!(!view.minimap_shown()));
-    assert!(!view_state::read_diagram(&file, "flow").minimap);
+    assert_eq!(
+        view_state::read_diagram(&file, "flow").minimap,
+        Some(false)
+    );
 }
 
 fn open<'a>(

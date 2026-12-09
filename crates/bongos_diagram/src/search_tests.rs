@@ -178,7 +178,7 @@ fn toggling_regexp_searches_the_string_as_a_pattern() {
 
 #[test]
 fn a_regexp_that_does_not_compile_says_so_and_keeps_the_selection() {
-    let mut search = BoxSearch::new(text(), Direction::Forward, true, Some("bill".to_string()));
+    let mut search = BoxSearch::new(text(), Direction::Forward, true, None);
     assert_eq!(search.set_string("res").as_deref(), Some("reserve"));
     assert_eq!(search.set_string("res(").as_deref(), Some("reserve"));
     assert!(search.prompt().contains('['));
@@ -186,20 +186,18 @@ fn a_regexp_that_does_not_compile_says_so_and_keeps_the_selection() {
 
 #[test]
 fn c_g_puts_the_selection_back_and_trims_a_failing_search_first() {
-    let mut search = search(Some("bill"));
-    assert_eq!(search.set_string("res").as_deref(), Some("reserve"));
-    assert_eq!(search.abort(), Aborted::Quit(Some("bill".to_string())));
+    // Like the editor's search, it looks on from where it started: the box selected.
+    let mut search = search(Some("release"));
+    assert_eq!(search.set_string("res").as_deref(), Some("ship"));
+    assert_eq!(search.abort(), Aborted::Quit(Some("release".to_string())));
 
-    let mut search = self::search(Some("bill"));
+    let mut search = self::search(Some("release"));
     search.set_string("res");
     search.set_string("resx");
     assert!(search.is_failing());
     // The first C-g drops the failing part and goes on, the second ends the search.
-    assert_eq!(
-        search.abort(),
-        Aborted::Trimmed(Some("reserve".to_string()))
-    );
-    assert_eq!(search.abort(), Aborted::Quit(Some("bill".to_string())));
+    assert_eq!(search.abort(), Aborted::Trimmed(Some("ship".to_string())));
+    assert_eq!(search.abort(), Aborted::Quit(Some("release".to_string())));
 
     let mut search = self::search(None);
     search.set_string("res");
@@ -319,13 +317,13 @@ async fn c_g_puts_the_previous_selection_back(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (view, cx) = open(cx, &temp);
     view.update(cx, |view, cx| {
-        view.select_box(Some("bill".to_string()), false, cx)
+        view.select_box(Some("release".to_string()), false, cx)
     });
     begin(&view, cx, false);
     view.update(cx, |view, cx| view.search_set_string("res", cx));
-    assert_eq!(selected(&view, cx).as_deref(), Some("reserve"));
+    assert_eq!(selected(&view, cx).as_deref(), Some("ship"));
     let ended = view.update(cx, |view, cx| view.search_abort(cx));
     assert!(ended);
     assert!(!view.read_with(cx, |view, _| view.search_active()));
-    assert_eq!(selected(&view, cx).as_deref(), Some("bill"));
+    assert_eq!(selected(&view, cx).as_deref(), Some("release"));
 }

@@ -33,8 +33,10 @@ pub struct DiagramViewState {
     pub zoom: f64,
     pub pan_x: f64,
     pub pan_y: f64,
-    /// Whether the minimap showed.
-    pub minimap: bool,
+    /// Whether the minimap showed; `None` when it was never toggled, which leaves it to the
+    /// `diagram.minimap` setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimap: Option<bool>,
     /// Keys of newer versions, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -46,7 +48,7 @@ impl Default for DiagramViewState {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
-            minimap: false,
+            minimap: None,
             extra: Map::new(),
         }
     }
@@ -58,7 +60,7 @@ impl DiagramViewState {
             zoom: transform.zoom,
             pan_x: transform.pan.x,
             pan_y: transform.pan.y,
-            minimap: false,
+            minimap: None,
             extra: Map::new(),
         }
     }
@@ -199,7 +201,7 @@ pub fn write_minimap(path: &Path, slug: &str, shown: bool) -> std::io::Result<()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut state = read(path);
-    state.diagrams.entry(slug.to_string()).or_default().minimap = shown;
+    state.diagrams.entry(slug.to_string()).or_default().minimap = Some(shown);
     write_whole(path, &state)
 }
 

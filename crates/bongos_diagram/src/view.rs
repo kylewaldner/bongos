@@ -297,7 +297,7 @@ pub struct DiagramView {
     store: Entity<DiagramStore>,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
-    scene: Rc<CanvasScene>,
+    pub(crate) scene: Rc<CanvasScene>,
     transform: ViewportTransform,
     decorations: Rc<Decorations>,
     text_cache: Rc<RefCell<TextCache<ShapedLine>>>,
@@ -409,7 +409,9 @@ impl DiagramView {
                     if !this.moved {
                         this.transform = saved.transform();
                     }
-                    this.minimap = saved.minimap;
+                    this.minimap = saved
+                        .minimap
+                        .unwrap_or_else(|| DiagramSettings::get_global(cx).minimap);
                     cx.notify();
                 })
                 .ok();
@@ -479,7 +481,7 @@ impl DiagramView {
             unsaved: false,
             focus_strip: None,
             search: None,
-            minimap: false,
+            minimap: DiagramSettings::get_global(cx).minimap,
             minimap_bounds: Rc::new(Cell::new(Bounds::default())),
             save: None,
             _load: load,
