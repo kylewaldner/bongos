@@ -231,6 +231,20 @@ fn main() {
         process::exit(0);
     }
 
+    // `bongos --mcp-bridge` relays an agent's MCP stdio to the IDE's MCP socket, before any
+    // settings, logging, database or UI work.
+    #[cfg(not(target_os = "windows"))]
+    if args.mcp_bridge {
+        let custom = args.user_data_dir.is_some();
+        if let Some(dir) = &args.user_data_dir {
+            paths::set_custom_data_dir(dir);
+        }
+        process::exit(bongos_mcp_model::bridge::main(
+            paths::data_dir().clone(),
+            custom,
+        ));
+    }
+
     #[cfg(target_os = "windows")]
     if args.record_etw_trace {
         let zed_pid = args
@@ -1768,6 +1782,12 @@ struct Args {
         value_names = ["MODE", "ARGS"]
     )]
     chat_report: Option<Vec<String>>,
+
+    /// Relays an agent's MCP stdio to the IDE's MCP server socket. The socket and token come from
+    /// `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN`.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(long, hide = true)]
+    mcp_bridge: bool,
 
     #[arg(long, hide = true)]
     dump_all_actions: bool,
