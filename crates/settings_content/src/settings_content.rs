@@ -2958,7 +2958,8 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: false
     pub minimap: Option<bool>,
-    /// What clicking a box in a review opens.
+    /// What clicking a box in a review opens. The default of each task: `review: set node click`
+    /// keeps a choice per task. Outside a review a click opens the code.
     ///
     /// Default: diff
     pub review_click_mode: Option<DiagramReviewClickMode>,

@@ -201,6 +201,12 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else if crate::focus::handle(workspace, action as &dyn std::any::Any, window, cx) {
             } else if crate::search::handle(workspace, action as &dyn std::any::Any, window, cx) {
+            } else if crate::review_clicks::handle(
+                workspace,
+                action as &dyn std::any::Any,
+                window,
+                cx,
+            ) {
             } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
                 toggle_human_only(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<Open>() {

@@ -76,6 +76,7 @@ use crate::store::edit::DiagramEdit;
 use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore, PendingEdit};
 use crate::text_cache::{TextCache, zoom_bucket};
 use crate::view_state::{self, SAVE_DEBOUNCE};
+use settings::DiagramReviewClickMode as ClickMode;
 
 /// The smallest and largest zoom.
 pub const MIN_ZOOM: f64 = 0.05;
@@ -127,6 +128,8 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::ShowNotes",
     "diagram::SearchBoxes",
     "diagram::ToggleMinimap",
+    "diagram::OpenCode",
+    "diagram::OpenDiff",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -347,6 +350,17 @@ pub struct DiagramView {
     pub(crate) minimap: bool,
     /// Where the minimap was last painted, in window coordinates.
     pub(crate) minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// What a click on a box opens in a review of this task, as saved; `None` leaves it to the
+    /// setting, see [`crate::review_clicks`].
+    pub(crate) click_mode: Option<settings::DiagramReviewClickMode>,
+    /// The mode was set in this tab, so a restored one no longer replaces it.
+    pub(crate) click_mode_set: bool,
+    /// The write of the mode that came last; the next one waits for it.
+    pub(crate) click_save: Task<()>,
+    /// What the last click or show in diagram said, until the next one.
+    pub(crate) notice: Option<String>,
+    /// A box clicked in a review, whose click acts once the window is at hand.
+    pub(crate) pending_click: Option<String>,
     save: Option<Task<()>>,
     /// The live state of the boxes' bindings and the watch of their files.
     stale: stale::Tracker,
@@ -406,10 +420,17 @@ impl DiagramView {
         let restore = cx.spawn({
             let (path, slug) = (state_path, row.slug.clone());
             async move |this, cx| {
-                let saved = cx
-                    .background_spawn(async move { view_state::read_diagram(&path, &slug) })
+                let (saved, click_mode) = cx
+                    .background_spawn(async move {
+                        let mut state = view_state::read(&path);
+                        let saved = state.diagrams.remove(&slug).unwrap_or_default();
+                        (saved, state.review_click_mode)
+                    })
                     .await;
                 this.update(cx, |this, cx| {
+                    if !this.click_mode_set {
+                        this.click_mode = click_mode;
+                    }
                     if !this.moved {
                         this.transform = saved.transform();
                     }
@@ -487,6 +508,11 @@ impl DiagramView {
             search: None,
             minimap: DiagramSettings::get_global(cx).minimap,
             minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            click_mode: None,
+            click_mode_set: false,
+            click_save: Task::ready(()),
+            notice: None,
+            pending_click: None,
             save: None,
             stale: stale::Tracker::new(),
             _load: load,
@@ -786,7 +812,11 @@ impl DiagramView {
             self.drop_box(&press, cx);
         } else {
             self.select_box(Some(press.id.clone()), false, cx);
-            self.open_popover(&press.id, cx);
+            if crate::review_clicks::in_review(&self.row.task_id, cx) {
+                self.pending_click = Some(press.id.clone());
+            } else {
+                self.open_popover(&press.id, cx);
+            }
         }
         if std::mem::take(&mut self.reload_waiting) {
             let diagram = self.store.read(cx).diagram(&self.task_dir, &self.row.slug);
@@ -1104,6 +1134,18 @@ impl DiagramView {
     }
 
     fn pick_edge(&mut self, choices: Vec<EdgeChoice>, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_among(choices, "Follow arrow: ", window, cx);
+    }
+
+    /// Selects one of `choices` (the box each leads to), asking in the minibuffer with `prompt`, or
+    /// through the picker a test supplies.
+    pub(crate) fn pick_among(
+        &mut self,
+        choices: Vec<EdgeChoice>,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(picker) = &mut self.edge_picker {
             if let Some(choice) = picker(&choices).and_then(|index| choices.get(index)) {
                 self.select_box(Some(choice.target.clone()), true, cx);
@@ -1119,7 +1161,7 @@ impl DiagramView {
             .enumerate()
             .map(|(index, choice)| Candidate::new(choice.label.clone(), index))
             .collect();
-        let session = Session::completing_read("diagram", "Follow arrow: ")
+        let session = Session::completing_read("diagram", prompt.to_string())
             .source(Source::Fixed(candidates))
             .no_history()
             .on_confirm(move |outcome, _window, cx| {
@@ -1393,6 +1435,19 @@ impl Render for DiagramView {
         let strip = self.render_strip(cx);
         let minimap = self.render_minimap(cx);
         let strip_shown = strip.is_some();
+        let notice = self.notice.clone().map(|notice| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .px_2()
+                .py_1()
+                .bg(cx.theme().colors().surface_background)
+                .text_color(cx.theme().colors().text_muted)
+                .text_sm()
+                .child(notice)
+        });
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
             div()
@@ -1463,6 +1518,16 @@ impl Render for DiagramView {
                 this.add_note(window, cx).detach();
             }))
             .on_action(cx.listener(|this, _: &ShowNotes, _, cx| this.toggle_notes(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenCode, window, cx| {
+                    this.open_selected(Some(ClickMode::Code), window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenDiff, window, cx| {
+                    this.open_selected(Some(ClickMode::Diff), window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
             .on_action(
                 cx.listener(|this, _: &SearchBoxes, window, cx| {
@@ -1513,6 +1578,7 @@ impl Render for DiagramView {
                         window.prevent_default();
                     }
                     this.on_mouse_down(event, cx);
+                    this.flush_click(window, cx);
                     // A double click on a box enters focus mode on it.
                     if event.click_count == 2
                         && let Some(id) = on_box
@@ -1527,10 +1593,16 @@ impl Render for DiagramView {
                 MouseButton::Middle,
                 cx.listener(|this, event, _, cx| this.on_mouse_down(event, cx)),
             )
-            .on_mouse_move(cx.listener(|this, event, _, cx| this.on_mouse_move(event, cx)))
+            .on_mouse_move(cx.listener(|this, event, window, cx| {
+                this.on_mouse_move(event, cx);
+                this.flush_click(window, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)),
+                cx.listener(|this, event, window, cx| {
+                    this.on_mouse_up(event, cx);
+                    this.flush_click(window, cx);
+                }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
@@ -1538,7 +1610,10 @@ impl Render for DiagramView {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)),
+                cx.listener(|this, event, window, cx| {
+                    this.on_mouse_up(event, cx);
+                    this.flush_click(window, cx);
+                }),
             )
             .when_some(strip, |this, strip| this.child(strip))
             .when(!strip_shown, |this| {
@@ -1559,6 +1634,7 @@ impl Render for DiagramView {
             .children(popover)
             .children(notes_list)
             .children(minimap)
+            .children(notice)
             .children(error)
     }
 }
@@ -1813,3 +1889,7 @@ mod tests;
 #[cfg(test)]
 #[path = "view_select_tests.rs"]
 mod select_tests;
+
+#[cfg(test)]
+#[path = "review_clicks_tests.rs"]
+mod click_tests;

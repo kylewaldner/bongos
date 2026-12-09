@@ -3198,7 +3198,8 @@
     "direction": "right",
     // Whether the minimap is shown.
     "minimap": false,
-    // What clicking a box in a review opens: "diff", "code" or "ask".
+    // What clicking a box in a review opens: "diff", "code" or "ask". It is the default of each
+    // task; `review: set node click` keeps a choice per task. Outside a review a click opens code.
     "review_click_mode": "diff",
     // Milliseconds to wait after a change before code bindings are looked up again.
     "rebind_debounce_ms": 1000,

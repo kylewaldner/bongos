@@ -3,8 +3,8 @@
 //! holds one entry per diagram slug. Keys this version does not know are kept when the file is
 //! written again. A missing or unreadable file means the defaults, and the next change writes
 //! the file again whole. Writes go to a temporary file that is renamed over the old one. The
-//! file also keeps whether each diagram showed its minimap, and how focus mode was left in the task: the shares of its panes and whether the
-//! strip showed.
+//! file also keeps whether each diagram showed its minimap, how focus mode was left in the task (the
+//! shares of its panes and whether the strip showed) and what a click on a box opens in a review.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::time::Duration;
 use bongos_diagram_model::layout::Point;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use settings::DiagramReviewClickMode;
 
 use crate::paint::ViewportTransform;
 use crate::view::clamp_zoom;
@@ -120,6 +121,14 @@ impl FocusViewState {
     }
 }
 
+/// A mode this version does not know reads as none, so it does not cost the rest of the file.
+fn lenient_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DiagramReviewClickMode>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// The file of one task: the state of each of its diagrams, by slug.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -128,6 +137,13 @@ pub struct TaskViewState {
     /// How focus mode was left; `None` when it never was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<FocusViewState>,
+    /// What a click on a box opens in a review of this task; `None` when it was never set, which
+    /// leaves it to the `diagram.review_click_mode` setting.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_mode"
+    )]
+    pub review_click_mode: Option<DiagramReviewClickMode>,
     /// Keys of newer versions, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -227,6 +243,23 @@ pub fn write_focus(
         focus.focus_proportions = proportions.to_vec();
     }
     focus.strip_shown = strip_shown;
+    write_whole(path, &state)
+}
+
+/// What a click on a box opens in a review of the task of the file at `path`; `None` when it was
+/// never set (or the file does not say a mode this version knows).
+pub fn read_click_mode(path: &Path) -> Option<DiagramReviewClickMode> {
+    read(path).review_click_mode
+}
+
+/// Sets what a click on a box opens in a review in the file at `path`, keeping every other entry
+/// and key. Makes the directory.
+pub fn write_click_mode(path: &Path, mode: DiagramReviewClickMode) -> std::io::Result<()> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = read(path);
+    state.review_click_mode = Some(mode);
     write_whole(path, &state)
 }
 
