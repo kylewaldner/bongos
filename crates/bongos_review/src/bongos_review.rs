@@ -48,7 +48,7 @@ pub use store::{
 };
 pub use strip::{Chip, ReviewArtifactKinds};
 pub use surface::{
-    HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface,
+    HunkSummary, NodeChip, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface,
 };
 pub use view::ReviewView;
 

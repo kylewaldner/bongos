@@ -19,6 +19,7 @@ pub mod paint;
 pub mod palette_cmds;
 pub mod proposals;
 pub mod review_artifacts;
+pub mod review_clicks;
 pub mod review_mode;
 pub mod search;
 pub mod select;

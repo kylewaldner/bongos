@@ -160,16 +160,26 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.current_thread = None;
-        self.file_list()
-            .clone()
-            .update(cx, |files, cx| files.select(&format!("f:{path}"), cx));
         let target = RevealTarget {
             file: path.to_string(),
             line: None,
             side: Side::Right,
             hunk,
         };
+        self.show_target(target, window, cx);
+    }
+
+    /// Selects the file of `target` in the list and reveals `target` in the diff.
+    pub(crate) fn show_target(
+        &mut self,
+        target: RevealTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_thread = None;
+        self.file_list().clone().update(cx, |files, cx| {
+            files.select(&format!("f:{}", target.file), cx)
+        });
         if let Err(error) = self.reveal(target, window, cx) {
             log::warn!("could not show the hunk: {error}");
         }
@@ -180,6 +190,10 @@ impl ReviewView {
     /// `delta.abs()` hunks from the cursor, across files. Past the last file the cursor stops at the
     /// last hunk and a message says so. Moving into another file loads it first.
     pub fn step_hunk(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.node_chip.is_some() {
+            self.step_chip(delta, window, cx);
+            return;
+        }
         let forward = delta >= 0;
         let count = delta.unsigned_abs().max(1);
         self.nav = cx.spawn_in(window, async move |this, cx| {
@@ -255,6 +269,31 @@ impl ReviewView {
                 })
                 .ok();
             }
+            if clamped {
+                say(&this, if forward { LAST_HUNK } else { FIRST_HUNK }, cx);
+            }
+        });
+    }
+
+    /// `n` and `p` while a node chip is set: moves `delta.abs()` hunks of the node, stopping at its
+    /// first or last and saying so.
+    fn step_chip(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chip) = self.node_chip.as_ref() else {
+            return;
+        };
+        let len = chip.hunks.len() as isize;
+        if len == 0 {
+            return;
+        }
+        let wanted = self.chip_at as isize + delta;
+        let index = wanted.clamp(0, len - 1);
+        let clamped = wanted != index;
+        let target = chip.hunks[index as usize].clone();
+        self.chip_at = index as usize;
+        let forward = delta >= 0;
+        self.nav = cx.spawn_in(window, async move |this, cx| {
+            this.update_in(cx, |this, window, cx| this.show_target(target, window, cx))
+                .ok();
             if clamped {
                 say(&this, if forward { LAST_HUNK } else { FIRST_HUNK }, cx);
             }

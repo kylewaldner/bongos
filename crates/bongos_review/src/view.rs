@@ -50,7 +50,8 @@ use crate::store::{
 };
 use crate::strip::StripState;
 use crate::surface::{
-    HunkSummary, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface, Side,
+    HunkSummary, NodeChip, PrFileSummary, RevealError, RevealTarget, ReviewEvent, ReviewSurface,
+    Side,
 };
 use crate::thread_blocks::{At, is_outdated_only, navigation_order, outdated_only_files, step};
 use crate::threads_list::{ThreadsList, dump_threads};
@@ -334,6 +335,10 @@ pub struct ReviewView {
     head_moved: Option<HeadMoved>,
     /// The diff is to be built again, as soon as no editor is open.
     rebuild_pending: bool,
+    /// The box of a diagram this tab follows, whose hunks `n` and `p` are limited to.
+    pub(crate) node_chip: Option<NodeChip>,
+    /// The hunk of the chip `n` and `p` step from.
+    pub(crate) chip_at: usize,
     _gh_subscription: Subscription,
     _diff_subscription: Option<Subscription>,
     _focus_subscription: Option<Subscription>,
@@ -437,6 +442,8 @@ impl ReviewView {
             description_markdown: None,
             head_moved: None,
             rebuild_pending: false,
+            node_chip: None,
+            chip_at: 0,
             _gh_subscription: gh_subscription,
             _diff_subscription: None,
             _focus_subscription: None,
@@ -876,6 +883,45 @@ impl ReviewView {
             .as_ref()
             .map(|diff| diff.read(cx).hunks(path))
             .unwrap_or_default()
+    }
+
+    /// The place of the cursor in the diff: its file, its line of the head, the right side and the
+    /// hunk that holds the line, when one does. `None` before a file is shown. The hunk is the
+    /// position in `hunks(file)`, which is the `index` of its summary. The side is always the right
+    /// one: the cursor lives in the head editor, where a deleted line shows as a row with no head
+    /// line of its own, so it reports the line of the head it sits at.
+    pub fn place_at_cursor(&self, cx: &App) -> Option<RevealTarget> {
+        let diff = self.diff.as_ref()?.read(cx);
+        let (file, point) = diff.cursor(cx)?;
+        let line = point.row + 1;
+        let hunk = diff.hunks(&file).iter().position(|hunk| {
+            hunk.new_range.start <= line && line < hunk.new_range.end.max(hunk.new_range.start + 1)
+        });
+        Some(RevealTarget {
+            file,
+            line: Some(line),
+            side: Side::Right,
+            hunk,
+        })
+    }
+
+    /// Follows a box of a diagram (`Some`) or stops (`None`): the chip shows beside the banners,
+    /// and `n` and `p` move among the box's hunks until `Esc` or `None` clears it.
+    pub fn set_node_chip(&mut self, chip: Option<NodeChip>, cx: &mut gpui::Context<Self>) {
+        self.node_chip = chip;
+        self.chip_at = 0;
+        cx.notify();
+    }
+
+    /// The box this tab follows.
+    pub fn node_chip(&self) -> Option<&NodeChip> {
+        self.node_chip.as_ref()
+    }
+
+    /// What the chip beside the banners says: `from diagram: <title>`.
+    pub fn chip_label(&self) -> Option<String> {
+        let chip = self.node_chip.as_ref()?;
+        Some(format!("from diagram: {}", chip.title))
     }
 
     /// Shows `target` in the diff: loads its file if needed, scrolls, puts the cursor there and
@@ -1441,6 +1487,23 @@ impl ReviewView {
             .collect()
     }
 
+    /// The chip of the box of a diagram this tab follows.
+    fn render_chip(&self, cx: &App) -> Option<gpui::Div> {
+        let label = self.chip_label()?;
+        let colors = cx.theme().colors();
+        Some(
+            h_flex()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .text_color(colors.text_accent)
+                .text_xs()
+                .child(label),
+        )
+    }
+
     /// The files column.
     fn files_slot(&self, cx: &App) -> gpui::Div {
         div()
@@ -1537,6 +1600,13 @@ impl Render for ReviewView {
             .text_color(colors.text)
             .child(self.render_top_bar(cx))
             .children(self.render_banners(cx))
+            .children(self.render_chip(cx))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.node_chip.is_some() {
+                    this.set_node_chip(None, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .children(self.render_strip(cx))
             .child(div().flex_1().min_h_0().child(body))
     }

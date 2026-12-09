@@ -427,6 +427,7 @@ pub fn enter_on(
     {
         return;
     }
+    let clicked_none = clicked.is_none();
     let found = match clicked {
         Some(view) => workspace.pane_for(&view).map(|pane| (pane, view)),
         None => {
@@ -442,6 +443,13 @@ pub fn enter_on(
         show_toast(workspace, NO_CANVAS.to_string(), cx);
         return;
     };
+    // RET in a review opens the box by the click mode. A double click (`clicked` is `Some`) does
+    // not come here: in a review its first click has already opened the box and the second one
+    // enters focus mode on it.
+    if clicked_none && crate::review_clicks::in_review(&view.read(cx).row().task_id, cx) {
+        view.update(cx, |view, cx| view.open_selected(None, window, cx));
+        return;
+    }
     let Some(id) = view.read(cx).selected().map(str::to_string) else {
         show_toast(workspace, SELECT_FIRST.to_string(), cx);
         return;
@@ -649,7 +657,11 @@ fn toggle_strip(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 
 /// The bound file `path` in the project, in the first visible worktree that has it.
-fn project_path_of(project: &Entity<Project>, path: &str, cx: &App) -> Option<ProjectPath> {
+pub(crate) fn project_path_of(
+    project: &Entity<Project>,
+    path: &str,
+    cx: &App,
+) -> Option<ProjectPath> {
     let relative = RelPath::unix(path).ok()?;
     let project = project.read(cx);
     let worktree = project
@@ -889,7 +901,13 @@ fn activate(pane: &Entity<Pane>, item: &Entity<impl Item>, window: &mut Window, 
 
 /// Highlights rows `start` to `end` (1-based, inclusive) of `editor` and puts the cursor on the
 /// first, in view.
-fn show_rows(editor: &Entity<Editor>, start: u32, end: u32, window: &mut Window, cx: &mut App) {
+pub(crate) fn show_rows(
+    editor: &Entity<Editor>,
+    start: u32,
+    end: u32,
+    window: &mut Window,
+    cx: &mut App,
+) {
     editor.update(cx, |editor, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let max = snapshot.max_point();

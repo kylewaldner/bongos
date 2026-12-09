@@ -2029,6 +2029,10 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::SearchPrevious",
             "diagram::ToggleSearchRegexp",
             "diagram::ToggleMinimap",
+            "diagram::OpenCode",
+            "diagram::OpenDiff",
+            "review::SetNodeClick",
+            "review::ShowInDiagram",
             "diagram::AcceptProposals",
         ] {
             assert!(all.contains(&name), "{name} is declared");
