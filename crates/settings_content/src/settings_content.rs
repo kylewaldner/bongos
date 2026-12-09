@@ -2290,7 +2290,7 @@ pub struct UnattendedSamplerContent {
 pub struct WaitGraphSettingsContent {
     /// Whether the wait graph is on.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 
