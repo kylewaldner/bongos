@@ -401,6 +401,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `QueueView` | `p` | `menu::SelectPrevious` |
 | `RepositoryTreesView` | `enter` | `menu::Confirm` |
 | `RepositoryTreesView` | `g` | `repository::RefreshTrees` |
+| `ReviewFiles` | `t` | `review::ToggleFileTree` |
 | `RunView` | `a` | `workflow::Approve` |
 | `RunView` | `enter` | `workflow::OpenLogs` |
 | `RunView` | `g` | `workflow::ToggleGraph` |
