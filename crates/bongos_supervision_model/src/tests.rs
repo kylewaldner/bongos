@@ -736,3 +736,12 @@ fn two_runs_waiting_too_long_both_alert_without_again() {
     let alerts = finalize(lines, &mut st, &th(), T0);
     assert!(alerts.iter().all(|a| !a.again));
 }
+
+#[test]
+fn an_old_snapshot_without_arrivals_or_cycles_parses_with_both_empty() {
+    let old = r#"{"schema":"watch-snapshot 1","at":5,"live":true}"#;
+    let snapshot = Snapshot::from_json(old).unwrap();
+    assert_eq!(snapshot.at, 5);
+    assert!(snapshot.arrivals.is_empty());
+    assert!(snapshot.cycles.is_empty());
+}
