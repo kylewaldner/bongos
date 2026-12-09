@@ -24,13 +24,14 @@ use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::estimate::{DISMISSED_PREFIX, dismissed_runs};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::{
-    Attention, Drive, Failure, Lane, LaneState, Lifecycle, Location, Node, NodeWaiting, Owner,
+    ArrivalEntry, Attention, CycleEntry, Drive, Failure, Lane, LaneState, Lifecycle, Location, Node, NodeWaiting, Owner,
     OwnerState, Timestamp, UncountedWait, Wait,
 };
 use bongos_supervision_model::watchers::Target;
 use bongos_unattended::waiting::waiting_in;
 use bongos_unattended::{AlertTarget, EnvAlert};
 use bongos_unattended_model::waiting::WaitingKind;
+use bongos_wait_graph_model::{ChainEnd, GraphSnapshot, ItemRef, WaitArrival};
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
@@ -104,6 +105,9 @@ impl SnapshotSource for EngineSnapshotSource {
                 })
                 .collect();
         }
+        if let Some(graph) = bongos_wait_graph::WaitGraph::snapshot(project, cx) {
+            (observed.arrivals, observed.cycles) = wait_graph_entries(&graph);
+        }
         let Some(repo) = repo else {
             return observed;
         };
@@ -167,6 +171,59 @@ impl SnapshotSource for EngineSnapshotSource {
         }
         observed
     }
+}
+
+/// The snapshot's arrivals (the items that wait on something recorded) and cycles of `graph`.
+pub fn wait_graph_entries(graph: &GraphSnapshot) -> (Vec<ArrivalEntry>, Vec<CycleEntry>) {
+    let arrivals = graph
+        .items
+        .iter()
+        .filter(|(_, verdict)| {
+            !(matches!(verdict.chain.end, ChainEnd::Nothing) && verdict.chain.links.len() <= 1)
+        })
+        .map(|(item, verdict)| {
+            let (value, reason) = match &verdict.arrival {
+                WaitArrival::WillArrive { next } => ("will-arrive", next.clone()),
+                WaitArrival::NeedsYou { who, what } if who.is_empty() => {
+                    ("needs-you", what.clone())
+                }
+                WaitArrival::NeedsYou { who, what } => ("needs-you", format!("{what} for {who}")),
+                WaitArrival::CannotArrive { reason } => ("cannot-arrive", reason.clone()),
+            };
+            let links = &verdict.chain.links;
+            let mut tasks: Vec<String> = Vec::new();
+            for linked in std::iter::once(item).chain(links.iter().map(|link| &link.item)) {
+                if let ItemRef::Task(id) = linked {
+                    if !tasks.contains(id) {
+                        tasks.push(id.clone());
+                    }
+                }
+            }
+            ArrivalEntry {
+                item: item.key(),
+                label: links
+                    .first()
+                    .map(|link| link.label.clone())
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| item.key()),
+                value: value.to_string(),
+                reason,
+                chain: links.iter().map(|link| link.label.clone()).collect(),
+                since: verdict.since,
+                tasks,
+            }
+        })
+        .collect();
+    let cycles = graph
+        .cycles
+        .iter()
+        .map(|cycle| CycleEntry {
+            key: cycle.key.clone(),
+            chain: cycle.links.iter().map(|link| link.label.clone()).collect(),
+            breakers: cycle.breakers.clone(),
+        })
+        .collect();
+    (arrivals, cycles)
 }
 
 fn folder_location(name: &str, path: &std::path::Path) -> Location {

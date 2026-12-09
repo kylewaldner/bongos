@@ -40,6 +40,41 @@ pub struct Snapshot {
     pub holds_too_long: Vec<HoldTooLong>,
     /// The estimate row of each run that has one.
     pub estimates: Vec<EstimateEntry>,
+    /// What each waiting item waits for and whether it will arrive (empty with the wait graph off).
+    #[serde(default)]
+    pub arrivals: Vec<ArrivalEntry>,
+    /// The cycles of waits and the ways to break them (empty with the wait graph off).
+    #[serde(default)]
+    pub cycles: Vec<CycleEntry>,
+}
+
+/// One waiting item of the wait graph.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArrivalEntry {
+    /// The item's stable key (`task:<id>`, `run:<id>`, ...).
+    pub item: String,
+    pub label: String,
+    /// The verdict: `will-arrive`, `needs-you` or `cannot-arrive`.
+    pub value: String,
+    /// The verdict in words: the next arrival, what is needed from whom, or why not.
+    pub reason: String,
+    /// The labels of the links of the chain of waits, in order.
+    pub chain: Vec<String>,
+    /// Since when the verdict has been this one (ms).
+    pub since: Timestamp,
+    /// The ids of the tasks on the chain, the item's own first.
+    pub tasks: Vec<String>,
+}
+
+/// One cycle of waits of the wait graph.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CycleEntry {
+    pub key: String,
+    /// The labels of the links of the way around the cycle.
+    pub chain: Vec<String>,
+    pub breakers: Vec<String>,
 }
 
 impl Default for Snapshot {
@@ -66,6 +101,8 @@ impl Default for Snapshot {
             holds: Vec::new(),
             holds_too_long: Vec::new(),
             estimates: Vec::new(),
+            arrivals: Vec::new(),
+            cycles: Vec::new(),
         }
     }
 }

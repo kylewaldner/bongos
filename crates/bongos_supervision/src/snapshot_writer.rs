@@ -70,7 +70,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bongos_engine_host::{HOST_FILE, HostInfo};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::snapshot::{
-    AreaWait, Attention, CheckWaiting, Drive, EstimateEntry, Failure, Handover, Hold, HoldTooLong,
+    AreaWait, ArrivalEntry, Attention, CheckWaiting, CycleEntry, Drive, EstimateEntry, Failure, Handover, Hold, HoldTooLong,
     Lane, LaneState, Lifecycle, Location, Node, Owner, QueueExhausted, Run, SNAPSHOT_SCHEMA,
     Snapshot, Timestamp, Wait, Writer,
 };
@@ -143,6 +143,9 @@ pub struct Observed {
     pub holds_too_long: Vec<HoldTooLong>,
     /// The `supervision/estimate/<run id>` rows.
     pub estimates: Vec<EstimateEntry>,
+    /// The waiting items and the cycles of the published wait graph.
+    pub arrivals: Vec<ArrivalEntry>,
+    pub cycles: Vec<CycleEntry>,
 }
 
 impl Observed {
@@ -370,6 +373,8 @@ impl SnapshotWriter {
             holds: observed.holds.clone(),
             holds_too_long: observed.holds_too_long.clone(),
             estimates: observed.estimates.clone(),
+            arrivals: observed.arrivals.clone(),
+            cycles: observed.cycles.clone(),
         }
     }
 
