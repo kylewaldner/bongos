@@ -279,6 +279,18 @@ async fn submit_rejected_writes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn submit_for_an_unknown_root_writes_nothing(cx: &mut TestAppContext) {
+    let fs = setup(cx).await;
+    // A chat names a root the tree does not have, whether through `task` or its own task.
+    let mut named = input(&["rates"]);
+    named.task = Some("gone".to_string());
+    let error = submit(cx, &fs, named).await.unwrap_err();
+    assert_eq!(error, "no task has the id gone; pass an id from list_tasks");
+    assert!(files(&fs).is_empty(), "{:?}", files(&fs));
+    assert_eq!(later(cx), (0, 0, 0));
+}
+
+#[gpui::test]
 async fn submit_failed_write_or_rename_leaves_the_claim_empty(cx: &mut TestAppContext) {
     let fs = setup(cx).await;
     for (mode, number) in [(Mode::FailWrite, 1), (Mode::FailRename, 2)] {

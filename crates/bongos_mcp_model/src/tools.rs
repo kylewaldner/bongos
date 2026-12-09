@@ -65,7 +65,7 @@ pub(crate) const fn tool<T: JsonSchema + DeserializeOwned>(
 }
 
 /// The tool catalog, in listing order.
-pub static TOOLS: [ToolSpec; 10] = [
+pub static TOOLS: [ToolSpec; 11] = [
     tool::<GetContextInput>(
         "get_context",
         "Describe the project, task, notes and pull requests this session belongs to.",
@@ -126,6 +126,7 @@ pub static TOOLS: [ToolSpec; 10] = [
         Callers::Step,
         true,
     ),
+    crate::propose::PROPOSE_TASKS,
 ];
 
 /// A task stage.

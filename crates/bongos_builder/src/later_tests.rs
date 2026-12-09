@@ -848,3 +848,45 @@ async fn an_empty_proposal_file_raises_no_badge(cx: &mut TestAppContext) {
     assert_eq!(needs_you(cx, "top"), 0);
     assert_eq!(attempts(cx), 0);
 }
+
+#[gpui::test]
+async fn a_scan_of_a_still_empty_claim_keeps_a_submitted_entry(cx: &mut TestAppContext) {
+    let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chats(cx, &[("c1", "b", "billing chat")]);
+    let path = h.file(1);
+    let text = helper(1, "by kyle", "held");
+    attest(cx, &path, &text, "c1", "billing chat");
+    cx.update(|_, cx| {
+        crate::later::hold_submitted(
+            path.clone(),
+            "b".to_string(),
+            1,
+            text.as_bytes().into(),
+            "needs you".to_string(),
+            cx,
+        )
+    });
+    // A scan that read the file while it was still empty finishes after the submit.
+    let mut stale = cx.update(|_, cx| cx.global::<Later>().entries[&path].clone());
+    stale.bytes = Vec::new().into();
+    stale.hash = file_hash(b"");
+    stale.status = Status::Untouched;
+    cx.update(|_, cx| crate::later::finish_scan(vec![(path.clone(), stale)], cx));
+    assert_eq!(
+        status(cx, &path),
+        Some(Status::Failed("needs you".to_string()))
+    );
+    assert_eq!(
+        reasons(cx, "b"),
+        vec!["proposal 1 pending: needs you".to_string()]
+    );
+
+    // Without the attestation of that content the empty read stands.
+    cx.update(|_, cx| cx.global_mut::<Later>().attested.remove(&path));
+    let mut stale = cx.update(|_, cx| cx.global::<Later>().entries[&path].clone());
+    stale.bytes = Vec::new().into();
+    stale.hash = file_hash(b"");
+    stale.status = Status::Untouched;
+    cx.update(|_, cx| crate::later::finish_scan(vec![(path.clone(), stale)], cx));
+    assert_eq!(status(cx, &path), Some(Status::Untouched));
+}
