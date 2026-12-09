@@ -80,6 +80,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
 | `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
 
+## mcp
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `mcp::ShowLog` (`m l`) | `ctrl-c m l` / `ctrl-c m l` | `ctrl-k b m l`, `space m l` / `cmd-k b m l`, `space m l` | `ctrl-k b m l` / `cmd-k b m l` |
+| `mcp::ToggleWriteTools` (`m t`) | `ctrl-c m t` / `ctrl-c m t` | `ctrl-k b m t`, `space m t` / `cmd-k b m t`, `space m t` | `ctrl-k b m t` / `cmd-k b m t` |
+
 ## notes
 
 | Command | Emacs | Vim | VS Code |

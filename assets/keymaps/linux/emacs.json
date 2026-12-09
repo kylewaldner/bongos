@@ -484,6 +484,9 @@
       "ctrl-c n o": "notes::OpenDefault",
       "ctrl-c n d": "notes::SetDefault",
       "ctrl-c n i": "notes::InsertReference",
+      // IDE MCP server (C-c m): the call log, and refusing or allowing the write tools.
+      "ctrl-c m l": "mcp::ShowLog",
+      "ctrl-c m t": "mcp::ToggleWriteTools",
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },

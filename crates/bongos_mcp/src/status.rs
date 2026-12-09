@@ -169,6 +169,12 @@ pub(crate) mod tests {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
             McpSettings::register(cx);
+            // The server starts off here, whatever the shipped default is.
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.mcp.get_or_insert_default().enabled = Some(false);
+                });
+            });
             McpService::create(test_options(dir.path().join("data")), None, cx)
         });
         let item = cx.new(|cx| McpStatus::for_service(Some(service.clone()), cx));
