@@ -392,7 +392,7 @@ fn a_running_try_is_a_node_with_its_process_and_times() {
     .unwrap();
     let mut state = RunState::default();
     state.running.insert(
-        work.clone(),
+        work,
         RunningNode {
             try_number: 2,
             pid: 42,
