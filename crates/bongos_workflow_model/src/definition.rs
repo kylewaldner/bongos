@@ -28,6 +28,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "nodes",
     "ends",
     "graph_edits",
+    "mcp_scope",
 ];
 const NODE_KEYS: &[&str] = &[
     "kind",
@@ -53,6 +54,7 @@ const NODE_KEYS: &[&str] = &[
     "max_minutes",
     "retries",
     "needs",
+    "outcome_channel",
 ];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
@@ -121,6 +123,43 @@ pub struct Definition {
     pub unknown_keys: Vec<UnknownKey>,
     /// The `[graph_edits]` table; `None` when absent, which means [`Scope::None`].
     pub graph_edits: Option<GraphEditsDecl>,
+    /// `mcp_scope`: how far the IDE MCP server's tools reach for this workflow's sessions.
+    pub mcp_scope: McpScope,
+}
+
+/// The reach of the IDE MCP server for a workflow's sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum McpScope {
+    /// The run's own task (the default).
+    #[default]
+    Task,
+    /// The run's whole project.
+    Project,
+}
+
+impl McpScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            McpScope::Task => "task",
+            McpScope::Project => "project",
+        }
+    }
+}
+
+/// How a node reports its outcome to the engine, from `outcome_channel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeChannel {
+    /// The node's session calls the `report_outcome` tool; a try that ends without a report
+    /// fails.
+    ReportOutcome,
+}
+
+impl OutcomeChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutcomeChannel::ReportOutcome => "report_outcome",
+        }
+    }
 }
 
 /// Which tasks a workflow's graph edits may touch.
@@ -339,6 +378,8 @@ pub struct Node {
     /// `{ pool, mode, count }` table, or an array of them). The pools feature reads it; without
     /// it, validation refuses a node that has it, so it is never silently ignored.
     pub needs: Option<Located<toml::Value>>,
+    /// `outcome_channel`: how the node reports its outcome; `None` when not declared.
+    pub outcome_channel: Option<Located<OutcomeChannel>>,
     pub settings: Settings,
 }
 
@@ -511,6 +552,8 @@ struct RawDefinition {
     ends: HashMap<String, Spanned<RawEnd>>,
     #[serde(default)]
     graph_edits: Option<Spanned<RawGraphEdits>>,
+    #[serde(default)]
+    mcp_scope: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -619,6 +662,7 @@ struct RawNode {
     gate: Option<Spanned<RawGate>>,
     polls: Option<Polls>,
     needs: Option<Spanned<toml::Value>>,
+    outcome_channel: Option<Spanned<String>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -791,6 +835,23 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         .map(|decl| convert_graph_edits(decl, &lines))
         .transpose()?;
 
+    let mcp_scope = match raw.mcp_scope {
+        None => McpScope::Task,
+        Some(scope) => {
+            let scope = located(scope, &lines);
+            match scope.value.as_str() {
+                "task" => McpScope::Task,
+                "project" => McpScope::Project,
+                other => {
+                    return Err(ParseError {
+                        line: scope.line,
+                        message: format!("unknown mcp_scope '{other}'; use task or project"),
+                    });
+                }
+            }
+        }
+    };
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -805,6 +866,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         ends: ends.into_iter().map(|(_, end)| end).collect(),
         unknown_keys,
         graph_edits,
+        mcp_scope,
     })
 }
 
@@ -948,6 +1010,25 @@ fn convert_node(
         output = checks_output(line);
     }
 
+    let outcome_channel = raw
+        .outcome_channel
+        .map(|channel| {
+            let channel = located(channel, lines);
+            match channel.value.as_str() {
+                "report_outcome" => Ok(Located {
+                    value: OutcomeChannel::ReportOutcome,
+                    line: channel.line,
+                }),
+                other => Err(ParseError {
+                    line: channel.line,
+                    message: format!(
+                        "node '{name}': unknown outcome_channel '{other}'; use report_outcome"
+                    ),
+                }),
+            }
+        })
+        .transpose()?;
+
     let schema = OutputSchema::from_fields(&output).map_err(|message| ParseError {
         line,
         message: format!("node '{name}': {message}"),
@@ -992,6 +1073,7 @@ fn convert_node(
         }),
         polls: raw.polls,
         needs: raw.needs.map(|needs| located(needs, lines)),
+        outcome_channel,
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,

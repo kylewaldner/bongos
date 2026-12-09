@@ -69,10 +69,12 @@ pub enum FailureReason {
     PoolRefused,
     /// A run's start was refused by the project profile's check of the machine.
     ProfileVerifyFailed,
+    /// A node that declares `outcome_channel` ended its try without reporting an outcome.
+    NoOutcomeReported,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 29] = [
+    pub const ALL: [FailureReason; 30] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -102,6 +104,7 @@ impl FailureReason {
         Self::PartlyMerged,
         Self::PoolRefused,
         Self::ProfileVerifyFailed,
+        Self::NoOutcomeReported,
     ];
 
     /// The text the run view and the run record show.
@@ -136,6 +139,7 @@ impl FailureReason {
             Self::PartlyMerged => "partly merged",
             Self::PoolRefused => "pool request refused",
             Self::ProfileVerifyFailed => "project profile verify failed",
+            Self::NoOutcomeReported => "no outcome reported",
         }
     }
 
@@ -174,7 +178,8 @@ impl FailureReason {
             | Self::CheckNoVerdict
             | Self::GraphEditRefused
             | Self::PartlyMerged
-            | Self::ProfileVerifyFailed => FailureClass::Task,
+            | Self::ProfileVerifyFailed
+            | Self::NoOutcomeReported => FailureClass::Task,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,

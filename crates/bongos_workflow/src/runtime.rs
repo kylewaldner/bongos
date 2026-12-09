@@ -423,6 +423,10 @@ struct LiveRun {
     /// Keys whose start the admission answered `Wait`: nothing was appended for them and they hold
     /// no session slot.
     pool_waiting: BTreeMap<NodeKey, PoolWait>,
+    /// The keys whose session reported an outcome during the try now running
+    /// ([`Runtime::mark_reported`]); a key leaves it when its try finishes, so a retry try needs
+    /// its own report.
+    reported: BTreeSet<NodeKey>,
 }
 
 /// A try held while its graph edits land, one field at a time.
@@ -1470,6 +1474,15 @@ impl<R: Runner> Runtime<R> {
         self.queue.clear();
     }
 
+    /// Marks that the session of `key` in run `id` reported an outcome during its try. A second
+    /// report for the key adds nothing. The try's end checks the mark when its node declares an
+    /// `outcome_channel`.
+    pub fn mark_reported(&mut self, id: &str, key: &NodeKey) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        self.runs[index].reported.insert(key.clone());
+        Ok(())
+    }
+
     fn find(&self, id: &str) -> Option<usize> {
         self.runs.iter().position(|run| run.id == id)
     }
@@ -1597,6 +1610,20 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             run.builtins.remove(&finish.key);
+            let reported = run.reported.remove(&finish.key);
+            if finish.outcome.is_ok()
+                && !reported
+                && run
+                    .definition
+                    .node(&finish.key.node)
+                    .is_some_and(|node| node.outcome_channel.is_some())
+            {
+                finish.outcome = Err(Failure::new(
+                    FailureReason::NoOutcomeReported,
+                    Some(finish.key.clone()),
+                    "",
+                ));
+            }
             if let Some(admission) = self.admission.as_mut() {
                 admission.finished(&run.id, &finish.key);
             }
@@ -2610,6 +2637,7 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         started_by: StartedBy::Person,
         landing: BTreeMap::new(),
         pool_waiting: BTreeMap::new(),
+        reported: BTreeSet::new(),
     })
 }
 
