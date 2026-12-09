@@ -75,3 +75,19 @@ fn a_closed_cannot_arrive_variant_is_never() {
     )]);
     assert!(matches!(facts.edges[0].to, Target::Never { .. }));
 }
+
+#[test]
+fn a_run_with_a_pending_request_points_at_the_pool_request() {
+    let host = bongos_pools_model::HostRef { pid: 7, start: 9 };
+    let id = bongos_pools_model::RequestId(3);
+    let mut waits = run_with(Vec::new(), Vec::new());
+    waits.pool_requests = vec![(host, id)];
+    let facts = facts_of(&[waits]);
+    assert_eq!(facts.edges.len(), 1);
+    assert_eq!(facts.edges[0].kind, EdgeKind::Pool);
+    assert_eq!(facts.edges[0].from, ItemRef::Run("r1".into()));
+    assert_eq!(
+        facts.edges[0].to,
+        Target::Item(ItemRef::PoolRequest { host, id })
+    );
+}

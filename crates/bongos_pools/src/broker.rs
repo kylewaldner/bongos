@@ -979,6 +979,11 @@ pub struct StatusSource {
 }
 
 impl StatusSource {
+    /// The request this source answers for.
+    pub fn request(&self) -> RequestId {
+        self.request
+    }
+
     pub fn status(&self) -> WaitStatus51 {
         let fallback = WaitStatus51 {
             pool: self.first_pool.clone(),

@@ -35,10 +35,11 @@ use bongos_lanes::{
 use bongos_pools_model::{
     EffectiveSchedule, GuardCheck, GuardState, GuardValue, Item, ItemState, Level, Need, NeedMode,
     On, PoolDecl, PoolKind, PoolScope, PoolState, PoolTable, QUEUES_NAMESPACE, QueueDecl,
-    ScheduleLayer, TriggerDecl, effective_schedule, lane_fields, parse_duration, parse_need,
-    parse_pools, parse_pulls, parse_queues, parse_triggers,
+    ScheduleLayer, TriggerDecl, Waiter, effective_schedule, lane_fields, parse_duration,
+    parse_need, parse_pools, parse_pulls, parse_queues, parse_triggers,
 };
 use bongos_project_repo::ProjectRepo;
+use bongos_wait_graph::{ItemRef, WaitGraph};
 use bongos_work::OpenProjectRepos;
 use chrono::{DateTime, Utc};
 use gpui::{App, Div, InteractiveElement as _, Stateful, Task};
@@ -363,6 +364,12 @@ fn size_text(pool: &ShownPool) -> String {
 
 /// The rows of the Pools section.
 pub fn pool_rows(facts: &ViewFacts) -> Vec<Row> {
+    pool_rows_with(facts, &|_| None)
+}
+
+/// The rows of the Pools section, with `arrival`'s text (what the waiter's wait comes to, when
+/// the wait graph knows) after each waiter's row.
+pub fn pool_rows_with(facts: &ViewFacts, arrival: &dyn Fn(&Waiter) -> Option<String>) -> Vec<Row> {
     let now = u64::try_from(facts.now.timestamp_millis()).unwrap_or(0);
     let since = |at: u64| Duration::from_millis(now.saturating_sub(at));
     let mut rows = Vec::new();
@@ -418,13 +425,17 @@ pub fn pool_rows(facts: &ViewFacts) -> Vec<Row> {
         let mut waiters: Vec<_> = state.waiters.iter().collect();
         waiters.sort_by_key(|waiter| waiter.ticket);
         for (index, waiter) in waiters.into_iter().enumerate() {
+            let mut text = format!(
+                "    waits, place {}: {}, waited {}",
+                index + 1,
+                waiter.holder.label.0,
+                duration_text(since(waiter.since.0))
+            );
+            if let Some(arrival) = arrival(waiter) {
+                text.push_str(&format!(" ({arrival})"));
+            }
             rows.push(Row::new(
-                format!(
-                    "    waits, place {}: {}, waited {}",
-                    index + 1,
-                    waiter.holder.label.0,
-                    duration_text(since(waiter.since.0))
-                ),
+                text,
                 run_of(&waiter.holder.path.owner.0).map_or(Target::None, Target::Run),
             ));
         }
@@ -773,7 +784,16 @@ impl LanesViewSection for FactsSection {
     fn rows(&self, cx: &App) -> Vec<String> {
         let rows = match self.source.facts(cx) {
             Ok(facts) => match self.which {
-                Which::Pools => pool_rows(&facts),
+                Which::Pools => {
+                    let now = facts.now.timestamp_millis();
+                    pool_rows_with(&facts, &|waiter| {
+                        let item = ItemRef::PoolRequest {
+                            host: waiter.holder.host,
+                            id: waiter.request,
+                        };
+                        WaitGraph::arrival_text(&waiter.holder.project, &item, now, cx)
+                    })
+                }
                 Which::Queues => queue_rows(&facts),
                 Which::Triggers => trigger_rows(&facts),
             },

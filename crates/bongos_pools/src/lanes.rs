@@ -37,7 +37,7 @@ use bongos_lanes::{BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks, 
 use bongos_lanes_model::{JobRecord, LaneId, RunSubject, WaitReason};
 use bongos_pools_model::{
     Blocked, Holder, HolderLabel, HolderPath, HostRef, Level, Need, NeedMode, OwnerKey, PoolKind,
-    PoolState, PoolTable, Timestamp, lane_fields, parse_need,
+    PoolState, PoolTable, RequestId, Timestamp, lane_fields, parse_need,
 };
 use bongos_work::OpenProjectRepos;
 use gpui::{App, AppContext as _, ForegroundExecutor, Global, Task};
@@ -531,6 +531,20 @@ impl JobPools {
     /// The runs whose job waits for its pools now.
     pub fn waiting_jobs(&self) -> Vec<String> {
         self.inner.waiting.borrow().keys().cloned().collect()
+    }
+
+    /// The pool requests of the job of `run` that wait now, by the host that asked and the
+    /// request's id (what the wait graph names a pool request by).
+    pub fn pending_requests(&self, run: &str) -> Vec<(HostRef, RequestId)> {
+        let waiting = self.inner.waiting.borrow();
+        waiting
+            .get(run)
+            .and_then(|waiter| {
+                let broker = waiter.broker.upgrade()?;
+                Some((broker.host(), waiter.status.request()))
+            })
+            .into_iter()
+            .collect()
     }
 
     fn label(&self, lane: &LaneId, job: &JobRecord) -> HolderLabel {

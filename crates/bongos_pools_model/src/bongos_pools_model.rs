@@ -25,9 +25,10 @@ pub use decl::{
     parse_pools, parse_queues, parse_triggers,
 };
 pub use grant::{
-    Admit, Blocked, Grant, GrantedPool, GuardReading, GuardReadings, GuardState, GuardValue, Hold,
-    PoolState, PoolTable, PoolWait, QueueError, Request, RequestId, Satisfied, Timestamp,
-    WaitStatus, Waiter, admit_now, check_own_hold, grant, try_now, wait_status,
+    Admit, Blocked, Blockers, Grant, GrantedPool, GuardReading, GuardReadings, GuardState,
+    GuardValue, Hold, PoolState, PoolTable, PoolWait, QueueError, Request, RequestId, Satisfied,
+    Timestamp, WaitStatus, Waiter, admit_now, blocking_holds, check_own_hold, grant, try_now,
+    wait_status,
 };
 pub use holder::{
     Holder, HolderLabel, HolderPath, HostRef, Level, OwnerKey, Probe, ProcRef, Pruned, alive,
