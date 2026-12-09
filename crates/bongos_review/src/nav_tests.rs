@@ -496,3 +496,96 @@ fn deciding_what_to_open_reads_the_head_of_the_worktree_only_for_the_head_side()
     );
     assert_eq!(blob_title("src/lib.rs", HEAD), "src/lib.rs @ a1b2c3d");
 }
+
+fn chip_hunks() -> Vec<RevealTarget> {
+    [("a.rs", 20), ("c.rs", 8)]
+        .map(|(file, line)| RevealTarget {
+            file: file.to_string(),
+            line: Some(line),
+            side: Side::Right,
+            hunk: None,
+        })
+        .to_vec()
+}
+
+#[gpui::test]
+async fn the_node_chip_limits_next_and_previous_hunk_to_the_hunks_of_the_node(
+    cx: &mut TestAppContext,
+) {
+    let (rig, cx) = rig(cx).await;
+    let hunks = chip_hunks();
+    let first = hunks[0].clone();
+    rig.view.update_in(cx, |view, window, cx| {
+        view.set_node_chip(
+            Some(crate::NodeChip {
+                title: "Rounding".to_string(),
+                hunks,
+            }),
+            cx,
+        );
+        view.reveal(first, window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    rig.view.read_with(cx, |view, _| {
+        assert_eq!(view.chip_label().as_deref(), Some("from diagram: Rounding"))
+    });
+    assert_eq!(cursor(&rig, cx), ("a.rs".to_string(), 19));
+
+    // `b.rs` has hunks of its own, which `n` skips.
+    step_hunk(&rig, 1, cx);
+    assert_eq!(cursor(&rig, cx), ("c.rs".to_string(), 7));
+    assert_eq!(last_toast(cx), None);
+
+    // The end of the node's hunks is the end.
+    step_hunk(&rig, 1, cx);
+    assert_eq!(cursor(&rig, cx), ("c.rs".to_string(), 7));
+    assert_eq!(last_toast(cx).as_deref(), Some(LAST_HUNK));
+
+    step_hunk(&rig, -1, cx);
+    assert_eq!(cursor(&rig, cx), ("a.rs".to_string(), 19));
+}
+
+#[gpui::test]
+async fn escape_clears_the_node_chip_and_the_hunk_moves_are_free_again(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    rig.view.update(cx, |view, cx| {
+        view.set_node_chip(
+            Some(crate::NodeChip {
+                title: "Rounding".to_string(),
+                hunks: chip_hunks(),
+            }),
+            cx,
+        )
+    });
+    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(&rig.view, cx), cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    rig.view
+        .read_with(cx, |view, _| assert_eq!(view.node_chip(), None));
+
+    reveal(&rig, "a.rs", Some(1), cx);
+    step_hunk(&rig, 1, cx);
+    assert_eq!(cursor(&rig, cx), ("b.rs".to_string(), 4));
+}
+
+#[gpui::test]
+async fn the_place_at_the_cursor_names_its_file_line_and_hunk(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    reveal(&rig, "b.rs", Some(1), cx);
+    let place = rig.view.read_with(cx, |view, cx| view.place_at_cursor(cx));
+    assert_eq!(
+        place,
+        Some(RevealTarget {
+            file: "b.rs".to_string(),
+            line: Some(20),
+            side: Side::Right,
+            hunk: Some(1),
+        })
+    );
+
+    select_row(&rig, 12, cx);
+    let place = rig.view.read_with(cx, |view, cx| view.place_at_cursor(cx));
+    let place = place.expect("a place");
+    assert!(place.line.is_some(), "{place:?}");
+    assert_eq!(place.hunk, None, "a line between hunks is in none");
+}
