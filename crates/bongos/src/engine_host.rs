@@ -148,8 +148,9 @@ pub(crate) fn start(
     }
 }
 
-/// Starts the engine host for `project_id` and never returns.
-pub fn run(project_id: String, mode: Mode) -> ! {
+/// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
+/// directory was given with `--user-data-dir`.
+pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
@@ -176,6 +177,15 @@ pub fn run(project_id: String, mode: Mode) -> ! {
         let locations = dirs.locations.clone();
         bongos_work::init(fs, dirs, cx);
         bongos_workflow::init(cx);
+        // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
+        // their outcome reports go to the engine that runs them.
+        bongos_mcp::init_headless(
+            bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            cx,
+        );
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
         bongos_graph::init(cx);
