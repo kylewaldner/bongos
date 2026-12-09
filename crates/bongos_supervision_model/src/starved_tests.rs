@@ -236,7 +236,7 @@ fn starved_a_new_episode_long_after_recovery_is_not_marked_again() {
     let th = Thresholds::default();
     let mut state = WatcherState::default();
     let arrivals = vec![arrival("task:t-b", "cannot-arrive", &["t-b"])];
-    let first = run_pass(&snap_at(61 * MIN, arrivals.clone()), &mut state);
+    let first = run_pass(&snap_at(61 * MIN, arrivals), &mut state);
     let first = finalize(first, &mut state, &th, T0 + 61 * MIN);
     assert!(!first[0].text.contains("(again)"), "{}", first[0].text);
 
