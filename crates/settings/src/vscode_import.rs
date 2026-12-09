@@ -250,6 +250,7 @@ impl VsCodeSettings {
             supervision: None,
             task_checks: None,
             review: None,
+            diagram: None,
             confinement: None,
             approval_integrity: None,
             modeline_lines: None,

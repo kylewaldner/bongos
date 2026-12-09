@@ -6,8 +6,6 @@
 use std::any::TypeId;
 
 use command_palette_hooks::CommandPaletteFilter;
-#[cfg(test)]
-use gpui::Global;
 use gpui::{App, Context, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
@@ -169,19 +167,10 @@ fn sync_palette(cx: &mut App) {
 /// A toast of the diagram commands.
 pub struct DiagramToast;
 
-/// The message of the last toast of the diagram commands, for tests.
-#[cfg(test)]
-pub(crate) struct LastToast(pub String);
-
-#[cfg(test)]
-impl Global for LastToast {}
-
 /// The toast a command shows while `diagram.enabled` is false.
 pub const OFF_MESSAGE: &str = "Diagrams are off (diagram.enabled)";
 
 pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
-    #[cfg(test)]
-    cx.set_global(LastToast(message.clone()));
     workspace.show_toast(
         Toast::new(NotificationId::unique::<DiagramToast>(), message),
         cx,

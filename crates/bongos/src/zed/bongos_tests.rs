@@ -2012,7 +2012,11 @@ async fn diagram_commands_say_what_they_do_with_a_prefix_argument(cx: &mut TestA
         ] {
             assert!(bongos_diagram::actions::COUNTED.contains(&name), "{name}");
         }
-        for name in ["diagram::Generate", "diagram::AutoLayout", "diagram::Rebind"] {
+        for name in [
+            "diagram::Generate",
+            "diagram::AutoLayout",
+            "diagram::Rebind",
+        ] {
             assert!(
                 matches!(meaning(cx, name), Some(Meaning::Reads)),
                 "{name} reads the prefix"
