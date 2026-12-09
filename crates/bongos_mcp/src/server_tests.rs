@@ -14,7 +14,8 @@ use ::fs::RealFs;
 use bongos_chat::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use bongos_chat_model::Agent;
 use bongos_mcp_model::{
-    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, socket_file_name,
+    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, host_socket_file_name,
+    socket_file_name,
 };
 use bongos_work::{WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
 use bongos_work_model::{AuthorKind, layout};
@@ -166,6 +167,7 @@ impl Env {
                 custom_data_dir: true,
                 uid: current_uid(),
                 pid: std::process::id(),
+                host: headless,
             },
             data_dir,
             exe: PathBuf::from("/opt/bongos/bin/bongos"),
@@ -207,7 +209,17 @@ impl Env {
     /// Waits for the status to become `wanted`.
     async fn status_becomes(&self, cx: &mut TestAppContext, wanted: ServerStatus) {
         while self.status(cx) != wanted {
-            self.statuses.recv().await.unwrap();
+            let event = smol::future::or(async { Some(self.statuses.recv().await) }, async {
+                smol::Timer::after(HANG_GUARD).await;
+                None
+            })
+            .await;
+            match event {
+                Some(received) => {
+                    received.unwrap();
+                }
+                None => panic!("hang guard: the status never became {wanted:?}"),
+            }
         }
     }
 
@@ -240,6 +252,7 @@ impl Env {
             task: task.to_string(),
             project: Some(self.project.clone()),
             mcp_scope: self.project.join(task),
+            scope: bongos_workflow_model::McpScope::Task,
             try_dir: self.base.join("tries").join(run),
         }
     }
@@ -675,7 +688,14 @@ async fn server_logs_every_call_and_refusal(cx: &mut TestAppContext) {
     assert_eq!(refused, "unknown token");
     // The refused connection is logged once the server has seen its event.
     loop {
-        if let McpLogEvent::Recorded(entry) = events.recv().await.unwrap()
+        let event = smol::future::or(async { Some(events.recv().await) }, async {
+            smol::Timer::after(HANG_GUARD).await;
+            None
+        })
+        .await
+        .expect("hang guard: the refused connection was never logged")
+        .unwrap();
+        if let McpLogEvent::Recorded(entry) = event
             && entry.tool.is_none()
         {
             break;
@@ -821,7 +841,7 @@ async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppConte
     let socket = env.socket(cx);
     assert_eq!(
         socket.file_name().unwrap().to_str().unwrap(),
-        socket_file_name(std::process::id())
+        host_socket_file_name(std::process::id())
     );
     // The host launches a node of a run its engine does not hold (it finished and was unloaded):
     // the real engine refuses the report, and the refusal is the tool's answer.
@@ -856,4 +876,89 @@ async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppConte
     // No log file is written by the engine host.
     assert!(!env.base.join("data").join("mcp").join("log.jsonl").exists());
     drop(output);
+}
+
+#[test]
+fn node_identity_follows_the_workflows_mcp_scope() {
+    let info = |scope| NodeLaunchInfo {
+        run: "run-1".to_string(),
+        node: NodeKey::new("work", 1),
+        workflow: "ship".to_string(),
+        task: "t-1".to_string(),
+        project: Some(PathBuf::from("/p/files")),
+        mcp_scope: PathBuf::from("/p/files/t-1"),
+        scope,
+        try_dir: PathBuf::from("/p/tries"),
+    };
+    let scope_of = |scope| match node_identity(&info(scope)).kind {
+        SessionKind::Step { scope, .. } => scope,
+        other => panic!("not a step session: {other:?}"),
+    };
+    assert_eq!(scope_of(bongos_workflow_model::McpScope::Task), Scope::Task);
+    assert_eq!(
+        scope_of(bongos_workflow_model::McpScope::Project),
+        Scope::Project
+    );
+}
+
+#[gpui::test]
+async fn server_manual_token_is_minted_again_when_its_file_is_unusable(cx: &mut TestAppContext) {
+    let env = Env::new(cx, true, false).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let file = env.base.join("data").join("mcp").join(MANUAL_TOKEN_FILE);
+    let token = |cx: &mut TestAppContext| {
+        env.service
+            .update(cx, |service, _| service.manual_token())
+            .unwrap()
+            .expose_secret()
+            .to_string()
+    };
+    let first = token(cx);
+    // The file is gone: a restart drops the cached token and mints another, with a file.
+    fs::remove_file(&file).unwrap();
+    env.service.update(cx, |service, cx| service.restart(cx));
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let second = token(cx);
+    assert_ne!(first, second);
+    assert_eq!(fs::read_to_string(&file).unwrap().trim(), second);
+    // A file that is not 64 hex digits is not adopted.
+    fs::write(&file, "not-a-token\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    env.service.update(cx, |service, cx| {
+        service.manual = None;
+        service.restart(cx)
+    });
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let third = token(cx);
+    assert_eq!(third.len(), 64);
+    assert_eq!(fs::read_to_string(&file).unwrap().trim(), third);
+    // A file open to others is not adopted either, and the new one is private.
+    fs::write(&file, format!("{}\n", "a".repeat(64))).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    env.service.update(cx, |service, cx| {
+        service.manual = None;
+        service.restart(cx)
+    });
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let fourth = token(cx);
+    assert_ne!(fourth, "a".repeat(64));
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[gpui::test]
+async fn server_stop_reports_the_status(cx: &mut TestAppContext) {
+    let env = Env::new(cx, true, false).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    env.service.update(cx, |service, cx| service.stop(cx));
+    assert_eq!(
+        env.status(cx),
+        ServerStatus::Down {
+            reason: SERVER_STOPPED.to_string()
+        }
+    );
 }

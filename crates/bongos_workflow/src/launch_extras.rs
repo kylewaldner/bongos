@@ -33,6 +33,8 @@ pub struct NodeLaunchInfo {
     pub project: Option<PathBuf>,
     /// The task directory the node's server is scoped to.
     pub mcp_scope: PathBuf,
+    /// The workflow's `mcp_scope`: how far the node's tools reach.
+    pub scope: bongos_workflow_model::McpScope,
     /// The try's record directory, where the configuration file is written. It is never one of a
     /// confined node's writable roots.
     pub try_dir: PathBuf,

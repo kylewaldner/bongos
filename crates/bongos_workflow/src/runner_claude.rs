@@ -223,6 +223,8 @@ pub struct ClaudeNode {
     pub outcome_channel: bool,
     pub task_id: String,
     pub task_dir: PathBuf,
+    /// The workflow's `mcp_scope`: how far the node's MCP tools reach (the launch seam).
+    pub mcp_scope: bongos_workflow_model::McpScope,
     /// `BONGOS_NODE_RESULT`.
     pub node_result: PathBuf,
     /// The session id passed with `--session-id` (a UUID).
@@ -856,6 +858,7 @@ impl ClaudeRunner {
             task: node.task_id.clone(),
             project: node.project.clone(),
             mcp_scope: node.task_dir.clone(),
+            scope: node.mcp_scope,
             try_dir: node.try_dir.clone(),
         }))
     }
