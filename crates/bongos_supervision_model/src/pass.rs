@@ -559,6 +559,78 @@ fn starved(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
         lines.push(ctx.line(Severity::Alert, key, Target::Project, To::Person, text));
     }
     state.cycles_seen.retain(|key, _| present.contains(key));
+    lines.extend(starved_items(ctx, state));
+    lines
+}
+
+/// Starved lines of the starved watcher: an item that cannot arrive for longer than
+/// `starved_minutes`, or needs you for longer than the limit of its run, raises one line and then
+/// one each `repeat_minutes` while it holds. A will-arrive item never raises. The line names the
+/// live `stuck:` entry of a task on its chain, if there is one.
+fn starved_items(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
+    let stuck_lines: Vec<stuck::StuckEntry> =
+        stuck::entries(ctx.snap, ctx.th.stuck_hold_hours, ctx.now)
+            .into_iter()
+            .filter(|entry| entry.over)
+            .collect();
+    let mut lines = Vec::new();
+    let mut keys = BTreeSet::new();
+    for arrival in &ctx.snap.arrivals {
+        let held_for = ctx.now - arrival.since;
+        let (limit, verdict) = match arrival.value.as_str() {
+            "cannot-arrive" => (minutes(ctx.th.starved_minutes), "cannot arrive"),
+            "needs-you" => {
+                let run = stuck::item_run(ctx.snap, &arrival.item);
+                (
+                    stuck::limit_ms(ctx.snap, run.as_deref(), ctx.th.stuck_hold_hours),
+                    "needs you",
+                )
+            }
+            _ => continue,
+        };
+        if held_for <= limit {
+            continue;
+        }
+        let key = format!("starved:{}", arrival.item);
+        if !keys.insert(key.clone()) {
+            continue;
+        }
+        // The silence itself is the debounce: the first sighting past the limit raises.
+        let state_key = format!("{key}@");
+        let due = state.debounce.get(&state_key).is_none_or(|seen| {
+            ctx.now - seen.fired_at.unwrap_or(seen.first) >= minutes(ctx.th.repeat_minutes)
+        });
+        if !due {
+            continue;
+        }
+        state.debounce.insert(
+            state_key,
+            debounce::Seen {
+                first: ctx.now,
+                fired_at: Some(ctx.now),
+            },
+        );
+        let mut text = format!(
+            "{} {verdict} since {} ago: {}",
+            arrival.label,
+            duration_text(held_for),
+            arrival.reason
+        );
+        if !arrival.chain.is_empty() {
+            text.push_str(&format!("; the chain: {}", arrival.chain.join(" -> ")));
+        }
+        let holders: Vec<String> = stuck_lines
+            .iter()
+            .filter(|entry| arrival.tasks.contains(&entry.task))
+            .map(|entry| entry.key())
+            .collect();
+        if !holders.is_empty() {
+            text.push_str(&format!("; held by {}", holders.join(", ")));
+        }
+        lines.push(ctx.line(Severity::Alert, key, Target::Project, To::Person, text));
+    }
+    let seen: Vec<String> = keys.into_iter().map(|key| format!("{key}@")).collect();
+    debounce::sweep(&mut state.debounce, "starved:", &seen);
     lines
 }
 
