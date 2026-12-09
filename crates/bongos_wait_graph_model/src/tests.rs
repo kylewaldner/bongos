@@ -31,6 +31,7 @@ fn classified() -> Classified {
         chain: Chain {
             links: Vec::new(),
             end: ChainEnd::Running,
+            more: 0,
         },
         since: 5,
     }
@@ -77,7 +78,7 @@ fn classify_orders_items_by_item_ref() {
 }
 
 #[test]
-fn the_stub_marks_every_item_and_edge_source_as_will_arrive() {
+fn every_named_item_and_edge_source_is_classified() {
     let facts = Facts {
         items: vec![(ItemRef::Task("a".into()), "A".into())],
         edges: vec![Edge {
@@ -92,16 +93,20 @@ fn the_stub_marks_every_item_and_edge_source_as_will_arrive() {
     };
     let first = classify(&facts, 10, None);
     assert_eq!(first.items.len(), 2);
-    for (_, verdict) in &first.items {
-        assert_eq!(
-            verdict.arrival,
-            WaitArrival::WillArrive {
-                next: "nothing recorded".into()
-            }
-        );
-        assert_eq!(verdict.since, 10);
-        assert!(verdict.chain.links.is_empty());
-    }
+    assert_eq!(
+        first.get(&ItemRef::Task("a".into())).map(|v| &v.arrival),
+        Some(&WaitArrival::WillArrive {
+            next: "nothing recorded".into()
+        })
+    );
+    assert_eq!(
+        first.get(&ItemRef::Run("r".into())).map(|v| &v.arrival),
+        Some(&WaitArrival::NeedsYou {
+            who: "run:r".into(),
+            what: "an answer".into()
+        })
+    );
+    assert!(first.items.iter().all(|(_, v)| v.since == 10));
     let second = classify(&facts, 99, Some(&first));
     assert_eq!(second.at, 99);
     assert!(second.items.iter().all(|(_, v)| v.since == 10));
