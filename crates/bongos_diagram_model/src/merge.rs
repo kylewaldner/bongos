@@ -88,6 +88,11 @@ fn previous_unattached(meta: Option<&DiagramMeta>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The note paths of `diagram` whose boxes are gone (`bongos.unattached`), in the order kept.
+pub fn unattached_notes(diagram: &Diagram) -> Vec<String> {
+    previous_unattached(diagram.bongos.as_ref())
+}
+
 /// The new diagram with the old one's work carried over. A new box that matches an old one takes
 /// its id (edges and parents follow), note path, pinned and collapsed values, and, when pinned, its
 /// place and size. The note of an old box with no match is returned and kept in the diagram's
