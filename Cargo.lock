@@ -2961,7 +2961,13 @@ version = "0.1.0"
 dependencies = [
  "bongos_mcp_model",
  "gpui",
+ "libc",
+ "log",
+ "rand 0.9.4",
+ "serde_json",
  "settings",
+ "smol",
+ "tempfile",
 ]
 
 [[package]]

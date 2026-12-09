@@ -2,17 +2,21 @@
 //! the client configuration. It has no UI dependency.
 
 mod config;
+mod dispatch;
 mod handshake;
 mod identity;
 mod log;
+pub mod scope;
 #[cfg(unix)]
 mod socket;
 mod tools;
 
 pub use config::*;
+pub use dispatch::*;
 pub use handshake::*;
 pub use identity::*;
 pub use log::*;
+pub use scope::ScopeTarget;
 #[cfg(unix)]
 pub use socket::*;
 pub use tools::*;
