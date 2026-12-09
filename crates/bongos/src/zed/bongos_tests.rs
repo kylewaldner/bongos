@@ -2013,8 +2013,23 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::Close",
             "diagram::AddNote",
             "diagram::ShowNotes",
+            "diagram::Focus",
+            "diagram::FocusNext",
+            "diagram::FocusPrevious",
+            "diagram::FocusParent",
+            "diagram::FocusChild",
+            "diagram::ToggleStrip",
+            "diagram::ExitFocus",
         ] {
             assert!(all.contains(&name), "{name} is declared");
+        }
+        // Focus mode's actions are the workspace's, and dispatch by name.
+        for name in bongos_diagram::focus::FOCUS_ACTIONS {
+            assert!(all.contains(name), "{name} is declared");
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} builds by name"));
+            assert_eq!(action.name(), *name);
         }
         // Every action the diagram tab handles is declared, and dispatches by name.
         for name in bongos_diagram::view::CANVAS_ACTIONS {

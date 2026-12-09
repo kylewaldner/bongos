@@ -22,6 +22,9 @@
 //! `diagram: show notes` lists the diagram's notes beside the canvas; a box's badge shows its
 //! count.
 //!
+//! Focus mode (RET on the selected box, or a double click on a box) shows the box's code and note
+//! beside the canvas, which narrows to a strip of the box and its neighbors; see [`crate::focus`].
+//!
 //! A tab is saved as its task id and diagram slug, and restores from them while `diagram.enabled`
 //! is true. Nothing opens a tab while it is false.
 
@@ -328,6 +331,8 @@ pub struct DiagramView {
     moved: bool,
     /// Whether the view moved since it was written.
     unsaved: bool,
+    /// In focus mode, whether the strip shows instead of the canvas; `None` outside it.
+    focus_strip: Option<bool>,
     save: Option<Task<()>>,
     _load: Task<()>,
     _restore: Task<()>,
@@ -459,6 +464,7 @@ impl DiagramView {
             note_cursor: None,
             moved: false,
             unsaved: false,
+            focus_strip: None,
             save: None,
             _load: load,
             _restore: restore,
@@ -552,6 +558,24 @@ impl DiagramView {
             this.update(cx, |this, cx| this.write_state(cx)).ok();
         }));
         cx.notify();
+    }
+
+    /// The per-user view state file of this tab's task.
+    pub fn state_file(&self, cx: &App) -> PathBuf {
+        view_state::state_path(&self.store.read(cx).state_dir(), &self.row.task_id)
+    }
+
+    /// In focus mode, whether the strip shows instead of the canvas; `None` outside it.
+    pub fn focus_strip(&self) -> Option<bool> {
+        self.focus_strip
+    }
+
+    /// Enters (`Some`, with whether the strip shows) or leaves (`None`) focus mode's look.
+    pub fn set_focus_strip(&mut self, strip: Option<bool>, cx: &mut Context<Self>) {
+        if self.focus_strip != strip {
+            self.focus_strip = strip;
+            cx.notify();
+        }
     }
 
     /// Writes where the view is to the state file, on a background thread.
@@ -1327,6 +1351,8 @@ impl Render for DiagramView {
         let viewport = self.viewport.clone();
         let popover = self.render_popover(cx);
         let notes_list = self.render_notes_list(cx);
+        let strip = self.render_strip(cx);
+        let strip_shown = strip.is_some();
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
             div()
@@ -1436,10 +1462,19 @@ impl Render for DiagramView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     // A click on a box selects it without taking focus.
-                    if this.box_at(event.position).is_some() {
+                    let on_box = this.box_at(event.position);
+                    if on_box.is_some() {
                         window.prevent_default();
                     }
-                    this.on_mouse_down(event, cx)
+                    this.on_mouse_down(event, cx);
+                    // A double click on a box enters focus mode on it.
+                    if event.click_count == 2
+                        && let Some(id) = on_box
+                    {
+                        this.press = None;
+                        this.select_box(Some(id), false, cx);
+                        enter_focus_later(window, cx);
+                    }
                 }),
             )
             .on_mouse_down(
@@ -1459,26 +1494,98 @@ impl Render for DiagramView {
                 MouseButton::Left,
                 cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)),
             )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, cx| {
-                        viewport.set(bounds);
-                        let plan = paint::plan(&scene, &transform, bounds.size, &decorations);
-                        let mut cache = cache.borrow_mut();
-                        paint::submit(&plan, bounds, &mut cache, window, cx);
-                        cache.prune(zoom_bucket(transform.zoom), |_| true);
-                    },
+            .when_some(strip, |this, strip| this.child(strip))
+            .when(!strip_shown, |this| {
+                this.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, cx| {
+                            viewport.set(bounds);
+                            let plan = paint::plan(&scene, &transform, bounds.size, &decorations);
+                            let mut cache = cache.borrow_mut();
+                            paint::submit(&plan, bounds, &mut cache, window, cx);
+                            cache.prune(zoom_bucket(transform.zoom), |_| true);
+                        },
+                    )
+                    .size_full(),
                 )
-                .size_full(),
-            )
+            })
             .children(popover)
             .children(notes_list)
             .children(error)
     }
 }
 
+/// Enters focus mode on the selected box once the tab is no longer being updated.
+fn enter_focus_later(window: &mut Window, cx: &mut Context<DiagramView>) {
+    let Some(workspace) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    let workspace = workspace.downgrade();
+    window.defer(cx, move |window, cx| {
+        if !DiagramSettings::get_global(cx).enabled {
+            return;
+        }
+        workspace
+            .update(cx, |workspace, cx| {
+                crate::focus::enter(workspace, window, cx)
+            })
+            .ok();
+    });
+}
+
 impl DiagramView {
+    /// Focus mode's strip in place of the canvas: the selected box and its neighbors, top to
+    /// bottom. `None` when the strip does not show.
+    fn render_strip(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.focus_strip != Some(true) {
+            return None;
+        }
+        let colors = cx.theme().colors();
+        let entries = match (self.shown.as_deref(), self.selected.as_deref()) {
+            (Some(shown), Some(selected)) => crate::focus::strip(shown, selected),
+            _ => Vec::new(),
+        };
+        Some(
+            div()
+                .id("diagram-focus-strip")
+                .size_full()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .overflow_y_scroll()
+                .text_color(colors.text)
+                .text_sm()
+                .children(entries.into_iter().map(|entry| {
+                    let current = entry.role == crate::focus::StripRole::Current;
+                    let label = match entry.role {
+                        crate::focus::StripRole::Parent => "in",
+                        crate::focus::StripRole::Previous => "before",
+                        crate::focus::StripRole::Current => "",
+                        crate::focus::StripRole::Next => "after",
+                        crate::focus::StripRole::Child => "holds",
+                    };
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if current {
+                            colors.border_focused
+                        } else {
+                            colors.border
+                        })
+                        .bg(colors.elevated_surface_background)
+                        .when(current, |this| this.font_weight(FontWeight::BOLD))
+                        .when(!label.is_empty(), |this| {
+                            this.child(div().text_xs().text_color(colors.text_muted).child(label))
+                        })
+                        .child(entry.title)
+                })),
+        )
+    }
+
     /// The popover beside the clicked box: its title, kind, binding and the start of its note.
     fn render_popover(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let popover = self.popover.as_ref()?;
