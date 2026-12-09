@@ -50,6 +50,7 @@ pub use source::{Diagnostic, Located, ParseError, SCHEMA_VERSION};
 pub use validate::{Problem, validate_pools, validate_queues, validate_triggers};
 pub use wait_for::{
     CycleLink, EdgeEnd, OwnerEdge, Refused, WaitEdge, judge, project_side_edges, would_cycle,
+    would_cycle_through,
 };
 
 #[cfg(test)]
