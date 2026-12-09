@@ -270,11 +270,11 @@ tools).
   `project: approve`.
 - **Call log and toggles.** Every call, refusal and refused connection is logged, in memory and in
   `<data dir>/mcp/log.jsonl` (mode `0600`, the last 1000 entries). `C-c m l` (`mcp: show log`)
-  opens it, as does the `MCP <clients>` item in the status bar. `C-c m t`
-  (`mcp: toggle write tools`) refuses or allows the write tools until the next start. The other
-  commands are `mcp: show tools` (each tool, read or write, and what it does) and
-  `mcp: restart server`, which keeps the socket path so bridges reconnect. The `C-c m` keys are in
-  the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
+  opens it, as does the `MCP <clients>` item in the status bar. `C-c m t` (`mcp: show tools`)
+  lists each tool, read or write, and what it does. In the command palette only,
+  `mcp: toggle write tools` refuses or allows the write tools until the next start, and
+  `mcp: restart server` restarts the server, keeping the socket path so bridges reconnect. The
+  `C-c m` keys are in the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
 
 ## Prompt editor
 

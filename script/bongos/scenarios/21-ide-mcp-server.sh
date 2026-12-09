@@ -336,6 +336,7 @@ a_lists_task() {
 }
 poll 60 "task $TASK_ID in A's list_tasks after the approval" a_lists_task
 tool_result "$MCP_OUT/list-a.json" 0 1 | grep -qF -- "\"$MCP_TITLE\"" || fail "A's list_tasks has $TASK_ID without its title"
+grep -rqF -- "$MCP_TITLE" "$MCP_A_HOME/project" "$MCP_A_HOME/.bongos" 2>/dev/null || fail "A's files do not have the task $TASK_ID"
 shot mcp-approved
 CONN_A=$(jq_py "$MCP_OUT/list-a.json" "d['connections']['$SOCK_A']")
 CONN_B=$(jq_py "$MCP_OUT/list-a.json" "d['connections']['$SOCK_B']")
@@ -382,7 +383,28 @@ elif command -v lsof >/dev/null; then
   done
   TCP_NOTE="lsof shows no TCP listener of either instance"
 else
-  TCP_NOTE="neither ss nor lsof is installed; the TCP listener check was skipped"
+  # Neither tool: match each instance's socket inodes against the LISTEN rows of /proc/net/tcp*.
+  python3 -I -c 'import os, sys
+inodes = set()
+for pid in sys.argv[1:]:
+    fd_dir = "/proc/%s/fd" % pid
+    for fd in os.listdir(fd_dir):
+        try:
+            target = os.readlink(os.path.join(fd_dir, fd))
+        except OSError:
+            continue
+        if target.startswith("socket:["):
+            inodes.add(target[len("socket:["):-1])
+for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        rows = open(table).read().splitlines()[1:]
+    except OSError:
+        continue
+    for row in rows:
+        fields = row.split()
+        if len(fields) > 9 and fields[3] == "0A" and fields[9] in inodes:
+            sys.exit("an instance listens on TCP: " + row.strip())' "$PID_A" "$PID_B" || fail "an instance listens on TCP"
+  TCP_NOTE="/proc shows no TCP listener of either instance"
 fi
 say "smoke: a wrong token: bridge exit 1 (unknown token), refusal logged without the token; $TCP_NOTE"
 

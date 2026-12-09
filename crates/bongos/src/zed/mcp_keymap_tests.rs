@@ -29,7 +29,7 @@ fn the_mcp_chords_resolve_in_both_emacs_keymaps() {
         );
         assert_eq!(
             action_of(path, "Workspace", "ctrl-c m t").as_deref(),
-            Some("mcp::ToggleWriteTools"),
+            Some("mcp::ShowTools"),
             "{path}"
         );
     }

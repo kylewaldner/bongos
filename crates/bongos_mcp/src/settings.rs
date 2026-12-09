@@ -3,7 +3,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 /// The `mcp` settings (user level only).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct McpSettings {
-    /// Whether the IDE MCP server is on (off by default).
+    /// Whether the IDE MCP server is on (on by default).
     pub enabled: bool,
 }
 

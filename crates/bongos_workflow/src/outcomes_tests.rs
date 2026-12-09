@@ -444,7 +444,10 @@ fn a_report_before_a_usage_limit_counts_for_the_resumed_session() {
 
     // The session reports, then stops at the usage limit and waits on the environment.
     ticks(&mut runtime);
-    assert_eq!(runtime.runner().in_flight(), [(RUN.to_string(), key.clone())]);
+    assert_eq!(
+        runtime.runner().in_flight(),
+        [(RUN.to_string(), key.clone())]
+    );
     runtime.mark_reported(RUN, &key).unwrap();
     runtime.runner_mut().release_all();
     ticks(&mut runtime);

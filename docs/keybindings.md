@@ -110,7 +110,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `mcp::ShowLog` (`m l`) | `ctrl-c m l` / `ctrl-c m l` | `ctrl-k b m l`, `space m l` / `cmd-k b m l`, `space m l` | `ctrl-k b m l` / `cmd-k b m l` |
-| `mcp::ToggleWriteTools` (`m t`) | `ctrl-c m t` / `ctrl-c m t` | `ctrl-k b m t`, `space m t` / `cmd-k b m t`, `space m t` | `ctrl-k b m t` / `cmd-k b m t` |
+| `mcp::ShowTools` (`m t`) | `ctrl-c m t` / `ctrl-c m t` | `ctrl-k b m t`, `space m t` / `cmd-k b m t`, `space m t` | `ctrl-k b m t` / `cmd-k b m t` |
 
 ## notes
 

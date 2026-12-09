@@ -616,18 +616,13 @@ async fn create_task_with_start_creates_the_task_first(cx: &mut TestAppContext) 
         json!({ "title": "Started", "start": true }),
     )
     .await;
-    // The test project has no repository, so the worktree step may be refused; the task is
-    // written either way, and a refusal says so.
-    match result {
-        Ok(output) => {
-            assert_eq!(output["task"]["title"], "Started");
-            assert!(output.get("after_start").is_some());
-        }
-        Err(message) => assert!(
-            message.contains("was created, but its worktree was not"),
-            "{message}"
-        ),
-    }
+    // The test project has no repository, so the worktree step is refused; the task is written
+    // first, and the refusal says so.
+    let message = result.unwrap_err();
+    assert!(
+        message.contains("was created, but its worktree was not"),
+        "{message}"
+    );
     // The task's file and its activity group's.
     assert_eq!(all_task_files(&h.root).len(), before + 2);
 }
@@ -679,7 +674,7 @@ async fn an_override_with_no_blocking_dependency_adds_no_history_line(cx: &mut T
         project(root);
     })
     .await;
-    let (result, _) = call(
+    let (result, entry) = call(
         cx,
         &h.host,
         &chat("a", Some("t-1")),
@@ -688,6 +683,8 @@ async fn an_override_with_no_blocking_dependency_adds_no_history_line(cx: &mut T
     )
     .await;
     result.unwrap();
+    // Nothing was in the way, so the log does not mark an override.
+    assert!(!entry.flags.override_);
     let tree = snapshot(cx, &h.store);
     let file = tree.task_by_id("t-1").unwrap().file.clone().unwrap();
     assert!(

@@ -483,7 +483,8 @@ fn set_file(tree: &mut WorkTree, id: &str, file: &TaskFile) {
 }
 
 /// The `update_task_stage` command: one `advance` per todo, chained on a copy of the tree so the
-/// whole batch is one change. Any refusal on the way refuses the batch.
+/// whole batch is one change. Any refusal on the way refuses the batch. Also answers whether a
+/// dependency was in the way (so the batch went through only by the override).
 fn stage_command(
     tree: &WorkTree,
     ctx: &Context,
@@ -491,7 +492,7 @@ fn stage_command(
     stage: Stage,
     overridden_by: Option<&str>,
     hook: Option<&BatchHook>,
-) -> Result<Option<Change>, String> {
+) -> Result<(Option<Change>, bool), String> {
     let count = completions(tree, id, stage, overridden_by.is_some())?;
     // The override is only worth a history line when a dependency was in the way.
     let blocked = count > 0
@@ -513,7 +514,7 @@ fn stage_command(
         last = Some(change);
     }
     let Some(mut change) = last else {
-        return Ok(None);
+        return Ok((None, blocked));
     };
     if let Some(name) = overridden_by
         && blocked
@@ -529,7 +530,7 @@ fn stage_command(
                 extra: Extra::new(),
             });
     }
-    Ok(Some(change))
+    Ok((Some(change), blocked))
 }
 
 /// `update_task_stage` (D15): completes the todos that take the task to the stage, all in one
@@ -563,7 +564,7 @@ pub fn update_task_stage(
         let entries = collect(&tree);
         context.check(&target_of(&context, find(&entries, &id)?))?;
         let ctx = host.write_context(&call.identity);
-        let change = stage_command(
+        let (change, blocked) = stage_command(
             &tree,
             &ctx,
             &id,
@@ -571,13 +572,20 @@ pub fn update_task_stage(
             overridden_by.as_deref(),
             None,
         )?;
-        Ok((id, input.stage, overridden_by, ctx, change.is_some(), tree))
+        Ok((
+            id,
+            input.stage,
+            overridden_by,
+            ctx,
+            change.is_some(),
+            blocked,
+            tree,
+        ))
     })();
-    let (id, stage, overridden_by, ctx, writes, tree) = match prepared {
+    let (id, stage, overridden_by, ctx, writes, blocked, tree) = match prepared {
         Ok(prepared) => prepared,
         Err(message) => return gpui::Task::ready(CallOutcome::plain(Err(message))),
     };
-    let override_ = overridden_by.is_some();
     let identity = call.identity;
     if !writes {
         let context = ToolContext {
@@ -603,7 +611,9 @@ pub fn update_task_stage(
                 stage,
                 overridden_by.as_deref(),
                 hook.as_ref(),
-            )? {
+            )?
+            .0
+            {
                 Some(change) => Ok(change),
                 None => Err(format!("`{id}` is already at that stage")),
             },
@@ -623,8 +633,9 @@ pub fn update_task_stage(
             Ok(json!({ "task": record(&context, &id)? }))
         }
         .await;
-        // The log marks an override only when the write went through.
-        let override_ = override_ && result.is_ok();
+        // The log marks an override only when a dependency was in the way and the write went
+        // through.
+        let override_ = blocked && result.is_ok();
         CallOutcome { result, override_ }
     })
 }

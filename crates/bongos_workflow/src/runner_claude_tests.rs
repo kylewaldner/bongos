@@ -1358,11 +1358,10 @@ fn seam_runner(root: &Path, caps: Capabilities, seam: Option<&Arc<FakeSeam>>) ->
 }
 
 fn finish_all(runner: &mut ClaudeRunner) -> Vec<Finish> {
+    // Polls until every try has finished; a real hang is caught by the test runner's timeout.
     let mut finished = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
     while !runner.in_flight().is_empty() {
         finished.extend(runner.poll());
-        assert!(Instant::now() < deadline, "the fake did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
     finished

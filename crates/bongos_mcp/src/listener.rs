@@ -371,7 +371,7 @@ impl McpServer {
     }
 
     /// Checks a hello line. Every reason is a fixed string, never derived from the input.
-    fn check_hello(&self, line: &[u8]) -> Result<(SessionIdentity, bool), &'static str> {
+    fn check_hello(&self, line: &[u8]) -> Result<(SessionIdentity, bool, String), &'static str> {
         let Ok(Value::Object(hello)) = serde_json::from_slice::<Value>(line) else {
             return Err("malformed hello");
         };
@@ -388,7 +388,7 @@ impl McpServer {
             Some(_) => return Err("malformed hello"),
         };
         let identity = self.inner.registry.lookup(token).ok_or("unknown token")?;
-        Ok((identity, resume))
+        Ok((identity, resume, token.clone()))
     }
 
     /// Runs one connection: the peer check and handshake, then its message lines until either end
@@ -427,7 +427,7 @@ impl McpServer {
                 }
             }
         };
-        let (identity, resume) = match outcome {
+        let (identity, resume, token) = match outcome {
             Ok(accepted) => accepted,
             Err(reason) => {
                 write_line(&mut writer, &reply_line(&HelloReply::refused(reason)))
@@ -461,12 +461,20 @@ impl McpServer {
             identity,
             resume,
         };
-        self.serve_lines(&context, &mut reader, &mut writer).await;
+        self.serve_lines(&context, &token, &mut reader, &mut writer)
+            .await;
+    }
+
+    /// Whether `token` still names the session the connection was accepted for. A session that
+    /// ended (its registration dropped) takes its connections' rights with it.
+    fn still_registered(&self, context: &ConnectionContext, token: &str) -> bool {
+        self.inner.registry.lookup(token).as_ref() == Some(&context.identity)
     }
 
     async fn serve_lines(
         &self,
         context: &ConnectionContext,
+        token: &str,
         reader: &mut BufReader<UnixStream>,
         writer: &mut UnixStream,
     ) {
@@ -474,6 +482,11 @@ impl McpServer {
             let line = String::from_utf8_lossy(&line).into_owned();
             if line.trim().is_empty() {
                 continue;
+            }
+            // The token is checked again on every message, not only at the handshake, so a
+            // client that outlives its session cannot keep calling tools.
+            if !self.still_registered(context, token) {
+                return;
             }
             for reply in self.inner.handler.handle_line(context, line).await {
                 if write_line(writer, &reply).await.is_err() {

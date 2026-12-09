@@ -89,6 +89,11 @@ fn short_temp() -> (TempDir, PathBuf) {
         .tempdir_in(root)
         .unwrap();
     let base = fs::canonicalize(temp.path()).unwrap();
+    assert!(
+        base.as_os_str().len() <= 40,
+        "temporary directory {} is too long for a socket path",
+        base.display()
+    );
     (temp, base)
 }
 
@@ -565,6 +570,43 @@ async fn server_session_end_kills_its_token_and_drops_the_count(cx: &mut TestApp
     assert_eq!(refused, "unknown token");
     env.service
         .read_with(cx, |service, _| assert!(service.registry().is_empty()));
+}
+
+#[gpui::test]
+async fn server_session_end_closes_a_bridge_that_is_still_connected(cx: &mut TestAppContext) {
+    let env = Env::new(cx, true, false).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let output = env.launch_node(cx, "run-1", "t-2").unwrap();
+    let (socket, token) = reach(&output.config);
+    let mut client = off_thread(connect(socket, token, false)).await.unwrap();
+    env.status_becomes(cx, ServerStatus::Up { clients: 1 })
+        .await;
+    let mut client = off_thread(move || {
+        client.initialize();
+        assert_eq!(
+            client.call("get_context", json!({})).unwrap()["task"]["id"],
+            "t-2"
+        );
+        client
+    })
+    .await;
+    // The try ends while its bridge is still connected: the next call gets no answer and the
+    // connection is closed.
+    drop(output);
+    let answer = off_thread(move || {
+        client.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": { "name": "get_context", "arguments": {} },
+        }));
+        client.receive()
+    })
+    .await;
+    assert!(answer.is_none(), "{answer:?}");
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
 }
 
 #[gpui::test]
