@@ -549,13 +549,6 @@
     },
   },
   {
-    // The file list of the Review tab.
-    "context": "ReviewFiles",
-    "bindings": {
-      "t": "review::ToggleFileTree", // files as a list or a tree
-    },
-  },
-  {
     // A note being typed in the diff: C-c C-c saves it and C-c C-k throws it away.
     "context": "ReviewInput",
     "bindings": {
