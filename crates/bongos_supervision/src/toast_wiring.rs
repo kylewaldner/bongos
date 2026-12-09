@@ -68,10 +68,16 @@ fn attach(repo: &ProjectRepo, cx: &mut App) {
     if cx.default_global::<ToastProjects>().0.contains(&project) {
         return;
     }
-    let Some(writer) = repo.state().and_then(|state| state.opened_writer()).cloned() else {
+    let Some(writer) = repo
+        .state()
+        .and_then(|state| state.opened_writer())
+        .cloned()
+    else {
         return;
     };
-    cx.default_global::<ToastProjects>().0.insert(project.clone());
+    cx.default_global::<ToastProjects>()
+        .0
+        .insert(project.clone());
     let mut events = writer.subscribe();
     let mut tracker = ToastTracker::attach(&alert_rows(&writer).unwrap_or_default());
     cx.spawn(async move |cx| {

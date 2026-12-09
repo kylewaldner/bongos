@@ -234,7 +234,7 @@ impl Fixture {
     }
 }
 
-fn definition(id: &str, test_mode: bool) -> RunToml {
+pub(crate) fn definition(id: &str, test_mode: bool) -> RunToml {
     RunToml {
         schema: RUN_SCHEMA,
         id: id.to_string(),

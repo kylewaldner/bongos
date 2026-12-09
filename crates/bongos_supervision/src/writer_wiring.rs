@@ -27,22 +27,22 @@ use bongos_supervision_model::snapshot::{
 use bongos_supervision_model::watchers::Target;
 use bongos_unattended::waiting::waiting_in;
 use bongos_unattended::{AlertTarget, EnvAlert};
-use bongos_workflow_model::FailureReason;
 use bongos_unattended_model::waiting::WaitingKind;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
+use bongos_workflow_model::FailureReason;
 use bongos_workflow_model::record::{Attention as RunAttention, EndState};
 use gpui::{App, Global};
 
 use crate::alert_router::RouterSeams;
 use crate::heal_hub::HealHubGlobal;
 use crate::heal_wiring::{HealContext, MainQueue};
+use crate::roll_rollout::INBOX_SOURCE;
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, HealingOff, InboxAlert, InboxSink,
     LoggingHealSink,
 };
-use crate::roll_rollout::INBOX_SOURCE;
 use crate::router_store::{RouterStore, StateWriterStore};
 use crate::snapshot_writer::{Observed, ObservedRun};
 use crate::supervision_participant::{

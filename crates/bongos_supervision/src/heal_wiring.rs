@@ -30,11 +30,14 @@ use bongos_project_repo_model::FileChange;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_project_repo_model::{AuthorKind, ChangeMeta};
 use bongos_supervision_model::FileSet;
-use bongos_supervision_model::bounds::{self, AppHeal, EffectiveHeal, HealBounds, HealLimits};
+use bongos_supervision_model::bounds::{
+    self, AppHeal, EffectiveHeal, HealBounds, HealLimits, ProjectHeal,
+};
 use bongos_supervision_model::brief::{BriefEvidence, BriefFailure, BriefInput};
 use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, LOG_PREFIX};
 use bongos_supervision_model::heal_run::{TRIAGE_NODE, TestsReport, changed_paths};
 use bongos_supervision_model::protected::{PROJECT_ADDITIONS_FILE, ProtectedSection};
+use bongos_supervision_model::snapshot::Snapshot;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work::OpenProjectRepos;
 use bongos_work_model::Author;
@@ -50,6 +53,7 @@ use settings::{Settings as _, SettingsStore};
 use crate::SupervisionSettings;
 use crate::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams};
+use crate::heal_handoff::TryEnd;
 use crate::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
 use crate::heal_notes::HealLearning;
@@ -57,7 +61,8 @@ use crate::heal_recovery::{HealRecovery, HealerCopy, NO_WORKING_COPY};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_rows::change_digest;
 use crate::heal_seams::{
-    HealBoundsSource, HealStart, NoDefinitionEdit, QueuedStallStops, RunFacts, RunFactsSource,
+    HealBoundsSource, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams, OverrunStops,
+    QueuedStallStops, RunFacts, RunFactsSource,
 };
 use crate::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
@@ -66,6 +71,7 @@ use crate::heal_starter::{
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::notices::NoticeFanout;
 use crate::router_store::StateWriterStore;
+use crate::supervision_source::SupervisionSource as _;
 use crate::writer_wiring::{HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox};
 
 /// Where the files of a heal run made for a working copy go, under the project's `files/`.
@@ -129,6 +135,8 @@ struct Shared {
     supervision_on: bool,
     app_heal: AppHeal,
     watch_interval: Option<Duration>,
+    /// The watchers' thresholds of `supervision.watch`, which the overrun tests read.
+    thresholds: Option<bongos_supervision_model::pass::Thresholds>,
     routing: BTreeMap<String, Option<RoutingTable>>,
     routing_path: Option<String>,
     unattended: BTreeMap<String, UnattendedChoice>,
@@ -137,13 +145,16 @@ struct Shared {
     heal_runs: BTreeMap<String, String>,
     /// The heal runs whose triage was told to the coordinator.
     triaged: BTreeSet<String>,
+    /// The agent tries of heal runs told to the coordinator, as `<run> <node key> <try>`.
+    tries_seen: BTreeSet<String>,
     /// The projects whose coordinator was made and recovered.
     recovered: BTreeSet<String>,
     /// The projects whose landing events are heard.
     hearing: BTreeSet<String>,
     stalls: BTreeMap<String, Arc<QueuedStallStops>>,
-    /// The `[heal]` tables of each project's workflow definitions, by the commit they were read at.
-    decls: BTreeMap<String, (String, BTreeMap<String, Option<HealDecl>>)>,
+    /// The `[heal]` tables of each project's workflow definitions and of its `project.toml`, by
+    /// the commit they were read at.
+    decls: BTreeMap<String, (String, ProjectDecls)>,
     runs: Option<Arc<dyn RunFactsSource>>,
     starts: Option<Arc<dyn RunStarts>>,
     /// `supervision.roll`.
@@ -294,6 +305,9 @@ impl HealContext {
         shared.inbox_root = inbox_root;
         shared.supervision_on = settings.as_ref().is_some_and(|settings| settings.enabled);
         shared.watch_interval = settings.as_ref().map(|settings| settings.watch.interval);
+        shared.thresholds = settings
+            .as_ref()
+            .map(|settings| crate::watch_thresholds(&settings.watch, 0, 0));
         shared.app_heal = settings
             .as_ref()
             .map(|settings| app_heal(&settings.heal))
@@ -377,8 +391,25 @@ impl HealContext {
             crate::supervision_participant::system_clock(),
         )
         .with_learning(learning)
-        .with_recovery(Arc::new(RepoRecovery(self.clone())));
+        .with_recovery(Arc::new(RepoRecovery(self.clone())))
+        .with_overrun(self.overrun_seams());
         Some(Arc::new(coordinator))
+    }
+
+    /// The overrun seams: tries stopped through the engine on the main thread, the overrun tests
+    /// judged on the project's last watch snapshot, and at most one stop per watch interval.
+    fn overrun_seams(self: &Arc<Self>) -> OverrunSeams {
+        let interval = self.clone();
+        OverrunSeams {
+            stops: Arc::new(EngineOverrunStops(self.clone())),
+            firing: Arc::new(SnapshotOverrunFiring(self.clone())),
+            interval_ms: Arc::new(move || {
+                interval
+                    .shared()
+                    .watch_interval
+                    .map_or(60_000, |interval| interval.as_millis() as i64)
+            }),
+        }
     }
 
     /// Makes the coordinators of the held projects not made yet, recovers what a restart left
@@ -476,6 +507,10 @@ impl HealContext {
                 .or_insert_with(|| run.to_string());
         }
         let triage = triage.filter(|_| self.shared().triaged.insert(run.to_string()));
+        let tries = match &heal_id {
+            Some(_) => self.new_try_ends(&engine, &project, run),
+            None => Vec::new(),
+        };
         let hub = self.hub.clone();
         let run = run.to_string();
         cx.background_spawn(async move {
@@ -485,6 +520,7 @@ impl HealContext {
             let result = match heal_id {
                 Some(heal_id) => {
                     let mut result = Ok(());
+                    tell_try_ends(&coordinator, &project, &heal_id, &tries);
                     if let Some(text) = triage {
                         result = coordinator.triage_done(&heal_id, &run, &text).map(|_| ());
                     }
@@ -519,17 +555,40 @@ impl HealContext {
         if self.shared().window {
             crate::toast_wiring::attach_open_projects(cx);
         }
+        let mut tries: Vec<(String, String, Vec<TryEnd>)> = Vec::new();
         if let Some(engine) = self.engine() {
             let stalls: Vec<Arc<QueuedStallStops>> =
                 self.shared().stalls.values().cloned().collect();
             for stops in stalls {
                 stops.apply(&engine, cx);
             }
+            // A run event comes when a run's status changes; the tries of a heal run that ends
+            // between two of them are read here.
+            let heal_runs: Vec<(String, String)> = self
+                .shared()
+                .heal_runs
+                .iter()
+                .map(|(heal_id, run)| (heal_id.clone(), run.clone()))
+                .collect();
+            for (heal_id, run) in heal_runs {
+                let Some(project) = engine.run_project_id(&run) else {
+                    continue;
+                };
+                let ended = self.new_try_ends(&engine, &project, &run);
+                if !ended.is_empty() {
+                    tries.push((project, heal_id, ended));
+                }
+            }
         }
         let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
         let hub = self.hub.clone();
         cx.background_spawn(async move {
             let now = crate::supervision_participant::system_clock()();
+            for (project, heal_id, ended) in &tries {
+                if let Some(coordinator) = hub.coordinator(project) {
+                    tell_try_ends(&coordinator, project, heal_id, ended);
+                }
+            }
             for project in projects {
                 let Some(coordinator) = hub.coordinator(&project) else {
                     continue;
@@ -550,6 +609,27 @@ impl HealContext {
             }
         })
         .detach();
+    }
+
+    /// The agent tries of heal run `run` of `project` that ended since the last look, each once.
+    fn new_try_ends(&self, engine: &WorkflowEngine, project: &str, run: &str) -> Vec<TryEnd> {
+        let lifecycle = engine.lifecycle();
+        let (Some(record), Some(state)) = (lifecycle.record(run), lifecycle.state(run)) else {
+            return Vec::new();
+        };
+        let attempt = lifecycle.current_attempt_dir(run);
+        let routing = self.shared().routing.get(project).cloned().flatten();
+        let continues = RunStatus::of(&state).is_active();
+        let mut shared = self.shared();
+        try_ends(
+            run,
+            &state,
+            record,
+            attempt.as_deref(),
+            routing.as_ref(),
+            continues,
+            &mut shared.tries_seen,
+        )
     }
 
     /// How long the timer sleeps: the watch interval, at most [`TIMER_MAX`].
@@ -599,6 +679,79 @@ pub fn heal_id_of(record: &RunToml) -> Option<String> {
             Some(path.file_name()?.to_string_lossy().into_owned())
         }
         _ => None,
+    }
+}
+
+/// The agent tries of heal run `run` that finished and are not in `seen` yet (they are added):
+/// each with its stream from the attempt folder, its tokens, its tier's `context_tokens` from
+/// `routing`, and the `notes_so_far` and `summary` of its result. A try counts as an agent's when
+/// its runner reported tokens or a session. `continues`: the run goes on to another step.
+pub fn try_ends(
+    run: &str,
+    state: &RunState,
+    record: &RunToml,
+    attempt: Option<&Path>,
+    routing: Option<&RoutingTable>,
+    continues: bool,
+    seen: &mut BTreeSet<String>,
+) -> Vec<TryEnd> {
+    state
+        .finished
+        .iter()
+        .filter(|finished| finished.tokens.is_some() || finished.session_id.is_some())
+        .filter(|finished| seen.insert(format!("{run} {} {}", finished.key, finished.try_number)))
+        .map(|finished| {
+            let stream = attempt
+                .map(|dir| {
+                    bongos_workflow::run_view::try_dir(dir, &finished.key, finished.try_number)
+                        .join(bongos_workflow::runner_claude::STREAM_FILE)
+                })
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .map(|text| text.lines().map(str::to_string).collect())
+                .unwrap_or_default();
+            let tier = record
+                .node_tiers
+                .iter()
+                .find(|tier| tier.node == finished.key.node)
+                .map(|tier| tier.tier.as_str());
+            let field = |name: &str| {
+                finished
+                    .result
+                    .as_ref()?
+                    .get(name)?
+                    .as_str()
+                    .map(str::to_string)
+            };
+            TryEnd {
+                node: finished.key.node.clone(),
+                stream,
+                tokens: finished.tokens,
+                context_tokens: tier.and_then(|tier| routing?.context_tokens_for(tier)),
+                notes_so_far: field("notes_so_far"),
+                summary: field("summary").unwrap_or_default(),
+                continues,
+            }
+        })
+        .collect()
+}
+
+/// Tells the coordinator of `project` each agent try of heal `heal_id` that ended.
+fn tell_try_ends(coordinator: &Coordinator, project: &str, heal_id: &str, tries: &[TryEnd]) {
+    for end in tries {
+        match coordinator.agent_try_ended(heal_id, end) {
+            Ok(Some(hand_off)) => log::info!(
+                "supervision: {heal_id} of {project} handed to healer generation {} at {}% of its context",
+                hand_off.generation,
+                hand_off.percent
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                log::error!(
+                    "supervision: the {} try of {heal_id} in {project}: {error}",
+                    end.node
+                )
+            }
+        }
     }
 }
 
@@ -738,36 +891,43 @@ pub fn facts_of(run_id: &str, record: &RunToml, state: &RunState) -> RunFacts {
 /// settings.
 struct DefinitionBounds(Arc<HealContext>);
 
+/// What a project's definitions and `project.toml` declare of healing at one commit.
+#[derive(Clone, Default)]
+struct ProjectDecls {
+    workflows: BTreeMap<String, Option<HealDecl>>,
+    project: ProjectHeal,
+}
+
 impl DefinitionBounds {
-    fn decl(&self, project: &str, workflow: &str) -> Option<HealDecl> {
-        if let Some(repo) = self.0.repo(project)
-            && let Ok(commit) = shown_commit(&repo)
-        {
-            let cached = self
-                .0
-                .shared()
-                .decls
-                .get(project)
-                .filter(|(at, _)| *at == commit)
-                .map(|(_, decls)| decls.clone());
-            let decls = match cached {
-                Some(decls) => decls,
-                None => {
-                    let decls: BTreeMap<String, Option<HealDecl>> =
-                        crate::supervision_source::StoreSupervision::new(repo)
-                            .project_workflow_decls()
-                            .into_iter()
-                            .collect();
-                    self.0
-                        .shared()
-                        .decls
-                        .insert(project.to_string(), (commit, decls.clone()));
-                    decls
-                }
-            };
-            if let Some(decl) = decls.get(workflow) {
-                return decl.clone();
-            }
+    /// The project's declarations at its verified commit, read once per commit.
+    fn project_decls(&self, project: &str) -> Option<ProjectDecls> {
+        let repo = self.0.repo(project)?;
+        let commit = shown_commit(&repo).ok()?;
+        let cached = self
+            .0
+            .shared()
+            .decls
+            .get(project)
+            .filter(|(at, _)| *at == commit)
+            .map(|(_, decls)| decls.clone());
+        if cached.is_some() {
+            return cached;
+        }
+        let source = crate::supervision_source::StoreSupervision::new(repo);
+        let decls = ProjectDecls {
+            workflows: source.project_workflow_decls().into_iter().collect(),
+            project: source.project_heal(),
+        };
+        self.0
+            .shared()
+            .decls
+            .insert(project.to_string(), (commit, decls.clone()));
+        Some(decls)
+    }
+
+    fn decl(&self, decls: Option<&ProjectDecls>, workflow: &str) -> Option<HealDecl> {
+        if let Some(decl) = decls.and_then(|decls| decls.workflows.get(workflow)) {
+            return decl.clone();
         }
         let dirs = bongos_workflow::landing::resolver_dirs()?;
         let (_, dir) = crate::heal_promote_command::origin_of(workflow, &dirs)?;
@@ -779,9 +939,10 @@ impl DefinitionBounds {
 impl HealBoundsSource for DefinitionBounds {
     fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal {
         let app = self.0.shared().app_heal.clone();
-        let decl = self.decl(project, workflow);
-        // The project's own `[heal]` tables are not read by any layer yet: its layer is empty.
-        bounds::effective(decl.as_ref(), workflow, &Default::default(), &app)
+        let decls = self.project_decls(project);
+        let decl = self.decl(decls.as_ref(), workflow);
+        let project_layer = decls.map(|decls| decls.project).unwrap_or_default();
+        bounds::effective(decl.as_ref(), workflow, &project_layer, &app)
     }
 }
 
@@ -859,6 +1020,78 @@ impl HealEngine for QueuedEngine {
             .and_then(|engine| engine.lifecycle().state(run))
             .map_or(0.0, |state| state.cost_usd)
     }
+}
+
+/// Stops an overrun try through the engine, on the main thread. A run that is gone or ended, or a
+/// key that names no node, is refused here; a refusal the engine gives later is logged.
+struct EngineOverrunStops(Arc<HealContext>);
+
+impl OverrunStops for EngineOverrunStops {
+    fn stop_overrun(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key_text: &str,
+        stop: bongos_workflow_model::StopOptions,
+    ) -> Result<(), String> {
+        let key = node_key(node_key_text)?;
+        let engine = self
+            .0
+            .engine()
+            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        match engine.lifecycle().status(run_id) {
+            Some(status) if status.is_active() => {}
+            Some(status) => return Err(format!("run {run_id} is {}", status.label())),
+            None => return Err(format!("there is no run {run_id}")),
+        }
+        let run = run_id.to_string();
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.stop_try(&run, &key, FailureReason::Overrun, stop, cx) {
+                log::info!("supervision: the overrun try of {run} was not stopped: {refusal:?}");
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Whether an overrun line still fires: the overrun tests over the project's last watch
+/// snapshot, with the `supervision.watch` thresholds, now.
+struct SnapshotOverrunFiring(Arc<HealContext>);
+
+impl OverrunFiring for SnapshotOverrunFiring {
+    fn fires(&self, project: &str, run_id: &str, key: &str) -> bool {
+        let Some(repo) = self.0.repo(project) else {
+            return false;
+        };
+        let Some(thresholds) = self.0.shared().thresholds.clone() else {
+            return false;
+        };
+        let paths = crate::watcher_host::HostPaths::new(&repo.location().state);
+        let Some(snapshot) = std::fs::read_to_string(paths.snapshot())
+            .ok()
+            .and_then(|text| Snapshot::from_json(&text).ok())
+        else {
+            return false;
+        };
+        let now = crate::supervision_participant::system_clock()();
+        overrun_fires(&snapshot, &thresholds, now, run_id, key)
+    }
+}
+
+/// Whether the overrun line `key` of `run_id` fires on `snapshot` at `now`.
+pub fn overrun_fires(
+    snapshot: &Snapshot,
+    thresholds: &bongos_supervision_model::pass::Thresholds,
+    now: bongos_supervision_model::snapshot::Timestamp,
+    run_id: &str,
+    key: &str,
+) -> bool {
+    bongos_supervision_model::overrun::entries(snapshot, thresholds, now)
+        .iter()
+        .any(|entry| entry.run == run_id && entry.key == key)
 }
 
 /// Starts the `heal` workflow: the request (and its working copy) is made here, the run is

@@ -19,7 +19,8 @@ use bongos_supervision_model::watchers::To;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::{RunStatus, RunTree, StartRequest};
 use bongos_workflow_model::FailureClass;
-use bongos_workflow_model::record::StartedBy;
+use bongos_workflow_model::RunState;
+use bongos_workflow_model::record::{FinishedNode, StartedBy, Tokens};
 use futures::executor::block_on;
 use gpui::{App, BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
@@ -258,4 +259,102 @@ fn a_heal_run_the_engine_refuses_ends_the_heal_and_drops_its_working_copy(cx: &m
         !copy_of(&project, "heal-1").exists(),
         "the working copy was abandoned"
     );
+}
+
+fn finished(key: &str, try_number: u32, agent: bool, result: serde_json::Value) -> FinishedNode {
+    FinishedNode {
+        key: key.parse().unwrap(),
+        try_number,
+        result: Some(result),
+        failure: None,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: agent.then(|| "session".to_string()),
+        tokens: agent.then(|| Tokens {
+            input: 150_000,
+            ..Tokens::default()
+        }),
+        stop: Default::default(),
+        had_start: true,
+    }
+}
+
+#[test]
+fn each_agent_try_of_a_heal_run_is_told_once_with_its_tier_and_notes() {
+    use bongos_unattended_model::routing::RoutingTable;
+    use bongos_workflow_model::record::NodeTier;
+
+    use crate::heal_wiring::try_ends;
+
+    let attempt = TempDir::new().unwrap();
+    let fix_key: bongos_workflow_model::NodeKey = "fix#1".parse().unwrap();
+    let try_dir = bongos_workflow::run_view::try_dir(attempt.path(), &fix_key, 1);
+    std::fs::create_dir_all(&try_dir).unwrap();
+    std::fs::write(
+        try_dir.join(bongos_workflow::runner_claude::STREAM_FILE),
+        "{\"type\":\"a\"}\n{\"type\":\"b\"}\n",
+    )
+    .unwrap();
+    let mut record = crate::snapshot_writer_tests::definition(RUN, false);
+    record.node_tiers = vec![NodeTier {
+        node: "fix".into(),
+        tier: "standard".into(),
+    }];
+    let routing =
+        RoutingTable::parse("[tiers.standard]\nrunner = \"r\"\ncontext_tokens = 200000\n").unwrap();
+    let state = RunState {
+        finished: vec![
+            finished(
+                "fix#1",
+                1,
+                true,
+                serde_json::json!({ "summary": "tried a", "notes_so_far": "saw b" }),
+            ),
+            finished("check#1", 1, false, serde_json::json!({})),
+        ],
+        ..RunState::default()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let ends = try_ends(
+        RUN,
+        &state,
+        &record,
+        Some(attempt.path()),
+        Some(&routing),
+        true,
+        &mut seen,
+    );
+    assert_eq!(ends.len(), 1, "the program node is not an agent try");
+    let end = &ends[0];
+    assert_eq!(end.node, "fix");
+    assert_eq!(end.stream.len(), 2);
+    assert_eq!(end.context_tokens, Some(200_000));
+    assert_eq!(end.notes_so_far.as_deref(), Some("saw b"));
+    assert_eq!(end.summary, "tried a");
+    assert!(end.continues);
+    let again = try_ends(RUN, &state, &record, None, None, true, &mut seen);
+    assert!(again.is_empty(), "a try is told once");
+}
+
+#[test]
+fn the_project_heal_layer_is_read_from_the_heal_table() {
+    use crate::supervision_source::project_heal_of;
+
+    assert_eq!(project_heal_of(None), Default::default());
+    let table: toml::Value = toml::from_str(
+        "max_per_job = 1\noverrun_cancel = true\nfix_tier = \"heavy\"\n\
+         [review]\nrounds = 4\n\
+         [workflow.build]\nenabled = true\nfix_rounds = 5\n",
+    )
+    .unwrap();
+    let heal = project_heal_of(Some(&table));
+    assert_eq!(heal.general.max_per_job, Some(1));
+    assert_eq!(heal.general.review_rounds, Some(4));
+    assert_eq!(heal.general.enabled, None);
+    assert_eq!(heal.limits.overrun_cancel, Some(true));
+    assert_eq!(heal.limits.fix_tier.as_deref(), Some("heavy"));
+    let build = &heal.workflow["build"];
+    assert_eq!(build.enabled, Some(true));
+    assert_eq!(build.fix_rounds, Some(5));
 }

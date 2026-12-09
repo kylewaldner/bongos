@@ -251,8 +251,14 @@ fn environment_alerts_name_what_the_handler_checks() {
 
     use crate::writer_wiring::{environment_alert, environment_reason};
 
-    assert_eq!(environment_reason("drive:media"), FailureReason::MountMissing);
-    assert_eq!(environment_reason("disk:state"), FailureReason::DiskBelowFloor);
+    assert_eq!(
+        environment_reason("drive:media"),
+        FailureReason::MountMissing
+    );
+    assert_eq!(
+        environment_reason("disk:state"),
+        FailureReason::DiskBelowFloor
+    );
     let alert = |key: &str, target: Target| -> Option<EnvAlert> {
         let path_of = |name: &str| (name == "state").then(|| PathBuf::from("/srv/state"));
         environment_alert(&environment_line(key, target), path_of)
@@ -290,7 +296,10 @@ fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
     assert_eq!(item.group.as_deref(), Some("r1"));
     assert_eq!(item.target.as_deref(), Some("run:r1"));
     assert_eq!(item.summary, "run r1 halted");
-    assert!(item.extra.contains(&("project".to_string(), PROJECT.to_string())));
+    assert!(
+        item.extra
+            .contains(&("project".to_string(), PROJECT.to_string()))
+    );
 
     let off = MaildirInbox {
         root: Arc::new(|| None),
@@ -352,7 +361,9 @@ fn toasts_come_only_from_supervision_changes() {
         panic!("a change of another namespace reads no rows")
     });
     assert!(other.is_empty());
-    let toasts = toasts_of(&mut tracker, &["supervision".to_string()], || Some(rows.clone()));
+    let toasts = toasts_of(&mut tracker, &["supervision".to_string()], || {
+        Some(rows.clone())
+    });
     assert_eq!(toasts.len(), 1);
     assert_eq!(toasts[0].text, "new");
     let again = toasts_of(&mut tracker, &["supervision".to_string()], || {

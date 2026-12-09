@@ -14,8 +14,9 @@ use anyhow::{Result, anyhow};
 use bongos_engine_host::EngineAccesses;
 use bongos_lanes::{LanesStatus, status_from_read};
 use bongos_lanes_model::LaneState;
-use bongos_project_repo::{ProjectRepo, StateEvent};
+use bongos_project_repo::{ProjectRepo, StateEvent, ValueSource};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_supervision_model::bounds::{HealBounds, HealLimits, ProjectHeal};
 use bongos_supervision_model::compat::DECLARATION_FILE;
 use bongos_supervision_model::heal::HealLogRow;
 use bongos_supervision_model::snapshot::{Snapshot, Timestamp};
@@ -142,6 +143,79 @@ pub fn declared_watchers(files: &BTreeMap<String, String>) -> Vec<DeclaredWatche
             })
         })
         .collect()
+}
+
+/// The bounds a `[heal]` or `[heal.workflow.<name>]` table of `project.toml` sets.
+fn heal_bounds_of(table: &toml::Table) -> HealBounds {
+    let number = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let flag = |key: &str| table.get(key).and_then(toml::Value::as_bool);
+    let review = table.get("review").and_then(toml::Value::as_table);
+    HealBounds {
+        enabled: flag("enabled"),
+        max_per_job: number("max_per_job"),
+        same_key_limit: number("same_key_limit"),
+        fix_rounds: number("fix_rounds"),
+        timeout_minutes: number("timeout_minutes"),
+        rerun: flag("rerun"),
+        review_rounds: review
+            .and_then(|review| review.get("rounds"))
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok()),
+        review_tier: review
+            .and_then(|review| review.get("tier"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_string),
+    }
+}
+
+/// The project's healing layer from the `[heal]` table of its `project.toml` (`None` when it has
+/// none): the general bounds, the limits only the project and app layers have, and each
+/// `[heal.workflow.<name>]`. A key of the wrong type is left unset.
+pub fn project_heal_of(heal: Option<&toml::Value>) -> ProjectHeal {
+    let Some(table) = heal.and_then(toml::Value::as_table) else {
+        return ProjectHeal::default();
+    };
+    let number = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let text = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+    };
+    let workflow = table
+        .get("workflow")
+        .and_then(toml::Value::as_table)
+        .map(|workflows| {
+            workflows
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), heal_bounds_of(value.as_table()?))))
+                .collect()
+        })
+        .unwrap_or_default();
+    ProjectHeal {
+        workflow,
+        general: heal_bounds_of(table),
+        limits: HealLimits {
+            context_limit_percent: number("context_limit_percent"),
+            notes_path: text("notes_path"),
+            notes_max_lines: number("notes_max_lines"),
+            recurrence_runs: number("recurrence_runs"),
+            recurrence_days: number("recurrence_days"),
+            triage_tier: text("triage_tier"),
+            fix_tier: text("fix_tier"),
+            overrun_cancel: table.get("overrun_cancel").and_then(toml::Value::as_bool),
+        },
+    }
 }
 
 /// The source over an open project repository.
@@ -363,6 +437,14 @@ impl SupervisionSource for StoreSupervision {
     fn watch_snapshot(&self) -> Option<Snapshot> {
         let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
         Snapshot::from_json(&std::fs::read_to_string(paths.snapshot()).ok()?).ok()
+    }
+
+    fn project_heal(&self) -> ProjectHeal {
+        let value = self.repo.project_value("heal");
+        match value.source {
+            ValueSource::ProjectFile => project_heal_of(value.value.as_ref()),
+            _ => ProjectHeal::default(),
+        }
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
