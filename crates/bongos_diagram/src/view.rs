@@ -9,20 +9,32 @@
 //! [`zoom_at`], [`pan_by`] and [`fit`]. Where the view is, is kept per user and restored when the
 //! tab opens again, see [`crate::view_state`].
 //!
+//! Boxes are selected by keyboard (Tab, the arrows, following arrows, parent and first child, see
+//! [`crate::select`]) or by a click, which also shows a popover about the box without taking
+//! focus. The selected box has an outline. Expand and collapse, auto-layout and the direction are
+//! written to the diagram file through the store. A drag on a box moves it on screen and, on the
+//! drop, writes its position there with a pin (one atomic write per drop). A drop whose write fails
+//! stays on screen with the error and is tried again with the next edit, unless its box is gone
+//! from the file, which is reported once and dropped; a change of the file that arrives during a
+//! drag is shown after the drop.
+//!
 //! A tab is saved as its task id and diagram slug, and restores from them while `diagram.enabled`
 //! is true. Nothing opens a tab while it is false.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bongos_diagram_model::Diagram;
 use bongos_diagram_model::layout::{Point, Rect};
+use bongos_diagram_model::nav::NavDirection;
+use bongos_diagram_model::{Diagram, Direction};
+use bongos_minibuffer::{Candidate, Outcome, Session, Source};
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
+    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
     ScrollWheelEvent, ShapedLine, SharedString, Size, Subscription, Task, WeakEntity, Window,
     canvas, div, point, prelude::*, px,
 };
@@ -34,11 +46,17 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use crate::DiagramSettings;
 use crate::actions::{
-    Fit, PanDown, PanLargeDown, PanLargeLeft, PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp,
-    ZoomIn, ZoomOut,
+    AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand, ExpandAll, Fit, FitSelection,
+    FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft, PanLargeRight, PanLargeUp,
+    PanLeft, PanRight, PanUp, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
+    SelectParent, SelectPreviousBox, SelectRight, SelectUp, ToggleDirection, ZoomIn, ZoomOut,
 };
-use crate::paint::{self, CanvasScene, Decorations, PaintPlan, ViewportTransform};
-use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore};
+use crate::layout_run::{direction_of, flipped, layout_edits};
+use crate::paint::{self, CanvasScene, Decoration, Decorations, PaintPlan, ViewportTransform};
+use crate::select::{self, BoxSummary, EdgeChoice, Follow, Move, Placed};
+use crate::store::disk::WriteFailure;
+use crate::store::edit::DiagramEdit;
+use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore, PendingEdit};
 use crate::text_cache::{TextCache, zoom_bucket};
 use crate::view_state::{self, SAVE_DEBOUNCE};
 
@@ -52,6 +70,44 @@ pub const PAN_LARGE_STEP: f64 = 480.0;
 pub const ZOOM_STEP: f64 = 1.2;
 /// The room [`fit`] leaves around the boxes, in pixels.
 pub const FIT_MARGIN: f64 = 24.0;
+/// How far the pointer moves with the button down on a box, in pixels, before the box is dragged.
+pub const DRAG_THRESHOLD: f32 = 3.0;
+/// The room between a box and its popover, in pixels.
+const POPOVER_GAP: f32 = 6.0;
+/// The actions the tab handles while it has focus, by name. No key is bound to them yet.
+pub const CANVAS_ACTIONS: &[&str] = &[
+    "diagram::PanLeft",
+    "diagram::PanRight",
+    "diagram::PanUp",
+    "diagram::PanDown",
+    "diagram::PanLargeLeft",
+    "diagram::PanLargeRight",
+    "diagram::PanLargeUp",
+    "diagram::PanLargeDown",
+    "diagram::ZoomIn",
+    "diagram::ZoomOut",
+    "diagram::Fit",
+    "diagram::SelectNextBox",
+    "diagram::SelectPreviousBox",
+    "diagram::SelectUp",
+    "diagram::SelectDown",
+    "diagram::SelectLeft",
+    "diagram::SelectRight",
+    "diagram::FollowEdgeOut",
+    "diagram::FollowEdgeIn",
+    "diagram::SelectParent",
+    "diagram::SelectFirstChild",
+    "diagram::Expand",
+    "diagram::Collapse",
+    "diagram::ExpandAll",
+    "diagram::CollapseAll",
+    "diagram::FitSelection",
+    "diagram::AutoLayout",
+    "diagram::ToggleDirection",
+    "diagram::ClearSelection",
+    "diagram::Close",
+];
+
 /// How many pixels a line of the scroll wheel is.
 const LINE_PIXELS: f32 = 20.0;
 /// The zoom factor of a pixel of the scroll wheel with control or command held, as an exponent.
@@ -174,6 +230,44 @@ impl ViewRow {
 pub enum DiagramViewEvent {
     /// The diagram shown changed.
     Updated,
+    /// The tab asks to be closed (`diagram: close`).
+    Close,
+}
+
+/// What the popover of a clicked box shows: the box, and the start of its note once read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Popover {
+    pub summary: BoxSummary,
+    pub excerpt: Option<String>,
+}
+
+/// Picks one of several arrows for `f` and `B` in place of the minibuffer: the index of the
+/// choice, or `None` for no pick.
+pub type EdgePicker = Box<dyn FnMut(&[EdgeChoice]) -> Option<usize>>;
+
+/// A press of the left button on a box, which is a click or, once the pointer moves far enough,
+/// a drag of the box.
+#[derive(Clone, Debug)]
+struct BoxPress {
+    id: String,
+    /// Where the press was, in the window.
+    start: gpui::Point<Pixels>,
+    /// Where the box was shown when pressed: its top-left corner.
+    origin: (f64, f64),
+    /// How far the box is dragged, in diagram units.
+    offset: (f64, f64),
+    moved: bool,
+}
+
+/// A box nudged whose write has not gone through: where it is shown.
+#[derive(Clone, Copy, Debug)]
+struct PlacedBox {
+    x: f64,
+    y: f64,
+    /// Which nudge placed it, so only that nudge's write takes it off.
+    generation: u64,
+    /// Its write failed, so the next edit tries it again.
+    failed: bool,
 }
 
 /// See the module documentation.
@@ -193,6 +287,20 @@ pub struct DiagramView {
     viewport: Rc<Cell<Bounds<Pixels>>>,
     /// Where the last mouse event of a drag that pans was.
     drag: Option<gpui::Point<Pixels>>,
+    /// The diagram as shown: the store's, with nudged boxes not written yet and the box being
+    /// dragged where they are on screen.
+    shown: Option<Arc<Diagram>>,
+    selected: Option<String>,
+    popover: Option<Popover>,
+    popover_read: Option<Task<()>>,
+    press: Option<BoxPress>,
+    placed: HashMap<String, PlacedBox>,
+    generation: u64,
+    /// The store changed during a drag; the change is shown after the drop.
+    reload_waiting: bool,
+    /// Why the last write or layout failed, until one succeeds.
+    error: Option<String>,
+    edge_picker: Option<EdgePicker>,
     /// Whether the person moved the view, so a restored one no longer replaces it.
     moved: bool,
     /// Whether the view moved since it was written.
@@ -271,6 +379,11 @@ impl DiagramView {
             if *task_dir != this.task_dir {
                 return;
             }
+            if this.press.is_some() {
+                // Never move a box under the pointer: the change shows after the drop.
+                this.reload_waiting = true;
+                return;
+            }
             let diagram = store.read(cx).diagram(&this.task_dir, &this.row.slug);
             // A diagram that is gone from the store leaves the view empty, but a load that
             // has not finished (or has failed) has nothing to clear.
@@ -304,6 +417,16 @@ impl DiagramView {
             focus_handle: cx.focus_handle(),
             viewport: Rc::new(Cell::new(Bounds::default())),
             drag: None,
+            shown: None,
+            selected: None,
+            popover: None,
+            popover_read: None,
+            press: None,
+            placed: HashMap::new(),
+            generation: 0,
+            reload_waiting: false,
+            error: None,
+            edge_picker: None,
             moved: false,
             unsaved: false,
             save: None,
@@ -433,10 +556,21 @@ impl DiagramView {
         self.set_transform(pan_by(&self.transform, dx * step, dy * step), cx);
     }
 
-    /// The zoom actions: zooms `count` steps about the center of the canvas.
+    /// The zoom actions: zooms `count` steps about the selected box while it is in view, else
+    /// about the center of the canvas.
     fn zoom_step(&mut self, zoom_in: bool, count: Option<u32>, cx: &mut Context<Self>) {
         let size = self.viewport.get().size;
-        let center = point(size.width / 2.0, size.height / 2.0);
+        let mut center = point(size.width / 2.0, size.height / 2.0);
+        if let Some(rect) = self.selected_rect() {
+            let anchor = self.transform.to_screen(rect.center());
+            if anchor.x >= px(0.0)
+                && anchor.y >= px(0.0)
+                && anchor.x <= size.width
+                && anchor.y <= size.height
+            {
+                center = anchor;
+            }
+        }
         let mut factor = ZOOM_STEP.powi(count.unwrap_or(1).max(1) as i32);
         if !zoom_in {
             factor = 1.0 / factor;
@@ -472,31 +606,77 @@ impl DiagramView {
         );
     }
 
-    /// Whether a box of the diagram is under `position` (in the window).
-    fn box_at(&self, position: gpui::Point<Pixels>) -> bool {
+    /// The box under `position` (in the window), the innermost when boxes overlap.
+    pub fn box_at(&self, position: gpui::Point<Pixels>) -> Option<String> {
         let on_canvas = self.on_canvas(position);
         let world = Point::new(
             self.transform.pan.x + f64::from(on_canvas.x) / self.transform.zoom,
             self.transform.pan.y + f64::from(on_canvas.y) / self.transform.zoom,
         );
-        self.scene.boxes.iter().any(|scene_box| {
-            let rect = &scene_box.rect;
-            world.x >= rect.x
-                && world.x <= rect.x + rect.width
-                && world.y >= rect.y
-                && world.y <= rect.y + rect.height
-        })
+        // Groups come first in the scene, so the last box found is the innermost.
+        self.scene
+            .boxes
+            .iter()
+            .rev()
+            .find(|scene_box| {
+                let rect = &scene_box.rect;
+                world.x >= rect.x
+                    && world.x <= rect.x + rect.width
+                    && world.y >= rect.y
+                    && world.y <= rect.y + rect.height
+            })
+            .map(|scene_box| scene_box.id.to_string())
     }
 
-    /// A press on empty canvas, or the middle button anywhere, starts a drag that pans.
+    /// A press of the left button on a box starts a click or a drag of the box. A press on empty
+    /// canvas, or the middle button anywhere, starts a drag that pans.
     pub fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Middle || !self.box_at(event.position) {
-            self.drag = Some(event.position);
-            cx.notify();
+        if let Some(press) = self.press.take() {
+            self.finish_press(press, cx);
         }
+        if event.button == MouseButton::Left
+            && let Some(id) = self.box_at(event.position)
+        {
+            let origin = self
+                .rect_of(&id)
+                .map_or((0.0, 0.0), |rect| (rect.x, rect.y));
+            self.press = Some(BoxPress {
+                id,
+                start: event.position,
+                origin,
+                offset: (0.0, 0.0),
+                moved: false,
+            });
+            return;
+        }
+        self.close_popover();
+        self.drag = Some(event.position);
+        cx.notify();
     }
 
     pub fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.press.is_some() {
+            if event.pressed_button.is_none() {
+                if let Some(press) = self.press.take() {
+                    self.finish_press(press, cx);
+                }
+                return;
+            }
+            let zoom = self.transform.zoom;
+            let Some(press) = self.press.as_mut() else {
+                return;
+            };
+            let delta = event.position - press.start;
+            let threshold = px(DRAG_THRESHOLD);
+            if !press.moved && delta.x.abs() < threshold && delta.y.abs() < threshold {
+                return;
+            }
+            press.moved = true;
+            press.offset = (f64::from(delta.x) / zoom, f64::from(delta.y) / zoom);
+            self.close_popover();
+            self.rebuild(cx);
+            return;
+        }
         let Some(last) = self.drag else {
             return;
         };
@@ -511,9 +691,501 @@ impl DiagramView {
     }
 
     pub fn on_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if let Some(press) = self.press.take() {
+            self.finish_press(press, cx);
+        }
         if self.drag.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// Ends a press on a box: a drag is dropped (and written as a nudge), anything else is a
+    /// click that selects the box and shows its popover. A change of the file that came during
+    /// the press shows now.
+    fn finish_press(&mut self, press: BoxPress, cx: &mut Context<Self>) {
+        if press.moved {
+            self.drop_box(&press, cx);
+        } else {
+            self.select_box(Some(press.id.clone()), false, cx);
+            self.open_popover(&press.id, cx);
+        }
+        if std::mem::take(&mut self.reload_waiting) {
+            let diagram = self.store.read(cx).diagram(&self.task_dir, &self.row.slug);
+            if diagram.is_some() || self.diagram.is_some() {
+                self.show(diagram, cx);
+            }
+        }
+        self.rebuild(cx);
+    }
+
+    /// Writes a dropped box where it was dropped: its position (not how far it moved, so a change
+    /// of the file meanwhile or a retry cannot put it anywhere else) and a pin, in one write. It is
+    /// shown there until the write goes through, and kept there when it fails.
+    fn drop_box(&mut self, press: &BoxPress, cx: &mut Context<Self>) {
+        if press.offset.0.round() == 0.0 && press.offset.1.round() == 0.0 {
+            return;
+        }
+        let x = (press.origin.0 + press.offset.0).round() as i64;
+        let y = (press.origin.1 + press.offset.1).round() as i64;
+        self.generation += 1;
+        let generation = self.generation;
+        self.placed.insert(
+            press.id.clone(),
+            PlacedBox {
+                x: x as f64,
+                y: y as f64,
+                generation,
+                failed: false,
+            },
+        );
+        self.select_box(Some(press.id.clone()), false, cx);
+        let id = press.id.clone();
+        self.submit(
+            vec![
+                DiagramEdit::MoveTo {
+                    id: id.clone(),
+                    x,
+                    y,
+                },
+                DiagramEdit::SetPinned {
+                    id: id.clone(),
+                    pinned: true,
+                },
+            ],
+            Some((id, generation)),
+            cx,
+        );
+    }
+
+    /// Writes `edits` through the store. Edits that failed before are tried again first, in
+    /// order. `nudge` is the box and generation of a dropped box, taken off the screen overlay
+    /// once written.
+    fn submit(
+        &mut self,
+        edits: Vec<DiagramEdit>,
+        nudge: Option<(String, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (task_dir, slug) = (self.task_dir.clone(), self.row.slug.clone());
+        let retrying: Vec<(String, u64)> = self
+            .placed
+            .iter()
+            .filter(|(_, placed)| placed.failed)
+            .map(|(id, placed)| (id.clone(), placed.generation))
+            .collect();
+        let (retry, write) = self.store.update(cx, |store, cx| {
+            let pending = store.pending(&task_dir).to_vec();
+            let retry =
+                (!pending.is_empty()).then(|| (pending, store.retry_pending(&task_dir, cx)));
+            (retry, store.edit(&task_dir, &slug, edits, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let retried = match retry {
+                Some((pending, retry)) => Some((pending, retry.await)),
+                None => None,
+            };
+            let written = write.await;
+            this.update(cx, |this, cx| {
+                this.finish_write(retrying, retried, written, nudge, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_write(
+        &mut self,
+        retrying: Vec<(String, u64)>,
+        retried: Option<(Vec<PendingEdit>, Vec<Result<Arc<Diagram>, WriteFailure>>)>,
+        written: Result<Arc<Diagram>, WriteFailure>,
+        nudge: Option<(String, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut failure = None;
+        if let Some((pending, results)) = retried {
+            // Whether the last retry of each dropped box settled it: written, or dropped by the
+            // store because the edit no longer fits the file. Either way its overlay goes.
+            let mut settled: HashMap<String, bool> = HashMap::new();
+            for (pending, result) in pending.iter().zip(&results) {
+                let done = !matches!(result, Err(error) if !matches!(error, WriteFailure::Edit(_)));
+                if pending.slug == self.row.slug {
+                    for edit in &pending.edits {
+                        if let DiagramEdit::MoveTo { id, .. } = edit {
+                            settled.insert(id.clone(), done);
+                        }
+                    }
+                }
+            }
+            for (id, generation) in retrying {
+                if settled.get(&id) == Some(&true)
+                    && self
+                        .placed
+                        .get(&id)
+                        .is_some_and(|placed| placed.generation == generation)
+                {
+                    self.placed.remove(&id);
+                }
+            }
+            failure = results.into_iter().find_map(Result::err);
+        }
+        let ours = |placed: &PlacedBox| Some(placed.generation) == nudge.as_ref().map(|n| n.1);
+        let nudged = nudge.as_ref().map(|(id, _)| id.as_str());
+        match written {
+            Ok(_) => {
+                if let Some(id) = nudged
+                    && self.placed.get(id).is_some_and(ours)
+                {
+                    self.placed.remove(id);
+                }
+            }
+            Err(error) => {
+                if let Some(id) = nudged
+                    && let Some(placed) = self.placed.get_mut(id)
+                    && ours(placed)
+                {
+                    // An edit that does not fit the file is dropped, not tried again.
+                    if matches!(error, WriteFailure::Edit(_)) {
+                        self.placed.remove(id);
+                    } else {
+                        placed.failed = true;
+                    }
+                }
+                failure = Some(error);
+            }
+        }
+        self.error = failure.map(|error| match error {
+            WriteFailure::Edit(_) => format!("Could not save the diagram: {error}"),
+            _ => format!(
+                "Could not save the diagram: {error}. The change stays and is tried again with the next edit"
+            ),
+        });
+        self.rebuild(cx);
+    }
+
+    /// Why the last write or layout failed, until one succeeds.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether a box is being dragged.
+    pub fn is_dragging_box(&self) -> bool {
+        self.press.as_ref().is_some_and(|press| press.moved)
+    }
+
+    /// The diagram as shown: the store's, with nudges not written yet and a dragged box where
+    /// they are on screen.
+    pub fn shown(&self) -> Option<&Arc<Diagram>> {
+        self.shown.as_ref()
+    }
+
+    /// The selected box.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// The popover of the box clicked last, while it shows.
+    pub fn popover(&self) -> Option<&Popover> {
+        self.popover.as_ref()
+    }
+
+    /// Lets `picker` choose among several arrows for `f` and `B` instead of the minibuffer.
+    pub fn set_edge_picker(&mut self, picker: Option<EdgePicker>) {
+        self.edge_picker = picker;
+    }
+
+    /// Where the box `id` is shown.
+    fn rect_of(&self, id: &str) -> Option<Rect> {
+        self.scene
+            .boxes
+            .iter()
+            .find(|scene_box| scene_box.id.as_ref() == id)
+            .map(|scene_box| scene_box.rect)
+    }
+
+    fn selected_rect(&self) -> Option<Rect> {
+        self.rect_of(self.selected.as_deref()?)
+    }
+
+    /// Selects `id` (or nothing) and outlines it. With `reveal` the view moves to show it.
+    pub fn select_box(&mut self, id: Option<String>, reveal: bool, cx: &mut Context<Self>) {
+        if self.popover.as_ref().map(|popover| &popover.summary.id) != id.as_ref() {
+            self.close_popover();
+        }
+        if self.selected != id {
+            let decorations = Rc::make_mut(&mut self.decorations);
+            if let Some(old) = self.selected.take()
+                && let Some(decoration) = decorations.get_mut(&old)
+            {
+                decoration.selected = false;
+                if *decoration == Decoration::default() {
+                    decorations.remove(&old);
+                }
+            }
+            if let Some(new) = &id {
+                decorations.entry(new.clone()).or_default().selected = true;
+            }
+            self.selected = id;
+        }
+        if reveal {
+            self.reveal_selected(cx);
+        }
+        cx.notify();
+    }
+
+    /// Moves the view so the selected box shows, when it is not wholly in view.
+    fn reveal_selected(&mut self, cx: &mut Context<Self>) {
+        let size = self.viewport.get().size;
+        let Some(rect) = self.selected_rect() else {
+            return;
+        };
+        if size.width <= px(0.0) || size.height <= px(0.0) {
+            return;
+        }
+        let visible = self.transform.visible(size);
+        if visible.contains(&rect) {
+            return;
+        }
+        let zoom = self.transform.zoom;
+        let center = rect.center();
+        let pan = Point::new(
+            center.x - f64::from(size.width) / (2.0 * zoom),
+            center.y - f64::from(size.height) / (2.0 * zoom),
+        );
+        self.set_transform(ViewportTransform::new(pan, zoom), cx);
+    }
+
+    /// A selection command, `count` times: from the selected box, or from the first box when
+    /// nothing is selected.
+    pub fn move_selection(&mut self, step: Move, count: Option<u32>, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.clone() else {
+            return;
+        };
+        let mut current = self.selected.clone();
+        let mut step = step;
+        if current.is_none() && !matches!(step, Move::Next | Move::Previous) {
+            step = Move::Next;
+        }
+        for _ in 0..count.unwrap_or(1).max(1) {
+            match select::step(&shown, current.as_deref(), step) {
+                Some(next) => current = Some(next),
+                None => break,
+            }
+        }
+        if current.is_some() {
+            self.select_box(current, true, cx);
+        }
+    }
+
+    /// `f` (`out`) and `B`: follows the arrow out of or into the selected box. With several, the
+    /// person picks one: through the picker set with [`Self::set_edge_picker`], else in the
+    /// minibuffer.
+    pub fn follow_edge(
+        &mut self,
+        out: bool,
+        count: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = self.shown.clone() else {
+            return;
+        };
+        let mut current = self.selected.clone();
+        for _ in 0..count.unwrap_or(1).max(1) {
+            let Some(from) = current.clone() else {
+                break;
+            };
+            match select::follow(&shown, &from, out) {
+                Follow::Nowhere => break,
+                Follow::One(target) => current = Some(target),
+                Follow::Several(choices) => {
+                    if current != self.selected {
+                        self.select_box(current, true, cx);
+                    }
+                    self.pick_edge(choices, window, cx);
+                    return;
+                }
+            }
+        }
+        if current != self.selected {
+            self.select_box(current, true, cx);
+        }
+    }
+
+    fn pick_edge(&mut self, choices: Vec<EdgeChoice>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.edge_picker {
+            if let Some(choice) = picker(&choices).and_then(|index| choices.get(index)) {
+                self.select_box(Some(choice.target.clone()), true, cx);
+            }
+            return;
+        }
+        let Some(workspace) = Workspace::for_window(window, cx) else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let candidates = choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| Candidate::new(choice.label.clone(), index))
+            .collect();
+        let session = Session::completing_read("diagram", "Follow arrow: ")
+            .source(Source::Fixed(candidates))
+            .no_history()
+            .on_confirm(move |outcome, _window, cx| {
+                if let Outcome::Candidate(value) = outcome
+                    && let Some(&index) = value.downcast_ref::<usize>()
+                    && let Some(choice) = choices.get(index)
+                {
+                    let target = choice.target.clone();
+                    this.update(cx, |this, cx| this.select_box(Some(target), true, cx))
+                        .ok();
+                }
+            });
+        workspace.update(cx, |workspace, cx| {
+            bongos_minibuffer::open(workspace, session, window, cx);
+        });
+    }
+
+    /// `+` and `-`: expands or collapses the selected box, in the file.
+    pub fn set_selected_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let (Some(shown), Some(id)) = (self.shown.clone(), self.selected.clone()) else {
+            return;
+        };
+        let edits = select::collapse_edits(&shown, &id, collapsed);
+        if !edits.is_empty() {
+            self.submit(edits, None, cx);
+        }
+    }
+
+    /// `*` and `_`: expands or collapses every group, in the file.
+    pub fn set_all_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.clone() else {
+            return;
+        };
+        let edits = select::collapse_all_edits(&shown, collapsed);
+        if !edits.is_empty() {
+            self.submit(edits, None, cx);
+        }
+    }
+
+    /// `diagram: auto-layout`: lays the diagram out again with the engine and writes it. Pinned
+    /// (nudged) boxes stay where they are; with `clear_pins` (`C-u L`) they are unpinned and laid
+    /// out too.
+    pub fn auto_layout(&mut self, clear_pins: bool, cx: &mut Context<Self>) {
+        self.relayout(None, clear_pins, cx);
+    }
+
+    /// `diagram: toggle direction`: flips the diagram between left to right and top to bottom,
+    /// in the file, and lays it out again keeping its pins.
+    pub fn toggle_direction(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        let direction = flipped(&direction_of(shown));
+        self.relayout(Some(direction), false, cx);
+    }
+
+    fn relayout(
+        &mut self,
+        new_direction: Option<Direction>,
+        clear_pins: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = self.shown.clone() else {
+            return;
+        };
+        let direction = new_direction
+            .clone()
+            .unwrap_or_else(|| direction_of(&shown));
+        let layout =
+            cx.background_spawn(async move { layout_edits(&shown, direction, clear_pins) });
+        cx.spawn(async move |this, cx| {
+            let edits = layout.await;
+            this.update(cx, |this, cx| match edits {
+                Ok(mut edits) => {
+                    if let Some(direction) = new_direction {
+                        edits.insert(
+                            0,
+                            DiagramEdit::SetDirection {
+                                direction: Some(direction),
+                            },
+                        );
+                    }
+                    this.submit(edits, None, cx);
+                }
+                Err(error) => {
+                    this.error = Some(format!("Could not lay out the diagram: {error}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `.`: zooms and pans so the selected box fills the view; every box when none is selected.
+    pub fn fit_selection(&mut self, cx: &mut Context<Self>) {
+        match self.selected_rect() {
+            Some(rect) => {
+                let size = self.viewport.get().size;
+                self.set_transform(fit(Some(rect), size), cx);
+            }
+            None => self.fit_all(cx),
+        }
+    }
+
+    /// `Esc`: selects nothing.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.select_box(None, false, cx);
+    }
+
+    /// `q`: asks the pane to close the tab.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(DiagramViewEvent::Close);
+    }
+
+    fn close_popover(&mut self) {
+        self.popover = None;
+        self.popover_read = None;
+    }
+
+    /// Shows the popover of the box `id` and reads the start of its note.
+    fn open_popover(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(summary) = self
+            .shown
+            .as_deref()
+            .and_then(|shown| select::summary(shown, id))
+        else {
+            return;
+        };
+        let note = summary
+            .note
+            .as_deref()
+            .and_then(|note| note_path(&self.task_dir, note));
+        self.popover_read = note.map(|path| {
+            let id = id.to_string();
+            let read = cx.background_spawn(async move {
+                std::fs::read_to_string(&path)
+                    .ok()
+                    .map(|text| select::note_excerpt(&text))
+            });
+            cx.spawn(async move |this, cx| {
+                let excerpt = read.await;
+                this.update(cx, |this, cx| {
+                    if let Some(popover) = &mut this.popover
+                        && popover.summary.id == id
+                    {
+                        popover.excerpt = excerpt;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        });
+        self.popover = Some(Popover {
+            summary,
+            excerpt: None,
+        });
+        cx.notify();
     }
 
     pub fn decorations(&self) -> &Decorations {
@@ -539,7 +1211,37 @@ impl DiagramView {
         if diagram.as_ref().map(Arc::as_ptr) == self.diagram.as_ref().map(Arc::as_ptr) {
             return;
         }
-        let scene = diagram.as_deref().map(CanvasScene::new).unwrap_or_default();
+        self.diagram = diagram;
+        self.load_error = None;
+        self.rebuild(cx);
+        cx.emit(DiagramViewEvent::Updated);
+    }
+
+    /// Makes the scene again from the diagram, the boxes nudged and not written yet, and the box
+    /// being dragged. A selected box that no longer shows gives the selection to its group.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let mut placed: Placed = self
+            .placed
+            .iter()
+            .map(|(id, placed)| (id.clone(), (placed.x, placed.y)))
+            .collect();
+        if let Some(press) = self.press.as_ref().filter(|press| press.moved) {
+            placed.insert(
+                press.id.clone(),
+                (
+                    press.origin.0 + press.offset.0,
+                    press.origin.1 + press.offset.1,
+                ),
+            );
+        }
+        let shown = self.diagram.as_ref().map(|diagram| {
+            if placed.is_empty() {
+                diagram.clone()
+            } else {
+                Arc::new(select::with_placed(diagram, &placed))
+            }
+        });
+        let scene = shown.as_deref().map(CanvasScene::new).unwrap_or_default();
         let ids: std::collections::HashSet<SharedString> = scene
             .boxes
             .iter()
@@ -549,9 +1251,16 @@ impl DiagramView {
             .borrow_mut()
             .prune(zoom_bucket(self.transform.zoom), |id| ids.contains(id));
         self.scene = Rc::new(scene);
-        self.diagram = diagram;
-        self.load_error = None;
-        cx.emit(DiagramViewEvent::Updated);
+        self.shown = shown;
+        if let Some(selected) = self.selected.clone() {
+            let still = self
+                .shown
+                .as_deref()
+                .and_then(|shown| select::shown_or_group(shown, &selected));
+            if still.as_ref() != Some(&selected) {
+                self.select_box(still, false, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -564,6 +1273,16 @@ impl DiagramView {
     }
 }
 
+/// The file of the note `note` (relative to the task's directory, with `/` between names); `None`
+/// for a path that leaves the directory.
+fn note_path(task_dir: &Path, note: &str) -> Option<PathBuf> {
+    let relative = Path::new(note);
+    relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+        .then(|| task_dir.join(relative))
+}
+
 impl Render for DiagramView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scene = self.scene.clone();
@@ -571,11 +1290,73 @@ impl Render for DiagramView {
         let decorations = self.decorations.clone();
         let cache = self.text_cache.clone();
         let viewport = self.viewport.clone();
+        let popover = self.render_popover(cx);
+        let error = self.error.clone().map(|error| {
+            let status = cx.theme().status();
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .px_2()
+                .py_1()
+                .bg(status.error_background)
+                .text_color(status.error)
+                .text_sm()
+                .child(error)
+        });
         div()
             .key_context("DiagramCanvas")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .bg(cx.theme().colors().editor_background)
+            .on_action(cx.listener(|this, action: &SelectNextBox, _, cx| {
+                this.move_selection(Move::Next, action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectPreviousBox, _, cx| {
+                this.move_selection(Move::Previous, action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectUp, _, cx| {
+                this.move_selection(Move::Toward(NavDirection::Up), action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectDown, _, cx| {
+                this.move_selection(Move::Toward(NavDirection::Down), action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectLeft, _, cx| {
+                this.move_selection(Move::Toward(NavDirection::Left), action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectRight, _, cx| {
+                this.move_selection(Move::Toward(NavDirection::Right), action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectParent, _, cx| {
+                this.move_selection(Move::Parent, action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SelectFirstChild, _, cx| {
+                this.move_selection(Move::FirstChild, action.count, cx)
+            }))
+            .on_action(cx.listener(|this, action: &FollowEdgeOut, window, cx| {
+                this.follow_edge(true, action.count, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &FollowEdgeIn, window, cx| {
+                this.follow_edge(false, action.count, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &Expand, _, cx| this.set_selected_collapsed(false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Collapse, _, cx| this.set_selected_collapsed(true, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExpandAll, _, cx| this.set_all_collapsed(false, cx)))
+            .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.set_all_collapsed(true, cx)))
+            .on_action(cx.listener(|this, _: &AutoLayout, window, cx| {
+                let clear_pins = bongos_emacs::prefix_arg::take(window, cx).is_some();
+                this.auto_layout(clear_pins, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDirection, _, cx| this.toggle_direction(cx)))
+            .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
+            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
+            .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, action: &PanLeft, _, cx| {
                 this.pan_step(-1.0, 0.0, false, action.count, cx)
             }))
@@ -613,7 +1394,13 @@ impl Render for DiagramView {
             .on_pinch(cx.listener(|this, event, _, cx| this.on_pinch(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| this.on_mouse_down(event, cx)),
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // A click on a box selects it without taking focus.
+                    if this.box_at(event.position).is_some() {
+                        window.prevent_default();
+                    }
+                    this.on_mouse_down(event, cx)
+                }),
             )
             .on_mouse_down(
                 MouseButton::Middle,
@@ -645,6 +1432,52 @@ impl Render for DiagramView {
                 )
                 .size_full(),
             )
+            .children(popover)
+            .children(error)
+    }
+}
+
+impl DiagramView {
+    /// The popover beside the clicked box: its title, kind, binding and the start of its note.
+    fn render_popover(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let popover = self.popover.as_ref()?;
+        let rect = self.rect_of(&popover.summary.id)?;
+        let bounds = self.transform.rect_to_screen(&rect);
+        let colors = cx.theme().colors();
+        let summary = &popover.summary;
+        Some(
+            div()
+                .absolute()
+                .left(bounds.origin.x)
+                .top(bounds.origin.y + bounds.size.height + px(POPOVER_GAP))
+                .max_w(px(360.0))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.elevated_surface_background)
+                .text_color(colors.text)
+                .text_sm()
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(summary.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(colors.text_muted)
+                        .child(summary.kind.clone()),
+                )
+                .children(summary.binding.clone().map(|binding| div().child(binding)))
+                .children(
+                    popover
+                        .excerpt
+                        .clone()
+                        .filter(|excerpt| !excerpt.is_empty())
+                        .map(|excerpt| div().text_color(colors.text_muted).child(excerpt)),
+                ),
+        )
     }
 }
 
@@ -654,6 +1487,7 @@ impl Item for DiagramView {
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         match event {
             DiagramViewEvent::Updated => f(ItemEvent::UpdateTab),
+            DiagramViewEvent::Close => f(ItemEvent::CloseItem),
         }
     }
 
@@ -770,3 +1604,7 @@ pub fn register(cx: &mut App) {
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "view_select_tests.rs"]
+mod select_tests;

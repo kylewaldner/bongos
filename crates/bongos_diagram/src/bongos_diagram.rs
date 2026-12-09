@@ -20,6 +20,7 @@ pub mod palette_cmds;
 pub mod proposals;
 pub mod review_mode;
 pub mod search;
+pub mod select;
 mod settings;
 pub mod store;
 pub mod text_cache;

@@ -8,9 +8,12 @@
 //! Each kind of box has its own shape and icon: a class is a rectangle with a header band, a
 //! function a rounded rectangle, a step a pill, a queue a cylinder lying on its side, and an
 //! external box has a dashed border. Edges are solid for calls, dashed for asynchronous calls and
-//! dotted for data, with arrowheads. Below [`TITLE_MIN_ZOOM`] a title is a bar, not text.
+//! dotted for data, with arrowheads. Below [`TITLE_MIN_ZOOM`] a title is a bar, not text. The
+//! boxes inside a collapsed group, and the edges to them, are not in the scene.
 
 use std::collections::HashMap;
+
+use bongos_diagram_model::nav;
 
 use bongos_diagram_model::layout::{Point, Rect, step_path};
 use bongos_diagram_model::{BindingState, Diagram, Direction, EdgeStyle, Kind, Node, NodeType};
@@ -51,6 +54,9 @@ const BORDER_WIDTH: f32 = 1.0;
 const DIMMED: f32 = 0.35;
 /// The width a title bar gives each character of its title, in diagram units.
 const BAR_CHAR_WIDTH: f64 = 7.0;
+/// How far the outline of a selected box is outside it, in pixels, and how wide it is.
+const SELECTION_GAP: f32 = 3.0;
+const SELECTION_WIDTH: f32 = 2.0;
 
 /// Which part of the diagram the viewport shows: `pan` is the diagram point at the viewport's
 /// top-left corner and `zoom` the pixels per diagram unit.
@@ -201,6 +207,8 @@ pub struct Decoration {
     pub binding: Option<BindingState>,
     /// The box is painted faded.
     pub dimmed: bool,
+    /// The box is selected: an outline around it.
+    pub selected: bool,
 }
 
 /// The decorations of the boxes, by box id. Boxes not in it have none.
@@ -241,9 +249,12 @@ impl CanvasScene {
             .as_ref()
             .and_then(|meta| meta.direction.clone())
             .unwrap_or(Direction::Right);
+        let visible: std::collections::HashSet<String> =
+            nav::reading_order(diagram).into_iter().collect();
         let mut boxes: Vec<SceneBox> = diagram
             .nodes
             .iter()
+            .filter(|node| visible.contains(&node.id))
             .map(|node| SceneBox {
                 id: node.id.clone().into(),
                 rect: Rect {
@@ -389,6 +400,12 @@ pub enum DrawCommand {
         id: SharedString,
         state: BindingState,
         bounds: Bounds<Pixels>,
+    },
+    /// The outline of a selected box, a little outside it.
+    Selection {
+        id: SharedString,
+        bounds: Bounds<Pixels>,
+        corner_radius: Pixels,
     },
 }
 
@@ -638,6 +655,22 @@ fn plan_box(
             }),
         });
     }
+    if decoration.selected {
+        commands.push(DrawCommand::Selection {
+            id: id.clone(),
+            bounds: Bounds::new(
+                point(
+                    bounds.origin.x - px(SELECTION_GAP),
+                    bounds.origin.y - px(SELECTION_GAP),
+                ),
+                size(
+                    bounds.size.width + px(2.0 * SELECTION_GAP),
+                    bounds.size.height + px(2.0 * SELECTION_GAP),
+                ),
+            ),
+            corner_radius: corner_radius + px(SELECTION_GAP),
+        });
+    }
     if decoration.note {
         commands.push(DrawCommand::NoteBadge {
             id: id.clone(),
@@ -665,6 +698,7 @@ pub struct CanvasColors {
     pub binding_ok: Hsla,
     pub binding_moved: Hsla,
     pub binding_stale: Hsla,
+    pub selection: Hsla,
 }
 
 impl CanvasColors {
@@ -684,6 +718,7 @@ impl CanvasColors {
             binding_ok: status.success,
             binding_moved: status.warning,
             binding_stale: status.error,
+            selection: colors.text_accent,
         }
     }
 
@@ -719,7 +754,11 @@ pub fn submit(
                 DrawCommand::Edge { stroke, runs, .. } => {
                     let dash: Vec<Pixels> = stroke.dash().iter().map(|d| px(*d)).collect();
                     for run in runs {
-                        let mut builder = PathBuilder::stroke(px(EDGE_WIDTH)).dash_array(&dash);
+                        let mut builder = PathBuilder::stroke(px(EDGE_WIDTH));
+                        // An empty dash array would divide by zero in the tessellator.
+                        if !dash.is_empty() {
+                            builder = builder.dash_array(&dash);
+                        }
                         builder.move_to(shift(run[0]));
                         for p in &run[1..] {
                             builder.line_to(shift(*p));
@@ -839,6 +878,20 @@ pub fn submit(
                     let radius = bounds.size.height / 2.0;
                     window
                         .paint_quad(fill(shift_bounds(*bounds), colors.badge).corner_radii(radius));
+                }
+                DrawCommand::Selection {
+                    bounds,
+                    corner_radius,
+                    ..
+                } => {
+                    window.paint_quad(quad(
+                        shift_bounds(*bounds),
+                        *corner_radius,
+                        transparent_black(),
+                        px(SELECTION_WIDTH),
+                        colors.selection,
+                        BorderStyle::Solid,
+                    ));
                 }
                 DrawCommand::BindingMarker { state, bounds, .. } => {
                     window.paint_quad(
