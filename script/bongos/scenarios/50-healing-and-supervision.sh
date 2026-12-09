@@ -5,7 +5,9 @@
 # Setup: `"base_keymap": "Emacs"`, one code repository $HOME/src/storefront, and a new-format project
 # "storefront" with a lane table of three lanes, added with `project: add existing` from a local bare
 # remote. `supervision.enabled` is left at its shipped default (on); the scenario asserts that the
-# supervision commands are there to run, which they are not while it is off.
+# supervision commands are there to run, which they are not while it is off. Each settings layer
+# sets one key: the user's settings `heal.max_per_job = 5`, the project's `[watch] stall_minutes = 45`
+# and the `greet` workflow's `[heal] max_per_job = 1`.
 # The stages run in this order and the run stops at the first that fails:
 #   1. `supervision: hand off` writes the hand-off note into the project's state folder, with the
 #      sections of the Supervision view (wake mode, healing, decisions, heals, rolling changes, asks).
@@ -13,17 +15,21 @@
 #   3. The Supervision view opens; `supervision: dump view` lists its sections and the shipped
 #      watchers' rows.
 #   4. `supervision: dump` shows supervision on, the writer started on the project and the rows of
-#      the settings page's Supervision section.
+#      the settings page's Supervision section: every key with its value and its layer (EDD stage 6),
+#      one key from each of the workflow, project, user and default layers.
 #   5. `workflow: run tests` on the case file of the project's `greet` workflow runs its one case in
 #      test mode (its agent node scripted): it passes, its merge is refused and recorded, and the
 #      project's master gets no commit.
-#   6. `bongos --watcher-host <project id>` starts on the project, takes the host lock, writes
-#      host.json and its log, reads the snapshot the window's writer wrote, and with no run or lane
-#      live exits at once, saying the work is over.
-# Not covered: a heal of a broken prompt and a heal proposing a change to the protected section
-# (the healer is an agent run, and this scenario has no agent to run), the watchers firing on a
-# closed window, a missing drive or a waiting environment, and a change marked safe or a lane-table
-# change asking to stop every lane.
+#   6. Every window is closed. `bongos --watcher-host <project id>` starts on the project, takes the
+#      host lock, writes host.json and its log, reads the snapshot the window's writer left (which
+#      says no work is live), and exits at once, saying the work is over.
+#   7. A window reopens (EDD stage 5): the Supervision view shows all its sections (watchers,
+#      alerts, heal log, healers, rolling changes, kept working copies, asks) with no error.
+# The EDD stages this harness cannot drive are logged as skipped, each with why: the heal of a
+# broken prompt and the protected-section proposal with its tool-policy refusal (stages 1 and 2: the
+# healer is an agent run and the smoke has no agent CLI to script one), a missing drive by a removed
+# bind mount while every window is closed (stage 3: the sandbox cannot mount), and a change rolled
+# to running lanes or a lane-table change that asks to stop them (stage 4: no lane runs a job here).
 # The scenario leaves the app and the host stopped and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -88,7 +94,7 @@ build_seed() {
   printf '* text=auto\n' >"$SEED/.gitattributes"
   : >"$SEED/definitions/plan.md"
   PROJECT_ID=$(new_id)
-  printf 'schema = 1\nid = "%s"\ntitle = "Storefront"\nrepositories = ["storefront"]\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
+  printf 'schema = 1\nid = "%s"\ntitle = "Storefront"\nrepositories = ["storefront"]\n\n[watch]\nstall_minutes = 45\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
   cat >"$SEED/definitions/task.toml" <<TOML
 schema = 1
 id = "$PROJECT_ID"
@@ -158,6 +164,9 @@ name = "greet"
 description = "Writes a greeting, then merges it"
 start = "work"
 
+[heal]
+max_per_job = 1
+
 [nodes.work]
 kind = "agent"
 purpose = "Write a greeting"
@@ -209,6 +218,7 @@ cat >"$SETTINGS_FILE" <<JSON
   "base_keymap": "Emacs",
   "task_builder": { "enabled": false },
   "project_repository": { "enabled": true },
+  "supervision": { "heal": { "max_per_job": 5 } },
   "work": {
     "repositories": [
       { "name": "storefront", "path": "~/src/storefront", "deployments": true, "merge_is_ship": true, "branch_template": "{slug}" }
@@ -282,9 +292,36 @@ poll 30 "$DUMP" file_has "$DUMP" '^supervision: ' || fail "supervision: dump wro
 for line in "supervision: on" "writer: registered" "  project $PROJECT_ID: " "settings (project "; do
   grep -qF -- "$line" "$DUMP" || fail "supervision: dump has no \"$line\": $(cat "$DUMP")"
 done
-SETTINGS_ROWS=$(sed -n '/^settings (/,$p' "$DUMP" | grep -c '^  ' || true)
-[ "$SETTINGS_ROWS" -ge 3 ] || fail "the settings page has $SETTINGS_ROWS rows: $(cat "$DUMP")"
-say "smoke: supervision: dump has the writer of $PROJECT_ID and $SETTINGS_ROWS settings rows"
+SETTINGS_TEXT=$(sed -n '/^settings (/,$p' "$DUMP" | tail -n +2)
+SETTINGS_ROWS=$(printf '%s\n' "$SETTINGS_TEXT" | grep -c '^  ' || true)
+NO_LAYER=$(printf '%s\n' "$SETTINGS_TEXT" | grep -vE '^  .+: .* \((workflow|project|user|default)\)(, capped by .+)?$' || true)
+[ -z "$NO_LAYER" ] || fail "settings rows without a layer: $NO_LAYER"
+settings_row() {
+  printf '%s\n' "$SETTINGS_TEXT" | grep -qE -- "^  $1\$" || fail "the settings page has no row matching \"$1\": $SETTINGS_TEXT"
+}
+# One key of each layer, with its value.
+settings_row 'supervision\.enabled: true \(default\)'
+settings_row 'heal\.max_per_job: 5 \(user\)'
+settings_row 'heal\.same_key_limit: 2 \(default\)'
+settings_row 'watch\.stall_minutes: 45 \(project\)'
+settings_row '\[greet\] heal\.max_per_job: 1 \(workflow\)'
+# Every project-wide key is listed with a layer.
+for key in enabled max_per_job same_key_limit fix_rounds timeout_minutes rerun context_limit_percent \
+  notes_path notes_max_lines recurrence_runs recurrence_days triage_tier fix_tier overrun_cancel \
+  review.rounds review.tier; do
+  settings_row "heal\.${key//./\\.}: .+ \((project|user|default)\)"
+done
+for key in interval_seconds stall_minutes heartbeat_minutes disk_floor.min_bytes disk_floor.min_percent \
+  disk_rearm_percent repeat_minutes wake debounce_seconds linger_minutes script_seconds \
+  host_restarts_per_hour alert_retention_days stuck_hold_hours estimate_history estimate_min_jobs \
+  estimate_margin_percent overrun_cold_minutes overrun_extend_factor overrun_wait_extra \
+  overrun_silence_minutes overrun_stale_minutes overrun_limit_guard_minutes; do
+  settings_row "watch\.${key//./\\.}: .+ \((project|user|default)\)"
+done
+for key in canary_jobs automatic; do
+  settings_row "roll\.$key: .+ \((project|user|default)\)"
+done
+say "smoke: supervision: dump has the writer of $PROJECT_ID and $SETTINGS_ROWS settings rows, each with its layer"
 quit_app
 
 # ---------------------------------------------------------------------------------------------
@@ -306,7 +343,13 @@ say "smoke: $(head -n1 "$TESTS_OUT")"
 quit_app
 
 # ---------------------------------------------------------------------------------------------
-step "Supervision 6: the watcher host starts on the project, reads the writer's snapshot with no live work, and exits"
+say "smoke: EDD stage 1 (a broken prompt healed and landed) skipped: the healer is an agent run and this harness has no agent CLI to script it"
+say "smoke: EDD stage 2 (a protected-section proposal and the healer's refused cap raise in workflow: tool policy) skipped: it needs the same agent run"
+say "smoke: EDD stage 4 (a safe change rolled lane by lane, a lane-table change asking to stop every lane) skipped: no lane runs a job in this harness"
+
+# ---------------------------------------------------------------------------------------------
+step "Supervision 6: every window is closed; the watcher host starts on the project, reads the writer's snapshot with no live work, and exits"
+say "smoke: EDD stage 3 (a missing drive by a removed bind mount while every window is closed) skipped: the bwrap sandbox cannot mount or unmount"
 WATCH_DIR="$PROJ/state/watchers"
 [ -s "$WATCH_DIR/snapshot.json" ] || fail "the window's writer wrote no watch snapshot in $WATCH_DIR"
 "$BONGOS_BIN" --watcher-host "$PROJECT_ID" >>"$RUN/watcher-host-50.out" 2>&1 &
@@ -322,5 +365,22 @@ HOST_LOG=$(find "$LOGS_DIR" -name 'watcher-host-*.log' | head -n1)
 [ -n "$HOST_LOG" ] || fail "the watcher host wrote no log in $LOGS_DIR"
 grep -qF "the work is over; the watcher host exits" "$HOST_LOG" || fail "the watcher host did not say why it exited: $(cat "$HOST_LOG")"
 say "smoke: watcher host $WATCHER_PID wrote host.json and host.lock, read the snapshot and exited: the work is over"
+
+# ---------------------------------------------------------------------------------------------
+step "Supervision 7: a window reopens and the Supervision view shows every section"
+launch_drawn
+focus_center
+palette "supervision: show"
+wait_for_settled
+shot supervision-view-reopened
+rm -f "$VIEW_DUMP"
+palette "supervision: dump view"
+poll 30 "$VIEW_DUMP" file_has "$VIEW_DUMP" '^view:' || fail "supervision: dump view wrote no $VIEW_DUMP after the reopen"
+grep -q '^error:' "$VIEW_DUMP" && fail "the reopened Supervision view has an error: $(cat "$VIEW_DUMP")"
+for heading in "Watchers" "Alerts" "Heal log" "Healers" "Rolling changes" "Kept working copies" "Asks to stop every lane first"; do
+  grep -qE -- "^[ >] $heading\$" "$VIEW_DUMP" || fail "the reopened Supervision view has no \"$heading\" section: $(cat "$VIEW_DUMP")"
+done
+say "smoke: the reopened Supervision view shows its seven sections"
+quit_app
 
 cp "$RUN/config-backup/settings-50.json" "$CONFIG_DIR/settings.json"
