@@ -46,7 +46,7 @@ fn file_of(dir: &Path, number: u32) -> PathBuf {
 }
 
 /// The chats `(id, task, name)`.
-fn set_chats(cx: &mut VisualTestContext, chats: &[(&str, &str, &str)]) {
+pub(crate) fn set_chats(cx: &mut VisualTestContext, chats: &[(&str, &str, &str)]) {
     let chats = chats
         .iter()
         .map(|(id, task, name)| {
@@ -84,11 +84,11 @@ fn propose(cx: &mut VisualTestContext, path: &Path, text: &str, chat: &str, name
     write(path, text);
 }
 
-fn attempts(cx: &mut VisualTestContext) -> usize {
+pub(crate) fn attempts(cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| cx.global::<Later>().attempts)
 }
 
-fn status(cx: &mut VisualTestContext, path: &Path) -> Option<Status> {
+pub(crate) fn status(cx: &mut VisualTestContext, path: &Path) -> Option<Status> {
     cx.update(|_, cx| {
         cx.global::<Later>()
             .entries
@@ -97,7 +97,7 @@ fn status(cx: &mut VisualTestContext, path: &Path) -> Option<Status> {
     })
 }
 
-fn reasons(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
+pub(crate) fn reasons(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
     cx.update(|_, cx| {
         WorkStore::global(cx)
             .unwrap()
@@ -117,7 +117,7 @@ fn needs_you(cx: &mut VisualTestContext, id: &str) -> usize {
     })
 }
 
-fn last_toast(cx: &mut VisualTestContext) -> String {
+pub(crate) fn last_toast(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| {
         cx.try_global::<LastToast>()
             .map(|toast| toast.0.clone())
@@ -126,7 +126,7 @@ fn last_toast(cx: &mut VisualTestContext) -> String {
 }
 
 /// The history details of `id` by the agent.
-fn agent_history(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
+pub(crate) fn agent_history(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
     snapshot(cx)
         .task_by_id(id)
         .and_then(|task| task.file.clone())
@@ -140,7 +140,7 @@ fn agent_history(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn has_goal(cx: &mut VisualTestContext, goal: &str) -> bool {
+pub(crate) fn has_goal(cx: &mut VisualTestContext, goal: &str) -> bool {
     snapshot(cx)
         .tasks()
         .into_iter()
@@ -148,7 +148,7 @@ fn has_goal(cx: &mut VisualTestContext, goal: &str) -> bool {
 }
 
 /// Waits until the scan saw the file at `path` as it is on disk and nothing runs.
-async fn settled(cx: &mut VisualTestContext, path: &Path) {
+pub(crate) async fn settled(cx: &mut VisualTestContext, path: &Path) {
     let what = format!("the scan of {}", path.display());
     wait_for_in(cx, &what, |cx| {
         let mtime = std::fs::metadata(path)
@@ -166,7 +166,7 @@ async fn settled(cx: &mut VisualTestContext, path: &Path) {
     .await;
 }
 
-async fn wait_reason(cx: &mut VisualTestContext, id: &str, reason: &str) {
+pub(crate) async fn wait_reason(cx: &mut VisualTestContext, id: &str, reason: &str) {
     wait_for_in(cx, reason, |cx| reasons(cx, id).iter().any(|r| r == reason)).await;
 }
 
@@ -193,7 +193,7 @@ fn set_global_auto_apply(cx: &mut VisualTestContext, on: bool) {
     });
 }
 
-async fn toggle(cx: &mut VisualTestContext, on: bool) {
+pub(crate) async fn toggle(cx: &mut VisualTestContext, on: bool) {
     let expected = toggled_message("acme", on);
     dispatch(cx, "task::ToggleAutoApply");
     wait_for_in(cx, &expected, |cx| last_toast(cx) == expected).await;
