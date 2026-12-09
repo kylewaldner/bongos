@@ -561,10 +561,7 @@ fn add_task(
             .find(|project| project.task.dir == task.dir)
             .and_then(|project| project.file.as_ref())
     {
-        details.extend(repository_problems(
-            &file.repositories,
-            inputs.repositories,
-        ));
+        details.extend(repository_problems(&file.repositories, inputs.repositories));
     }
     // An old-format project (or one-off) refuses every write until `project: convert`.
     if task.needs_conversion && parent.is_none() {

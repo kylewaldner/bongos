@@ -531,10 +531,10 @@ fn a_healthy_checkout_has_no_problem() {
 /// The detail line of the project `invoicing` (which names the repository `invoicing`), with
 /// `listed` as the checkout health of the repository list.
 fn project_detail(listed: &[(&str, RepositoryHealth)]) -> String {
-    use crate::store_tests::{project_toml, task_toml, write};
-    use crate::view::{self, Inputs, LineKind};
     use crate::filters::Filters;
     use crate::registry::LiveModes;
+    use crate::store_tests::{project_toml, task_toml, write};
+    use crate::view::{self, Inputs, LineKind};
     use std::collections::{BTreeMap, HashMap, HashSet};
 
     let temp = TempDir::new().unwrap();
@@ -583,10 +583,7 @@ fn project_detail(listed: &[(&str, RepositoryHealth)]) -> String {
 #[test]
 fn a_project_bound_to_a_broken_repository_says_so_in_its_detail_line() {
     let detail = project_detail(&[("invoicing", RepositoryHealth::FolderNotFound)]);
-    assert!(
-        detail.contains("invoicing: Folder not found"),
-        "{detail}"
-    );
+    assert!(detail.contains("invoicing: Folder not found"), "{detail}");
     let healthy = project_detail(&[("invoicing", RepositoryHealth::Ok)]);
     assert!(!healthy.contains("invoicing:"), "{healthy}");
 }
