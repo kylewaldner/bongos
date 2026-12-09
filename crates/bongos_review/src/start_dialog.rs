@@ -29,14 +29,12 @@ use gpui::{
 };
 use settings::Settings as _;
 use theme::ActiveTheme as _;
-use ui::{
-    Button, ButtonCommon as _, ButtonStyle, Clickable as _, StyledExt as _, StyledTypography as _,
-    h_flex, v_flex,
-};
+use ui::{StyledExt as _, StyledTypography as _, h_flex, v_flex};
 use util::command::new_command;
 use workspace::{ModalView, Workspace};
 
 use crate::settings::ReviewSettings;
+use crate::submit::outline_button;
 use crate::store::PrData;
 use crate::view::{ReviewView, base_label, stacked_parent};
 
@@ -308,7 +306,11 @@ pub struct StartDialog {
     focus_handle: FocusHandle,
 }
 
-impl ModalView for StartDialog {}
+impl ModalView for StartDialog {
+    fn scrim(&self) -> Option<gpui::Hsla> {
+        Some(gpui::black().opacity(crate::submit::DIALOG_SCRIM_OPACITY))
+    }
+}
 
 impl EventEmitter<DismissEvent> for StartDialog {}
 
@@ -792,17 +794,14 @@ impl gpui::Render for StartDialog {
             .border_t_1()
             .border_color(colors.border_variant)
             .child(
-                Button::new("start-cancel", "Cancel")
-                    .style(ButtonStyle::Subtle)
+                outline_button("start-cancel", "Cancel", false, cx)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent))),
             )
-            .child(
-                Button::new("start-run", "Start")
-                    .style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.start(window, cx).detach();
-                    })),
-            );
+            .child(outline_button("start-run", "Start", true, cx).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
+                    this.start(window, cx).detach();
+                },
+            )));
         v_flex()
             .key_context("ReviewStartDialog")
             .track_focus(&self.focus_handle)

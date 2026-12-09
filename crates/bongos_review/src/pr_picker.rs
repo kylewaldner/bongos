@@ -51,7 +51,12 @@ pub struct PrPicker {
     focus_handle: FocusHandle,
 }
 
-impl ModalView for PrPicker {}
+impl ModalView for PrPicker {
+    /// The picker dims the window only slightly: it is a list, not a dialog.
+    fn scrim(&self) -> Option<gpui::Hsla> {
+        Some(gpui::black().opacity(0.133))
+    }
+}
 
 impl EventEmitter<DismissEvent> for PrPicker {}
 

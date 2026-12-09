@@ -7,6 +7,7 @@
 //! [`SplittableEditor`] that is never split. A binary file or one too large to load shows a
 //! notice in place of the editor.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -48,7 +49,8 @@ use crate::diff_notes::NotesUi;
 use crate::objects::{Blob, ObjectStore, ObjectsError, Store};
 use crate::store::PrSession;
 use crate::surface::{
-    HunkSummary, RevealError, RevealTarget, Side, hunk_summaries, left_line_to_head,
+    HunkSummary, RevealError, RevealTarget, Side, fold_row_text, hunk_rows, hunk_summaries,
+    left_line_to_head,
 };
 use crate::thread_blocks::{
     BlockSpot, ThreadBlockPlan, is_outdated_only, plan_blocks, render_thread_block,
@@ -266,6 +268,10 @@ pub struct DiffSurface {
     load: Task<()>,
     eager: Task<()>,
     pub(crate) notes_ui: NotesUi,
+    /// The hunk header drawn in place of each shown file's header, by buffer.
+    hunk_headers: Rc<RefCell<HashMap<BufferId, SharedString>>>,
+    /// The hunk header rows (after a file's first stretch) and fold rows of each file.
+    hunk_row_blocks: HashMap<String, Vec<CustomBlockId>>,
     _editor_subscription: Subscription,
 }
 
@@ -289,6 +295,7 @@ impl DiffSurface {
             multibuffer
         });
         let weak_workspace = workspace.downgrade();
+        let hunk_headers = Rc::new(RefCell::new(HashMap::new()));
         let editor = cx.new(|cx| {
             let editor = SplittableEditor::new(
                 DiffViewStyle::Unified,
@@ -302,6 +309,15 @@ impl DiffSurface {
             editor.rhs_editor().update(cx, |editor, cx| {
                 editor.set_show_bookmarks(false, cx);
                 editor.set_show_breakpoints(false, cx);
+                // The design's diff has no hunk bar in the gutter and no expand arrows: the
+                // rows are colored, and a fold row stands for the hidden lines.
+                editor.set_show_git_diff_gutter(false, cx);
+                editor.disable_expand_excerpt_buttons(cx);
+                editor.set_show_code_actions(false, cx);
+                editor.set_show_runnables(false, cx);
+                editor.register_addon(HunkHeaderAddon {
+                    headers: hunk_headers.clone(),
+                });
             });
             editor
         });
@@ -329,6 +345,8 @@ impl DiffSurface {
             load: Task::ready(()),
             eager: Task::ready(()),
             notes_ui: NotesUi::default(),
+            hunk_headers,
+            hunk_row_blocks: HashMap::new(),
             _editor_subscription: subscription,
         }
     }
@@ -572,6 +590,18 @@ impl DiffSurface {
     fn clear_excerpts(&mut self, cx: &mut Context<Self>) {
         self.drop_note_blocks(cx);
         self.clear_thread_blocks(cx);
+        self.hunk_headers.borrow_mut().clear();
+        let ids: Vec<CustomBlockId> = self
+            .hunk_row_blocks
+            .drain()
+            .flat_map(|(_, ids)| ids)
+            .collect();
+        if !ids.is_empty() {
+            let editor = self.editor.read(cx).rhs_editor().clone();
+            editor.update(cx, |editor, cx| {
+                editor.remove_blocks(ids.into_iter().collect(), None, cx)
+            });
+        }
         self.diff = None;
         self.all = None;
         self.eager = Task::ready(());
@@ -762,6 +792,9 @@ impl DiffSurface {
         };
         if let Some(old) = self.loaded.remove(&path) {
             self.buffer_paths.remove(&old.buffer.read(cx).remote_id());
+            self.hunk_headers
+                .borrow_mut()
+                .remove(&old.buffer.read(cx).remote_id());
             self.editor.update(cx, |editor, cx| {
                 editor.remove_excerpts_for_path(key.clone(), cx)
             });
@@ -793,6 +826,7 @@ impl DiffSurface {
             },
         );
         self.style_placeholders(cx);
+        self.sync_hunk_rows(&path, cx);
         self.sync_thread_blocks(&path, cx);
         self.shown = Shown::Diff;
         if let Some(all) = &mut self.all {
@@ -910,6 +944,103 @@ impl DiffSurface {
             self.thread_plans.insert(plan.thread_id.clone(), plan);
         }
         self.thread_blocks.insert(path.to_string(), made);
+    }
+
+    /// Makes the hunk rows of `path` again from the stretches the editor shows: the hunk header
+    /// of the first stretch in place of the file header (one file at a time), a header row above
+    /// each later stretch, and a fold row after each stretch that hides unchanged lines.
+    fn sync_hunk_rows(&mut self, path: &str, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx).rhs_editor().clone();
+        if let Some(old) = self.hunk_row_blocks.remove(path) {
+            editor.update(cx, |editor, cx| {
+                editor.remove_blocks(old.into_iter().collect(), None, cx)
+            });
+        }
+        let Some(loaded) = self.loaded.get(path).filter(|loaded| !loaded.placeholder) else {
+            return;
+        };
+        let buffer = loaded.buffer.clone();
+        let snapshot = buffer.read(cx).snapshot();
+        let buffer_id = snapshot.remote_id();
+        let shown: Vec<std::ops::Range<u32>> = self
+            .multibuffer
+            .read(cx)
+            .snapshot(cx)
+            .excerpts_for_buffer(buffer_id)
+            .map(|excerpt| {
+                let range = excerpt.context.to_point(&snapshot);
+                let end = if range.end.column == 0 && range.end.row > range.start.row {
+                    range.end.row
+                } else {
+                    range.end.row + 1
+                };
+                range.start.row + 1..end + 1
+            })
+            .collect();
+        let line_count = snapshot.max_point().row + 1;
+        let rows = hunk_rows(&loaded.hunks, &shown, line_count);
+        let mut headers = self.hunk_headers.borrow_mut();
+        headers.remove(&buffer_id);
+        // The file header names the file in the all-files diff, so it stays there.
+        let replace_file_header = self.all.is_none();
+        if replace_file_header && let Some(first) = rows.first() {
+            headers.insert(buffer_id, first.header.clone().into());
+        }
+        drop(headers);
+        let multibuffer = self.multibuffer.clone();
+        let anchor_at = |row: u32, cx: &mut Context<Self>| {
+            multibuffer
+                .read(cx)
+                .buffer_point_to_anchor(&buffer, Point::new(row, 0), cx)
+        };
+        let mut blocks = Vec::new();
+        for (index, (stretch, row)) in shown.iter().zip(&rows).enumerate() {
+            if index > 0 || !replace_file_header {
+                if let Some(anchor) = anchor_at(stretch.start - 1, cx) {
+                    let text = SharedString::from(row.header.clone());
+                    blocks.push(BlockProperties {
+                        placement: BlockPlacement::Above(anchor),
+                        height: Some(1),
+                        style: BlockStyle::Flex,
+                        render: Arc::new(move |cx| {
+                            let pad = cx.margins.gutter.full_width();
+                            render_hunk_row(text.clone(), pad, &*cx.app)
+                        }),
+                        priority: 0,
+                    });
+                }
+            }
+            if row.folded_after > 0
+                && let Some(anchor) = anchor_at(stretch.end.saturating_sub(2), cx)
+            {
+                let text = SharedString::from(fold_row_text(row.folded_after));
+                blocks.push(BlockProperties {
+                    placement: BlockPlacement::Below(anchor),
+                    height: Some(1),
+                    style: BlockStyle::Flex,
+                    render: Arc::new(move |cx| {
+                        let pad = cx.margins.gutter.full_width();
+                        render_hunk_row(text.clone(), pad, &*cx.app)
+                    }),
+                    // After the thread and note blocks of the stretch's last line.
+                    priority: FOLD_ROW_PRIORITY,
+                });
+            }
+        }
+        if blocks.is_empty() {
+            return;
+        }
+        let ids = editor.update(cx, |editor, cx| editor.insert_blocks(blocks, None, cx));
+        self.hunk_row_blocks.insert(path.to_string(), ids);
+    }
+
+    /// Makes the hunk rows of every shown file again, after the shown stretches grew.
+    fn refresh_hunk_rows(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.loaded.keys().cloned().collect();
+        for path in paths {
+            self.sync_hunk_rows(&path, cx);
+        }
+        cx.notify();
     }
 
     /// Makes the thread blocks of every shown file again, after the session's threads changed.
@@ -1193,6 +1324,9 @@ impl DiffSurface {
                 hunk: None,
             });
             self.load_file(&path, window, cx);
+        } else if self.loaded.get(&path).is_some_and(|loaded| !loaded.placeholder) {
+            // `RET` in a shown diff shows the unchanged lines a fold row hides.
+            self.expand_context(1, window, cx);
         }
     }
 
@@ -1208,6 +1342,7 @@ impl DiffSurface {
                     editor.expand_excerpts(&ExpandExcerpts::default(), window, cx);
                 }
             });
+        self.refresh_hunk_rows(cx);
     }
 
     /// Shows `file` at `target`: loads it first when it is not loaded (the cursor moves when the
@@ -1376,6 +1511,51 @@ impl DiffSurface {
             list = list.child(render_thread_block(thread, plan, now, line_height, cx));
         }
         div().size_full().child(list)
+    }
+}
+
+/// The priority of a fold row: below the blocks of threads and notes on the same line.
+const FOLD_ROW_PRIORITY: usize = 100;
+
+/// How far the text of a hunk row is indented from the left of the editor when the gutter width
+/// is not known (the file header's place): where the design's code starts.
+const HUNK_ROW_INDENT: f32 = 96.0;
+
+/// A hunk header or fold row as the design draws it: muted UI text on the panel background,
+/// starting under the code.
+fn render_hunk_row(text: SharedString, indent: gpui::Pixels, cx: &App) -> gpui::AnyElement {
+    let colors = cx.theme().colors();
+    h_flex()
+        .size_full()
+        .pl(indent + px(8.))
+        .items_center()
+        .bg(colors.panel_background)
+        .text_color(colors.text_muted)
+        .text_ui_sm(cx)
+        .whitespace_nowrap()
+        .child(text)
+        .into_any_element()
+}
+
+/// Draws the first stretch's hunk header in place of the file header, in the one-file diff.
+struct HunkHeaderAddon {
+    headers: Rc<RefCell<HashMap<BufferId, SharedString>>>,
+}
+
+impl editor::Addon for HunkHeaderAddon {
+    fn render_buffer_header(
+        &self,
+        excerpt: &multi_buffer::ExcerptBoundaryInfo,
+        _: &language::BufferSnapshot,
+        _: &Window,
+        cx: &App,
+    ) -> Option<gpui::AnyElement> {
+        let text = self.headers.borrow().get(&excerpt.buffer_id())?.clone();
+        Some(render_hunk_row(text, px(HUNK_ROW_INDENT - 8.), cx))
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 

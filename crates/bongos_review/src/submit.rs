@@ -45,10 +45,7 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use theme::ActiveTheme as _;
-use ui::{
-    Button, ButtonCommon as _, ButtonStyle, Clickable as _, StyledExt as _, StyledTypography as _,
-    h_flex, v_flex,
-};
+use ui::{StyledExt as _, StyledTypography as _, h_flex, v_flex};
 use workspace::{ModalView, Workspace};
 
 use crate::actions::show_toast;
@@ -167,8 +164,8 @@ impl RowBadge {
     pub fn label(self) -> &'static str {
         match self {
             RowBadge::Draft => "draft",
-            RowBadge::Checked => "checked",
-            RowBadge::AgentChecked => "agent-checked",
+            // A checked note is one the agent checked, as its block in the diff says.
+            RowBadge::Checked | RowBadge::AgentChecked => "agent-checked",
             RowBadge::NotInDiff => "not in diff",
             RowBadge::Posted => "posted",
         }
@@ -217,6 +214,8 @@ fn place_of(anchor: &NoteAnchor) -> String {
                 Side::Right => "right",
                 Side::Left => "left",
             };
+            // The row names the file alone, as the design has it; the diff shows the full path.
+            let path = path.rsplit('/').next().unwrap_or(path.as_str());
             match end_line {
                 Some(end) => format!("{path}:{line}-{end} · {side}"),
                 None => format!("{path}:{line} · {side}"),
@@ -351,7 +350,10 @@ impl SubmitForm {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
         let summary = cx.new(|cx| {
-            let mut editor = Editor::multi_line(window, cx);
+            // A plain text box, as the design draws it: the UI font on the box's
+            // `surface.background`, with no gutter (an auto-height editor has a transparent
+            // background and no line numbers).
+            let mut editor = Editor::auto_height(SUMMARY_ROWS, SUMMARY_ROWS, window, cx);
             editor.set_placeholder_text(
                 "What the author should know about this review",
                 window,
@@ -790,10 +792,17 @@ pub struct SubmitDialog {
 }
 
 impl ModalView for SubmitDialog {
-    fn fade_out_background(&self) -> bool {
-        true
+    fn scrim(&self) -> Option<gpui::Hsla> {
+        Some(gpui::black().opacity(DIALOG_SCRIM_OPACITY))
     }
 }
+
+/// The lines of the summary box.
+const SUMMARY_ROWS: usize = 3;
+
+/// How dark the scrim behind the submit and start dialogs is: a translucent black, so the window
+/// dims in light and dark themes alike.
+pub(crate) const DIALOG_SCRIM_OPACITY: f32 = 0.4;
 
 impl EventEmitter<DismissEvent> for SubmitDialog {}
 
@@ -850,6 +859,40 @@ impl SubmitDialog {
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
+}
+
+/// A dialog button as the design draws it: a `border` outline on `surface.background`; the
+/// primary one has the `border.focused` outline on `ghost_element.selected`.
+pub(crate) fn outline_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    let colors = cx.theme().colors();
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(colors.text)
+        .map(|button| {
+            if primary {
+                button
+                    .bg(colors.ghost_element_selected)
+                    .border_color(colors.border_focused)
+            } else {
+                let hover = colors.border_focused;
+                button
+                    .bg(colors.surface_background)
+                    .border_color(colors.border)
+                    .hover(move |button| button.border_color(hover))
+            }
+        })
+        .child(label.into())
 }
 
 /// A small pill with `label`, in `color` over its faint fill.
@@ -1054,8 +1097,8 @@ impl gpui::Render for SubmitDialog {
                 .child(pill(row.badge.label(), badge_color));
             if row.postable() {
                 line = line.child(
-                    Button::new(("submit-post", index), "Post")
-                        .style(ButtonStyle::Outlined)
+                    outline_button(("submit-post", index), "Post", false, cx)
+                        .flex_none()
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.later(window, cx, move |form, window, cx| {
                                 form.post_row(index, window, cx).detach()
@@ -1090,12 +1133,12 @@ impl gpui::Render for SubmitDialog {
             .border_t_1()
             .border_color(colors.border_variant)
             .child(
-                Button::new("submit-save-draft", "Save draft body")
-                    .style(ButtonStyle::Outlined)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                outline_button("submit-save-draft", "Save draft body", false, cx).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.form
                             .update(cx, |form, cx| form.save_draft(cx).detach());
-                    })),
+                    }),
+                ),
             )
             .child(
                 h_flex()

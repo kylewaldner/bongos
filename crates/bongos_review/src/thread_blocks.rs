@@ -288,6 +288,16 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
 }
 
 /// `1 reply` or `3 replies`.
+/// The place note in a thread block's header: the badge already says `outdated`, so an outdated
+/// thread anchored on its original code reads `on the original line`.
+pub fn header_note(note: &str) -> String {
+    if note == "outdated" || note.starts_with("outdated, originally") {
+        "on the original line".to_string()
+    } else {
+        note.to_string()
+    }
+}
+
 pub fn replies_text(count: usize) -> String {
     match count {
         1 => "1 reply".to_string(),
@@ -373,20 +383,24 @@ pub fn render_thread_block(
         return block_frame(shell.child(line), plan, line_height);
     }
 
-    let mut header = row()
+    let mut parts = vec![author];
+    if replies > 0 {
+        parts.push(replies_text(replies));
+    }
+    if let Some(note) = &plan.note {
+        parts.push(header_note(note));
+    }
+    if let Some(first) = thread.comments.first() {
+        let age = short_age(&first.created_at, now);
+        if !age.is_empty() {
+            parts.push(if age == "now" { age } else { format!("{age} ago") });
+        }
+    }
+    let header = row()
         .text_xs()
         .text_color(colors.text_muted)
         .child(badge)
-        .child(author);
-    if replies > 0 {
-        header = header.child(replies_text(replies));
-    }
-    if let Some(note) = &plan.note {
-        header = header.child(note.clone());
-    }
-    if let Some(first) = thread.comments.first() {
-        header = header.child(short_age(&first.created_at, now));
-    }
+        .child(parts.join(" · "));
     let mut shell = shell.child(header);
     if let Some(quote) = &plan.quote {
         for line in quote_of(quote) {
