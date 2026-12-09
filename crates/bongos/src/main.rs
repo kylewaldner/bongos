@@ -293,6 +293,7 @@ fn main() {
     if let Some(dir) = &args.user_data_dir {
         paths::set_custom_data_dir(dir);
     }
+    let custom_data_dir = args.user_data_dir.is_some();
 
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
@@ -327,7 +328,7 @@ fn main() {
             None if args.probe => engine_host::Mode::Probe,
             None => engine_host::Mode::Host,
         };
-        engine_host::run(project_id, mode);
+        engine_host::run(project_id, mode, custom_data_dir);
     }
 
     if args.system_specs {
@@ -663,7 +664,13 @@ fn main() {
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
-        bongos_mcp::init(cx);
+        bongos_mcp::init(
+            bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            cx,
+        );
         bongos_notes::init(cx);
         bongos_scratch::init_notes(
             bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),

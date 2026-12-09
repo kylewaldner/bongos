@@ -39,6 +39,9 @@ pub struct SocketDirInputs {
     pub uid: u32,
     /// The pid the socket is named after.
     pub pid: u32,
+    /// Whether this is the engine host, whose socket is named `mcp-host-<pid>.sock` so that
+    /// manual-setup discovery (which takes the single `mcp-<pid>.sock`) never sees it.
+    pub host: bool,
 }
 
 impl SocketDirInputs {
@@ -51,6 +54,7 @@ impl SocketDirInputs {
             custom_data_dir,
             uid: nix::unistd::geteuid().as_raw(),
             pid: std::process::id(),
+            host: false,
         }
     }
 
@@ -71,6 +75,11 @@ impl SocketDirInputs {
 /// The socket file name of process `pid`: `mcp-<pid>.sock`.
 pub fn socket_file_name(pid: u32) -> String {
     format!("mcp-{pid}.sock")
+}
+
+/// The socket file name of the engine host of process `pid`: `mcp-host-<pid>.sock`.
+pub fn host_socket_file_name(pid: u32) -> String {
+    format!("mcp-host-{pid}.sock")
 }
 
 /// Whether `$XDG_RUNTIME_DIR` (`dir`) is absolute and names a directory owned by `uid` with mode
@@ -151,7 +160,11 @@ fn bind_in(
     inputs: &SocketDirInputs,
     alive: &dyn Fn(i32) -> bool,
 ) -> Result<(PathBuf, UnixListener), String> {
-    let path = dir.join(socket_file_name(inputs.pid));
+    let path = dir.join(if inputs.host {
+        host_socket_file_name(inputs.pid)
+    } else {
+        socket_file_name(inputs.pid)
+    });
     if path.as_os_str().len() > MAX_SOCKET_PATH_BYTES {
         return Err(format!(
             "{} is longer than {MAX_SOCKET_PATH_BYTES} bytes",
@@ -203,6 +216,16 @@ pub fn socket_pid(name: &str) -> Option<i32> {
     digits.parse::<i32>().ok().filter(|pid| *pid > 0)
 }
 
+/// The pid in an engine host's socket file name `mcp-host-<pid>.sock`, or `None` for any other
+/// name.
+pub fn host_socket_pid(name: &str) -> Option<i32> {
+    let digits = name.strip_prefix("mcp-host-")?.strip_suffix(".sock")?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<i32>().ok().filter(|pid| *pid > 0)
+}
+
 /// Whether a process `pid` exists (`kill(pid, 0)` does not answer `ESRCH`; a process of another
 /// user answers `EPERM` and counts as alive).
 pub fn pid_alive(pid: i32) -> bool {
@@ -226,7 +249,10 @@ fn sweep_stale_with(dir: &Path, own_pid: u32, alive: &dyn Fn(i32) -> bool) -> Ve
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(socket_pid) else {
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| socket_pid(name).or_else(|| host_socket_pid(name)))
+        else {
             continue;
         };
         if u32::try_from(pid).is_ok_and(|pid| pid == own_pid) || !alive(pid) {
@@ -281,6 +307,7 @@ mod tests {
             custom_data_dir: false,
             uid: uid(),
             pid,
+            host: false,
         }
     }
 
@@ -437,6 +464,25 @@ mod tests {
         assert_eq!(path, run.join("mcp-4001.sock"));
         assert_private_socket(&path);
         assert_eq!(names(&run), vec!["mcp-4001.sock".to_string()]);
+    }
+
+    #[test]
+    fn host_socket_has_its_own_name_and_is_swept_when_stale() {
+        let (_temp, base) = temp();
+        let run = base.join("data/run");
+        fs::create_dir_all(&run).unwrap();
+        fs::set_permissions(&run, Permissions::from_mode(0o700)).unwrap();
+        let stale = run.join(host_socket_file_name(DEAD));
+        drop(UnixListener::bind(&stale).unwrap());
+        let mut host = inputs(&base, None, OWN);
+        host.host = true;
+        let (path, _listener) = open(&host).unwrap();
+        assert_eq!(path, run.join("mcp-host-4001.sock"));
+        assert_private_socket(&path);
+        assert_eq!(names(&run), vec!["mcp-host-4001.sock".to_string()]);
+        assert_eq!(socket_pid("mcp-host-4001.sock"), None);
+        assert_eq!(host_socket_pid("mcp-host-4001.sock"), Some(4001));
+        assert_eq!(host_socket_pid("mcp-4001.sock"), None);
     }
 
     #[test]

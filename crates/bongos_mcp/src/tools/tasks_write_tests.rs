@@ -277,7 +277,8 @@ async fn create_task_in_an_empty_project_makes_a_one_off(cx: &mut TestAppContext
     );
     let created = file.history.last().unwrap();
     assert_eq!(created.event, "created");
-    assert_eq!(created.by, "chat-a");
+    // The author is the chat's name (the session's label).
+    assert_eq!(created.by, "a chat");
     assert_eq!(created.at.to_string(), "2026-11-30T10:13:20Z");
     assert_eq!(on_disk(&task.dir), *file);
 }
@@ -389,8 +390,8 @@ async fn override_from_a_chat_moves_the_task_and_is_recorded(cx: &mut TestAppCon
     assert_eq!(
         events,
         [
-            ("todo done", "chat-a"),
-            ("dependencies overridden by chat a chat", "chat-a"),
+            ("todo done", "a chat"),
+            ("dependencies overridden by chat a chat", "a chat"),
         ]
     );
 }
@@ -497,7 +498,7 @@ async fn two_sessions_creating_at_once_both_land(cx: &mut TestAppContext) {
     // Both are one-offs in the same activity group, each by its own chat.
     assert_eq!(first["task"]["parent"], second["task"]["parent"]);
     let tree = snapshot(cx, &h.store);
-    for (id, by) in ids.iter().zip(["chat-a", "chat-b"]) {
+    for (id, by) in ids.iter().zip(["a chat", "b chat"]) {
         let task = tree.task_by_id(id).unwrap();
         assert_eq!(task.file.as_ref().unwrap().history[0].by, by);
         assert_eq!(on_disk(&task.dir), *task.file.as_ref().unwrap());

@@ -160,6 +160,29 @@ impl McpLog {
         (log, receiver)
     }
 
+    /// A log kept in memory only, which never touches a file: the engine host's, whose window
+    /// keeps the file.
+    pub fn memory_only(clock: Arc<dyn Clock + Send + Sync>) -> (Self, Receiver<McpLogEvent>) {
+        let (events, receiver) = smol::channel::bounded(EVENT_CAPACITY);
+        let log = Self {
+            inner: Arc::new(Inner {
+                state: Mutex::new(State {
+                    entries: Vec::new(),
+                    next_seq: 1,
+                    sink: None,
+                    torn: false,
+                    append_error: None,
+                }),
+                clock,
+                events,
+                path: PathBuf::new(),
+                memory_only: true,
+                _lock: None,
+            }),
+        };
+        (log, receiver)
+    }
+
     /// Stores `entry` and appends it to the file. The caller's `seq` and `at` are replaced; see
     /// the module documentation. Returns the entry as stored.
     pub fn record(&self, mut entry: LogEntry) -> LogEntry {
