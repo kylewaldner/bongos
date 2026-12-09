@@ -11,7 +11,12 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
+use bongos_work_model::commands::Context as WorkContext;
+use bongos_work_model::{PersonAtKeyboard, Visibility};
+
 use crate::DiagramSettings;
+use crate::store::DiagramStore;
+use crate::store::artifacts::{self, box_notes};
 
 /// Declares every action of the `diagram` namespace in three groups: `ignored` ones have no use for
 /// a prefix argument, `reads` ones take it themselves, and `counted` ones carry a `count` field the
@@ -177,15 +182,53 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
     );
 }
 
-/// Registers the handler of `A`: the off toast while `diagram.enabled` is false, else nothing yet.
+/// Registers the handler of `A`: the off toast while `diagram.enabled` is false, else what the
+/// action does (nothing yet for most).
 fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     workspace.register_action(
-        |workspace, _: &A, _: &mut Window, cx: &mut Context<Workspace>| {
+        |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
             if !DiagramSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
+                toggle_human_only(workspace, window, cx);
             }
         },
     );
+}
+
+/// The toast of `diagram: toggle human-only` when no diagram is open.
+pub const NO_DIAGRAM_MESSAGE: &str = "No diagram is open";
+
+/// `diagram: toggle human-only` on the diagram open now: hides it and its notes from chat
+/// sessions, or shares them again.
+fn toggle_human_only(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let active = DiagramStore::global(cx).and_then(|store| {
+        let store = store.read(cx);
+        let active = store.active()?.clone();
+        let notes = store
+            .diagram(&active.task_dir, &active.slug)
+            .map(|diagram| box_notes(&diagram))
+            .unwrap_or_default();
+        Some((active, notes))
+    });
+    let (Some((active, notes)), Some(work)) = (active, bongos_work::WorkStore::global(cx)) else {
+        show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
+        return;
+    };
+    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+    let write = artifacts::toggle_human_only(&work, ctx, &active.task_id, &active.slug, notes, cx);
+    let slug = active.slug;
+    cx.spawn(async move |workspace, cx| {
+        let message = match write.await {
+            Ok(Visibility::HumanOnly) => format!("Diagram {slug} and its notes are human-only"),
+            Ok(Visibility::Shared) => format!("Diagram {slug} and its notes are shared"),
+            Err(error) => error.to_string(),
+        };
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .ok();
+    })
+    .detach();
 }
 
 /// Registers the handlers of the actions of diagrams on `workspace`.
